@@ -86,6 +86,8 @@ GatewayService::Tables::Tables(kj::HttpHeaderTable::Builder& headerTableBuilder)
       hLocation(headerTableBuilder.add("Location")),
       hOrigin(headerTableBuilder.add("Origin")),
       hPermissionsPolicy(headerTableBuilder.add("Permissions-Policy")),
+      hSecFetchDest(headerTableBuilder.add("Sec-Fetch-Dest")),
+      hServiceWorker(headerTableBuilder.add("Service-Worker")),
       hUserAgent(headerTableBuilder.add("User-Agent")),
       hWwwAuthenticate(headerTableBuilder.add("WWW-Authenticate")),
       hXRealIp(headerTableBuilder.add("X-Real-IP")),
@@ -308,6 +310,13 @@ kj::Promise<void> GatewayService::requestHelper(
         return response.sendError(400, "Bad Request", tables.headerTable);
       }
     } else if (hostId->startsWith("ui-")) {
+      // A service worker could serve grain documents without the gateway's security headers.
+      // Reject its entry script on the grain origin in both CSP modes.
+      if (headers.get(tables.hServiceWorker) != nullptr ||
+          headers.get(tables.hSecFetchDest).orDefault("") == "serviceworker") {
+        return sendError(403, "Forbidden", response, "Service workers are disabled for grains.");
+      }
+
       if (url.startsWith("/_sandstorm-init?")) {
         auto parsed = kj::Url::parse(url, kj::Url::HTTP_REQUEST);
         KJ_REQUIRE(parsed.query.size() == 2);

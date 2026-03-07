@@ -1297,6 +1297,8 @@ kj::Promise<void> WebSessionBridge::handleResponse(
             "script-src 'self' " UNSAFE
             "style-src 'self' " UNSAFE
             "child-src 'self' " UNSAFE
+            // The gateway blocks service workers by checking the Service-Worker and Sec-Fetch-Dest headers.
+            "worker-src 'self' " UNSAFE
             "font-src 'self' " UNSAFE
 
             // frame-src needs to allow references to BASE_URL, because
@@ -1305,16 +1307,16 @@ kj::Promise<void> WebSessionBridge::handleResponse(
             "frame-src 'self' ", baseHttpHost, " ", UNSAFE
 #undef UNSAFE
 
-            // Service workers can intercept http requests and muck with
-            // response headers, possibly overriding our security settings,
-            // so we need to disable them.
-            "worker-src 'none';"
-
             // 'self' alone does not allow websocket connections; see:
             // https://github.com/w3c/webappsec-csp/issues/7
             "connect-src 'self' ", wsHost, ";"
         )
       );
+    }
+
+    if (!options.isApi) {
+      // A cached grain response must not satisfy a service worker script request.
+      headers.add("Vary", "Service-Worker, Sec-Fetch-Dest");
     }
 
     // Set Referrer-Policy: same-origin. Otherwise, external sites linked

@@ -68,6 +68,8 @@ public:
     kj::HttpHeaderId hLocation;
     kj::HttpHeaderId hOrigin;
     kj::HttpHeaderId hPermissionsPolicy;
+    kj::HttpHeaderId hSecFetchDest;
+    kj::HttpHeaderId hServiceWorker;
     kj::HttpHeaderId hUserAgent;
     kj::HttpHeaderId hWwwAuthenticate;
     kj::HttpHeaderId hXRealIp;
