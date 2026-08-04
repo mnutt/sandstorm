@@ -5,6 +5,9 @@ import { ReactiveVar } from "meteor/reactive-var";
 import { DEFAULT_APP_SOURCE_URL } from "/imports/constants";
 import { globalDb } from "/imports/db-deprecated";
 
+import "/imports/client/admin/styles/app-sources.scss";
+
+const DEFAULT_APP_MARKET_URL = "https://apps.sandstorm.io";
 const DEFAULT_APP_UPDATES_ENABLED = true;
 
 Template.newAdminAppSources.onCreated(function () {
