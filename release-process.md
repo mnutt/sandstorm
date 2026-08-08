@@ -27,8 +27,9 @@ Steps:
     * NPM modules: `cd shell && meteor npm update --depth 9999 --save`
 
 4. Test it:
-    * `make test` to run automated tests.
-    * `make update` to update your local install, then manually test anything that seems worth sanity-checking, such as things that changed since last release.
+    * `cmake --preset release`, `cmake --build --preset release`, and `ctest --preset release` to build and run the native tests.
+    * `cmake --build --preset release --target system-test` to run the browser system tests.
+    * `cmake --build --preset release --target update-local` to update your local install, then manually test anything that seems worth sanity-checking, such as things that changed since last release.
 
 5. Update `CHANGELOG.md` summarizing new changes. `git commit -m "Update changelog"`
 
