@@ -85,6 +85,8 @@ cd "$THIS_DIR"
 
 "$NPM" install
 
+# run-tests.sh starts the ChromeDriver supplied by the chromedriver npm package.
+
 export SANDSTORM_DIR=$THIS_DIR/tmp-sandstorm
 export OVERRIDE_SANDSTORM_DEFAULT_DIR=$SANDSTORM_DIR
 # Picking some fixed ports because email tests are being flaky with system-assigned ports and we
