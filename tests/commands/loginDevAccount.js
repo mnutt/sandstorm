@@ -20,6 +20,7 @@ var crypto = require("crypto");
 var utils = require("../utils");
 
 exports.command = function (name, isAdmin, callback) {
+  var expectDifferentUser = !name;
   if (!name) {
     name = crypto.randomBytes(10).toString("hex");
   }
@@ -35,7 +36,7 @@ exports.command = function (name, isAdmin, callback) {
     .frame(null)
     .url(this.launch_url + "/")
     .timeouts("script", 10000)
-    .executeAsync(function (displayName, admin, done) {
+    .executeAsync(function (displayName, admin, expectDifferentUser, done) {
       var deadline = Date.now() + 9000;
 
       function waitFor(description, getValue, callback) {
@@ -69,9 +70,8 @@ exports.command = function (name, isAdmin, callback) {
         return null;
       }
 
-      // A page load may still be resuming the previously-stored session. Starting another login
-      // concurrently can let that resume overwrite the new account after navigation.
-      waitFor("Meteor login API and initial login", getLoginApi, function (accounts) {
+      waitFor("Meteor login API", getLoginApi, function (api) {
+        var previousUserId = api.Meteor.userId();
         var profile = {
           name: displayName,
           pronoun: "robot",
@@ -84,13 +84,19 @@ exports.command = function (name, isAdmin, callback) {
           userCallback: function (err) {
             if (err) {
               done({ success: false, error: err.reason || err.message || String(err) });
-            } else {
+              return;
+            }
+
+            waitFor("userId after createDevAccount", function () {
+              var userId = api.Meteor.userId();
+              return userId && (!expectDifferentUser || userId !== previousUserId) && userId;
+            }, function () {
               done({ success: true });
             }
           },
         });
       });
-    }, [loginName, !!isAdmin], function (result) {
+    }, [loginName, !!isAdmin, expectDifferentUser], function (result) {
       var ok = result.status === 0 && result.value && result.value.success;
       if (!ok && result.value && result.value.error) {
         console.log("Login error:", result.value.error);
