@@ -8,12 +8,6 @@ use mongodb::{
 };
 use sha2::{Digest, Sha256};
 
-pub struct Picture {
-    pub content: Vec<u8>,
-    pub mime_type: &'static str,
-    pub gzip: bool,
-}
-
 fn image_type(content: &[u8]) -> Result<&'static str, Error> {
     if content.len() > 65536 {
         return Err(Error::Invalid(
@@ -147,33 +141,4 @@ impl Repository {
         self.commit_write(&mut transaction, &account).await
     }
 
-    /// Public immutable images, just like the existing static host. Never serve
-    /// arbitrary MIME types or user-selected headers on the authenticated origin.
-    pub async fn picture_asset(&self, id: &str) -> Result<Option<Picture>, Error> {
-        let Some(asset) = self
-            .find("staticAssets", doc! {"_id":id,"refcount":{"$gt":0}})
-            .await?
-        else {
-            return Ok(None);
-        };
-        let mime = string(&asset, "mimeType");
-        let mime_type = match mime.split(';').next().map(str::trim) {
-            Some("image/png") => "image/png",
-            Some("image/jpeg") => "image/jpeg",
-            _ => return Ok(None),
-        };
-        let gzip = match string(&asset, "encoding").as_str() {
-            "" => false,
-            "gzip" => true,
-            _ => return Ok(None),
-        };
-        let Some(Bson::Binary(content)) = asset.get("content") else {
-            return Ok(None);
-        };
-        Ok(Some(Picture {
-            content: content.bytes.clone(),
-            mime_type,
-            gzip,
-        }))
-    }
 }

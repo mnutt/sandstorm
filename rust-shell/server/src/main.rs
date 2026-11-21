@@ -4,6 +4,7 @@ mod bridge;
 mod dev;
 mod grain;
 mod interop;
+mod image;
 mod list_delta;
 mod notification;
 mod observation;
@@ -283,7 +284,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             async move { Redirect::temporary(&url) }
         }))
         .route("/profile-picture", post(picture::upload))
-        .route("/profile-picture/{id}", get(picture::download))
+        .route("/profile-picture/{id}", get(image::avatar))
+        .route("/image-assets/{id}", get(image::icon))
         .route("/download-backup/{id}", get(backup::download))
         .route("/rpc", get(upgrade))
         .route("/shared-rpc", get(upgrade_shared))
@@ -300,6 +302,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(axum::middleware::from_fn_with_state(shell_policy, |State(shell_policy): State<HeaderValue>, request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
             let policy = if request.uri().path() == "/offer-template.html" {
                 HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https:; frame-ancestors https:")
+            } else if request.uri().path().starts_with("/image-assets/")
+                || request.uri().path().starts_with("/profile-picture/") {
+                HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'")
             } else {
                 shell_policy
             };

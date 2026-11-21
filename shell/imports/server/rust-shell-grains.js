@@ -6,7 +6,7 @@ import { computeTitleFromTokenOwnerUser } from "/imports/shared/grain-title";
 // Match the account's displayed title, including owner renames and personal overrides.
 export async function rustGrainTitles(db, accountId, grainId) {
   const grain = await db.collections.grains.findOneAsync({ _id: grainId, userId: accountId }, { fields: { title: 1, packageId: 1, appId: 1 } });
-  const staticPrefix = new URL(process.env.ROOT_URL).protocol + "//" + db.makeWildcardHost("static");
+  const staticPrefix = "/image-assets";
   if (grain) {
     const pkg = grain.packageId && await db.collections.packages.findOneAsync(grain.packageId);
     return { backupWarning: grainBackupWarning(grain.appId), owned: true, title: grain.title, ownerTitle: grain.title,
@@ -60,7 +60,7 @@ export async function grainMenu(db, accountId, mainUrl, page = 0, query) {
     if (pkg.manifest?.appTitle?.defaultText) return pkg.manifest.appTitle.defaultText;
     return pkg.manifest?.actions?.[0]?.title ? SandstormDb.appNameFromPackage(pkg) : "";
   };
-  const staticPrefix = new URL(mainUrl).protocol + "//" + db.makeWildcardHost("static");
+  const staticPrefix = "/image-assets";
   const icon = (row, owned) => {
     const pkg = owned && packages.get(row.packageId);
     const metadata = !owned && row.owner.denormalizedGrainMetadata;
@@ -114,7 +114,7 @@ async function queryGrains(db,accountId,mainUrl,page,query) {
   }
   pipeline.push({$match:match},{$sort:query.sort==='title'?{title:1,_id:1}:{lastUsed:-1,_id:1}},{$skip:page*100},{$limit:101});
   const rows=await db.collections.grains.rawCollection().aggregate(pipeline).toArray();
-  const staticPrefix=new URL(mainUrl).protocol+'//'+db.makeWildcardHost('static');
+  const staticPrefix = "/image-assets";
   return {grainsLimited:rows.length>100,grains:rows.slice(0,100).map(row=>{
     const pkg=row.package?.[0];const metadata=row.owner?.denormalizedGrainMetadata;
     return {key:row._id,title:text(row.title),ownerTitle:text(row.owned?row.title:row.owner.upstreamTitle||row.owner.title),

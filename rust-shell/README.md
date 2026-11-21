@@ -28,8 +28,8 @@ subscriptions; reconnect reads fresh authorized snapshots.
 
 With Meteor unavailable an already authenticated browser can reload and read live
 grain/app lists, edit profiles, and upload/display avatars. Opening grains, other
-mutations, provider sign-in, credential settings, and app static-host images still
-use existing Sandstorm services.
+mutations, provider sign-in, and credential settings still use existing Sandstorm
+services. App/grain icons load directly through Rust, including persisted SVG/PNG assets.
 When the Rust shell is enabled, gateway HTTPS startup reads persisted `tlsKeys`
 through Rust's private local RPC source, independently of Meteor. The source uses
 the shared Mongo change stream for certificate replacement/removal. Database or
@@ -348,6 +348,20 @@ or credential surviving logout. Image signatures and the existing 64 KiB limit
 are checked server-side. `/profile-picture/:id` serves only PNG/JPEG static assets
 (including existing gzip-encoded images), with immutable caching and nosniff.
 Like the legacy static host, these image IDs are public, not account capabilities.
+
+`/image-assets/:id` serves referenced PNG, JPEG, and SVG assets from Mongo for app
+and grain icons, including anonymous shared-grain viewers. Native projections and
+Rust-specific bridge projections use this path; the legacy shell keeps its static
+host. Avatar and icon reads share `repository/assets.rs`, with SVG allowed only
+for icons. Unknown MIME types/encodings, missing content, and unreferenced assets
+are rejected. Both image routes use immutable caching, nosniff, and a restrictive
+CSP with `sandbox`, so direct SVG navigation cannot execute scripts or acquire the
+shell's origin. No arbitrary static files or HTML are exposed.
+
+The installed recovery test uses uncached gzip SVG icons with Meteor suspended:
+app/grain images render, anonymous reads succeed, and direct SVG navigation cannot
+execute a script or read cookies. It also checks HTML rejection and the avatar
+route's exclusion of SVG.
 
 `repository/writes.rs` defines the native transaction boundary. Touching the
 linked-session record serializes writes against logout; the user write detects

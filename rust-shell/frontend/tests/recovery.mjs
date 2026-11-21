@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {createHash, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
+import {gzipSync} from 'node:zlib';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
 const mainOrigin = 'https://local.sandstorm.io:9443';
@@ -111,6 +112,40 @@ async function nativeTls(directory, context) {
   console.log('Verified Meteor stopped: fresh gateway HTTPS, Rust restart, certificate rotation on both ports, removal and restoration');
 }
 
+async function nativeImages(directory, page, context, grainId) {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><script>globalThis.iconScriptRan=true</script><rect width="32" height="32" fill="red"/></svg>';
+  await mongo(directory, `db.staticAssets.insertMany([
+    {_id:'native-icon-gate',mimeType:'image/svg+xml; charset=utf-8',encoding:'gzip',refcount:1,content:BinData(0,${JSON.stringify(gzipSync(svg).toString('base64'))})},
+    {_id:'native-html-gate',mimeType:'text/html',refcount:1,content:BinData(0,'PGgxPng8L2gxPg==')}
+  ]); const grain=db.grains.findOne({_id:${JSON.stringify(grainId)}}); db.packages.updateOne({_id:grain.packageId},{$set:{'manifest.metadata.icons.appGrid':{assetId:'native-icon-gate'},'manifest.metadata.icons.grain':{assetId:'native-icon-gate'}}})`);
+  await page.goto(origin+'/apps');
+  await expect.poll(() => page.locator('.app-tile img[src="/image-assets/native-icon-gate"]').first().evaluate(img => img.naturalWidth)).toBe(32);
+  await page.goto(origin+'/grains');
+  await expect.poll(() => page.locator('img[src="/image-assets/native-icon-gate"]').first().evaluate(img => img.naturalWidth)).toBe(32);
+  // New context: no login, no cached icons, no warmed-up Meteor response.
+  const anonymous = await context.browser().newContext({ignoreHTTPSErrors:true});
+  try {
+    const response = await anonymous.request.get(origin+'/image-assets/native-icon-gate');
+    assert.equal(response.status(),200);
+    assert.equal(await response.text(),svg);
+    assert.equal(response.headers()['content-type'],'image/svg+xml');
+    assert.equal(response.headers()['content-encoding'],'gzip');
+    assert.match(response.headers()['cache-control'],/immutable/);
+    assert.equal(response.headers()['x-content-type-options'],'nosniff');
+    assert.match(response.headers()['content-security-policy'],/sandbox/);
+    assert.equal((await anonymous.request.get(origin+'/image-assets/native-html-gate')).status(),404);
+    assert.equal((await anonymous.request.get(origin+'/profile-picture/native-icon-gate')).status(),404);
+    assert.equal((await anonymous.request.get(origin+'/image-assets/missing')).status(),404);
+    const document = await anonymous.newPage();
+    await document.goto(origin+'/image-assets/native-icon-gate');
+    assert.equal(await document.evaluate(() => typeof globalThis.iconScriptRan), 'undefined');
+    assert.equal(await document.evaluate(() => {
+      try { document.cookie; return 'accessible'; } catch(error) { return error.name; }
+    }), 'SecurityError');
+  } finally { await anonymous.close(); }
+  console.log('Verified Meteor stopped: app/grain icons, anonymous gzip images, sandboxed SVG documents, MIME rejection');
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   // Discard open-grain restoration: opening apps is a later migration slice.
@@ -121,6 +156,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   process.kill(pid, 'SIGSTOP');
   try {
     await nativeTls(directory, context);
+    await nativeImages(directory, page, context, grainId);
     await page.reload();
     await page.locator('.grain-name').first().waitFor({timeout:30000});
     assert.equal((await context.request.get(origin + '/auth/session')).status(), 200);

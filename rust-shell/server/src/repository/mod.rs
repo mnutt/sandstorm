@@ -1,6 +1,8 @@
 //! Mongo is a storage adapter, not part of the browser capability contract.
 //! During coexistence, reads and linked-session revocation live here; application
 //! unported mutations continue through their named Meteor owners.
+mod assets;
+pub use assets::ImageKind;
 mod lists;
 mod notifications;
 pub use notifications::Dismissal;

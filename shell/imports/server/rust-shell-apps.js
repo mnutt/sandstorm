@@ -39,7 +39,7 @@ export async function rustAppActions(accountId, page = 0, appId = "") {
       if (date > (recent.get(row._id) || "")) recent.set(row._id, date);
     }
   }
-  const staticPrefix = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("static");
+  const staticPrefix = "/image-assets";
   return { actions: actions.map(row => ({ key: row._id, appId: row.appId || row._id,
     title: text(row.title?.defaultText || "New grain"), appTitle: text(row.appTitle?.defaultText || "Installed app"),
     iconSrc: byPackage.has(row.packageId) ? iconSrcForPackage(byPackage.get(row.packageId), "appGrid", staticPrefix) : "",
