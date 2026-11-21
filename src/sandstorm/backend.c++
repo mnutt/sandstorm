@@ -60,10 +60,10 @@ BackendImpl::BackendImpl(
   bool logSeccompViolations)
     : ioProvider(ioProvider), network(network), coreFactory(kj::mv(sandstormCoreFactory)),
       sandboxUid(sandboxUid),
-      tasks(*this),
       cgroup(kj::mv(cgroup)),
       useExperimentalSeccompFilter(useExperimentalSeccompFilter),
-      logSeccompViolations(logSeccompViolations)
+      logSeccompViolations(logSeccompViolations),
+      tasks(*this)
     {}
 
 void BackendImpl::taskFailed(kj::Exception&& exception) {
@@ -537,12 +537,25 @@ kj::Promise<void> BackendImpl::deletePackage(DeletePackageContext context) {
 // =======================================================================================
 
 kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
+  std::string id(validateId(context.getParams().getBackupId()).cStr());
+  KJ_REQUIRE(backups.find(id) == backups.end(), "backup is already running");
+  auto inserted = backups.emplace(id, backupGrainImpl(context).fork());
+  auto result = inserted.first->second.addBranch();
+  // Keep creation alive through client disconnect, and let deleteBackup wait
+  // for it before unlinking. Otherwise a late writer can recreate the archive.
+  tasks.add(inserted.first->second.addBranch().then(
+      [this, id]() { backups.erase(id); },
+      [this, id](kj::Exception&&) { backups.erase(id); }));
+  return result;
+}
+
+kj::Promise<void> BackendImpl::backupGrainImpl(BackupGrainContext context) {
   kj::Maybe<Cgroup::FreezeHandle> freezeHandle;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> backupFulfiller;
 
   auto params = context.getParams();
 
-  auto grainId = params.getGrainId();
+  auto grainId = kj::str(validateId(params.getGrainId()));
   auto path = kj::str("/var/sandstorm/backups/", params.getBackupId());
 
   auto iter = supervisors.find(grainId);
@@ -550,19 +563,32 @@ kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
     // Not running. Mark the grain as backing up, so nobody tries to boot it
     // until we're done:
     auto paf = kj::newPromiseAndFulfiller<void>();
-    supervisors.insert(std::make_pair(grainId, BackingUpGrain{paf.promise.fork()}));
+    supervisors.insert(std::make_pair(grainId.asPtr(), BackingUpGrain{paf.promise.fork()}));
     backupFulfiller = kj::mv(paf.fulfiller);
   } else {
-    // If cgroups is available, freeze the corresponding cgroup
-    // during the backup:
-    KJ_IF_MAYBE(cg, cgroup) {
-      auto grainCgroup = cg->getChild(grainId);
-      freezeHandle = grainCgroup.freeze();
+    KJ_SWITCH_ONEOF(iter->second) {
+      KJ_CASE_ONEOF(g, BackingUpGrain) {
+        return g.promise.addBranch().then([this, context]() {
+          return backupGrainImpl(context);
+        });
+      }
+      KJ_CASE_ONEOF(g, StartingGrain) {
+        (void)g;
+        // Freeze running grains while the archive captures their files.
+        KJ_IF_MAYBE(cg, cgroup) {
+          freezeHandle = cg->getChild(grainId).freeze();
+        }
+      }
     }
   }
 
-  recursivelyCreateParent(path);
   auto grainDir = kj::str("/var/sandstorm/grains/", grainId);
+  // Own the map key beyond releaseParams(), and clear it on every exit path.
+  auto clearBackingUp = kj::defer([this, grainId = kj::mv(grainId),
+                                 backingUp = backupFulfiller != nullptr]() {
+    if (backingUp) supervisors.erase(grainId);
+  });
+  recursivelyCreateParent(path);
 
   // Similar to the supervisor, the "backup" command sets up its own sandbox, and for that to work
   // we need to pass along root privileges to it.
@@ -596,8 +622,6 @@ kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
 
   return promise.attach(kj::mv(metadataMsg), kj::mv(metadataStreamFd), kj::mv(output))
       .then([
-          this,
-          grainId,
           KJ_MVCAP(process),
           KJ_MVCAP(freezeHandle),
           KJ_MVCAP(backupFulfiller)
@@ -607,9 +631,8 @@ kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
     process.waitForSuccess();
     KJ_IF_MAYBE(f, backupFulfiller) {
       (*f)->fulfill();
-      supervisors.erase(grainId);
     }
-  });
+  }).attach(kj::mv(clearBackingUp));
 }
 
 kj::Promise<void> BackendImpl::restoreGrain(RestoreGrainContext context) {
@@ -734,16 +757,21 @@ kj::Promise<void> BackendImpl::downloadBackup(DownloadBackupContext context) {
 }
 
 kj::Promise<void> BackendImpl::deleteBackup(DeleteBackupContext context) {
-  auto path = kj::str("/var/sandstorm/backups/", context.getParams().getBackupId());
-  while (unlink(path.cStr()) < 0) {
-    int error = errno;
-    if (error == ENOENT) {
-      break;
-    } else if (error != EINTR) {
-      KJ_FAIL_SYSCALL("unlink", error, path);
-    }
+  auto id = validateId(context.getParams().getBackupId());
+  auto path = kj::str("/var/sandstorm/backups/", id);
+  kj::Promise<void> ready = kj::READY_NOW;
+  auto pending = backups.find(std::string(id.cStr()));
+  if (pending != backups.end()) {
+    // Failed creation can leave a partial archive, which also needs unlinking.
+    ready = pending->second.addBranch().then([]() {}, [](kj::Exception&&) {});
   }
-  return kj::READY_NOW;
+  return ready.then([path = kj::mv(path)]() {
+    while (unlink(path.cStr()) < 0) {
+      int error = errno;
+      if (error == ENOENT) break;
+      if (error != EINTR) KJ_FAIL_SYSCALL("unlink", error, path);
+    }
+  });
 }
 
 // =======================================================================================

@@ -19,6 +19,7 @@
 
 #include <sandstorm/backend.capnp.h>
 #include <map>
+#include <string>
 #include <kj/async-io.h>
 #include <capnp/rpc-twoparty.h>
 #include <kj/one-of.h>
@@ -60,13 +61,14 @@ protected:
   kj::Promise<void> getGrainStorageUsage(GetGrainStorageUsageContext context) override;
 
 private:
+  kj::Promise<void> backupGrainImpl(BackupGrainContext context);
+
   kj::Promise<void> stopGrain(kj::String grainId);
 
   kj::LowLevelAsyncIoProvider& ioProvider;
   kj::Network& network;
   SandstormCoreFactory::Client coreFactory;
   kj::Maybe<uid_t> sandboxUid;   // if not using user namespaces
-  kj::TaskSet tasks;
   kj::Maybe<Cgroup> cgroup;
   bool useExperimentalSeccompFilter;
   bool logSeccompViolations;
@@ -107,6 +109,10 @@ private:
   // running, or in the process of booting. BackingUpGrain means the grain is
   // *not* running, but there is an in-progress backup, and it should not be
   // started until the backup is complete.
+
+  // Destroy pending RPC work before the maps referenced by its cleanup guards.
+  std::map<std::string, kj::ForkedPromise<void>> backups;
+  kj::TaskSet tasks;
 
   class PackageUploadStreamImpl;
   class FileUploadStream;
