@@ -20,7 +20,7 @@ pub struct Session {
 impl From<crate::repository::Error> for Error {
     fn from(error: crate::repository::Error) -> Self {
         let status = match error {
-            crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
+            crate::repository::Error::GrainUnavailable | crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
             crate::repository::Error::AdminRequired | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
             crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
             crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
@@ -47,6 +47,18 @@ impl Session {
         match &self.repository {
             Some(repo) => Ok(repo.session(&self.token).await?),
             None => self.read("session", json!({})).await,
+        }
+    }
+    pub async fn grain_state(&self, id: &str) -> Result<crate::read_model::GrainState, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.grain_state(&self.token, id).await?),
+            None => self.read::<crate::read_model::GrainStatus>("manageGrain", json!({"grainId":id,"operation":"read"})).await.map(|value| value.state),
+        }
+    }
+    pub async fn restore_grain(&self, id: &str) -> Result<(), Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.restore_grain(&self.token, id).await?),
+            None => self.call("manageGrain", json!({"grainId":id,"operation":"restore"})).await.map(|_| ()),
         }
     }
     pub async fn notification_details(&self, key: &str) -> Result<crate::read_model::NotificationDetails, Error> {

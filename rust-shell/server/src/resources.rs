@@ -91,12 +91,12 @@ impl api::grain_handle::Server for GrainHandle {
         _: api::grain_handle::ReadParams,
         mut results: api::grain_handle::ReadResults,
     ) -> capnp::Result<()> {
-        match self.change("read").await {
+        match self.session.grain_state(&self.grain_id).await {
             Ok(value) => {
-                let state = match value["state"].as_str() {
-                    Some("active") => api::GrainDisposition::Active,
-                    Some("trashed") => api::GrainDisposition::Trashed,
-                    _ => api::GrainDisposition::Unavailable,
+                let state = match value {
+                    crate::read_model::GrainState::Active => api::GrainDisposition::Active,
+                    crate::read_model::GrainState::Trashed => api::GrainDisposition::Trashed,
+                    crate::read_model::GrainState::Unavailable => api::GrainDisposition::Unavailable,
                 };
                 results
                     .get()
@@ -130,7 +130,7 @@ impl api::grain_handle::Server for GrainHandle {
         _: api::grain_handle::RestoreParams,
         mut results: api::grain_handle::RestoreResults,
     ) -> capnp::Result<()> {
-        match self.change("restore").await {
+        match self.session.restore_grain(&self.grain_id).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())

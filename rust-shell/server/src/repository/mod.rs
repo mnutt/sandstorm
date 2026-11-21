@@ -4,6 +4,7 @@
 mod assets;
 pub use assets::ImageKind;
 mod lists;
+mod grain_management;
 mod notifications;
 mod notification_details;
 pub use notifications::Dismissal;
@@ -41,6 +42,7 @@ pub enum Error {
     NotFound,
     Forbidden,
     AdminRequired,
+    GrainUnavailable,
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -48,6 +50,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
+            Self::GrainUnavailable => "This grain is no longer in your list.",
             Self::NotFound => "Notification id not found.",
             Self::AdminRequired => "Administrator access is required.",
             Self::Forbidden => "Notification does not belong to current user.",

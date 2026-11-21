@@ -313,6 +313,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
     exercise_notification_details(&repo, &session).await;
+    exercise_grain_management(&repo, &session).await;
     assert!(session.logout().await.is_ok());
     assert_eq!(
         repo.session(&cookie).await.unwrap_err(),
@@ -770,4 +771,61 @@ async fn exercise_notification_details(repo: &Repository, session: &crate::sessi
     assert!(repo.commit_write(&mut transaction,&account).await.is_err());
     transaction.abort_transaction().await.unwrap();
     assert!(!repo.find("settings",doc! {"_id":"reportStats"}).await.unwrap().unwrap().get_bool("value").unwrap());
+}
+
+async fn exercise_grain_management(repo: &Repository, session: &crate::session::Session) {
+    use crate::read_model::GrainState;
+    let grains=repo.db.collection::<Document>("grains");
+    let tokens=repo.db.collection::<Document>("apiTokens");
+    let now=DateTime::now();
+    grains.insert_many([
+        doc! {"_id":"restore-owned","userId":"alice","title":"Restore owned","appId":"app","trashed":now},
+        doc! {"_id":"restore-shared","userId":"bob","title":"Private owner title","trashed":now,"suspended":true},
+        doc! {"_id":"restore-private","userId":"bob","trashed":now},
+    ]).await.unwrap();
+    for (id,grain,account,trashed) in [
+        ("restore-self","restore-owned","alice",true),
+        ("restore-other","restore-owned","bob",true),
+        ("restore-share1","restore-shared","alice",true),
+        ("restore-share2","restore-shared","alice",false),
+        ("restore-share-other","restore-shared","charlie",true),
+    ] {
+        let mut token=doc! {"_id":id,"grainId":grain,"created":now,"owner":{"user":{"accountId":account,"title":"Personal restore title","denormalizedGrainMetadata":{"appId":"app"}}}};
+        if trashed {token.insert("trashed",now);}
+        tokens.insert_one(token).await.unwrap();
+    }
+    tokens.insert_one(doc! {"_id":"restore-object","grainId":"object-only","objectId":{},"trashed":now,"owner":{"user":{"accountId":"alice"}}}).await.unwrap();
+    assert_eq!(session.grain_state("restore-owned").await.unwrap(),GrainState::Trashed);
+    assert_eq!(session.grain_state("restore-shared").await.unwrap(),GrainState::Active);
+    for id in ["restore-private","object-only","missing"] {
+        assert_eq!(session.grain_state(id).await.unwrap(),GrainState::Unavailable);
+        assert!(matches!(repo.restore_grain(&session.token,id).await,Err(Error::GrainUnavailable)));
+    }
+    for id in ["", "$bad", "bad/id"] {
+        assert!(matches!(repo.restore_grain(&session.token,id).await,Err(Error::Invalid(_))));
+    }
+    let before=session.snapshot().await.unwrap();
+    session.restore_grain("restore-owned").await.unwrap();
+    assert_eq!(session.grain_state("restore-owned").await.unwrap(),GrainState::Active);
+    assert!(!tokens.find_one(doc! {"_id":"restore-self"}).await.unwrap().unwrap().contains_key("trashed"));
+    assert!(tokens.find_one(doc! {"_id":"restore-other"}).await.unwrap().unwrap().contains_key("trashed"));
+    let changed=tokio::time::timeout(Duration::from_secs(5),session.watch(&before.version,Pages::default())).await.unwrap().unwrap();
+    assert!(changed.grains.iter().any(|g|g.key=="restore-owned"));
+    // Repeating an already-completed restore is a harmless no-op.
+    session.restore_grain("restore-owned").await.unwrap();
+    tokens.update_many(doc! {"grainId":"restore-shared","owner.user.accountId":"alice"},doc! {"$set":{"trashed":now,"revoked":true,"suspended":true}}).await.unwrap();
+    assert_eq!(session.grain_state("restore-shared").await.unwrap(),GrainState::Trashed);
+    session.restore_grain("restore-shared").await.unwrap();
+    let mine=tokens.find_one(doc! {"_id":"restore-share1"}).await.unwrap().unwrap();
+    assert!(!mine.contains_key("trashed"));
+    assert!(mine.get_bool("revoked").unwrap() && mine.get_bool("suspended").unwrap());
+    assert_eq!(super::presentation::string(&mine,"owner.user.title"),"Personal restore title");
+    assert!(grains.find_one(doc! {"_id":"restore-shared"}).await.unwrap().unwrap().contains_key("trashed"));
+    assert!(tokens.find_one(doc! {"_id":"restore-share-other"}).await.unwrap().unwrap().contains_key("trashed"));
+    assert!(!session.snapshot().await.unwrap().grains.iter().any(|g|g.key=="restore-shared"));
+    let users=repo.db.collection::<Document>("users");
+    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[]}}).await.unwrap();
+    assert!(matches!(repo.grain_state(&session.token,"restore-owned").await,Err(Error::Unauthorized)));
+    assert!(matches!(repo.restore_grain(&session.token,"restore-owned").await,Err(Error::Unauthorized)));
+    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
 }
