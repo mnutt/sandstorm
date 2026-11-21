@@ -78,7 +78,7 @@ impl api::notification_handle::Server for Notice {
         _: api::notification_handle::DismissParams,
         mut results: api::notification_handle::DismissResults,
     ) -> capnp::Result<()> {
-        match self.session.call("dismiss", json!({"id":self.key})).await {
+        match self.session.dismiss_notification(&self.key).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())
@@ -91,9 +91,8 @@ impl api::notification_handle::Server for Notice {
         _: api::notification_handle::MarkReadParams,
         mut results: api::notification_handle::MarkReadResults,
     ) -> capnp::Result<()> {
-        // Always supply the selector, including an invalid empty one. Omission
-        // is reserved for Shell.markAllRead and has account-wide authority.
-        match self.session.call("read", json!({"key":self.key})).await {
+        // An empty key cannot acquire account-wide mark-read authority.
+        match self.session.mark_notification_read(&self.key).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())

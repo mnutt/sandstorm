@@ -2,6 +2,8 @@
 //! During coexistence, reads and linked-session revocation live here; application
 //! unported mutations continue through their named Meteor owners.
 mod lists;
+mod notifications;
+pub use notifications::Dismissal;
 mod presentation;
 mod profile;
 mod sessions;
@@ -31,6 +33,8 @@ pub struct Repository {
 pub enum Error {
     Unavailable,
     Unauthorized,
+    NotFound,
+    Forbidden,
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -38,6 +42,8 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
+            Self::NotFound => "Notification id not found.",
+            Self::Forbidden => "Notification does not belong to current user.",
             Self::Unauthorized => "Sign in to Sandstorm again.",
         })
     }

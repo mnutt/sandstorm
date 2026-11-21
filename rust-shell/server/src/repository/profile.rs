@@ -84,7 +84,7 @@ impl Repository {
             "profile.name":edit.name,"profile.handle":edit.handle,"profile.pronoun":edit.pronoun,"hasCompletedSignup":true,
         }}).return_document(ReturnDocument::After).session(&mut transaction).await.map_err(|_| unavailable())?.ok_or_else(unavailable)?;
         let profile = self.profile_projection(&updated);
-        self.commit_write(&mut transaction, account.expires).await?;
+        self.commit_write(&mut transaction, &account).await?;
         Ok(profile)
     }
 
@@ -144,7 +144,7 @@ impl Repository {
                 .await
                 .map_err(|_| unavailable())?;
         }
-        self.commit_write(&mut transaction, account.expires).await
+        self.commit_write(&mut transaction, &account).await
     }
 
     /// Public immutable images, just like the existing static host. Never serve

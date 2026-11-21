@@ -30,6 +30,9 @@ With Meteor unavailable an already authenticated browser can reload and read liv
 grain/app lists, edit profiles, and upload/display avatars. Opening grains, other
 mutations, provider sign-in, credential settings, and app static-host images still
 use existing Sandstorm services.
+On cold startup, gateway HTTPS listeners still wait for Meteor to publish the
+`tlsKeys` setting through `subscribeTlsKeys`. That startup dependency remains
+even though these operations work after Meteor is stopped.
 
 `make -C rust-shell test-mongo` starts a disposable single-node Mongo replica set
 using the bundled `mongod7`. It exercises reads, live updates, account isolation,
@@ -205,8 +208,9 @@ logout remain available.
 Installed mode reads up to 100 of the account's newest real notifications, with a
 total count. The shared Mongo change stream wakes native reads when notifications,
 owned/shared grain titles, referenced sender names, or account authority change. Rust pushes changed snapshots
-over Cap'n Proto. Dismiss, cancel ongoing activity, and mark-all-read delegate to the
-same Meteor functions used by the main UI, including ownership and cleanup checks.
+over Cap'n Proto. Ordinary dismissal and mark-read operations use native Mongo
+transactions. Ongoing activity and app-update dismissals retain the existing
+Meteor capability/package cleanup functions.
 Dismiss and mark-as-read use the scoped `NotificationHandle`, returning typed
 `Result(Empty)` failures. The root `Shell.markAllRead` explicitly marks the whole
 account; an empty notice selector cannot select all notices. Foreign/missing
@@ -265,6 +269,27 @@ returned projection is reauthorized. Cancellation drops the receiver. Stream
 failure closes subscriptions; reconnect obtains a fresh snapshot. This is
 ephemeral observation, not durable replay. The old HTTP long-poll adapter is used
 only by bridge fixtures when no native repository is configured.
+
+### Native notification mutations
+
+Mark one read, mark all read, and ordinary dismissal use typed repository methods
+and the native write transaction. An empty individual ID is rejected; it cannot
+become an account-wide update. Missing or foreign individual reads are no-ops;
+dismissal retains the existing not-found/ownership errors. Mark-all covers the
+whole account, including notices outside the visible page.
+
+Ongoing activity cancellation and app-update dismissal still delegate to Meteor:
+they release persistent capabilities or clean up unused packages. The native
+transaction leaves these records untouched and ends before invoking that owner.
+An unavailable bridge never turns cleanup into a bare deletion. Notification
+details and statistics-reporting preferences also remain on their existing path.
+
+Before committing any native mutation, the transaction touches the account's
+internal `rustShellWriteRevision` counter. This makes upstream token revocation,
+suspension, and account removal conflict with writes to other collections too.
+The linked-session counter separately serializes against logout. Neither counter
+extends session expiry or changes the profile version. Change streams deliver
+read-state/deletion updates to all connected native views.
 
 ### Grain lists
 
