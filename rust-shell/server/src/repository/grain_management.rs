@@ -6,7 +6,7 @@ use mongodb::{
     ClientSession,
 };
 
-fn validate_id(id: &str) -> Result<(), Error> {
+pub(super) fn validate_id(id: &str) -> Result<(), Error> {
     if id.is_empty()
         || !id
             .bytes()

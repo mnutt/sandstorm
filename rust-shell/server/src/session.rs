@@ -27,6 +27,7 @@ impl From<crate::repository::Error> for Error {
             crate::repository::Error::GrainOwnerRequired
             | crate::repository::Error::AdminRequired
             | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
+            crate::repository::Error::GrainNotTrashed => StatusCode::CONFLICT,
             crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
             crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
             crate::repository::Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -111,6 +112,22 @@ impl Session {
             }
             .await;
             cleanup.map_err(|_| crate::backend::uncertain())?;
+        }
+        Ok(())
+    }
+    pub async fn remove_grain(&self, id: &str) -> Result<(), Error> {
+        let Some(repo) = &self.repository else {
+            return self
+                .call("manageGrain", json!({"grainId":id,"operation":"remove"}))
+                .await
+                .map(|_| ());
+        };
+        if let Some(job) = repo.remove_grain(&self.token, id).await? {
+            let backend = self
+                .backend
+                .as_ref()
+                .ok_or_else(crate::backend::uncertain)?;
+            backend.delete_grain(repo, &job).await?;
         }
         Ok(())
     }

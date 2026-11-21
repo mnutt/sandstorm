@@ -989,14 +989,36 @@ Rust shuts down an owned grain through the private backend socket. A failed shut
 leaves the committed trash state intact and reports an uncertain result without
 replaying the mutation. Shared-grain trash needs no backend connection.
 
-Permanent removal still uses the canonical Meteor operations to delete data or
-release capabilities. The production bridge state/restore/trash branches are
-removed; the legacy shell retains its own methods. Grain-list subscriptions include
+Permanent removal also uses native Mongo and the private backend. An authorized
+transaction removes owned grain metadata, sessions, activity subscriptions, scheduled
+jobs and callback tokens, legacy/webkey tokens, capabilities held by that grain,
+and the owner's trashed self-shares. API hosts are removed with their tokens. Other
+recipients' saved shares remain, matching legacy behavior. The transaction records
+delete statistics, adjusts owner storage usage, and marks app packages for the
+existing package garbage collector.
+
+The same transaction inserts a durable `rustShellPendingGrainDeletes` record. Rust
+attempts backend file deletion immediately and removes that record only after an
+acknowledgment. A cleanup worker observes the shared Mongo change stream and resumes
+pending work after restart, backing off five seconds after failures. Only this
+idempotent filesystem cleanup is retried; user mutations and accounting are not
+replayed. Failed cleanup is reported as an unconfirmed result while the grain stays
+logically deleted. Pending jobs are internal authority and survive logout.
+
+Forgetting a shared grain removes only the current recipient's trashed saved tokens
+and their API hosts, preserving distinct valid identity IDs, current profile, and
+credential IDs in the owner's `oldUsers` history. Owner data and other recipients'
+shares remain intact. Both deletion paths require the item to be in Trash.
+
+The production bridge state/restore/trash/remove branches are removed; the legacy
+shell retains its own methods. Grain-list subscriptions include
 Trash, and both shells' trash operations close affected native sessions. Closed workspaces query authoritative management state
 before removing saved reload entries; absence from a paginated list is not proof
 that a grain was deleted. The installed recovery test exercises state RPC and
 owned/shared bulk restoration and trash with Meteor suspended, including live list
-updates, recipient session isolation, and shutdown of a running owned grain.
+updates, recipient session isolation, and shutdown of a running owned grain. It
+also tests permanent removal/forgetting and recovers a real grain's pending file
+deletion after a deliberately unavailable backend socket and Rust restart.
 
 ### Native grain restart and backend connection
 
@@ -1230,7 +1252,7 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | Rust process lifecycle | Optional config, packaged executable and private Unix socket | Existing Sandstorm monitor | Config tests; remove secondary-port config to disable |
 | Grain menu | Account-owned grains and recipient token metadata | Meteor projection; Rust/Svelte display | Mongo/browser tests; disable secondary listener |
 | Grain UI sessions | Meteor account and permission checks; existing session records | Meteor creates/revokes; Rust owns lease lifetime; gateway serves frames | Real test-app and Rust/browser lifecycle tests |
-| Grain execution | Existing backend/supervisors | Rust authorizes restart and calls the private backend socket; other operations retain existing owners | Packaged restart with Meteor suspended; sessions preserved |
+| Grain execution | Existing backend/supervisors | Rust authorizes restart/trash/deletion and calls the private backend socket; opening retains its existing owner | Packaged restart, trash, deletion and interrupted cleanup recovery with Meteor suspended |
 
 Next useful slices:
 

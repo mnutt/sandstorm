@@ -4,6 +4,8 @@
 mod assets;
 pub use assets::ImageKind;
 mod grain_management;
+mod grain_deletion;
+pub use grain_deletion::PendingGrainDeletion;
 mod lists;
 mod notification_details;
 mod notifications;
@@ -44,6 +46,7 @@ pub enum Error {
     AdminRequired,
     GrainUnavailable,
     GrainOwnerRequired,
+    GrainNotTrashed,
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -51,6 +54,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
+            Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
             Self::GrainUnavailable => "This grain is no longer in your list.",
             Self::NotFound => "Notification id not found.",
@@ -75,6 +79,8 @@ pub(super) fn hash(value: &str) -> String {
 }
 
 impl Repository {
+    pub fn subscribe_changes(&self) -> watch::Receiver<bool> { self.changes.subscribe() }
+
     pub async fn connect(
         uri: &str,
         main_url: &str,

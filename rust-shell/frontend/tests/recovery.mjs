@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
-import {readFile, appendFile, realpath, readdir, stat} from 'node:fs/promises';
+import {readFile, appendFile, realpath, readdir, stat, rename} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {createHash, X509Certificate} from 'node:crypto';
@@ -277,6 +277,15 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toHaveCount(0);
     await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toHaveCount(0);
     console.log('Verified Meteor stopped: bulk native trash, live list removal, recipient session isolation');
+    await page.goto(origin+'/trash');
+    for(const title of ['Native owned restore','Native shared restore']) await page.getByRole('checkbox',{name:'Select '+title,exact:true}).check();
+    await page.getByRole('button',{name:'Delete permanently',exact:true}).click();
+    await page.getByRole('dialog').getByRole('button',{name:'Confirm permanent deletion',exact:true}).click();
+    await expect(page.getByText('2 grains permanently removed.',{exact:true})).toBeVisible();
+    assert.deepEqual(await states(),{'native-restore-owned':'unavailable','native-restore-shared':'unavailable','missing-grain':'unavailable'});
+    await mongo(directory, "if(db.grains.findOne({_id:'native-restore-owned'}) || !db.grains.findOne({_id:'native-restore-shared'}) || db.apiTokens.findOne({_id:'native-restore-mine'}) || !db.apiTokens.findOne({_id:'native-restore-other'})) throw new Error('Permanent removal crossed account scope')");
+    console.log('Verified Meteor stopped: native permanent deletion and recipient-only forgetting');
+
 
 
 
@@ -330,6 +339,33 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await mongo(directory, `db.users.updateOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{$unset:{suspended:''}})`);
     await page.reload();
     await expect(page.locator('.account-name')).toHaveText(/Alice/);
+
+    // Force an unconfirmed backend deletion, then restart Rust. The committed
+    // cleanup record must survive and remove the real grain's data afterward.
+    await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
+    await assert.rejects(page.evaluate(async id => (await import('/grain-management-probe.js')).remove(id), grainId), /Move the grain to Trash/);
+    await page.evaluate(async id => (await import('/grain-management-probe.js')).trash(id), grainId);
+    const backendSocket = join(directory,'var/sandstorm/socket/rust-shell-backend');
+    const parkedSocket = backendSocket+'.recovery-test';
+    const grainDirectory = join(directory,'var/sandstorm/grains',grainId);
+    assert.ok((await stat(grainDirectory)).isDirectory());
+    await rename(backendSocket,parkedSocket);
+    try {
+      await assert.rejects(page.evaluate(async id => (await import('/grain-management-probe.js')).remove(id), grainId));
+      await mongo(directory, `if(db.grains.findOne({_id:${JSON.stringify(grainId)}}) || !db.rustShellPendingGrainDeletes.findOne({_id:${JSON.stringify(grainId)}})) throw new Error('Unconfirmed deletion lost durable cleanup');`);
+      assert.ok((await stat(grainDirectory)).isDirectory());
+      process.kill(await isolatedProcess(directory,'rust'),'SIGKILL');
+    } finally { await rename(parkedSocket,backendSocket); }
+    await expect.poll(async () => {
+      try { await stat(grainDirectory); return false; } catch(error) { if(error.code==='ENOENT') return true; throw error; }
+    },{timeout:30000}).toBe(true);
+    await expect.poll(async () => {
+      try { return (await context.request.get(origin+'/auth/session',{timeout:2000})).status(); } catch { return 0; }
+    },{timeout:30000}).toBe(200);
+    await mongo(directory, `if(db.rustShellPendingGrainDeletes.findOne({_id:${JSON.stringify(grainId)}})) throw new Error('Acknowledged deletion was not retired');`);
+    await page.reload();
+    await expect(page.locator('.account-name')).toHaveText(/Alice/);
+    console.log('Verified Meteor stopped: interrupted file deletion recovered after Rust restart');
     const logout = await page.evaluate(async () => (await fetch('/auth/logout', {method:'POST'})).status);
     assert.equal(logout,200);
     assert.equal((await context.request.get(origin + '/auth/session')).status(),401);

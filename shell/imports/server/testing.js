@@ -1,6 +1,5 @@
 import { open as openFile } from "node:fs/promises";
 import { createNativeGrainBackup, nativeBackupDownload, restoreGrainBackup } from "/imports/server/backup";
-import { manageGrainForUser } from "/imports/shared/grain-shared";
 import { waitForGrainResponse } from "./rust-shell-grain-ready.mjs";
 import { appInstallPermissions } from "/imports/server/install-server";
 import { grainMenu } from "/imports/server/rust-shell-grains";
@@ -2398,7 +2397,12 @@ if(isTesting) {
       const owned=prefix+'-owned', shared=prefix+'-shared';
       const mine=prefix+'-mine', other=prefix+'-other', ui=prefix+'-session';
       const require=(ok,message)=>{if(!ok)throw new Error(message);};
-      const call=(id,operation)=>manageGrainForUser(this.userId,id,operation,async()=>{});
+      // Native removal and authorization have Rust Mongo/packaged RPC coverage.
+      // This helper exercises legacy coexistence against the same database.
+      const remove=async id=> {
+        const grain=await globalDb.collections.grains.findOneAsync({_id:id,userId:this.userId});
+        return getMethodHandler(grain?'deleteGrain':'forgetGrain').call({userId:this.userId,isSimulation:false},id);
+      };
       const query=trash=>grainMenu(globalDb,this.userId,process.env.ROOT_URL,0,{search:prefix,appId:'',ownership:'all',sort:'title',trash});
       try {
         await globalDb.collections.grains.insertAsync({_id:owned,userId:this.userId,title:owned,appId:'test',packageId:prefix+'-package'});
@@ -2408,12 +2412,9 @@ if(isTesting) {
             denormalizedGrainMetadata:{appId:'test',appTitle:{defaultText:'Test'}}}}});
         }
         await globalDb.collections.sessions.insertAsync({_id:ui,grainId:shared,userId:this.userId,rustShellSession:true});
-        let denied=false;
-        try {await call(owned,'remove');} catch(_){denied=true;}
-        require(denied,'Active grain was permanently deleted');
+        await remove(owned);
+        require(!!await globalDb.collections.grains.findOneAsync(owned),'Active grain was permanently deleted');
         require((await query(false)).grains.length===2,'Active management list is incomplete');
-        try {await call(owned,'trash'); throw new Error('Retired trash bridge accepted a write');}
-        catch(error) {require(error.error===400,'Retired trash bridge must reject requests');}
         // Native trash is covered by the Rust Mongo and installed recovery gates.
         // Keep checking coexistence and permanent removal through the legacy method.
         await getMethodHandler('moveGrainsToTrash').call({userId:this.userId,isSimulation:false,
@@ -2427,14 +2428,13 @@ if(isTesting) {
         // Use the real legacy method too: both shells share the same operations.
         await getMethodHandler('moveGrainsToTrash').call({userId:this.userId,isSimulation:false,
           connection:{sandstormBackend:globalThis.globalBackend}},[owned,shared]);
-        await call(shared,'remove');
+        await remove(shared);
         require(!!await globalDb.collections.grains.findOneAsync(shared),'Forgetting a share deleted its owner data');
         require(!!await globalDb.collections.apiTokens.findOneAsync(other) && !await globalDb.collections.apiTokens.findOneAsync(mine),'Forgetting escaped recipient scope');
-        await call(owned,'remove');
+        await remove(owned);
         require(!await globalDb.collections.grains.findOneAsync(owned),'Owned trashed grain was not deleted');
-        denied=false;
-        try {await call(shared,'trash');} catch(_){denied=true;}
-        require(denied,'Foreign unsaved grain was manageable');
+        await remove(shared);
+        require(!!await globalDb.collections.grains.findOneAsync(shared),'Repeated forgetting deleted owner data');
         return true;
       } finally {
         await globalDb.collections.sessions.removeAsync(ui);

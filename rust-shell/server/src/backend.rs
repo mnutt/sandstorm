@@ -18,7 +18,7 @@ pub fn unavailable() -> Error {
 pub fn uncertain() -> Error {
     (
         StatusCode::BAD_GATEWAY,
-        "Could not confirm the grain shutdown. It was not retried. Check the grain before trying again."
+        "Could not confirm the grain operation. It was not retried. Check the grain before trying again."
             .into(),
     )
 }
@@ -26,6 +26,46 @@ pub fn uncertain() -> Error {
 impl Backend {
     pub fn new(path: PathBuf) -> Self {
         Self(path)
+    }
+
+    pub async fn delete_grain(
+        &self,
+        repo: &crate::repository::Repository,
+        job: &crate::repository::PendingGrainDeletion,
+    ) -> Result<(), Error> {
+        let connection = self.connect().await.map_err(|_| uncertain())?;
+        let mut request = connection.client.delete_grain_request();
+        request.get().set_owner_id(&job.owner_id);
+        request.get().set_grain_id(&job.grain_id);
+        tokio::select! {
+            response = request.send().promise => { response.map_err(|_| uncertain())?; }
+            _ = connection.rpc => return Err(uncertain()),
+        }
+        repo.finish_grain_delete(job).await.map_err(|_| uncertain())
+    }
+
+    /// Only retry idempotent filesystem cleanup, never account mutations. Pending
+    /// records were committed atomically with logical removal and survive logout.
+    pub async fn collect_deleted_grains(self, repo: std::sync::Arc<crate::repository::Repository>) {
+        let mut changes = repo.subscribe_changes();
+        loop {
+            changes.borrow_and_update();
+            let mut failed = false;
+            match repo.pending_grain_deletes().await {
+                Ok(jobs) => {
+                    for job in jobs {
+                        failed |= self.delete_grain(&repo, &job).await.is_err();
+                    }
+                }
+                Err(_) => failed = true,
+            }
+            if failed {
+                eprintln!("Rust shell: grain file cleanup pending; will retry");
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            } else if changes.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     pub async fn connect(&self) -> Result<Connection, Error> {
