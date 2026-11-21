@@ -938,23 +938,32 @@ build/dev/packages/sandstorm-0-fast.tar.xz build/dev/packages/test-app.spk` pass
 ## Grain management
 
 Owned grains can prepare and download ZIP backups from the native toolbar.
-`GrainHandle.prepareBackup()` uses Meteor's canonical backup creation and returns
-a same-origin Rust `/download-backup/:id` URL. Collections retain the legacy
-warning about missing linked grains. Archive creation has no additional UI or
-bridge deadline; a revoked or disconnected creation request cannot receive its
-download token.
+`GrainHandle.prepareBackup()` snapshots canonical `GrainInfo` metadata in Mongo
+and calls the private C++ backend directly. It preserves owner identity, historical
+users, current recipients' login credentials/profiles, and localized display names.
+Collections retain the warning about missing linked grains. Rust rechecks account
+and grain ownership before making the completed archive available.
 
-The Rust HTTP handler checks the login and account-bound file token through the
-private bridge, opens the completed archive, and atomically consumes the token
-before sending bytes. The existing backend unlinks the archive while Rust streams
-its open file with backpressure; cancellation closes that handle. HEAD requests
-do not consume tokens. Native tokens cannot be downloaded through Meteor's legacy
-endpoint. Unused archives retain the existing cleanup schedule.
+Private `rustShellBackups` records track preparation, readiness, consumption, and
+cleanup. They are account-bound and never registered as legacy bearer file tokens.
+The HTTP handler opens the completed archive, atomically consumes its token under
+the shared authorization transaction, then unlinks it and streams the open file
+with backpressure. HEAD requests do not consume tokens. Concurrent downloads have
+only one winner; legacy download/upload/restore cannot use native tokens.
 
-The bundle sets `RUST_SHELL_BACKUP_DIR=/var/sandstorm/backups`. This uses the local
-archive directory already accessible to the Rust process under Sandstorm's service
-UID; no general backend capability is added. Creation, metadata, and authorization
-still depend on Meteor, but archive bytes and the HTTP download response do not.
+Unused and interrupted backups retain the existing two-hour cleanup window.
+Consumed, failed, and expired rows remain until archive cleanup succeeds. The
+native file cleanup worker observes Mongo changes and schedules the next expiry,
+so cleanup works without Meteor and survives Rust restarts. Backend deletion waits
+for an in-progress backup to finish before unlinking, preventing a late writer
+from recreating the archive. Failed backup creation also clears the backend's
+temporary grain state.
+
+The bundle sets `RUST_SHELL_BACKUP_DIR=/var/sandstorm/backups`, the local archive
+directory accessible under the service UID. Creation, metadata, authorization,
+streaming, and cleanup no longer use the Meteor bridge. Legacy backup/restore
+methods remain for the main shell; the former Rust-specific bridge helpers are
+removed. Retired native file tokens are still rejected by legacy bearer endpoints.
 
 Owned grains have a native **Restart app** toolbar control that acts immediately,
 matching the legacy shell.

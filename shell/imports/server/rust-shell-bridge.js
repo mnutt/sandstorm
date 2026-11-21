@@ -1,4 +1,3 @@
-import { createNativeGrainBackup, nativeBackupDownload } from "/imports/server/backup";
 import { samlLogoutUrl } from "/imports/server/accounts/saml/saml-server";
 import { waitForGrainResponse } from "./rust-shell-grain-ready.mjs";
 import { rustNativeAuth } from "/imports/server/rust-shell-auth";
@@ -74,9 +73,6 @@ export const rustShellBridge = createRustShellBridge({
   listApps: rustAppActions,
   install: rustInstall,
   createGrain: createRustGrain,
-  backupDownload: nativeBackupDownload,
-  manageGrain: (accountId, grainId, operation, beforeWrite) => operation === "backup" ? createNativeGrainBackup(accountId, grainId, beforeWrite)
-    : Promise.reject(new Meteor.Error(400, "Invalid grain action.")),
   sessionStore: rustShellSessionStore,
   shared: {
     inspect: webkey => inspectRustSharedGrain(globalDb,webkey),

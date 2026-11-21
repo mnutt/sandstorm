@@ -5,7 +5,6 @@ use axum::{
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 pub fn valid_id(id: &str) -> bool {
@@ -46,10 +45,7 @@ pub async fn download(
     let Some(session) = auth::session(&state.auth, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let metadata = match session
-        .call("backupDownload", json!({"id":id,"consume":false}))
-        .await
-    {
+    let metadata = match session.backup_download(&id, false).await {
         Ok(value) => value,
         Err(error) => return auth::error(error),
     };
@@ -61,13 +57,25 @@ pub async fn download(
         Ok(metadata) if metadata.is_file() => metadata.len(),
         _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    // Only one request can consume the account-bound token. The backend unlinks
-    // the archive while our open file remains readable, including for large ZIPs.
-    if let Err(error) = session
-        .call("backupDownload", json!({"id":id,"consume":true}))
-        .await
-    {
+    // Only one request can consume the account-bound token. Unlinking preserves
+    // our open file for streaming, including for large ZIPs.
+    if let Err(error) = session.backup_download(&id, true).await {
         return auth::error(error);
+    }
+    if let Some(repo) = &session.repository {
+        // The claim is durable before unlinking. Failed or interrupted cleanup
+        // is retried by the native worker; the token can never be reused.
+        match tokio::fs::remove_file(directory.join(&id)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+        if let Err(error) = repo.finish_backup_cleanup(&id).await {
+            return auth::error(error.into());
+        }
+        if let Err(error) = session.info().await {
+            return auth::error(error);
+        }
     }
     let mut response = Body::from_stream(ReaderStream::new(file)).into_response();
     response
@@ -78,9 +86,13 @@ pub async fn download(
         .insert(header::CONTENT_LENGTH, size.into());
     response.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        filename(metadata["name"].as_str().unwrap_or("backup"))
-            .parse()
-            .unwrap(),
+        filename(if metadata.is_empty() {
+            "backup"
+        } else {
+            &metadata
+        })
+        .parse()
+        .unwrap(),
     );
     response
 }

@@ -28,6 +28,34 @@ impl Backend {
         Self(path)
     }
 
+    pub async fn create_backup(&self, plan: &crate::repository::BackupPlan) -> Result<(), Error> {
+        let connection = self.connect().await?;
+        let mut request = connection.client.backup_grain_request();
+        request.get().set_backup_id(&plan.id);
+        request.get().set_owner_id(&plan.owner_id);
+        request.get().set_grain_id(&plan.grain_id);
+        write_backup_info(&plan.info, request.get().init_info())?;
+        tokio::select! {
+            response = request.send().promise => response.map(|_| ()).map_err(|_| uncertain()),
+            _ = connection.rpc => Err(uncertain()),
+        }
+    }
+
+    async fn delete_backup(
+        &self,
+        repo: &crate::repository::Repository,
+        id: &str,
+    ) -> Result<(), Error> {
+        let connection = self.connect().await?;
+        let mut request = connection.client.delete_backup_request();
+        request.get().set_backup_id(id);
+        tokio::select! {
+            response = request.send().promise => { response.map_err(|_| uncertain())?; }
+            _ = connection.rpc => return Err(uncertain()),
+        }
+        repo.finish_backup_cleanup(id).await.map_err(Into::into)
+    }
+
     pub async fn delete_grain(
         &self,
         repo: &crate::repository::Repository,
@@ -46,8 +74,8 @@ impl Backend {
 
     /// Only retry idempotent filesystem cleanup, never account mutations. Pending
     /// records were committed atomically with logical removal and survive logout.
-    pub async fn collect_deleted_grains(self, repo: std::sync::Arc<crate::repository::Repository>) {
-        let mut changes = repo.subscribe_changes();
+    pub async fn collect_files(self, repo: std::sync::Arc<crate::repository::Repository>) {
+        let mut changes = repo.subscribe_file_changes();
         loop {
             changes.borrow_and_update();
             let mut failed = false;
@@ -59,11 +87,34 @@ impl Backend {
                 }
                 Err(_) => failed = true,
             }
+            let mut next_expiry = None;
+            match repo.backup_cleanup().await {
+                Ok((ids, expiry)) => {
+                    next_expiry = expiry;
+                    for id in ids {
+                        failed |= self.delete_backup(&repo, &id).await.is_err();
+                    }
+                }
+                Err(_) => failed = true,
+            }
             if failed {
-                eprintln!("Rust shell: grain file cleanup pending; will retry");
+                eprintln!("Rust shell: file cleanup pending; will retry");
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            } else if changes.changed().await.is_err() {
-                return;
+            } else {
+                let expiry = async {
+                    if let Some(deadline) = next_expiry {
+                        let remaining = deadline
+                            .saturating_sub(mongodb::bson::DateTime::now().timestamp_millis())
+                            .max(0) as u64;
+                        tokio::time::sleep(std::time::Duration::from_millis(remaining)).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                tokio::select! {
+                    _ = expiry => {},
+                    result = changes.changed() => { if result.is_err() { return; } },
+                }
             }
         }
     }
@@ -105,6 +156,50 @@ impl Connection {
             _ = self.rpc => Err(uncertain()),
         }
     }
+}
+
+pub(crate) fn write_backup_info(
+    info: &crate::repository::BackupInfo,
+    mut out: crate::sandstorm_capnp::grain_capnp::grain_info::Builder<'_>,
+) -> Result<(), Error> {
+    use crate::sandstorm_capnp::identity_capnp::profile::Pronouns;
+    out.set_app_id(&info.app_id);
+    out.set_app_version(info.app_version);
+    out.set_title(&info.title);
+    out.set_owner_identity_id(&info.owner_identity_id);
+    let mut users = out.init_users(info.users.len().try_into().map_err(|_| uncertain())?);
+    for (i, user) in info.users.iter().enumerate() {
+        let mut row = users.reborrow().get(i as u32);
+        row.set_identity_id(&user.identity_id);
+        let mut credentials = row
+            .reborrow()
+            .init_credential_ids(user.credentials.len().try_into().map_err(|_| uncertain())?);
+        for (i, credential) in user.credentials.iter().enumerate() {
+            credentials.set(i as u32, credential);
+        }
+        let mut profile = row.init_profile();
+        profile.set_preferred_handle(&user.handle);
+        profile.set_pronouns(match user.pronouns.as_str() {
+            "male" => Pronouns::Male,
+            "female" => Pronouns::Female,
+            "robot" => Pronouns::Robot,
+            _ => Pronouns::Neutral,
+        });
+        let mut name = profile.init_display_name();
+        name.set_default_text(&user.name);
+        let mut translations = name.init_localizations(
+            user.translations
+                .len()
+                .try_into()
+                .map_err(|_| uncertain())?,
+        );
+        for (i, (locale, text)) in user.translations.iter().enumerate() {
+            let mut translation = translations.reborrow().get(i as u32);
+            translation.set_locale(locale);
+            translation.set_text(text);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

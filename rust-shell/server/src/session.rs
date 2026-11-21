@@ -21,10 +21,11 @@ pub struct Session {
 impl From<crate::repository::Error> for Error {
     fn from(error: crate::repository::Error) -> Self {
         let status = match error {
-            crate::repository::Error::GrainUnavailable | crate::repository::Error::NotFound => {
-                StatusCode::NOT_FOUND
-            }
-            crate::repository::Error::GrainOwnerRequired
+            crate::repository::Error::BackupUnavailable
+            | crate::repository::Error::GrainUnavailable
+            | crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
+            crate::repository::Error::BackupOwnerRequired
+            | crate::repository::Error::GrainOwnerRequired
             | crate::repository::Error::AdminRequired
             | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
             crate::repository::Error::GrainNotTrashed => StatusCode::CONFLICT,
@@ -130,6 +131,44 @@ impl Session {
             backend.delete_grain(repo, &job).await?;
         }
         Ok(())
+    }
+    pub async fn prepare_backup(&self, id: &str) -> Result<String, Error> {
+        let Some(repo) = &self.repository else {
+            let value = self
+                .call("manageGrain", json!({"grainId":id,"operation":"backup"}))
+                .await?;
+            return value["id"]
+                .as_str()
+                .filter(|id| crate::backup::valid_id(id))
+                .map(str::to_owned)
+                .ok_or_else(crate::backend::uncertain);
+        };
+        let backend = self
+            .backend
+            .as_ref()
+            .ok_or_else(crate::backend::unavailable)?;
+        let plan = repo.prepare_backup(&self.token, id).await?;
+        let outcome = async {
+            backend.create_backup(&plan).await?;
+            repo.ready_backup(&self.token, &plan).await?;
+            Ok(plan.id.clone())
+        }
+        .await;
+        if outcome.is_err() {
+            let _ = repo.abandon_backup(&plan.id).await;
+        }
+        outcome
+    }
+    pub async fn backup_download(&self, id: &str, consume: bool) -> Result<String, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.backup_download(&self.token, id, consume).await?),
+            None => Ok(self
+                .call("backupDownload", json!({"id":id,"consume":consume}))
+                .await?["name"]
+                .as_str()
+                .unwrap_or("backup")
+                .into()),
+        }
     }
     pub async fn restore_grain(&self, id: &str) -> Result<(), Error> {
         match &self.repository {

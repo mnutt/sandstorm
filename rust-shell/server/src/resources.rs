@@ -75,16 +75,6 @@ pub struct GrainHandle {
     pub session: Session,
     pub grain_id: String,
 }
-impl GrainHandle {
-    async fn change(&self, operation: &str) -> Result<serde_json::Value, crate::bridge::Error> {
-        self.session
-            .call(
-                "manageGrain",
-                serde_json::json!({"grainId":self.grain_id,"operation":operation}),
-            )
-            .await
-    }
-}
 impl api::grain_handle::Server for GrainHandle {
     async fn read(
         self: Rc<Self>,
@@ -177,12 +167,8 @@ impl api::grain_handle::Server for GrainHandle {
         _: api::grain_handle::PrepareBackupParams,
         mut results: api::grain_handle::PrepareBackupResults,
     ) -> capnp::Result<()> {
-        match self.change("backup").await {
-            Ok(value) => {
-                let id = value["id"]
-                    .as_str()
-                    .filter(|id| crate::backup::valid_id(id))
-                    .ok_or_else(|| capnp::Error::failed("Invalid backup ID".into()))?;
+        match self.session.prepare_backup(&self.grain_id).await {
+            Ok(id) => {
                 results
                     .get()
                     .init_result()
