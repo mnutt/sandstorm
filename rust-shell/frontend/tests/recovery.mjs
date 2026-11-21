@@ -77,6 +77,27 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await page.locator('.app-tile[href^="/apps/"]').first().waitFor();
     await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; db.userActions.updateMany({userId:account},{$set:{appTitle:{defaultText:'Updated while Meteor stopped'}}})`);
     await page.locator('.app-tile').filter({hasText:'Updated while Meteor stopped'}).first().waitFor();
+    // Ordinary notification mutations must also work without the bridge.
+    await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; db.notifications.insertMany([
+      {_id:'native-read-gate',text:{defaultText:'Native read test'},userId:account,grainId:${JSON.stringify(grainId)},isUnread:true,timestamp:new Date()},
+      {_id:'native-dismiss-gate',userId:account,text:{defaultText:'Native dismiss test'},isUnread:true,timestamp:new Date()},
+      {_id:'native-foreign-gate',userId:'other-test-account',isUnread:true,timestamp:new Date()}
+    ])`);
+    await page.goto(origin+'/notifications');
+    await page.getByText('Native read test',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Mark all as read',exact:true}).click();
+    await expect(page.locator('.notification-item [aria-label="Unread"]')).toHaveCount(0);
+    await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; if(db.notifications.countDocuments({userId:account,isUnread:true})!==0 || !db.notifications.findOne({_id:'native-foreign-gate'}).isUnread) throw new Error('Mark-all crossed account scope'); db.notifications.updateOne({_id:'native-read-gate'},{$set:{isUnread:true}})`);
+    const readRow = page.locator('.notification-item').filter({hasText:'Native read test'});
+    await readRow.getByLabel('Unread',{exact:true}).waitFor();
+    await readRow.getByRole('link').dispatchEvent('auxclick',{button:1});
+    await expect(readRow.getByLabel('Unread',{exact:true})).toHaveCount(0);
+    await mongo(directory, `if(db.notifications.findOne({_id:'native-read-gate'}).isUnread) throw new Error('Click did not mark notification read')`);
+    await page.goto(origin+'/notifications');
+    await page.locator('.notification-item').filter({hasText:'Native dismiss test'}).getByRole('button',{name:'Dismiss Notification',exact:true}).click();
+    await expect(page.getByText('Native dismiss test',{exact:true})).toHaveCount(0);
+    await mongo(directory, `if(db.notifications.findOne({_id:'native-dismiss-gate'})) throw new Error('Dismiss did not persist')`);
+    console.log('Verified Meteor stopped: account-scoped mark-all, individual read, ordinary dismiss');
     // Native profile reads and writes must remain usable with Meteor stopped.
     await page.goto(origin + '/account');
     await expect(page.getByLabel('Display name', {exact:true})).toHaveValue(/Alice/);

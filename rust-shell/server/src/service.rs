@@ -477,7 +477,7 @@ impl shell::Server for Shell {
         mut results: shell::MarkAllReadResults,
     ) -> capnp::Result<()> {
         let outcome = match self.session.as_ref() {
-            Some(session) => session.call("read", serde_json::json!({})).await,
+            Some(session) => session.mark_all_notifications_read().await,
             None => Err((
                 axum::http::StatusCode::UNAUTHORIZED,
                 "Sign in to update notifications".into(),

@@ -20,6 +20,8 @@ pub struct Session {
 impl From<crate::repository::Error> for Error {
     fn from(error: crate::repository::Error) -> Self {
         let status = match error {
+            crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
+            crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
             crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
             crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
             crate::repository::Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -46,6 +48,29 @@ impl Session {
             Some(repo) => Ok(repo.session(&self.token).await?),
             None => self.read("session", json!({})).await,
         }
+    }
+    pub async fn mark_notification_read(&self, key: &str) -> Result<(), Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.mark_notification_read(&self.token, key).await?),
+            None => self.call("read", json!({"key":key})).await.map(|_| ()),
+        }
+    }
+    pub async fn mark_all_notifications_read(&self) -> Result<(), Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.mark_all_notifications_read(&self.token).await?),
+            None => self.call("read", json!({})).await.map(|_| ()),
+        }
+    }
+    pub async fn dismiss_notification(&self, key: &str) -> Result<(), Error> {
+        if let Some(repo) = &self.repository {
+            match repo.dismiss_notification(&self.token, key).await? {
+                crate::repository::Dismissal::Dismissed => return Ok(()),
+                // Leave the record untouched until its existing owner performs
+                // capability or package cleanup. This is not an outage fallback.
+                crate::repository::Dismissal::NeedsBackendCleanup => {}
+            }
+        }
+        self.call("dismiss", json!({"id":key})).await.map(|_| ())
     }
     pub async fn profile(&self) -> Result<Profile, Error> {
         match &self.repository {

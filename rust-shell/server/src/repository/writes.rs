@@ -29,7 +29,7 @@ impl Repository {
                 .collection::<Document>("rustShellLinkedSessions")
                 .find_one_and_update(
                     doc! {"_id":hash(token),"expires":{"$gt":DateTime::now().timestamp_millis()}},
-                    doc! {"$currentDate":{"lastNativeWrite":true}},
+                    doc! {"$inc":{"writeRevision":1}},
                 )
                 .return_document(ReturnDocument::After)
                 .session(&mut transaction)
@@ -63,9 +63,22 @@ impl Repository {
     pub(super) async fn commit_write(
         &self,
         transaction: &mut ClientSession,
-        expires: i64,
+        account: &Account,
     ) -> Result<(), Error> {
-        if expires <= DateTime::now().timestamp_millis() {
+        // Even writes to other collections must serialize against changes to
+        // account authority. Counters guarantee a real write even within the same
+        // millisecond. A concurrent revoke/suspension causes a write
+        // conflict here and rolls back the whole transaction.
+        self.db
+            .collection::<Document>("users")
+            .update_one(
+                doc! {"_id":&account.account_id},
+                doc! {"$inc":{"rustShellWriteRevision":1}},
+            )
+            .session(&mut *transaction)
+            .await
+            .map_err(|_| unavailable())?;
+        if account.expires <= DateTime::now().timestamp_millis() {
             let _ = transaction.abort_transaction().await;
             return Err(denied());
         }

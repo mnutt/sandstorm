@@ -308,6 +308,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
     exercise_profiles(&repo, &session).await;
+    exercise_notifications(&repo, &session).await;
     assert!(session.logout().await.is_ok());
     assert_eq!(
         repo.session(&cookie).await.unwrap_err(),
@@ -503,4 +504,155 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     // Restore the fixture for the caller's durable logout check.
     users.update_one(doc!{"_id":"alice"},doc!{"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
     repo.revoke(&bob_token).await.unwrap();
+}
+
+async fn exercise_notifications(repo: &Repository, session: &crate::session::Session) {
+    let notices = repo.db.collection::<Document>("notifications");
+    notices
+        .insert_many([
+            doc! {"_id":"native-read","userId":"alice","isUnread":true,"timestamp":DateTime::now()},
+            doc! {"_id":"native-dismiss","userId":"alice","isUnread":true},
+            doc! {"_id":"foreign-notice","userId":"profile-bob","isUnread":true},
+            doc! {"_id":"package-cleanup","userId":"alice","appUpdates":{}},
+            doc! {"_id":"ongoing-cleanup","userId":"alice","ongoing":"backend-capability"},
+        ])
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.mark_notification_read(&session.token, "").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(notices
+        .find_one(doc! {"_id":"native-read"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("isUnread")
+        .unwrap());
+    session
+        .mark_notification_read("foreign-notice")
+        .await
+        .unwrap();
+    session
+        .mark_notification_read("missing-notice")
+        .await
+        .unwrap();
+    assert!(notices
+        .find_one(doc! {"_id":"foreign-notice"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("isUnread")
+        .unwrap());
+    let before = session.snapshot().await.unwrap();
+    session.mark_notification_read("native-read").await.unwrap();
+    let after = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.watch(&before.version, Pages::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        !after
+            .entries
+            .iter()
+            .find(|n| n.key == "native-read")
+            .unwrap()
+            .unread
+    );
+    assert_eq!(
+        repo.dismiss_notification(&session.token, "foreign-notice")
+            .await
+            .unwrap_err(),
+        Error::Forbidden
+    );
+    assert_eq!(
+        repo.dismiss_notification(&session.token, "missing-notice")
+            .await
+            .unwrap_err(),
+        Error::NotFound
+    );
+    session
+        .dismiss_notification("native-dismiss")
+        .await
+        .unwrap();
+    assert!(notices
+        .find_one(doc! {"_id":"native-dismiss"})
+        .await
+        .unwrap()
+        .is_none());
+    for key in ["package-cleanup", "ongoing-cleanup"] {
+        assert_eq!(
+            repo.dismiss_notification(&session.token, key)
+                .await
+                .unwrap(),
+            Dismissal::NeedsBackendCleanup
+        );
+        // A missing bridge must not turn cleanup into a bare database deletion.
+        assert!(session.dismiss_notification(key).await.is_err());
+        assert!(notices.find_one(doc! {"_id":key}).await.unwrap().is_some());
+    }
+    notices
+        .insert_many(
+            (0..105)
+                .map(|i| doc! {"_id":format!("page-notice-{i}"),"userId":"alice","isUnread":true}),
+        )
+        .await
+        .unwrap();
+    session.mark_all_notifications_read().await.unwrap();
+    assert_eq!(
+        notices
+            .count_documents(doc! {"userId":"alice","isUnread":true})
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(notices
+        .find_one(doc! {"_id":"foreign-notice"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("isUnread")
+        .unwrap());
+    // Notification writes must conflict with revocation, even though the user
+    // document is not the mutation's primary target.
+    let (mut transaction, account) = repo.begin_write(&session.token).await.unwrap();
+    notices
+        .update_one(doc! {"_id":"native-read"}, doc! {"$set":{"isUnread":true}})
+        .session(&mut transaction)
+        .await
+        .unwrap();
+    let users = repo.db.collection::<Document>("users");
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.commit_write(&mut transaction, &account).await.is_err());
+    let _ = transaction.abort_transaction().await;
+    assert!(!notices
+        .find_one(doc! {"_id":"native-read"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("isUnread")
+        .unwrap());
+    assert!(matches!(
+        repo.mark_notification_read(&session.token, "native-read")
+            .await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        repo.mark_all_notifications_read(&session.token).await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        repo.dismiss_notification(&session.token, "native-read")
+            .await,
+        Err(Error::Unauthorized)
+    ));
+    users.update_one(doc!{"_id":"alice"},doc!{"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
 }
