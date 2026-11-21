@@ -62,6 +62,7 @@ protected:
 
 private:
   kj::Promise<void> backupGrainImpl(BackupGrainContext context);
+  kj::Promise<void> restoreGrainImpl(RestoreGrainContext context);
 
   kj::Promise<void> stopGrain(kj::String grainId);
 
@@ -112,6 +113,7 @@ private:
 
   // Destroy pending RPC work before the maps referenced by its cleanup guards.
   std::map<std::string, kj::ForkedPromise<void>> backups;
+  std::map<std::string, kj::ForkedPromise<void>> restores;
   kj::TaskSet tasks;
 
   class PackageUploadStreamImpl;

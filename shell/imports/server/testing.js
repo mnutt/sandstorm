@@ -76,6 +76,8 @@ import { SandstormAutoupdateApps } from "/imports/sandstorm-autoupdate-apps/auto
 import { isTesting } from "/imports/shared/testing";
 import Crypto from "crypto";
 import { EventEmitter } from "events";
+import Fs from "node:fs/promises";
+import Assert from "node:assert/strict";
 
 const rustGrainTestSessions = new Map();
 const rustNativePowerboxTests = new Map();
@@ -302,6 +304,55 @@ function makeTransferRequest(statusOrError, onEnd) {
 
 if(isTesting) {
   Meteor.methods({
+    async testBackupRestoreLifecycle(grainId) {
+      const grain = await globalDb.collections.grains.findOneAsync({_id: grainId, userId: this.userId});
+      Assert.ok(grain, "test needs an owned grain");
+      const backend = globalThis.globalBackend.cap();
+      const archive = Random.id();
+      const restored = Random.id();
+      const directory = `/var/sandstorm/grains/${restored}`;
+      try {
+        for (const invalid of ["", "../escape", "abcdefgh/other"]) {
+          await Assert.rejects(backend.restoreGrain(invalid, this.userId, restored));
+          await Assert.rejects(backend.restoreGrain(archive, this.userId, invalid));
+          await Assert.rejects(backend.uploadBackup(invalid));
+        }
+
+        const stream = backend.uploadBackup(archive).stream;
+        try {
+          await stream.write(Buffer.from("not a zip archive"));
+          await stream.done();
+        } finally { stream.close(); }
+        await Assert.rejects(backend.restoreGrain(archive, this.userId, restored));
+        await Assert.rejects(Fs.stat(directory), {code: "ENOENT"});
+
+        // A failed mkdir must never install rollback for someone else's files.
+        await Fs.mkdir(directory);
+        await Fs.writeFile(`${directory}/sentinel`, "keep me");
+        await Assert.rejects(backend.restoreGrain(archive, this.userId, restored));
+        Assert.equal(await Fs.readFile(`${directory}/sentinel`, "utf8"), "keep me");
+        await backend.deleteGrain(this.userId, restored);
+        await backend.deleteBackup(archive);
+
+        await backend.backupGrain(archive, this.userId, grainId, {
+          appId: grain.appId, appVersion: grain.appVersion, title: "Restore lifecycle test",
+        });
+        const result = await backend.restoreGrain(archive, this.userId, restored);
+        Assert.equal(result.info.title, "Restore lifecycle test");
+        Assert.ok((await Fs.stat(`${directory}/sandbox`)).isDirectory());
+        await backend.deleteGrain(this.userId, restored);
+
+        // Issue cleanup before extraction finishes; both calls must settle and
+        // no late extraction may recreate the deleted directory.
+        const restoring = backend.restoreGrain(archive, this.userId, restored);
+        await Promise.all([restoring, backend.deleteGrain(this.userId, restored)]);
+        await Assert.rejects(Fs.stat(directory), {code: "ENOENT"});
+        return true;
+      } finally {
+        await backend.deleteGrain(this.userId, restored);
+        await backend.deleteBackup(archive);
+      }
+    },
     async runDueJobsAt(whenMillis) {
       await runDueJobs(new Date(whenMillis));
     },
