@@ -965,6 +965,15 @@ streaming, and cleanup no longer use the Meteor bridge. Legacy backup/restore
 methods remain for the main shell; the former Rust-specific bridge helpers are
 removed. Retired native file tokens are still rejected by legacy bearer endpoints.
 
+Native backup upload and restore are not exposed yet. The shared backend now
+validates backup/restore path IDs, removes partial grain directories on extraction
+failure, and waits for the extractor to exit successfully before returning
+metadata. Extraction stays tracked after caller disconnection; grain deletion
+waits for it to finish. Rollback only owns a newly created directory, so a failed
+restore cannot remove an existing grain. The isolated `tests/backend-restore.js`
+gate covers invalid IDs, malformed archives, existing-directory preservation,
+successful extraction, and deletion during restore.
+
 Owned grains have a native **Restart app** toolbar control that acts immediately,
 matching the legacy shell.
 `GrainHandle.restart()` uses the same owner check and session-preserving shutdown
