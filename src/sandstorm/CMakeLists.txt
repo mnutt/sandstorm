@@ -11,6 +11,7 @@ set(_sandstorm_schema_relative_paths
   appid-replacements-test.capnp
   appid-replacements.capnp
   backend.capnp
+  tls.capnp
   bridge-proxy.capnp
   control-socket.capnp
   email-impl.capnp

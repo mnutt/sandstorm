@@ -23,6 +23,7 @@ import { ServiceConfiguration } from "meteor/service-configuration";
 
 import Fs from "fs";
 import Crypto from "crypto";
+import { createSecureContext } from "tls";
 import { writeHeapSnapshot } from "v8";
 import { SANDSTORM_LOGDIR } from "/imports/server/constants";
 import { clearAdminToken, checkAuthAsync, tokenIsValid, tokenIsSetupSessionAsync } from "/imports/server/auth";
@@ -426,6 +427,19 @@ Meteor.methods({
     if (globalThis.currentTlsKeysCallback) {
       // Validate by calling setKeys() directly.
       await globalThis.currentTlsKeysCallback.setKeys(keys.key, keys.certChain);
+    } else {
+      // Native key publication has no Meteor callback. Validate before persisting,
+      // including key/certificate agreement and encrypted private keys.
+      try {
+        if (!keys.key.trim() || !keys.certChain.trim()) throw new Error("Missing TLS keys");
+        createSecureContext({
+          key: keys.key,
+          cert: keys.certChain,
+          passphrase: process.env.SANDSTORM_PRIVATE_KEY_PASSWORD,
+        });
+      } catch (_) {
+        throw new Meteor.Error(400, "Invalid TLS private key or certificate chain.");
+      }
     }
 
     await globalDb.collections.settings.upsertAsync({ _id: "tlsKeys" }, { $set: { value: keys } });

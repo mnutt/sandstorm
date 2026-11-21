@@ -19,6 +19,7 @@
 
 #include <kj/compat/http.h>
 #include <sandstorm/backend.capnp.h>
+#include <sandstorm/tls.capnp.h>
 #include <kj/compat/url.h>
 #include <map>
 #include <kj/compat/tls.h>
@@ -207,6 +208,7 @@ public:
   void unsetKeys();
 
   kj::Promise<void> subscribeKeys(GatewayRouter::Client gatewayRouter);
+  kj::Promise<void> subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer);
 
 private:
   struct RefcountedTlsContext: public kj::Refcounted {
@@ -240,6 +242,7 @@ private:
 
   void taskFailed(kj::Exception&& exception) override;
 
+  kj::Promise<void> watchKeys(TlsKeySource::Client source, kj::String version);
   class TlsKeyCallbackImpl;
 };
 

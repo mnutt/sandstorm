@@ -15,6 +15,7 @@
 // limitations under the License.
 
 #include "gateway.h"
+#include <capnp/rpc-twoparty.h>
 #include <kj/compat/url.h>
 #include <kj/debug.h>
 #include <kj/encoding.h>
@@ -1018,6 +1019,39 @@ kj::Promise<void> GatewayTlsManager::subscribeKeys(GatewayRouter::Client gateway
     } else {
       return kj::mv(exception);
     }
+  });
+}
+
+kj::Promise<void> GatewayTlsManager::watchKeys(TlsKeySource::Client source, kj::String version) {
+  auto request = source.watchRequest();
+  request.setAfter(version);
+  return request.send().then([this, source = kj::mv(source)](auto response) mutable {
+    // An invalid replacement must not discard a working context. Skip that version
+    // until the setting changes; do not log key material in parser exceptions.
+    auto error = kj::runCatchingExceptions([&]() {
+      if (response.getKey().size() == 0) {
+        unsetKeys();
+      } else {
+        setKeys(response.getKey(), response.getCertChain());
+      }
+    });
+    if (error != nullptr) KJ_LOG(ERROR, "Invalid TLS settings; retaining previous keys");
+    return watchKeys(kj::mv(source), kj::str(response.getVersion()));
+  });
+}
+
+kj::Promise<void> GatewayTlsManager::subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer) {
+  return source.connect().then([this](kj::Own<kj::AsyncIoStream> stream) {
+    auto client = kj::heap<capnp::TwoPartyClient>(*stream);
+    auto keys = client->bootstrap().castAs<TlsKeySource>();
+    return watchKeys(kj::mv(keys), kj::str(""))
+        .attach(kj::mv(stream), kj::mv(client));
+  }).catch_([this, &source, &timer](kj::Exception&&) {
+    // Startup ordering, database outages and Rust restarts are all recoverable.
+    // Retain the last context while disconnected; only an explicit removal clears it.
+    return timer.afterDelay(kj::SECONDS).then([this, &source, &timer]() {
+      return subscribeKeys(source, timer);
+    });
   });
 }
 

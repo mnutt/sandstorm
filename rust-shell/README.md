@@ -30,9 +30,11 @@ With Meteor unavailable an already authenticated browser can reload and read liv
 grain/app lists, edit profiles, and upload/display avatars. Opening grains, other
 mutations, provider sign-in, credential settings, and app static-host images still
 use existing Sandstorm services.
-On cold startup, gateway HTTPS listeners still wait for Meteor to publish the
-`tlsKeys` setting through `subscribeTlsKeys`. That startup dependency remains
-even though these operations work after Meteor is stopped.
+When the Rust shell is enabled, gateway HTTPS startup reads persisted `tlsKeys`
+through Rust's private local RPC source, independently of Meteor. The source uses
+the shared Mongo change stream for certificate replacement/removal. Database or
+Rust outages retain the gateway's last working keys; explicit removal clears them.
+Installations without the Rust shell continue using Meteor's key subscription.
 
 `make -C rust-shell test-mongo` starts a disposable single-node Mongo replica set
 using the bundled `mongod7`. It exercises reads, live updates, account isolation,
@@ -159,7 +161,10 @@ with the new port, so the existing hostname certificate covers it.
 **TLS terminates in Sandstorm's gateway.** Both HTTPS listeners share the existing
 `GatewayTlsManager`, including its live certificate-update subscription. Existing
 Sandcats/ACME renewal remains the sole owner of certificate acquisition and
-renewal. Rust never receives certificate keys and has no separate ACME client.
+renewal. Rust reads the persisted keys and supplies them only through the mode-0600
+`/var/sandstorm/socket/rust-shell-tls` RPC socket; no HTTP or browser capability
+exposes them. Rust has no separate ACME client. The gateway reconnects after Rust
+restarts and rejects malformed replacements without discarding its working context.
 There is no plaintext fallback on the secondary port. WebSockets use `wss:`.
 
 The gateway proxies HTTP and WebSockets to a mode-0600 Unix socket at
@@ -969,7 +974,10 @@ The gate checks that the HttpOnly login cookie survives, old grain iframes close
 and the grain route offers an explicit **Reopen grain** after recovery. Reopening
 gets a fresh lease. A real Meteor rename must reach the existing Rust browser's
 title and grain-list subscriptions, and reloading must reopen without signing in
-again. The test also exercises persisted TLS keys through both restarts.
+again. With Meteor suspended, the test restarts the gateway with no cached keys,
+restarts Rust, rotates the certificate on both HTTPS listeners, removes it, and restores it.
+Admin certificate uploads are validated before persistence even without a Meteor
+gateway callback, using the configured private-key password when present.
 
 The installed recovery gate passed against the fast bundle. This is a same-bundle
 update smoke test, not a cross-version database migration test or a live-server
@@ -1144,7 +1152,7 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | C++ fixture capabilities | In-memory counters/streams; optional local socket | Separate C++ fixture; Rust owns connections | Three-language integration tests; unset fixture socket |
 | Real notifications | Existing Meteor authentication and Mongo | Meteor bridge; Rust projection | Bridge/browser auth tests; disable secondary listener |
 | Accounts, packages, sharing, Powerbox | Existing authority and storage | Existing shell/backend | Unchanged; baseline suite not rerun |
-| HTTPS and certificate renewal | Existing TLS key subscription | Existing gateway and shell; secondary listener shares keys | HTTPS/WSS proxy test; deployment validation still required |
+| HTTPS and certificate renewal | Native private TLS key source; existing issuance/renewal | Shared gateway TLS context; Mongo change stream | Installed gateway restart, rotation, removal/restoration with Meteor suspended |
 | Rust process lifecycle | Optional config, packaged executable and private Unix socket | Existing Sandstorm monitor | Config tests; remove secondary-port config to disable |
 | Grain menu | Account-owned grains and recipient token metadata | Meteor projection; Rust/Svelte display | Mongo/browser tests; disable secondary listener |
 | Grain UI sessions | Meteor account and permission checks; existing session records | Meteor creates/revokes; Rust owns lease lifetime; gateway serves frames | Real test-app and Rust/browser lifecycle tests |

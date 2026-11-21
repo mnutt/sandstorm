@@ -2794,6 +2794,7 @@ private:
       kj::CapabilityStreamNetworkAddress shellSmtpAddr(*io.provider, *shellSmptConn);
 
       // Keep the proxy and its upstream address alive longer than the TLS manager's tasks.
+      kj::Own<kj::NetworkAddress> tlsAddress;
       kj::Own<kj::NetworkAddress> rustAddress;
       kj::Own<kj::HttpClient> rustClient;
       kj::Own<kj::HttpService> rustService;
@@ -2810,8 +2811,16 @@ private:
       GatewayTlsManager tlsManager(server, shellSmtpAddr, config.privateKeyPassword
           .map([](const kj::String& str) -> kj::StringPtr { return str; }));
 
+      kj::Promise<void> keys = kj::NEVER_DONE;
+      if (config.rustShellPort != nullptr) {
+        tlsAddress = io.provider->getNetwork().parseAddress(
+            "unix:/var/sandstorm/socket/rust-shell-tls").wait(io.waitScope);
+        keys = tlsManager.subscribeKeys(*tlsAddress, io.provider->getTimer());
+      } else {
+        keys = tlsManager.subscribeKeys(kj::mv(router));
+      }
       kj::Promise<void> promises = service.cleanupLoop()
-          .exclusiveJoin(tlsManager.subscribeKeys(kj::mv(router)))
+          .exclusiveJoin(kj::mv(keys))
           .exclusiveJoin(backendClient.onDisconnect().then([]() {
             // We aren't set up to reconnect when the backend process dies, so abort instead (the
             // server monitor will then restart the gateway).
@@ -2883,6 +2892,11 @@ private:
         KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust shell socket");
       }
       KJ_SYSCALL(setenv("RUST_SHELL_SOCKET", socket, true));
+      const char* tlsSocket = "/var/sandstorm/socket/rust-shell-tls";
+      if (unlink(tlsSocket) < 0) {
+        KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust TLS socket");
+      }
+      KJ_SYSCALL(setenv("RUST_SHELL_TLS_SOCKET", tlsSocket, true));
       auto origin = rustShellOrigin(config);
       KJ_SYSCALL(setenv("RUST_SHELL_ORIGIN", origin.cStr(), true));
       KJ_IF_MAYBE(port, config.rustShellDevPort) {
@@ -2918,6 +2932,11 @@ private:
       clearSignalMask();
 
       setupShellEnvironment(config);
+      KJ_IF_MAYBE(password, config.privateKeyPassword) {
+        KJ_SYSCALL(setenv("SANDSTORM_PRIVATE_KEY_PASSWORD", password->cStr(), true));
+      } else {
+        KJ_SYSCALL(unsetenv("SANDSTORM_PRIVATE_KEY_PASSWORD"));
+      }
 
       if (config.rustShellPort != nullptr) {
         const char* bridgeSocket = "/var/sandstorm/socket/rust-shell-bridge";

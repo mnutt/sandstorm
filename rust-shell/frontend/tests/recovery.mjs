@@ -6,6 +6,7 @@ import {readFile, appendFile, realpath, readdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {createHash, X509Certificate} from 'node:crypto';
+import {connect as connectTls} from 'node:tls';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
 const mainOrigin = 'https://local.sandstorm.io:9443';
@@ -25,7 +26,7 @@ export async function prepareRecovery(directory) {
 }
 // Select by ancestry under this installation's supervisor. Sandstorm's user
 // namespace may prevent /proc/<pid>/root inspection even for its owning user.
-async function meteorProcess(directory) {
+async function isolatedProcess(directory, kind = 'meteor') {
   const supervisor = Number((await readFile(join(directory, 'var/pid/sandstorm.pid'), 'utf8')).trim());
   assert.ok(Number.isSafeInteger(supervisor) && supervisor > 1);
   const processes = new Map();
@@ -34,17 +35,19 @@ async function meteorProcess(directory) {
     try {
       const status = await readFile(`/proc/${name}/status`, 'utf8');
       const args = (await readFile(`/proc/${name}/cmdline`, 'utf8')).split('\0');
-      processes.set(Number(name), {parent:Number(status.match(/^PPid:\s+(\d+)/m)?.[1]), args});
+      processes.set(Number(name), {parent:Number(status.match(/^PPid:\s+(\d+)/m)?.[1]), args, name:status.match(/^Name:\s+(.+)/m)?.[1]});
     } catch { /* Process exited or belongs to another user. */ }
   }
   const matches = [];
-  for (const [pid, {args}] of processes) {
-    if (!args.includes('sandstorm-main.js')) continue;
+  for (const [pid, {args, name}] of processes) {
+    const matchesKind = kind === 'meteor' ? args.includes('sandstorm-main.js')
+      : kind === 'gateway' ? name?.endsWith('/gtway') : args.includes('/bin/sandstorm-rust-shell');
+    if (!matchesKind) continue;
     let parent = processes.get(pid)?.parent;
     while (parent > 1 && parent !== supervisor) parent = processes.get(parent)?.parent;
     if (parent === supervisor) matches.push(pid);
   }
-  assert.equal(matches.length, 1, 'one Meteor descendant of the isolated supervisor');
+  assert.equal(matches.length, 1, `one ${kind} descendant of the isolated supervisor`);
   return matches[0];
 }
 
@@ -59,15 +62,65 @@ function mongo(directory, script) {
   });
 }
 
+function certificate(port) {
+  return new Promise((resolve, reject) => {
+    const socket = connectTls({host:'127.0.0.1', port, servername:'local.sandstorm.io', rejectUnauthorized:false});
+    socket.setTimeout(2000, () => socket.destroy(new Error('TLS probe timed out')));
+    socket.once('error', reject);
+    socket.once('secureConnect', () => {
+      resolve(socket.getPeerCertificate().fingerprint256);
+      socket.destroy();
+    });
+  });
+}
+
+async function nativeTls(directory, context) {
+  const original = {key:await readFile(join(directory,'recovery-key.pem'),'utf8'),
+    certChain:await readFile(join(directory,'recovery-cert.pem'),'utf8')};
+  const fingerprint = new X509Certificate(original.certChain).fingerprint256;
+  // A freshly started gateway has no cached keys. Meteor remains SIGSTOP'ed.
+  process.kill(await isolatedProcess(directory, 'gateway'), 'SIGKILL');
+  const check = expected => expect.poll(async () => {
+    try { return await certificate(9444); } catch { return ''; }
+  }, {timeout:30000, intervals:[250,500]}).toBe(expected);
+  await check(fingerprint);
+  assert.equal((await context.request.get(origin + '/')).status(), 200);
+  // Existing TLS survives a source restart; rotation below proves reconnection.
+  process.kill(await isolatedProcess(directory, 'rust'), 'SIGKILL');
+  assert.equal(await certificate(9444), fingerprint);
+  await expect.poll(async () => {
+    try { return (await context.request.get(origin + '/', {timeout:2000})).status(); } catch { return 0; }
+  }, {timeout:30000,intervals:[250,500]}).toBe(200);
+  const rotatedPath = join(directory,'recovery-rotated.pem');
+  await exec('openssl',['req','-new','-x509','-key',join(directory,'recovery-key.pem'),
+    '-days','1','-subj','/CN=local.sandstorm.io','-set_serial','12345',
+    '-addext','subjectAltName=DNS:local.sandstorm.io,DNS:*.local.sandstorm.io','-out',rotatedPath]);
+  const rotated = await readFile(rotatedPath,'utf8');
+  try {
+    await mongo(directory, `db.settings.updateOne({_id:'tlsKeys'},{$set:{value:${JSON.stringify({...original,certChain:rotated})}}})`);
+    await check(new X509Certificate(rotated).fingerprint256);
+    assert.equal(await certificate(9443), new X509Certificate(rotated).fingerprint256);
+    // Explicit deletion clears keys; restoring the setting resumes TLS.
+    await mongo(directory, "db.settings.deleteOne({_id:'tlsKeys'})");
+    await expect.poll(async () => { try {await certificate(9444); return true;} catch {return false;} },
+      {timeout:15000,intervals:[250,500]}).toBe(false);
+  } finally {
+    await mongo(directory, `db.settings.updateOne({_id:'tlsKeys'},{$set:{value:${JSON.stringify(original)}}},{upsert:true})`);
+    await check(fingerprint);
+  }
+  console.log('Verified Meteor stopped: fresh gateway HTTPS, Rust restart, certificate rotation on both ports, removal and restoration');
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   // Discard open-grain restoration: opening apps is a later migration slice.
   await page.evaluate(() => sessionStorage.clear());
   await page.goto(origin + '/grains');
   await page.locator('.grain-name').first().waitFor();
-  const pid = await meteorProcess(directory);
+  const pid = await isolatedProcess(directory);
   process.kill(pid, 'SIGSTOP');
   try {
+    await nativeTls(directory, context);
     await page.reload();
     await page.locator('.grain-name').first().waitFor({timeout:30000});
     assert.equal((await context.request.get(origin + '/auth/session')).status(), 200);
@@ -202,6 +255,14 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await legacy.goto(mainOrigin);
     await legacy.waitForFunction(()=>globalThis.Meteor?.loginWithToken);
     await legacy.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,error=>error?reject(error):resolve())),meteorToken);
+    for (const bad of [{key:'invalid',certChain:'invalid'}, {key:'',certChain:''}]) {
+      assert.equal(await legacy.evaluate(async keys => {
+        try { await Meteor.callAsync('setTlsKeys',null,keys); return 'accepted'; }
+        catch (error) { return error.error; }
+      }, bad), 400, 'invalid uploaded keys rejected before persistence');
+    }
+    await legacy.evaluate(keys => Meteor.callAsync('setTlsKeys',null,keys), keys);
+
     for (const action of ['restart','update']) {
       const previous=await page.locator('iframe').getAttribute('src');
       await control(...(action==='update'?['update',bundle]:['restart']));

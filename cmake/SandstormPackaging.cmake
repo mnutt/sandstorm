@@ -198,7 +198,7 @@ function(sandstorm_add_packaging_targets)
         --manifest-path "${_rust_shell_dir}/Cargo.toml"
       COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_stamp}"
       WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
-      DEPENDS ${_rust_sources}
+      DEPENDS ${_rust_sources} "${PROJECT_SOURCE_DIR}/src/sandstorm/tls.capnp"
         "${_rust_shell_dir}/Cargo.toml" "${_rust_shell_dir}/Cargo.lock"
         "${_rust_shell_dir}/frontend/package.json" "${_rust_shell_dir}/frontend/package-lock.json"
         "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/vite.config.ts"
