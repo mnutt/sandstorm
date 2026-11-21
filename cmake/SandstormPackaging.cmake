@@ -186,19 +186,27 @@ function(sandstorm_add_packaging_targets)
     find_program(SANDSTORM_NPM_EXECUTABLE npm REQUIRED)
     set(_rust_shell_dir "${PROJECT_SOURCE_DIR}/rust-shell")
     set(_rust_stamp "${CMAKE_BINARY_DIR}/rust-shell.stamp")
+    set(_rust_dependencies "${_rust_shell_dir}/frontend/node_modules/.sandstorm-dependencies.stamp")
+    add_custom_command(OUTPUT "${_rust_dependencies}"
+      COMMAND "${SANDSTORM_NPM_EXECUTABLE}" ci --ignore-scripts
+      COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_dependencies}"
+      WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
+      DEPENDS "${_rust_shell_dir}/frontend/package.json"
+        "${_rust_shell_dir}/frontend/package-lock.json"
+      COMMENT "Installing Rust shell frontend dependencies" VERBATIM)
     file(GLOB_RECURSE _rust_sources CONFIGURE_DEPENDS
       "${_rust_shell_dir}/server/*" "${_rust_shell_dir}/schema/*"
       "${_rust_shell_dir}/frontend/src/*.ts" "${_rust_shell_dir}/frontend/src/*.svelte"
       "${_rust_shell_dir}/frontend/src/*.css" "${_rust_shell_dir}/frontend/public/*")
     list(FILTER _rust_sources EXCLUDE REGEX "/generated/")
     add_custom_command(OUTPUT "${_rust_stamp}"
-      COMMAND "${SANDSTORM_NPM_EXECUTABLE}" ci --ignore-scripts
       COMMAND "${SANDSTORM_NPM_EXECUTABLE}" run build
       COMMAND "${SANDSTORM_CARGO_EXECUTABLE}" build --locked --release
         --manifest-path "${_rust_shell_dir}/Cargo.toml"
       COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_stamp}"
       WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
-      DEPENDS ${_rust_sources} "${PROJECT_SOURCE_DIR}/src/sandstorm/tls.capnp"
+      DEPENDS ${_rust_sources} "${_rust_dependencies}"
+        "${PROJECT_SOURCE_DIR}/src/sandstorm/tls.capnp"
         "${_rust_shell_dir}/Cargo.toml" "${_rust_shell_dir}/Cargo.lock"
         "${_rust_shell_dir}/frontend/package.json" "${_rust_shell_dir}/frontend/package-lock.json"
         "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/vite.config.ts"

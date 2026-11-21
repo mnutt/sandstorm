@@ -22,7 +22,7 @@ test('HTTPS dev proxy preserves RPC, strips credentials, and hot-reloads Svelte 
     await writeFile(join(fixture,'main.ts'),"import { mount } from 'svelte'; import Counter from './Counter.svelte'; mount(Counter,{target:document.getElementById('app')!});");
     const component = color => `<script>let count = $state(0);</script><button onclick={() => count++}>Count {count}</button><style>button {color:${color}}</style>`;
     await writeFile(join(fixture,'Counter.svelte'),component('rgb(255, 0, 0)'));
-    vite = await createServer({root,configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port:await availablePort()},
+    vite = await createServer({root,cacheDir:join(directory,'vite'),configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port:await availablePort(),fs:{allow:[root,join(directory,'vite')]}},
       plugins:[{name:'proxy-test',configureServer(server) { server.middlewares.use((req,res,next)=> {
         if (req.url === '/src/proxy-headers') { receivedHeaders=req.headers;res.end('headers checked');return; }
         next();
@@ -94,7 +94,7 @@ test('HTTPS dev proxy preserves RPC, strips credentials, and hot-reloads Svelte 
     assert.equal((await page.request.get(proxy.origin+'/apps')).status(),503);
     assert.equal((await page.request.get(proxy.origin+'/auth/session')).status(),200);
     const recovered = page.waitForEvent('framenavigated',frame=>frame===page.mainFrame());
-    vite=await createServer({root,configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port}});
+    vite=await createServer({root,cacheDir:join(directory,'vite'),configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port,fs:{allow:[root,join(directory,'vite')]}}});
     await vite.listen();
     await recovered;
     await page.getByRole('heading',{name:'Welcome to the Rust shell'}).waitFor();

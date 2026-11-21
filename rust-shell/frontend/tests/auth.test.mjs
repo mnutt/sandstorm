@@ -280,7 +280,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
   try {
     if (process.env.RUST_SHELL_TEST_DEV === '1') {
       const root=fileURLToPath(new URL('..',import.meta.url));
-      vite=await createViteServer({root,configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port:await availablePort()}});
+      vite=await createViteServer({root,cacheDir:join(directory,'vite'),configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port:await availablePort(),fs:{allow:[root,join(directory,'vite')]}}});
       await vite.listen(); vitePort=vite.httpServer.address().port;
     }
     proxy = await httpsProxy(directory, socket);

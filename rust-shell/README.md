@@ -97,7 +97,12 @@ Open the existing Rust-shell HTTPS URL (on this machine,
 `https://yertle.sandhost.org:7443`). Svelte, TypeScript, and CSS edits now go through
 Vite hot reload. CSS updates preserve the page and component state; structural
 component/module changes can remount affected components or trigger a reload.
-No bundle rebuild or Sandstorm update is needed for these frontend edits. Vite binds to `127.0.0.1:5173` and refuses to silently choose a different
+No bundle rebuild or Sandstorm update is needed for these frontend edits.
+Vite's optimized dependencies live in `rust-shell/target/vite`, outside
+`node_modules`, so dependency installs do not erase the running server's cache.
+Packaging installs npm dependencies only when the package manifests change or its
+stamp inside `node_modules` is missing. Tests use separate Vite caches and cannot
+invalidate the live development server's module URLs. Vite binds to `127.0.0.1:5173` and refuses to silently choose a different
 port. To change the port, set the same `RUST_SHELL_DEV_PORT` in the config and in
 the environment when running `make -C rust-shell dev`.
 
