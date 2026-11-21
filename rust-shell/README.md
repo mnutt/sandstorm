@@ -971,12 +971,25 @@ a shared grain only forgets that account's saved access. Batches stop on the fir
 failure, report confirmed successes, and never automatically retry mutations.
 
 `Shell.grain()` returns an account-scoped `GrainHandle` without opening an app.
-Its typed read/trash/restore/remove operations reuse the canonical Meteor grain
-methods through the private bridge. The bridge rechecks login authority before
-writes. Grain-list subscriptions include Trash, and legacy trash operations close
+Its typed state read and restore operations use native Mongo. State lookup prefers
+an owned grain, otherwise the current recipient's saved UI-view tokens, preserving
+the existing active/trashed/unavailable semantics. This is list state, not permission
+to open the grain. Restoration atomically clears `trashed` on the owned grain and
+all of the current account's saved tokens. It leaves other recipients, foreign
+owner data, titles, revocation, and suspension unchanged. The shared transaction
+guard protects against concurrent logout or source-token revocation. Missing or
+foreign unsaved grains cannot be restored; repeated restoration is a no-op.
+
+Trash and permanent removal still use the canonical Meteor operations because they
+also shut down grains or release capabilities. Their bridge rechecks login authority
+before writes. The old production bridge state/restore branches are removed; the
+legacy shell retains its own restore method. Grain-list subscriptions include Trash,
+and legacy trash operations close
 affected native sessions. Closed workspaces query authoritative management state
 before removing saved reload entries; absence from a paginated list is not proof
-that a grain was deleted.
+that a grain was deleted. The installed recovery test exercises state RPC and
+owned/shared bulk restoration with Meteor suspended, including live list updates
+and preservation of the owner and other recipients' trash flags.
 
 ## Browser-tab workspace restoration
 

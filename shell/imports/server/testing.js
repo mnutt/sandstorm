@@ -2434,8 +2434,8 @@ if(isTesting) {
         require((await query(true)).grains.length===2 && (await query(false)).grains.length===0,'Trash query did not move both owned and shared grains');
         require(!await globalDb.collections.sessions.findOneAsync(ui),'Trashed recipient session remained open');
         require(!(await globalDb.collections.apiTokens.findOneAsync(other)).trashed,'Trashing affected another recipient');
-        require((await call(shared,'read')).state==='trashed','Shared trash state missing');
-        for(const id of [owned,shared])await call(id,'restore');
+        require((await globalDb.collections.apiTokens.findOneAsync(mine)).trashed,'Shared trash state missing');
+        await getMethodHandler('moveGrainsOutOfTrash').call({userId:this.userId,isSimulation:false},[owned,shared]);
         require((await query(false)).grains.length===2 && !(await query(true)).grains.length,'Restore did not update canonical lists');
         // Use the real legacy method too: both shells share the same operations.
         await getMethodHandler('moveGrainsToTrash').call({userId:this.userId,isSimulation:false,

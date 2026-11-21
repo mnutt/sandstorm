@@ -1,0 +1,24 @@
+import { Conn } from 'capnp-es';
+import { Shell, GrainDisposition } from '../src/generated/shell';
+import { unwrap } from '../src/lib/results';
+import { WebSocketTransport } from '../src/lib/transport';
+
+export async function states(ids: string[]) {
+  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
+  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  conn.onError = () => {};
+  const shell = conn.bootstrap(Shell);
+  try {
+    const result: Record<string, string> = {};
+    for (const id of ids) {
+      const handle = shell.grain(p => { p.grainId = id; }).getHandle();
+      try {
+        const state = unwrap((await handle.read().promise()).result).disposition;
+        result[id] = state === GrainDisposition.ACTIVE ? 'active'
+          : state === GrainDisposition.TRASHED ? 'trashed' : 'unavailable';
+      } finally { handle.client.close(); }
+    }
+    return result;
+  } finally { conn.shutdown(); }
+}

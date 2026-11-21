@@ -228,9 +228,8 @@ export async function manageGrainForUser(accountId, grainId, operation, beforeWr
   }, { sort: { trashed: 1 } });
   const item = owned || shared;
   const state = !item ? "unavailable" : item.trashed ? "trashed" : "active";
-  if (operation === "read") return { state };
   if (!item) throw new Meteor.Error(404, "This grain is no longer in your list.");
-  if (!["trash", "restore", "remove"].includes(operation)) {
+  if (!["trash", "remove"].includes(operation)) {
     throw new Meteor.Error(400, "Invalid grain action.");
   }
   if (operation === "remove" && state !== "trashed") {
@@ -244,8 +243,6 @@ export async function manageGrainForUser(accountId, grainId, operation, beforeWr
   };
   if (operation === "trash") {
     await grainMethods.moveGrainsToTrash.call(context, [grainId]);
-  } else if (operation === "restore") {
-    await grainMethods.moveGrainsOutOfTrash.call(context, [grainId]);
   } else {
     await grainMethods[owned ? "deleteGrain" : "forgetGrain"].call(context, grainId);
   }

@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {createHash, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
 import {gzipSync} from 'node:zlib';
+import {serveProbe} from './harness.mjs';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
 const mainOrigin = 'https://local.sandstorm.io:9443';
@@ -212,6 +213,28 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await mongo(directory, "if(db.settings.findOne({_id:'reportStats'}).value!==false || db.notifications.countDocuments({'admin.type':'reportStats'})!==0) throw new Error('Reporting preference/notice cleanup failed')");
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
     console.log('Verified Meteor stopped: referral/identity details, admin statistics preview and atomic reporting preference');
+    await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
+      db.grains.insertMany([
+        {_id:'native-restore-owned',userId:account,title:'Native owned restore',trashed:new Date()},
+        {_id:'native-restore-shared',userId:'other-test-account',title:'Owner title',trashed:new Date()}
+      ]);
+      for(const [id,recipient] of [['native-restore-mine',account],['native-restore-other','another-test-account']])
+        db.apiTokens.insertOne({_id:id,grainId:'native-restore-shared',trashed:new Date(),created:new Date(),owner:{user:{accountId:recipient,title:'Native shared restore',denormalizedGrainMetadata:{appId:'test',appTitle:{defaultText:'Test'}}}}});
+    `);
+    await page.goto(origin+'/trash');
+    await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
+    const states = () => page.evaluate(async () => (await import('/grain-management-probe.js')).states(['native-restore-owned','native-restore-shared','missing-grain']));
+    assert.deepEqual(await states(),{'native-restore-owned':'trashed','native-restore-shared':'trashed','missing-grain':'unavailable'});
+    for(const title of ['Native owned restore','Native shared restore']) await page.getByRole('checkbox',{name:'Select '+title,exact:true}).check();
+    await page.getByRole('button',{name:'Restore',exact:true}).click();
+    await expect(page.getByText('2 grains restored.',{exact:true})).toBeVisible();
+    assert.deepEqual(await states(),{'native-restore-owned':'active','native-restore-shared':'active','missing-grain':'unavailable'});
+    await mongo(directory, "if(db.grains.findOne({_id:'native-restore-owned'}).trashed || db.apiTokens.findOne({_id:'native-restore-mine'}).trashed || !db.grains.findOne({_id:'native-restore-shared'}).trashed || !db.apiTokens.findOne({_id:'native-restore-other'}).trashed) throw new Error('Restore crossed owner or recipient scope')");
+    await page.getByRole('link',{name:'Grains',exact:true}).click();
+    await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toBeVisible();
+    await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toBeVisible();
+    console.log('Verified Meteor stopped: grain state RPC, owned/shared restoration and live list updates');
+
 
     // Native profile reads and writes must remain usable with Meteor stopped.
     await page.goto(origin + '/account');

@@ -171,3 +171,10 @@ pub struct Statistics {
     pub enabled: Option<bool>,
     pub sample: String,
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GrainState { Active, Trashed, Unavailable }
+
+#[derive(Deserialize)]
+pub struct GrainStatus { pub state: GrainState }
