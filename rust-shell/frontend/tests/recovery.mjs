@@ -149,6 +149,35 @@ async function nativeImages(directory, page, context, grainId) {
   console.log('Verified Meteor stopped: app/grain icons, anonymous gzip images, sandboxed SVG documents, MIME rejection');
 }
 
+async function nativeBackups(directory, page, context, grainId) {
+  const prepare = id => page.evaluate(async id => (await import('/grain-management-probe.js')).prepareBackup(id), id);
+  const path = await prepare(grainId);
+  assert.equal((await context.request.head(origin+path)).status(),405);
+  const anonymous = await context.browser().newContext({ignoreHTTPSErrors:true});
+  try { assert.equal((await anonymous.request.get(origin+path)).status(),401); }
+  finally { await anonymous.close(); }
+  const response = await context.request.get(origin+path);
+  assert.equal(response.status(),200);
+  assert.equal((await response.body()).subarray(0,2).toString(),'PK');
+  assert.equal((await context.request.get(origin+path)).status(),404);
+  const archive = join(directory,'var/sandstorm/backups',path.split('/').pop());
+  await assert.rejects(stat(archive), {code:'ENOENT'});
+  const expired = await prepare(grainId);
+  await mongo(directory, `db.rustShellBackups.updateOne({_id:${JSON.stringify(expired.split('/').pop())}},{$set:{expires:new Date(0)}})`);
+  await expect.poll(async () => {
+    try { await stat(join(directory,'var/sandstorm/backups',expired.split('/').pop())); return false; }
+    catch(error) { if(error.code==='ENOENT') return true; throw error; }
+  },{timeout:15000}).toBe(true);
+  assert.equal((await context.request.get(origin+expired)).status(),404);
+  await mongo(directory, `db.grains.insertOne({_id:'native-backup-missing',userId:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId,title:'Missing files',appId:'test'})`);
+  try {
+    await assert.rejects(prepare('native-backup-missing'));
+    // A failed backup must not strand a BackingUpGrain entry in the C++ backend.
+    await page.evaluate(async () => (await import('/grain-management-probe.js')).restart('native-backup-missing'));
+  } finally { await mongo(directory, "db.grains.deleteOne({_id:'native-backup-missing'})"); }
+  console.log('Verified Meteor stopped: native backup ZIP, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
@@ -167,6 +196,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await assert.rejects(restart('missing-grain'), /Only the owner/);
     await mongo(directory, `if(!db.sessions.countDocuments({nativeRestartGate:true})) throw new Error('Restart deleted sessions'); db.sessions.updateMany({nativeRestartGate:true},{$unset:{nativeRestartGate:''}});`);
     console.log('Verified Meteor stopped: native restart, owner-only access, already-stopped success, preserved sessions');
+    await nativeBackups(directory, page, context, grainId);
     // Reopen while Meteor is available, then freeze it again before trashing.
     process.kill(pid, 'SIGCONT');
     await page.reload();
@@ -407,6 +437,9 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await downloadLink.waitFor({timeout:90000});
     const downloadUrl=new URL(await downloadLink.getAttribute('href'),origin).href;
     assert.equal(new URL(downloadUrl).origin,origin);
+    const backupId = new URL(downloadUrl).pathname.split('/').pop();
+    assert.equal((await context.request.get(mainOrigin+'/downloadBackup/'+backupId)).status(),404);
+    assert.equal((await context.request.post(mainOrigin+'/uploadBackup/'+backupId,{data:'overwrite'})).status(),403);
     const downloadEvent=page.waitForEvent('download');
     await downloadLink.click();
     const download=await downloadEvent;

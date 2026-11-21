@@ -278,7 +278,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/shared/{token}/{*path}", index)
             .fallback_service(ServeDir::new(assets.clone()))
     };
-    let grain_cleanup = state.auth.repository.clone().zip(state.auth.backend.clone());
+    let file_cleanup = state.auth.repository.clone().zip(state.auth.backend.clone());
     let app = frontend
         // Keep the isolated offer-template document out of Vite's HTML transforms.
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))
@@ -337,8 +337,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Axum hands Send sockets to this LocalSet; all capability state stays local.
     tokio::task::LocalSet::new()
         .run_until(async move {
-            if let Some((repo, backend)) = grain_cleanup {
-                tokio::task::spawn_local(backend.collect_deleted_grains(repo));
+            if let Some((repo, backend)) = file_cleanup {
+                tokio::task::spawn_local(backend.collect_files(repo));
             }
             let server = async move {
                 match listener {

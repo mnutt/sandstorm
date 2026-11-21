@@ -341,6 +341,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_grain_management(&repo, &session).await;
     exercise_trash(&repo, &session).await;
     exercise_deletion(&repo, &session).await;
+    exercise_backups(&repo, &session).await;
     assert!(session.logout().await.is_ok());
     assert_eq!(
         repo.session(&cookie).await.unwrap_err(),
@@ -1095,4 +1096,67 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
     repo.finish_grain_delete(&pending[0]).await.unwrap();
     repo.finish_grain_delete(&pending[0]).await.unwrap();
     assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
+}
+
+async fn exercise_backups(repo: &Repository, session: &crate::session::Session) {
+    let grains=repo.db.collection::<Document>("grains");
+    let backups=repo.db.collection::<Document>("rustShellBackups");
+    let users=repo.db.collection::<Document>("users");
+    grains.insert_many([
+        doc! {"_id":"backup-owned","userId":"alice","appId":"backup-app","appVersion":4294967295_i64,"title":"Backup title","identityId":"owner-identity",
+            "oldUsers":[{"identityId":"historic-identity","credentialIds":["historic-credential"],"profile":{"displayName":{"defaultText":"Historic","localizations":[{"locale":"fr","text":"Historique"}]},"preferredHandle":"historic","pronouns":"female"}}]},
+        doc! {"_id":"backup-other","userId":"bob"},
+    ]).await.unwrap();
+    repo.db.collection::<Document>("apiTokens").insert_one(doc! {"_id":"backup-recipient","grainId":"backup-owned","owner":{"user":{"accountId":"alice","identityId":"current-identity"}},"revoked":true}).await.unwrap();
+    for id in ["backup-other","missing-grain"] {
+        assert!(matches!(repo.prepare_backup(&session.token,id).await,Err(Error::BackupOwnerRequired)));
+    }
+    assert!(matches!(repo.prepare_backup(&session.token,"../invalid").await,Err(Error::Invalid(_))));
+    let plan=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
+    assert_eq!(plan.id.len(),64); assert_eq!(plan.owner_id,"alice");
+    assert_eq!(plan.info.app_id,"backup-app"); assert_eq!(plan.info.app_version,u32::MAX);
+    assert_eq!(plan.info.owner_identity_id,"owner-identity"); assert_eq!(plan.info.users.len(),2);
+    assert_eq!(plan.info.users[0].translations,vec![("fr".into(),"Historique".into())]);
+    assert_eq!(plan.info.users[0].credentials,vec!["historic-credential"]);
+    assert_eq!(plan.info.users[1].identity_id,"current-identity");
+    assert_eq!(plan.info.users[1].credentials,vec!["delete-credential"]);
+    let mut message=capnp::message::Builder::new_default();
+    crate::backend::write_backup_info(&plan.info,message.init_root()).unwrap();
+    let wire=message.get_root_as_reader::<crate::sandstorm_capnp::grain_capnp::grain_info::Reader>().unwrap();
+    assert_eq!(wire.get_app_version(),u32::MAX);
+    assert_eq!(wire.get_owner_identity_id().unwrap().to_str().unwrap(),"owner-identity");
+    let historic=wire.get_users().unwrap().get(0);
+    assert_eq!(historic.get_credential_ids().unwrap().get(0).unwrap().to_str().unwrap(),"historic-credential");
+    assert_eq!(historic.get_profile().unwrap().get_pronouns().unwrap(),crate::sandstorm_capnp::identity_capnp::profile::Pronouns::Female);
+    assert_eq!(historic.get_profile().unwrap().get_display_name().unwrap().get_localizations().unwrap().get(0).get_text().unwrap().to_str().unwrap(),"Historique");
+    assert!(repo.find("fileTokens",doc! {"_id":&plan.id}).await.unwrap().is_none());
+    assert!(matches!(repo.backup_download(&session.token,&plan.id,false).await,Err(Error::BackupUnavailable)));
+    repo.ready_backup(&session.token,&plan).await.unwrap();
+    repo.finish_backup_cleanup(&plan.id).await.unwrap(); // Must not erase a ready token.
+    assert_eq!(repo.backup_download(&session.token,&plan.id,false).await.unwrap(),"Backup title");
+    backups.update_one(doc! {"_id":&plan.id},doc! {"$set":{"accountId":"bob"}}).await.unwrap();
+    assert!(matches!(repo.backup_download(&session.token,&plan.id,true).await,Err(Error::BackupUnavailable)));
+    backups.update_one(doc! {"_id":&plan.id},doc! {"$set":{"accountId":"alice"}}).await.unwrap();
+    let (first,second)=tokio::join!(repo.backup_download(&session.token,&plan.id,true),repo.backup_download(&session.token,&plan.id,true));
+    assert_eq!(usize::from(first.is_ok())+usize::from(second.is_ok()),1);
+    assert!(matches!(repo.backup_download(&session.token,&plan.id,false).await,Err(Error::BackupUnavailable)));
+    assert!(repo.backup_cleanup().await.unwrap().0.contains(&plan.id));
+    repo.finish_backup_cleanup(&plan.id).await.unwrap();
+    assert!(backups.find_one(doc! {"_id":&plan.id}).await.unwrap().is_none());
+    let revoked=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
+    let original=users.find_one(doc! {"_id":"alice"}).await.unwrap().unwrap();
+    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[]}}).await.unwrap();
+    assert!(matches!(repo.ready_backup(&session.token,&revoked).await,Err(Error::Unauthorized)));
+    assert!(matches!(repo.backup_download(&session.token,&revoked.id,false).await,Err(Error::Unauthorized)));
+    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":super::presentation::at(&original,"services.resume.loginTokens").unwrap().clone()}}).await.unwrap();
+    repo.abandon_backup(&revoked.id).await.unwrap();
+    assert!(repo.backup_cleanup().await.unwrap().0.contains(&revoked.id));
+    let expired=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
+    backups.update_one(doc! {"_id":&expired.id},doc! {"$set":{"expires":DateTime::from_millis(0)}}).await.unwrap();
+    assert!(matches!(repo.ready_backup(&session.token,&expired).await,Err(Error::BackupUnavailable)));
+    assert!(repo.backup_cleanup().await.unwrap().0.contains(&expired.id));
+    let transferred=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
+    grains.update_one(doc! {"_id":"backup-owned"},doc! {"$set":{"userId":"bob"}}).await.unwrap();
+    assert!(matches!(repo.ready_backup(&session.token,&transferred).await,Err(Error::BackupOwnerRequired)));
+    repo.abandon_backup(&transferred.id).await.unwrap();
 }

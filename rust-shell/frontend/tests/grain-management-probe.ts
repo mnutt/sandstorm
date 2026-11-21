@@ -37,3 +37,13 @@ export const restart = (id: string) => change(id, 'restart');
 export const trash = (id: string) => change(id, 'trash');
 export const restore = (id: string) => change(id, 'restore');
 export const remove = (id: string) => change(id, 'remove');
+
+export async function prepareBackup(id: string) {
+  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
+  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  conn.onError = () => {};
+  const handle = conn.bootstrap(Shell).grain(p => { p.grainId = id; }).getHandle();
+  try { return unwrap((await handle.prepareBackup().promise()).result).url; }
+  finally { handle.client.close(); conn.shutdown(); }
+}

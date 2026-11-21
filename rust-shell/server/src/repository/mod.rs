@@ -2,6 +2,8 @@
 //! During coexistence, reads and linked-session revocation live here; application
 //! unported mutations continue through their named Meteor owners.
 mod assets;
+mod backups;
+pub use backups::{BackupInfo, BackupPlan};
 pub use assets::ImageKind;
 mod grain_management;
 mod grain_deletion;
@@ -35,6 +37,7 @@ pub struct Repository {
     referrals_enabled: bool,
     static_prefix: String,
     changes: watch::Sender<bool>,
+    file_changes: watch::Sender<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,8 @@ pub enum Error {
     GrainUnavailable,
     GrainOwnerRequired,
     GrainNotTrashed,
+    BackupOwnerRequired,
+    BackupUnavailable,
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -54,6 +59,8 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
+            Self::BackupOwnerRequired => "Only the owner can back up this grain.",
+            Self::BackupUnavailable => "Backup is no longer available.",
             Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
             Self::GrainUnavailable => "This grain is no longer in your list.",
@@ -79,7 +86,7 @@ pub(super) fn hash(value: &str) -> String {
 }
 
 impl Repository {
-    pub fn subscribe_changes(&self) -> watch::Receiver<bool> { self.changes.subscribe() }
+    pub fn subscribe_file_changes(&self) -> watch::Receiver<bool> { self.file_changes.subscribe() }
 
     pub async fn connect(
         uri: &str,
@@ -103,12 +110,14 @@ impl Repository {
             wildcard.replace('*', "static")
         );
         let (changes, _) = watch::channel(false);
+        let (file_changes, _) = watch::channel(false);
         let repo = Arc::new(Self {
             db: client.database(&db_name),
             main_url,
             referrals_enabled,
             static_prefix,
             changes,
+            file_changes,
         });
         tokio::spawn(repo.clone().observe());
         Ok(repo)
@@ -120,11 +129,17 @@ impl Repository {
             // all live projections; a fresh stream requires fresh snapshots.
             if let Ok(mut stream) = self.db.watch().await {
                 self.changes.send_replace(true);
-                while let Ok(Some(_)) = stream.try_next().await {
+                self.file_changes.send_replace(true);
+                while let Ok(Some(event)) = stream.try_next().await {
                     self.changes.send_replace(true);
+                    if matches!(event.ns.as_ref().and_then(|ns| ns.coll.as_deref()),
+                        Some("rustShellBackups" | "rustShellPendingGrainDeletes") | None) {
+                        self.file_changes.send_replace(true);
+                    }
                 }
             }
             self.changes.send_replace(false);
+            self.file_changes.send_replace(false);
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
