@@ -117,7 +117,7 @@ impl api::grain_handle::Server for GrainHandle {
         _: api::grain_handle::TrashParams,
         mut results: api::grain_handle::TrashResults,
     ) -> capnp::Result<()> {
-        match self.change("trash").await {
+        match self.session.trash_grain(&self.grain_id).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())

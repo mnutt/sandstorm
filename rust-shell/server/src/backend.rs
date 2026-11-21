@@ -18,7 +18,7 @@ pub fn unavailable() -> Error {
 pub fn uncertain() -> Error {
     (
         StatusCode::BAD_GATEWAY,
-        "Could not confirm the restart. It was not retried. Check the grain before trying again."
+        "Could not confirm the grain shutdown. It was not retried. Check the grain before trying again."
             .into(),
     )
 }

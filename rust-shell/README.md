@@ -959,7 +959,7 @@ still depend on Meteor, but archive bytes and the HTTP download response do not.
 Owned grains have a native **Restart app** toolbar control that acts immediately,
 matching the legacy shell.
 `GrainHandle.restart()` uses the same owner check and session-preserving shutdown
-as the legacy `shutdownGrain` method. The bridge checks login authority immediately
+as the legacy `shutdownGrain` method. Rust checks login authority immediately
 before shutdown and confirms it afterward. Only a confirmed success reloads the
 caller's iframe, preserving its current path, query, fragment, and session. Failed
 or uncertain operations are displayed beside the app and are never replayed.
@@ -980,16 +980,23 @@ owner data, titles, revocation, and suspension unchanged. The shared transaction
 guard protects against concurrent logout or source-token revocation. Missing or
 foreign unsaved grains cannot be restored; repeated restoration is a no-op.
 
-Trash and permanent removal still use the canonical Meteor operations because they
-also shut down grains or release capabilities. Their bridge rechecks login authority
-before writes. The old production bridge state/restore branches are removed; the
-legacy shell retains its own restore method. Grain-list subscriptions include Trash,
-and legacy trash operations close
-affected native sessions. Closed workspaces query authoritative management state
+Trash also uses native Mongo: one guarded transaction marks the owned grain and
+all of the current recipient's saved tokens, preserving existing trash timestamps.
+Owner trash removes every session for that grain; recipient trash removes only that
+account's Rust-shell sessions. Other recipients' tokens and sessions, legacy
+recipient sessions, revocation flags, and owner data remain unchanged. After commit,
+Rust shuts down an owned grain through the private backend socket. A failed shutdown
+leaves the committed trash state intact and reports an uncertain result without
+replaying the mutation. Shared-grain trash needs no backend connection.
+
+Permanent removal still uses the canonical Meteor operations to delete data or
+release capabilities. The production bridge state/restore/trash branches are
+removed; the legacy shell retains its own methods. Grain-list subscriptions include
+Trash, and both shells' trash operations close affected native sessions. Closed workspaces query authoritative management state
 before removing saved reload entries; absence from a paginated list is not proof
 that a grain was deleted. The installed recovery test exercises state RPC and
-owned/shared bulk restoration with Meteor suspended, including live list updates
-and preservation of the owner and other recipients' trash flags.
+owned/shared bulk restoration and trash with Meteor suspended, including live list
+updates, recipient session isolation, and shutdown of a running owned grain.
 
 ### Native grain restart and backend connection
 

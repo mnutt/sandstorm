@@ -167,6 +167,20 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await assert.rejects(restart('missing-grain'), /Only the owner/);
     await mongo(directory, `if(!db.sessions.countDocuments({nativeRestartGate:true})) throw new Error('Restart deleted sessions'); db.sessions.updateMany({nativeRestartGate:true},{$unset:{nativeRestartGate:''}});`);
     console.log('Verified Meteor stopped: native restart, owner-only access, already-stopped success, preserved sessions');
+    // Reopen while Meteor is available, then freeze it again before trashing.
+    process.kill(pid, 'SIGCONT');
+    await page.reload();
+    await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
+    process.kill(pid, 'SIGSTOP');
+    const trashPid = await isolatedProcess(directory, 'grain', grainId);
+    await page.evaluate(async id => (await import('/grain-management-probe.js')).trash(id), grainId);
+    await expect.poll(async () => {
+      try { await readFile(`/proc/${trashPid}/status`); return false; } catch { return true; }
+    }).toBe(true);
+    await mongo(directory, `if(!db.grains.findOne({_id:${JSON.stringify(grainId)}}).trashed || db.sessions.countDocuments({grainId:${JSON.stringify(grainId)}})) throw new Error('Owned trash failed to mark grain and remove sessions');`);
+    await page.evaluate(async id => (await import('/grain-management-probe.js')).restore(id), grainId);
+    console.log('Verified Meteor stopped: native owner trash shuts down a running grain and removes its sessions');
+
     // Discard open-grain restoration: opening apps is a later migration slice.
     await page.evaluate(() => sessionStorage.clear());
     await page.goto(origin + '/grains');
@@ -249,6 +263,21 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toBeVisible();
     await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toBeVisible();
     console.log('Verified Meteor stopped: grain state RPC, owned/shared restoration and live list updates');
+    await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
+      db.sessions.insertMany([
+        {_id:'native-trash-mine',grainId:'native-restore-shared',userId:account,rustShellSession:true},
+        {_id:'native-trash-other',grainId:'native-restore-shared',userId:'another-test-account',rustShellSession:true},
+        {_id:'native-trash-legacy',grainId:'native-restore-shared',userId:account},
+      ]);`);
+    for(const title of ['Native owned restore','Native shared restore']) await page.getByRole('checkbox',{name:'Select '+title,exact:true}).check();
+    await page.getByRole('button',{name:'Move to Trash',exact:true}).click();
+    await expect(page.getByText('2 grains moved to Trash.',{exact:true})).toBeVisible();
+    assert.deepEqual(await states(),{'native-restore-owned':'trashed','native-restore-shared':'trashed','missing-grain':'unavailable'});
+    await mongo(directory, "if(db.sessions.findOne({_id:'native-trash-mine'}) || !db.sessions.findOne({_id:'native-trash-other'}) || !db.sessions.findOne({_id:'native-trash-legacy'}) || !db.apiTokens.findOne({_id:'native-restore-mine'}).trashed) throw new Error('Recipient trash crossed session scope'); db.sessions.deleteMany({_id:{$in:['native-trash-other','native-trash-legacy']}})");
+    await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toHaveCount(0);
+    console.log('Verified Meteor stopped: bulk native trash, live list removal, recipient session isolation');
+
 
 
     // Native profile reads and writes must remain usable with Meteor stopped.

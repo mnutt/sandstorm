@@ -2412,7 +2412,12 @@ if(isTesting) {
         try {await call(owned,'remove');} catch(_){denied=true;}
         require(denied,'Active grain was permanently deleted');
         require((await query(false)).grains.length===2,'Active management list is incomplete');
-        for(const id of [owned,shared])await call(id,'trash');
+        try {await call(owned,'trash'); throw new Error('Retired trash bridge accepted a write');}
+        catch(error) {require(error.error===400,'Retired trash bridge must reject requests');}
+        // Native trash is covered by the Rust Mongo and installed recovery gates.
+        // Keep checking coexistence and permanent removal through the legacy method.
+        await getMethodHandler('moveGrainsToTrash').call({userId:this.userId,isSimulation:false,
+          connection:{sandstormBackend:globalThis.globalBackend}},[owned,shared]);
         require((await query(true)).grains.length===2 && (await query(false)).grains.length===0,'Trash query did not move both owned and shared grains');
         require(!await globalDb.collections.sessions.findOneAsync(ui),'Trashed recipient session remained open');
         require(!(await globalDb.collections.apiTokens.findOneAsync(other)).trashed,'Trashing affected another recipient');

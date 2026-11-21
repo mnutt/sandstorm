@@ -23,12 +23,16 @@ export async function states(ids: string[]) {
   } finally { conn.shutdown(); }
 }
 
-export async function restart(id: string) {
+async function change(id: string, operation: 'restart' | 'trash' | 'restore') {
   const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
   await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const handle = conn.bootstrap(Shell).grain(p => { p.grainId = id; }).getHandle();
-  try { unwrap((await handle.restart().promise()).result); }
+  try { unwrap((await handle[operation]().promise()).result); }
   finally { handle.client.close(); conn.shutdown(); }
 }
+
+export const restart = (id: string) => change(id, 'restart');
+export const trash = (id: string) => change(id, 'trash');
+export const restore = (id: string) => change(id, 'restore');
