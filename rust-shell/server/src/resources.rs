@@ -147,7 +147,7 @@ impl api::grain_handle::Server for GrainHandle {
         _: api::grain_handle::RemoveParams,
         mut results: api::grain_handle::RemoveResults,
     ) -> capnp::Result<()> {
-        match self.change("remove").await {
+        match self.session.remove_grain(&self.grain_id).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())

@@ -1,7 +1,7 @@
 //! Exercises the adapter against a disposable replica set. Never accepts a URI
 //! for an existing database: the test owns both the process and all its data.
 use super::*;
-use mongodb::bson::DateTime;
+use mongodb::bson::{DateTime, Bson};
 use std::{
     net::TcpListener,
     path::PathBuf,
@@ -340,6 +340,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_notification_details(&repo, &session).await;
     exercise_grain_management(&repo, &session).await;
     exercise_trash(&repo, &session).await;
+    exercise_deletion(&repo, &session).await;
     assert!(session.logout().await.is_ok());
     assert_eq!(
         repo.session(&cookie).await.unwrap_err(),
@@ -1015,4 +1016,83 @@ async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
         .update_one(doc! {"_id":"alice"}, doc! {"$unset":{"suspended":""}})
         .await
         .unwrap();
+}
+
+async fn exercise_deletion(repo: &Repository, session: &crate::session::Session) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let grains=repo.db.collection::<Document>("grains");
+    let tokens=repo.db.collection::<Document>("apiTokens");
+    let now=DateTime::now();
+    repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"storageUsage":100,"experiments":{"test":"group"},"loginCredentials":[{"id":"delete-credential"}]}}).await.unwrap();
+    grains.insert_many([
+        doc! {"_id":"delete-owned","userId":"alice","appId":"delete-app","size":40,"lastUsed":now},
+        doc! {"_id":"delete-shared","userId":"bob","title":"Owner data","trashed":now},
+        doc! {"_id":"delete-private","userId":"bob","trashed":now},
+    ]).await.unwrap();
+    repo.db.collection::<Document>("packages").insert_one(doc! {"_id":"delete-package","appId":"delete-app","status":"ready"}).await.unwrap();
+    let callback=STANDARD.encode(Sha256::digest(b"scheduled-secret"));
+    let records = vec![
+        doc! {"_id":"delete-link","grainId":"delete-owned","owner":{"webkey":Bson::Null},"hasApiHost":true},
+        doc! {"_id":"delete-legacy","grainId":"delete-owned"},
+        doc! {"_id":"delete-outbound","grainId":"different-grain","owner":{"grain":{"grainId":"delete-owned"}},"hasApiHost":true},
+        doc! {"_id":"delete-self","grainId":"delete-owned","owner":{"user":{"accountId":"alice"}},"trashed":now},
+        doc! {"_id":"delete-other","grainId":"delete-owned","owner":{"user":{"accountId":"bob"}},"trashed":now},
+        doc! {"_id":&callback,"grainId":"different-grain","hasApiHost":true},
+        doc! {"_id":"delete-mine1","grainId":"delete-shared","owner":{"user":{"accountId":"alice","identityId":"old-identity"}},"trashed":now,"hasApiHost":true},
+        doc! {"_id":"delete-mine2","grainId":"delete-shared","owner":{"user":{"accountId":"alice","identityId":"old-identity"}},"trashed":now},
+        doc! {"_id":"delete-theirs","grainId":"delete-shared","owner":{"user":{"accountId":"charlie"}},"trashed":now,"hasApiHost":true},
+    ];
+    for record in &records {
+        repo.db.collection::<Document>("apiHosts").insert_one(doc! {"_id":record.get_str("_id").unwrap(),"hash2":STANDARD.encode(Sha256::digest(record.get_str("_id").unwrap().as_bytes()))}).await.unwrap();
+    }
+    tokens.insert_many(records).await.unwrap();
+    for collection in ["sessions","activitySubscriptions","scheduledJobs"] {
+        repo.db.collection::<Document>(collection).insert_one(doc! {"_id":"delete-related","grainId":"delete-owned","callback":"scheduled-secret"}).await.unwrap();
+    }
+    assert!(matches!(repo.remove_grain(&session.token,"delete-owned").await,Err(Error::GrainNotTrashed)));
+    assert!(matches!(repo.remove_grain(&session.token,"delete-private").await,Err(Error::GrainUnavailable)));
+    assert!(matches!(repo.remove_grain(&"f".repeat(64),"delete-owned").await,Err(Error::Unauthorized)));
+    assert!(matches!(repo.remove_grain(&session.token,"../delete-owned").await,Err(Error::Invalid(_))));
+    assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
+    grains.update_one(doc! {"_id":"delete-owned"},doc! {"$set":{"trashed":now}}).await.unwrap();
+    // There is no backend in this fixture. Committed cleanup is durable despite
+    // the unconfirmed RPC outcome and must not double-decrement on repetition.
+    assert_eq!(session.remove_grain("delete-owned").await.unwrap_err().0,axum::http::StatusCode::BAD_GATEWAY);
+    assert!(grains.find_one(doc! {"_id":"delete-owned"}).await.unwrap().is_none());
+    assert!(matches!(repo.remove_grain(&session.token,"delete-owned").await,Err(Error::GrainUnavailable)));
+    for id in ["delete-link","delete-legacy","delete-outbound","delete-self",callback.as_str()] {
+        assert!(tokens.find_one(doc! {"_id":id}).await.unwrap().is_none());
+    }
+    assert!(tokens.find_one(doc! {"_id":"delete-other"}).await.unwrap().is_some());
+    for id in ["delete-link","delete-outbound",callback.as_str()] {
+        assert!(repo.find("apiHosts",doc! {"_id":id}).await.unwrap().is_none());
+    }
+    for collection in ["sessions","activitySubscriptions","scheduledJobs"] {
+        assert!(repo.find(collection,doc! {"_id":"delete-related"}).await.unwrap().is_none());
+    }
+    assert_eq!(repo.find("users",doc! {"_id":"alice"}).await.unwrap().unwrap().get_i32("storageUsage").unwrap(),60);
+    assert!(repo.find("packages",doc! {"_id":"delete-package"}).await.unwrap().unwrap().get_bool("shouldCleanup").unwrap());
+    let stats=repo.find("deleteStats",doc! {"appId":"delete-app"}).await.unwrap().unwrap();
+    assert_eq!(stats.get_datetime("lastActive").unwrap(),&now);
+    assert_eq!(stats.get_document("experiments").unwrap().get_str("test").unwrap(),"group");
+    let pending=repo.pending_grain_deletes().await.unwrap();
+    assert_eq!(pending.len(),1); assert_eq!(pending[0].grain_id,"delete-owned"); assert_eq!(pending[0].owner_id,"alice");
+    // An active recipient token must block forgetting, even when another is trashed.
+    tokens.update_one(doc! {"_id":"delete-mine2"},doc! {"$unset":{"trashed":""}}).await.unwrap();
+    assert!(matches!(repo.remove_grain(&session.token,"delete-shared").await,Err(Error::GrainNotTrashed)));
+    tokens.update_one(doc! {"_id":"delete-mine2"},doc! {"$set":{"trashed":now}}).await.unwrap();
+    session.remove_grain("delete-shared").await.unwrap();
+    let shared=grains.find_one(doc! {"_id":"delete-shared"}).await.unwrap().unwrap();
+    assert_eq!(shared.get_str("title").unwrap(),"Owner data");
+    let old=shared.get_array("oldUsers").unwrap(); assert_eq!(old.len(),1);
+    assert_eq!(old[0].as_document().unwrap().get_str("identityId").unwrap(),"old-identity");
+    assert_eq!(old[0].as_document().unwrap().get_array("credentialIds").unwrap(), &vec![Bson::String("delete-credential".into())]);
+    for id in ["delete-mine1","delete-mine2"] { assert!(tokens.find_one(doc! {"_id":id}).await.unwrap().is_none()); }
+    assert!(repo.find("apiHosts",doc! {"_id":"delete-mine1"}).await.unwrap().is_none());
+    assert!(repo.find("apiHosts",doc! {"_id":"delete-theirs"}).await.unwrap().is_some());
+    assert!(tokens.find_one(doc! {"_id":"delete-theirs"}).await.unwrap().is_some());
+    assert_eq!(repo.pending_grain_deletes().await.unwrap().len(),1);
+    repo.finish_grain_delete(&pending[0]).await.unwrap();
+    repo.finish_grain_delete(&pending[0]).await.unwrap();
+    assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
 }

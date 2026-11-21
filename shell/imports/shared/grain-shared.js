@@ -216,32 +216,3 @@ const grainMethods = {
 };
 
 Meteor.methods(grainMethods);
-
-// Account authority is supplied by the private Rust bridge, never the browser.
-// Reuse the same operations as Meteor, including recipient-only forgetting.
-export async function manageGrainForUser(accountId, grainId, operation, beforeWrite) {
-  check(accountId, String);
-  check(grainId, String);
-  const owned = await globalDb.collections.grains.findOneAsync({ _id: grainId, userId: accountId });
-  const shared = !owned && await globalDb.collections.apiTokens.findOneAsync({
-    grainId, "owner.user.accountId": accountId, objectId: { $exists: false },
-  }, { sort: { trashed: 1 } });
-  const item = owned || shared;
-  const state = !item ? "unavailable" : item.trashed ? "trashed" : "active";
-  if (!item) throw new Meteor.Error(404, "This grain is no longer in your list.");
-  if (operation !== "remove") {
-    throw new Meteor.Error(400, "Invalid grain action.");
-  }
-  if (state !== "trashed") {
-    throw new Meteor.Error(409, "Move the grain to Trash before deleting it.");
-  }
-
-  await beforeWrite();
-  const context = {
-    userId: accountId, isSimulation: false, beforeWrite,
-    connection: { sandstormBackend: globalThis.globalBackend },
-  };
-  await grainMethods[owned ? "deleteGrain" : "forgetGrain"].call(context, grainId);
-
-  return {};
-}
