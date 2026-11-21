@@ -307,6 +307,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .await
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
+    exercise_tls(&repo).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
     assert!(session.logout().await.is_ok());
@@ -655,4 +656,28 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         Err(Error::Unauthorized)
     ));
     users.update_one(doc!{"_id":"alice"},doc!{"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
+}
+
+async fn exercise_tls(repo: &Repository) {
+    let settings = repo.db.collection::<Document>("settings");
+    let absent = repo.tls_keys("").await.unwrap();
+    assert!(absent.key.is_empty());
+    assert!(!absent.version.is_empty());
+    let waiting = repo.tls_keys(&absent.version);
+    tokio::pin!(waiting);
+    assert!(tokio::time::timeout(Duration::from_millis(50), &mut waiting).await.is_err());
+    settings.insert_one(doc! {"_id":"tlsKeys","value":{"key":"key1","certChain":"cert1"}}).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), &mut waiting).await.unwrap().unwrap();
+    assert_eq!(first.key, "key1");
+    assert_eq!(first.cert_chain, "cert1");
+    settings.update_one(doc! {"_id":"tlsKeys"}, doc! {"$set":{"value.certChain":"cert2"}}).await.unwrap();
+    let rotated = repo.tls_keys(&first.version).await.unwrap();
+    assert_ne!(rotated.version, first.version);
+    assert_eq!(rotated.cert_chain, "cert2");
+    settings.update_one(doc! {"_id":"tlsKeys"}, doc! {"$unset":{"value.key":""}}).await.unwrap();
+    assert!(matches!(repo.tls_keys(" ").await, Err(Error::Unavailable)));
+    settings.delete_one(doc! {"_id":"tlsKeys"}).await.unwrap();
+    let removed = repo.tls_keys(&rotated.version).await.unwrap();
+    assert!(removed.key.is_empty());
+    assert_eq!(removed.version, absent.version);
 }

@@ -11,6 +11,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 mod writes;
+mod tls;
 
 use crate::read_model::{AccountInfo, AppList, GrainQuery, Pages, SessionInfo, Snapshot};
 use futures::TryStreamExt;

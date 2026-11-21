@@ -20,8 +20,13 @@ mod session;
 mod shared;
 mod sharing;
 mod template;
+mod tls;
 mod transport;
 mod workflow;
+
+pub mod tls_capnp {
+    include!(concat!(env!("OUT_DIR"), "/tls_capnp.rs"));
+}
 
 // capnpc 0.25 emits an unused generic parameter in annotation introspection.
 #[allow(clippy::extra_unused_type_parameters)]
@@ -188,6 +193,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    let tls_listener = if let Some(path) = std::env::var_os("RUST_SHELL_TLS_SOCKET") {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = repository.clone().ok_or("TLS source requires Mongo")?;
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        Some((listener, repo))
+    } else {
+        None
+    };
     let fixture = bridge.is_none();
     let state = AppState {
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
@@ -321,10 +335,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             };
-            tokio::pin!(server);
+            let tls_server = async move {
+                match tls_listener {
+                    Some((listener, repo)) => tls::serve(listener, repo).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(server, tls_server);
             let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
+                    result = &mut tls_server => { result?; break; }
                     result = &mut server => { result?; break; }
                     Some((socket, session, shared_bridge)) = receiver.recv() => {
                         let fixture_socket = fixture_socket.clone();
