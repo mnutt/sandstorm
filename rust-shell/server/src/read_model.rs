@@ -141,3 +141,33 @@ pub struct ProfileEdit {
     pub handle: String,
     pub pronoun: String,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ReferralPerson {
+    pub name: String,
+    #[serde(rename = "pictureUrl")]
+    pub picture_url: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind")]
+pub enum NotificationDetails {
+    #[serde(rename = "stats")]
+    Statistics {
+        enabled: Option<bool>,
+        sample: String,
+    },
+    #[serde(rename = "referrals")]
+    Referrals {
+        enabled: bool,
+        pending: Vec<ReferralPerson>,
+        completed: Vec<ReferralPerson>,
+    },
+    #[serde(rename = "identity")]
+    Identity,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Statistics {
+    pub enabled: Option<bool>,
+    pub sample: String,
+}

@@ -5,6 +5,7 @@ mod assets;
 pub use assets::ImageKind;
 mod lists;
 mod notifications;
+mod notification_details;
 pub use notifications::Dismissal;
 mod presentation;
 mod profile;
@@ -28,6 +29,7 @@ use tokio::sync::watch;
 pub struct Repository {
     db: Database,
     main_url: reqwest::Url,
+    referrals_enabled: bool,
     static_prefix: String,
     changes: watch::Sender<bool>,
 }
@@ -38,6 +40,7 @@ pub enum Error {
     Unauthorized,
     NotFound,
     Forbidden,
+    AdminRequired,
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -46,6 +49,7 @@ impl std::fmt::Display for Error {
             Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
             Self::NotFound => "Notification id not found.",
+            Self::AdminRequired => "Administrator access is required.",
             Self::Forbidden => "Notification does not belong to current user.",
             Self::Unauthorized => "Sign in to Sandstorm again.",
         })
@@ -66,7 +70,7 @@ pub(super) fn hash(value: &str) -> String {
 }
 
 impl Repository {
-    pub async fn connect(uri: &str, main_url: &str, wildcard: &str) -> Result<Arc<Self>, Error> {
+    pub async fn connect(uri: &str, main_url: &str, wildcard: &str, referrals_enabled: bool) -> Result<Arc<Self>, Error> {
         let mut options = mongodb::options::ClientOptions::parse(uri)
             .await
             .map_err(|_| unavailable())?;
@@ -86,6 +90,7 @@ impl Repository {
         let repo = Arc::new(Self {
             db: client.database(&db_name),
             main_url,
+            referrals_enabled,
             static_prefix,
             changes,
         });

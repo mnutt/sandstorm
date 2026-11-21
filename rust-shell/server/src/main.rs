@@ -188,6 +188,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &uri,
                 &main_url,
                 &std::env::var("RUST_SHELL_WILDCARD_HOST")?,
+                std::env::var("RUST_SHELL_REFERRALS_ENABLED").as_deref() == Ok("true"),
             )
             .await?,
         ),

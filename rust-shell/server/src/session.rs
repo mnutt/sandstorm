@@ -21,7 +21,7 @@ impl From<crate::repository::Error> for Error {
     fn from(error: crate::repository::Error) -> Self {
         let status = match error {
             crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
-            crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
+            crate::repository::Error::AdminRequired | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
             crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
             crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
             crate::repository::Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -47,6 +47,22 @@ impl Session {
         match &self.repository {
             Some(repo) => Ok(repo.session(&self.token).await?),
             None => self.read("session", json!({})).await,
+        }
+    }
+    pub async fn notification_details(&self, key: &str) -> Result<crate::read_model::NotificationDetails, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.notification_details(&self.token, key).await?),
+            None => self.read("notification", json!({"key":key,"operation":"details"})).await,
+        }
+    }
+    pub async fn set_statistics_reporting(&self, key: &str, enabled: bool) -> Result<crate::read_model::Statistics, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.set_statistics_reporting(&self.token, key, enabled).await?),
+            None => match self.read("notification", json!({"key":key,"operation":"setStats","enabled":enabled})).await? {
+                crate::read_model::NotificationDetails::Statistics { enabled, sample } =>
+                    Ok(crate::read_model::Statistics {enabled, sample}),
+                _ => Err((StatusCode::BAD_GATEWAY, "Invalid statistics result.".into())),
+            },
         }
     }
     pub async fn mark_notification_read(&self, key: &str) -> Result<(), Error> {
