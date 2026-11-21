@@ -139,7 +139,6 @@
           </li>
         {/each}
       </ul>
-      <a href="/trash" aria-label="Trash" title={sidebarCollapsed ? 'Trash' : undefined} aria-current={route.page === 'trash' ? 'page' : undefined} onclick={event => navigation.link(event, '/trash')}><ShellIcon name="trash" /><span>Trash</span></a>
     </nav>
     <div class="shell-links"><a href="/main-shell" aria-label="Main shell" title="Main shell"><ShellIcon name="external" /><span>Main shell</span></a><div class="sidebar-toggle"><Button variant="chrome" onclick={toggleSidebar} aria-controls="shell-sidebar" aria-expanded={!sidebarCollapsed}
       aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}><ShellIcon name="sidebar" /></Button></div></div>
