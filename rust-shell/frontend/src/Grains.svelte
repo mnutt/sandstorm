@@ -8,6 +8,8 @@
   import type { Grain } from './lib/model';
   import Pagination from './components/ui/Pagination.svelte';
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
+  import ShellIcon from './components/ui/ShellIcon.svelte';
+  import { isPlainNavigation } from './lib/navigation';
   import GrainIcon from './components/ui/GrainIcon.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
@@ -98,6 +100,9 @@
       <TextInput id="grain-search" type="search" bind:value={search} placeholder="Search by title or app" /></div>
         <div><label for="grain-ownership">Show</label><NativeSelect id="grain-ownership" bind:value={ownership}><option value="all">All grains</option><option value="owned">Owned by you</option><option value="shared">Shared with you</option></NativeSelect></div>
         <div><label for="grain-sort">Sort by</label><NativeSelect id="grain-sort" bind:value={sort}><option value="recent">Recent use</option><option value="title">Title</option></NativeSelect></div>
+        {#if !trash && !appId}
+          <a class="trash-link" href="/trash" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/trash'); } }}><ShellIcon name="trash" toolbar />Trash</a>
+        {/if}
       </div>
       <div class="bulk-actions">
         <span>{selected.length} selected</span>
@@ -158,6 +163,8 @@
   a { color: var(--ss-brand); text-underline-offset: .2em; }
   a:focus-visible { outline: 3px solid var(--ss-focus); outline-offset: 3px; }
   .grain-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--ss-space-3); margin: var(--ss-space-3); --ss-control-height: 2.375rem; font-size: var(--ss-text-small); }
+  .trash-link { display: inline-flex; align-items: center; gap: var(--ss-space-1); margin-inline-start: auto; min-height: var(--ss-control-height); padding-inline: var(--ss-space-2); text-decoration: none; white-space: nowrap; }
+  .trash-link:hover { background: var(--ss-brand-subtle); }
   .search { flex: 1 1 15rem; }
   label:not(.sr-only) { display: block; margin-bottom: var(--ss-space-1); color: var(--ss-muted); font-size: .75rem; font-weight: 600; }
   .result-count { margin: var(--ss-space-3); color: var(--ss-muted); font-size: .75rem; }
