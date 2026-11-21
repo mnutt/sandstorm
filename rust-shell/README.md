@@ -991,6 +991,28 @@ that a grain was deleted. The installed recovery test exercises state RPC and
 owned/shared bulk restoration with Meteor suspended, including live list updates
 and preservation of the owner and other recipients' trash flags.
 
+### Native grain restart and backend connection
+
+Installed Rust shells connect directly to the existing C++ Backend capability over
+`/var/sandstorm/socket/rust-shell-backend`. The backend owns this Unix socket,
+created with mode 0600 under the service account; it is never a browser endpoint.
+The supervisor supplies its path through `RUST_SHELL_BACKEND_SOCKET`.
+
+Restart validates the login and grain ownership in Mongo, connects, rechecks
+ownership, and invokes `Backend.shutdownGrain`. This stops the supervisor without
+removing gateway sessions or grain data. Already stopped grains succeed. Unlike
+`getGrain`, this command does not refresh a core through Meteor. Backend deletion
+shares the same stop implementation. Rust never retries an issued restart, and
+loss of the backend connection produces an uncertain-outcome error, not success.
+The production bridge's restart branch is removed; the legacy shell keeps its own
+restart method. Opening grains and other execution operations still use their
+existing owners.
+
+The Rust bindings use the canonical backend schemas, with a guarded code-generator
+workaround for two annotation/type naming collisions in capnpc 0.25. Tests cover
+owner-only authorization, revoked sessions, backend disconnects without replay,
+and a real grain shutdown with Meteor suspended while preserving its sessions.
+
 ## Browser-tab workspace restoration
 
 Open grain IDs and app paths are saved in `sessionStorage`, separately for each
@@ -1201,7 +1223,7 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | Rust process lifecycle | Optional config, packaged executable and private Unix socket | Existing Sandstorm monitor | Config tests; remove secondary-port config to disable |
 | Grain menu | Account-owned grains and recipient token metadata | Meteor projection; Rust/Svelte display | Mongo/browser tests; disable secondary listener |
 | Grain UI sessions | Meteor account and permission checks; existing session records | Meteor creates/revokes; Rust owns lease lifetime; gateway serves frames | Real test-app and Rust/browser lifecycle tests |
-| Grain execution | Existing backend/supervisors | Existing services | No new launcher or shutdown path |
+| Grain execution | Existing backend/supervisors | Rust authorizes restart and calls the private backend socket; other operations retain existing owners | Packaged restart with Meteor suspended; sessions preserved |
 
 Next useful slices:
 

@@ -18,6 +18,23 @@ fn validate_id(id: &str) -> Result<(), Error> {
     }
 }
 impl Repository {
+    pub async fn grain_owner_for_restart(&self, token: &str, id: &str) -> Result<String, Error> {
+        validate_id(id)?;
+        let account = self.authorize(token).await?;
+        let grain = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(doc! {"_id":id,"userId":&account.account_id})
+            .projection(doc! {"_id":1})
+            .await
+            .map_err(|_| unavailable())?;
+        if grain.is_none() {
+            return Err(Error::GrainOwnerRequired);
+        }
+        self.authorize(token).await?;
+        Ok(account.account_id)
+    }
+
     async fn grain_state_for(
         &self,
         account: &str,

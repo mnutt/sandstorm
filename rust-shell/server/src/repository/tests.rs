@@ -126,11 +126,36 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
     let session = crate::session::Session {
+        backend: None,
         repository: Some(repo.clone()),
         token: cookie.clone(),
         bridge: crate::bridge::Bridge::new(mongo.directory.join("absent.sock")).unwrap(),
     };
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
+    assert_eq!(
+        repo.grain_owner_for_restart(&cookie, "owned")
+            .await
+            .unwrap(),
+        "alice"
+    );
+    for id in ["shared", "missing-grain"] {
+        assert!(matches!(
+            repo.grain_owner_for_restart(&cookie, id).await,
+            Err(Error::GrainOwnerRequired)
+        ));
+    }
+    assert!(matches!(
+        repo.grain_owner_for_restart(&"f".repeat(64), "owned").await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        repo.grain_owner_for_restart(&cookie, "../owned").await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(
+        session.restart_grain("owned").await.unwrap_err().0,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
     let initial = session.snapshot().await.unwrap();
     assert_eq!(initial.grains.len(), 2);
     let shared = initial.grains.iter().find(|g| g.key == "shared").unwrap();

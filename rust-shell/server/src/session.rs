@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Session {
+    pub backend: Option<crate::backend::Backend>,
     pub bridge: Bridge,
     pub token: String,
     pub repository: Option<Arc<Repository>>,
@@ -20,8 +21,12 @@ pub struct Session {
 impl From<crate::repository::Error> for Error {
     fn from(error: crate::repository::Error) -> Self {
         let status = match error {
-            crate::repository::Error::GrainUnavailable | crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
-            crate::repository::Error::AdminRequired | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
+            crate::repository::Error::GrainUnavailable | crate::repository::Error::NotFound => {
+                StatusCode::NOT_FOUND
+            }
+            crate::repository::Error::GrainOwnerRequired
+            | crate::repository::Error::AdminRequired
+            | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
             crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
             crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
             crate::repository::Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -52,27 +57,78 @@ impl Session {
     pub async fn grain_state(&self, id: &str) -> Result<crate::read_model::GrainState, Error> {
         match &self.repository {
             Some(repo) => Ok(repo.grain_state(&self.token, id).await?),
-            None => self.read::<crate::read_model::GrainStatus>("manageGrain", json!({"grainId":id,"operation":"read"})).await.map(|value| value.state),
+            None => self
+                .read::<crate::read_model::GrainStatus>(
+                    "manageGrain",
+                    json!({"grainId":id,"operation":"read"}),
+                )
+                .await
+                .map(|value| value.state),
         }
+    }
+    pub async fn restart_grain(&self, id: &str) -> Result<(), Error> {
+        let Some(repo) = &self.repository else {
+            return self
+                .call("manageGrain", json!({"grainId":id,"operation":"restart"}))
+                .await
+                .map(|_| ());
+        };
+        let owner = repo.grain_owner_for_restart(&self.token, id).await?;
+        let backend = self
+            .backend
+            .as_ref()
+            .ok_or_else(crate::backend::unavailable)?;
+        let connection = backend.connect().await?;
+        // Recheck after connecting, immediately before issuing the command.
+        repo.grain_owner_for_restart(&self.token, id).await?;
+        connection.shutdown_grain(&owner, id).await?;
+        // The effect has happened; a subsequent revocation is an uncertain outcome
+        // for this caller, never permission to replay the command.
+        repo.grain_owner_for_restart(&self.token, id)
+            .await
+            .map_err(|_| crate::backend::uncertain())?;
+        Ok(())
     }
     pub async fn restore_grain(&self, id: &str) -> Result<(), Error> {
         match &self.repository {
             Some(repo) => Ok(repo.restore_grain(&self.token, id).await?),
-            None => self.call("manageGrain", json!({"grainId":id,"operation":"restore"})).await.map(|_| ()),
+            None => self
+                .call("manageGrain", json!({"grainId":id,"operation":"restore"}))
+                .await
+                .map(|_| ()),
         }
     }
-    pub async fn notification_details(&self, key: &str) -> Result<crate::read_model::NotificationDetails, Error> {
+    pub async fn notification_details(
+        &self,
+        key: &str,
+    ) -> Result<crate::read_model::NotificationDetails, Error> {
         match &self.repository {
             Some(repo) => Ok(repo.notification_details(&self.token, key).await?),
-            None => self.read("notification", json!({"key":key,"operation":"details"})).await,
+            None => {
+                self.read("notification", json!({"key":key,"operation":"details"}))
+                    .await
+            }
         }
     }
-    pub async fn set_statistics_reporting(&self, key: &str, enabled: bool) -> Result<crate::read_model::Statistics, Error> {
+    pub async fn set_statistics_reporting(
+        &self,
+        key: &str,
+        enabled: bool,
+    ) -> Result<crate::read_model::Statistics, Error> {
         match &self.repository {
-            Some(repo) => Ok(repo.set_statistics_reporting(&self.token, key, enabled).await?),
-            None => match self.read("notification", json!({"key":key,"operation":"setStats","enabled":enabled})).await? {
-                crate::read_model::NotificationDetails::Statistics { enabled, sample } =>
-                    Ok(crate::read_model::Statistics {enabled, sample}),
+            Some(repo) => Ok(repo
+                .set_statistics_reporting(&self.token, key, enabled)
+                .await?),
+            None => match self
+                .read(
+                    "notification",
+                    json!({"key":key,"operation":"setStats","enabled":enabled}),
+                )
+                .await?
+            {
+                crate::read_model::NotificationDetails::Statistics { enabled, sample } => {
+                    Ok(crate::read_model::Statistics { enabled, sample })
+                }
                 _ => Err((StatusCode::BAD_GATEWAY, "Invalid statistics result.".into())),
             },
         }

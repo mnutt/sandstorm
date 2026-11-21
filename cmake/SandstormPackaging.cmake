@@ -198,6 +198,7 @@ function(sandstorm_add_packaging_targets)
       "${_rust_shell_dir}/server/*" "${_rust_shell_dir}/schema/*"
       "${_rust_shell_dir}/frontend/src/*.ts" "${_rust_shell_dir}/frontend/src/*.svelte"
       "${_rust_shell_dir}/frontend/src/*.css" "${_rust_shell_dir}/frontend/public/*")
+    file(GLOB _rust_backend_schemas CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/sandstorm/*.capnp")
     list(FILTER _rust_sources EXCLUDE REGEX "/generated/")
     add_custom_command(OUTPUT "${_rust_stamp}"
       COMMAND "${SANDSTORM_NPM_EXECUTABLE}" run build
@@ -205,7 +206,8 @@ function(sandstorm_add_packaging_targets)
         --manifest-path "${_rust_shell_dir}/Cargo.toml"
       COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_stamp}"
       WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
-      DEPENDS ${_rust_sources} "${_rust_dependencies}"
+      DEPENDS ${_rust_sources} ${_rust_backend_schemas} "${_rust_dependencies}"
+        "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/capnp/persistent.capnp"
         "${PROJECT_SOURCE_DIR}/src/sandstorm/tls.capnp"
         "${_rust_shell_dir}/Cargo.toml" "${_rust_shell_dir}/Cargo.lock"
         "${_rust_shell_dir}/frontend/package.json" "${_rust_shell_dir}/frontend/package-lock.json"

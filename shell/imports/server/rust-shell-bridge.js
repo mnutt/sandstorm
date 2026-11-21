@@ -21,7 +21,7 @@ import { computeTitleFromTokenOwnerUser } from "/imports/shared/grain-title";
 import { inspectRustSharedGrain, createRustSharedGrainSession, keepRustSharedGrainSession, closeRustSharedGrainSession, createRustTemplateToken, rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
 import { grainMenu, rustGrainTitles } from "/imports/server/rust-shell-grains";
 import { rustAppActions, createRustGrain } from "/imports/server/rust-shell-apps";
-import { renameGrainForUser, restartGrainForUser } from "/imports/server/grain-server";
+import { renameGrainForUser } from "/imports/server/grain-server";
 import { globalDb } from "/imports/db-deprecated";
 import { dismissNotificationForUser, readNotificationsForUser } from "/imports/server/core";
 import { createRustShellBridge, bridgeHandler } from "./rust-shell-bridge-core.mjs";
@@ -76,9 +76,7 @@ export const rustShellBridge = createRustShellBridge({
   install: rustInstall,
   createGrain: createRustGrain,
   backupDownload: nativeBackupDownload,
-  manageGrain: (accountId, grainId, operation, beforeWrite) => operation === "restart"
-    ? restartGrainForUser(accountId, grainId, beforeWrite)
-    : operation === "backup" ? createNativeGrainBackup(accountId, grainId, beforeWrite)
+  manageGrain: (accountId, grainId, operation, beforeWrite) => operation === "backup" ? createNativeGrainBackup(accountId, grainId, beforeWrite)
     : manageGrainForUser(accountId, grainId, operation, beforeWrite),
   sessionStore: rustShellSessionStore,
   shared: {
