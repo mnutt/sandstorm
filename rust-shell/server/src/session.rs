@@ -89,6 +89,31 @@ impl Session {
             .map_err(|_| crate::backend::uncertain())?;
         Ok(())
     }
+    pub async fn trash_grain(&self, id: &str) -> Result<(), Error> {
+        let Some(repo) = &self.repository else {
+            return self
+                .call("manageGrain", json!({"grainId":id,"operation":"trash"}))
+                .await
+                .map(|_| ());
+        };
+        if let Some(owner) = repo.trash_grain(&self.token, id).await? {
+            // Complete cleanup of the committed write even if the caller logs
+            // out now. Failure leaves the grain trashed; never replay the write
+            // or claim the backend stopped without its acknowledgment.
+            let cleanup = async {
+                self.backend
+                    .as_ref()
+                    .ok_or_else(crate::backend::unavailable)?
+                    .connect()
+                    .await?
+                    .shutdown_grain(&owner, id)
+                    .await
+            }
+            .await;
+            cleanup.map_err(|_| crate::backend::uncertain())?;
+        }
+        Ok(())
+    }
     pub async fn restore_grain(&self, id: &str) -> Result<(), Error> {
         match &self.repository {
             Some(repo) => Ok(repo.restore_grain(&self.token, id).await?),

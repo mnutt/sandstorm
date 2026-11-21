@@ -339,6 +339,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_notifications(&repo, &session).await;
     exercise_notification_details(&repo, &session).await;
     exercise_grain_management(&repo, &session).await;
+    exercise_trash(&repo, &session).await;
     assert!(session.logout().await.is_ok());
     assert_eq!(
         repo.session(&cookie).await.unwrap_err(),
@@ -853,4 +854,165 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
     assert!(matches!(repo.grain_state(&session.token,"restore-owned").await,Err(Error::Unauthorized)));
     assert!(matches!(repo.restore_grain(&session.token,"restore-owned").await,Err(Error::Unauthorized)));
     users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
+}
+
+
+async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
+    let grains = repo.db.collection::<Document>("grains");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let sessions = repo.db.collection::<Document>("sessions");
+    grains
+        .insert_many([
+            doc! {"_id":"trash-owned","userId":"alice","title":"Owned"},
+            doc! {"_id":"trash-shared","userId":"bob","title":"Owner title"},
+            doc! {"_id":"trash-private","userId":"bob"},
+        ])
+        .await
+        .unwrap();
+    for (id, grain, recipient) in [
+        ("trash-self", "trash-owned", "alice"),
+        ("trash-other", "trash-owned", "bob"),
+        ("trash-mine1", "trash-shared", "alice"),
+        ("trash-mine2", "trash-shared", "alice"),
+        ("trash-theirs", "trash-shared", "charlie"),
+    ] {
+        tokens
+            .insert_one(
+                doc! {"_id":id,"grainId":grain,"revoked":true,"suspended":true,
+                "owner":{"user":{"accountId":recipient,"title":"Personal title"}}},
+            )
+            .await
+            .unwrap();
+    }
+    sessions.insert_many([
+        doc! {"_id":"trash-owner-session","grainId":"trash-owned","userId":"alice","rustShellSession":true},
+        doc! {"_id":"trash-anon-session","grainId":"trash-owned"},
+        doc! {"_id":"trash-recipient-session","grainId":"trash-shared","userId":"alice","rustShellSession":true},
+        doc! {"_id":"trash-legacy-session","grainId":"trash-shared","userId":"alice"},
+        doc! {"_id":"trash-other-session","grainId":"trash-shared","userId":"charlie","rustShellSession":true},
+        doc! {"_id":"trash-unrelated-session","grainId":"trash-private","userId":"alice","rustShellSession":true},
+    ]).await.unwrap();
+    for id in ["missing", "trash-private"] {
+        assert!(matches!(
+            repo.trash_grain(&session.token, id).await,
+            Err(Error::GrainUnavailable)
+        ));
+    }
+    assert!(matches!(
+        repo.trash_grain(&session.token, "../invalid").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        repo.trash_grain(&"f".repeat(64), "trash-owned").await,
+        Err(Error::Unauthorized)
+    ));
+    // Recipients need no backend connection; their owner and other sessions survive.
+    session.trash_grain("trash-shared").await.unwrap();
+    assert!(!grains
+        .find_one(doc! {"_id":"trash-shared"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    assert!(sessions
+        .find_one(doc! {"_id":"trash-recipient-session"})
+        .await
+        .unwrap()
+        .is_none());
+    for id in [
+        "trash-legacy-session",
+        "trash-other-session",
+        "trash-unrelated-session",
+    ] {
+        assert!(sessions.find_one(doc! {"_id":id}).await.unwrap().is_some());
+    }
+    for id in ["trash-mine1", "trash-mine2"] {
+        let token = tokens.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        assert!(token.contains_key("trashed"));
+        assert!(token.get_bool("revoked").unwrap() && token.get_bool("suspended").unwrap());
+        assert_eq!(
+            super::presentation::string(&token, "owner.user.title"),
+            "Personal title"
+        );
+    }
+    assert!(!tokens
+        .find_one(doc! {"_id":"trash-theirs"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    // Backend failure cannot roll back the committed trash or trigger a fallback.
+    assert_eq!(
+        session.trash_grain("trash-owned").await.unwrap_err().0,
+        axum::http::StatusCode::BAD_GATEWAY
+    );
+    let first = grains
+        .find_one(doc! {"_id":"trash-owned"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_datetime("trashed")
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        sessions
+            .count_documents(doc! {"grainId":"trash-owned"})
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(tokens
+        .find_one(doc! {"_id":"trash-self"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    assert!(!tokens
+        .find_one(doc! {"_id":"trash-other"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    assert_eq!(
+        repo.trash_grain(&session.token, "trash-owned")
+            .await
+            .unwrap(),
+        Some("alice".into())
+    );
+    assert_eq!(
+        *grains
+            .find_one(doc! {"_id":"trash-owned"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_datetime("trashed")
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        repo.trash_grain(&session.token, "trash-shared")
+            .await
+            .unwrap(),
+        None
+    );
+    let users = repo.db.collection::<Document>("users");
+    session.restore_grain("trash-owned").await.unwrap();
+    users
+        .update_one(doc! {"_id":"alice"}, doc! {"$set":{"suspended":true}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.trash_grain(&session.token, "trash-owned").await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(!grains
+        .find_one(doc! {"_id":"trash-owned"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    users
+        .update_one(doc! {"_id":"alice"}, doc! {"$unset":{"suspended":""}})
+        .await
+        .unwrap();
 }

@@ -2,7 +2,7 @@
 use super::{presentation::truth, unavailable, Error, Repository};
 use crate::read_model::GrainState;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, DateTime, Document},
     ClientSession,
 };
 
@@ -79,6 +79,47 @@ impl Repository {
         self.authorize(token).await?;
         Ok(state)
     }
+    /// Commit list state and session removal together. The returned owner is a
+    /// cleanup obligation from this authorized write, not a fresh access grant.
+    pub async fn trash_grain(&self, token: &str, id: &str) -> Result<Option<String>, Error> {
+        validate_id(id)?;
+        let (mut transaction, account) = self.begin_write(token).await?;
+        let outcome = async {
+            if self.grain_state_for(&account.account_id, id, Some(&mut transaction)).await?
+                == GrainState::Unavailable {
+                return Err(Error::GrainUnavailable);
+            }
+            let grains = self.db.collection::<Document>("grains");
+            let owned = grains.find_one(doc! {"_id":id,"userId":&account.account_id})
+                .projection(doc! {"trashed":1}).session(&mut transaction)
+                .await.map_err(|_| unavailable())?;
+            let now = DateTime::now();
+            if let Some(grain) = &owned {
+                // Preserve the original trash timestamp on repeated requests.
+                // Writing even an already-trashed grain checks for a concurrent
+                // ownership change against this transaction's snapshot.
+                let trashed = grain.get("trashed").cloned().unwrap_or(now.into());
+                grains.update_one(doc! {"_id":id,"userId":&account.account_id},
+                    doc! {"$set":{"trashed":trashed}})
+                    .session(&mut transaction).await.map_err(|_| unavailable())?;
+            }
+            self.db.collection::<Document>("apiTokens")
+                .update_many(doc! {"grainId":id,"owner.user.accountId":&account.account_id,"trashed":{"$exists":false}},
+                    doc! {"$set":{"trashed":now}})
+                .session(&mut transaction).await.map_err(|_| unavailable())?;
+            let sessions = if owned.is_some() { doc! {"grainId":id} }
+                else { doc! {"grainId":id,"userId":&account.account_id,"rustShellSession":true} };
+            self.db.collection::<Document>("sessions").delete_many(sessions)
+                .session(&mut transaction).await.map_err(|_| unavailable())?;
+            self.commit_write(&mut transaction, &account).await?;
+            Ok(owned.map(|_| account.account_id))
+        }.await;
+        if outcome.is_err() {
+            let _ = transaction.abort_transaction().await;
+        }
+        outcome
+    }
+
     pub async fn restore_grain(&self, token: &str, id: &str) -> Result<(), Error> {
         validate_id(id)?;
         let (mut transaction, account) = self.begin_write(token).await?;
