@@ -2266,9 +2266,6 @@ if(isTesting) {
       const newer = "rust-install-newer-" + Random.id();
       const oldPackage = "f".repeat(32);
       let token, uploadToken;
-      const originalReportSetting = await globalDb.collections.settings.findOneAsync('reportStats');
-      const originalReportNotices = await globalDb.collections.notifications.find({'admin.type':'reportStats'}).fetchAsync();
-      const originalUser = await Meteor.users.findOneAsync(this.userId);
       const notificationIds = Array.from({length:7}, () => "rust-notification-" + Random.id());
       const require = (ok,message) => { if (!ok) throw new Error(message); };
       try {
@@ -2294,24 +2291,13 @@ if(isTesting) {
         require(notification(1)?.nativePath === "/install","Update notification did not target native installer");
         require(notification(2)?.nativePath === "" && notification(2).href.endsWith("/admin"),"Unsupported notification lost its legacy destination");
         require(!notification(3),"Another account's notification leaked");
-        const noticeCall = (index,operation='details',enabled=false) => rustShellBridge.handle('notification',{token,key:notificationIds[index],operation,enabled,accountId:'another-account'});
         require(notification(4)?.nativeAction === 'stats' && notification(5)?.nativeAction === 'referrals' && notification(6)?.nativeAction === 'identity','Native notice actions missing');
-        require((await noticeCall(6)).kind === 'identity','Identity notice missing');
-        require((await noticeCall(5)).kind === 'referrals','Referral details missing');
-        for (const [index,operation] of [[3,'details'],[5,'setStats'],[6,'setStats']]) {
-          let denied=false; try { await noticeCall(index,operation); } catch (_) { denied=true; }
-          require(denied,'Notification ownership or action boundary bypassed');
-        }
-        await Meteor.users.updateAsync(this.userId,{$set:{isAdmin:false}});
-        for (const operation of ['details','setStats']) {
-          let denied=false; try { await noticeCall(4,operation); } catch (_) { denied=true; }
-          require(denied,'Non-admin accessed statistics preferences');
-        }
-        await Meteor.users.updateAsync(this.userId,{$set:{isAdmin:true}});
-        require((await noticeCall(4)).kind === 'stats','Admin could not view statistics');
-        require((await noticeCall(4,'setStats',false)).enabled === false,'Statistics setting did not update');
-        require((await globalDb.collections.settings.findOneAsync('reportStats')).value === false,'Canonical reportStats setting unchanged');
-        require(!await globalDb.collections.notifications.findOneAsync(notificationIds[4]),'Stats notice not dismissed');
+        // Dialog authorization/writes now run in Rust and are exercised by the
+        // Mongo and installed recovery gates. Production must not retain a second owner.
+        let retired = false;
+        try { await rustShellBridge.handle('notification',{token,key:notificationIds[4],operation:'details'}); }
+        catch (error) { retired = error.status === 400; }
+        require(retired,'Retired notification bridge endpoint remained available');
         await rustShellBridge.handle('read',{token,key:notificationIds[6]});
         require((await globalDb.collections.notifications.findOneAsync(notificationIds[6])).isUnread === false,'Individual notification not marked read');
         require((await globalDb.collections.notifications.findOneAsync(notificationIds[5])).isUnread === true,'Other notification marked read');
@@ -2348,10 +2334,6 @@ if(isTesting) {
         require(denied,"Revoked session installed app");
         return true;
       } finally {
-        await Meteor.users.updateAsync(this.userId, originalUser.isAdmin === undefined ? {$unset:{isAdmin:1}} : {$set:{isAdmin:originalUser.isAdmin}});
-        if (originalReportSetting) await globalDb.collections.settings.upsertAsync('reportStats',originalReportSetting);
-        else await globalDb.collections.settings.removeAsync('reportStats');
-        for (const notice of originalReportNotices) await globalDb.collections.notifications.upsertAsync(notice._id,notice);
         await globalDb.collections.notifications.removeAsync({_id:{$in:notificationIds}});
         if (token) await rustShellBridge.handle("logout",{token});
         if (uploadToken) await globalDb.collections.spkTokens.removeAsync(uploadToken);
