@@ -2692,19 +2692,35 @@ private:
         grainsCgroup = Cgroup("/run/cgroup2").getOrMakeChild("grains");
       });
 
-      paf.fulfiller->fulfill(kj::heap<BackendImpl>(
+      Backend::Client backend = kj::heap<BackendImpl>(
         *io.lowLevelProvider,
         network,
         server.getBootstrap().castAs<SandstormCoreFactory>(),
         kj::mv(grainsCgroup),
         sandboxUid,
         config.useExperimentalSeccompFilter,
-        config.logSeccompViolations));
+        config.logSeccompViolations);
+      paf.fulfiller->fulfill(kj::cp(backend));
 
       auto gatewayServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
         return server.getBootstrap().castAs<SandstormCoreFactory>()
             .getGatewayRouterRequest().send().getRouter();
       }));
+
+      // Only the local shell service account may obtain the privileged backend.
+      kj::Promise<void> rustBackend = kj::NEVER_DONE;
+      if (config.rustShellPort != nullptr) {
+        const char* path = "/var/sandstorm/socket/rust-shell-backend";
+        if (unlink(path) < 0) KJ_REQUIRE(errno == ENOENT, "unlink backend socket", errno);
+        auto oldMask = umask(0077);
+        auto rustListener = network.parseAddress(kj::str("unix:", path))
+            .wait(io.waitScope)->listen();
+        umask(oldMask);
+        KJ_SYSCALL(chmod(path, 0600));
+        auto rustServer = kj::heap<capnp::TwoPartyServer>(kj::cp(backend));
+        rustBackend = rustServer->listen(*rustListener)
+            .attach(kj::mv(rustListener), kj::mv(rustServer));
+      }
 
       // Listen for connections on the shell CLI socket and forward them to the shell. We do this
       // in the backend, rather than in the shell itself, mainly because node-capnp lacks support
@@ -2724,6 +2740,7 @@ private:
       server.listen(kj::mv(listener))
           .exclusiveJoin(gatewayServer->listen(*gatewayListener))
           .exclusiveJoin(shellCliServer->listen(*shellCliListener))
+          .exclusiveJoin(kj::mv(rustBackend))
           // Rotate logs, keeping 1-2MB worth. We do this in the backend process mainly because
           // it is the only asynchronous process in run-bundle.c++.
           .exclusiveJoin(rotateLog(io.provider->getTimer(),
@@ -2905,6 +2922,7 @@ private:
         KJ_SYSCALL(unsetenv("RUST_SHELL_DEV_PORT"));
       }
       setupMongoEnvironment(config);
+      KJ_SYSCALL(setenv("RUST_SHELL_BACKEND_SOCKET", "/var/sandstorm/socket/rust-shell-backend", true));
       KJ_SYSCALL(setenv("RUST_SHELL_MONGO_URL", getenv("MONGO_URL"), true));
       // Same referral flag as Meteor.settings.public.quotaEnabled.
       KJ_SYSCALL(setenv("RUST_SHELL_REFERRALS_ENABLED",

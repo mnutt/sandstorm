@@ -13,6 +13,7 @@ const FLOW: &str = "__Host-sandstorm-rust-flow";
 
 #[derive(Clone)]
 pub struct Auth {
+    pub backend: Option<crate::backend::Backend>,
     pub repository: Option<std::sync::Arc<crate::repository::Repository>>,
     pub bridge: Option<Bridge>,
     pub main_url: String,
@@ -64,6 +65,7 @@ pub fn error((status, message): crate::bridge::Error) -> Response {
 
 pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     Some(Session {
+        backend: auth.backend.clone(),
         repository: auth.repository.clone(),
         bridge: auth.bridge.clone()?,
         token: cookie(headers, SESSION)?,

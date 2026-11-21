@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
-import {readFile, appendFile, realpath, readdir} from 'node:fs/promises';
+import {readFile, appendFile, realpath, readdir, stat} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {createHash, X509Certificate} from 'node:crypto';
@@ -28,7 +28,7 @@ export async function prepareRecovery(directory) {
 }
 // Select by ancestry under this installation's supervisor. Sandstorm's user
 // namespace may prevent /proc/<pid>/root inspection even for its owning user.
-async function isolatedProcess(directory, kind = 'meteor') {
+async function isolatedProcess(directory, kind = 'meteor', grainId) {
   const supervisor = Number((await readFile(join(directory, 'var/pid/sandstorm.pid'), 'utf8')).trim());
   assert.ok(Number.isSafeInteger(supervisor) && supervisor > 1);
   const processes = new Map();
@@ -43,7 +43,9 @@ async function isolatedProcess(directory, kind = 'meteor') {
   const matches = [];
   for (const [pid, {args, name}] of processes) {
     const matchesKind = kind === 'meteor' ? args.includes('sandstorm-main.js')
-      : kind === 'gateway' ? name?.endsWith('/gtway') : args.includes('/bin/sandstorm-rust-shell');
+      : kind === 'gateway' ? name?.endsWith('/gtway')
+      : kind === 'grain' ? args.includes('supervisor') && args.includes(grainId)
+      : args.includes('/bin/sandstorm-rust-shell');
     if (!matchesKind) continue;
     let parent = processes.get(pid)?.parent;
     while (parent > 1 && parent !== supervisor) parent = processes.get(parent)?.parent;
@@ -149,13 +151,26 @@ async function nativeImages(directory, page, context, grainId) {
 
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
-  // Discard open-grain restoration: opening apps is a later migration slice.
-  await page.evaluate(() => sessionStorage.clear());
-  await page.goto(origin + '/grains');
-  await page.locator('.grain-name').first().waitFor();
   const pid = await isolatedProcess(directory);
   process.kill(pid, 'SIGSTOP');
   try {
+    assert.equal((await stat(join(directory, 'var/sandstorm/socket/rust-shell-backend'))).mode & 0o777, 0o600);
+    await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
+    const grainPid = await isolatedProcess(directory, 'grain', grainId);
+    await mongo(directory, `db.sessions.updateMany({grainId:${JSON.stringify(grainId)}},{$set:{nativeRestartGate:true}}); if(!db.sessions.countDocuments({nativeRestartGate:true})) throw new Error('Expected live grain sessions');`);
+    const restart = id => page.evaluate(async id => (await import('/grain-management-probe.js')).restart(id), id);
+    await restart(grainId);
+    await expect.poll(async () => {
+      try { await readFile(`/proc/${grainPid}/status`); return false; } catch { return true; }
+    }).toBe(true);
+    await restart(grainId); // Already stopped is success.
+    await assert.rejects(restart('missing-grain'), /Only the owner/);
+    await mongo(directory, `if(!db.sessions.countDocuments({nativeRestartGate:true})) throw new Error('Restart deleted sessions'); db.sessions.updateMany({nativeRestartGate:true},{$unset:{nativeRestartGate:''}});`);
+    console.log('Verified Meteor stopped: native restart, owner-only access, already-stopped success, preserved sessions');
+    // Discard open-grain restoration: opening apps is a later migration slice.
+    await page.evaluate(() => sessionStorage.clear());
+    await page.goto(origin + '/grains');
+    await page.locator('.grain-name').first().waitFor();
     await nativeTls(directory, context);
     await nativeImages(directory, page, context, grainId);
     await page.reload();
@@ -375,6 +390,14 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       assert.equal(await cookie(),login,'reload after '+action+' preserves login');
       console.log('Verified installed '+action+': login, fresh grain lease, live list/title updates, reload');
     }
+    const runningGrain = await isolatedProcess(directory, 'grain', grainId);
+    await page.getByRole('button', {name:'Restart app',exact:true}).click();
+    await expect.poll(async () => {
+      try { return await isolatedProcess(directory, 'grain', grainId) !== runningGrain; }
+      catch { return false; }
+    }).toBe(true);
+    await app().waitFor({timeout:30000});
+    console.log('Verified native Restart app: new supervisor and working app iframe');
     await withoutMeteor(directory, page, context, grainId, login);
   } catch (error) {
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));

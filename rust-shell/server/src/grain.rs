@@ -376,6 +376,7 @@ mod tests {
                     axum::serve(listener, app).await.unwrap();
                 });
                 let scope = GrainScope::new(Session {
+                    backend: None,
                     repository: None,
                     bridge: crate::bridge::Bridge::new(path.clone()).unwrap(),
                     token: "token".into(),
@@ -410,6 +411,7 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let scope = GrainScope::new(Session {
+                    backend: None,
                     repository: None,
                     bridge: crate::bridge::Bridge::new("/dev/null/grain-test.sock".into()).unwrap(),
                     token: "test".into(),

@@ -45,6 +45,7 @@ protected:
   kj::Promise<void> ping(PingContext context) override;
   kj::Promise<void> startGrain(StartGrainContext context) override;
   kj::Promise<void> getGrain(GetGrainContext context) override;
+  kj::Promise<void> shutdownGrain(ShutdownGrainContext context) override;
   kj::Promise<void> deleteGrain(DeleteGrainContext context) override;
   kj::Promise<void> transferGrain(TransferGrainContext context) override;
   kj::Promise<void> deleteUser(DeleteUserContext context) override;
@@ -59,6 +60,8 @@ protected:
   kj::Promise<void> getGrainStorageUsage(GetGrainStorageUsageContext context) override;
 
 private:
+  kj::Promise<void> stopGrain(kj::String grainId);
+
   kj::LowLevelAsyncIoProvider& ioProvider;
   kj::Network& network;
   SandstormCoreFactory::Client coreFactory;

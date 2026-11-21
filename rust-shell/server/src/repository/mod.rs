@@ -3,10 +3,10 @@
 //! unported mutations continue through their named Meteor owners.
 mod assets;
 pub use assets::ImageKind;
-mod lists;
 mod grain_management;
-mod notifications;
+mod lists;
 mod notification_details;
+mod notifications;
 pub use notifications::Dismissal;
 mod presentation;
 mod profile;
@@ -14,8 +14,8 @@ mod sessions;
 mod snapshot;
 #[cfg(test)]
 mod tests;
-mod writes;
 mod tls;
+mod writes;
 
 use crate::read_model::{AccountInfo, AppList, GrainQuery, Pages, SessionInfo, Snapshot};
 use futures::TryStreamExt;
@@ -43,6 +43,7 @@ pub enum Error {
     Forbidden,
     AdminRequired,
     GrainUnavailable,
+    GrainOwnerRequired,
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -50,6 +51,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
+            Self::GrainOwnerRequired => "Only the owner can restart this grain.",
             Self::GrainUnavailable => "This grain is no longer in your list.",
             Self::NotFound => "Notification id not found.",
             Self::AdminRequired => "Administrator access is required.",
@@ -73,7 +75,12 @@ pub(super) fn hash(value: &str) -> String {
 }
 
 impl Repository {
-    pub async fn connect(uri: &str, main_url: &str, wildcard: &str, referrals_enabled: bool) -> Result<Arc<Self>, Error> {
+    pub async fn connect(
+        uri: &str,
+        main_url: &str,
+        wildcard: &str,
+        referrals_enabled: bool,
+    ) -> Result<Arc<Self>, Error> {
         let mut options = mongodb::options::ClientOptions::parse(uri)
             .await
             .map_err(|_| unavailable())?;

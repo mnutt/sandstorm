@@ -327,37 +327,37 @@ kj::Promise<void> BackendImpl::getGrain(GetGrainContext context) {
   return KJ_EXCEPTION(DISCONNECTED, "grain is not running");
 }
 
-kj::Promise<void> BackendImpl::deleteGrain(DeleteGrainContext context) {
-  auto grainId = validateId(context.getParams().getGrainId());
-  auto iter = supervisors.find(grainId);
-  kj::Promise<void> shutdownPromise = nullptr;
-  if (iter != supervisors.end()) {
-    KJ_SWITCH_ONEOF(iter->second) {
-      KJ_CASE_ONEOF(g, BackingUpGrain) {
-        return g.promise.addBranch().then([this, context]() {
-          return deleteGrain(context);
-        });
-      }
-      KJ_CASE_ONEOF(g, StartingGrain) {
-        shutdownPromise = g.promise.addBranch()
-            .then([](Supervisor::Client client) mutable {
-          return client.shutdownRequest().send().ignoreResult();
-        }).then([]() -> kj::Promise<void> {
-          return KJ_EXCEPTION(FAILED, "expected shutdown() to throw disconnected exception");
-        }, [](kj::Exception&& e) -> kj::Promise<void> {
-          if (e.getType() == kj::Exception::Type::DISCONNECTED) {
-            return kj::READY_NOW;
-          } else {
-            return kj::mv(e);
-          }
-        });
-      }
-    }
-  } else {
-    shutdownPromise = kj::READY_NOW;
-  }
+kj::Promise<void> BackendImpl::shutdownGrain(ShutdownGrainContext context) {
+  return stopGrain(kj::str(validateId(context.getParams().getGrainId())));
+}
 
-  return shutdownPromise.then([grainId]() {
+kj::Promise<void> BackendImpl::stopGrain(kj::String grainId) {
+  auto iter = supervisors.find(grainId);
+  if (iter == supervisors.end()) return kj::READY_NOW;
+  KJ_SWITCH_ONEOF(iter->second) {
+    KJ_CASE_ONEOF(g, BackingUpGrain) {
+      return g.promise.addBranch().then([this, grainId = kj::mv(grainId)]() mutable {
+        return stopGrain(kj::mv(grainId));
+      });
+    }
+    KJ_CASE_ONEOF(g, StartingGrain) {
+      return g.promise.addBranch().then([](Supervisor::Client client) mutable {
+        return client.shutdownRequest().send().ignoreResult();
+      }).then([]() -> kj::Promise<void> {
+        return KJ_EXCEPTION(FAILED, "expected shutdown() to throw disconnected exception");
+      }, [](kj::Exception&& e) -> kj::Promise<void> {
+        if (e.getType() == kj::Exception::Type::DISCONNECTED) return kj::READY_NOW;
+        return kj::mv(e);
+      });
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+kj::Promise<void> BackendImpl::deleteGrain(DeleteGrainContext context) {
+  auto grainId = kj::str(validateId(context.getParams().getGrainId()));
+  auto stopped = stopGrain(kj::str(grainId));
+  return stopped.then([grainId = kj::mv(grainId)]() {
     tryRecursivelyDelete(kj::str("/var/sandstorm/grains/", grainId));
   });
 }

@@ -1,10 +1,11 @@
 mod auth;
+mod backend;
 mod backup;
 mod bridge;
 mod dev;
 mod grain;
-mod interop;
 mod image;
+mod interop;
 mod list_delta;
 mod notification;
 mod observation;
@@ -24,6 +25,12 @@ mod template;
 mod tls;
 mod transport;
 mod workflow;
+
+// capnpc emits single-arm method dispatch for interfaces without own methods.
+#[allow(clippy::extra_unused_type_parameters, clippy::match_single_binding)]
+pub mod sandstorm_capnp {
+    include!(concat!(env!("OUT_DIR"), "/sandstorm_capnp.rs"));
+}
 
 pub mod tls_capnp {
     include!(concat!(env!("OUT_DIR"), "/tls_capnp.rs"));
@@ -208,6 +215,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
         auth: auth::Auth {
+            backend: std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
+                .map(|path| backend::Backend::new(path.into())),
             repository,
             bridge,
             main_origin: reqwest::Url::parse(&main_url)?

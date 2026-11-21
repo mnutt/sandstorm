@@ -96,7 +96,9 @@ impl api::grain_handle::Server for GrainHandle {
                 let state = match value {
                     crate::read_model::GrainState::Active => api::GrainDisposition::Active,
                     crate::read_model::GrainState::Trashed => api::GrainDisposition::Trashed,
-                    crate::read_model::GrainState::Unavailable => api::GrainDisposition::Unavailable,
+                    crate::read_model::GrainState::Unavailable => {
+                        api::GrainDisposition::Unavailable
+                    }
                 };
                 results
                     .get()
@@ -160,7 +162,7 @@ impl api::grain_handle::Server for GrainHandle {
         _: api::grain_handle::RestartParams,
         mut results: api::grain_handle::RestartResults,
     ) -> capnp::Result<()> {
-        match self.change("restart").await {
+        match self.session.restart_grain(&self.grain_id).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())
