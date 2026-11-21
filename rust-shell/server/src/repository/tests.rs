@@ -307,6 +307,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .await
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
+    exercise_images(&repo).await;
     exercise_tls(&repo).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
@@ -408,7 +409,7 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
         .strip_prefix("/profile-picture/")
         .unwrap();
     let assets = repo.db.collection::<Document>("staticAssets");
-    let picture = repo.picture_asset(id).await.unwrap().unwrap();
+    let picture = repo.image_asset(id, ImageKind::Avatar).await.unwrap().unwrap();
     assert_eq!(picture.content, png);
     assert_eq!(picture.mime_type, "image/png");
     assert!(!picture.gzip);
@@ -466,7 +467,7 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     repo.update_picture(&bob_token, jpeg).await.unwrap();
     assert!(assets.find_one(doc! {"_id":id}).await.unwrap().is_none());
     assets.insert_one(doc!{"_id":"script","mimeType":"text/html","refcount":1,"content":mongodb::bson::Binary{subtype:mongodb::bson::spec::BinarySubtype::Generic,bytes:b"<script/>".to_vec()}}).await.unwrap();
-    assert!(repo.picture_asset("script").await.unwrap().is_none());
+    assert!(repo.image_asset("script", ImageKind::Avatar).await.unwrap().is_none());
     // A revoke after the transaction's authorization read must conflict with its
     // user write. It cannot commit a stale-authority profile mutation.
     let (mut transaction, _) = repo.begin_write(&session.token).await.unwrap();
@@ -680,4 +681,35 @@ async fn exercise_tls(repo: &Repository) {
     let removed = repo.tls_keys(&rotated.version).await.unwrap();
     assert!(removed.key.is_empty());
     assert_eq!(removed.version, absent.version);
+}
+
+async fn exercise_images(repo: &Repository) {
+    use mongodb::bson::{Binary, spec::BinarySubtype};
+    let assets = repo.db.collection::<Document>("staticAssets");
+    for (id, mime, encoding, refcount) in [
+        ("icon-svg", "image/svg+xml; charset=utf-8", "gzip", 1),
+        ("icon-html", "text/html", "", 1),
+        ("icon-deleted", "image/png", "", 0),
+        ("icon-encoding", "image/png", "br", 1),
+        ("icon-jpeg", "image/jpeg", "", 1),
+    ] {
+        assets.insert_one(doc! {"_id":id,"mimeType":mime,"encoding":encoding,"refcount":refcount,
+            "content":Binary{subtype:BinarySubtype::Generic,bytes:vec![1,2,3]}}).await.unwrap();
+    }
+    let svg = repo.image_asset("icon-svg", ImageKind::Icon).await.unwrap().unwrap();
+    assert_eq!(svg.mime_type, "image/svg+xml");
+    assert!(svg.gzip);
+    assert_eq!(svg.content, vec![1,2,3]);
+    assert!(repo.image_asset("icon-svg", ImageKind::Avatar).await.unwrap().is_none());
+    for id in ["icon-html", "icon-deleted", "icon-encoding", "missing"] {
+        assert!(repo.image_asset(id, ImageKind::Icon).await.unwrap().is_none());
+    }
+    assert!(repo.image_asset("icon-jpeg", ImageKind::Icon).await.unwrap().is_some());
+    assert_eq!(repo.icon("app", Some(&doc! {"assetId":"normal", "assetId2xDpi":"retina"}), true),
+        "/image-assets/retina");
+    assert_eq!(repo.icon("app", Some(&doc! {"assetId":"a/b"}), false), "/image-assets/a%2Fb");
+    repo.db.collection::<Document>("packages").update_one(doc! {"_id":"pkg"},
+        doc! {"$set":{"manifest.metadata.icons.appGrid":{"assetId":"icon-svg"}}}).await.unwrap();
+    let apps = repo.list_apps(&"a".repeat(64), 0, "").await.unwrap();
+    assert!(apps.actions.iter().any(|app| app.icon_src == "/image-assets/icon-svg"));
 }

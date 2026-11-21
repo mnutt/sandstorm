@@ -3,7 +3,7 @@
 use crate::{auth, AppState};
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -64,31 +64,5 @@ async fn read_picture(body: Body) -> Result<Vec<u8>, &'static str> {
         Err("Picture too large; please use an image under 64 KiB.")
     } else {
         Ok(content)
-    }
-}
-
-pub async fn download(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let Some(repo) = &state.auth.repository else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match repo.picture_asset(&id).await {
-        Ok(Some(picture)) => {
-            let mut response = (
-                [
-                    (header::CONTENT_TYPE, picture.mime_type),
-                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                ],
-                picture.content,
-            )
-                .into_response();
-            if picture.gzip {
-                response
-                    .headers_mut()
-                    .insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
-            }
-            response
-        }
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => auth::error(error.into()),
     }
 }

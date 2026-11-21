@@ -131,7 +131,7 @@ impl Repository {
                 asset
             };
             if !asset.is_empty() {
-                return format!("{}/{}", self.static_prefix, encode(&asset));
+                return format!("/image-assets/{}", encode(&asset));
             }
             if let Some(svg) = at(icon, "svg").and_then(Bson::as_str) {
                 return format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));

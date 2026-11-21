@@ -955,7 +955,7 @@ export async function createRustSharedGrainSession(db, webkey, accountId, parent
   const { grain } = await rustSharedContext(db,webkey);
   if (!accountId && await db.getOrganizationDisallowGuestsAsync()) throw new Meteor.Error(403,"Guest access is disabled.");
   const pkg = grain.packageId && await db.collections.packages.findOneAsync(grain.packageId);
-  const staticPrefix = new URL(process.env.ROOT_URL).protocol + "//" + db.makeWildcardHost("static");
+  const staticPrefix = "/image-assets";
   const iconSrc = pkg ? iconSrcForPackage(pkg, "grain", staticPrefix) : "";
   const session = await createSession(db,accountId,Crypto.randomBytes(32).toString("hex"), {
     token:webkey,revealIdentity:!!accountId,parentOrigin,rustShell:true,

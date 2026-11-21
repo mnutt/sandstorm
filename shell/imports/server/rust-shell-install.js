@@ -58,7 +58,7 @@ export async function rustInstall(accountId, operation, input, beforeWrite) {
   const manifest = pkg.manifest;
   const actions = pkg.appId ? await db.collections.userActions.find({userId:accountId,appId:pkg.appId}, {fields:{packageId:1,appVersion:1}}).fetchAsync() : [];
   const olderGrains = manifest ? await db.collections.grains.find({userId:accountId,appId:pkg.appId,appVersion:{$lte:manifest.appVersion},packageId:{$ne:id}}).countAsync() : 0;
-  const staticPrefix = new URL(process.env.ROOT_URL).protocol + "//" + db.makeWildcardHost("static");
+  const staticPrefix = "/image-assets";
   return {permissions,packageId:id,status:pkg.status,progress:Number(pkg.progress) || 0,error:text(pkg.error,1024),
     appId:pkg.appId || "",title:text(manifest?.appTitle?.defaultText),description:text(manifest?.metadata?.shortDescription?.defaultText),
     version:text(manifest?.appMarketingVersion?.defaultText), fingerprint:text(pkg.authorPgpKeyFingerprint),
