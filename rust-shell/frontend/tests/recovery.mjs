@@ -187,6 +187,32 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await expect(page.getByText('Native dismiss test',{exact:true})).toHaveCount(0);
     await mongo(directory, `if(db.notifications.findOne({_id:'native-dismiss-gate'})) throw new Error('Dismiss did not persist')`);
     console.log('Verified Meteor stopped: account-scoped mark-all, individual read, ordinary dismiss');
+    await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
+      if(!db.users.findOne({_id:account}).isAdmin) throw new Error('Admin fixture required');
+      db.notifications.insertMany([
+        {_id:'native-stats-detail',userId:account,admin:{type:'reportStats'},timestamp:new Date()},
+        {_id:'native-referral-detail',userId:account,referral:true,timestamp:new Date()},
+        {_id:'native-identity-detail',userId:account,identityChanges:true,timestamp:new Date()}
+      ]);
+      db.users.insertOne({_id:'native-referral-person',type:'account',referredBy:account,profile:{name:'Native Referral Person'}});
+      db.activityStats.insertOne({timestamp:new Date(),daily:{activeUsers:17}});
+    `);
+    await page.goto(origin+'/notifications');
+    await page.getByRole('button',{name:'Referral update',exact:true}).first().click();
+    await expect(page.getByRole('dialog').getByText('Native Referral Person',{exact:true})).toBeVisible();
+    await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
+    await page.getByRole('button',{name:'Account identities have changed',exact:true}).first().click();
+    await expect(page.getByRole('dialog')).toContainText('No action is required');
+    await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
+    await page.getByRole('button',{name:'Administration',exact:true}).first().click();
+    await page.getByText('Preview collected statistics',{exact:true}).click();
+    await expect(page.getByRole('dialog').locator('pre')).toContainText('"activeUsers": 17');
+    await page.getByRole('button',{name:'Disable reporting',exact:true}).click();
+    await expect(page.getByRole('dialog')).toContainText('Reporting preference saved.');
+    await mongo(directory, "if(db.settings.findOne({_id:'reportStats'}).value!==false || db.notifications.countDocuments({'admin.type':'reportStats'})!==0) throw new Error('Reporting preference/notice cleanup failed')");
+    await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
+    console.log('Verified Meteor stopped: referral/identity details, admin statistics preview and atomic reporting preference');
+
     // Native profile reads and writes must remain usable with Meteor stopped.
     await page.goto(origin + '/account');
     await expect(page.getByLabel('Display name', {exact:true})).toHaveValue(/Alice/);

@@ -1,6 +1,5 @@
+use crate::read_model::{NotificationDetails as Details, ReferralPerson as Person};
 use crate::{session::Session, shell_capnp as api, workflow::failure};
-use serde::Deserialize;
-use serde_json::json;
 use std::rc::Rc;
 
 pub struct Notice {
@@ -11,33 +10,6 @@ impl Notice {
     pub fn new(session: Session, key: String) -> Self {
         Self { session, key }
     }
-}
-#[derive(Deserialize)]
-struct Person {
-    name: String,
-    #[serde(rename = "pictureUrl")]
-    picture_url: String,
-}
-#[derive(Deserialize)]
-#[serde(tag = "kind")]
-enum Details {
-    #[serde(rename = "stats")]
-    Statistics {
-        enabled: Option<bool>,
-        sample: String,
-    },
-    #[serde(rename = "referrals")]
-    Referrals {
-        enabled: bool,
-        pending: Vec<Person>,
-        completed: Vec<Person>,
-    },
-    #[serde(rename = "identity")]
-    Identity,
-}
-fn decode(value: serde_json::Value) -> capnp::Result<Details> {
-    serde_json::from_value(value)
-        .map_err(|_| capnp::Error::failed("Invalid notification details".into()))
 }
 fn statistics(enabled: Option<bool>, sample: &str, mut out: api::statistics_details::Builder<'_>) {
     out.set_preference(match enabled {
@@ -105,16 +77,9 @@ impl api::notification_handle::Server for Notice {
         _: api::notification_handle::ReadParams,
         mut results: api::notification_handle::ReadResults,
     ) -> capnp::Result<()> {
-        match self
-            .session
-            .call(
-                "notification",
-                json!({"key":self.key,"operation":"details"}),
-            )
-            .await
-        {
+        match self.session.notification_details(&self.key).await {
             Ok(value) => {
-                write(decode(value)?, results.get().init_result().init_value());
+                write(value, results.get().init_result().init_value());
                 Ok(())
             }
             Err(error) => failure(error, results.get().init_result().init_failure()),
@@ -128,17 +93,15 @@ impl api::notification_handle::Server for Notice {
         let enabled = params.get()?.get_enabled();
         match self
             .session
-            .call(
-                "notification",
-                json!({"key":self.key,"operation":"setStats","enabled":enabled}),
-            )
+            .set_statistics_reporting(&self.key, enabled)
             .await
         {
             Ok(value) => {
-                let Details::Statistics { enabled, sample } = decode(value)? else {
-                    return Err(capnp::Error::failed("Invalid statistics result".into()));
-                };
-                statistics(enabled, &sample, results.get().init_result().init_value());
+                statistics(
+                    value.enabled,
+                    &value.sample,
+                    results.get().init_result().init_value(),
+                );
                 Ok(())
             }
             Err(error) => failure(error, results.get().init_result().init_failure()),
@@ -149,6 +112,10 @@ impl api::notification_handle::Server for Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    fn decode(value: serde_json::Value) -> serde_json::Result<Details> {
+        serde_json::from_value(value)
+    }
     #[test]
     fn reporting_preferences_keep_unset_distinct_from_disabled() {
         for (value, expected) in [

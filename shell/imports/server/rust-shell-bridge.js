@@ -6,7 +6,6 @@ import { rustNativeAuth } from "/imports/server/rust-shell-auth";
 import { rustAccount } from "/imports/server/rust-shell-account";
 import { rustUserPicture } from "/imports/server/rust-shell-users";
 import { createHash } from "node:crypto";
-import { rustNotificationAction } from "/imports/server/rust-shell-notification-actions";
 import { nativeNotificationPath, nativeNotificationAction } from "./rust-shell-notification-targets.mjs";
 import { rustInstall } from "/imports/server/rust-shell-install";
 import { rustPowerbox } from "/imports/server/rust-shell-powerbox";
@@ -60,7 +59,6 @@ export const rustShellBridge = createRustShellBridge({
   logoutDestination: accountId => samlLogoutUrl(accountId,{optional:true}),
   nativeAuth: rustNativeAuth,
   accountSettings: rustAccount,
-  notification: rustNotificationAction,
   getProfile: accountProfile,
   async uploadPicture(accountId, beforeWrite) {
     await beforeWrite();

@@ -246,7 +246,20 @@ denials use structured results; transport failures never trigger mutation replay
 The formatted statistics sample is display text, not an encoded RPC response. Statistics
 reads and writes require current administrator authority; the fixed reportStats
 setting and notice cleanup match the legacy admin UI. Referral projections include
-only the current account’s pending/completed names.
+only the current account’s pending/completed names and avatars.
+
+These dialogs now read directly through `repository/notification_details.rs`.
+Statistics reads require an owned statistics notice and current administrator
+status, checked again before returning the preview. Reporting writes atomically
+update `settings.reportStats` and remove all reporting-choice notices, using the
+same transaction guard as profile writes. Concurrent administrator demotion,
+source-token revocation, or logout prevents a stale-authority commit. Retained
+handles cannot save again after their notice is removed. Statistics collection
+and delivery remain owned by Meteor; Rust only previews the latest stored report
+and changes the existing preference. Referral enablement comes from the same
+supervisor configuration as Meteor's public quota/referral flag, not the separate
+Mongo quota setting. The production notification-details bridge handler has been
+removed; the bridge protocol adapter remains only for isolated fixtures.
 Other unsupported destinations retain an explicit main-shell link. Native paths are
 projected separately from legacy URLs and validated to stay within the specified
 grain route. Following a notification does not grant grain access: normal session

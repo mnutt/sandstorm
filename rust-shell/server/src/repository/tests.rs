@@ -83,6 +83,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         &format!("mongodb://127.0.0.1:{port}/meteor?replicaSet=test"),
         "https://example.test",
         "*.example.test",
+        true,
     )
     .await
     .unwrap();
@@ -311,6 +312,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_tls(&repo).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
+    exercise_notification_details(&repo, &session).await;
     assert!(session.logout().await.is_ok());
     assert_eq!(
         repo.session(&cookie).await.unwrap_err(),
@@ -712,4 +714,60 @@ async fn exercise_images(repo: &Repository) {
         doc! {"$set":{"manifest.metadata.icons.appGrid":{"assetId":"icon-svg"}}}).await.unwrap();
     let apps = repo.list_apps(&"a".repeat(64), 0, "").await.unwrap();
     assert!(apps.actions.iter().any(|app| app.icon_src == "/image-assets/icon-svg"));
+}
+
+async fn exercise_notification_details(repo: &Repository, session: &crate::session::Session) {
+    use crate::read_model::NotificationDetails;
+    let notices = repo.db.collection::<Document>("notifications");
+    let users = repo.db.collection::<Document>("users");
+    notices.insert_many([
+        doc! {"_id":"native-stats","userId":"alice","admin":{"type":"reportStats"}},
+        doc! {"_id":"other-stats","userId":"bob","admin":{"type":"reportStats"}},
+        doc! {"_id":"native-referrals","userId":"alice","referral":true},
+        doc! {"_id":"native-identity","userId":"alice","identityChanges":true},
+        doc! {"_id":"wrong-kind","userId":"alice","grainId":"owned","admin":{"type":"reportStats"}},
+    ]).await.unwrap();
+    assert!(matches!(repo.notification_details(&session.token,"other-stats").await,Err(Error::NotFound)));
+    assert!(matches!(repo.notification_details(&session.token,"native-stats").await,Err(Error::AdminRequired)));
+    assert!(matches!(repo.set_statistics_reporting(&session.token,"native-stats",true).await,Err(Error::AdminRequired)));
+    assert!(matches!(session.notification_details("native-identity").await.unwrap(),NotificationDetails::Identity));
+    users.insert_many([
+        doc! {"_id":"ref-pending","type":"account","referredBy":"alice","profile":{"name":"Pending person","picture":"pic"}},
+        doc! {"_id":"ref-completed","referredBy":"alice","referredByComplete":true,"profile":{"name":"Completed person"}},
+        doc! {"_id":"ref-foreign","type":"account","referredBy":"bob","profile":{"name":"Foreign person"}},
+    ]).await.unwrap();
+    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"referredAccountIds":["ref-completed","ref-completed"]}}).await.unwrap();
+    let NotificationDetails::Referrals {enabled,pending,completed} = session.notification_details("native-referrals").await.unwrap() else {panic!("referrals expected")};
+    assert!(enabled);
+    assert_eq!(pending.len(),1);
+    assert_eq!(pending[0].name,"Pending person");
+    assert_eq!(pending[0].picture_url,"/profile-picture/pic");
+    assert_eq!(completed.len(),1);
+    assert_eq!(completed[0].name,"Completed person");
+    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"isAdmin":true}}).await.unwrap();
+    let timestamp = DateTime::from_millis(1_700_000_000_000);
+    repo.db.collection::<Document>("activityStats").insert_one(doc! {"_id":"stats-private-id","timestamp":timestamp,"daily":{"users":2,"apps":["app"]}}).await.unwrap();
+    let NotificationDetails::Statistics {enabled,sample} = session.notification_details("native-stats").await.unwrap() else {panic!("stats expected")};
+    assert_eq!(enabled,None);
+    let sample:serde_json::Value=serde_json::from_str(&sample).unwrap();
+    assert!(sample.get("_id").is_none());
+    assert_eq!(sample["timestamp"],"2023-11-14T22:13:20.000Z");
+    assert_eq!(sample["daily"]["users"],2);
+    for key in ["native-identity","wrong-kind"] {
+        assert!(matches!(repo.set_statistics_reporting(&session.token,key,true).await,Err(Error::Invalid(_))));
+    }
+    assert!(matches!(repo.set_statistics_reporting(&session.token,"other-stats",true).await,Err(Error::NotFound)));
+    let saved=session.set_statistics_reporting("native-stats",false).await.unwrap();
+    assert_eq!(saved.enabled,Some(false));
+    assert_eq!(notices.count_documents(doc! {"admin.type":"reportStats"}).await.unwrap(),0);
+    assert!(notices.find_one(doc! {"_id":"native-identity"}).await.unwrap().is_some());
+    assert!(!repo.find("settings",doc! {"_id":"reportStats"}).await.unwrap().unwrap().get_bool("value").unwrap());
+    assert!(matches!(repo.set_statistics_reporting(&session.token,"native-stats",true).await,Err(Error::NotFound)));
+    // A demotion races with the same guarded user write as revocation.
+    let (mut transaction, account)=repo.begin_write(&session.token).await.unwrap();
+    repo.db.collection::<Document>("settings").update_one(doc! {"_id":"reportStats"},doc! {"$set":{"value":true}}).session(&mut transaction).await.unwrap();
+    users.update_one(doc! {"_id":"alice"},doc! {"$unset":{"isAdmin":""}}).await.unwrap();
+    assert!(repo.commit_write(&mut transaction,&account).await.is_err());
+    transaction.abort_transaction().await.unwrap();
+    assert!(!repo.find("settings",doc! {"_id":"reportStats"}).await.unwrap().unwrap().get_bool("value").unwrap());
 }

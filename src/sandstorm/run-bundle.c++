@@ -2906,6 +2906,9 @@ private:
       }
       setupMongoEnvironment(config);
       KJ_SYSCALL(setenv("RUST_SHELL_MONGO_URL", getenv("MONGO_URL"), true));
+      // Same referral flag as Meteor.settings.public.quotaEnabled.
+      KJ_SYSCALL(setenv("RUST_SHELL_REFERRALS_ENABLED",
+          config.stripePublicKey != nullptr ? "true" : "false", true));
       KJ_SYSCALL(setenv("RUST_SHELL_BACKUP_DIR", "/var/sandstorm/backups", true));
       KJ_SYSCALL(setenv("RUST_SHELL_ASSETS", "/rust-shell/dist", true));
       KJ_SYSCALL(setenv("RUST_SHELL_MAIN_URL", config.rootUrl.cStr(), true));
