@@ -244,3 +244,31 @@ pub struct InstallationState {
     #[serde(default)]
     pub older_grains: u32,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSettings {
+    pub email_enabled: bool,
+    pub github_enabled: bool,
+    pub google_enabled: bool,
+    pub oidc_enabled: bool,
+    pub saml_enabled: bool,
+    pub emails: Vec<AccountEmail>,
+    pub credentials: Vec<AccountCredential>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AccountEmail {
+    pub email: String,
+    pub verified: bool,
+    #[serde(default)]
+    pub primary: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCredential {
+    pub id: String,
+    pub service: String,
+    pub name: String,
+    pub picture_url: String,
+    pub login: bool,
+}

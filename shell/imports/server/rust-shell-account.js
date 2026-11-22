@@ -5,7 +5,6 @@ import { Meteor } from "meteor/meteor";
 import { Accounts } from "meteor/accounts-base";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
-import { setPrimaryEmailForUser } from "/imports/server/accounts/accounts-ui-methods";
 import { createAndEmailTokenForUser, linkEmailCredentialForAccount } from "/imports/server/accounts/email-token/token-server";
 import { rustUserPicture } from "/imports/server/rust-shell-users";
 
@@ -42,8 +41,6 @@ export async function rustAccount(accountId, operation, input, beforeWrite) {
       check();
       await Accounts.linkCredentialToAccount(globalDb,globalThis.globalBackend,id,accountId,true);
     });
-  } else if (operation === "primary") {
-    await setPrimaryEmailForUser(accountId, input.email, beforeWrite);
   } else if (operation === "sendEmail") {
     if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
     await beforeWrite();
@@ -77,6 +74,8 @@ export async function rustAccount(accountId, operation, input, beforeWrite) {
         $push: {[login ? "nonloginCredentials" : "loginCredentials"]: {id: input.id}}};
     }
     if (modifier && !await Meteor.users.updateAsync(selector, modifier)) fail("Login methods changed. Reload and try again.");
+  } else {
+    fail("Unsupported account operation.");
   }
   const current = await Meteor.users.findOneAsync(accountId);
   const credentials = await Meteor.users.find({_id: {$in: SandstormDb.getUserCredentialIds(current)}}).fetchAsync();

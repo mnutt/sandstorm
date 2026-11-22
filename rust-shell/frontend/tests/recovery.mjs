@@ -566,6 +566,25 @@ async function withoutMeteor(directory, page, context, grainId, login) {
 
 
 
+    // Account display and verified primary-email selection also run without Meteor.
+    await mongo(directory, `const user=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
+      db.users.insertOne({_id:'native-account-email',services:{email:{email:'native@example.test'}}});
+      db.users.updateOne({_id:user},{$push:{nonloginCredentials:{id:'native-account-email'}}});`);
+    try {
+      await serveProbe(page, './account-probe.ts', 'account-probe.js');
+      assert.deepEqual(await page.evaluate(async () => {
+        const probe = await import('/account-probe.js');
+        return probe.checkSettings('native@example.test');
+      }), {read:true,rejected:true,updated:true});
+      await mongo(directory, `const user=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
+        if(user.primaryEmail!=='native@example.test') throw new Error('Native primary email not persisted');`);
+      console.log('Verified Meteor stopped: native account credentials, verified emails, primary selection and foreign-address rejection');
+    } finally {
+      await mongo(directory, `const user=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
+        db.users.updateOne({_id:user},{$pull:{nonloginCredentials:{id:'native-account-email'}},$unset:{primaryEmail:1}});
+        db.users.deleteOne({_id:'native-account-email'});`);
+    }
+
     // Native profile reads and writes must remain usable with Meteor stopped.
     await page.goto(origin + '/account');
     await expect(page.getByLabel('Display name', {exact:true})).toHaveValue(/Alice/);

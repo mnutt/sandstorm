@@ -34,6 +34,7 @@ mod lists;
 mod notification_details;
 mod notifications;
 pub use notifications::Dismissal;
+mod account_settings;
 mod presentation;
 mod profile;
 mod sessions;

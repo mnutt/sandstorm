@@ -33,6 +33,30 @@ impl Session {
             )
         })
     }
+    pub async fn account_settings(&self) -> Result<crate::read_model::AccountSettings, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.account_settings(&self.token).await?),
+            None => {
+                self.read("accountSettings", json!({"operation":"state","data":{}}))
+                    .await
+            }
+        }
+    }
+    pub async fn set_primary_email(
+        &self,
+        email: &str,
+    ) -> Result<crate::read_model::AccountSettings, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.set_primary_email(&self.token, email).await?),
+            None => {
+                self.read(
+                    "accountSettings",
+                    json!({"operation":"primary","data":{"email":email}}),
+                )
+                .await
+            }
+        }
+    }
     pub async fn info(&self) -> Result<SessionInfo, Error> {
         match &self.repository {
             Some(repo) => Ok(repo.session(&self.token).await?),

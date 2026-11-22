@@ -347,6 +347,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_transactions(&repo, &session).await;
     exercise_images(&repo).await;
     exercise_tls(&repo).await;
+    exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
     exercise_notification_details(&repo, &session).await;
@@ -3230,4 +3231,84 @@ async fn exercise_app_maintenance(repo: &Repository) {
         .delete_one(doc! {"_id":"maintenance-user"})
         .await
         .unwrap();
+}
+
+async fn exercise_account_settings(repo: &Repository, session: &crate::session::Session) {
+    let users = repo.db.collection::<Document>("users");
+    users.insert_many([
+        doc!{"_id":"account-email","services":{"email":{"email":"verified@example.test"}},"unverifiedEmail":"unverified@example.test"},
+        doc!{"_id":"account-github","services":{"github":{"username":"octocat","emails":[{"email":"github@example.test","verified":true},{"email":"unverified@example.test","verified":false}]}}},
+        doc!{"_id":"account-google","services":{"google":{"email":"google@example.test","verified_email":false}}},
+        doc!{"_id":"account-foreign","services":{"email":{"email":"foreign@example.test"}}},
+        doc!{"_id":"account-ldap","services":{"ldap":{"username":"directory-user","rawAttrs":{"mail":"directory@example.test"}}}},
+    ]).await.unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{
+                "loginCredentials":[{"id":"account-email"},{"id":"account-github"}],
+                "nonloginCredentials":[{"id":"account-google"},{"id":"account-ldap"}],
+                "primaryEmail":"missing@example.test"
+            }},
+        )
+        .await
+        .unwrap();
+    let state = session.account_settings().await.unwrap();
+    assert_eq!(state.credentials.len(), 4);
+    assert_eq!(state.credentials[1].name, "octocat");
+    assert!(!state.credentials[2].login);
+    assert_eq!(state.emails.iter().filter(|row| row.primary).count(), 1);
+    assert_eq!(state.emails[0].email, "verified@example.test");
+    assert!(!state
+        .emails
+        .iter()
+        .any(|row| row.email == "google@example.test" || row.email == "foreign@example.test"));
+    assert!(state
+        .emails
+        .iter()
+        .any(|row| row.email == "directory@example.test" && row.verified));
+    for email in [
+        "unverified@example.test",
+        "foreign@example.test",
+        "google@example.test",
+        "",
+    ] {
+        assert!(session.set_primary_email(email).await.is_err());
+    }
+    let state = session
+        .set_primary_email("github@example.test")
+        .await
+        .unwrap();
+    assert!(state
+        .emails
+        .iter()
+        .any(|row| row.email == "github@example.test" && row.primary));
+    assert_eq!(
+        users
+            .find_one(doc! {"_id":"alice"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("primaryEmail")
+            .unwrap(),
+        "github@example.test"
+    );
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$pull":{"loginCredentials":{"id":"account-github"}}},
+        )
+        .await
+        .unwrap();
+    assert!(session
+        .set_primary_email("github@example.test")
+        .await
+        .is_err());
+    assert!(repo.account_settings("wrong-session").await.is_err());
+    assert!(repo
+        .set_primary_email("wrong-session", "verified@example.test")
+        .await
+        .is_err());
+    users.update_one(doc!{"_id":"alice"},doc!{"$set":{"loginCredentials":[]},"$unset":{"nonloginCredentials":1,"primaryEmail":1}}).await.unwrap();
+    users.delete_many(doc!{"_id":{"$in":["account-email","account-github","account-google","account-foreign","account-ldap"]}}).await.unwrap();
 }
