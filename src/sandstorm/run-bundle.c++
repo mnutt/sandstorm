@@ -2924,6 +2924,8 @@ private:
       setupMongoEnvironment(config);
       KJ_SYSCALL(setenv("RUST_SHELL_BACKEND_SOCKET", "/var/sandstorm/socket/rust-shell-backend", true));
       KJ_SYSCALL(setenv("RUST_SHELL_MONGO_URL", getenv("MONGO_URL"), true));
+      // makeMeteorSettings() does not enable allowUninvited in bundled installs.
+      KJ_SYSCALL(setenv("RUST_SHELL_ALLOW_UNINVITED", "false", true));
       // Same referral flag as Meteor.settings.public.quotaEnabled.
       KJ_SYSCALL(setenv("RUST_SHELL_REFERRALS_ENABLED",
           config.stripePublicKey != nullptr ? "true" : "false", true));

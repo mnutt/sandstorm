@@ -203,6 +203,13 @@ async function nativeBackups(directory, page, context, grainId) {
   assert.equal(response.status(),200);
   assert.equal((await response.body()).subarray(0,2).toString(),'PK');
   assert.equal((await context.request.get(origin+path)).status(),404);
+  const upload = await page.evaluate(async () => (await import('/grain-management-probe.js')).beginRestore());
+  try {
+    assert.equal((await context.request.post(origin+upload,{headers:{Origin:origin},data:await response.body()})).status(),204);
+    const restored = await page.evaluate(async path => (await import('/grain-management-probe.js')).finishRestore(path),upload);
+    await mongo(directory, `if(!db.grains.findOne({_id:${JSON.stringify(restored)}})) throw new Error('Native restore was not published');`);
+    await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },restored);
+  } finally { await page.evaluate(async path => (await import('/grain-management-probe.js')).closeRestore(path),upload); }
   const archive = join(directory,'var/sandstorm/backups',path.split('/').pop());
   await assert.rejects(stat(archive), {code:'ENOENT'});
   const expired = await prepare(grainId);
@@ -218,7 +225,7 @@ async function nativeBackups(directory, page, context, grainId) {
     // A failed backup must not strand a BackingUpGrain entry in the C++ backend.
     await page.evaluate(async () => (await import('/grain-management-probe.js')).restart('native-backup-missing'));
   } finally { await mongo(directory, "db.grains.deleteOne({_id:'native-backup-missing'})"); }
-  console.log('Verified Meteor stopped: native backup ZIP, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
+  console.log('Verified Meteor stopped: native backup and restore, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
 }
 
 async function withoutMeteor(directory, page, context, grainId, login) {

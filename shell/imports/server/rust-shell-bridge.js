@@ -73,13 +73,13 @@ export const rustShellBridge = createRustShellBridge({
   listApps: rustAppActions,
   install: rustInstall,
   createGrain: createRustGrain,
-  async checkBackupRestore(accountId) {
+  async refreshLdapQuota(accountId) {
     const user = await Meteor.users.findOneAsync(accountId);
-    if (!await globalDb.isAccountSignedUpOrDemoAsync(user)) {
-      throw new Meteor.Error(403, "You must be invited to restore backups.");
-    }
-    if (await globalDb.isUserOverQuotaAsync(user)) {
-      throw new Meteor.Error(402, "You are out of storage space or grains. Free some space before restoring a backup.");
+    if (user && !user.isAdmin && await globalDb.isQuotaEnabledAsync() &&
+        await globalDb.isQuotaLdapEnabledAsync()) {
+      // Only the external directory lookup remains here. Native transactions
+      // enforce invitation, grain count, and the resulting cached storage quota.
+      await globalDb.updateUserQuota(user);
     }
   },
   sessionStore: rustShellSessionStore,
