@@ -27,7 +27,8 @@ Rust-owned backup and pending-deletion records use typed BSON models in
 the durable cleanup obligation must survive until file deletion is acknowledged.
 The shared change stream routes shell, TLS, and file-cleanup invalidations by their
 collection dependencies. Stream epochs detect observation gaps even when health
-notifications coalesce.
+notifications coalesce. Notification sender and grain-title lookups are batched
+per page, with account-scoped sharing queries.
 
 `domain.rs` holds the values shared by storage and the C++ adapter. `backend.rs`
 owns private Cap'n Proto connections and drives each connection for the lifetime

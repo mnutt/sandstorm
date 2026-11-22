@@ -1,8 +1,10 @@
+use super::error::storage_error;
 use super::presentation::*;
 use super::sessions::Account;
 use super::*;
 use crate::read_model::Entry;
 use mongodb::bson::Bson;
+use std::collections::HashMap;
 
 impl Repository {
     pub(super) async fn snapshot(
@@ -24,17 +26,72 @@ impl Repository {
                 ],
             )
             .await?;
-        let mut entries = Vec::new();
-        for row in rows {
-            entries.push(self.notification(&account.account_id, &row).await?);
+        let senders: Vec<_> = rows
+            .iter()
+            .map(|row| string(row, "initiatingAccount"))
+            .filter(|id| !id.is_empty())
+            .collect();
+        let grains: Vec<_> = rows
+            .iter()
+            .map(|row| string(row, "grainId"))
+            .filter(|id| !id.is_empty())
+            .collect();
+        let users = if senders.is_empty() {
+            Vec::new()
+        } else {
+            self.aggregate("users", vec![doc! {"$match":{"_id":{"$in":senders}}}])
+                .await?
+        };
+        let users: HashMap<_, _> = users
+            .into_iter()
+            .map(|user| (string(&user, "_id"), user))
+            .collect();
+        let owned = if grains.is_empty() {
+            Vec::new()
+        } else {
+            self.aggregate(
+                "grains",
+                vec![doc! {"$match":{"_id":{"$in":&grains},"userId":&account.account_id}}],
+            )
+            .await?
+        };
+        let mut titles: HashMap<_, _> = owned
+            .into_iter()
+            .map(|grain| (string(&grain, "_id"), string(&grain, "title")))
+            .collect();
+        // Keep the same first-token rule as the legacy projection, and never
+        // resolve another account's shared title.
+        let shared_ids: Vec<_> = grains
+            .into_iter()
+            .filter(|id| !titles.contains_key(id))
+            .collect();
+        let shared = if shared_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.aggregate("apiTokens",vec![
+            doc! {"$match":{"grainId":{"$in":shared_ids},"owner.user.accountId":&account.account_id,"owner.user.denormalizedGrainMetadata":{"$exists":true},"revoked":{"$ne":true}}},
+            doc! {"$sort":{"created":1,"_id":1}},
+            doc! {"$group":{"_id":"$grainId","owner":{"$first":"$owner.user"}}},
+        ]).await?
+        };
+        for token in shared {
+            if let Ok(owner) = token.get_document("owner") {
+                titles
+                    .entry(string(&token, "_id"))
+                    .or_insert_with(|| shared_title(owner));
+            }
         }
+        let entries = rows
+            .iter()
+            .map(|row| self.notification(row, &users, &titles))
+            .collect::<Result<Vec<_>, _>>()?;
         let notification_filter = doc! {"userId":&account.account_id};
         let total = self
             .db
             .collection::<Document>("notifications")
             .count_documents(notification_filter)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(storage_error("snapshot.snapshot"))?;
         let unread = self
             .find(
                 "notifications",
@@ -63,7 +120,12 @@ impl Repository {
         Ok(result)
     }
 
-    async fn notification(&self, account: &str, row: &Document) -> Result<Entry, Error> {
+    fn notification(
+        &self,
+        row: &Document,
+        users: &HashMap<String, Document>,
+        titles: &HashMap<String, String>,
+    ) -> Result<Entry, Error> {
         let mut title = "Notification".to_owned();
         let mut body = string(row, "text.defaultText");
         let mut path = "/".to_owned();
@@ -73,39 +135,16 @@ impl Repository {
         let mut action = "";
         let sender_id = string(row, "initiatingAccount");
         if !sender_id.is_empty() {
-            if let Some(user) = self.find("users", doc! {"_id":sender_id}).await? {
-                sender = string(&user, "profile.name");
-                picture = self.picture(&user);
+            if let Some(user) = users.get(&sender_id) {
+                sender = string(user, "profile.name");
+                picture = self.picture(user);
             }
         } else if truth(at(row, "initiatorAnonymous")) {
             sender = "Anonymous user".into();
         }
         let grain_id = string(row, "grainId");
         if !grain_id.is_empty() {
-            let owned = self
-                .find("grains", doc! {"_id":&grain_id,"userId":account})
-                .await?;
-            let mut name = owned
-                .as_ref()
-                .map(|g| string(g, "title"))
-                .unwrap_or_default();
-            if owned.is_none() {
-                let token = self
-                    .db
-                    .collection::<Document>("apiTokens")
-                    .find_one(doc! {"grainId":&grain_id,"owner.user.accountId":account,
-                    "owner.user.denormalizedGrainMetadata":{"$exists":true},"revoked":{"$ne":true}})
-                    .sort(doc! {"created":1,"_id":1})
-                    .await
-                    .map_err(|_| unavailable())?;
-                if let Some(owner) = token
-                    .as_ref()
-                    .and_then(|t| at(t, "owner.user"))
-                    .and_then(Bson::as_document)
-                {
-                    name = shared_title(owner);
-                }
-            }
+            let name = titles.get(&grain_id).cloned().unwrap_or_default();
             title = if name.is_empty() {
                 "Grain activity".into()
             } else {
