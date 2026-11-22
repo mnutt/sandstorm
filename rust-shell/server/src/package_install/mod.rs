@@ -1,4 +1,5 @@
 //! Native installer orchestration. Durable downloads outlive browser capabilities.
+pub mod maintenance;
 mod network;
 use crate::{
     application_error::Error,

@@ -19,8 +19,13 @@ mod grain_management;
 mod grain_policy;
 mod grain_titles;
 
+mod app_updates;
+mod maintenance;
+pub use maintenance::MaintenanceJob;
 mod installation_confirmation;
 mod installation_upgrade;
+mod package_cleanup;
+pub use app_updates::AppIndexEntry;
 mod package_install;
 mod package_manifest;
 pub use package_install::PackageJob;

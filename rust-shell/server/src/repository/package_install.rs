@@ -62,7 +62,7 @@ impl Repository {
                     let mut row=fields; row.insert("_id",id);
                     packages.insert_one(row).session(&mut *tx).await.map_err(storage_error("package.request"))?;
                 } else {
-                    packages.update_one(doc! {"_id":id,"status":"failed"},doc! {"$set":fields,"$unset":{"error":"","manifest":""}}).session(&mut *tx).await.map_err(storage_error("package.retry"))?;
+                    packages.update_one(doc! {"_id":id,"status":"failed"},doc! {"$set":fields,"$unset":{"error":"","manifest":"","rustShellExpectedAppId":"","rustShellExpectedVersion":""}}).session(&mut *tx).await.map_err(storage_error("package.retry"))?;
                 }
             }
             Ok(())
@@ -111,10 +111,16 @@ impl Repository {
         let outcome = async {
             let packages = self.db.collection::<Document>("packages");
             let selector = doc! {"_id":&job.id,"rustShellInstaller":&job.generation,"status":{"$in":["download","verify","unpack","analyze"]}};
-            if packages.find_one(selector.clone()).session(&mut tx).await.map_err(storage_error("package.publish"))?.is_none() { return Err(Error::Invalid("Installation request is no longer active.")); }
+            let pkg = packages.find_one(selector.clone()).session(&mut tx).await.map_err(storage_error("package.publish"))?.ok_or(Error::Invalid("Installation request is no longer active."))?;
+            if (!string(&pkg,"rustShellExpectedAppId").is_empty() && string(&pkg,"rustShellExpectedAppId") != info.app_id) ||
+                (pkg.contains_key("rustShellExpectedVersion") && super::app_updates::number(pkg.get("rustShellExpectedVersion")) != super::app_updates::number(manifest.get("appVersion"))) {
+                return Err(Error::Invalid("The verified package does not match the app index."));
+            }
+            self.queue_keybase(&mut tx,&info.fingerprint).await?;
+            let manifest_version = super::app_updates::number(manifest.get("appVersion")).ok_or_else(unavailable)?;
             self.extract_package_assets(&mut tx,&mut manifest).await?;
             packages.update_one(selector,doc! {"$set":{"status":"ready","progress":1,"error":null,"manifest":manifest,"appId":&info.app_id,"authorPgpKeyFingerprint":&info.fingerprint}}).session(&mut tx).await.map_err(storage_error("package.publish"))?;
-            if self.db.collection::<Document>("appIndex").find_one(doc! {"_id":&info.app_id,"packageId":&info.id}).session(&mut tx).await.map_err(storage_error("package.preinstall"))?.is_some() {
+            if self.db.collection::<Document>("appIndex").find_one(doc! {"_id":&info.app_id,"packageId":&info.id,"versionNumber":manifest_version}).session(&mut tx).await.map_err(storage_error("package.preinstall"))?.is_some() {
                 self.db.collection::<Document>("settings").update_one(doc! {"_id":"preinstalledApps","value.appId":&info.app_id},doc! {"$set":{"value.$.status":"ready","value.$.packageId":&info.id}}).session(&mut tx).await.map_err(storage_error("package.preinstall"))?;
             }
             self.db.collection::<Document>("sessions").delete_many(doc! {"missingPackageId":&job.id}).session(&mut tx).await.map_err(storage_error("package.publish"))?;

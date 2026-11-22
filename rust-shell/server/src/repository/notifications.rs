@@ -63,8 +63,20 @@ impl Repository {
             if string(&notice, "userId") != account.account_id {
                 return Err(Error::Forbidden);
             }
-            if truth(notice.get("ongoing")) || truth(notice.get("appUpdates")) {
+            if truth(notice.get("ongoing")) {
                 return Ok(Dismissal::NeedsBackendCleanup);
+            }
+            if let Ok(updates) = notice.get_document("appUpdates") {
+                let apps: Vec<_> = updates.keys().collect();
+                self.db
+                    .collection::<Document>("packages")
+                    .update_many(
+                        doc! {"appId":{"$in":apps},"status":"ready"},
+                        doc! {"$set":{"shouldCleanup":true}},
+                    )
+                    .session(&mut *transaction)
+                    .await
+                    .map_err(storage_error("notifications.package_cleanup"))?;
             }
             notices
                 .delete_one(doc! {"_id":key,"userId":&account.account_id})

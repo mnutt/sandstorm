@@ -340,6 +340,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_confirmation(&repo).await;
     exercise_upgrades(&repo).await;
     exercise_package_installer(&repo).await;
+    exercise_app_maintenance(&repo).await;
     exercise_installations(&repo).await;
     exercise_rename(&repo, &session).await;
     exercise_invalidation(&repo).await;
@@ -636,7 +637,13 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         .await
         .unwrap()
         .is_none());
-    for key in ["package-cleanup", "ongoing-cleanup"] {
+    assert_eq!(
+        repo.dismiss_notification(&session.token, "package-cleanup")
+            .await
+            .unwrap(),
+        Dismissal::Dismissed
+    );
+    for key in ["ongoing-cleanup"] {
         assert_eq!(
             repo.dismiss_notification(&session.token, key)
                 .await
@@ -2808,7 +2815,7 @@ async fn exercise_package_installer(repo: &Repository) {
         id: id.clone(),
         app_id: "native-package-test".into(),
         manifest: capnp::serialize::write_message_to_words(&message),
-        fingerprint: "verified-fingerprint".into(),
+        fingerprint: "A".repeat(40),
     };
     assert!(repo.publish_package(&old, &info).await.is_err());
     let assets = repo.db.collection::<Document>("staticAssets");
@@ -2894,4 +2901,333 @@ async fn exercise_package_installer(repo: &Repository) {
         .await
         .unwrap();
     packages.delete_one(doc! {"_id":&id}).await.unwrap();
+}
+
+async fn exercise_app_maintenance(repo: &Repository) {
+    let settings = repo.db.collection::<Document>("settings");
+    let original_settings = repo
+        .aggregate(
+            "settings",
+            vec![doc! {"$match":{"_id":{"$in":["appUpdatesEnabled","appIndexUrl"]}}}],
+        )
+        .await
+        .unwrap();
+    let base = "https://index.example.test";
+    for (id, value) in [
+        ("appUpdatesEnabled", Bson::Boolean(true)),
+        ("appIndexUrl", Bson::String(base.into())),
+    ] {
+        settings
+            .update_one(doc! {"_id":id}, doc! {"$set":{"value":value}})
+            .upsert(true)
+            .await
+            .unwrap();
+    }
+    let packages = repo.db.collection::<Document>("packages");
+    let notifications = repo.db.collection::<Document>("notifications");
+    let actions = repo.db.collection::<Document>("userActions");
+    let index = repo.db.collection::<Document>("appIndex");
+    let id = "b".repeat(32);
+    let app:AppIndexEntry=serde_json::from_value(serde_json::json!({"appId":"maintenance-app","packageId":id,"versionNumber":2,"name":"Maintenance","version":"2.0"})).unwrap();
+    repo.db
+        .collection::<Document>("users")
+        .insert_one(doc! {"_id":"maintenance-user","type":"account"})
+        .await
+        .unwrap();
+    actions.insert_many([
+        doc! {"_id":"maintenance-a","userId":"maintenance-user","appId":&app.app_id,"appVersion":1},
+        doc! {"_id":"maintenance-b","userId":"maintenance-user","appId":&app.app_id,"appVersion":0},
+        doc! {"_id":"maintenance-current","userId":"alice","appId":&app.app_id,"appVersion":2},
+    ]).await.unwrap();
+    repo.apply_app_index_entry(base, &app).await.unwrap();
+    let queued = packages.find_one(doc! {"_id":&id}).await.unwrap().unwrap();
+    assert!(queued.get_bool("isAutoUpdated").unwrap());
+    assert_eq!(
+        queued.get_str("url").unwrap(),
+        format!("{base}/packages/{id}")
+    );
+    assert_eq!(
+        queued.get_str("rustShellExpectedAppId").unwrap(),
+        app.app_id
+    );
+    packages.update_one(doc! {"_id":&id},doc! {"$set":{"status":"ready","appId":&app.app_id,"manifest":{"appVersion":2},"shouldCleanup":true}}).await.unwrap();
+    assert!(
+        repo.claim_package_delete(&id).await.unwrap().is_none(),
+        "pending notifications retain the new package"
+    );
+    repo.db.client().database("admin").run_command(doc! {"configureFailPoint":"failCommand","mode":{"times":1},"data":{"failCommands":["insert"],"errorCode":121}}).await.unwrap();
+    assert!(repo.notify_app_update(&id).await.is_err());
+    assert!(!packages
+        .find_one(doc! {"_id":&id})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("rustShellUpdateNotified"));
+    repo.notify_app_update(&id).await.unwrap();
+    let notice = notifications
+        .find_one(doc! {"userId":"maintenance-user","appUpdates":{"$exists":true}})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        presentation::string(&notice, "appUpdates.maintenance-app.packageId"),
+        id
+    );
+    assert_eq!(
+        notifications
+            .count_documents(doc! {"userId":"maintenance-user"})
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(notifications
+        .find_one(doc! {"userId":"alice","appUpdates.maintenance-app":{"$exists":true}})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(repo.claim_package_delete(&id).await.unwrap().is_none());
+    notifications
+        .update_one(
+            doc! {"_id":notice.get_str("_id").unwrap()},
+            doc! {"$set":{"isUnread":false}},
+        )
+        .await
+        .unwrap();
+    repo.notify_app_update(&id).await.unwrap();
+    repo.apply_app_index_entry(base, &app).await.unwrap();
+    assert!(!notifications
+        .find_one(doc! {"_id":notice.get_str("_id").unwrap()})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("isUnread")
+        .unwrap());
+    // A migrated legacy notification must not become unread again either.
+    packages
+        .update_one(
+            doc! {"_id":&id},
+            doc! {"$unset":{"rustShellUpdateNotified":""}},
+        )
+        .await
+        .unwrap();
+    repo.notify_app_update(&id).await.unwrap();
+    assert!(!notifications
+        .find_one(doc! {"_id":notice.get_str("_id").unwrap()})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("isUnread")
+        .unwrap());
+    notifications
+        .delete_many(doc! {"userId":"maintenance-user"})
+        .await
+        .unwrap();
+    // Every reference class independently prevents deletion.
+    for (collection, row) in [
+        ("grains", doc! {"_id":"maintenance-ref","packageId":&id}),
+        (
+            "userActions",
+            doc! {"_id":"maintenance-ref","packageId":&id},
+        ),
+        (
+            "settings",
+            doc! {"_id":"preinstalledApps","value":[{"appId":&app.app_id,"packageId":&id}]},
+        ),
+    ] {
+        repo.db
+            .collection::<Document>(collection)
+            .insert_one(row.clone())
+            .await
+            .unwrap();
+        packages
+            .update_one(doc! {"_id":&id}, doc! {"$set":{"shouldCleanup":true}})
+            .await
+            .unwrap();
+        assert!(repo.claim_package_delete(&id).await.unwrap().is_none());
+        repo.db
+            .collection::<Document>(collection)
+            .delete_one(doc! {"_id":row.get_str("_id").unwrap()})
+            .await
+            .unwrap();
+    }
+    let assets = repo.db.collection::<Document>("staticAssets");
+    assets
+        .insert_many([
+            doc! {"_id":"maintenance-icon","refcount":1},
+            doc! {"_id":"maintenance-double","refcount":2},
+        ])
+        .await
+        .unwrap();
+    packages.update_one(doc! {"_id":&id},doc! {"$set":{"shouldCleanup":true,"manifest.metadata.icons.appGrid":{"assetId":"maintenance-icon","assetId2xDpi":"maintenance-double"}}}).await.unwrap();
+    let deletion = repo.claim_package_delete(&id).await.unwrap().unwrap();
+    assert_eq!(
+        repo.claim_package_delete(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .generation,
+        deletion.generation
+    );
+    repo.finish_package_delete(&deletion).await.unwrap();
+    repo.finish_package_delete(&deletion).await.unwrap();
+    assert!(packages.find_one(doc! {"_id":&id}).await.unwrap().is_none());
+    assert!(assets
+        .find_one(doc! {"_id":"maintenance-icon"})
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        assets
+            .find_one(doc! {"_id":"maintenance-double"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i32("refcount")
+            .unwrap(),
+        1
+    );
+    // A source change during a request cannot publish data from the old index.
+    settings
+        .update_one(
+            doc! {"_id":"appUpdatesEnabled"},
+            doc! {"$set":{"value":false}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.apply_app_index_entry(base, &app).await.is_err());
+    let fingerprint = "B".repeat(40);
+    let job = MaintenanceJob {
+        id: format!("keybase:{fingerprint}"),
+        revision: 1,
+        url: "unused".into(),
+    };
+    let queue = repo.db.collection::<Document>("rustShellMaintenance");
+    queue
+        .insert_one(doc! {"_id":&job.id,"revision":1,"nextRun":DateTime::from_millis(0)})
+        .await
+        .unwrap();
+    let response = serde_json::json!({"status":{"code":0},"them":[{"basics":{"username":"author"},"profile":{"full_name":"Author"},"proofs_summary":{"all":[{"service":"github","status":"verified","bad.key":"drop","$bad":"drop","nested":{"url":"drop"}}]}}]});
+    repo.publish_keybase(&job, &response).await.unwrap();
+    let profiles = repo.db.collection::<Document>("keybaseProfiles");
+    let profile = profiles
+        .find_one(doc! {"_id":&fingerprint})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(profile.get_str("handle").unwrap(), "author");
+    let proof = profile.get_array("proofs").unwrap()[0]
+        .as_document()
+        .unwrap();
+    assert_eq!(proof.get_str("status").unwrap(), "unverified");
+    assert_eq!(proof.len(), 2);
+    assert!(!queue
+        .find_one(doc! {"_id":&job.id})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("nextRun"));
+    queue
+        .update_one(
+            doc! {"_id":&job.id},
+            doc! {"$inc":{"revision":1},"$set":{"nextRun":DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    repo.publish_keybase(&job, &serde_json::json!({"them":[]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        profiles
+            .find_one(doc! {"_id":&fingerprint})
+            .await
+            .unwrap()
+            .unwrap(),
+        profile,
+        "stale response cannot replace a newer request"
+    );
+    let job = MaintenanceJob { revision: 2, ..job };
+    assert!(repo
+        .publish_keybase(&job, &serde_json::json!({"status":{"code":1},"them":[]}))
+        .await
+        .is_err());
+    repo.publish_keybase(&job, &serde_json::json!({"them":[]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        profiles
+            .find_one(doc! {"_id":&fingerprint})
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Exercise the same HTTP fetch/JSON pipeline as the Keybase worker using a
+    // local fixture, without contacting Keybase or changing production URLs.
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/lookup", listener.local_addr().unwrap());
+        let body = response.to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        });
+        queue
+            .update_one(
+                doc! {"_id":&job.id},
+                doc! {"$set":{"revision":3,"nextRun":DateTime::from_millis(0)}},
+            )
+            .await
+            .unwrap();
+        let job = MaintenanceJob {
+            revision: 3,
+            url,
+            ..job
+        };
+        crate::package_install::maintenance::refresh(repo, &job)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            profiles
+                .find_one(doc! {"_id":&fingerprint})
+                .await
+                .unwrap()
+                .unwrap()
+                .get_str("handle")
+                .unwrap(),
+            "author"
+        );
+    }
+    actions
+        .delete_many(doc! {"appId":&app.app_id})
+        .await
+        .unwrap();
+    index.delete_one(doc! {"_id":&app.app_id}).await.unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":["appUpdatesEnabled","appIndexUrl"]}})
+        .await
+        .unwrap();
+    if !original_settings.is_empty() {
+        settings.insert_many(original_settings).await.unwrap();
+    }
+    repo.db
+        .collection::<Document>("users")
+        .delete_one(doc! {"_id":"maintenance-user"})
+        .await
+        .unwrap();
 }

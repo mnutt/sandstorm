@@ -73,7 +73,16 @@ impl Repository {
                     }
                     if matches!(
                         collection,
-                        None | Some("rustShellBackups" | "rustShellPendingGrainDeletes")
+                        None | Some(
+                            "rustShellBackups"
+                                | "rustShellPendingGrainDeletes"
+                                | "packages"
+                                | "settings"
+                                | "rustShellMaintenance"
+                                | "appIndex"
+                                | "userActions"
+                                | "notifications"
+                        )
                     ) {
                         self.file_changes.send_replace(true);
                     }

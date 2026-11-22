@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
-import {readFile, appendFile, realpath, readdir, stat, rename} from 'node:fs/promises';
+import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {createHash, X509Certificate} from 'node:crypto';
@@ -58,11 +58,12 @@ async function isolatedProcess(directory, kind = 'meteor', grainId) {
 
 function mongo(directory, script) {
   return new Promise((resolve, reject) => {
-    const child = spawn(join(directory, 'sandstorm'), ['mongo'], {stdio:['pipe','ignore','pipe']});
-    let error = '';
+    const child = spawn(join(directory, 'sandstorm'), ['mongo'], {stdio:['pipe','pipe','pipe']});
+    let error = '', output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { error += chunk; });
     child.on('error', reject);
-    child.on('exit', code => code === 0 ? resolve() : reject(new Error(`Isolated Mongo command failed: ${error}`)));
+    child.on('close', code => code === 0 ? resolve(output) : reject(new Error(`Isolated Mongo command failed: ${error || output}`)));
     child.stdin.end(`try { ${script}; quit(0); } catch (error) { print(error); quit(1); }\n`);
   });
 }
@@ -229,6 +230,83 @@ async function nativeBackups(directory, page, context, grainId) {
   console.log('Verified Meteor stopped: native backup and restore, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
 }
 
+async function mongoValue(directory,expression) {
+  const output=await mongo(directory,`print('__NATIVE_RESULT__'+JSON.stringify(${expression}))`);
+  const marker=output.lastIndexOf('__NATIVE_RESULT__');
+  assert.ok(marker>=0,'Isolated Mongo returned a result');
+  return JSON.parse(output.slice(marker+'__NATIVE_RESULT__'.length).split('\n')[0].trim());
+}
+async function nativeMaintenance(directory,page,context,grainId) {
+  const bytes=await readFile(fileURLToPath(new URL('../../../build/dev/packages/test-app.spk',import.meta.url)));
+  const id=createHash('sha256').update(bytes).digest('hex').slice(0,32);
+  const original=await mongoValue(directory,`(()=>{const pkg=db.packages.findOne({_id:${JSON.stringify(id)}});return {appId:pkg.appId,version:Number(pkg.manifest.appVersion)};})()`);
+  let indexRequests=0, downloads=0;
+  const server=createServer((req,res)=>{
+    if(req.url==='/apps/index.json') {
+      ++indexRequests;
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({apps:[{appId:original.appId,packageId:id,versionNumber:original.version,name:'Native automatic update',version:'test'}]}));
+    } else if(req.url==='/packages/'+id) {
+      ++downloads;res.writeHead(200,{'Content-Length':bytes.length});res.end(bytes);
+    } else {res.writeHead(404);res.end();}
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const packagePath=join(directory,'var/sandstorm/apps',id),saved=join(directory,'native-maintenance-package');
+  await rename(packagePath,saved);
+  try {
+    await mongo(directory,`db.settings.find({_id:{$in:['appUpdatesEnabled','appIndexUrl','ipBlacklist']}}).forEach(row=>db.rustShellMaintenanceTestSettings.insertOne(row));
+      db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});
+      db.settings.updateOne({_id:'appIndexUrl'},{$set:{value:${JSON.stringify(base)}}},{upsert:true});
+      db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:''}},{upsert:true});
+      const owner=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
+      db.userActions.insertOne({_id:'native-maintenance-action',userId:owner,appId:${JSON.stringify(original.appId)},appVersion:${original.version-1}});
+      db.appIndex.deleteOne({_id:${JSON.stringify(original.appId)}});db.packages.deleteOne({_id:${JSON.stringify(id)}});
+      db.rustShellMaintenance.updateOne({_id:'appIndex'},{$inc:{revision:1},$set:{nextRun:new Date(0)}},{upsert:true});
+      db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:true}});`);
+    await expect.poll(async ()=>{
+      try {await mongo(directory,`const pkg=db.packages.findOne({_id:${JSON.stringify(id)}}); if(!pkg || pkg.status!=='ready' || !pkg.rustShellUpdateNotified) throw new Error('Update pending');`);return true;} catch {return false;}
+    },{timeout:30000,intervals:[100,250,500]}).toBe(true);
+    assert.ok(indexRequests>0 && downloads>0,'Rust must fetch the index and SPK');
+    const key=await mongoValue(directory,`db.notifications.findOne({['appUpdates.'+${JSON.stringify(original.appId)}+'.packageId']:${JSON.stringify(id)}})._id`);
+    await mongo(directory,`db.notifications.updateOne({_id:${JSON.stringify(key)}},{$set:{isUnread:false}});db.rustShellMaintenance.updateOne({_id:'appIndex'},{$inc:{revision:1},$set:{nextRun:new Date(0)}});`);
+    await expect.poll(()=>indexRequests).toBeGreaterThan(1);
+    await expect.poll(async ()=> {
+      try {await mongo(directory,`if(db.rustShellMaintenance.findOne({_id:'appIndex'}).nextRun<=new Date()) throw new Error('Refresh pending');`);return true;}catch{return false;}
+    }).toBe(true);
+    await mongo(directory,`if(db.notifications.findOne({_id:${JSON.stringify(key)}}).isUnread) throw new Error('Update was notified twice');`);
+    await serveProbe(page,'./notification-probe.ts','notification-probe.js');
+    assert.equal(await page.evaluate(async key=>(await import('/notification-probe.js')).dismiss(key),key),true);
+    await mongo(directory,`if(db.notifications.findOne({_id:${JSON.stringify(key)}})) throw new Error('Update notification not dismissed');`);
+    // Cleanup must resume from its durable claim after a backend outage and Rust restart.
+    const garbage='5'.repeat(32),path=join(directory,'var/sandstorm/apps',garbage);
+    await mkdir(path);await writeFile(join(path,'probe'),'unused package');
+    const socket=join(directory,'var/sandstorm/socket/rust-shell-backend'),held=socket+'.maintenance-test';
+    await rename(socket,held);
+    try {
+      await mongo(directory,`db.staticAssets.insertOne({_id:'native-maintenance-icon',refcount:1,mimeType:'image/png',content:BinData(0,'AA==')}); db.packages.insertOne({_id:${JSON.stringify(garbage)},status:'ready',appId:'native-unused-package',shouldCleanup:true,manifest:{metadata:{icons:{appGrid:{assetId:'native-maintenance-icon'}}}}});`);
+      await expect.poll(async ()=>{
+        try {await mongo(directory,`if(db.packages.findOne({_id:${JSON.stringify(garbage)}}).status!=='delete') throw new Error('Cleanup not claimed');`);return true;}catch{return false;}
+      }).toBe(true);
+    } finally {await rename(held,socket);}
+    process.kill(await isolatedProcess(directory,'rust'),'SIGKILL');
+    await expect.poll(async ()=>{
+      try {await stat(path);return false;}catch{return true;}
+    },{timeout:30000,intervals:[250,500]}).toBe(true);
+    await expect.poll(async ()=>{
+      try {await mongo(directory,`if(db.packages.findOne({_id:${JSON.stringify(garbage)}}) || db.staticAssets.findOne({_id:'native-maintenance-icon'})) throw new Error('Cleanup metadata remains');`);return true;}catch{return false;}
+    }).toBe(true);
+    await expect.poll(async ()=>{
+      try{return (await context.request.get(origin+'/auth/session')).status();}catch{return 0;}
+    },{timeout:30000}).toBe(200);
+    console.log('Verified Meteor stopped: automatic app-index download, update notification/dismissal, deduplication, and durable package/asset cleanup');
+  } finally {
+    await mongo(directory,`db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}});db.userActions.deleteOne({_id:'native-maintenance-action'});db.settings.deleteMany({_id:{$in:['appUpdatesEnabled','appIndexUrl','ipBlacklist']}});db.rustShellMaintenanceTestSettings.find().forEach(row=>db.settings.insertOne(row));db.rustShellMaintenanceTestSettings.drop();`);
+    await new Promise(resolve=>server.close(resolve));
+    try{await stat(packagePath);}catch{await rename(saved,packagePath);}
+  }
+}
+
 async function nativeInstaller(directory,page,context) {
   const bytes=await readFile(fileURLToPath(new URL('../../../build/dev/packages/test-app.spk',import.meta.url)));
   const id=createHash('sha256').update(bytes).digest('hex').slice(0,32);
@@ -345,6 +423,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     }
 
     await nativeInstaller(directory,page,context);
+    await nativeMaintenance(directory,page,context,grainId);
 
     process.kill(pid, 'SIGCONT');
     await page.reload();
@@ -577,6 +656,8 @@ async function withoutMeteor(directory, page, context, grainId, login) {
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
   assert.ok(bundle && grainId && meteorToken);
+  // Keep this disposable suite offline except for its explicitly hosted index fixture.
+  await mongo(directory, `db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});`);
   const control = (...args) => exec(join(directory,'sandstorm'),args,{timeout:120000});
   await appendFile(join(directory,'sandstorm.conf'),`\nHTTPS_PORT=9443\nBASE_URL=${mainOrigin}\nWILDCARD_HOST=*.local.sandstorm.io:9443\nRUST_SHELL_PORT=9444\nRUST_SHELL_BIND_IP=127.0.0.1\n`);
   await control('restart');

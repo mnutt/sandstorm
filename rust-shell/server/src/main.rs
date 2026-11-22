@@ -360,6 +360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run_until(async move {
             tokio::task::spawn_local(package_install::uploads(package_requests));
             if let Some((repo, backend)) = package_worker {
+                tokio::task::spawn_local(package_install::maintenance::run(repo.clone()));
                 tokio::task::spawn_local(package_install::run(repo, backend));
             }
             if let Some((repo, backend)) = file_cleanup {
