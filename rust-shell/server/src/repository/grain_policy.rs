@@ -150,7 +150,7 @@ impl Repository {
     }
 }
 
-fn credential_in_organization(membership: &Document, credential: &Document) -> bool {
+pub(super) fn credential_in_organization(membership: &Document, credential: &Document) -> bool {
     let enabled = |name: &str| truth(at(membership, &format!("{name}.enabled")));
     let email_domains = string(membership, "emailToken.domain");
     if enabled("emailToken") && !email_domains.is_empty() && truth(at(credential, "services.email"))

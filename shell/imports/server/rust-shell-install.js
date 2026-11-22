@@ -16,18 +16,6 @@ const httpUrl = value => {
 // Package parsing, signature verification and downloads remain with the installer.
 export async function rustInstall(accountId, operation, input, beforeWrite) {
   const permissions = await appInstallPermissions(db, await Meteor.users.findOneAsync(accountId));
-  if (operation === "catalog") {
-    const market = await db.collections.settings.findOneAsync("appMarketUrl");
-    const index = await db.collections.settings.findOneAsync("appIndexUrl");
-    const installed = await db.collections.userActions.find({userId:accountId}, {fields:{appId:1,appVersion:1}}).fetchAsync();
-    const versions = new Map();
-    for (const row of installed) versions.set(row.appId, Math.max(versions.get(row.appId) ?? -1, row.appVersion));
-    const rows = await db.collections.appIndex.find({_id:{$in:[...versions.keys()]}}).fetchAsync();
-    return {permissions, marketUrl:httpUrl(market?.value || "https://apps.sandstorm.io"), updates:rows.filter(row => row.versionNumber > versions.get(row._id)).map(row => ({
-      packageId:row.packageId, title:text(row.name), version:text(row.version),
-      url:httpUrl((index?.value || "https://app-index.sandstorm.io") + "/packages/" + row.packageId),
-    }))};
-  }
   if (operation === "upload") {
     const token = await newUploadTokenForUser(db, accountId, beforeWrite);
     return {uploadUrl:new URL("/upload/" + token, process.env.ROOT_URL).href};

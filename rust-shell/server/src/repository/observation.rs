@@ -28,7 +28,7 @@ fn shell_collection(collection: Option<&str>) -> bool {
 
 impl Repository {
     fn observation_health(&self, ready: bool) {
-        for channel in [&self.changes, &self.tls_changes] {
+        for channel in [&self.changes, &self.tls_changes, &self.installation_changes] {
             channel.send_modify(|state| {
                 state.ready = ready;
                 state.epoch += 1;
@@ -54,6 +54,19 @@ impl Repository {
                     let collection = event.ns.as_ref().and_then(|ns| ns.coll.as_deref());
                     if shell_collection(collection) {
                         self.changes.send_modify(|_| {});
+                    }
+                    if matches!(
+                        collection,
+                        None | Some(
+                            "packages"
+                                | "userActions"
+                                | "grains"
+                                | "users"
+                                | "settings"
+                                | "rustShellLinkedSessions"
+                        )
+                    ) {
+                        self.installation_changes.send_modify(|_| {});
                     }
                     if matches!(collection, None | Some("settings")) {
                         self.tls_changes.send_modify(|_| {});

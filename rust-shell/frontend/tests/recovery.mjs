@@ -241,6 +241,21 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await mongo(directory, `if(db.grains.findOne({_id:${JSON.stringify(grainId)}}).title !== 'Native rename with Meteor stopped') throw new Error('Rename did not persist');`);
     console.log('Verified Meteor stopped: native grain rename through the live browser capability');
+    await serveProbe(page,'./installation-probe.ts','installation-probe.js');
+    const packageProbeId = 'e'.repeat(32);
+    await mongo(directory, `db.packages.insertOne({_id:${JSON.stringify(packageProbeId)},appId:'native-install-probe',status:'download',progress:0.2,manifest:{appVersion:1,appTitle:{defaultText:'Native progress'}}})`);
+    try {
+      const state = await page.evaluate(async id => (await import('/installation-probe.js')).begin(id),packageProbeId);
+      assert.deepEqual(state,{canInstall:true,downloading:true,title:'Native progress'});
+      await expect.poll(() => page.evaluate(async () => (await import('/installation-probe.js')).status()?.progress)).toBe(0.2);
+      await mongo(directory, `db.packages.updateOne({_id:${JSON.stringify(packageProbeId)}},{$set:{status:'verify',progress:0.8}})`);
+      await expect.poll(() => page.evaluate(async () => (await import('/installation-probe.js')).status()?.progress)).toBe(0.8);
+      console.log('Verified Meteor stopped: native installation catalog, status, and live progress');
+    } finally {
+      await page.evaluate(async () => (await import('/installation-probe.js')).close());
+      await mongo(directory, `db.packages.deleteOne({_id:${JSON.stringify(packageProbeId)}})`);
+    }
+
     assert.equal((await stat(join(directory, 'var/sandstorm/socket/rust-shell-backend'))).mode & 0o777, 0o600);
     await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
     const grainPid = await isolatedProcess(directory, 'grain', grainId);

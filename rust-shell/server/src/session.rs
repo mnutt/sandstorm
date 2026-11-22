@@ -244,6 +244,15 @@ impl Session {
             .map(str::to_owned)
             .ok_or((StatusCode::BAD_GATEWAY, "Invalid upload URL".into()))
     }
+    pub async fn install_catalog(&self) -> Result<crate::read_model::InstallCatalog, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.install_catalog(&self.token).await?),
+            None => {
+                self.read("install", json!({"operation":"catalog","data":{}}))
+                    .await
+            }
+        }
+    }
     pub async fn apps(&self, page: u32, app_id: &str) -> Result<AppList, Error> {
         match &self.repository {
             Some(repo) => Ok(repo.list_apps(&self.token, page, app_id).await?),
