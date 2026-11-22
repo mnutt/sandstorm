@@ -138,6 +138,7 @@ interface Shell {
   listApps @11 (page :UInt32, appId :Text) -> (result :Result(AppPage));
   action @12 (key :Text) -> (action :AppActionHandle);
   grain @13 (grainId :Text) -> (handle :GrainHandle);
+  beginBackupRestore @14 () -> (result :Result(BackupUpload));
   # Never replay creation after a transport failure. The outcome may be unknown.
 }
 
@@ -536,4 +537,12 @@ interface GrainHandle {
   # Owner-only shutdown preserving sessions; caller reloads its iframe on success.
   prepareBackup @5 () -> (result :Result(BackupDownload));
   # Owner-only archive creation. URL is an account-bound Rust HTTP download.
+}
+
+# One upload and one restore per capability. Closing it does not replay or undo a
+# restore; abandoned archives expire under the existing two-hour cleanup policy.
+struct BackupUpload { url @0 :Text; restore @1 :BackupRestore; }
+interface BackupRestore {
+  restore @0 () -> (result :Result(CreatedGrain));
+  cancel @1 () -> (result :Result(Empty));
 }

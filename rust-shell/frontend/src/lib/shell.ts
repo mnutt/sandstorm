@@ -1,3 +1,4 @@
+import { restoreBackup, type RestorePhase } from './backup-restore';
 import { changeGrain, prepareBackup, type GrainOperation } from './grain-management';
 import { ListCache } from './list-delta';
 import { grainRow, notificationRow, watchGrains, watchNotifications, type GrainQuery } from './queries';
@@ -89,6 +90,7 @@ export class ShellService {
   start() { this.connection.start(); }
   stop() { this.connection.stop(); }
   reconnect() { this.connection.reconnect(); }
+  restoreBackup(file: File, signal: AbortSignal, phase: (value: RestorePhase) => void) { return restoreBackup(this.connection, file, signal, phase); }
   prepareBackup(id: string) { return prepareBackup(this.connection, id); }
   async manageGrain(id:string,operation:GrainOperation) {
     const account=this.accountKey;

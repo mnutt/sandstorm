@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import BackupRestore from './BackupRestore.svelte';
   let alive=true;
   onDestroy(()=>{alive=false;});
   import Modal from './components/ui/Modal.svelte';
@@ -101,6 +102,7 @@
         <div><label for="grain-ownership">Show</label><NativeSelect id="grain-ownership" bind:value={ownership}><option value="all">All grains</option><option value="owned">Owned by you</option><option value="shared">Shared with you</option></NativeSelect></div>
         <div><label for="grain-sort">Sort by</label><NativeSelect id="grain-sort" bind:value={sort}><option value="recent">Recent use</option><option value="title">Title</option></NativeSelect></div>
         {#if !trash && !appId}
+          {#key accountKey}<BackupRestore {service} {navigate} />{/key}
           <a class="trash-link" href="/trash" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/trash'); } }}><ShellIcon name="trash" toolbar />Trash</a>
         {/if}
       </div>

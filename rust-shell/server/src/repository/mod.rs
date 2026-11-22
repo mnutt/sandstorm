@@ -3,7 +3,9 @@
 //! unported mutations continue through their named Meteor owners.
 mod assets;
 mod backups;
-pub use backups::{BackupInfo, BackupPlan};
+mod restores;
+pub use restores::RestorePlan;
+pub use backups::{BackupInfo, BackupPlan, BackupUser};
 pub use assets::ImageKind;
 mod grain_management;
 mod grain_deletion;
@@ -32,6 +34,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 pub struct Repository {
+    file_jobs: restores::FileJobs,
     db: Database,
     main_url: reqwest::Url,
     referrals_enabled: bool,
@@ -112,6 +115,7 @@ impl Repository {
         let (changes, _) = watch::channel(false);
         let (file_changes, _) = watch::channel(false);
         let repo = Arc::new(Self {
+            file_jobs: Default::default(),
             db: client.database(&db_name),
             main_url,
             referrals_enabled,

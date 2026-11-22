@@ -1,6 +1,7 @@
 mod auth;
 mod backend;
 mod backup;
+mod restore;
 mod bridge;
 mod dev;
 mod grain;
@@ -295,6 +296,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             async move { Redirect::temporary(&url) }
         }))
         .route("/profile-picture", post(picture::upload))
+        .route("/upload-backup/{id}", post(restore::upload))
         .route("/profile-picture/{id}", get(image::avatar))
         .route("/image-assets/{id}", get(image::icon))
         .route("/download-backup/{id}", get(backup::download))
