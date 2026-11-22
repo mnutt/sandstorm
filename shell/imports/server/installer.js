@@ -25,11 +25,10 @@ import { withSsrfSafeFetch } from "/imports/server/networking";
 import { globalDb } from "/imports/db-deprecated";
 
 let installers;  // set to {} on main replica
-// To protect against race conditions, we require that each row in the Packages
-// collection have at most one writer at a time, as tracked by this `installers`
-// map. Each key is a package ID and each value is either an AppInstaller object
-// or the string 'uninstalling', indicating that some fiber is working on
-// uninstalling the package.
+// Serialize installer filesystem operations per package. Native account-action
+// publication also writes package records; cleanup coordinates with it using
+// rustShellInstallRevision before claiming deletion.
+// Values are an AppInstaller or the string 'uninstalling'.
 
 const verifyIsMainReplica = () => {
   if (Meteor.settings.replicaNumber) {
@@ -55,12 +54,20 @@ const deletePackageInternal = async (pkg) => {
     notificationQuery["appUpdates." + pkg.appId + ".packageId"] = packageId;
     if (!grain && !action && !await globalDb.collections.notifications.findOneAsync(notificationQuery)
         && !await globalDb.getAppIdForPreinstalledPackage(packageId)) {
-      await globalDb.collections.packages.updateAsync({
+      // Rust confirmation increments this revision atomically with the new
+      // account actions. A stale no-references check cannot delete that package.
+      const claimed = await globalDb.collections.packages.updateAsync({
         _id: packageId,
+        status: "ready",
+        rustShellInstallRevision: pkg.rustShellInstallRevision ?? { $exists: false },
       }, {
         $set: { status: "delete" },
         $unset: { shouldCleanup: "" },
       });
+      if (!claimed) {
+        delete installers[packageId];
+        return;
+      }
       await globalThis.globalBackend.cap().deletePackage(packageId);
       await globalDb.collections.packages.removeAsync(packageId);
 

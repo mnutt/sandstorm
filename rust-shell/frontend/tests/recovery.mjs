@@ -251,9 +251,15 @@ async function withoutMeteor(directory, page, context, grainId, login) {
       await mongo(directory, `db.packages.updateOne({_id:${JSON.stringify(packageProbeId)}},{$set:{status:'verify',progress:0.8}})`);
       await expect.poll(() => page.evaluate(async () => (await import('/installation-probe.js')).status()?.progress)).toBe(0.8);
       console.log('Verified Meteor stopped: native installation catalog, status, and live progress');
+      await assert.rejects(page.evaluate(async id => (await import('/installation-probe.js')).confirm(id),packageProbeId), /not ready/);
+      await mongo(directory, `db.packages.updateOne({_id:${JSON.stringify(packageProbeId)}},{$set:{status:'ready','manifest.actions':[{input:{none:null},title:{defaultText:'Create native'},command:{argv:['/test','--new']}}]}})`);
+      assert.equal(await page.evaluate(async id => (await import('/installation-probe.js')).confirm(id),packageProbeId),true);
+      await mongo(directory, `const owner=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; const action=db.userActions.findOne({userId:owner,packageId:${JSON.stringify(packageProbeId)}}); if(!action || action.command.argv[1]!=='--new' || action.title.defaultText!=='Create native') throw new Error('Native confirmation did not publish actions');`);
+      console.log('Verified Meteor stopped: native ready-package confirmation and action publication');
+
     } finally {
       await page.evaluate(async () => (await import('/installation-probe.js')).close());
-      await mongo(directory, `db.packages.deleteOne({_id:${JSON.stringify(packageProbeId)}})`);
+      await mongo(directory, `db.userActions.deleteMany({packageId:${JSON.stringify(packageProbeId)}}); db.packages.deleteOne({_id:${JSON.stringify(packageProbeId)}})`);
     }
 
     assert.equal((await stat(join(directory, 'var/sandstorm/socket/rust-shell-backend'))).mode & 0o777, 0o600);

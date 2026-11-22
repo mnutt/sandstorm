@@ -9,7 +9,8 @@ impl From<crate::repository::Error> for Error {
             | crate::repository::Error::GrainUnavailable
             | crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
             crate::repository::Error::RestoreQuotaExceeded => StatusCode::PAYMENT_REQUIRED,
-            crate::repository::Error::RestoreInvitationRequired
+            crate::repository::Error::InstallInvitationRequired
+            | crate::repository::Error::RestoreInvitationRequired
             | crate::repository::Error::BackupOwnerRequired
             | crate::repository::Error::GrainOwnerRequired
             | crate::repository::Error::AdminRequired

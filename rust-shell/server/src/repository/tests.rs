@@ -337,6 +337,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .await
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
+    exercise_confirmation(&repo).await;
     exercise_installations(&repo).await;
     exercise_rename(&repo, &session).await;
     exercise_invalidation(&repo).await;
@@ -2399,6 +2400,158 @@ async fn exercise_installations(repo: &Repository) {
     repo.db
         .collection::<Document>("grains")
         .delete_many(doc! {"appId":"install-test"})
+        .await
+        .unwrap();
+}
+
+async fn exercise_confirmation(repo: &Repository) {
+    let token = "f".repeat(64);
+    let id = "1".repeat(32);
+    let old = "2".repeat(32);
+    let now = DateTime::now();
+    let users = repo.db.collection::<Document>("users");
+    let packages = repo.db.collection::<Document>("packages");
+    let actions = repo.db.collection::<Document>("userActions");
+    users.insert_one(doc! {"_id":"confirmation","type":"account","signupKey":"invite","loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"confirmation-login","when":now}]}}}).await.unwrap();
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {"_id":hash(&token),"accountId":"confirmation","loginHash":"confirmation-login","expires":now.timestamp_millis()+3600000}).await.unwrap();
+    packages.insert_many([
+        doc! {"_id":&old,"appId":"confirm-test","status":"ready","manifest":{"appVersion":1,"actions":[]}},
+        doc! {"_id":&id,"appId":"confirm-test","status":"ready","shouldCleanup":true,"manifest":{"appVersion":2,"appTitle":{"defaultText":"Installed"},"appMarketingVersion":{"defaultText":"2.0"},"actions":[
+            {"input":{"none":null},"title":{"defaultText":"Create"},"nounPhrase":{"defaultText":"document"},"command":{"argv":["/test","--new"],"environ":[{"key":"MODE","value":"safe"}]}},
+            {"input":{"capability":{}},"title":{"defaultText":"Import"},"command":{"argv":["/test","--import"]}}
+        ]}},
+    ]).await.unwrap();
+    actions.insert_many([
+        doc! {"_id":"confirmation-old","userId":"confirmation","packageId":&old,"appId":"confirm-test","appVersion":1},
+        doc! {"_id":"confirmation-foreign","userId":"alice","packageId":&old,"appId":"confirm-test","appVersion":99},
+    ]).await.unwrap();
+    let mine = doc! {"userId":"confirmation","appId":"confirm-test"};
+    repo.confirm_installation(&token, &id).await.unwrap();
+    assert_eq!(actions.count_documents(mine.clone()).await.unwrap(), 1);
+    let action = actions.find_one(mine.clone()).await.unwrap().unwrap();
+    assert_eq!(action.get_str("packageId").unwrap(), id);
+    assert_eq!(presentation::string(&action, "title.defaultText"), "Create");
+    assert_eq!(
+        presentation::string(&action, "nounPhrase.defaultText"),
+        "document"
+    );
+    assert_eq!(
+        action
+            .get_document("command")
+            .unwrap()
+            .get_array("argv")
+            .unwrap(),
+        &vec![Bson::String("/test".into()), Bson::String("--new".into())]
+    );
+    assert_eq!(
+        actions
+            .find_one(doc! {"_id":"confirmation-foreign"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i32("appVersion")
+            .unwrap(),
+        99
+    );
+    assert!(packages
+        .find_one(doc! {"_id":&old})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("shouldCleanup")
+        .unwrap());
+    let target = packages.find_one(doc! {"_id":&id}).await.unwrap().unwrap();
+    assert!(!target.contains_key("shouldCleanup"));
+    assert_eq!(
+        target
+            .get_i64("rustShellInstallRevision")
+            .or_else(|_| target.get_i32("rustShellInstallRevision").map(i64::from))
+            .unwrap(),
+        1
+    );
+    // The legacy worker's pre-install snapshot cannot claim deletion afterwards.
+    assert_eq!(
+        packages
+            .update_one(
+                doc! {"_id":&id,"status":"ready","rustShellInstallRevision":{"$exists":false}},
+                doc! {"$set":{"status":"delete"}}
+            )
+            .await
+            .unwrap()
+            .modified_count,
+        0
+    );
+    repo.confirm_installation(&token, &id).await.unwrap();
+    assert_eq!(actions.count_documents(mine.clone()).await.unwrap(), 1);
+    assert!(matches!(
+        repo.confirm_installation(&token, &old).await,
+        Err(Error::Invalid(_))
+    ));
+    let before = actions.find_one(mine.clone()).await.unwrap().unwrap();
+    let before_package = packages.find_one(doc! {"_id":&id}).await.unwrap().unwrap();
+    let admin = repo.db.client().database("admin");
+    admin.run_command(doc! {"configureFailPoint":"failCommand","mode":{"times":1},"data":{"failCommands":["insert"],"errorCode":121}}).await.unwrap();
+    assert!(matches!(
+        repo.confirm_installation(&token, &id).await,
+        Err(Error::Storage(_))
+    ));
+    assert_eq!(
+        actions.find_one(mine.clone()).await.unwrap().unwrap(),
+        before
+    );
+    assert_eq!(
+        packages.find_one(doc! {"_id":&id}).await.unwrap().unwrap(),
+        before_package
+    );
+    users
+        .update_one(
+            doc! {"_id":"confirmation"},
+            doc! {"$unset":{"signupKey":""}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.confirm_installation(&token, &id).await.unwrap_err(),
+        Error::InstallInvitationRequired
+    );
+    users
+        .update_one(
+            doc! {"_id":"confirmation"},
+            doc! {"$set":{"signupKey":"invite"}},
+        )
+        .await
+        .unwrap();
+    for status in ["download", "failed", "delete"] {
+        packages
+            .update_one(doc! {"_id":&id}, doc! {"$set":{"status":status}})
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.confirm_installation(&token, &id).await,
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(
+            actions.find_one(mine.clone()).await.unwrap().unwrap(),
+            before
+        );
+    }
+    users
+        .update_one(
+            doc! {"_id":"confirmation"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.confirm_installation(&token, &id).await.unwrap_err(),
+        Error::Unauthorized
+    );
+    actions
+        .delete_many(doc! {"appId":"confirm-test"})
+        .await
+        .unwrap();
+    packages
+        .delete_many(doc! {"appId":"confirm-test"})
         .await
         .unwrap();
 }
