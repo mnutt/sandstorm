@@ -42,7 +42,11 @@ impl SharedShell {
             ended: tokio::sync::watch::channel(false).0,
         })
     }
-    async fn call(&self, action: &str, mut input: Value) -> Result<Value, crate::bridge::Error> {
+    async fn call(
+        &self,
+        action: &str,
+        mut input: Value,
+    ) -> Result<Value, crate::application_error::Error> {
         input["scope"] = json!(self.key);
         if let Some(account) = &self.account {
             input["accountToken"] = json!(account.token);

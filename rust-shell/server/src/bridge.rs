@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 
-pub type Error = (StatusCode, String);
+use crate::application_error::Error;
 
 #[derive(Clone)]
 pub struct Bridge {

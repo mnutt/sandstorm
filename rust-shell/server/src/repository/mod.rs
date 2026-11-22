@@ -1,16 +1,23 @@
 //! Mongo is a storage adapter, not part of the browser capability contract.
 //! During coexistence, reads and linked-session revocation live here; application
 //! unported mutations continue through their named Meteor owners.
+mod observation;
+use observation::Observation;
 mod assets;
+mod records;
+pub use records::BackupState;
+mod error;
+use error::storage_error;
+pub use error::StorageFailure;
 mod backups;
 mod restores;
-pub use restores::RestorePlan;
-pub use backups::{BackupInfo, BackupPlan, BackupUser};
+
+use crate::domain::BackupInfo;
 pub use assets::ImageKind;
+mod grain_deletion;
 mod grain_management;
 mod grain_policy;
-mod grain_deletion;
-pub use grain_deletion::PendingGrainDeletion;
+
 mod lists;
 mod notification_details;
 mod notifications;
@@ -35,18 +42,19 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 pub struct Repository {
-    file_jobs: restores::FileJobs,
     db: Database,
     main_url: reqwest::Url,
     referrals_enabled: bool,
     allow_uninvited: bool,
     static_prefix: String,
-    changes: watch::Sender<bool>,
+    changes: watch::Sender<Observation>,
+    tls_changes: watch::Sender<Observation>,
     file_changes: watch::Sender<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    Storage(StorageFailure),
     Unavailable,
     Unauthorized,
     NotFound,
@@ -64,11 +72,16 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Unavailable => "The database is temporarily unavailable.",
+            Self::Storage(failure) if failure.kind == error::StorageFailureKind::CommitUnknown => {
+                "Could not confirm the operation. Check its current status before trying again."
+            }
+            Self::Storage(_) | Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
             Self::BackupOwnerRequired => "Only the owner can back up this grain.",
             Self::RestoreInvitationRequired => "You must be invited to restore backups.",
-            Self::RestoreQuotaExceeded => "You are out of storage space or grains. Free some space before restoring a backup.",
+            Self::RestoreQuotaExceeded => {
+                "You are out of storage space or grains. Free some space before restoring a backup."
+            }
             Self::BackupUnavailable => "Backup is no longer available.",
             Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
@@ -80,7 +93,14 @@ impl std::fmt::Display for Error {
         })
     }
 }
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 pub(super) fn unavailable() -> Error {
     Error::Unavailable
 }
@@ -95,7 +115,9 @@ pub(super) fn hash(value: &str) -> String {
 }
 
 impl Repository {
-    pub fn subscribe_file_changes(&self) -> watch::Receiver<bool> { self.file_changes.subscribe() }
+    pub fn subscribe_file_changes(&self) -> watch::Receiver<bool> {
+        self.file_changes.subscribe()
+    }
 
     pub async fn connect(
         uri: &str,
@@ -106,54 +128,59 @@ impl Repository {
     ) -> Result<Arc<Self>, Error> {
         let mut options = mongodb::options::ClientOptions::parse(uri)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(storage_error("mod.connect"))?;
         options.server_selection_timeout = Some(Duration::from_secs(5));
         let db_name = options
             .default_database
             .clone()
             .unwrap_or_else(|| "meteor".into());
-        let client = Client::with_options(options).map_err(|_| unavailable())?;
+        let client = Client::with_options(options).map_err(storage_error("connect.client"))?;
         let main_url = reqwest::Url::parse(main_url).map_err(|_| unavailable())?;
         let static_prefix = format!(
             "{}://{}",
             main_url.scheme(),
             wildcard.replace('*', "static")
         );
-        let (changes, _) = watch::channel(false);
+        let (changes, _) = watch::channel(Observation::default());
+        let (tls_changes, _) = watch::channel(Observation::default());
         let (file_changes, _) = watch::channel(false);
         let repo = Arc::new(Self {
-            file_jobs: Default::default(),
             db: client.database(&db_name),
             main_url,
             referrals_enabled,
             allow_uninvited,
             static_prefix,
             changes,
+            tls_changes,
             file_changes,
         });
+        repo.ensure_indexes().await?;
         tokio::spawn(repo.clone().observe());
         Ok(repo)
     }
 
-    async fn observe(self: Arc<Self>) {
-        loop {
-            // Establish observation before admitting snapshots. An error invalidates
-            // all live projections; a fresh stream requires fresh snapshots.
-            if let Ok(mut stream) = self.db.watch().await {
-                self.changes.send_replace(true);
-                self.file_changes.send_replace(true);
-                while let Ok(Some(event)) = stream.try_next().await {
-                    self.changes.send_replace(true);
-                    if matches!(event.ns.as_ref().and_then(|ns| ns.coll.as_deref()),
-                        Some("rustShellBackups" | "rustShellPendingGrainDeletes") | None) {
-                        self.file_changes.send_replace(true);
-                    }
-                }
-            }
-            self.changes.send_replace(false);
-            self.file_changes.send_replace(false);
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+    async fn ensure_indexes(&self) -> Result<(), Error> {
+        use mongodb::{options::IndexOptions, IndexModel};
+        let indexes = [
+            ("rust_backup_expiry", doc! {"expires":1}),
+            ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),
+        ]
+        .into_iter()
+        .map(|(name, keys)| {
+            IndexModel::builder()
+                .keys(keys)
+                .options(IndexOptions::builder().name(name.to_owned()).build())
+                .build()
+        })
+        .collect::<Vec<_>>();
+        // These are ordinary indexes, never TTL: cleanup obligations must survive
+        // expiry until the backend acknowledges filesystem deletion.
+        self.db
+            .collection::<records::BackupRecord>("rustShellBackups")
+            .create_indexes(indexes)
+            .await
+            .map_err(storage_error("indexes.backups"))?;
+        Ok(())
     }
 
     async fn find(&self, collection: &str, query: Document) -> Result<Option<Document>, Error> {
@@ -161,7 +188,7 @@ impl Repository {
             .collection::<Document>(collection)
             .find_one(query)
             .await
-            .map_err(|_| unavailable())
+            .map_err(storage_error("mod.find"))
     }
     async fn aggregate(
         &self,
@@ -172,10 +199,10 @@ impl Repository {
             .collection::<Document>(collection)
             .aggregate(stages)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(storage_error("mod.aggregate"))?
             .try_collect()
             .await
-            .map_err(|_| unavailable())
+            .map_err(storage_error("mod.aggregate"))
     }
 
     pub async fn session(&self, token: &str) -> Result<SessionInfo, Error> {
@@ -208,14 +235,18 @@ impl Repository {
     ) -> Result<Snapshot, Error> {
         let mut changes = self.changes.subscribe();
         loop {
-            if !*changes.borrow_and_update() {
+            let observed = *changes.borrow_and_update();
+            if !observed.ready {
                 return Err(unavailable());
             }
             let account = self.authorize(token).await?;
             let value = self.snapshot(&account, pages, query).await?;
             self.authorize(token).await?;
-            if !*changes.borrow() {
+            if !changes.borrow().ready {
                 return Err(unavailable());
+            }
+            if changes.borrow().epoch != observed.epoch {
+                continue;
             }
             if after != Some(value.version.as_str()) {
                 return Ok(value);

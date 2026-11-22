@@ -1,4 +1,4 @@
-use crate::bridge::{Bridge, Error};
+use crate::{application_error::Error, bridge::Bridge};
 use serde_json::Value;
 use tokio::sync::watch;
 

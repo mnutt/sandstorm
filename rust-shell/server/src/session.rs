@@ -1,7 +1,8 @@
 //! Authenticated application context. Storage reads are typed; unported commands
 //! retain their existing Meteor owners. A configured repository never falls back.
 use crate::{
-    bridge::{Bridge, Error},
+    application_error::Error,
+    bridge::Bridge,
     read_model::{AppList, GrainQuery, Pages, Profile, ProfileEdit, SessionInfo, Snapshot},
     repository::Repository,
 };
@@ -12,31 +13,11 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Session {
+    pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
     pub bridge: Bridge,
     pub token: String,
     pub repository: Option<Arc<Repository>>,
-}
-
-impl From<crate::repository::Error> for Error {
-    fn from(error: crate::repository::Error) -> Self {
-        let status = match error {
-            crate::repository::Error::BackupUnavailable
-            | crate::repository::Error::GrainUnavailable
-            | crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
-            crate::repository::Error::RestoreQuotaExceeded => StatusCode::PAYMENT_REQUIRED,
-            crate::repository::Error::RestoreInvitationRequired
-            | crate::repository::Error::BackupOwnerRequired
-            | crate::repository::Error::GrainOwnerRequired
-            | crate::repository::Error::AdminRequired
-            | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
-            crate::repository::Error::GrainNotTrashed => StatusCode::CONFLICT,
-            crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
-            crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
-            crate::repository::Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        };
-        (status, error.to_string())
-    }
 }
 
 impl Session {
@@ -130,7 +111,7 @@ impl Session {
                 .backend
                 .as_ref()
                 .ok_or_else(crate::backend::uncertain)?;
-            backend.delete_grain(repo, &job).await?;
+            crate::cleanup::delete_grain(repo, backend, &job).await?;
         }
         Ok(())
     }
@@ -143,7 +124,8 @@ impl Session {
                 .as_str()
                 .filter(|id| crate::backup::valid_id(id))
                 .map(str::to_owned)
-                .ok_or_else(crate::backend::uncertain);
+                .ok_or_else(crate::backend::uncertain)
+                .map_err(Into::into);
         };
         let backend = self
             .backend

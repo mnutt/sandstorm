@@ -1,3 +1,4 @@
+use super::error::storage_error;
 use super::presentation::{at, clipped, millis, string};
 use super::*;
 
@@ -83,7 +84,7 @@ impl Repository {
             .collection::<Document>("rustShellLinkedSessions")
             .delete_one(doc! {"_id":hash(token)})
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(storage_error("sessions.revoke"))?;
         Ok(())
     }
 }

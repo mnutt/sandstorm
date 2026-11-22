@@ -1,5 +1,6 @@
 //! List management is distinct from permission to open or execute a grain.
-use super::{presentation::truth, unavailable, Error, Repository};
+use super::error::storage_error;
+use super::{presentation::truth, Error, Repository};
 use crate::read_model::GrainState;
 use mongodb::{
     bson::{doc, DateTime, Document},
@@ -27,7 +28,7 @@ impl Repository {
             .find_one(doc! {"_id":id,"userId":&account.account_id})
             .projection(doc! {"_id":1})
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(storage_error("grain_management.grain_owner_for_restart"))?;
         if grain.is_none() {
             return Err(Error::GrainOwnerRequired);
         }
@@ -49,7 +50,7 @@ impl Repository {
             Some(tx) => query.session(tx).await,
             None => query.await,
         }
-        .map_err(|_| unavailable())?;
+        .map_err(storage_error("grain_management.grain_state_for"))?;
         let item = match owned {
             Some(owned) => Some(owned),
             None => {
@@ -63,7 +64,7 @@ impl Repository {
                     Some(tx) => query.session(tx).await,
                     None => query.await,
                 }
-                .map_err(|_| unavailable())?
+                .map_err(storage_error("grain_management.grain_state_for"))?
             }
         };
         Ok(match item {
@@ -83,16 +84,17 @@ impl Repository {
     /// cleanup obligation from this authorized write, not a fresh access grant.
     pub async fn trash_grain(&self, token: &str, id: &str) -> Result<Option<String>, Error> {
         validate_id(id)?;
-        let (mut transaction, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
         let outcome = async {
-            if self.grain_state_for(&account.account_id, id, Some(&mut transaction)).await?
+            if self.grain_state_for(&account.account_id, id, Some(&mut *transaction)).await?
                 == GrainState::Unavailable {
                 return Err(Error::GrainUnavailable);
             }
             let grains = self.db.collection::<Document>("grains");
             let owned = grains.find_one(doc! {"_id":id,"userId":&account.account_id})
-                .projection(doc! {"trashed":1}).session(&mut transaction)
-                .await.map_err(|_| unavailable())?;
+                .projection(doc! {"trashed":1}).session(&mut *transaction)
+                .await.map_err(storage_error("grain_management.trash_grain"))?;
             let now = DateTime::now();
             if let Some(grain) = &owned {
                 // Preserve the original trash timestamp on repeated requests.
@@ -101,45 +103,40 @@ impl Repository {
                 let trashed = grain.get("trashed").cloned().unwrap_or(now.into());
                 grains.update_one(doc! {"_id":id,"userId":&account.account_id},
                     doc! {"$set":{"trashed":trashed}})
-                    .session(&mut transaction).await.map_err(|_| unavailable())?;
+                    .session(&mut *transaction).await.map_err(storage_error("grain_management.trash_grain"))?;
             }
             self.db.collection::<Document>("apiTokens")
                 .update_many(doc! {"grainId":id,"owner.user.accountId":&account.account_id,"trashed":{"$exists":false}},
                     doc! {"$set":{"trashed":now}})
-                .session(&mut transaction).await.map_err(|_| unavailable())?;
+                .session(&mut *transaction).await.map_err(storage_error("grain_management.trash_grain"))?;
             let sessions = if owned.is_some() { doc! {"grainId":id} }
                 else { doc! {"grainId":id,"userId":&account.account_id,"rustShellSession":true} };
             self.db.collection::<Document>("sessions").delete_many(sessions)
-                .session(&mut transaction).await.map_err(|_| unavailable())?;
-            self.commit_write(&mut transaction, &account).await?;
-            Ok(owned.map(|_| account.account_id))
+                .session(&mut *transaction).await.map_err(storage_error("grain_management.trash_grain"))?;
+
+            Ok(owned.map(|_| account.account_id.clone()))
         }.await;
-        if outcome.is_err() {
-            let _ = transaction.abort_transaction().await;
-        }
-        outcome
+        write.finish(outcome).await
     }
 
     pub async fn restore_grain(&self, token: &str, id: &str) -> Result<(), Error> {
         validate_id(id)?;
-        let (mut transaction, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
         let outcome = async {
-            if self.grain_state_for(&account.account_id, id, Some(&mut transaction)).await? == GrainState::Unavailable {
+            if self.grain_state_for(&account.account_id, id, Some(&mut *transaction)).await? == GrainState::Unavailable {
                 return Err(Error::GrainUnavailable);
             }
             self.db.collection::<Document>("grains")
                 .update_one(doc! {"_id":id,"userId":&account.account_id,"trashed":{"$exists":true}}, doc! {"$unset":{"trashed":1}})
-                .session(&mut transaction).await.map_err(|_| unavailable())?;
+                .session(&mut *transaction).await.map_err(storage_error("grain_management.restore_grain"))?;
             // Restore all of this recipient's saved tokens, including self-shares,
             // without touching the owner grain or any other recipient's entries.
             self.db.collection::<Document>("apiTokens")
                 .update_many(doc! {"grainId":id,"owner.user.accountId":&account.account_id,"trashed":{"$exists":true}}, doc! {"$unset":{"trashed":1}})
-                .session(&mut transaction).await.map_err(|_| unavailable())?;
-            self.commit_write(&mut transaction, &account).await
+                .session(&mut *transaction).await.map_err(storage_error("grain_management.restore_grain"))?;
+            Ok(())
         }.await;
-        if outcome.is_err() {
-            let _ = transaction.abort_transaction().await;
-        }
-        outcome
+        write.finish(outcome).await
     }
 }

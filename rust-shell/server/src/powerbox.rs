@@ -29,7 +29,7 @@ impl Request {
         grain: Rc<Lease>,
         mut path: Vec<String>,
         query: Vec<String>,
-    ) -> Result<(Self, Value), crate::bridge::Error> {
+    ) -> Result<(Self, Value), crate::application_error::Error> {
         path.push(nonce().map_err(|_| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -44,7 +44,11 @@ impl Request {
         let value = request.call("begin", json!({"query":query})).await?;
         Ok((request, value))
     }
-    async fn call(&self, operation: &str, mut data: Value) -> Result<Value, crate::bridge::Error> {
+    async fn call(
+        &self,
+        operation: &str,
+        mut data: Value,
+    ) -> Result<Value, crate::application_error::Error> {
         if self.canceled.get() && operation != "cancel" {
             return Err((StatusCode::CONFLICT, "Connection request closed".into()));
         }

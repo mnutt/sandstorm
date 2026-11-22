@@ -1,73 +1,54 @@
 //! Durable upload/restore state. Long-running I/O never holds a Mongo transaction.
+use super::error::storage_error;
+use super::records::{BackupRecord, BackupState, RestoreTarget};
 use super::{
     backups::BACKUP_LIFETIME_MS, presentation::string, unavailable, BackupInfo, Error, Repository,
 };
+use crate::domain::RestorePlan;
 use mongodb::bson::{doc, DateTime, Document};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, Weak},
-};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
-
-#[derive(Default)]
-pub(super) struct FileJobs(Mutex<HashMap<String, Weak<AsyncMutex<()>>>>);
-pub struct RestorePlan {
-    pub id: String,
-    pub owner_id: String,
-    pub grain_id: String,
-}
 fn random_id() -> Result<String, Error> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Repository {
-    // The durable state handles restart; this per-file lock prevents local
-    // cleanup from overtaking a claimed upload or a not-yet-sent restore RPC.
-    fn file_job(&self, id: &str) -> Arc<AsyncMutex<()>> {
-        {
-            let mut jobs = self.file_jobs.0.lock().unwrap();
-            jobs.retain(|_, job| job.strong_count() > 0);
-            if let Some(job) = jobs.get(id).and_then(Weak::upgrade) {
-                job
-            } else {
-                let job = Arc::new(AsyncMutex::new(()));
-                jobs.insert(id.into(), Arc::downgrade(&job));
-                job
-            }
-        }
-    }
-    pub async fn lock_file(&self, id: &str) -> OwnedMutexGuard<()> {
-        self.file_job(id).lock_owned().await
-    }
-    pub fn try_lock_file(&self, id: &str) -> Option<OwnedMutexGuard<()>> {
-        self.file_job(id).try_lock_owned().ok()
-    }
     pub async fn prepare_restore(&self, token: &str) -> Result<String, Error> {
         let id = random_id()?;
-        let (mut tx, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (tx, account) = write.parts();
         let result = async {
-            self.check_restore_policy(&mut tx, &account).await?;
-            self.db.collection::<Document>("rustShellBackups").insert_one(doc! {
-                "_id": &id, "accountId": &account.account_id, "state": "awaitingUpload",
-                "expires": DateTime::from_millis(DateTime::now().timestamp_millis() + BACKUP_LIFETIME_MS),
-            }).session(&mut tx).await.map_err(|_| unavailable())?;
-            self.commit_write(&mut tx, &account).await?;
+            self.check_restore_policy(&mut *tx, account).await?;
+            self.db
+                .collection::<BackupRecord>("rustShellBackups")
+                .insert_one(BackupRecord {
+                    id: id.clone(),
+                    account_id: account.account_id.clone(),
+                    state: BackupState::AwaitingUpload,
+                    expires: DateTime::from_millis(
+                        DateTime::now().timestamp_millis() + BACKUP_LIFETIME_MS,
+                    ),
+                    grain_id: None,
+                    name: None,
+                    restore_grain_id: None,
+                })
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("restores.prepare_restore"))?;
+
             Ok(id)
-        }.await;
-        if result.is_err() {
-            let _ = tx.abort_transaction().await;
         }
-        result
+        .await;
+        write.finish(result).await
     }
     pub async fn advance_restore(
         &self,
         token: &str,
         id: &str,
-        from: &str,
-        to: &str,
+        from: BackupState,
+        to: BackupState,
     ) -> Result<(), Error> {
-        let (mut tx, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (tx, account) = write.parts();
         let result = async {
             let changed = self
                 .db
@@ -79,53 +60,48 @@ impl Repository {
                     },
                     doc! {"$set": {"state": to}},
                 )
-                .session(&mut tx)
+                .session(&mut *tx)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(storage_error("restores.advance_restore"))?;
             if changed.modified_count != 1 {
                 return Err(Error::BackupUnavailable);
             }
-            self.commit_write(&mut tx, &account).await
+            Ok(())
         }
         .await;
-        if result.is_err() {
-            let _ = tx.abort_transaction().await;
-        }
-        result
+        write.finish(result).await
     }
     pub async fn claim_restore(&self, token: &str, id: &str) -> Result<RestorePlan, Error> {
         let grain_id = random_id()?;
-        let (mut tx, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (tx, account) = write.parts();
         let result = async {
-            self.check_restore_policy(&mut tx, &account).await?;
+            self.check_restore_policy(&mut *tx, account).await?;
             let changed = self
                 .db
                 .collection::<Document>("rustShellBackups")
                 .update_one(
                     doc! {
-                        "_id": id, "accountId": &account.account_id, "state": "uploaded",
+                        "_id": id, "accountId": &account.account_id, "state": BackupState::Uploaded,
                         "expires": {"$gt": DateTime::now()},
                     },
-                    doc! {"$set": {"state": "restoring", "restoreGrainId": &grain_id}},
+                    doc! {"$set": {"state": BackupState::Restoring, "restoreGrainId": &grain_id}},
                 )
-                .session(&mut tx)
+                .session(&mut *tx)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(storage_error("restores.claim_restore"))?;
             if changed.modified_count != 1 {
                 return Err(Error::BackupUnavailable);
             }
-            self.commit_write(&mut tx, &account).await?;
+
             Ok(RestorePlan {
                 id: id.into(),
-                owner_id: account.account_id,
+                owner_id: account.account_id.clone(),
                 grain_id,
             })
         }
         .await;
-        if result.is_err() {
-            let _ = tx.abort_transaction().await;
-        }
-        result
+        write.finish(result).await
     }
     pub async fn publish_restore(
         &self,
@@ -136,26 +112,27 @@ impl Repository {
         if info.app_id.is_empty() {
             return Err(Error::Invalid("The backup has no app identifier."));
         }
-        let (mut tx, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (tx, account) = write.parts();
         let result = async {
-            self.check_restore_policy(&mut tx, &account).await?;
+            self.check_restore_policy(&mut *tx, account).await?;
             if account.account_id != plan.owner_id { return Err(Error::Unauthorized); }
             let dev = self.db.collection::<Document>("devPackages").find_one(doc! {"appId": &info.app_id})
-                .session(&mut tx).await.map_err(|_| unavailable())?;
+                .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
             let (package, version) = if let Some(dev) = dev {
                 (string(&dev, "packageId"), number(&dev, "manifest.appVersion")?)
             } else {
                 let action = self.db.collection::<Document>("userActions").find_one(doc! {"appId": &info.app_id, "userId": &account.account_id})
-                    .session(&mut tx).await.map_err(|_| unavailable())?
+                    .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?
                     .ok_or(Error::Invalid("Install this backup's app before restoring it."))?;
                 (string(&action, "packageId"), number(&action, "appVersion")?)
             };
             if version < info.app_version { return Err(Error::Invalid("Update the installed app before restoring this backup.")); }
             let changed = self.db.collection::<Document>("rustShellBackups").update_one(doc! {
-                "_id": &plan.id, "accountId": &account.account_id, "state": "restoring",
+                "_id": &plan.id, "accountId": &account.account_id, "state": BackupState::Restoring,
                 "restoreGrainId": &plan.grain_id, "expires": {"$gt": DateTime::now()},
-            }, doc! {"$set": {"state": "cleanup"}, "$unset": {"restoreGrainId": ""}})
-                .session(&mut tx).await.map_err(|_| unavailable())?;
+            }, doc! {"$set": {"state": BackupState::Cleanup}, "$unset": {"restoreGrainId": ""}})
+                .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
             if changed.modified_count != 1 { return Err(Error::BackupUnavailable); }
             let identity = if !info.owner_identity_id.is_empty() { info.owner_identity_id.clone() }
                 else { let old = string(&account.user, "profile.identicon"); if old.is_empty() { random_id()? } else { old } };
@@ -169,25 +146,24 @@ impl Repository {
                 "_id": &plan.grain_id, "userId": &account.account_id, "appId": &info.app_id,
                 "packageId": package, "appVersion": i64::from(version), "title": &info.title,
                 "identityId": identity, "private": true, "size": 0, "lastUsed": DateTime::now(), "oldUsers": users,
-            }).session(&mut tx).await.map_err(|_| unavailable())?;
-            self.commit_write(&mut tx, &account).await
+            }).session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
+            Ok(())
         }.await;
-        if result.is_err() {
-            let _ = tx.abort_transaction().await;
-        }
-        result
+        write.finish(result).await
     }
     pub async fn restore_cleanup_target(&self, id: &str) -> Result<Option<RestorePlan>, Error> {
         let row = self
             .db
-            .collection::<Document>("rustShellBackups")
-            .find_one(doc! {"_id":id,"state":"cleanup", "restoreGrainId":{"$exists":true}})
+            .collection::<RestoreTarget>("rustShellBackups")
+            .find_one(
+                doc! {"_id":id,"state":BackupState::Cleanup, "restoreGrainId":{"$exists":true}},
+            )
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(storage_error("restores.restore_cleanup_target"))?;
         Ok(row.map(|row| RestorePlan {
             id: id.into(),
-            owner_id: string(&row, "accountId"),
-            grain_id: string(&row, "restoreGrainId"),
+            owner_id: row.account_id,
+            grain_id: row.restore_grain_id,
         }))
     }
 }

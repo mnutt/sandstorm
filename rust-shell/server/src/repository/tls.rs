@@ -10,9 +10,10 @@ pub struct TlsKeys {
 }
 impl Repository {
     pub async fn tls_keys(&self, after: &str) -> Result<TlsKeys, Error> {
-        let mut changes = self.changes.subscribe();
+        let mut changes = self.tls_changes.subscribe();
         loop {
-            if !*changes.borrow_and_update() {
+            let observed = *changes.borrow_and_update();
+            if !observed.ready {
                 return Err(unavailable());
             }
             let record = self.find("settings", doc! {"_id":"tlsKeys"}).await?;
@@ -37,8 +38,11 @@ impl Repository {
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect();
-            if !*changes.borrow() {
+            if !changes.borrow().ready {
                 return Err(unavailable());
+            }
+            if changes.borrow().epoch != observed.epoch {
+                continue;
             }
             if version != after {
                 return Ok(TlsKeys {
