@@ -19,6 +19,7 @@ mod grain_management;
 mod grain_policy;
 mod grain_titles;
 
+mod installation_confirmation;
 mod installations;
 mod lists;
 mod notification_details;
@@ -69,6 +70,7 @@ pub enum Error {
     BackupOwnerRequired,
     BackupUnavailable,
     RestoreInvitationRequired,
+    InstallInvitationRequired,
     RestoreQuotaExceeded,
     Invalid(&'static str),
 }
@@ -81,6 +83,7 @@ impl std::fmt::Display for Error {
             Self::Storage(_) | Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
             Self::BackupOwnerRequired => "Only the owner can back up this grain.",
+            Self::InstallInvitationRequired => "Your account needs an invitation before you can install apps. Ask the server administrator to grant you access.",
             Self::RestoreInvitationRequired => "You must be invited to restore backups.",
             Self::RestoreQuotaExceeded => {
                 "You are out of storage space or grains. Free some space before restoring a backup."

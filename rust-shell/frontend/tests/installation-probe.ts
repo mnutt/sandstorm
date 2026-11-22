@@ -28,3 +28,14 @@ export async function begin(id: string) {
 }
 export function status() { return latest; }
 export function close() { active?.close(); active = undefined; }
+
+export async function confirm(id: string) {
+  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
+  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  conn.onError = () => {};
+  const installer = conn.bootstrap(Shell).installer().getInstaller();
+  const handle = installer.open(p => { p.packageId = id; }).getInstallation();
+  try { return unwrap((await handle.confirm().promise()).result).installed; }
+  finally { handle.client.close(); installer.client.close(); conn.shutdown(); }
+}

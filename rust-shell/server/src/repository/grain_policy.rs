@@ -27,17 +27,17 @@ impl Repository {
             .map_err(storage_error("grain_policy.policy_setting"))?
             .and_then(|mut row| row.remove("value")))
     }
-    async fn restore_invitation(
+    pub(super) async fn account_is_invited(
         &self,
         tx: &mut ClientSession,
         account: &Account,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let user = &account.user;
         if string(user, "type") != "account" {
-            return Err(Error::RestoreInvitationRequired);
+            return Ok(false);
         }
         if self.allow_uninvited || truth(user.get("expires")) || truth(user.get("signupKey")) {
-            return Ok(());
+            return Ok(true);
         }
         let membership = self.policy_setting(tx, "organizationMembership").await?;
         if let Some(Bson::Document(membership)) = membership {
@@ -57,12 +57,23 @@ impl Repository {
                     .map_err(storage_error("grain_policy.restore_invitation"))?
                 {
                     if credential_in_organization(&membership, &credential) {
-                        return Ok(());
+                        return Ok(true);
                     }
                 }
             }
         }
-        Err(Error::RestoreInvitationRequired)
+        Ok(false)
+    }
+    async fn restore_invitation(
+        &self,
+        tx: &mut ClientSession,
+        account: &Account,
+    ) -> Result<(), Error> {
+        if self.account_is_invited(tx, account).await? {
+            Ok(())
+        } else {
+            Err(Error::RestoreInvitationRequired)
+        }
     }
     async fn quota_enabled(
         &self,

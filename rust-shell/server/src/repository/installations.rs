@@ -1,4 +1,4 @@
-//! Package projections only. Downloading, verification, and mutations retain their
+//! Package projections only. Downloading, verification, and grain upgrades retain their
 //! existing installer owner; viewing progress needs neither that owner nor polling.
 use super::{
     error::storage_error,
@@ -11,6 +11,16 @@ use crate::read_model::{InstallCatalog, InstallPermissions, InstallUpdate, Insta
 use mongodb::bson::{doc, Bson, Document};
 use std::{collections::HashMap, time::Duration};
 
+pub(super) fn validate_package_id(id: &str) -> Result<(), Error> {
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return Err(Error::Invalid("Invalid package ID."));
+    }
+    Ok(())
+}
 fn number(value: Option<&Bson>) -> Option<f64> {
     match value {
         Some(Bson::Int32(n)) => Some(f64::from(*n)),
@@ -157,13 +167,7 @@ impl Repository {
         token: &str,
         id: &str,
     ) -> Result<InstallationState, Error> {
-        if id.len() != 32
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        {
-            return Err(Error::Invalid("Invalid package ID."));
-        }
+        validate_package_id(id)?;
         let account = self.authorize(token).await?;
         let permissions = self.install_permissions(&account).await?;
         let package = self.find("packages", doc! {"_id":id}).await?;

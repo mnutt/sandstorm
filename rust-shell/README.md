@@ -1345,13 +1345,25 @@ production Backend compatibility or production feature parity.
 
 ### Native app installation and updates
 
+Confirming an already verified (`ready`) package publishes the account's launch
+actions in one authorized Mongo transaction. Invitation and downgrade checks run
+in that transaction; only actions with `input.none` are installed, with the original
+commands and localized metadata. Other accounts and existing grains are untouched.
+Old package versions are queued for the existing installer's cleanup. Publication
+increments a package revision; the cleanup worker compares it before claiming
+deletion, preventing a stale no-references check from deleting the newly installed
+package. Insert failure rolls the action replacement and package protection back
+together. A status-read failure after commit reports an uncertain result and never
+replays confirmation. The installed recovery gate confirms a ready package with
+Meteor paused and verifies its published actions.
+
 Catalog, install/upload eligibility, available updates, and package status are read
 natively from Mongo. Installation observers use the shared change stream, with a
 separate dependency channel for packages, user actions, grains, account/credential
 records, and settings. Idle watches recheck login expiry and revocation without
 polling package status. Stream gaps require fresh authorized projections. Upgrade
 counts and installed versions are scoped to the caller's account. Package downloads,
-verification, uploads, confirmation, and upgrades still use the existing installer.
+verification, uploads, and grain upgrades still use the existing installer.
 The installed recovery gate reads catalog/status and observes package progress with
 Meteor paused; Mongo tests cover invitation/demo/organization eligibility, account
 isolation, configured URL validation, and live revocation.
@@ -1366,8 +1378,8 @@ versions are never downgraded, and the native UI rejects downgrading installed
 app actions.
 
 The scoped `Installation` operations revalidate the linked account and serialize
-mutations per account. They reuse the canonical download, verification, upload
-credential, action installation and grain upgrade paths. Upload bytes stream to
+mutations per account. Remaining Meteor-owned operations reuse the canonical download, verification,
+upload-credential and grain-upgrade paths. Upload bytes stream to
 the main shell's existing `/upload/:token` endpoint with no login cookies. The
 shell CSP permits that configured upload path only, in addition to same-origin
 connections. The upload credential is kept in memory and never saved in a route
