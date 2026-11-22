@@ -6,12 +6,6 @@ pub struct Installer(pub crate::session::Session, pub crate::observation::Scope)
 pub struct Account(pub crate::session::Session);
 
 // The bridge remains an implementation detail; browser payloads are typed.
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value[key].as_str().unwrap_or("")
-}
-fn boolean(value: &Value, key: &str) -> bool {
-    value[key].as_bool().unwrap_or(false)
-}
 pub(crate) fn failure(
     error: crate::application_error::Error,
     mut out: api::failure::Builder<'_>,
@@ -117,11 +111,9 @@ fn oauth_provider(provider: api::OAuthProvider) -> &'static str {
     }
 }
 fn account(value: &Value, mut out: api::account_state::Builder<'_>) -> capnp::Result<()> {
-    out.set_email_enabled(boolean(value, "emailEnabled"));
-    out.set_github_enabled(boolean(value, "githubEnabled"));
-    out.set_google_enabled(boolean(value, "googleEnabled"));
-    out.set_oidc_enabled(boolean(value, "oidcEnabled"));
-    out.set_saml_enabled(boolean(value, "samlEnabled"));
+    let state: crate::read_model::AccountSettings = serde_json::from_value(value.clone())
+        .map_err(|_| capnp::Error::failed("Invalid account settings response.".into()))?;
+    write_account(&state, out.reborrow())?;
     if let Some(oauth) = value["authorization"].as_object() {
         let mut target = out.reborrow().init_authorization();
         target.set_request(oauth.get("request").and_then(Value::as_str).unwrap_or(""));
@@ -133,28 +125,36 @@ fn account(value: &Value, mut out: api::account_state::Builder<'_>) -> capnp::Re
                 .unwrap_or(false),
         );
     }
-    if let Some(rows) = value["emails"].as_array() {
-        let mut list = out.reborrow().init_emails(rows.len() as u32);
-        for (i, row) in rows.iter().enumerate() {
-            let mut item = list.reborrow().get(i as u32);
-            item.set_email(text(row, "email"));
-            item.set_verified(boolean(row, "verified"));
-            item.set_primary(boolean(row, "primary"));
-        }
+    Ok(())
+}
+fn write_account(
+    value: &crate::read_model::AccountSettings,
+    mut out: api::account_state::Builder<'_>,
+) -> capnp::Result<()> {
+    out.set_email_enabled(value.email_enabled);
+    out.set_github_enabled(value.github_enabled);
+    out.set_google_enabled(value.google_enabled);
+    out.set_oidc_enabled(value.oidc_enabled);
+    out.set_saml_enabled(value.saml_enabled);
+    let mut emails = out.reborrow().init_emails(value.emails.len() as u32);
+    for (i, row) in value.emails.iter().enumerate() {
+        let mut item = emails.reborrow().get(i as u32);
+        item.set_email(&row.email);
+        item.set_verified(row.verified);
+        item.set_primary(row.primary);
     }
-    if let Some(rows) = value["credentials"].as_array() {
-        let mut list = out.init_credentials(rows.len() as u32);
-        for (i, row) in rows.iter().enumerate() {
-            let mut item = list.reborrow().get(i as u32);
-            item.set_id(text(row, "id"));
-            item.set_service(text(row, "service"));
-            item.set_name(text(row, "name"));
-            item.set_picture_url(text(row, "pictureUrl"));
-            item.set_login(boolean(row, "login"));
-        }
+    let mut credentials = out.init_credentials(value.credentials.len() as u32);
+    for (i, row) in value.credentials.iter().enumerate() {
+        let mut item = credentials.reborrow().get(i as u32);
+        item.set_id(&row.id);
+        item.set_service(&row.service);
+        item.set_name(&row.name);
+        item.set_picture_url(&row.picture_url);
+        item.set_login(row.login);
     }
     Ok(())
 }
+
 impl api::installer::Server for Installer {
     async fn open(
         self: Rc<Self>,
@@ -257,28 +257,25 @@ impl api::account::Server for Account {
         mut results: api::account::ReadResults,
     ) -> capnp::Result<()> {
         let _ = params;
-        let data = json!({});
-        let value = self
-            .0
-            .call("accountSettings", json!({"operation":"state","data":data}))
-            .await;
-        complete!(value, results.get().init_result(), account)
+        let value = self.0.account_settings().await;
+        match value {
+            Ok(value) => write_account(&value, results.get().init_result().init_value()),
+            Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
     }
     async fn set_primary_email(
         self: Rc<Self>,
         params: api::account::SetPrimaryEmailParams,
         mut results: api::account::SetPrimaryEmailResults,
     ) -> capnp::Result<()> {
-        let input = params.get()?;
-        let data = json!({"email":input.get_email()?.to_str()?});
         let value = self
             .0
-            .call(
-                "accountSettings",
-                json!({"operation":"primary","data":data}),
-            )
+            .set_primary_email(params.get()?.get_email()?.to_str()?)
             .await;
-        complete!(value, results.get().init_result(), account)
+        match value {
+            Ok(value) => write_account(&value, results.get().init_result().init_value()),
+            Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
     }
     async fn send_email(
         self: Rc<Self>,

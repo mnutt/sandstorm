@@ -1323,8 +1323,10 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | --- | --- | --- | --- |
 | Fixture notifications | Connection-local memory; no account authority | Rust fixture service | Browser/Rust tests; stop Rust |
 | C++ fixture capabilities | In-memory counters/streams; optional local socket | Separate C++ fixture; Rust owns connections | Three-language integration tests; unset fixture socket |
-| Real notifications | Existing Meteor authentication and Mongo | Meteor bridge; Rust projection | Bridge/browser auth tests; disable secondary listener |
-| Accounts, packages, sharing, Powerbox | Existing authority and storage | Existing shell/backend | Unchanged; baseline suite not rerun |
+| Real notifications | Account-scoped Mongo records | Rust reads, details, read markers and ordinary/update dismissal; ongoing capabilities retain their existing owner | Mongo and installed recovery with Meteor stopped |
+| Account settings | Account and linked credentials in Mongo | Rust display and primary email; authentication/linking and login-method mutations retain Meteor ownership | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
+| Packages | Verified C++ packages and Mongo metadata | Rust installer, maintenance and collector; C++ verification/unpacking | Native install, maintenance and restart recovery tests |
+| Sharing and Powerbox | Existing permission and capability authority | Existing shell/backend | Dedicated bridge/browser tests; full legacy baseline remains separate |
 | HTTPS and certificate renewal | Native private TLS key source; existing issuance/renewal | Shared gateway TLS context; Mongo change stream | Installed gateway restart, rotation, removal/restoration with Meteor suspended |
 | Rust process lifecycle | Optional config, packaged executable and private Unix socket | Existing Sandstorm monitor | Config tests; remove secondary-port config to disable |
 | Grain menu | Account-owned grains and recipient token metadata | Meteor projection; Rust/Svelte display | Mongo/browser tests; disable secondary listener |
@@ -1507,3 +1509,19 @@ and anonymous frames whose scripts are deliberately stalled after the first
 response. The fast bundle passed 100 grain-session assertions and 20 packaged
 authentication/query/readiness assertions, including real Mongo observation,
 initial-ready state, cancellation, and session removal.
+
+### Native account settings
+
+Account credential display, verified/unverified email lists, and primary-email
+selection read Mongo directly. The projection follows the existing provider rules
+(including GitHub verification flags, Google verified email, and the configurable
+LDAP email attribute), deduplicates addresses, and preserves the primary-address
+fallback. It never exposes provider tokens or secrets.
+
+Primary-email selection uses the shared authorized transaction boundary and locks
+linked credential records against concurrent changes. Only a verified address
+currently attached to the account may be selected. Reads and primary selection
+work with Meteor stopped; provider authentication, email delivery/verification,
+credential linking, unlinking, and login permission changes still use their
+existing authentication owners. The installed recovery gate exercises account
+reads, primary selection, and rejection of a foreign address through browser RPC.
