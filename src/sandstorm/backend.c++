@@ -699,7 +699,15 @@ kj::Promise<void> BackendImpl::restoreGrainImpl(RestoreGrainContext context) {
   auto input = kj::mv(outPipe.readEnd);
   auto asyncInput = ioProvider.wrapInputFd(input, kj::LowLevelAsyncIoProvider::ALREADY_CLOEXEC);
 
-  auto promise = capnp::readMessage(*asyncInput);
+  auto promise = capnp::readMessage(*asyncInput).catch_([](kj::Exception&& error)
+      -> kj::Promise<kj::Own<capnp::MessageReader>> {
+    // EOF here belongs to the extractor's stdout, not the caller's RPC
+    // connection. Malformed archives must not look like a transport disconnect.
+    if (error.getType() == kj::Exception::Type::DISCONNECTED) {
+      return KJ_EXCEPTION(FAILED, "Backup extractor did not return metadata");
+    }
+    return kj::mv(error);
+  });
   auto inputPtr = asyncInput.get();
   return promise.then([context, inputPtr, completePtr, process = kj::mv(process)](
       kj::Own<capnp::MessageReader>&& message) mutable {

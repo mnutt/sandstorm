@@ -151,6 +151,30 @@ impl Shell {
 }
 
 impl shell::Server for Shell {
+    async fn begin_backup_restore(
+        self: Rc<Self>,
+        _: shell::BeginBackupRestoreParams,
+        mut results: shell::BeginBackupRestoreResults,
+    ) -> capnp::Result<()> {
+        let session = self
+            .session
+            .clone()
+            .ok_or_else(|| capnp::Error::failed("Sign in to restore backups".into()))?;
+        match crate::restore::prepare(&session).await {
+            Ok(id) => {
+                let mut out = results.get().init_result().init_value();
+                out.set_url(format!("/upload-backup/{id}"));
+                out.set_restore(capnp_rpc::new_client(crate::restore::Restore {
+                    session,
+                    id,
+                }));
+                Ok(())
+            }
+            Err(error) => {
+                crate::workflow::failure(error, results.get().init_result().init_failure())
+            }
+        }
+    }
     async fn watch_grains(
         self: Rc<Self>,
         params: shell::WatchGrainsParams,

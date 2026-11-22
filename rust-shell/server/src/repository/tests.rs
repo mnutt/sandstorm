@@ -1159,4 +1159,113 @@ async fn exercise_backups(repo: &Repository, session: &crate::session::Session) 
     grains.update_one(doc! {"_id":"backup-owned"},doc! {"$set":{"userId":"bob"}}).await.unwrap();
     assert!(matches!(repo.ready_backup(&session.token,&transferred).await,Err(Error::BackupOwnerRequired)));
     repo.abandon_backup(&transferred.id).await.unwrap();
+    exercise_restores(repo, session, &plan.info).await;
+
+}
+
+async fn exercise_restores(
+    repo: &Repository,
+    session: &crate::session::Session,
+    info: &BackupInfo,
+) {
+    let backups = repo.db.collection::<Document>("rustShellBackups");
+    let id = repo.prepare_restore(&session.token).await.unwrap();
+    assert!(repo.claim_restore(&session.token, &id).await.is_err());
+    assert!(repo
+        .backup_download(&session.token, &id, false)
+        .await
+        .is_err());
+    backups
+        .update_one(doc! {"_id":&id}, doc! {"$set":{"accountId":"bob"}})
+        .await
+        .unwrap();
+    assert!(repo
+        .advance_restore(&session.token, &id, "awaitingUpload", "receiving")
+        .await
+        .is_err());
+    backups
+        .update_one(doc! {"_id":&id}, doc! {"$set":{"accountId":"alice"}})
+        .await
+        .unwrap();
+    repo.advance_restore(&session.token, &id, "awaitingUpload", "receiving")
+        .await
+        .unwrap();
+    assert!(repo
+        .advance_restore(&session.token, &id, "awaitingUpload", "receiving")
+        .await
+        .is_err());
+    repo.advance_restore(&session.token, &id, "receiving", "uploaded")
+        .await
+        .unwrap();
+    let plan = repo.claim_restore(&session.token, &id).await.unwrap();
+    assert!(repo.claim_restore(&session.token, &id).await.is_err());
+    assert!(matches!(
+        repo.publish_restore(&session.token, &plan, info).await,
+        Err(Error::Invalid(_))
+    ));
+    let actions = repo.db.collection::<Document>("userActions");
+    actions.insert_one(doc! {"_id":"restore-action","userId":"alice","appId":&info.app_id,"packageId":"restore-package","appVersion":0}).await.unwrap();
+    assert!(matches!(
+        repo.publish_restore(&session.token, &plan, info).await,
+        Err(Error::Invalid(_))
+    ));
+    actions
+        .update_one(
+            doc! {"_id":"restore-action"},
+            doc! {"$set":{"appVersion":i64::from(u32::MAX)}},
+        )
+        .await
+        .unwrap();
+    repo.publish_restore(&session.token, &plan, info)
+        .await
+        .unwrap();
+    let grain = repo
+        .find("grains", doc! {"_id":&plan.grain_id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(grain.get_str("identityId").unwrap(), info.owner_identity_id);
+    assert_eq!(grain.get_str("packageId").unwrap(), "restore-package");
+    assert_eq!(grain.get_array("oldUsers").unwrap().len(), info.users.len());
+    assert!(repo
+        .publish_restore(&session.token, &plan, info)
+        .await
+        .is_err());
+    assert!(repo.restore_cleanup_target(&id).await.unwrap().is_none());
+    let abandoned = repo.prepare_restore(&session.token).await.unwrap();
+    repo.advance_restore(&session.token, &abandoned, "awaitingUpload", "receiving")
+        .await
+        .unwrap();
+    repo.advance_restore(&session.token, &abandoned, "receiving", "uploaded")
+        .await
+        .unwrap();
+    let plan = repo
+        .claim_restore(&session.token, &abandoned)
+        .await
+        .unwrap();
+    backups
+        .update_one(
+            doc! {"_id":&abandoned},
+            doc! {"$set":{"expires":DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .publish_restore(&session.token, &plan, info)
+        .await
+        .is_err());
+    assert!(repo.backup_cleanup().await.unwrap().0.contains(&abandoned));
+    assert_eq!(
+        repo.restore_cleanup_target(&abandoned)
+            .await
+            .unwrap()
+            .unwrap()
+            .grain_id,
+        plan.grain_id
+    );
+    let guard = repo.lock_file(&abandoned).await;
+    assert!(repo.try_lock_file(&abandoned).is_none());
+    assert!(repo.try_lock_file("independent-job").is_some());
+    drop(guard);
+    assert!(repo.try_lock_file(&abandoned).is_some());
 }

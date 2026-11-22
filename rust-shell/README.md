@@ -965,8 +965,30 @@ streaming, and cleanup no longer use the Meteor bridge. Legacy backup/restore
 methods remain for the main shell; the former Rust-specific bridge helpers are
 removed. Retired native file tokens are still rejected by legacy bearer endpoints.
 
-Native backup upload and restore are not exposed yet. The shared backend now
-validates backup/restore path IDs, removes partial grain directories on extraction
+The Grains page offers **Restore backup**. `Shell.beginBackupRestore()` mints a
+one-use, account-bound HTTP upload URL and a scoped `BackupRestore` capability.
+Uploads stream directly to disk with backpressure; there is no additional archive
+size limit. `BackupRestore.restore()` calls the private backend, checks the
+installed (or development) app version, preserves identity and old-user metadata,
+and publishes a new grain in a guarded Mongo transaction. It never overwrites an
+existing grain. The UI opens the new grain after successful publication.
+
+The `rustShellBackups` record tracks upload, extraction, and publication. Failed
+or abandoned attempts expire under the existing two-hour policy. A failed restore
+retains its target grain ID until cleanup succeeds; successful publication clears
+that cleanup target atomically with inserting the grain. Per-file locks prevent
+local cleanup from overtaking a claimed operation, without blocking unrelated
+uploads. Cleanup skips busy jobs and retries. Browser disconnection does not
+cancel a claimed restore or cause it to replay.
+
+Invitation and quota eligibility still use the explicit Meteor
+`checkBackupRestore` policy operation before preparation/extraction and again
+before publication, preserving organization and LDAP-managed quota behavior.
+Archive bytes, extraction, package lookup, grain publication, and cleanup are
+native. Restore therefore still requires Meteor for policy checks; it does not
+open the legacy UI.
+
+The shared backend validates backup/restore path IDs, removes partial grain directories on extraction
 failure, and waits for the extractor to exit successfully before returning
 metadata. Extraction stays tracked after caller disconnection; grain deletion
 waits for it to finish. Rollback only owns a newly created directory, so a failed

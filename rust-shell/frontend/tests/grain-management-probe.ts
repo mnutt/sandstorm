@@ -47,3 +47,22 @@ export async function prepareBackup(id: string) {
   try { return unwrap((await handle.prepareBackup().promise()).result).url; }
   finally { handle.client.close(); conn.shutdown(); }
 }
+
+const backupRestores = new Map<string, {conn:Conn; handle:import('../src/generated/shell').BackupRestore$Client}>();
+export async function beginRestore() {
+  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
+  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  conn.onError = () => {};
+  try {
+    const result = unwrap((await conn.bootstrap(Shell).beginBackupRestore().promise()).result);
+    backupRestores.set(result.url, {conn, handle:result.restore});
+    return result.url;
+  } catch(error) { conn.shutdown(); throw error; }
+}
+export async function finishRestore(url:string) {
+  return unwrap((await backupRestores.get(url)!.handle.restore().promise()).result).grainId;
+}
+export function closeRestore(url:string) {
+  backupRestores.get(url)?.conn.shutdown(); backupRestores.delete(url);
+}

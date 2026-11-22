@@ -41,11 +41,43 @@ impl Backend {
         }
     }
 
+    pub async fn restore_backup(
+        &self,
+        plan: &crate::repository::RestorePlan,
+    ) -> Result<crate::repository::BackupInfo, Error> {
+        let connection = self.connect().await?;
+        let mut request = connection.client.restore_grain_request();
+        request.get().set_backup_id(&plan.id);
+        request.get().set_owner_id(&plan.owner_id);
+        request.get().set_grain_id(&plan.grain_id);
+        tokio::select! {
+            response = request.send().promise => {
+                let response = response.map_err(|error| match error.kind {
+                    capnp::ErrorKind::Failed => (StatusCode::BAD_REQUEST,
+                        "Could not restore this backup. Check that it is a valid Sandstorm ZIP file.".into()),
+                    _ => uncertain(),
+                })?;
+                read_backup_info(response.get().map_err(|_| uncertain())?.get_info().map_err(|_| uncertain())?).map_err(|_| uncertain())
+            }
+            _ = connection.rpc => Err(uncertain()),
+        }
+    }
     async fn delete_backup(
         &self,
         repo: &crate::repository::Repository,
         id: &str,
     ) -> Result<(), Error> {
+        let _guard = repo.try_lock_file(id).ok_or_else(unavailable)?;
+        if let Some(plan) = repo.restore_cleanup_target(id).await? {
+            let connection = self.connect().await?;
+            let mut request = connection.client.delete_grain_request();
+            request.get().set_owner_id(&plan.owner_id);
+            request.get().set_grain_id(&plan.grain_id);
+            tokio::select! {
+                response = request.send().promise => { response.map_err(|_| uncertain())?; }
+                _ = connection.rpc => return Err(uncertain()),
+            }
+        }
         let connection = self.connect().await?;
         let mut request = connection.client.delete_backup_request();
         request.get().set_backup_id(id);
@@ -200,6 +232,50 @@ pub(crate) fn write_backup_info(
         }
     }
     Ok(())
+}
+
+fn read_backup_info(
+    info: crate::sandstorm_capnp::grain_capnp::grain_info::Reader<'_>,
+) -> capnp::Result<crate::repository::BackupInfo> {
+    use crate::repository::{BackupInfo, BackupUser};
+    use crate::sandstorm_capnp::identity_capnp::profile::Pronouns;
+    let mut users = Vec::new();
+    for user in info.get_users()? {
+        let profile = user.get_profile()?;
+        let name = profile.get_display_name()?;
+        let mut credentials = Vec::new();
+        for id in user.get_credential_ids()? {
+            credentials.push(id?.to_str()?.to_owned());
+        }
+        let mut translations = Vec::new();
+        for row in name.get_localizations()? {
+            translations.push((
+                row.get_locale()?.to_str()?.into(),
+                row.get_text()?.to_str()?.into(),
+            ));
+        }
+        users.push(BackupUser {
+            identity_id: user.get_identity_id()?.to_str()?.into(),
+            credentials,
+            name: name.get_default_text()?.to_str()?.into(),
+            translations,
+            handle: profile.get_preferred_handle()?.to_str()?.into(),
+            pronouns: match profile.get_pronouns()? {
+                Pronouns::Male => "male",
+                Pronouns::Female => "female",
+                Pronouns::Robot => "robot",
+                Pronouns::Neutral => "neutral",
+            }
+            .into(),
+        });
+    }
+    Ok(BackupInfo {
+        app_id: info.get_app_id()?.to_str()?.into(),
+        app_version: info.get_app_version(),
+        title: info.get_title()?.to_str()?.into(),
+        owner_identity_id: info.get_owner_identity_id()?.to_str()?.into(),
+        users,
+    })
 }
 
 #[cfg(test)]

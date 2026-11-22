@@ -149,6 +149,49 @@ async function nativeImages(directory, page, context, grainId) {
   console.log('Verified Meteor stopped: app/grain icons, anonymous gzip images, sandboxed SVG documents, MIME rejection');
 }
 
+async function nativeRestores(directory, page, context, grainId) {
+  await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
+  const prepare = () => page.evaluate(async () => (await import('/grain-management-probe.js')).beginRestore());
+  const finish = path => page.evaluate(async path => (await import('/grain-management-probe.js')).finishRestore(path),path);
+  const close = path => page.evaluate(async path => (await import('/grain-management-probe.js')).closeRestore(path),path);
+  const backup = await page.evaluate(async id => (await import('/grain-management-probe.js')).prepareBackup(id),grainId);
+  const archive = await (await context.request.get(origin+backup)).body();
+  const upload = await prepare();
+  try {
+    const anonymous = await context.browser().newContext({ignoreHTTPSErrors:true});
+    try { assert.equal((await anonymous.request.post(origin+upload,{headers:{Origin:origin},data:archive})).status(),401); }
+    finally { await anonymous.close(); }
+    assert.equal((await context.request.post(origin+upload,{headers:{Origin:'https://other.example'},data:archive})).status(),403);
+    assert.equal((await context.request.post(origin+upload,{headers:{Origin:origin},data:archive})).status(),204);
+    assert.equal((await context.request.post(origin+upload,{headers:{Origin:origin},data:archive})).status(),404);
+    const restored = await finish(upload);
+    await assert.rejects(finish(upload));
+    await mongo(directory, `const source=db.grains.findOne({_id:${JSON.stringify(grainId)}}); const restored=db.grains.findOne({_id:${JSON.stringify(restored)}}); if(!restored || restored.userId!==source.userId || restored.appId!==source.appId || restored.identityId!==source.identityId) throw new Error('Restore metadata mismatch');`);
+    await page.goto(origin+'/grain/'+restored);
+    await page.frameLocator('iframe').last().locator('#do-test-system-api').waitFor({timeout:30000});
+    await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },restored);
+  } finally { await close(upload); }
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto(origin+'/grains');
+  await page.getByRole('button',{name:'Restore backup',exact:true}).click();
+  await page.locator('#backup-file').setInputFiles({name:'invalid.zip',mimeType:'application/zip',buffer:Buffer.from('invalid ZIP')});
+  await page.getByRole('button',{name:'Restore',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('valid Sandstorm ZIP');
+  await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.getByRole('button',{name:'Restore backup',exact:true}).click();
+  await page.locator('#backup-file').setInputFiles({name:'backup.zip',mimeType:'application/zip',buffer:archive});
+  await page.getByRole('button',{name:'Restore',exact:true}).click();
+  await page.waitForURL(/\/grain\/[^/]+$/);
+  const fromUi = new URL(page.url()).pathname.split('/')[2];
+  assert.notEqual(fromUi,grainId);
+  await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
+  await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },fromUi);
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto(origin+'/grain/'+grainId);
+  await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
+  console.log('Verified native restore: same-origin/auth/one-use upload, metadata, live restored app, invalid ZIP error');
+}
+
 async function nativeBackups(directory, page, context, grainId) {
   const prepare = id => page.evaluate(async id => (await import('/grain-management-probe.js')).prepareBackup(id), id);
   const path = await prepare(grainId);
@@ -496,6 +539,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     }).toBe(true);
     await app().waitFor({timeout:30000});
     console.log('Verified native Restart app: new supervisor and working app iframe');
+    await nativeRestores(directory, page, context, grainId);
     await withoutMeteor(directory, page, context, grainId, login);
   } catch (error) {
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));
