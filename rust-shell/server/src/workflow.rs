@@ -446,10 +446,14 @@ impl Installation {
                 "Invalid package".into(),
             ));
         }
-        if operation == "confirm" {
+        if operation == "confirm" || operation == "upgrade" {
             if let Some(repo) = &self.session.repository {
-                repo.confirm_installation(&self.session.token, &self.id)
-                    .await?;
+                if operation == "confirm" {
+                    repo.confirm_installation(&self.session.token, &self.id)
+                        .await?;
+                } else {
+                    self.session.upgrade_installation(&self.id).await?;
+                }
                 return repo.installation_state(&self.session.token, &self.id).await.map_err(|error| {
                     let _: crate::application_error::Error = error.into();
                     (axum::http::StatusCode::BAD_GATEWAY, "Installation was committed, but its current status could not be read. Check before trying again.".into())

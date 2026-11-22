@@ -338,6 +338,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
     exercise_confirmation(&repo).await;
+    exercise_upgrades(&repo).await;
     exercise_installations(&repo).await;
     exercise_rename(&repo, &session).await;
     exercise_invalidation(&repo).await;
@@ -2554,4 +2555,161 @@ async fn exercise_confirmation(repo: &Repository) {
         .delete_many(doc! {"appId":"confirm-test"})
         .await
         .unwrap();
+}
+
+async fn exercise_upgrades(repo: &Repository) {
+    let token = "9".repeat(64);
+    let id = "7".repeat(32);
+    let now = DateTime::now();
+    let users = repo.db.collection::<Document>("users");
+    let packages = repo.db.collection::<Document>("packages");
+    let actions = repo.db.collection::<Document>("userActions");
+    let grains = repo.db.collection::<Document>("grains");
+    let sessions = repo.db.collection::<Document>("sessions");
+    users.insert_one(doc! {"_id":"upgrade-test","type":"account","signupKey":"invite","loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"upgrade-login","when":now}]}}}).await.unwrap();
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {"_id":hash(&token),"accountId":"upgrade-test","loginHash":"upgrade-login","expires":now.timestamp_millis()+3600000}).await.unwrap();
+    packages.insert_one(doc! {"_id":&id,"appId":"upgrade-app","status":"ready","shouldCleanup":true,"manifest":{"appVersion":2}}).await.unwrap();
+    assert!(matches!(
+        repo.upgrade_installation(&token, &id).await,
+        Err(Error::Invalid(_))
+    ));
+    actions.insert_one(doc! {"_id":"upgrade-action","userId":"upgrade-test","appId":"upgrade-app","packageId":&id,"appVersion":2}).await.unwrap();
+    for (name, owner, version, package) in [
+        ("upgrade-old", "upgrade-test", 1, "old"),
+        ("upgrade-equal", "upgrade-test", 2, "old"),
+        ("upgrade-newer", "upgrade-test", 3, "newer"),
+        ("upgrade-foreign", "alice", 1, "old"),
+        ("upgrade-current", "upgrade-test", 2, id.as_str()),
+    ] {
+        grains.insert_one(doc! {"_id":name,"userId":owner,"appId":"upgrade-app","appVersion":version,"packageId":package,"packageSalt":"before","trashed":now}).await.unwrap();
+        sessions
+            .insert_one(doc! {"_id":name,"grainId":name})
+            .await
+            .unwrap();
+    }
+    // Force failure after metadata writes; neither metadata nor sessions may leak.
+    repo.db.client().database("admin").run_command(doc! {"configureFailPoint":"failCommand","mode":{"times":1},"data":{"failCommands":["delete"],"errorCode":121}}).await.unwrap();
+    assert!(repo.upgrade_installation(&token, &id).await.is_err());
+    assert_eq!(
+        grains
+            .find_one(doc! {"_id":"upgrade-old"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("packageId")
+            .unwrap(),
+        "old"
+    );
+    assert_eq!(
+        sessions
+            .count_documents(doc! {"_id":{"$regex":"^upgrade-"}})
+            .await
+            .unwrap(),
+        5
+    );
+    let mut upgraded = repo.upgrade_installation(&token, &id).await.unwrap();
+    upgraded.grain_ids.sort();
+    assert_eq!(upgraded.owner_id, "upgrade-test");
+    assert_eq!(upgraded.grain_ids, vec!["upgrade-equal", "upgrade-old"]);
+    for name in &upgraded.grain_ids {
+        let grain = grains.find_one(doc! {"_id":name}).await.unwrap().unwrap();
+        assert_eq!(grain.get_str("packageId").unwrap(), id);
+        assert_eq!(grain.get_i32("appVersion").unwrap(), 2);
+        assert_ne!(grain.get_str("packageSalt").unwrap(), "before");
+        assert!(sessions
+            .find_one(doc! {"grainId":name})
+            .await
+            .unwrap()
+            .is_none());
+    }
+    for name in ["upgrade-newer", "upgrade-foreign", "upgrade-current"] {
+        assert_eq!(
+            grains
+                .find_one(doc! {"_id":name})
+                .await
+                .unwrap()
+                .unwrap()
+                .get_str("packageSalt")
+                .unwrap(),
+            "before"
+        );
+        assert!(sessions
+            .find_one(doc! {"grainId":name})
+            .await
+            .unwrap()
+            .is_some());
+    }
+    assert!(!packages
+        .find_one(doc! {"_id":&id})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("shouldCleanup"));
+    assert!(repo
+        .upgrade_installation(&token, &id)
+        .await
+        .unwrap()
+        .grain_ids
+        .is_empty());
+    actions
+        .update_one(
+            doc! {"_id":"upgrade-action"},
+            doc! {"$set":{"appVersion":3}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.upgrade_installation(&token, &id).await,
+        Err(Error::Invalid(_))
+    ));
+    actions
+        .update_one(
+            doc! {"_id":"upgrade-action"},
+            doc! {"$set":{"appVersion":2}},
+        )
+        .await
+        .unwrap();
+    packages
+        .update_one(doc! {"_id":&id}, doc! {"$set":{"status":"delete"}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.upgrade_installation(&token, &id).await,
+        Err(Error::Invalid(_))
+    ));
+    users
+        .update_one(
+            doc! {"_id":"upgrade-test"},
+            doc! {"$unset":{"signupKey":""}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.upgrade_installation(&token, &id).await,
+        Err(Error::InstallInvitationRequired)
+    ));
+    users
+        .update_one(
+            doc! {"_id":"upgrade-test"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.upgrade_installation(&token, &id).await,
+        Err(Error::Unauthorized)
+    ));
+    grains
+        .delete_many(doc! {"appId":"upgrade-app"})
+        .await
+        .unwrap();
+    sessions
+        .delete_many(doc! {"_id":{"$regex":"^upgrade-"}})
+        .await
+        .unwrap();
+    actions
+        .delete_many(doc! {"appId":"upgrade-app"})
+        .await
+        .unwrap();
+    packages.delete_one(doc! {"_id":&id}).await.unwrap();
 }

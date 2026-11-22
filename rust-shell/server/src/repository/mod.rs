@@ -20,6 +20,7 @@ mod grain_policy;
 mod grain_titles;
 
 mod installation_confirmation;
+mod installation_upgrade;
 mod installations;
 mod lists;
 mod notification_details;

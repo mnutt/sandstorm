@@ -1357,13 +1357,24 @@ together. A status-read failure after commit reports an uncertain result and nev
 replays confirmation. The installed recovery gate confirms a ready package with
 Meteor paused and verifies its published actions.
 
+Grain upgrades also run natively. An authorized transaction checks the installed
+version, protects the target package against cleanup, updates only eligible owned
+grains (including same-version package replacements), rotates their session salt,
+and removes their sessions. The application then waits for the C++ backend to stop
+all affected runtimes. Browser disconnects do not cancel this work. Backend failure
+reports that versions changed but some grains need a restart; shutdowns are never
+automatically replayed. A process crash after commit can likewise require a manual
+restart of an old runtime. Newer grains and other accounts are untouched.
+The recovery gate upgrades a running test grain with Meteor paused and checks
+that its supervisor exits; Mongo tests cover selection and transaction rollback.
+
 Catalog, install/upload eligibility, available updates, and package status are read
 natively from Mongo. Installation observers use the shared change stream, with a
 separate dependency channel for packages, user actions, grains, account/credential
 records, and settings. Idle watches recheck login expiry and revocation without
 polling package status. Stream gaps require fresh authorized projections. Upgrade
 counts and installed versions are scoped to the caller's account. Package downloads,
-verification, uploads, and grain upgrades still use the existing installer.
+verification, and uploads still use the existing installer.
 The installed recovery gate reads catalog/status and observes package progress with
 Meteor paused; Mongo tests cover invitation/demo/organization eligibility, account
 isolation, configured URL validation, and live revocation.
@@ -1379,7 +1390,7 @@ app actions.
 
 The scoped `Installation` operations revalidate the linked account and serialize
 mutations per account. Remaining Meteor-owned operations reuse the canonical download, verification,
-upload-credential and grain-upgrade paths. Upload bytes stream to
+and upload-credential paths. Upload bytes stream to
 the main shell's existing `/upload/:token` endpoint with no login cookies. The
 shell CSP permits that configured upload path only, in addition to same-origin
 connections. The upload credential is kept in memory and never saved in a route

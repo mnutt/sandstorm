@@ -51,6 +51,35 @@ impl Session {
                 .map(|value| value.state),
         }
     }
+    /// Retain the committed operation if the browser disconnects. Shutdowns are
+    /// attempted once, never replayed later against a possibly new runtime.
+    pub async fn upgrade_installation(&self, id: &str) -> Result<(), Error> {
+        let session = self.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_local(async move {
+            let repo = session.repository.as_ref().ok_or_else(crate::backend::unavailable)?;
+            let backend = session.backend.as_ref().ok_or_else(crate::backend::unavailable)?;
+            // Detect an unavailable backend before committing package changes.
+            let connection = backend.connect().await?;
+            let upgrade = repo.upgrade_installation(&session.token, &id).await?;
+            drop(connection);
+            let outcomes = futures::future::join_all(upgrade.grain_ids.iter().map(|id| async {
+                backend.connect().await?.shutdown_grain(&upgrade.owner_id, id).await
+            })).await;
+            let mut failed = false;
+            for outcome in outcomes {
+                if let Err(error) = outcome {
+                    let _: Error = error.into();
+                    failed = true;
+                }
+            }
+            if failed {
+                return Err((StatusCode::BAD_GATEWAY,
+                    "Grain versions were updated, but some running grains could not be stopped. Restart those grains before continuing.".into()));
+            }
+            Ok(())
+        }).await.map_err(|_| crate::backend::uncertain())?
+    }
     pub async fn restart_grain(&self, id: &str) -> Result<(), Error> {
         let Some(repo) = &self.repository else {
             return self

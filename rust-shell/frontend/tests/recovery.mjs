@@ -256,11 +256,27 @@ async function withoutMeteor(directory, page, context, grainId, login) {
       assert.equal(await page.evaluate(async id => (await import('/installation-probe.js')).confirm(id),packageProbeId),true);
       await mongo(directory, `const owner=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; const action=db.userActions.findOne({userId:owner,packageId:${JSON.stringify(packageProbeId)}}); if(!action || action.command.argv[1]!=='--new' || action.title.defaultText!=='Create native') throw new Error('Native confirmation did not publish actions');`);
       console.log('Verified Meteor stopped: native ready-package confirmation and action publication');
+      await mongo(directory, `const owner=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; db.grains.insertOne({_id:'nativeUpgradeProbe',userId:owner,appId:'native-install-probe',appVersion:0,packageId:'old-probe',packageSalt:'old'}); db.sessions.insertOne({_id:'nativeUpgradeProbeSession',grainId:'nativeUpgradeProbe'});`);
+      const upgradePid = await isolatedProcess(directory, 'grain', grainId);
+      // Temporarily put the running test grain in this app's upgrade selection.
+      // Restore its real package metadata before Meteor can reopen it.
+      await mongo(directory, `const grain=db.grains.findOne({_id:${JSON.stringify(grainId)}}); db.grains.updateOne({_id:grain._id},{$set:{nativeUpgradeOriginal:{appId:grain.appId,appVersion:grain.appVersion,packageId:grain.packageId,packageSalt:grain.packageSalt},appId:'native-install-probe',appVersion:0}});`);
+      assert.equal(await page.evaluate(async id => (await import('/installation-probe.js')).upgrade(id),packageProbeId),true);
+      await expect.poll(async () => {
+        try { await readFile(`/proc/${upgradePid}/status`); return false; } catch { return true; }
+      }).toBe(true);
+      await mongo(directory, `const grain=db.grains.findOne({_id:'nativeUpgradeProbe'}); if(grain.packageId!==${JSON.stringify(packageProbeId)} || grain.appVersion!==1 || grain.packageSalt==='old' || db.sessions.countDocuments({grainId:'nativeUpgradeProbe'})) throw new Error('Native upgrade failed');`);
+      console.log('Verified Meteor stopped: native grain upgrade, session invalidation, and running supervisor shutdown');
 
     } finally {
       await page.evaluate(async () => (await import('/installation-probe.js')).close());
-      await mongo(directory, `db.userActions.deleteMany({packageId:${JSON.stringify(packageProbeId)}}); db.packages.deleteOne({_id:${JSON.stringify(packageProbeId)}})`);
+      await mongo(directory, `const grain=db.grains.findOne({_id:${JSON.stringify(grainId)}}); if(grain.nativeUpgradeOriginal) db.grains.updateOne({_id:grain._id},{$set:grain.nativeUpgradeOriginal,$unset:{nativeUpgradeOriginal:''}}); db.grains.deleteOne({_id:'nativeUpgradeProbe'}); db.sessions.deleteMany({grainId:'nativeUpgradeProbe'}); db.userActions.deleteMany({packageId:${JSON.stringify(packageProbeId)}}); db.packages.deleteOne({_id:${JSON.stringify(packageProbeId)}})`);
     }
+
+    process.kill(pid, 'SIGCONT');
+    await page.reload();
+    await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
+    process.kill(pid, 'SIGSTOP');
 
     assert.equal((await stat(join(directory, 'var/sandstorm/socket/rust-shell-backend'))).mode & 0o777, 0o600);
     await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');

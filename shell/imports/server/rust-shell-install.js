@@ -15,7 +15,7 @@ const httpUrl = value => {
 // Only account identity supplied by the authenticated bridge is used for writes.
 // Package parsing, signature verification and downloads remain with the installer.
 export async function rustInstall(accountId, operation, input, beforeWrite) {
-  if (!["upload", "download", "retry", "upgrade"].includes(operation)) fail("Unsupported installer operation.");
+  if (!["upload", "download", "retry"].includes(operation)) fail("Unsupported installer operation.");
   const permissions = await appInstallPermissions(db, await Meteor.users.findOneAsync(accountId));
   if (operation === "upload") {
     const token = await newUploadTokenForUser(db, accountId, beforeWrite);
@@ -27,17 +27,7 @@ export async function rustInstall(accountId, operation, input, beforeWrite) {
     const url = input.url ? httpUrl(input.url) : null;
     await ensureInstalledForUser(db, accountId, id, url, operation === "retry", beforeWrite);
   }
-  let pkg = await db.collections.packages.findOneAsync(id);
-  if (operation === "upgrade") {
-    const user = await Meteor.users.findOneAsync(accountId);
-    if (!user?.loginCredentials || !await db.isAccountSignedUpOrDemoAsync(user)) throw new Meteor.Error(403,"Your account needs an invitation before you can install apps. Ask the server administrator to grant you access.");
-    if (pkg?.status !== "ready") fail("The package is not ready to install.");
-    const actions = await db.collections.userActions.find({userId:accountId,appId:pkg.appId}).fetchAsync();
-    if (actions.some(action => action.appVersion > pkg.manifest.appVersion)) fail("A newer app version is already installed.");
-    if (!actions.some(action => action.packageId === id)) fail("Install this version before upgrading grains.");
-    await db.upgradeGrains(pkg.appId, pkg.manifest.appVersion, id, globalThis.globalBackend, accountId, beforeWrite);
-    pkg = await db.collections.packages.findOneAsync(id);
-  }
+  const pkg = await db.collections.packages.findOneAsync(id);
   if (!pkg) return {permissions,packageId:id,status:"missing"};
   const manifest = pkg.manifest;
   const actions = pkg.appId ? await db.collections.userActions.find({userId:accountId,appId:pkg.appId}, {fields:{packageId:1,appVersion:1}}).fetchAsync() : [];
