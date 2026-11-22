@@ -1,6 +1,7 @@
 //! Grain creation eligibility shared by native restore's transaction boundaries.
 //! Directory I/O is deliberately outside Mongo transactions; LDAP's refreshed
 //! cachedStorageQuota is read again together with the account at publication.
+use super::error::storage_error;
 use super::{
     presentation::{at, string, truth},
     sessions::Account,
@@ -23,7 +24,7 @@ impl Repository {
             .find_one(doc! {"_id":id})
             .session(tx)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(storage_error("grain_policy.policy_setting"))?
             .and_then(|mut row| row.remove("value")))
     }
     async fn restore_invitation(
@@ -53,7 +54,7 @@ impl Repository {
                     .find_one(doc! {"_id":string(credential,"id")})
                     .session(&mut *tx)
                     .await
-                    .map_err(|_| unavailable())?
+                    .map_err(storage_error("grain_policy.restore_invitation"))?
                 {
                     if credential_in_organization(&membership, &credential) {
                         return Ok(());
@@ -78,25 +79,24 @@ impl Repository {
     }
     /// Check invitation before asking the external directory about this user.
     pub async fn restore_needs_ldap_refresh(&self, token: &str) -> Result<bool, Error> {
-        let (mut tx, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (tx, account) = write.parts();
         let result = async {
-            self.restore_invitation(&mut tx, &account).await?;
-            Ok(self.quota_enabled(&mut tx, &account).await?
+            self.restore_invitation(&mut *tx, account).await?;
+            Ok(self.quota_enabled(&mut *tx, account).await?
                 && truth(
-                    self.policy_setting(&mut tx, "quotaLdapEnabled")
+                    self.policy_setting(&mut *tx, "quotaLdapEnabled")
                         .await?
                         .as_ref(),
                 )
                 && truth(
-                    self.policy_setting(&mut tx, "quotaLdapAttribute")
+                    self.policy_setting(&mut *tx, "quotaLdapAttribute")
                         .await?
                         .as_ref(),
                 ))
         }
         .await;
-        // This preflight makes no durable change. The mutation rechecks policy.
-        tx.abort_transaction().await.map_err(|_| unavailable())?;
-        result
+        write.abort(result).await
     }
     pub(super) async fn check_restore_policy(
         &self,
@@ -126,7 +126,7 @@ impl Repository {
                 .find_one(doc! {"_id":plan_id})
                 .session(&mut *tx)
                 .await
-                .map_err(|_| unavailable())?
+                .map_err(storage_error("grain_policy.check_restore_policy"))?
                 .ok_or_else(unavailable)?;
             plan_quota(&account.user, &plan)?
         };
@@ -137,7 +137,7 @@ impl Repository {
                 .count_documents(doc! {"userId":&account.account_id,"trashed":{"$exists":false}})
                 .session(&mut *tx)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(storage_error("grain_policy.check_restore_policy"))?;
             if count as f64 >= quota.grains {
                 return Err(Error::RestoreQuotaExceeded);
             }

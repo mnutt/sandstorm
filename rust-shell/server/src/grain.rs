@@ -59,7 +59,7 @@ impl GrainScope {
     pub async fn open(
         self: &Rc<Self>,
         grain_id: String,
-    ) -> Result<(View, grain_session::Client), crate::bridge::Error> {
+    ) -> Result<(View, grain_session::Client), crate::application_error::Error> {
         if self.busy.replace(true) {
             return Err((
                 axum::http::StatusCode::CONFLICT,
@@ -146,7 +146,7 @@ impl Lease {
         &self,
         operation: &str,
         mut input: serde_json::Value,
-    ) -> Result<serde_json::Value, crate::bridge::Error> {
+    ) -> Result<serde_json::Value, crate::application_error::Error> {
         if self.closed.get() || *self.scope.ended.borrow() {
             return Err((
                 axum::http::StatusCode::CONFLICT,
@@ -316,7 +316,7 @@ impl Scope {
     pub async fn open(
         self: &Rc<Self>,
         grain_id: String,
-    ) -> Result<(View, grain_session::Client), crate::bridge::Error> {
+    ) -> Result<(View, grain_session::Client), crate::application_error::Error> {
         let grain = GrainScope::new(self.session.clone()).map_err(|_| {
             (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -376,6 +376,7 @@ mod tests {
                     axum::serve(listener, app).await.unwrap();
                 });
                 let scope = GrainScope::new(Session {
+                    file_jobs: Default::default(),
                     backend: None,
                     repository: None,
                     bridge: crate::bridge::Bridge::new(path.clone()).unwrap(),
@@ -411,6 +412,7 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let scope = GrainScope::new(Session {
+                    file_jobs: Default::default(),
                     backend: None,
                     repository: None,
                     bridge: crate::bridge::Bridge::new("/dev/null/grain-test.sock".into()).unwrap(),

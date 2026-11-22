@@ -1,9 +1,12 @@
+mod application_error;
 mod auth;
 mod backend;
 mod backup;
-mod restore;
 mod bridge;
+mod cleanup;
 mod dev;
+mod domain;
+mod file_jobs;
 mod grain;
 mod image;
 mod interop;
@@ -17,6 +20,7 @@ mod read_model;
 mod readiness;
 mod repository;
 mod resources;
+mod restore;
 mod rpc_protocol;
 mod service;
 mod session;
@@ -217,6 +221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
         auth: auth::Auth {
+            file_jobs: Default::default(),
             backend: std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
                 .map(|path| backend::Backend::new(path.into())),
             repository,
@@ -280,7 +285,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/shared/{token}/{*path}", index)
             .fallback_service(ServeDir::new(assets.clone()))
     };
-    let file_cleanup = state.auth.repository.clone().zip(state.auth.backend.clone());
+    let file_jobs = state.auth.file_jobs.clone();
+    let file_cleanup = state
+        .auth
+        .repository
+        .clone()
+        .zip(state.auth.backend.clone());
     let app = frontend
         // Keep the isolated offer-template document out of Vite's HTML transforms.
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))
@@ -341,7 +351,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::LocalSet::new()
         .run_until(async move {
             if let Some((repo, backend)) = file_cleanup {
-                tokio::task::spawn_local(backend.collect_files(repo));
+                tokio::task::spawn_local(cleanup::run(repo, backend, file_jobs));
             }
             let server = async move {
                 match listener {

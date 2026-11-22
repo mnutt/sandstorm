@@ -1,7 +1,7 @@
 //! Exercises the adapter against a disposable replica set. Never accepts a URI
 //! for an existing database: the test owns both the process and all its data.
 use super::*;
-use mongodb::bson::{DateTime, Bson};
+use mongodb::bson::{Bson, DateTime};
 use std::{
     net::TcpListener,
     path::PathBuf,
@@ -34,6 +34,8 @@ async fn native_reads_and_session_revocation_without_meteor() {
             "/../../build/dev/bundle/bin/mongod7"
         ))
         .args([
+            "--setParameter",
+            "enableTestCommands=1",
             "--bind_ip",
             "127.0.0.1",
             "--port",
@@ -90,7 +92,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .unwrap();
     let mut ready = repo.changes.subscribe();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !*ready.borrow_and_update() {
+        while !ready.borrow_and_update().ready {
             ready.changed().await.unwrap();
         }
     })
@@ -127,6 +129,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
     let session = crate::session::Session {
+        file_jobs: Default::default(),
         backend: None,
         repository: Some(repo.clone()),
         token: cookie.clone(),
@@ -318,13 +321,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
     // An outage is not a logout. The same durable link works after recovery.
     mongo.process.kill().unwrap();
     mongo.process.wait().unwrap();
-    assert_eq!(
+    assert!(matches!(
         tokio::time::timeout(Duration::from_secs(20), repo.session(&cookie))
             .await
             .unwrap()
             .unwrap_err(),
-        Error::Unavailable
-    );
+        Error::Storage(_)
+    ));
     mongo.process = start();
     tokio::time::timeout(Duration::from_secs(30), async {
         while session.snapshot().await.is_err() {
@@ -334,6 +337,8 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .await
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
+    exercise_invalidation(&repo).await;
+    exercise_transactions(&repo, &session).await;
     exercise_images(&repo).await;
     exercise_tls(&repo).await;
     exercise_profiles(&repo, &session).await;
@@ -442,7 +447,11 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
         .strip_prefix("/profile-picture/")
         .unwrap();
     let assets = repo.db.collection::<Document>("staticAssets");
-    let picture = repo.image_asset(id, ImageKind::Avatar).await.unwrap().unwrap();
+    let picture = repo
+        .image_asset(id, ImageKind::Avatar)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(picture.content, png);
     assert_eq!(picture.mime_type, "image/png");
     assert!(!picture.gzip);
@@ -500,10 +509,15 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     repo.update_picture(&bob_token, jpeg).await.unwrap();
     assert!(assets.find_one(doc! {"_id":id}).await.unwrap().is_none());
     assets.insert_one(doc!{"_id":"script","mimeType":"text/html","refcount":1,"content":mongodb::bson::Binary{subtype:mongodb::bson::spec::BinarySubtype::Generic,bytes:b"<script/>".to_vec()}}).await.unwrap();
-    assert!(repo.image_asset("script", ImageKind::Avatar).await.unwrap().is_none());
+    assert!(repo
+        .image_asset("script", ImageKind::Avatar)
+        .await
+        .unwrap()
+        .is_none());
     // A revoke after the transaction's authorization read must conflict with its
     // user write. It cannot commit a stale-authority profile mutation.
-    let (mut transaction, _) = repo.begin_write(&session.token).await.unwrap();
+    let mut write = repo.begin_write(&session.token).await.unwrap();
+    let (transaction, _) = write.parts();
     users
         .update_one(
             doc! {"_id":"alice"},
@@ -516,10 +530,10 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
             doc! {"_id":"alice"},
             doc! {"$set":{"profile.name":"Unauthorized"}}
         )
-        .session(&mut transaction)
+        .session(&mut *transaction)
         .await
         .is_err());
-    let _ = transaction.abort_transaction().await;
+    write.abort(Ok(())).await.unwrap();
     assert_eq!(
         super::presentation::string(
             &users.find_one(doc! {"_id":"alice"}).await.unwrap().unwrap(),
@@ -652,10 +666,11 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         .unwrap());
     // Notification writes must conflict with revocation, even though the user
     // document is not the mutation's primary target.
-    let (mut transaction, account) = repo.begin_write(&session.token).await.unwrap();
+    let mut write = repo.begin_write(&session.token).await.unwrap();
+    let (transaction, _) = write.parts();
     notices
         .update_one(doc! {"_id":"native-read"}, doc! {"$set":{"isUnread":true}})
-        .session(&mut transaction)
+        .session(&mut *transaction)
         .await
         .unwrap();
     let users = repo.db.collection::<Document>("users");
@@ -666,8 +681,7 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         )
         .await
         .unwrap();
-    assert!(repo.commit_write(&mut transaction, &account).await.is_err());
-    let _ = transaction.abort_transaction().await;
+    assert!(write.finish(Ok(())).await.is_err());
     assert!(!notices
         .find_one(doc! {"_id":"native-read"})
         .await
@@ -699,16 +713,35 @@ async fn exercise_tls(repo: &Repository) {
     assert!(!absent.version.is_empty());
     let waiting = repo.tls_keys(&absent.version);
     tokio::pin!(waiting);
-    assert!(tokio::time::timeout(Duration::from_millis(50), &mut waiting).await.is_err());
-    settings.insert_one(doc! {"_id":"tlsKeys","value":{"key":"key1","certChain":"cert1"}}).await.unwrap();
-    let first = tokio::time::timeout(Duration::from_secs(5), &mut waiting).await.unwrap().unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+            .await
+            .is_err()
+    );
+    settings
+        .insert_one(doc! {"_id":"tlsKeys","value":{"key":"key1","certChain":"cert1"}})
+        .await
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), &mut waiting)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(first.key, "key1");
     assert_eq!(first.cert_chain, "cert1");
-    settings.update_one(doc! {"_id":"tlsKeys"}, doc! {"$set":{"value.certChain":"cert2"}}).await.unwrap();
+    settings
+        .update_one(
+            doc! {"_id":"tlsKeys"},
+            doc! {"$set":{"value.certChain":"cert2"}},
+        )
+        .await
+        .unwrap();
     let rotated = repo.tls_keys(&first.version).await.unwrap();
     assert_ne!(rotated.version, first.version);
     assert_eq!(rotated.cert_chain, "cert2");
-    settings.update_one(doc! {"_id":"tlsKeys"}, doc! {"$unset":{"value.key":""}}).await.unwrap();
+    settings
+        .update_one(doc! {"_id":"tlsKeys"}, doc! {"$unset":{"value.key":""}})
+        .await
+        .unwrap();
     assert!(matches!(repo.tls_keys(" ").await, Err(Error::Unavailable)));
     settings.delete_one(doc! {"_id":"tlsKeys"}).await.unwrap();
     let removed = repo.tls_keys(&rotated.version).await.unwrap();
@@ -717,7 +750,7 @@ async fn exercise_tls(repo: &Repository) {
 }
 
 async fn exercise_images(repo: &Repository) {
-    use mongodb::bson::{Binary, spec::BinarySubtype};
+    use mongodb::bson::{spec::BinarySubtype, Binary};
     let assets = repo.db.collection::<Document>("staticAssets");
     for (id, mime, encoding, refcount) in [
         ("icon-svg", "image/svg+xml; charset=utf-8", "gzip", 1),
@@ -726,25 +759,64 @@ async fn exercise_images(repo: &Repository) {
         ("icon-encoding", "image/png", "br", 1),
         ("icon-jpeg", "image/jpeg", "", 1),
     ] {
-        assets.insert_one(doc! {"_id":id,"mimeType":mime,"encoding":encoding,"refcount":refcount,
-            "content":Binary{subtype:BinarySubtype::Generic,bytes:vec![1,2,3]}}).await.unwrap();
+        assets
+            .insert_one(
+                doc! {"_id":id,"mimeType":mime,"encoding":encoding,"refcount":refcount,
+                "content":Binary{subtype:BinarySubtype::Generic,bytes:vec![1,2,3]}},
+            )
+            .await
+            .unwrap();
     }
-    let svg = repo.image_asset("icon-svg", ImageKind::Icon).await.unwrap().unwrap();
+    let svg = repo
+        .image_asset("icon-svg", ImageKind::Icon)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(svg.mime_type, "image/svg+xml");
     assert!(svg.gzip);
-    assert_eq!(svg.content, vec![1,2,3]);
-    assert!(repo.image_asset("icon-svg", ImageKind::Avatar).await.unwrap().is_none());
+    assert_eq!(svg.content, vec![1, 2, 3]);
+    assert!(repo
+        .image_asset("icon-svg", ImageKind::Avatar)
+        .await
+        .unwrap()
+        .is_none());
     for id in ["icon-html", "icon-deleted", "icon-encoding", "missing"] {
-        assert!(repo.image_asset(id, ImageKind::Icon).await.unwrap().is_none());
+        assert!(repo
+            .image_asset(id, ImageKind::Icon)
+            .await
+            .unwrap()
+            .is_none());
     }
-    assert!(repo.image_asset("icon-jpeg", ImageKind::Icon).await.unwrap().is_some());
-    assert_eq!(repo.icon("app", Some(&doc! {"assetId":"normal", "assetId2xDpi":"retina"}), true),
-        "/image-assets/retina");
-    assert_eq!(repo.icon("app", Some(&doc! {"assetId":"a/b"}), false), "/image-assets/a%2Fb");
-    repo.db.collection::<Document>("packages").update_one(doc! {"_id":"pkg"},
-        doc! {"$set":{"manifest.metadata.icons.appGrid":{"assetId":"icon-svg"}}}).await.unwrap();
+    assert!(repo
+        .image_asset("icon-jpeg", ImageKind::Icon)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        repo.icon(
+            "app",
+            Some(&doc! {"assetId":"normal", "assetId2xDpi":"retina"}),
+            true
+        ),
+        "/image-assets/retina"
+    );
+    assert_eq!(
+        repo.icon("app", Some(&doc! {"assetId":"a/b"}), false),
+        "/image-assets/a%2Fb"
+    );
+    repo.db
+        .collection::<Document>("packages")
+        .update_one(
+            doc! {"_id":"pkg"},
+            doc! {"$set":{"manifest.metadata.icons.appGrid":{"assetId":"icon-svg"}}},
+        )
+        .await
+        .unwrap();
     let apps = repo.list_apps(&"a".repeat(64), 0, "").await.unwrap();
-    assert!(apps.actions.iter().any(|app| app.icon_src == "/image-assets/icon-svg"));
+    assert!(apps
+        .actions
+        .iter()
+        .any(|app| app.icon_src == "/image-assets/icon-svg"));
 }
 
 async fn exercise_notification_details(repo: &Repository, session: &crate::session::Session) {
@@ -758,108 +830,273 @@ async fn exercise_notification_details(repo: &Repository, session: &crate::sessi
         doc! {"_id":"native-identity","userId":"alice","identityChanges":true},
         doc! {"_id":"wrong-kind","userId":"alice","grainId":"owned","admin":{"type":"reportStats"}},
     ]).await.unwrap();
-    assert!(matches!(repo.notification_details(&session.token,"other-stats").await,Err(Error::NotFound)));
-    assert!(matches!(repo.notification_details(&session.token,"native-stats").await,Err(Error::AdminRequired)));
-    assert!(matches!(repo.set_statistics_reporting(&session.token,"native-stats",true).await,Err(Error::AdminRequired)));
-    assert!(matches!(session.notification_details("native-identity").await.unwrap(),NotificationDetails::Identity));
+    assert!(matches!(
+        repo.notification_details(&session.token, "other-stats")
+            .await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        repo.notification_details(&session.token, "native-stats")
+            .await,
+        Err(Error::AdminRequired)
+    ));
+    assert!(matches!(
+        repo.set_statistics_reporting(&session.token, "native-stats", true)
+            .await,
+        Err(Error::AdminRequired)
+    ));
+    assert!(matches!(
+        session
+            .notification_details("native-identity")
+            .await
+            .unwrap(),
+        NotificationDetails::Identity
+    ));
     users.insert_many([
         doc! {"_id":"ref-pending","type":"account","referredBy":"alice","profile":{"name":"Pending person","picture":"pic"}},
         doc! {"_id":"ref-completed","referredBy":"alice","referredByComplete":true,"profile":{"name":"Completed person"}},
         doc! {"_id":"ref-foreign","type":"account","referredBy":"bob","profile":{"name":"Foreign person"}},
     ]).await.unwrap();
-    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"referredAccountIds":["ref-completed","ref-completed"]}}).await.unwrap();
-    let NotificationDetails::Referrals {enabled,pending,completed} = session.notification_details("native-referrals").await.unwrap() else {panic!("referrals expected")};
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"referredAccountIds":["ref-completed","ref-completed"]}},
+        )
+        .await
+        .unwrap();
+    let NotificationDetails::Referrals {
+        enabled,
+        pending,
+        completed,
+    } = session
+        .notification_details("native-referrals")
+        .await
+        .unwrap()
+    else {
+        panic!("referrals expected")
+    };
     assert!(enabled);
-    assert_eq!(pending.len(),1);
-    assert_eq!(pending[0].name,"Pending person");
-    assert_eq!(pending[0].picture_url,"/profile-picture/pic");
-    assert_eq!(completed.len(),1);
-    assert_eq!(completed[0].name,"Completed person");
-    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"isAdmin":true}}).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].name, "Pending person");
+    assert_eq!(pending[0].picture_url, "/profile-picture/pic");
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].name, "Completed person");
+    users
+        .update_one(doc! {"_id":"alice"}, doc! {"$set":{"isAdmin":true}})
+        .await
+        .unwrap();
     let timestamp = DateTime::from_millis(1_700_000_000_000);
     repo.db.collection::<Document>("activityStats").insert_one(doc! {"_id":"stats-private-id","timestamp":timestamp,"daily":{"users":2,"apps":["app"]}}).await.unwrap();
-    let NotificationDetails::Statistics {enabled,sample} = session.notification_details("native-stats").await.unwrap() else {panic!("stats expected")};
-    assert_eq!(enabled,None);
-    let sample:serde_json::Value=serde_json::from_str(&sample).unwrap();
+    let NotificationDetails::Statistics { enabled, sample } =
+        session.notification_details("native-stats").await.unwrap()
+    else {
+        panic!("stats expected")
+    };
+    assert_eq!(enabled, None);
+    let sample: serde_json::Value = serde_json::from_str(&sample).unwrap();
     assert!(sample.get("_id").is_none());
-    assert_eq!(sample["timestamp"],"2023-11-14T22:13:20.000Z");
-    assert_eq!(sample["daily"]["users"],2);
-    for key in ["native-identity","wrong-kind"] {
-        assert!(matches!(repo.set_statistics_reporting(&session.token,key,true).await,Err(Error::Invalid(_))));
+    assert_eq!(sample["timestamp"], "2023-11-14T22:13:20.000Z");
+    assert_eq!(sample["daily"]["users"], 2);
+    for key in ["native-identity", "wrong-kind"] {
+        assert!(matches!(
+            repo.set_statistics_reporting(&session.token, key, true)
+                .await,
+            Err(Error::Invalid(_))
+        ));
     }
-    assert!(matches!(repo.set_statistics_reporting(&session.token,"other-stats",true).await,Err(Error::NotFound)));
-    let saved=session.set_statistics_reporting("native-stats",false).await.unwrap();
-    assert_eq!(saved.enabled,Some(false));
-    assert_eq!(notices.count_documents(doc! {"admin.type":"reportStats"}).await.unwrap(),0);
-    assert!(notices.find_one(doc! {"_id":"native-identity"}).await.unwrap().is_some());
-    assert!(!repo.find("settings",doc! {"_id":"reportStats"}).await.unwrap().unwrap().get_bool("value").unwrap());
-    assert!(matches!(repo.set_statistics_reporting(&session.token,"native-stats",true).await,Err(Error::NotFound)));
+    assert!(matches!(
+        repo.set_statistics_reporting(&session.token, "other-stats", true)
+            .await,
+        Err(Error::NotFound)
+    ));
+    let saved = session
+        .set_statistics_reporting("native-stats", false)
+        .await
+        .unwrap();
+    assert_eq!(saved.enabled, Some(false));
+    assert_eq!(
+        notices
+            .count_documents(doc! {"admin.type":"reportStats"})
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(notices
+        .find_one(doc! {"_id":"native-identity"})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(!repo
+        .find("settings", doc! {"_id":"reportStats"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("value")
+        .unwrap());
+    assert!(matches!(
+        repo.set_statistics_reporting(&session.token, "native-stats", true)
+            .await,
+        Err(Error::NotFound)
+    ));
     // A demotion races with the same guarded user write as revocation.
-    let (mut transaction, account)=repo.begin_write(&session.token).await.unwrap();
-    repo.db.collection::<Document>("settings").update_one(doc! {"_id":"reportStats"},doc! {"$set":{"value":true}}).session(&mut transaction).await.unwrap();
-    users.update_one(doc! {"_id":"alice"},doc! {"$unset":{"isAdmin":""}}).await.unwrap();
-    assert!(repo.commit_write(&mut transaction,&account).await.is_err());
-    transaction.abort_transaction().await.unwrap();
-    assert!(!repo.find("settings",doc! {"_id":"reportStats"}).await.unwrap().unwrap().get_bool("value").unwrap());
+    let mut write = repo.begin_write(&session.token).await.unwrap();
+    let (transaction, _) = write.parts();
+    repo.db
+        .collection::<Document>("settings")
+        .update_one(doc! {"_id":"reportStats"}, doc! {"$set":{"value":true}})
+        .session(&mut *transaction)
+        .await
+        .unwrap();
+    users
+        .update_one(doc! {"_id":"alice"}, doc! {"$unset":{"isAdmin":""}})
+        .await
+        .unwrap();
+    assert!(write.finish(Ok(())).await.is_err());
+    assert!(!repo
+        .find("settings", doc! {"_id":"reportStats"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("value")
+        .unwrap());
 }
 
 async fn exercise_grain_management(repo: &Repository, session: &crate::session::Session) {
     use crate::read_model::GrainState;
-    let grains=repo.db.collection::<Document>("grains");
-    let tokens=repo.db.collection::<Document>("apiTokens");
-    let now=DateTime::now();
+    let grains = repo.db.collection::<Document>("grains");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let now = DateTime::now();
     grains.insert_many([
         doc! {"_id":"restore-owned","userId":"alice","title":"Restore owned","appId":"app","trashed":now},
         doc! {"_id":"restore-shared","userId":"bob","title":"Private owner title","trashed":now,"suspended":true},
         doc! {"_id":"restore-private","userId":"bob","trashed":now},
     ]).await.unwrap();
-    for (id,grain,account,trashed) in [
-        ("restore-self","restore-owned","alice",true),
-        ("restore-other","restore-owned","bob",true),
-        ("restore-share1","restore-shared","alice",true),
-        ("restore-share2","restore-shared","alice",false),
-        ("restore-share-other","restore-shared","charlie",true),
+    for (id, grain, account, trashed) in [
+        ("restore-self", "restore-owned", "alice", true),
+        ("restore-other", "restore-owned", "bob", true),
+        ("restore-share1", "restore-shared", "alice", true),
+        ("restore-share2", "restore-shared", "alice", false),
+        ("restore-share-other", "restore-shared", "charlie", true),
     ] {
-        let mut token=doc! {"_id":id,"grainId":grain,"created":now,"owner":{"user":{"accountId":account,"title":"Personal restore title","denormalizedGrainMetadata":{"appId":"app"}}}};
-        if trashed {token.insert("trashed",now);}
+        let mut token = doc! {"_id":id,"grainId":grain,"created":now,"owner":{"user":{"accountId":account,"title":"Personal restore title","denormalizedGrainMetadata":{"appId":"app"}}}};
+        if trashed {
+            token.insert("trashed", now);
+        }
         tokens.insert_one(token).await.unwrap();
     }
     tokens.insert_one(doc! {"_id":"restore-object","grainId":"object-only","objectId":{},"trashed":now,"owner":{"user":{"accountId":"alice"}}}).await.unwrap();
-    assert_eq!(session.grain_state("restore-owned").await.unwrap(),GrainState::Trashed);
-    assert_eq!(session.grain_state("restore-shared").await.unwrap(),GrainState::Active);
-    for id in ["restore-private","object-only","missing"] {
-        assert_eq!(session.grain_state(id).await.unwrap(),GrainState::Unavailable);
-        assert!(matches!(repo.restore_grain(&session.token,id).await,Err(Error::GrainUnavailable)));
+    assert_eq!(
+        session.grain_state("restore-owned").await.unwrap(),
+        GrainState::Trashed
+    );
+    assert_eq!(
+        session.grain_state("restore-shared").await.unwrap(),
+        GrainState::Active
+    );
+    for id in ["restore-private", "object-only", "missing"] {
+        assert_eq!(
+            session.grain_state(id).await.unwrap(),
+            GrainState::Unavailable
+        );
+        assert!(matches!(
+            repo.restore_grain(&session.token, id).await,
+            Err(Error::GrainUnavailable)
+        ));
     }
     for id in ["", "$bad", "bad/id"] {
-        assert!(matches!(repo.restore_grain(&session.token,id).await,Err(Error::Invalid(_))));
+        assert!(matches!(
+            repo.restore_grain(&session.token, id).await,
+            Err(Error::Invalid(_))
+        ));
     }
-    let before=session.snapshot().await.unwrap();
+    let before = session.snapshot().await.unwrap();
     session.restore_grain("restore-owned").await.unwrap();
-    assert_eq!(session.grain_state("restore-owned").await.unwrap(),GrainState::Active);
-    assert!(!tokens.find_one(doc! {"_id":"restore-self"}).await.unwrap().unwrap().contains_key("trashed"));
-    assert!(tokens.find_one(doc! {"_id":"restore-other"}).await.unwrap().unwrap().contains_key("trashed"));
-    let changed=tokio::time::timeout(Duration::from_secs(5),session.watch(&before.version,Pages::default())).await.unwrap().unwrap();
-    assert!(changed.grains.iter().any(|g|g.key=="restore-owned"));
+    assert_eq!(
+        session.grain_state("restore-owned").await.unwrap(),
+        GrainState::Active
+    );
+    assert!(!tokens
+        .find_one(doc! {"_id":"restore-self"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    assert!(tokens
+        .find_one(doc! {"_id":"restore-other"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    let changed = tokio::time::timeout(
+        Duration::from_secs(5),
+        session.watch(&before.version, Pages::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(changed.grains.iter().any(|g| g.key == "restore-owned"));
     // Repeating an already-completed restore is a harmless no-op.
     session.restore_grain("restore-owned").await.unwrap();
-    tokens.update_many(doc! {"grainId":"restore-shared","owner.user.accountId":"alice"},doc! {"$set":{"trashed":now,"revoked":true,"suspended":true}}).await.unwrap();
-    assert_eq!(session.grain_state("restore-shared").await.unwrap(),GrainState::Trashed);
+    tokens
+        .update_many(
+            doc! {"grainId":"restore-shared","owner.user.accountId":"alice"},
+            doc! {"$set":{"trashed":now,"revoked":true,"suspended":true}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        session.grain_state("restore-shared").await.unwrap(),
+        GrainState::Trashed
+    );
     session.restore_grain("restore-shared").await.unwrap();
-    let mine=tokens.find_one(doc! {"_id":"restore-share1"}).await.unwrap().unwrap();
+    let mine = tokens
+        .find_one(doc! {"_id":"restore-share1"})
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!mine.contains_key("trashed"));
     assert!(mine.get_bool("revoked").unwrap() && mine.get_bool("suspended").unwrap());
-    assert_eq!(super::presentation::string(&mine,"owner.user.title"),"Personal restore title");
-    assert!(grains.find_one(doc! {"_id":"restore-shared"}).await.unwrap().unwrap().contains_key("trashed"));
-    assert!(tokens.find_one(doc! {"_id":"restore-share-other"}).await.unwrap().unwrap().contains_key("trashed"));
-    assert!(!session.snapshot().await.unwrap().grains.iter().any(|g|g.key=="restore-shared"));
-    let users=repo.db.collection::<Document>("users");
-    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[]}}).await.unwrap();
-    assert!(matches!(repo.grain_state(&session.token,"restore-owned").await,Err(Error::Unauthorized)));
-    assert!(matches!(repo.restore_grain(&session.token,"restore-owned").await,Err(Error::Unauthorized)));
+    assert_eq!(
+        super::presentation::string(&mine, "owner.user.title"),
+        "Personal restore title"
+    );
+    assert!(grains
+        .find_one(doc! {"_id":"restore-shared"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    assert!(tokens
+        .find_one(doc! {"_id":"restore-share-other"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("trashed"));
+    assert!(!session
+        .snapshot()
+        .await
+        .unwrap()
+        .grains
+        .iter()
+        .any(|g| g.key == "restore-shared"));
+    let users = repo.db.collection::<Document>("users");
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.grain_state(&session.token, "restore-owned").await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        repo.restore_grain(&session.token, "restore-owned").await,
+        Err(Error::Unauthorized)
+    ));
     users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
 }
-
 
 async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
     let grains = repo.db.collection::<Document>("grains");
@@ -1023,17 +1260,21 @@ async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
 
 async fn exercise_deletion(repo: &Repository, session: &crate::session::Session) {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    let grains=repo.db.collection::<Document>("grains");
-    let tokens=repo.db.collection::<Document>("apiTokens");
-    let now=DateTime::now();
+    let grains = repo.db.collection::<Document>("grains");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let now = DateTime::now();
     repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"storageUsage":100,"experiments":{"test":"group"},"loginCredentials":[{"id":"delete-credential"}]}}).await.unwrap();
     grains.insert_many([
         doc! {"_id":"delete-owned","userId":"alice","appId":"delete-app","size":40,"lastUsed":now},
         doc! {"_id":"delete-shared","userId":"bob","title":"Owner data","trashed":now},
         doc! {"_id":"delete-private","userId":"bob","trashed":now},
     ]).await.unwrap();
-    repo.db.collection::<Document>("packages").insert_one(doc! {"_id":"delete-package","appId":"delete-app","status":"ready"}).await.unwrap();
-    let callback=STANDARD.encode(Sha256::digest(b"scheduled-secret"));
+    repo.db
+        .collection::<Document>("packages")
+        .insert_one(doc! {"_id":"delete-package","appId":"delete-app","status":"ready"})
+        .await
+        .unwrap();
+    let callback = STANDARD.encode(Sha256::digest(b"scheduled-secret"));
     let records = vec![
         doc! {"_id":"delete-link","grainId":"delete-owned","owner":{"webkey":Bson::Null},"hasApiHost":true},
         doc! {"_id":"delete-legacy","grainId":"delete-owned"},
@@ -1049,120 +1290,341 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
         repo.db.collection::<Document>("apiHosts").insert_one(doc! {"_id":record.get_str("_id").unwrap(),"hash2":STANDARD.encode(Sha256::digest(record.get_str("_id").unwrap().as_bytes()))}).await.unwrap();
     }
     tokens.insert_many(records).await.unwrap();
-    for collection in ["sessions","activitySubscriptions","scheduledJobs"] {
+    for collection in ["sessions", "activitySubscriptions", "scheduledJobs"] {
         repo.db.collection::<Document>(collection).insert_one(doc! {"_id":"delete-related","grainId":"delete-owned","callback":"scheduled-secret"}).await.unwrap();
     }
-    assert!(matches!(repo.remove_grain(&session.token,"delete-owned").await,Err(Error::GrainNotTrashed)));
-    assert!(matches!(repo.remove_grain(&session.token,"delete-private").await,Err(Error::GrainUnavailable)));
-    assert!(matches!(repo.remove_grain(&"f".repeat(64),"delete-owned").await,Err(Error::Unauthorized)));
-    assert!(matches!(repo.remove_grain(&session.token,"../delete-owned").await,Err(Error::Invalid(_))));
+    assert!(matches!(
+        repo.remove_grain(&session.token, "delete-owned").await,
+        Err(Error::GrainNotTrashed)
+    ));
+    assert!(matches!(
+        repo.remove_grain(&session.token, "delete-private").await,
+        Err(Error::GrainUnavailable)
+    ));
+    assert!(matches!(
+        repo.remove_grain(&"f".repeat(64), "delete-owned").await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        repo.remove_grain(&session.token, "../delete-owned").await,
+        Err(Error::Invalid(_))
+    ));
     assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
-    grains.update_one(doc! {"_id":"delete-owned"},doc! {"$set":{"trashed":now}}).await.unwrap();
+    grains
+        .update_one(doc! {"_id":"delete-owned"}, doc! {"$set":{"trashed":now}})
+        .await
+        .unwrap();
     // There is no backend in this fixture. Committed cleanup is durable despite
     // the unconfirmed RPC outcome and must not double-decrement on repetition.
-    assert_eq!(session.remove_grain("delete-owned").await.unwrap_err().0,axum::http::StatusCode::BAD_GATEWAY);
-    assert!(grains.find_one(doc! {"_id":"delete-owned"}).await.unwrap().is_none());
-    assert!(matches!(repo.remove_grain(&session.token,"delete-owned").await,Err(Error::GrainUnavailable)));
-    for id in ["delete-link","delete-legacy","delete-outbound","delete-self",callback.as_str()] {
+    assert_eq!(
+        session.remove_grain("delete-owned").await.unwrap_err().0,
+        axum::http::StatusCode::BAD_GATEWAY
+    );
+    assert!(grains
+        .find_one(doc! {"_id":"delete-owned"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        repo.remove_grain(&session.token, "delete-owned").await,
+        Err(Error::GrainUnavailable)
+    ));
+    for id in [
+        "delete-link",
+        "delete-legacy",
+        "delete-outbound",
+        "delete-self",
+        callback.as_str(),
+    ] {
         assert!(tokens.find_one(doc! {"_id":id}).await.unwrap().is_none());
     }
-    assert!(tokens.find_one(doc! {"_id":"delete-other"}).await.unwrap().is_some());
-    for id in ["delete-link","delete-outbound",callback.as_str()] {
-        assert!(repo.find("apiHosts",doc! {"_id":id}).await.unwrap().is_none());
+    assert!(tokens
+        .find_one(doc! {"_id":"delete-other"})
+        .await
+        .unwrap()
+        .is_some());
+    for id in ["delete-link", "delete-outbound", callback.as_str()] {
+        assert!(repo
+            .find("apiHosts", doc! {"_id":id})
+            .await
+            .unwrap()
+            .is_none());
     }
-    for collection in ["sessions","activitySubscriptions","scheduledJobs"] {
-        assert!(repo.find(collection,doc! {"_id":"delete-related"}).await.unwrap().is_none());
+    for collection in ["sessions", "activitySubscriptions", "scheduledJobs"] {
+        assert!(repo
+            .find(collection, doc! {"_id":"delete-related"})
+            .await
+            .unwrap()
+            .is_none());
     }
-    assert_eq!(repo.find("users",doc! {"_id":"alice"}).await.unwrap().unwrap().get_i32("storageUsage").unwrap(),60);
-    assert!(repo.find("packages",doc! {"_id":"delete-package"}).await.unwrap().unwrap().get_bool("shouldCleanup").unwrap());
-    let stats=repo.find("deleteStats",doc! {"appId":"delete-app"}).await.unwrap().unwrap();
-    assert_eq!(stats.get_datetime("lastActive").unwrap(),&now);
-    assert_eq!(stats.get_document("experiments").unwrap().get_str("test").unwrap(),"group");
-    let pending=repo.pending_grain_deletes().await.unwrap();
-    assert_eq!(pending.len(),1); assert_eq!(pending[0].grain_id,"delete-owned"); assert_eq!(pending[0].owner_id,"alice");
+    assert_eq!(
+        repo.find("users", doc! {"_id":"alice"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i32("storageUsage")
+            .unwrap(),
+        60
+    );
+    assert!(repo
+        .find("packages", doc! {"_id":"delete-package"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("shouldCleanup")
+        .unwrap());
+    let stats = repo
+        .find("deleteStats", doc! {"appId":"delete-app"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.get_datetime("lastActive").unwrap(), &now);
+    assert_eq!(
+        stats
+            .get_document("experiments")
+            .unwrap()
+            .get_str("test")
+            .unwrap(),
+        "group"
+    );
+    let pending = repo.pending_grain_deletes().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].grain_id, "delete-owned");
+    assert_eq!(pending[0].owner_id, "alice");
     // An active recipient token must block forgetting, even when another is trashed.
-    tokens.update_one(doc! {"_id":"delete-mine2"},doc! {"$unset":{"trashed":""}}).await.unwrap();
-    assert!(matches!(repo.remove_grain(&session.token,"delete-shared").await,Err(Error::GrainNotTrashed)));
-    tokens.update_one(doc! {"_id":"delete-mine2"},doc! {"$set":{"trashed":now}}).await.unwrap();
+    tokens
+        .update_one(doc! {"_id":"delete-mine2"}, doc! {"$unset":{"trashed":""}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.remove_grain(&session.token, "delete-shared").await,
+        Err(Error::GrainNotTrashed)
+    ));
+    tokens
+        .update_one(doc! {"_id":"delete-mine2"}, doc! {"$set":{"trashed":now}})
+        .await
+        .unwrap();
     session.remove_grain("delete-shared").await.unwrap();
-    let shared=grains.find_one(doc! {"_id":"delete-shared"}).await.unwrap().unwrap();
-    assert_eq!(shared.get_str("title").unwrap(),"Owner data");
-    let old=shared.get_array("oldUsers").unwrap(); assert_eq!(old.len(),1);
-    assert_eq!(old[0].as_document().unwrap().get_str("identityId").unwrap(),"old-identity");
-    assert_eq!(old[0].as_document().unwrap().get_array("credentialIds").unwrap(), &vec![Bson::String("delete-credential".into())]);
-    for id in ["delete-mine1","delete-mine2"] { assert!(tokens.find_one(doc! {"_id":id}).await.unwrap().is_none()); }
-    assert!(repo.find("apiHosts",doc! {"_id":"delete-mine1"}).await.unwrap().is_none());
-    assert!(repo.find("apiHosts",doc! {"_id":"delete-theirs"}).await.unwrap().is_some());
-    assert!(tokens.find_one(doc! {"_id":"delete-theirs"}).await.unwrap().is_some());
-    assert_eq!(repo.pending_grain_deletes().await.unwrap().len(),1);
+    let shared = grains
+        .find_one(doc! {"_id":"delete-shared"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shared.get_str("title").unwrap(), "Owner data");
+    let old = shared.get_array("oldUsers").unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(
+        old[0].as_document().unwrap().get_str("identityId").unwrap(),
+        "old-identity"
+    );
+    assert_eq!(
+        old[0]
+            .as_document()
+            .unwrap()
+            .get_array("credentialIds")
+            .unwrap(),
+        &vec![Bson::String("delete-credential".into())]
+    );
+    for id in ["delete-mine1", "delete-mine2"] {
+        assert!(tokens.find_one(doc! {"_id":id}).await.unwrap().is_none());
+    }
+    assert!(repo
+        .find("apiHosts", doc! {"_id":"delete-mine1"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(repo
+        .find("apiHosts", doc! {"_id":"delete-theirs"})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(tokens
+        .find_one(doc! {"_id":"delete-theirs"})
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(repo.pending_grain_deletes().await.unwrap().len(), 1);
     repo.finish_grain_delete(&pending[0]).await.unwrap();
     repo.finish_grain_delete(&pending[0]).await.unwrap();
     assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
 }
 
 async fn exercise_backups(repo: &Repository, session: &crate::session::Session) {
-    let grains=repo.db.collection::<Document>("grains");
-    let backups=repo.db.collection::<Document>("rustShellBackups");
-    let users=repo.db.collection::<Document>("users");
+    let grains = repo.db.collection::<Document>("grains");
+    let backups = repo.db.collection::<Document>("rustShellBackups");
+    let users = repo.db.collection::<Document>("users");
     grains.insert_many([
         doc! {"_id":"backup-owned","userId":"alice","appId":"backup-app","appVersion":4294967295_i64,"title":"Backup title","identityId":"owner-identity",
             "oldUsers":[{"identityId":"historic-identity","credentialIds":["historic-credential"],"profile":{"displayName":{"defaultText":"Historic","localizations":[{"locale":"fr","text":"Historique"}]},"preferredHandle":"historic","pronouns":"female"}}]},
         doc! {"_id":"backup-other","userId":"bob"},
     ]).await.unwrap();
     repo.db.collection::<Document>("apiTokens").insert_one(doc! {"_id":"backup-recipient","grainId":"backup-owned","owner":{"user":{"accountId":"alice","identityId":"current-identity"}},"revoked":true}).await.unwrap();
-    for id in ["backup-other","missing-grain"] {
-        assert!(matches!(repo.prepare_backup(&session.token,id).await,Err(Error::BackupOwnerRequired)));
+    for id in ["backup-other", "missing-grain"] {
+        assert!(matches!(
+            repo.prepare_backup(&session.token, id).await,
+            Err(Error::BackupOwnerRequired)
+        ));
     }
-    assert!(matches!(repo.prepare_backup(&session.token,"../invalid").await,Err(Error::Invalid(_))));
-    let plan=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
-    assert_eq!(plan.id.len(),64); assert_eq!(plan.owner_id,"alice");
-    assert_eq!(plan.info.app_id,"backup-app"); assert_eq!(plan.info.app_version,u32::MAX);
-    assert_eq!(plan.info.owner_identity_id,"owner-identity"); assert_eq!(plan.info.users.len(),2);
-    assert_eq!(plan.info.users[0].translations,vec![("fr".into(),"Historique".into())]);
-    assert_eq!(plan.info.users[0].credentials,vec!["historic-credential"]);
-    assert_eq!(plan.info.users[1].identity_id,"current-identity");
-    assert_eq!(plan.info.users[1].credentials,vec!["delete-credential"]);
-    let mut message=capnp::message::Builder::new_default();
-    crate::backend::write_backup_info(&plan.info,message.init_root()).unwrap();
-    let wire=message.get_root_as_reader::<crate::sandstorm_capnp::grain_capnp::grain_info::Reader>().unwrap();
-    assert_eq!(wire.get_app_version(),u32::MAX);
-    assert_eq!(wire.get_owner_identity_id().unwrap().to_str().unwrap(),"owner-identity");
-    let historic=wire.get_users().unwrap().get(0);
-    assert_eq!(historic.get_credential_ids().unwrap().get(0).unwrap().to_str().unwrap(),"historic-credential");
-    assert_eq!(historic.get_profile().unwrap().get_pronouns().unwrap(),crate::sandstorm_capnp::identity_capnp::profile::Pronouns::Female);
-    assert_eq!(historic.get_profile().unwrap().get_display_name().unwrap().get_localizations().unwrap().get(0).get_text().unwrap().to_str().unwrap(),"Historique");
-    assert!(repo.find("fileTokens",doc! {"_id":&plan.id}).await.unwrap().is_none());
-    assert!(matches!(repo.backup_download(&session.token,&plan.id,false).await,Err(Error::BackupUnavailable)));
-    repo.ready_backup(&session.token,&plan).await.unwrap();
+    assert!(matches!(
+        repo.prepare_backup(&session.token, "../invalid").await,
+        Err(Error::Invalid(_))
+    ));
+    let plan = repo
+        .prepare_backup(&session.token, "backup-owned")
+        .await
+        .unwrap();
+    assert_eq!(plan.id.len(), 64);
+    assert_eq!(plan.owner_id, "alice");
+    assert_eq!(plan.info.app_id, "backup-app");
+    assert_eq!(plan.info.app_version, u32::MAX);
+    assert_eq!(plan.info.owner_identity_id, "owner-identity");
+    assert_eq!(plan.info.users.len(), 2);
+    assert_eq!(
+        plan.info.users[0].translations,
+        vec![("fr".into(), "Historique".into())]
+    );
+    assert_eq!(plan.info.users[0].credentials, vec!["historic-credential"]);
+    assert_eq!(plan.info.users[1].identity_id, "current-identity");
+    assert_eq!(plan.info.users[1].credentials, vec!["delete-credential"]);
+    let mut message = capnp::message::Builder::new_default();
+    crate::backend::write_backup_info(&plan.info, message.init_root()).unwrap();
+    let wire = message
+        .get_root_as_reader::<crate::sandstorm_capnp::grain_capnp::grain_info::Reader>()
+        .unwrap();
+    assert_eq!(wire.get_app_version(), u32::MAX);
+    assert_eq!(
+        wire.get_owner_identity_id().unwrap().to_str().unwrap(),
+        "owner-identity"
+    );
+    let historic = wire.get_users().unwrap().get(0);
+    assert_eq!(
+        historic
+            .get_credential_ids()
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "historic-credential"
+    );
+    assert_eq!(
+        historic.get_profile().unwrap().get_pronouns().unwrap(),
+        crate::sandstorm_capnp::identity_capnp::profile::Pronouns::Female
+    );
+    assert_eq!(
+        historic
+            .get_profile()
+            .unwrap()
+            .get_display_name()
+            .unwrap()
+            .get_localizations()
+            .unwrap()
+            .get(0)
+            .get_text()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "Historique"
+    );
+    assert!(repo
+        .find("fileTokens", doc! {"_id":&plan.id})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        repo.backup_download(&session.token, &plan.id, false).await,
+        Err(Error::BackupUnavailable)
+    ));
+    repo.ready_backup(&session.token, &plan).await.unwrap();
     repo.finish_backup_cleanup(&plan.id).await.unwrap(); // Must not erase a ready token.
-    assert_eq!(repo.backup_download(&session.token,&plan.id,false).await.unwrap(),"Backup title");
-    backups.update_one(doc! {"_id":&plan.id},doc! {"$set":{"accountId":"bob"}}).await.unwrap();
-    assert!(matches!(repo.backup_download(&session.token,&plan.id,true).await,Err(Error::BackupUnavailable)));
-    backups.update_one(doc! {"_id":&plan.id},doc! {"$set":{"accountId":"alice"}}).await.unwrap();
-    let (first,second)=tokio::join!(repo.backup_download(&session.token,&plan.id,true),repo.backup_download(&session.token,&plan.id,true));
-    assert_eq!(usize::from(first.is_ok())+usize::from(second.is_ok()),1);
-    assert!(matches!(repo.backup_download(&session.token,&plan.id,false).await,Err(Error::BackupUnavailable)));
+    assert_eq!(
+        repo.backup_download(&session.token, &plan.id, false)
+            .await
+            .unwrap(),
+        "Backup title"
+    );
+    backups
+        .update_one(doc! {"_id":&plan.id}, doc! {"$set":{"accountId":"bob"}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.backup_download(&session.token, &plan.id, true).await,
+        Err(Error::BackupUnavailable)
+    ));
+    backups
+        .update_one(doc! {"_id":&plan.id}, doc! {"$set":{"accountId":"alice"}})
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(
+        repo.backup_download(&session.token, &plan.id, true),
+        repo.backup_download(&session.token, &plan.id, true)
+    );
+    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+    assert!(matches!(
+        repo.backup_download(&session.token, &plan.id, false).await,
+        Err(Error::BackupUnavailable)
+    ));
     assert!(repo.backup_cleanup().await.unwrap().0.contains(&plan.id));
     repo.finish_backup_cleanup(&plan.id).await.unwrap();
-    assert!(backups.find_one(doc! {"_id":&plan.id}).await.unwrap().is_none());
-    let revoked=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
-    let original=users.find_one(doc! {"_id":"alice"}).await.unwrap().unwrap();
-    users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[]}}).await.unwrap();
-    assert!(matches!(repo.ready_backup(&session.token,&revoked).await,Err(Error::Unauthorized)));
-    assert!(matches!(repo.backup_download(&session.token,&revoked.id,false).await,Err(Error::Unauthorized)));
+    assert!(backups
+        .find_one(doc! {"_id":&plan.id})
+        .await
+        .unwrap()
+        .is_none());
+    let revoked = repo
+        .prepare_backup(&session.token, "backup-owned")
+        .await
+        .unwrap();
+    let original = users.find_one(doc! {"_id":"alice"}).await.unwrap().unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.ready_backup(&session.token, &revoked).await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        repo.backup_download(&session.token, &revoked.id, false)
+            .await,
+        Err(Error::Unauthorized)
+    ));
     users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":super::presentation::at(&original,"services.resume.loginTokens").unwrap().clone()}}).await.unwrap();
     repo.abandon_backup(&revoked.id).await.unwrap();
     assert!(repo.backup_cleanup().await.unwrap().0.contains(&revoked.id));
-    let expired=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
-    backups.update_one(doc! {"_id":&expired.id},doc! {"$set":{"expires":DateTime::from_millis(0)}}).await.unwrap();
-    assert!(matches!(repo.ready_backup(&session.token,&expired).await,Err(Error::BackupUnavailable)));
+    let expired = repo
+        .prepare_backup(&session.token, "backup-owned")
+        .await
+        .unwrap();
+    backups
+        .update_one(
+            doc! {"_id":&expired.id},
+            doc! {"$set":{"expires":DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.ready_backup(&session.token, &expired).await,
+        Err(Error::BackupUnavailable)
+    ));
     assert!(repo.backup_cleanup().await.unwrap().0.contains(&expired.id));
-    let transferred=repo.prepare_backup(&session.token,"backup-owned").await.unwrap();
-    grains.update_one(doc! {"_id":"backup-owned"},doc! {"$set":{"userId":"bob"}}).await.unwrap();
-    assert!(matches!(repo.ready_backup(&session.token,&transferred).await,Err(Error::BackupOwnerRequired)));
+    let transferred = repo
+        .prepare_backup(&session.token, "backup-owned")
+        .await
+        .unwrap();
+    grains
+        .update_one(doc! {"_id":"backup-owned"}, doc! {"$set":{"userId":"bob"}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.ready_backup(&session.token, &transferred).await,
+        Err(Error::BackupOwnerRequired)
+    ));
     repo.abandon_backup(&transferred.id).await.unwrap();
     exercise_restores(repo, session, &plan.info).await;
-
 }
 
 async fn exercise_restores(
@@ -1170,7 +1632,14 @@ async fn exercise_restores(
     session: &crate::session::Session,
     info: &BackupInfo,
 ) {
-    repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"type":"account","signupKey":"test-invite","isAdmin":true}}).await.unwrap();
+    repo.db
+        .collection::<Document>("users")
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"type":"account","signupKey":"test-invite","isAdmin":true}},
+        )
+        .await
+        .unwrap();
     let backups = repo.db.collection::<Document>("rustShellBackups");
     let id = repo.prepare_restore(&session.token).await.unwrap();
     assert!(repo.claim_restore(&session.token, &id).await.is_err());
@@ -1183,23 +1652,43 @@ async fn exercise_restores(
         .await
         .unwrap();
     assert!(repo
-        .advance_restore(&session.token, &id, "awaitingUpload", "receiving")
+        .advance_restore(
+            &session.token,
+            &id,
+            crate::repository::BackupState::AwaitingUpload,
+            crate::repository::BackupState::Receiving
+        )
         .await
         .is_err());
     backups
         .update_one(doc! {"_id":&id}, doc! {"$set":{"accountId":"alice"}})
         .await
         .unwrap();
-    repo.advance_restore(&session.token, &id, "awaitingUpload", "receiving")
-        .await
-        .unwrap();
+    repo.advance_restore(
+        &session.token,
+        &id,
+        crate::repository::BackupState::AwaitingUpload,
+        crate::repository::BackupState::Receiving,
+    )
+    .await
+    .unwrap();
     assert!(repo
-        .advance_restore(&session.token, &id, "awaitingUpload", "receiving")
+        .advance_restore(
+            &session.token,
+            &id,
+            crate::repository::BackupState::AwaitingUpload,
+            crate::repository::BackupState::Receiving
+        )
         .await
         .is_err());
-    repo.advance_restore(&session.token, &id, "receiving", "uploaded")
-        .await
-        .unwrap();
+    repo.advance_restore(
+        &session.token,
+        &id,
+        crate::repository::BackupState::Receiving,
+        crate::repository::BackupState::Uploaded,
+    )
+    .await
+    .unwrap();
     let plan = repo.claim_restore(&session.token, &id).await.unwrap();
     assert!(repo.claim_restore(&session.token, &id).await.is_err());
     assert!(matches!(
@@ -1236,12 +1725,22 @@ async fn exercise_restores(
         .is_err());
     assert!(repo.restore_cleanup_target(&id).await.unwrap().is_none());
     let abandoned = repo.prepare_restore(&session.token).await.unwrap();
-    repo.advance_restore(&session.token, &abandoned, "awaitingUpload", "receiving")
-        .await
-        .unwrap();
-    repo.advance_restore(&session.token, &abandoned, "receiving", "uploaded")
-        .await
-        .unwrap();
+    repo.advance_restore(
+        &session.token,
+        &abandoned,
+        crate::repository::BackupState::AwaitingUpload,
+        crate::repository::BackupState::Receiving,
+    )
+    .await
+    .unwrap();
+    repo.advance_restore(
+        &session.token,
+        &abandoned,
+        crate::repository::BackupState::Receiving,
+        crate::repository::BackupState::Uploaded,
+    )
+    .await
+    .unwrap();
     let plan = repo
         .claim_restore(&session.token, &abandoned)
         .await
@@ -1266,11 +1765,12 @@ async fn exercise_restores(
             .grain_id,
         plan.grain_id
     );
-    let guard = repo.lock_file(&abandoned).await;
-    assert!(repo.try_lock_file(&abandoned).is_none());
-    assert!(repo.try_lock_file("independent-job").is_some());
+    let jobs = crate::file_jobs::FileJobs::default();
+    let guard = jobs.lock(&abandoned).await;
+    assert!(jobs.try_lock(&abandoned).is_none());
+    assert!(jobs.try_lock("independent-job").is_some());
     drop(guard);
-    assert!(repo.try_lock_file(&abandoned).is_some());
+    assert!(jobs.try_lock(&abandoned).is_some());
 }
 
 async fn exercise_restore_policy(repo: &Repository) {
@@ -1315,12 +1815,22 @@ async fn exercise_restore_policy(repo: &Repository) {
         .await
         .unwrap();
     let id = repo.prepare_restore(&token).await.unwrap();
-    repo.advance_restore(&token, &id, "awaitingUpload", "receiving")
-        .await
-        .unwrap();
-    repo.advance_restore(&token, &id, "receiving", "uploaded")
-        .await
-        .unwrap();
+    repo.advance_restore(
+        &token,
+        &id,
+        crate::repository::BackupState::AwaitingUpload,
+        crate::repository::BackupState::Receiving,
+    )
+    .await
+    .unwrap();
+    repo.advance_restore(
+        &token,
+        &id,
+        crate::repository::BackupState::Receiving,
+        crate::repository::BackupState::Uploaded,
+    )
+    .await
+    .unwrap();
     let plan = repo.claim_restore(&token, &id).await.unwrap();
     grains
         .insert_one(doc! {"_id":"policy-live-2","userId":"policy"})
@@ -1390,12 +1900,22 @@ async fn exercise_restore_policy(repo: &Repository) {
     // Two candidates see room before extraction. Publication serializes against
     // the account and rechecks the grain count; there is no unchecked second insert.
     let second = repo.prepare_restore(&token).await.unwrap();
-    repo.advance_restore(&token, &second, "awaitingUpload", "receiving")
-        .await
-        .unwrap();
-    repo.advance_restore(&token, &second, "receiving", "uploaded")
-        .await
-        .unwrap();
+    repo.advance_restore(
+        &token,
+        &second,
+        crate::repository::BackupState::AwaitingUpload,
+        crate::repository::BackupState::Receiving,
+    )
+    .await
+    .unwrap();
+    repo.advance_restore(
+        &token,
+        &second,
+        crate::repository::BackupState::Receiving,
+        crate::repository::BackupState::Uploaded,
+    )
+    .await
+    .unwrap();
     let second = repo.claim_restore(&token, &second).await.unwrap();
     repo.publish_restore(&token, &plan, &info).await.unwrap();
     assert_eq!(
@@ -1479,4 +1999,168 @@ async fn exercise_restore_policy(repo: &Repository) {
         repo.prepare_restore(&token).await.unwrap_err(),
         Error::RestoreQuotaExceeded
     );
+}
+
+async fn exercise_transactions(repo: &Repository, session: &crate::session::Session) {
+    let probes = repo.db.collection::<Document>("transactionProbes");
+    let mut write = repo.begin_write(&session.token).await.unwrap();
+    let (tx, _) = write.parts();
+    probes
+        .insert_one(doc! {"_id":"rejected"})
+        .session(tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        write.finish::<()>(Err(Error::Forbidden)).await,
+        Err(Error::Forbidden)
+    );
+    assert!(probes
+        .find_one(doc! {"_id":"rejected"})
+        .await
+        .unwrap()
+        .is_none());
+    let mut write = repo.begin_write(&session.token).await.unwrap();
+    let (tx, _) = write.parts();
+    probes
+        .insert_one(doc! {"_id":"cancelled"})
+        .session(tx)
+        .await
+        .unwrap();
+    drop(write);
+    assert!(probes
+        .find_one(doc! {"_id":"cancelled"})
+        .await
+        .unwrap()
+        .is_none());
+    // Driver drop schedules abort asynchronously. Wait for that abort to release
+    // the authority lock, without retrying any application mutation.
+    let mut write = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match repo.begin_write(&session.token).await {
+                Ok(write) => break write,
+                Err(Error::Storage(failure))
+                    if failure.kind == super::error::StorageFailureKind::TransactionAborted =>
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("unexpected authorization failure: {error:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let (tx, _) = write.parts();
+    probes
+        .insert_one(doc! {"_id":"committed"})
+        .session(tx)
+        .await
+        .unwrap();
+    write.finish(Ok(())).await.unwrap();
+    assert!(probes
+        .find_one(doc! {"_id":"committed"})
+        .await
+        .unwrap()
+        .is_some());
+    let admin = repo.db.client().database("admin");
+    let mut write = repo.begin_write(&session.token).await.unwrap();
+    let (tx, _) = write.parts();
+    probes
+        .insert_one(doc! {"_id":"commit-retry"})
+        .session(tx)
+        .await
+        .unwrap();
+    admin.run_command(doc! {"configureFailPoint":"failCommand","mode":{"times":1},"data":{"failCommands":["commitTransaction"],"errorCode":1,"errorLabels":["UnknownTransactionCommitResult"]}}).await.unwrap();
+    write.finish(Ok(())).await.unwrap();
+    assert!(probes
+        .find_one(doc! {"_id":"commit-retry"})
+        .await
+        .unwrap()
+        .is_some());
+    let mut write = repo.begin_write(&session.token).await.unwrap();
+    let (tx, _) = write.parts();
+    probes
+        .insert_one(doc! {"_id":"commit-unknown"})
+        .session(tx)
+        .await
+        .unwrap();
+    admin.run_command(doc! {"configureFailPoint":"failCommand","mode":"alwaysOn","data":{"failCommands":["commitTransaction"],"errorCode":1,"errorLabels":["UnknownTransactionCommitResult"]}}).await.unwrap();
+    let outcome = write.finish(Ok(())).await;
+    admin
+        .run_command(doc! {"configureFailPoint":"failCommand","mode":"off"})
+        .await
+        .unwrap();
+    let Error::Storage(failure) = outcome.unwrap_err() else {
+        panic!("expected preserved storage failure")
+    };
+    assert_eq!(
+        failure.kind,
+        super::error::StorageFailureKind::CommitUnknown
+    );
+    assert!(std::error::Error::source(&failure).is_some());
+
+    let indexes = repo
+        .db
+        .collection::<Document>("rustShellBackups")
+        .list_indexes()
+        .await
+        .unwrap()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    for name in ["rust_backup_expiry", "rust_backup_state_expiry"] {
+        let index = indexes
+            .iter()
+            .find(|index| index.options.as_ref().and_then(|o| o.name.as_deref()) == Some(name))
+            .unwrap();
+        assert!(index.options.as_ref().unwrap().expire_after.is_none());
+    }
+}
+
+async fn exercise_invalidation(repo: &Repository) {
+    let settings = repo.db.collection::<Document>("settings");
+    let mut tls = repo.tls_changes.subscribe();
+    settings
+        .insert_one(doc! {"_id":"invalidation-probe","value":1})
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), tls.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut shell = repo.changes.subscribe();
+    shell.borrow_and_update();
+    repo.db
+        .collection::<Document>("sessions")
+        .insert_one(doc! {"_id":"unrelated-probe"})
+        .await
+        .unwrap();
+    settings
+        .update_one(doc! {"_id":"invalidation-probe"}, doc! {"$set":{"value":2}})
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), tls.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !shell.has_changed().unwrap(),
+        "session and settings writes must not wake shell projections"
+    );
+    repo.db
+        .collection::<Document>("notifications")
+        .insert_one(doc! {"_id":"invalidation-probe","userId":"other-account"})
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), shell.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !tls.has_changed().unwrap(),
+        "notifications must not wake TLS lookups"
+    );
+    settings
+        .delete_one(doc! {"_id":"invalidation-probe"})
+        .await
+        .unwrap();
 }

@@ -174,7 +174,13 @@ pub struct Statistics {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum GrainState { Active, Trashed, Unavailable }
+pub enum GrainState {
+    Active,
+    Trashed,
+    Unavailable,
+}
 
 #[derive(Deserialize)]
-pub struct GrainStatus { pub state: GrainState }
+pub struct GrainStatus {
+    pub state: GrainState,
+}

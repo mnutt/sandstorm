@@ -1,4 +1,4 @@
-use crate::{bridge, shell_capnp as api};
+use crate::shell_capnp as api;
 use serde_json::{json, Value};
 use std::rc::Rc;
 
@@ -16,7 +16,7 @@ fn count(value: &Value, key: &str) -> u32 {
     value[key].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32
 }
 pub(crate) fn failure(
-    error: bridge::Error,
+    error: crate::application_error::Error,
     mut out: api::failure::Builder<'_>,
 ) -> capnp::Result<()> {
     let (status, message) = error;
@@ -437,7 +437,7 @@ struct Installation {
     url: String,
 }
 impl Installation {
-    async fn call(&self, operation: &str) -> Result<Value, bridge::Error> {
+    async fn call(&self, operation: &str) -> Result<Value, crate::application_error::Error> {
         if self.id.len() != 32 || !self.id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err((
                 axum::http::StatusCode::BAD_REQUEST,

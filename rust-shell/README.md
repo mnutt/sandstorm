@@ -15,6 +15,27 @@ queries, existing login-token validation, list projections, and one shared datab
 change stream. Database failures fail closed without deleting the login cookie or
 falling back to Meteor. The bridge read adapter is retained for isolated fixtures.
 
+`repository/writes.rs` owns authorization and transaction completion. Domain methods
+return an outcome to this owner, which commits successful writes and aborts rejected
+ones. Cancellation uses the driver's asynchronous abort-on-drop. Driver errors retain
+their source and transaction labels; an unknown commit acknowledgement may retry the
+same commit once, but never the transaction body. `application_error.rs` maps adapter
+errors to safe public responses, including an explicit uncertain-outcome message.
+
+Rust-owned backup and pending-deletion records use typed BSON models in
+`repository/records.rs`. Backup expiry/state indexes are ordinary indexes, not TTL:
+the durable cleanup obligation must survive until file deletion is acknowledged.
+The shared change stream routes shell, TLS, and file-cleanup invalidations by their
+collection dependencies. Stream epochs detect observation gaps even when health
+notifications coalesce.
+
+`domain.rs` holds the values shared by storage and the C++ adapter. `backend.rs`
+owns private Cap'n Proto connections and drives each connection for the lifetime
+of its request; it has no database or HTTP dependency. `cleanup.rs` coordinates
+durable deletion with backend acknowledgements. Independent cleanup jobs run
+concurrently, deduplicated by resource, without a global task quota. `file_jobs.rs`
+coordinates upload/restore and cleanup of the same archive.
+
 The bundle provides `RUST_SHELL_MONGO_URL` using the same private Mongo configuration
 as Meteor. No schema migration or second session store is needed. Native logout
 deletes the existing hashed linked-session record; Meteor still initiates provider

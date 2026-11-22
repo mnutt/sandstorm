@@ -1,4 +1,5 @@
 //! Notice IDs select owned records; they never confer administrator authority.
+use super::error::storage_error;
 use super::{
     presentation::{at, date, string, truth},
     unavailable, Error, Repository,
@@ -66,7 +67,7 @@ impl Repository {
             .sort(doc! {"timestamp":-1})
             .projection(doc! {"_id":0})
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(storage_error("notification_details.statistics_sample"))?;
         latest
             .map(|doc| {
                 serde_json::to_string_pretty(&sample_json(Bson::Document(doc))?)
@@ -109,16 +110,16 @@ impl Repository {
                 let pending = users.find(doc! {"referredBy":&account.account_id,"referredByComplete":{"$exists":false},
                     "type":"account","profile.name":{"$exists":true}})
                     .projection(doc! {"profile":1}).sort(doc! {"profile.name":1,"_id":1})
-                    .await.map_err(|_| unavailable())?.try_collect::<Vec<_>>().await.map_err(|_| unavailable())?;
+                    .await.map_err(storage_error("notification_details.notification_details"))?.try_collect::<Vec<_>>().await.map_err(storage_error("notification_details.notification_details"))?;
                 let completed = users
                     .find(doc! {"_id":{"$in":ids}})
                     .projection(doc! {"profile":1})
                     .sort(doc! {"profile.name":1,"_id":1})
                     .await
-                    .map_err(|_| unavailable())?
+                    .map_err(storage_error("notification_details.notification_details"))?
                     .try_collect::<Vec<_>>()
                     .await
-                    .map_err(|_| unavailable())?;
+                    .map_err(storage_error("notification_details.notification_details"))?;
                 let people = |rows: Vec<Document>| {
                     rows.into_iter()
                         .map(|row| {
@@ -153,14 +154,17 @@ impl Repository {
         key: &str,
         enabled: bool,
     ) -> Result<Statistics, Error> {
-        let (mut transaction, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
         let outcome = async {
             let notices = self.db.collection::<Document>("notifications");
             let notice = notices
                 .find_one(doc! {"_id":key,"userId":&account.account_id})
-                .session(&mut transaction)
+                .session(&mut *transaction)
                 .await
-                .map_err(|_| unavailable())?
+                .map_err(storage_error(
+                    "notification_details.set_statistics_reporting",
+                ))?
                 .ok_or(Error::NotFound)?;
             if kind(&notice)? != Kind::Statistics {
                 return Err(Error::Invalid(
@@ -172,27 +176,28 @@ impl Repository {
                 .collection::<Document>("settings")
                 .update_one(doc! {"_id":"reportStats"}, doc! {"$set":{"value":enabled}})
                 .upsert(true)
-                .session(&mut transaction)
+                .session(&mut *transaction)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(storage_error(
+                    "notification_details.set_statistics_reporting",
+                ))?;
             // Same global notice cleanup as the admin UI, atomic with the preference.
             notices
                 .delete_many(doc! {"admin.type":"reportStats"})
-                .session(&mut transaction)
+                .session(&mut *transaction)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(storage_error(
+                    "notification_details.set_statistics_reporting",
+                ))?;
             let sample = self.statistics_sample().await?;
             // The account write also conflicts with concurrent administrator demotion.
-            self.commit_write(&mut transaction, &account).await?;
+
             Ok(Statistics {
                 enabled: Some(enabled),
                 sample,
             })
         }
         .await;
-        if outcome.is_err() {
-            let _ = transaction.abort_transaction().await;
-        }
-        outcome
+        write.finish(outcome).await
     }
 }

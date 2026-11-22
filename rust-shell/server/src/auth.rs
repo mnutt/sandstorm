@@ -13,6 +13,7 @@ const FLOW: &str = "__Host-sandstorm-rust-flow";
 
 #[derive(Clone)]
 pub struct Auth {
+    pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
     pub repository: Option<std::sync::Arc<crate::repository::Repository>>,
     pub bridge: Option<Bridge>,
@@ -59,12 +60,13 @@ fn set_cookie(response: &mut Response, name: &str, value: &str, age: u32) {
     );
 }
 
-pub fn error((status, message): crate::bridge::Error) -> Response {
+pub fn error((status, message): crate::application_error::Error) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
 pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     Some(Session {
+        file_jobs: auth.file_jobs.clone(),
         backend: auth.backend.clone(),
         repository: auth.repository.clone(),
         bridge: auth.bridge.clone()?,

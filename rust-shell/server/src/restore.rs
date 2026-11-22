@@ -1,5 +1,7 @@
 //! Backup bytes use same-origin HTTP; a scoped RPC capability owns restoration.
-use crate::{auth, backend, bridge::Error, session::Session, shell_capnp as api, AppState};
+use crate::{
+    application_error::Error, auth, backend, session::Session, shell_capnp as api, AppState,
+};
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -46,7 +48,7 @@ impl api::backup_restore::Server for Restore {
         let id = self.id.clone();
         let result = tokio::task::spawn_local(async move { restore(session, id).await })
             .await
-            .unwrap_or_else(|_| Err(backend::uncertain()));
+            .unwrap_or_else(|_| Err(backend::uncertain().into()));
         match result {
             Ok(id) => {
                 results.get().init_result().init_value().set_grain_id(id);
@@ -67,7 +69,7 @@ impl api::backup_restore::Server for Restore {
             .repository
             .as_ref()
             .ok_or_else(|| capnp::Error::failed("Backup storage unavailable".into()))?;
-        let _guard = repo.lock_file(&self.id).await;
+        let _guard = self.session.file_jobs.lock(&self.id).await;
         // The capability was minted for this account; reauthorize before changing
         // its private record. It cannot name another account's upload.
         match self.session.info().await {
@@ -94,7 +96,7 @@ async fn restore(session: Session, id: String) -> Result<String, Error> {
         .ok_or_else(backend::unavailable)?;
     let backend = session.backend.as_ref().ok_or_else(backend::unavailable)?;
     refresh_ldap_quota(&session).await?;
-    let _guard = repo.lock_file(&id).await;
+    let _guard = session.file_jobs.lock(&id).await;
     let plan = repo.claim_restore(&session.token, &id).await?;
     let result = async {
         let info = backend.restore_backup(&plan).await?;
@@ -136,9 +138,14 @@ pub async fn upload(
             .as_ref()
             .ok_or_else(backend::unavailable)?;
         let directory = state.backup_dir.as_ref().ok_or_else(backend::unavailable)?;
-        let _guard = repo.lock_file(&id).await;
-        repo.advance_restore(&session.token, &id, "awaitingUpload", "receiving")
-            .await?;
+        let _guard = session.file_jobs.lock(&id).await;
+        repo.advance_restore(
+            &session.token,
+            &id,
+            crate::repository::BackupState::AwaitingUpload,
+            crate::repository::BackupState::Receiving,
+        )
+        .await?;
         let result = async {
             tokio::fs::create_dir_all(directory)
                 .await
@@ -164,8 +171,13 @@ pub async fn upload(
             }
             file.sync_all().await.map_err(|_| backend::unavailable())?;
             drop(file);
-            repo.advance_restore(&session.token, &id, "receiving", "uploaded")
-                .await?;
+            repo.advance_restore(
+                &session.token,
+                &id,
+                crate::repository::BackupState::Receiving,
+                crate::repository::BackupState::Uploaded,
+            )
+            .await?;
             Ok::<_, Error>(())
         }
         .await;

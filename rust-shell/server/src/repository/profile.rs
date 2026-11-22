@@ -1,3 +1,4 @@
+use super::error::storage_error;
 use super::presentation::{at, string};
 use super::{hash, unavailable, Error, Repository};
 use crate::read_model::{Profile, ProfileEdit};
@@ -73,13 +74,28 @@ impl Repository {
                 "Enter a name, a lowercase handle, and a valid pronoun option.",
             ));
         }
-        let (mut transaction, account) = self.begin_write(token).await?;
-        let updated = self.db.collection::<Document>("users").find_one_and_update(doc!{"_id":&account.account_id},doc!{"$set":{
-            "profile.name":edit.name,"profile.handle":edit.handle,"profile.pronoun":edit.pronoun,"hasCompletedSignup":true,
-        }}).return_document(ReturnDocument::After).session(&mut transaction).await.map_err(|_| unavailable())?.ok_or_else(unavailable)?;
-        let profile = self.profile_projection(&updated);
-        self.commit_write(&mut transaction, &account).await?;
-        Ok(profile)
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
+        let outcome = async {
+            let fields = doc! {
+                "profile.name": edit.name,
+                "profile.handle": edit.handle,
+                "profile.pronoun": edit.pronoun,
+                "hasCompletedSignup": true,
+            };
+            let updated = self
+                .db
+                .collection::<Document>("users")
+                .find_one_and_update(doc! {"_id": &account.account_id}, doc! {"$set": fields})
+                .return_document(ReturnDocument::After)
+                .session(&mut *transaction)
+                .await
+                .map_err(storage_error("profile.update_profile"))?
+                .ok_or_else(unavailable)?;
+            Ok(self.profile_projection(&updated))
+        }
+        .await;
+        write.finish(outcome).await
     }
 
     pub async fn update_picture(&self, token: &str, content: Vec<u8>) -> Result<(), Error> {
@@ -89,56 +105,60 @@ impl Repository {
         digest.update(format!("{mime_type}\nundefined\n"));
         digest.update(&content);
         let hash = STANDARD.encode(digest.finalize());
-        let (mut transaction, account) = self.begin_write(token).await?;
-        let assets = self.db.collection::<Document>("staticAssets");
-        let existing = assets
-            .find_one_and_update(
-                doc! {"hash":&hash,"refcount":{"$gte":1}},
-                doc! {"$inc":{"refcount":1}},
-            )
-            .session(&mut transaction)
-            .await
-            .map_err(|_| unavailable())?;
-        let id = match existing {
-            Some(asset) => string(&asset, "_id"),
-            None => {
-                let mut random = [0u8; 16];
-                getrandom::fill(&mut random).map_err(|_| unavailable())?;
-                let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
+        let outcome = async {
+            let assets = self.db.collection::<Document>("staticAssets");
+            let existing = assets
+                .find_one_and_update(
+                    doc! {"hash":&hash,"refcount":{"$gte":1}},
+                    doc! {"$inc":{"refcount":1}},
+                )
+                .session(&mut *transaction)
+                .await
+                .map_err(storage_error("profile.update_picture"))?;
+            let id = match existing {
+                Some(asset) => string(&asset, "_id"),
+                None => {
+                    let mut random = [0u8; 16];
+                    getrandom::fill(&mut random).map_err(|_| unavailable())?;
+                    let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+                    assets
+                        .insert_one(
+                            doc! {"_id":&id,"hash":hash,"refcount":1,"mimeType":mime_type,
+                            "content":Binary{subtype:BinarySubtype::Generic,bytes:content}},
+                        )
+                        .session(&mut *transaction)
+                        .await
+                        .map_err(storage_error("profile.update_picture"))?;
+                    id
+                }
+            };
+            self.db
+                .collection::<Document>("users")
+                .update_one(
+                    doc! {"_id":&account.account_id},
+                    doc! {"$set":{"profile.picture":&id}},
+                )
+                .session(&mut *transaction)
+                .await
+                .map_err(storage_error("profile.update_picture"))?;
+            let old = string(&account.user, "profile.picture");
+            if !old.is_empty() {
                 assets
-                    .insert_one(
-                        doc! {"_id":&id,"hash":hash,"refcount":1,"mimeType":mime_type,
-                        "content":Binary{subtype:BinarySubtype::Generic,bytes:content}},
-                    )
-                    .session(&mut transaction)
+                    .update_one(doc! {"_id":&old}, doc! {"$inc":{"refcount":-1}})
+                    .session(&mut *transaction)
                     .await
-                    .map_err(|_| unavailable())?;
-                id
+                    .map_err(storage_error("profile.update_picture"))?;
+                assets
+                    .delete_one(doc! {"_id":old,"refcount":{"$lte":0}})
+                    .session(&mut *transaction)
+                    .await
+                    .map_err(storage_error("profile.update_picture"))?;
             }
-        };
-        self.db
-            .collection::<Document>("users")
-            .update_one(
-                doc! {"_id":&account.account_id},
-                doc! {"$set":{"profile.picture":&id}},
-            )
-            .session(&mut transaction)
-            .await
-            .map_err(|_| unavailable())?;
-        let old = string(&account.user, "profile.picture");
-        if !old.is_empty() {
-            assets
-                .update_one(doc! {"_id":&old}, doc! {"$inc":{"refcount":-1}})
-                .session(&mut transaction)
-                .await
-                .map_err(|_| unavailable())?;
-            assets
-                .delete_one(doc! {"_id":old,"refcount":{"$lte":0}})
-                .session(&mut transaction)
-                .await
-                .map_err(|_| unavailable())?;
+            Ok(())
         }
-        self.commit_write(&mut transaction, &account).await
+        .await;
+        write.finish(outcome).await
     }
-
 }

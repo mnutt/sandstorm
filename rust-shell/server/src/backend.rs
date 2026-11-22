@@ -1,6 +1,5 @@
 //! Private privileged backend connection. Browser capabilities never receive it.
-use crate::{bridge::Error, sandstorm_capnp::backend_capnp::backend};
-use axum::http::StatusCode;
+use crate::sandstorm_capnp::backend_capnp::backend;
 use capnp_rpc::{rpc_twoparty_capnp, twoparty, RpcSystem};
 use std::path::PathBuf;
 use tokio::net::UnixStream;
@@ -9,18 +8,54 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 #[derive(Clone)]
 pub struct Backend(PathBuf);
 
+pub enum Error {
+    Unavailable(Option<std::io::Error>),
+    Uncertain {
+        operation: &'static str,
+        source: Option<capnp::Error>,
+    },
+    InvalidArchive(capnp::Error),
+}
+impl std::fmt::Debug for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(_) => f.write_str("The grain backend is temporarily unavailable."),
+            Self::Uncertain {operation,..} => write!(f,"Could not confirm {operation}. It was not retried. Check the grain before trying again."),
+            Self::InvalidArchive(_) => f.write_str("Could not restore this backup. Check that it is a valid Sandstorm ZIP file."),
+        }
+    }
+}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unavailable(Some(e)) => Some(e),
+            Self::Uncertain {
+                source: Some(e), ..
+            }
+            | Self::InvalidArchive(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 pub fn unavailable() -> Error {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "The grain backend is temporarily unavailable.".into(),
-    )
+    Error::Unavailable(None)
 }
 pub fn uncertain() -> Error {
-    (
-        StatusCode::BAD_GATEWAY,
-        "Could not confirm the grain operation. It was not retried. Check the grain before trying again."
-            .into(),
-    )
+    Error::Uncertain {
+        operation: "the grain operation",
+        source: None,
+    }
+}
+fn rpc_error(operation: &'static str) -> impl FnOnce(capnp::Error) -> Error {
+    move |source| Error::Uncertain {
+        operation,
+        source: Some(source),
+    }
 }
 
 impl Backend {
@@ -28,133 +63,71 @@ impl Backend {
         Self(path)
     }
 
-    pub async fn create_backup(&self, plan: &crate::repository::BackupPlan) -> Result<(), Error> {
-        let connection = self.connect().await?;
+    pub async fn create_backup(&self, plan: &crate::domain::BackupPlan) -> Result<(), Error> {
+        let mut connection = self.connect().await?;
         let mut request = connection.client.backup_grain_request();
         request.get().set_backup_id(&plan.id);
         request.get().set_owner_id(&plan.owner_id);
         request.get().set_grain_id(&plan.grain_id);
         write_backup_info(&plan.info, request.get().init_info())?;
-        tokio::select! {
-            response = request.send().promise => response.map(|_| ()).map_err(|_| uncertain()),
-            _ = connection.rpc => Err(uncertain()),
-        }
+        connection
+            .run("create backup", request.send().promise)
+            .await?;
+        Ok(())
     }
 
     pub async fn restore_backup(
         &self,
-        plan: &crate::repository::RestorePlan,
-    ) -> Result<crate::repository::BackupInfo, Error> {
-        let connection = self.connect().await?;
+        plan: &crate::domain::RestorePlan,
+    ) -> Result<crate::domain::BackupInfo, Error> {
+        let mut connection = self.connect().await?;
         let mut request = connection.client.restore_grain_request();
         request.get().set_backup_id(&plan.id);
         request.get().set_owner_id(&plan.owner_id);
         request.get().set_grain_id(&plan.grain_id);
-        tokio::select! {
-            response = request.send().promise => {
-                let response = response.map_err(|error| match error.kind {
-                    capnp::ErrorKind::Failed => (StatusCode::BAD_REQUEST,
-                        "Could not restore this backup. Check that it is a valid Sandstorm ZIP file.".into()),
-                    _ => uncertain(),
-                })?;
-                read_backup_info(response.get().map_err(|_| uncertain())?.get_info().map_err(|_| uncertain())?).map_err(|_| uncertain())
-            }
-            _ = connection.rpc => Err(uncertain()),
-        }
+        let response = connection
+            .run("restore backup", request.send().promise)
+            .await
+            .map_err(|error| match error {
+                Error::Uncertain {
+                    source: Some(source),
+                    ..
+                } if source.kind == capnp::ErrorKind::Failed => Error::InvalidArchive(source),
+                error => error,
+            })?;
+        read_backup_info(
+            response
+                .get()
+                .map_err(rpc_error("decode restored backup"))?
+                .get_info()
+                .map_err(rpc_error("decode restored backup"))?,
+        )
+        .map_err(rpc_error("decode restored backup"))
     }
-    async fn delete_backup(
-        &self,
-        repo: &crate::repository::Repository,
-        id: &str,
-    ) -> Result<(), Error> {
-        let _guard = repo.try_lock_file(id).ok_or_else(unavailable)?;
-        if let Some(plan) = repo.restore_cleanup_target(id).await? {
-            let connection = self.connect().await?;
-            let mut request = connection.client.delete_grain_request();
-            request.get().set_owner_id(&plan.owner_id);
-            request.get().set_grain_id(&plan.grain_id);
-            tokio::select! {
-                response = request.send().promise => { response.map_err(|_| uncertain())?; }
-                _ = connection.rpc => return Err(uncertain()),
-            }
-        }
-        let connection = self.connect().await?;
+    pub async fn delete_backup(&self, id: &str) -> Result<(), Error> {
+        let mut connection = self.connect().await?;
         let mut request = connection.client.delete_backup_request();
         request.get().set_backup_id(id);
-        tokio::select! {
-            response = request.send().promise => { response.map_err(|_| uncertain())?; }
-            _ = connection.rpc => return Err(uncertain()),
-        }
-        repo.finish_backup_cleanup(id).await.map_err(Into::into)
+        connection
+            .run("delete backup", request.send().promise)
+            .await?;
+        Ok(())
     }
-
-    pub async fn delete_grain(
-        &self,
-        repo: &crate::repository::Repository,
-        job: &crate::repository::PendingGrainDeletion,
-    ) -> Result<(), Error> {
-        let connection = self.connect().await.map_err(|_| uncertain())?;
+    pub async fn delete_grain(&self, owner: &str, grain: &str) -> Result<(), Error> {
+        let mut connection = self.connect().await?;
         let mut request = connection.client.delete_grain_request();
-        request.get().set_owner_id(&job.owner_id);
-        request.get().set_grain_id(&job.grain_id);
-        tokio::select! {
-            response = request.send().promise => { response.map_err(|_| uncertain())?; }
-            _ = connection.rpc => return Err(uncertain()),
-        }
-        repo.finish_grain_delete(job).await.map_err(|_| uncertain())
-    }
-
-    /// Only retry idempotent filesystem cleanup, never account mutations. Pending
-    /// records were committed atomically with logical removal and survive logout.
-    pub async fn collect_files(self, repo: std::sync::Arc<crate::repository::Repository>) {
-        let mut changes = repo.subscribe_file_changes();
-        loop {
-            changes.borrow_and_update();
-            let mut failed = false;
-            match repo.pending_grain_deletes().await {
-                Ok(jobs) => {
-                    for job in jobs {
-                        failed |= self.delete_grain(&repo, &job).await.is_err();
-                    }
-                }
-                Err(_) => failed = true,
-            }
-            let mut next_expiry = None;
-            match repo.backup_cleanup().await {
-                Ok((ids, expiry)) => {
-                    next_expiry = expiry;
-                    for id in ids {
-                        failed |= self.delete_backup(&repo, &id).await.is_err();
-                    }
-                }
-                Err(_) => failed = true,
-            }
-            if failed {
-                eprintln!("Rust shell: file cleanup pending; will retry");
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            } else {
-                let expiry = async {
-                    if let Some(deadline) = next_expiry {
-                        let remaining = deadline
-                            .saturating_sub(mongodb::bson::DateTime::now().timestamp_millis())
-                            .max(0) as u64;
-                        tokio::time::sleep(std::time::Duration::from_millis(remaining)).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                };
-                tokio::select! {
-                    _ = expiry => {},
-                    result = changes.changed() => { if result.is_err() { return; } },
-                }
-            }
-        }
+        request.get().set_owner_id(owner);
+        request.get().set_grain_id(grain);
+        connection
+            .run("delete grain", request.send().promise)
+            .await?;
+        Ok(())
     }
 
     pub async fn connect(&self) -> Result<Connection, Error> {
         let stream = UnixStream::connect(&self.0)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|error| Error::Unavailable(Some(error)))?;
         Ok(Connection::new(stream))
     }
 }
@@ -177,21 +150,31 @@ impl Connection {
         Self { client, rpc }
     }
 
-    pub async fn shutdown_grain(self, owner: &str, grain: &str) -> Result<(), Error> {
+    /// Drive this connection while awaiting one call. The connection owner must
+    /// outlive any returned capabilities; no reconnection or mutation replay.
+    async fn run<T>(
+        &mut self,
+        operation: &'static str,
+        response: impl std::future::Future<Output = capnp::Result<T>>,
+    ) -> Result<T, Error> {
+        tokio::select! {
+            result = response => result.map_err(rpc_error(operation)),
+            result = &mut self.rpc => Err(Error::Uncertain {operation, source:result.err()}),
+        }
+    }
+    pub async fn shutdown_grain(mut self, owner: &str, grain: &str) -> Result<(), Error> {
         let mut request = self.client.shutdown_grain_request();
         request.get().set_owner_id(owner);
         request.get().set_grain_id(grain);
         // The C++ backend acknowledges the supervisor's shutdown. Disconnecting
         // this connection cannot prove success; never replay an issued mutation.
-        tokio::select! {
-            response = request.send().promise => response.map(|_| ()).map_err(|_| uncertain()),
-            _ = self.rpc => Err(uncertain()),
-        }
+        self.run("restart grain", request.send().promise).await?;
+        Ok(())
     }
 }
 
 pub(crate) fn write_backup_info(
-    info: &crate::repository::BackupInfo,
+    info: &crate::domain::BackupInfo,
     mut out: crate::sandstorm_capnp::grain_capnp::grain_info::Builder<'_>,
 ) -> Result<(), Error> {
     use crate::sandstorm_capnp::identity_capnp::profile::Pronouns;
@@ -236,8 +219,8 @@ pub(crate) fn write_backup_info(
 
 fn read_backup_info(
     info: crate::sandstorm_capnp::grain_capnp::grain_info::Reader<'_>,
-) -> capnp::Result<crate::repository::BackupInfo> {
-    use crate::repository::{BackupInfo, BackupUser};
+) -> capnp::Result<crate::domain::BackupInfo> {
+    use crate::domain::{BackupInfo, BackupUser};
     use crate::sandstorm_capnp::identity_capnp::profile::Pronouns;
     let mut users = Vec::new();
     for user in info.get_users()? {
@@ -331,19 +314,19 @@ mod tests {
                         .await.unwrap_or_else(|error| panic!("backend response: {error}; disconnect={disconnect}; calls={}; server finished={}",calls.get(),server.is_finished()));
                     assert_eq!(result.is_err(), disconnect);
                     if disconnect {
-                        assert_eq!(result.unwrap_err(), uncertain());
+                        assert!(matches!(result.unwrap_err(), Error::Uncertain {..}));
                     }
                     assert_eq!(calls.get(), 1);
                     server.abort();
                 }
                 let (client, server) = UnixStream::pair().unwrap();
                 drop(server);
-                assert_eq!(
+                assert!(matches!(
                     tokio::time::timeout(std::time::Duration::from_secs(5), Connection::new(client)
                         .shutdown_grain("alice", "grain"))
                         .await.expect("closed transport").unwrap_err(),
-                    uncertain()
-                );
+                    Error::Uncertain {..}
+                ));
             })
             .await;
     }

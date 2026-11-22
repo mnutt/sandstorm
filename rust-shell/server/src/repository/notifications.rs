@@ -1,6 +1,7 @@
+use super::error::storage_error;
 use super::{
     presentation::{string, truth},
-    unavailable, Error, Repository,
+    Error, Repository,
 };
 use mongodb::bson::{doc, Document};
 
@@ -27,31 +28,37 @@ impl Repository {
         self.mark_notifications_read(token, None).await
     }
     async fn mark_notifications_read(&self, token: &str, key: Option<&str>) -> Result<(), Error> {
-        let (mut transaction, account) = self.begin_write(token).await?;
-        let mut selector = doc! {"userId":&account.account_id};
-        if let Some(key) = key {
-            selector.insert("_id", key);
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
+        let outcome = async {
+            let mut selector = doc! {"userId":&account.account_id};
+            if let Some(key) = key {
+                selector.insert("_id", key);
+            }
+            // Missing/foreign individual notices remain harmless no-ops, as in Meteor.
+            self.db
+                .collection::<Document>("notifications")
+                .update_many(selector, doc! {"$set":{"isUnread":false}})
+                .session(&mut *transaction)
+                .await
+                .map_err(storage_error("notifications.mark_notifications_read"))?;
+            Ok(())
         }
-        // Missing/foreign individual notices remain harmless no-ops, as in Meteor.
-        self.db
-            .collection::<Document>("notifications")
-            .update_many(selector, doc! {"$set":{"isUnread":false}})
-            .session(&mut transaction)
-            .await
-            .map_err(|_| unavailable())?;
-        self.commit_write(&mut transaction, &account).await
+        .await;
+        write.finish(outcome).await
     }
 
     pub async fn dismiss_notification(&self, token: &str, key: &str) -> Result<Dismissal, Error> {
         validate_key(key)?;
-        let (mut transaction, account) = self.begin_write(token).await?;
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
         let notices = self.db.collection::<Document>("notifications");
         let outcome = async {
             let notice = notices
                 .find_one(doc! {"_id":key})
-                .session(&mut transaction)
+                .session(&mut *transaction)
                 .await
-                .map_err(|_| unavailable())?
+                .map_err(storage_error("notifications.dismiss_notification"))?
                 .ok_or(Error::NotFound)?;
             if string(&notice, "userId") != account.account_id {
                 return Err(Error::Forbidden);
@@ -61,16 +68,13 @@ impl Repository {
             }
             notices
                 .delete_one(doc! {"_id":key,"userId":&account.account_id})
-                .session(&mut transaction)
+                .session(&mut *transaction)
                 .await
-                .map_err(|_| unavailable())?;
-            self.commit_write(&mut transaction, &account).await?;
+                .map_err(storage_error("notifications.dismiss_notification"))?;
+
             Ok(Dismissal::Dismissed)
         }
         .await;
-        if !matches!(outcome, Ok(Dismissal::Dismissed)) {
-            let _ = transaction.abort_transaction().await;
-        }
-        outcome
+        write.finish(outcome).await
     }
 }
