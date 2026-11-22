@@ -19,7 +19,6 @@ import { computeTitleFromTokenOwnerUser } from "/imports/shared/grain-title";
 import { inspectRustSharedGrain, createRustSharedGrainSession, keepRustSharedGrainSession, closeRustSharedGrainSession, createRustTemplateToken, rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
 import { grainMenu, rustGrainTitles } from "/imports/server/rust-shell-grains";
 import { rustAppActions, createRustGrain } from "/imports/server/rust-shell-apps";
-import { renameGrainForUser } from "/imports/server/grain-server";
 import { globalDb } from "/imports/db-deprecated";
 import { dismissNotificationForUser, readNotificationsForUser } from "/imports/server/core";
 import { createRustShellBridge, bridgeHandler } from "./rust-shell-bridge-core.mjs";
@@ -116,11 +115,6 @@ export const rustShellBridge = createRustShellBridge({
     keep: (handle) => keepRustGrainSession(globalDb, handle),
     close: (handle) => closeRustGrainSession(globalDb, handle),
     template: (handle, options) => createRustTemplateToken(globalDb, handle, options),
-    async rename(handle, title, beforeWrite) {
-      await renameGrainForUser(handle.accountId, handle.grainId, title, beforeWrite);
-      const titles = await rustGrainTitles(globalDb, handle.accountId, handle.grainId);
-      return { title: text(titles.title, 256), ownerTitle: text(titles.ownerTitle, 256) };
-    },
     sharing: handle => rustSharingState(globalDb, handle),
     createShare: (handle, input, beforeWrite) => createRustShare(globalDb, handle, input, beforeWrite),
     updateShare: (handle, input, beforeWrite) => updateRustShare(globalDb, handle, input, beforeWrite),

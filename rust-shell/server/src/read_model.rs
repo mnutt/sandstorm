@@ -184,3 +184,10 @@ pub enum GrainState {
 pub struct GrainStatus {
     pub state: GrainState,
 }
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GrainTitles {
+    pub title: String,
+    pub owner_title: String,
+}

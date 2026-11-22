@@ -17,6 +17,7 @@ pub use assets::ImageKind;
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;
+mod grain_titles;
 
 mod lists;
 mod notification_details;
