@@ -337,6 +337,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .await
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
+    exercise_installations(&repo).await;
     exercise_rename(&repo, &session).await;
     exercise_invalidation(&repo).await;
     exercise_transactions(&repo, &session).await;
@@ -2251,6 +2252,153 @@ async fn exercise_rename(repo: &Repository, session: &crate::session::Session) {
         .unwrap();
     grains
         .delete_many(doc! {"_id":{"$in":["rename-owned","rename-shared"]}})
+        .await
+        .unwrap();
+}
+
+async fn exercise_installations(repo: &Repository) {
+    let token = "e".repeat(64);
+    let id = "a".repeat(32);
+    let update_id = "b".repeat(32);
+    let now = DateTime::now();
+    let users = repo.db.collection::<Document>("users");
+    let packages = repo.db.collection::<Document>("packages");
+    users.insert_one(doc! {"_id":"install-reader","type":"account","signupKey":"invite","loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"install-login","when":now}]}}}).await.unwrap();
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {"_id":hash(&token),"accountId":"install-reader","loginHash":"install-login","expires":now.timestamp_millis()+3600000}).await.unwrap();
+    packages.insert_one(doc! {"_id":&id,"appId":"install-test","status":"ready","progress":1,"manifest":{"appVersion":2,"appTitle":{"defaultText":"Native package"},"appMarketingVersion":{"defaultText":"2.0"},"metadata":{"shortDescription":{"defaultText":"Description"}}}}).await.unwrap();
+    repo.db.collection::<Document>("userActions").insert_many([
+        doc! {"_id":"install-mine","userId":"install-reader","appId":"install-test","packageId":&id,"appVersion":2},
+        doc! {"_id":"install-foreign","userId":"alice","appId":"install-test","appVersion":99},
+    ]).await.unwrap();
+    repo.db.collection::<Document>("grains").insert_many([
+        doc! {"_id":"install-old","userId":"install-reader","appId":"install-test","packageId":"old","appVersion":1},
+        doc! {"_id":"install-newer","userId":"install-reader","appId":"install-test","packageId":"newer","appVersion":3},
+        doc! {"_id":"install-other","userId":"alice","appId":"install-test","packageId":"old","appVersion":1},
+    ]).await.unwrap();
+    repo.db.collection::<Document>("appIndex").insert_one(doc! {"_id":"install-test","packageId":&update_id,"name":"Update","version":"3.0","versionNumber":3}).await.unwrap();
+    let catalog = repo.install_catalog(&token).await.unwrap();
+    assert!(catalog.permissions.can_install && catalog.permissions.can_upload);
+    assert_eq!(catalog.market_url, "https://apps.sandstorm.io/");
+    assert_eq!(catalog.updates.len(), 1);
+    assert_eq!(
+        catalog.updates[0].url,
+        format!("https://app-index.sandstorm.io/packages/{update_id}")
+    );
+    let first = repo.watch_installation(&token, &id, None).await.unwrap();
+    assert_eq!(first.title, "Native package");
+    assert_eq!(first.description, "Description");
+    assert!(first.installed && !first.newer_installed);
+    assert_eq!(first.older_grains, 1);
+    assert_eq!(
+        repo.installation_state(&token, &"f".repeat(32))
+            .await
+            .unwrap()
+            .status,
+        "missing"
+    );
+    assert!(matches!(
+        repo.installation_state(&token, "INVALID").await,
+        Err(Error::Invalid(_))
+    ));
+    let pending = repo.watch_installation(&token, &id, Some(&first));
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut pending)
+            .await
+            .is_err()
+    );
+    packages
+        .update_one(
+            doc! {"_id":&id},
+            doc! {"$set":{"status":"download","progress":0.25}},
+        )
+        .await
+        .unwrap();
+    let changed = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.status, "download");
+    assert_eq!(changed.progress, 0.25);
+    users
+        .update_one(
+            doc! {"_id":"install-reader"},
+            doc! {"$unset":{"signupKey":""}},
+        )
+        .await
+        .unwrap();
+    let denied = repo
+        .watch_installation(&token, &id, Some(&changed))
+        .await
+        .unwrap();
+    assert!(!denied.permissions.can_install && !denied.permissions.can_upload);
+    users
+        .update_one(
+            doc! {"_id":"install-reader"},
+            doc! {"$set":{"expires":DateTime::from_millis(now.timestamp_millis()+3600000)}},
+        )
+        .await
+        .unwrap();
+    let demo = repo.installation_state(&token, &id).await.unwrap();
+    assert!(demo.permissions.can_install && !demo.permissions.can_upload);
+    users.update_one(doc! {"_id":"install-reader"},doc! {"$unset":{"expires":""},"$set":{"loginCredentials":[{"id":"install-credential"}]}}).await.unwrap();
+    users
+        .insert_one(doc! {"_id":"install-credential","services":{"ldap":{}}})
+        .await
+        .unwrap();
+    let settings = repo.db.collection::<Document>("settings");
+    settings
+        .insert_one(doc! {"_id":"organizationMembership","value":{"ldap":{"enabled":true}}})
+        .await
+        .unwrap();
+    let member = repo.installation_state(&token, &id).await.unwrap();
+    assert!(member.permissions.can_install && member.permissions.can_upload);
+    settings
+        .delete_one(doc! {"_id":"organizationMembership"})
+        .await
+        .unwrap();
+    settings
+        .insert_one(doc! {"_id":"appMarketUrl","value":"https://user:password@example.test/"})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.install_catalog(&token).await,
+        Err(Error::Invalid(_))
+    ));
+    settings
+        .delete_one(doc! {"_id":"appMarketUrl"})
+        .await
+        .unwrap();
+    let current = repo.installation_state(&token, &id).await.unwrap();
+    let pending = repo.watch_installation(&token, &id, Some(&current));
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut pending)
+            .await
+            .is_err()
+    );
+    users
+        .update_one(
+            doc! {"_id":"install-reader"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), pending)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        Error::Unauthorized
+    );
+    repo.db
+        .collection::<Document>("userActions")
+        .delete_many(doc! {"appId":"install-test"})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("grains")
+        .delete_many(doc! {"appId":"install-test"})
         .await
         .unwrap();
 }

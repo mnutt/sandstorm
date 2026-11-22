@@ -191,3 +191,56 @@ pub struct GrainTitles {
     pub title: String,
     pub owner_title: String,
 }
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallPermissions {
+    pub can_install: bool,
+    pub can_upload: bool,
+    pub install_reason: String,
+    pub upload_reason: String,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallUpdate {
+    pub package_id: String,
+    pub title: String,
+    pub version: String,
+    pub url: String,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallCatalog {
+    pub permissions: InstallPermissions,
+    pub market_url: String,
+    pub updates: Vec<InstallUpdate>,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationState {
+    pub permissions: InstallPermissions,
+    pub package_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub progress: f64,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub icon_src: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub newer_installed: bool,
+    #[serde(default)]
+    pub older_grains: u32,
+}

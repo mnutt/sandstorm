@@ -12,9 +12,6 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn boolean(value: &Value, key: &str) -> bool {
     value[key].as_bool().unwrap_or(false)
 }
-fn count(value: &Value, key: &str) -> u32 {
-    value[key].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32
-}
 pub(crate) fn failure(
     error: crate::application_error::Error,
     mut out: api::failure::Builder<'_>,
@@ -56,31 +53,38 @@ fn url(value: &Value, mut out: api::url::Builder<'_>) -> capnp::Result<()> {
     out.set_url(url);
     Ok(())
 }
-fn install_permissions(value: &Value, mut out: api::install_permissions::Builder<'_>) {
-    out.set_can_install(boolean(value, "canInstall"));
-    out.set_can_upload(boolean(value, "canUpload"));
-    out.set_install_reason(text(value, "installReason"));
-    out.set_upload_reason(text(value, "uploadReason"));
+fn install_permissions(
+    value: &crate::read_model::InstallPermissions,
+    mut out: api::install_permissions::Builder<'_>,
+) {
+    out.set_can_install(value.can_install);
+    out.set_can_upload(value.can_upload);
+    out.set_install_reason(&value.install_reason);
+    out.set_upload_reason(&value.upload_reason);
 }
-fn catalog(value: &Value, mut out: api::install_catalog::Builder<'_>) -> capnp::Result<()> {
-    install_permissions(&value["permissions"], out.reborrow().init_permissions());
-    out.set_market_url(text(value, "marketUrl"));
-    let rows = value["updates"]
-        .as_array()
-        .ok_or_else(|| capnp::Error::failed("Invalid install catalog".into()))?;
+fn catalog(
+    value: &crate::read_model::InstallCatalog,
+    mut out: api::install_catalog::Builder<'_>,
+) -> capnp::Result<()> {
+    install_permissions(&value.permissions, out.reborrow().init_permissions());
+    out.set_market_url(&value.market_url);
+    let rows = &value.updates;
     let mut list = out.init_updates(rows.len() as u32);
     for (i, row) in rows.iter().enumerate() {
         let mut item = list.reborrow().get(i as u32);
-        item.set_package_id(text(row, "packageId"));
-        item.set_title(text(row, "title"));
-        item.set_version(text(row, "version"));
-        item.set_url(text(row, "url"));
+        item.set_package_id(&row.package_id);
+        item.set_title(&row.title);
+        item.set_version(&row.version);
+        item.set_url(&row.url);
     }
     Ok(())
 }
-fn installation(value: &Value, mut out: api::installation_state::Builder<'_>) -> capnp::Result<()> {
-    install_permissions(&value["permissions"], out.reborrow().init_permissions());
-    out.set_stage(match text(value, "status") {
+fn installation(
+    value: &crate::read_model::InstallationState,
+    mut out: api::installation_state::Builder<'_>,
+) -> capnp::Result<()> {
+    install_permissions(&value.permissions, out.reborrow().init_permissions());
+    out.set_stage(match value.status.as_str() {
         "missing" => api::PackageStage::Missing,
         "download" => api::PackageStage::Download,
         "verify" => api::PackageStage::Verify,
@@ -91,18 +95,18 @@ fn installation(value: &Value, mut out: api::installation_state::Builder<'_>) ->
         "delete" => api::PackageStage::Delete,
         _ => api::PackageStage::Unknown,
     });
-    out.set_package_id(text(value, "packageId"));
-    out.set_error(text(value, "error"));
-    out.set_app_id(text(value, "appId"));
-    out.set_title(text(value, "title"));
-    out.set_description(text(value, "description"));
-    out.set_version(text(value, "version"));
-    out.set_fingerprint(text(value, "fingerprint"));
-    out.set_icon_src(text(value, "iconSrc"));
-    out.set_installed(boolean(value, "installed"));
-    out.set_newer_installed(boolean(value, "newerInstalled"));
-    out.set_progress(value["progress"].as_f64().unwrap_or(0.0));
-    out.set_older_grains(count(value, "olderGrains"));
+    out.set_package_id(&value.package_id);
+    out.set_error(&value.error);
+    out.set_app_id(&value.app_id);
+    out.set_title(&value.title);
+    out.set_description(&value.description);
+    out.set_version(&value.version);
+    out.set_fingerprint(&value.fingerprint);
+    out.set_icon_src(&value.icon_src);
+    out.set_installed(value.installed);
+    out.set_newer_installed(value.newer_installed);
+    out.set_progress(value.progress);
+    out.set_older_grains(value.older_grains);
     Ok(())
 }
 fn oauth_provider(provider: api::OAuthProvider) -> &'static str {
@@ -177,12 +181,7 @@ impl api::installer::Server for Installer {
         mut results: api::installer::CatalogResults,
     ) -> capnp::Result<()> {
         let _ = params;
-        let operation = "catalog";
-        let data = json!({});
-        let value = self
-            .0
-            .call("install", json!({"operation":operation,"data":data}))
-            .await;
+        let value = self.0.install_catalog().await;
         complete!(value, results.get().init_result(), catalog)
     }
     async fn upload(
@@ -437,19 +436,36 @@ struct Installation {
     url: String,
 }
 impl Installation {
-    async fn call(&self, operation: &str) -> Result<Value, crate::application_error::Error> {
+    async fn call(
+        &self,
+        operation: &str,
+    ) -> Result<crate::read_model::InstallationState, crate::application_error::Error> {
         if self.id.len() != 32 || !self.id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err((
                 axum::http::StatusCode::BAD_REQUEST,
                 "Invalid package".into(),
             ));
         }
-        self.session
+        if operation == "status" {
+            if let Some(repo) = &self.session.repository {
+                return Ok(repo
+                    .installation_state(&self.session.token, &self.id)
+                    .await?);
+            }
+        }
+        let value = self
+            .session
             .call(
                 "install",
                 json!({"operation":operation,"data":{"packageId":self.id,"url":self.url}}),
             )
-            .await
+            .await?;
+        serde_json::from_value(value).map_err(|_| {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                "Invalid installation response.".into(),
+            )
+        })
     }
 }
 impl api::installation::Server for Installation {
@@ -501,14 +517,18 @@ impl api::installation::Server for Installation {
         let scope = self.observations.clone();
         let subscription = scope.spawn(
             async move {
-                let mut previous = String::new();
+                let mut previous = None;
                 loop {
-                    let value = owner.call("status").await;
-                    let version = match &value {
-                        Ok(value) => value.to_string(),
-                        Err((status, message)) => format!("{status}:{message}"),
+                    let value = match &owner.session.repository {
+                        Some(repo) => repo
+                            .watch_installation(&owner.session.token, &owner.id, previous.as_ref())
+                            .await
+                            .map_err(Into::into),
+                        None => owner.call("status").await,
                     };
-                    if version != previous {
+                    let ended = value.is_err();
+                    if value.as_ref().ok() != previous.as_ref() || ended {
+                        let next = value.as_ref().ok().cloned();
                         let mut request = observer.changed_request();
                         complete!(value, request.get().init_result(), installation)?;
                         tokio::time::timeout(
@@ -519,9 +539,14 @@ impl api::installation::Server for Installation {
                         .map_err(|_| {
                             capnp::Error::failed("Installation observer timed out".into())
                         })??;
-                        previous = version;
+                        previous = next;
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    if ended {
+                        return Ok(());
+                    }
+                    if owner.session.repository.is_none() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    }
                 }
             },
             || {},

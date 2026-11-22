@@ -19,6 +19,7 @@ mod grain_management;
 mod grain_policy;
 mod grain_titles;
 
+mod installations;
 mod lists;
 mod notification_details;
 mod notifications;
@@ -50,6 +51,7 @@ pub struct Repository {
     static_prefix: String,
     changes: watch::Sender<Observation>,
     tls_changes: watch::Sender<Observation>,
+    installation_changes: watch::Sender<Observation>,
     file_changes: watch::Sender<bool>,
 }
 
@@ -145,6 +147,7 @@ impl Repository {
         let (changes, _) = watch::channel(Observation::default());
         let (tls_changes, _) = watch::channel(Observation::default());
         let (file_changes, _) = watch::channel(false);
+        let (installation_changes, _) = watch::channel(Observation::default());
         let repo = Arc::new(Self {
             db: client.database(&db_name),
             main_url,
@@ -153,6 +156,7 @@ impl Repository {
             static_prefix,
             changes,
             tls_changes,
+            installation_changes,
             file_changes,
         });
         repo.ensure_indexes().await?;

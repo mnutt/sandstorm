@@ -1345,6 +1345,17 @@ production Backend compatibility or production feature parity.
 
 ### Native app installation and updates
 
+Catalog, install/upload eligibility, available updates, and package status are read
+natively from Mongo. Installation observers use the shared change stream, with a
+separate dependency channel for packages, user actions, grains, account/credential
+records, and settings. Idle watches recheck login expiry and revocation without
+polling package status. Stream gaps require fresh authorized projections. Upgrade
+counts and installed versions are scoped to the caller's account. Package downloads,
+verification, uploads, confirmation, and upgrades still use the existing installer.
+The installed recovery gate reads catalog/status and observes package progress with
+Meteor paused; Mongo tests cover invitation/demo/organization eligibility, account
+isolation, configured URL validation, and live revocation.
+
 Choose **Apps → Install** to browse the configured app market, review updates
 from the server's app index, or upload an `.spk`. Market links use the Rust origin
 as their return host; `/install/:packageId?url=...` survives reload and sign-in.
@@ -1362,14 +1373,14 @@ shell CSP permits that configured upload path only, in addition to same-origin
 connections. The upload credential is kept in memory and never saved in a route
 or browser storage. Leaving the page or losing the connection aborts the upload;
 mutations are never automatically replayed. The installation page owns an `Installation` capability and status subscription.
-Rust currently polls the internal Meteor adapter every 1.5 seconds, delivering only
+Standalone fixtures poll their adapter every 1.5 seconds, delivering only
 changed typed results to the browser. Closing the subscription stops observation,
 not the durable package download. Reconnecting creates a fresh subscription.
 
 Update discovery reflects the server's existing app index, which may be disabled
 or out of date; the Rust shell does not independently refresh the external index.
 Update discovery covers all installed actions and their app-index entries. The main
-shell still owns package verification and account eligibility policy.
+shell still owns package verification and final eligibility checks for installer mutations.
 
 The app gallery's **Most used** section ranks up to six installed apps by their
 number of owned and shared grains, with alphabetical ties. Multiple shared links
