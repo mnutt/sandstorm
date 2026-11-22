@@ -31,3 +31,11 @@ pub struct PendingGrainDeletion {
     pub grain_id: String,
     pub owner_id: String,
 }
+
+/// Metadata returned only after the backend verifies and unpacks an SPK.
+pub struct VerifiedPackage {
+    pub id: String,
+    pub app_id: String,
+    pub manifest: Vec<u8>,
+    pub fingerprint: String,
+}

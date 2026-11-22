@@ -1,5 +1,4 @@
-//! Package projections only. Downloading, verification, and grain upgrades retain their
-//! existing installer owner; viewing progress needs neither that owner nor polling.
+//! Package projections and change-stream observations, independent of installer jobs.
 use super::{
     error::storage_error,
     grain_policy::credential_in_organization,
@@ -39,7 +38,7 @@ fn display_text(document: &Document, path: &str, limit: usize) -> String {
             .collect::<Vec<_>>(),
     )
 }
-fn http_url(value: &str) -> Result<String, Error> {
+pub(super) fn http_url(value: &str) -> Result<String, Error> {
     let url = reqwest::Url::parse(value).map_err(|_| Error::Invalid("Invalid package URL."))?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()

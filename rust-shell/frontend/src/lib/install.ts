@@ -36,8 +36,8 @@ export class InstallService {
     const result = unwrap((await this.connection.run(this.connection.installer.upload().promise(),'Upload app')).result);
     const aborted = AbortSignal.any([signal,lifetime]);
     aborted.throwIfAborted();
-    // The one-use upload credential comes from the authenticated server. File
-    // bytes go straight to the existing streaming verifier, never through RPC.
+    // Stream bytes to the authenticated same-origin endpoint. The server passes
+    // them to the C++ SPK verifier without buffering the whole file.
     const id = await new Promise<string>((resolve,reject) => {
       const xhr = new XMLHttpRequest();
       const abort = () => xhr.abort();

@@ -1,0 +1,97 @@
+//! Streaming SPKs stay in the C++ verifier; Rust never unpacks executable files.
+use super::{Backend, Error};
+use crate::{domain::VerifiedPackage, sandstorm_capnp::package_capnp::manifest};
+use futures::{Stream, StreamExt};
+use sha2::{Digest, Sha256};
+
+fn info(
+    id: String,
+    app_id: capnp::text::Reader<'_>,
+    manifest: manifest::Reader<'_>,
+    fingerprint: capnp::text::Reader<'_>,
+) -> capnp::Result<VerifiedPackage> {
+    let mut message = capnp::message::Builder::new_default();
+    message.set_root(manifest)?;
+    Ok(VerifiedPackage {
+        id,
+        app_id: app_id.to_str()?.into(),
+        manifest: capnp::serialize::write_message_to_words(&message),
+        fingerprint: fingerprint.to_str()?.into(),
+    })
+}
+impl Backend {
+    pub async fn package(&self, id: &str) -> Result<Option<VerifiedPackage>, Error> {
+        let mut connection = self.connect().await?;
+        let mut request = connection.client.try_get_package_request();
+        request.get().set_package_id(id);
+        let response = connection
+            .run("read verified package", request.send().promise)
+            .await?;
+        let read = || {
+            let result = response.get()?;
+            if !result.has_app_id() || result.get_app_id()?.is_empty() {
+                return Ok(None);
+            }
+            info(
+                id.into(),
+                result.get_app_id()?,
+                result.get_manifest()?,
+                result.get_author_pgp_key_fingerprint()?,
+            )
+            .map(Some)
+        };
+        read().map_err(super::rpc_error("read verified package"))
+    }
+    pub async fn receive_package<S>(
+        &self,
+        stream: S,
+        expected: Option<&str>,
+    ) -> Result<VerifiedPackage, Error>
+    where
+        S: Stream<Item = Result<axum::body::Bytes, String>> + Unpin,
+    {
+        let mut connection = self.connect().await?;
+        let client = connection.client.clone();
+        connection
+            .run("verify package", async move {
+                let mut stream = stream;
+                let response = client.install_package_request().send().promise.await?;
+                let upload = response.get()?.get_stream()?;
+                let bytes: crate::sandstorm_capnp::util_capnp::byte_stream::Client =
+                    crate::sandstorm_capnp::util_capnp::byte_stream::Client {
+                        client: upload.client.clone(),
+                    };
+                let mut digest = Sha256::new();
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk.map_err(capnp::Error::failed)?;
+                    digest.update(&chunk);
+                    for part in chunk.chunks(64 * 1024) {
+                        let mut request = bytes.write_request();
+                        request.get().set_data(part);
+                        request.send().await?;
+                    }
+                }
+                let id: String = digest.finalize()[..16]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if expected.is_some_and(|expected| expected != id) {
+                    return Err(capnp::Error::failed(
+                        "Package hash does not match the requested package.".into(),
+                    ));
+                }
+                bytes.done_request().send().promise.await?;
+                let mut request = upload.save_as_request();
+                request.get().set_package_id(&id);
+                let response = request.send().promise.await?;
+                let result = response.get()?;
+                info(
+                    id,
+                    result.get_app_id()?,
+                    result.get_manifest()?,
+                    result.get_author_pgp_key_fingerprint()?,
+                )
+            })
+            .await
+    }
+}

@@ -130,7 +130,7 @@ impl AuthorizedTransaction {
         Ok(value)
     }
 }
-async fn commit_once_more_if_unknown(tx: &mut ClientSession) -> Result<(), Error> {
+pub(super) async fn commit_once_more_if_unknown(tx: &mut ClientSession) -> Result<(), Error> {
     match tx.commit_transaction().await {
         Err(error) if error.contains_label(mongodb::error::UNKNOWN_TRANSACTION_COMMIT_RESULT) => tx
             .commit_transaction()

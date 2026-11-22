@@ -131,7 +131,7 @@ if (!Meteor.settings.replicaNumber) {
     });
 
     // Watch for new installation requests and fulfill them.
-    globalDb.collections.packages.find({ status: { $in: ["download", "verify", "unpack", "analyze"] } }).observeAsync({
+    globalDb.collections.packages.find({ rustShellInstaller: { $exists: false }, status: { $in: ["download", "verify", "unpack", "analyze"] } }).observeAsync({
       added: startInstallInternal,
       removed: cancelDownloadInternal,
     }).catch((err) => {
@@ -485,6 +485,9 @@ function getAllManifestAssets(manifest) {
     const handleIcon = (icon) => {
       if (icon.assetId) {
         result.push(icon.assetId);
+      }
+      if (icon.assetId2xDpi) {
+        result.push(icon.assetId2xDpi);
       }
     };
 

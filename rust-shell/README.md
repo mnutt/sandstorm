@@ -1374,7 +1374,7 @@ separate dependency channel for packages, user actions, grains, account/credenti
 records, and settings. Idle watches recheck login expiry and revocation without
 polling package status. Stream gaps require fresh authorized projections. Upgrade
 counts and installed versions are scoped to the caller's account. Package downloads,
-verification, and uploads still use the existing installer.
+verification, and uploads now use native Rust orchestration and the C++ verifier.
 The installed recovery gate reads catalog/status and observes package progress with
 Meteor paused; Mongo tests cover invitation/demo/organization eligibility, account
 isolation, configured URL validation, and live revocation.
@@ -1388,14 +1388,28 @@ separate action that restarts only that account's eligible grains. Newer grain
 versions are never downgraded, and the native UI rejects downgrading installed
 app actions.
 
-The scoped `Installation` operations revalidate the linked account and serialize
-mutations per account. Remaining Meteor-owned operations reuse the canonical download, verification,
-and upload-credential paths. Upload bytes stream to
-the main shell's existing `/upload/:token` endpoint with no login cookies. The
-shell CSP permits that configured upload path only, in addition to same-origin
-connections. The upload credential is kept in memory and never saved in a route
-or browser storage. Leaving the page or losing the connection aborts the upload;
-mutations are never automatically replayed. The installation page owns an `Installation` capability and status subscription.
+The scoped `Installation` operations revalidate the linked account. Downloads are
+durable jobs in `packages`, identified by a generation; Meteor excludes native
+jobs from its installer observer. Rust resumes jobs on startup, first checking
+whether C++ already saved the verified package. HTTP redirects resolve and pin
+each destination against the existing special-address and administrator blacklist
+rules. Explicit HTTP(S) proxies retain responsibility for destination policy, as
+in the legacy downloader. Bytes stream to the C++ `PackageUploadStream`; Rust
+checks SHA-256 against the requested package ID before `saveAs`. Signature
+verification and unpacking remain in C++. Manifest, static assets, and ready
+status publish atomically, guarded by the job generation. Removed or superseded
+jobs cancel their streams. Failed jobs require an explicit retry.
+
+SPK uploads use authenticated same-origin `POST /upload-package`, with an exact
+Origin check and upload eligibility checked before receiving bytes and again
+before requesting publication. There is no cross-origin upload credential or
+Meteor endpoint. An interrupted upload must be explicitly retried. Background
+auto-update discovery, update notifications, Keybase enrichment, and unused
+package cleanup remain legacy services; the native user-initiated install path
+does not call them. The installation page owns an `Installation` capability and
+status subscription. The installed recovery gate uploads and publishes a real SPK
+with Meteor paused, rejects anonymous/cross-origin uploads and hash mismatches,
+checks redirect address policy, and resumes a download after killing Rust.
 Standalone fixtures poll their adapter every 1.5 seconds, delivering only
 changed typed results to the browser. Closing the subscription stops observation,
 not the durable package download. Reconnecting creates a fresh subscription.
