@@ -231,8 +231,16 @@ async function nativeBackups(directory, page, context, grainId) {
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
+  // Prepare the dialog while the grain lease is live, then prove the save does
+  // not need Meteor. The lease's existing renewal/expiry rules still apply.
+  await page.getByRole('button', {name:'Rename grain', exact:true}).click();
+  await page.locator('#rename-grain-title').fill('Native rename with Meteor stopped');
   process.kill(pid, 'SIGSTOP');
   try {
+    await page.getByRole('dialog').getByRole('button', {name:'Save title', exact:true}).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await mongo(directory, `if(db.grains.findOne({_id:${JSON.stringify(grainId)}}).title !== 'Native rename with Meteor stopped') throw new Error('Rename did not persist');`);
+    console.log('Verified Meteor stopped: native grain rename through the live browser capability');
     assert.equal((await stat(join(directory, 'var/sandstorm/socket/rust-shell-backend'))).mode & 0o777, 0o600);
     await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
     const grainPid = await isolatedProcess(directory, 'grain', grainId);

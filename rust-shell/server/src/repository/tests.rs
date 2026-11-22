@@ -337,6 +337,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .await
     .unwrap();
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
+    exercise_rename(&repo, &session).await;
     exercise_invalidation(&repo).await;
     exercise_transactions(&repo, &session).await;
     exercise_images(&repo).await;
@@ -2161,6 +2162,95 @@ async fn exercise_invalidation(repo: &Repository) {
     );
     settings
         .delete_one(doc! {"_id":"invalidation-probe"})
+        .await
+        .unwrap();
+}
+
+async fn exercise_rename(repo: &Repository, session: &crate::session::Session) {
+    let grains = repo.db.collection::<Document>("grains");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    grains
+        .insert_many([
+            doc! {"_id":"rename-owned","userId":"alice","title":"Original"},
+            doc! {"_id":"rename-shared","userId":"bob","title":"Upstream"},
+        ])
+        .await
+        .unwrap();
+    tokens.insert_many([
+        doc! {"_id":"rename-owner-token","grainId":"rename-owned","owner":{"user":{"accountId":"bob","title":"Personal","renamed":true}}},
+        doc! {"_id":"rename-shared-a","grainId":"rename-shared","created":DateTime::from_millis(1),"owner":{"user":{"accountId":"alice","title":"Upstream"}}},
+        doc! {"_id":"rename-shared-b","grainId":"rename-shared","created":DateTime::from_millis(2),"owner":{"user":{"accountId":"alice","title":"Other"}}},
+        doc! {"_id":"rename-foreign","grainId":"rename-shared","owner":{"user":{"accountId":"carol","title":"Carol"}}},
+    ]).await.unwrap();
+    let renamed = repo
+        .rename_grain(&session.token, "rename-owned", "  Owner renamed  ")
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "Owner renamed");
+    assert_eq!(renamed.owner_title, "Owner renamed");
+    let token = tokens
+        .find_one(doc! {"_id":"rename-owner-token"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        presentation::string(&token, "owner.user.upstreamTitle"),
+        "Owner renamed"
+    );
+    assert_eq!(presentation::string(&token, "owner.user.title"), "Personal");
+    let renamed = repo
+        .rename_grain(&session.token, "rename-shared", "My name")
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "My name");
+    assert_eq!(renamed.owner_title, "Upstream");
+    for id in ["rename-shared-a", "rename-shared-b"] {
+        let token = tokens.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        assert_eq!(presentation::string(&token, "owner.user.title"), "My name");
+        assert_eq!(
+            presentation::string(&token, "owner.user.upstreamTitle"),
+            "Upstream"
+        );
+    }
+    let renamed = repo
+        .rename_grain(&session.token, "rename-shared", "Upstream")
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "Upstream");
+    for id in ["rename-shared-a", "rename-shared-b"] {
+        let token = tokens.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        assert!(presentation::at(&token, "owner.user.renamed").is_none());
+        assert!(presentation::at(&token, "owner.user.upstreamTitle").is_none());
+    }
+    let foreign = tokens
+        .find_one(doc! {"_id":"rename-foreign"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(presentation::string(&foreign, "owner.user.title"), "Carol");
+    assert_eq!(
+        repo.rename_grain(&session.token, "private", "Hacked")
+            .await
+            .unwrap_err(),
+        Error::GrainUnavailable
+    );
+    assert!(matches!(
+        repo.rename_grain(&session.token, "rename-owned", "   ")
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(
+        repo.rename_grain(&"0".repeat(64), "rename-owned", "Hacked")
+            .await
+            .unwrap_err(),
+        Error::Unauthorized
+    );
+    tokens
+        .delete_many(doc! {"grainId":{"$in":["rename-owned","rename-shared"]}})
+        .await
+        .unwrap();
+    grains
+        .delete_many(doc! {"_id":{"$in":["rename-owned","rename-shared"]}})
         .await
         .unwrap();
 }

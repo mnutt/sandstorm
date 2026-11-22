@@ -37,8 +37,8 @@ pub struct GrainScope {
     busy: Cell<bool>,
     ended: watch::Sender<bool>,
 }
-struct Opening<'a>(&'a Cell<bool>);
-impl Drop for Opening<'_> {
+struct BusyGuard<'a>(&'a Cell<bool>);
+impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         self.0.set(false);
     }
@@ -66,7 +66,7 @@ impl GrainScope {
                 "A grain is already opening".into(),
             ));
         }
-        let _opening = Opening(&self.busy);
+        let _opening = BusyGuard(&self.busy);
         if self.active.borrow().is_some() {
             return Err((
                 axum::http::StatusCode::CONFLICT,
@@ -94,7 +94,9 @@ impl GrainScope {
         let client = capnp_rpc::new_client(Lease {
             scope: self.clone(),
             lease: view.lease.clone(),
+            grain_id: view.grain_id.clone(),
             closed: Cell::new(false),
+            renaming: Cell::new(false),
         });
         Ok((view, client))
     }
@@ -137,9 +139,11 @@ impl GrainScope {
     }
 }
 pub(crate) struct Lease {
+    grain_id: String,
     scope: Rc<GrainScope>,
     lease: String,
     closed: Cell<bool>,
+    renaming: Cell<bool>,
 }
 impl Lease {
     pub(crate) async fn bridge_call(
@@ -229,21 +233,47 @@ impl grain_session::Server for Lease {
         mut results: grain_session::RenameResults,
     ) -> capnp::Result<()> {
         let title = params.get()?.get_title()?.to_str()?;
-        let value = match self
-            .bridge_call("renameGrain", json!({"title":title}))
-            .await
-        {
-            Ok(value) => value,
+        if self.renaming.replace(true) {
+            return crate::workflow::failure(
+                (
+                    axum::http::StatusCode::CONFLICT,
+                    "A rename is already in progress.".into(),
+                ),
+                results.get().init_result().init_failure(),
+            );
+        }
+        let _renaming = BusyGuard(&self.renaming);
+        let outcome = async {
+            if self.closed.get() || *self.scope.ended.borrow() {
+                return Err((axum::http::StatusCode::GONE, "Grain session closed.".into()));
+            }
+            if let Some(repo) = &self.scope.session.repository {
+                Ok(repo
+                    .rename_grain(&self.scope.session.token, &self.grain_id, title)
+                    .await?)
+            } else {
+                let value = self
+                    .bridge_call("renameGrain", json!({"title":title}))
+                    .await?;
+                serde_json::from_value::<crate::read_model::GrainTitles>(value).map_err(|_| {
+                    (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        "Invalid grain title response.".into(),
+                    )
+                })
+            }
+        }
+        .await;
+        match outcome {
+            Ok(value) => {
+                let mut out = results.get().init_result().init_value();
+                out.set_title(value.title);
+                out.set_owner_title(value.owner_title);
+            }
             Err(error) => {
                 return crate::workflow::failure(error, results.get().init_result().init_failure())
             }
-        };
-        let title = value["title"]
-            .as_str()
-            .ok_or_else(|| capnp::Error::failed("Invalid grain title response".into()))?;
-        let mut out = results.get().init_result().init_value();
-        out.set_title(title);
-        out.set_owner_title(value["ownerTitle"].as_str().unwrap_or_default());
+        }
         Ok(())
     }
 
@@ -385,9 +415,11 @@ mod tests {
                 .unwrap();
                 *scope.active.borrow_mut() = Some("lease".into());
                 let client: grain_session::Client = capnp_rpc::new_client(Lease {
+                    grain_id: "grain".into(),
                     scope: scope.clone(),
                     lease: "lease".into(),
                     closed: Cell::new(false),
+                    renaming: Cell::new(false),
                 });
                 let ready = tokio::task::spawn_local(client.when_ready_request().send().promise);
                 tokio::time::timeout(Duration::from_secs(1), entered.notified())
@@ -421,9 +453,11 @@ mod tests {
                 .unwrap();
                 *scope.active.borrow_mut() = Some("lease".into());
                 let client: grain_session::Client = capnp_rpc::new_client(Lease {
+                    grain_id: "grain".into(),
                     scope: scope.clone(),
                     lease: "lease".into(),
                     closed: Cell::new(false),
+                    renaming: Cell::new(false),
                 });
                 let terminal =
                     tokio::task::spawn_local(client.when_closed_request().send().promise);
