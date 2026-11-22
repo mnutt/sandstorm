@@ -20,7 +20,12 @@ import { check } from "meteor/check";
 export const SandstormAutoupdateApps = {};
 
 SandstormAutoupdateApps.updateAppIndex = async function (db) {
-  await db.updateAppIndex();
+  if (Meteor.settings.public.rustShellOrigin) {
+    await db.collections.rustShellMaintenance.upsertAsync({_id:"appIndex"},
+        {$inc:{revision:1},$set:{nextRun:new Date(0)}});
+  } else {
+    await db.updateAppIndex();
+  }
 };
 
 Meteor.methods({

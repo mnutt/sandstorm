@@ -56,6 +56,7 @@ async fn delete_backup(
 enum Job {
     Grain(String),
     Backup(String),
+    Package(String),
 }
 #[derive(Default)]
 struct Jobs {
@@ -119,6 +120,24 @@ pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) 
             }
             Err(error) => {
                 eprintln!("Rust shell cleanup scan: {error}");
+                retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+        match repo.package_cleanup_candidates().await {
+            Ok(ids) => {
+                for id in ids {
+                    let (repo, backend) = (repo.clone(), backend.clone());
+                    jobs.start(Job::Package(id.clone()), async move {
+                        if let Some(job) = repo.claim_package_delete(&id).await? {
+                            backend.delete_package(&id).await?;
+                            repo.finish_package_delete(&job).await?;
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            Err(error) => {
+                eprintln!("Rust shell package cleanup scan: {error}");
                 retry = Some(Instant::now() + Duration::from_secs(5));
             }
         }

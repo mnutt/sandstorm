@@ -30,3 +30,13 @@ export async function checkAuthority() {
     };
   } finally { for (const handle of handles) handle.client.close(); conn.shutdown(); }
 }
+
+export async function dismiss(key:string) {
+  const socket=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
+  await new Promise<void>((resolve,reject)=>{socket.onopen=()=>resolve();socket.onerror=reject;});
+  const conn=new Conn(new WebSocketTransport(socket,error=>conn.shutdown(error)));
+  conn.onError=()=>{};
+  const notice=conn.bootstrap(Shell).notification(p=>{p.key=key;}).getNotice();
+  try {return (await notice.dismiss().promise()).result._isValue;}
+  finally {notice.client.close();conn.shutdown();}
+}

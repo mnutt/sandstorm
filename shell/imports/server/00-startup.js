@@ -68,7 +68,7 @@ SandstormDb.periodicCleanup(60 * 60 * 1000, () => {
     console.error("Error cleaning up expired asset uploads:", err);
   });
 });
-SandstormDb.periodicCleanup(24 * 60 * 60 * 1000, () => {
+if (!Meteor.settings.public.rustShellOrigin) SandstormDb.periodicCleanup(24 * 60 * 60 * 1000, () => {
   SandstormAutoupdateApps.updateAppIndex(globalDb).catch((err) => {
     console.error("Error updating app index:", err);
   });

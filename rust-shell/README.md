@@ -1404,20 +1404,45 @@ SPK uploads use authenticated same-origin `POST /upload-package`, with an exact
 Origin check and upload eligibility checked before receiving bytes and again
 before requesting publication. There is no cross-origin upload credential or
 Meteor endpoint. An interrupted upload must be explicitly retried. Background
-auto-update discovery, update notifications, Keybase enrichment, and unused
-package cleanup remain legacy services; the native user-initiated install path
-does not call them. The installation page owns an `Installation` capability and
-status subscription. The installed recovery gate uploads and publishes a real SPK
+app-index refresh, update notifications, Keybase enrichment, and unused-package cleanup run in
+Rust whenever the Rust shell is enabled. Legacy UI requests enqueue work in the
+shared database; Meteor's background timers and package collector defer to Rust.
+The installation page owns an `Installation` capability and status subscription.
+The installed recovery gate uploads and publishes a real SPK
 with Meteor paused, rejects anonymous/cross-origin uploads and hash mismatches,
 checks redirect address policy, and resumes a download after killing Rust.
+
+Maintenance schedules live in `rustShellMaintenance`. Index refresh uses the
+existing daily cadence, also refreshing when its configured source changes or an
+administrator requests it. Downloads are requested only for installed or
+preinstalled apps with newer index versions. Their verified app ID and version
+must match the index. Disabling updates or changing sources during a fetch prevents
+stale publication. Failed metadata requests retain their work and retry later;
+they cannot block unrelated downloads or cleanup.
+
+Update notifications are published in a transaction with package retention and
+completion markers. Multiple launch actions do not create duplicate notices, and
+restarts/refreshes do not make the same update unread again. Dismissal queues
+package cleanup natively. The collector checks app actions, grains, notifications,
+and preinstalled apps before claiming deletion; pending update notifications also
+retain their package. It commits a deletion generation before calling C++, then
+atomically retires metadata and manifest asset references after acknowledgment.
+Interrupted deletion resumes, including deletion of 2x icons and localized text.
+
+Keybase lookups use the existing fingerprint endpoint and five-second timeout.
+Responses are cached separately from installation success. Proofs retain only
+scalar fields with safe Mongo keys and are always labelled `unverified`; Keybase
+metadata is not evidence of a verified identity. A newer queued request prevents
+an older response from overwriting the cache. The Mongo integration suite tests
+this HTTP/JSON path against a local fixture without contacting Keybase.
+
 Standalone fixtures poll their adapter every 1.5 seconds, delivering only
 changed typed results to the browser. Closing the subscription stops observation,
 not the durable package download. Reconnecting creates a fresh subscription.
 
-Update discovery reflects the server's existing app index, which may be disabled
-or out of date; the Rust shell does not independently refresh the external index.
-Update discovery covers all installed actions and their app-index entries. The main
-shell still owns package verification and final eligibility checks for installer mutations.
+Update discovery respects the administrator's app-update setting and configured
+index URL. It downloads new versions for review; installing app actions and
+upgrading existing grains still require the user's explicit action.
 
 The app gallery's **Most used** section ranks up to six installed apps by their
 number of owned and shared grains, with alphabetical ties. Multiple shared links

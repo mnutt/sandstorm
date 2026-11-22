@@ -20,6 +20,16 @@ fn info(
     })
 }
 impl Backend {
+    pub async fn delete_package(&self, id: &str) -> Result<(), Error> {
+        let mut connection = self.connect().await?;
+        let mut request = connection.client.delete_package_request();
+        request.get().set_package_id(id);
+        connection
+            .run("delete unused package", request.send().promise)
+            .await?;
+        Ok(())
+    }
+
     pub async fn package(&self, id: &str) -> Result<Option<VerifiedPackage>, Error> {
         let mut connection = self.connect().await?;
         let mut request = connection.client.try_get_package_request();

@@ -186,6 +186,7 @@ Meteor.users.ensureIndexOnServer("services.github.id", { unique: 1, sparse: 1 })
 // index with the same generated name, so eager creation here would race migration 42's drop.
 Meteor.users.ensureIndexOnServer("suspended.willDelete", { sparse: 1 });
 
+const RustShellMaintenance = new Mongo.Collection("rustShellMaintenance", collectionOptions);
 const Packages = new Mongo.Collection("packages", collectionOptions);
 // Packages which are installed or downloading.
 //
@@ -1125,6 +1126,7 @@ class SandstormDb {
       users: Meteor.users,
 
       packages: Packages,
+      rustShellMaintenance: RustShellMaintenance,
       devPackages: DevPackages,
       userActions: UserActions,
       grains: Grains,
@@ -3011,6 +3013,10 @@ if (Meteor.isServer) {
 
   SandstormDb.prototype.sendAppUpdateNotifications = async function (appId, packageId, name,
                                                                           versionNumber, marketingVersion) {
+    if (Meteor.settings.public.rustShellOrigin) {
+      await this.collections.packages.updateAsync({_id:packageId,status:"ready"},{$set:{isAutoUpdated:true}});
+      return;
+    }
     const actions = await this.collections.userActions.find(
         { appId: appId, appVersion: { $lt: versionNumber } },
         { fields: { userId: 1 } }).fetchAsync();
@@ -3109,6 +3115,11 @@ if (Meteor.isServer) {
 
     check(keyFingerprint, ValidKeyFingerprint);
 
+    if (Meteor.settings.public.rustShellOrigin) {
+      await this.collections.rustShellMaintenance.upsertAsync({_id:"keybase:"+keyFingerprint},
+          {$inc:{revision:1},$set:{nextRun:new Date(0)}});
+      return;
+    }
     console.log("fetching keybase", keyFingerprint);
 
     if (!serverHttpCall) throw new Error("Sandstorm server HTTP client is not configured.");
