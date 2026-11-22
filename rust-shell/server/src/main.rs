@@ -13,6 +13,7 @@ mod interop;
 mod list_delta;
 mod notification;
 mod observation;
+mod package_install;
 mod picture;
 mod powerbox;
 mod profile;
@@ -101,6 +102,7 @@ struct AppState {
     origin: String,
     host: String,
     sockets: mpsc::Sender<Connection>,
+    package_uploads: mpsc::UnboundedSender<package_install::Upload>,
 }
 
 async fn upgrade(
@@ -218,7 +220,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let fixture = bridge.is_none();
+    let (package_uploads, package_requests) = mpsc::unbounded_channel();
+    let package_worker = repository.clone().zip(
+        std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
+            .map(|path| backend::Backend::new(path.into())),
+    );
     let state = AppState {
+        package_uploads,
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
         auth: auth::Auth {
             file_jobs: Default::default(),
@@ -246,11 +254,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => String::new(),
     };
-    // Permit picture uploads to the configured static host, and streaming SPK uploads only to the configured main shell's upload
-    // endpoint. All other shell connections remain same-origin.
+    // Package uploads are same-origin. Keep the configured static host for picture flows.
     let shell_policy = HeaderValue::from_str(&format!(
-        "default-src 'self'; img-src 'self' data: https:; connect-src 'self' {}/upload/ {}; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'none'",
-        state.auth.main_origin, static_origin
+        "default-src 'self'; img-src 'self' data: https:; connect-src 'self' {}; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'none'",
+        static_origin
     ))?;
     let dev_port = std::env::var("RUST_SHELL_DEV_PORT")
         .ok()
@@ -308,6 +315,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
         .route("/profile-picture", post(picture::upload))
         .route("/upload-backup/{id}", post(restore::upload))
+        .route("/upload-package", post(package_install::upload))
         .route("/profile-picture/{id}", get(image::avatar))
         .route("/image-assets/{id}", get(image::icon))
         .route("/download-backup/{id}", get(backup::download))
@@ -350,6 +358,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Axum hands Send sockets to this LocalSet; all capability state stays local.
     tokio::task::LocalSet::new()
         .run_until(async move {
+            tokio::task::spawn_local(package_install::uploads(package_requests));
+            if let Some((repo, backend)) = package_worker {
+                tokio::task::spawn_local(package_install::run(repo, backend));
+            }
             if let Some((repo, backend)) = file_cleanup {
                 tokio::task::spawn_local(cleanup::run(repo, backend, file_jobs));
             }

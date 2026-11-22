@@ -5,7 +5,6 @@ import { rustAccount } from "/imports/server/rust-shell-account";
 import { rustUserPicture } from "/imports/server/rust-shell-users";
 import { createHash } from "node:crypto";
 import { nativeNotificationPath, nativeNotificationAction } from "./rust-shell-notification-targets.mjs";
-import { rustInstall } from "/imports/server/rust-shell-install";
 import { rustPowerbox } from "/imports/server/rust-shell-powerbox";
 import { rustSharingState, createRustShare, updateRustShare } from "/imports/server/rust-shell-sharing";
 import { updateProfileForUser } from "/imports/server/accounts/accounts-ui-methods";
@@ -70,7 +69,6 @@ export const rustShellBridge = createRustShellBridge({
   },
   updateProfile: updateProfileForUser,
   listApps: rustAppActions,
-  install: rustInstall,
   createGrain: createRustGrain,
   async refreshLdapQuota(accountId) {
     const user = await Meteor.users.findOneAsync(accountId);

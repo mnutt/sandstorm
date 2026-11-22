@@ -116,7 +116,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     install: async (id,operation,data,beforeWrite) => {
       assert.equal(id,'alice'); installCalls.push(operation);
       if (operation === 'catalog') return {permissions:installPermissions,marketUrl:'https://apps.example.test/',updates:[{packageId:installId,title:'Install test app',version:'2.0',url:'https://packages.example.test/test.spk'}]};
-      if (operation === 'upload') return {uploadUrl:mainOrigin+'/upload/test-token'};
+      if (operation === 'upload') return {uploadUrl:'/upload-package'};
       assert.equal(data.packageId,installId);
       await beforeWrite();
       if (operation === 'download') { installState.status = 'download'; setTimeout(() => { installState.status = 'ready'; },200); }
@@ -644,7 +644,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     assert.equal(installCalls.filter(op=>op==='confirm').length,2);
     assert.equal(installCalls.filter(op=>op==='upgrade').length,1);
     await page.getByRole('button',{name:'Back to app installation'}).click();
-    await page.route('**/upload/test-token',route => route.fulfill({status:200,body:installId,headers:{'Access-Control-Allow-Origin':'*'}}));
+    await page.route('**/upload-package',route => route.fulfill({status:200,body:installId,headers:{'Access-Control-Allow-Origin':'*'}}));
     await page.getByLabel('Upload an SPK').setInputFiles({name:'test.spk',mimeType:'application/octet-stream',buffer:Buffer.from('test package')});
     await page.getByText('Installed for your account.',{exact:true}).waitFor();
     assert.equal(installCalls.filter(op=>op==='upload').length,1);

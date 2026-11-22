@@ -339,6 +339,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
     exercise_confirmation(&repo).await;
     exercise_upgrades(&repo).await;
+    exercise_package_installer(&repo).await;
     exercise_installations(&repo).await;
     exercise_rename(&repo, &session).await;
     exercise_invalidation(&repo).await;
@@ -2709,6 +2710,187 @@ async fn exercise_upgrades(repo: &Repository) {
         .unwrap();
     actions
         .delete_many(doc! {"appId":"upgrade-app"})
+        .await
+        .unwrap();
+    packages.delete_one(doc! {"_id":&id}).await.unwrap();
+}
+
+async fn exercise_package_installer(repo: &Repository) {
+    let token = "8".repeat(64);
+    let id = "d".repeat(32);
+    let now = DateTime::now();
+    let users = repo.db.collection::<Document>("users");
+    let packages = repo.db.collection::<Document>("packages");
+    users.insert_one(doc! {"_id":"package-installer","type":"account","signupKey":"invite","loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"package-login","when":now}]}}}).await.unwrap();
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {"_id":hash(&token),"accountId":"package-installer","loginHash":"package-login","expires":now.timestamp_millis()+3600000}).await.unwrap();
+    repo.check_package_upload(&token).await.unwrap();
+    assert!(repo
+        .request_package(&token, &id, "file:///tmp/package.spk", false)
+        .await
+        .is_err());
+    repo.request_package(&token, &id, "https://example.test/package.spk", false)
+        .await
+        .unwrap();
+    let old = repo
+        .package_jobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|job| job.id == id)
+        .unwrap();
+    repo.request_package(&token, &id, "https://other.test/package.spk", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.package_jobs()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.id == id)
+            .unwrap()
+            .generation,
+        old.generation
+    );
+    repo.package_progress(&old, "failed", 0.0, Some("test"))
+        .await
+        .unwrap();
+    repo.request_package(&token, &id, "", true).await.unwrap();
+    let job = repo
+        .package_jobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|job| job.id == id)
+        .unwrap();
+    assert_ne!(job.generation, old.generation);
+    repo.package_progress(&old, "failed", 0.0, Some("stale"))
+        .await
+        .unwrap();
+    assert_eq!(
+        packages
+            .find_one(doc! {"_id":&id})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("status")
+            .unwrap(),
+        "download"
+    );
+    let mut message = capnp::message::Builder::new_default();
+    {
+        let mut manifest =
+            message.init_root::<crate::sandstorm_capnp::package_capnp::manifest::Builder>();
+        manifest.set_app_version(42);
+        manifest
+            .reborrow()
+            .init_app_title()
+            .set_default_text("Native package");
+        manifest
+            .reborrow()
+            .init_continue_command()
+            .init_argv(1)
+            .set(0, "/start");
+        let mut action = manifest.reborrow().init_actions(1).get(0);
+        action.reborrow().init_input().set_none(());
+        action.reborrow().init_command().init_argv(1).set(0, "/new");
+        action.init_title().set_default_text("Create");
+        let mut metadata = manifest.init_metadata();
+        metadata
+            .reborrow()
+            .init_icons()
+            .init_app_grid()
+            .set_svg("<svg xmlns='http://www.w3.org/2000/svg' id='native-package-test'/>");
+        metadata
+            .init_description()
+            .set_default_text("Native long description");
+    }
+    let info = crate::domain::VerifiedPackage {
+        id: id.clone(),
+        app_id: "native-package-test".into(),
+        manifest: capnp::serialize::write_message_to_words(&message),
+        fingerprint: "verified-fingerprint".into(),
+    };
+    assert!(repo.publish_package(&old, &info).await.is_err());
+    let assets = repo.db.collection::<Document>("staticAssets");
+    let before = assets.count_documents(doc! {}).await.unwrap();
+    repo.db.client().database("admin").run_command(doc! {"configureFailPoint":"failCommand","mode":{"times":1},"data":{"failCommands":["update"],"errorCode":121}}).await.unwrap();
+    assert!(repo.publish_package(&job, &info).await.is_err());
+    assert_eq!(assets.count_documents(doc! {}).await.unwrap(), before);
+    repo.publish_package(&job, &info).await.unwrap();
+    let package = packages.find_one(doc! {"_id":&id}).await.unwrap().unwrap();
+    assert_eq!(package.get_str("status").unwrap(), "ready");
+    assert_eq!(
+        presentation::string(&package, "manifest.appTitle.defaultText"),
+        "Native package"
+    );
+    let icon = presentation::string(&package, "manifest.metadata.icons.appGrid.assetId");
+    assert!(repo
+        .image_asset(&icon, super::ImageKind::Icon)
+        .await
+        .unwrap()
+        .is_some());
+    repo.confirm_installation(&token, &id).await.unwrap();
+    let action = repo
+        .db
+        .collection::<Document>("userActions")
+        .find_one(doc! {"packageId":&id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        action
+            .get_document("command")
+            .unwrap()
+            .get_array("argv")
+            .unwrap(),
+        &vec![Bson::String("/new".into())]
+    );
+    assert!(repo.publish_package(&job, &info).await.is_err());
+    // A delayed failure cannot overwrite a committed ready package.
+    repo.package_progress(&job, "failed", 0.0, Some("late"))
+        .await
+        .unwrap();
+    assert_eq!(
+        packages
+            .find_one(doc! {"_id":&id})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("status")
+            .unwrap(),
+        "ready"
+    );
+    users
+        .update_one(
+            doc! {"_id":"package-installer"},
+            doc! {"$set":{"expires":now.timestamp_millis()+3600000}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.check_package_upload(&token).await.is_err());
+    assert!(repo
+        .request_package(
+            &token,
+            &"c".repeat(32),
+            "https://example.test/custom.spk",
+            false
+        )
+        .await
+        .is_err());
+    users
+        .update_one(
+            doc! {"_id":"package-installer"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.request_package(&token, &id, "", false).await,
+        Err(Error::Unauthorized)
+    ));
+    repo.db
+        .collection::<Document>("userActions")
+        .delete_many(doc! {"packageId":&id})
         .await
         .unwrap();
     packages.delete_one(doc! {"_id":&id}).await.unwrap();

@@ -21,6 +21,9 @@ mod grain_titles;
 
 mod installation_confirmation;
 mod installation_upgrade;
+mod package_install;
+mod package_manifest;
+pub use package_install::PackageJob;
 mod installations;
 mod lists;
 mod notification_details;
@@ -72,6 +75,8 @@ pub enum Error {
     BackupUnavailable,
     RestoreInvitationRequired,
     InstallInvitationRequired,
+    PackageUploadForbidden,
+    PackageSourceForbidden,
     RestoreQuotaExceeded,
     Invalid(&'static str),
 }
@@ -85,6 +90,8 @@ impl std::fmt::Display for Error {
             Self::Invalid(message) => message,
             Self::BackupOwnerRequired => "Only the owner can back up this grain.",
             Self::InstallInvitationRequired => "Your account needs an invitation before you can install apps. Ask the server administrator to grant you access.",
+            Self::PackageUploadForbidden => "Only eligible, non-demo accounts can upload custom apps.",
+            Self::PackageSourceForbidden => "Demo and free accounts may only install apps from the Sandstorm app index.",
             Self::RestoreInvitationRequired => "You must be invited to restore backups.",
             Self::RestoreQuotaExceeded => {
                 "You are out of storage space or grains. Free some space before restoring a backup."

@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {createHash, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
 import {gzipSync} from 'node:zlib';
+import {createServer} from 'node:http';
 import {serveProbe} from './harness.mjs';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
@@ -228,6 +229,76 @@ async function nativeBackups(directory, page, context, grainId) {
   console.log('Verified Meteor stopped: native backup and restore, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
 }
 
+async function nativeInstaller(directory,page,context) {
+  const bytes=await readFile(fileURLToPath(new URL('../../../build/dev/packages/test-app.spk',import.meta.url)));
+  const id=createHash('sha256').update(bytes).digest('hex').slice(0,32);
+  const status=id=>page.evaluate(async id=>(await import('/installation-probe.js')).read(id),id);
+  const request=(id,url,retry=true)=>page.evaluate(async ({id,url,retry})=>(await import('/installation-probe.js')).request(id,url,retry),{id,url,retry});
+  const waitStage=(id,stage)=>expect.poll(async ()=>(await status(id)).stage,{timeout:30000,intervals:[100,250,500]}).toBe(stage);
+  assert.equal((await context.request.post(origin+'/upload-package',{headers:{Origin:'https://attacker.test'},data:'bad'})).status(),403);
+  assert.equal((await context.request.post(origin+'/upload-package',{headers:{Origin:origin,Cookie:''},data:'bad'})).status(),401);
+  assert.equal((await context.request.post(origin+'/upload-package',{headers:{Origin:origin},data:'not an SPK'})).status(),400);
+  await mongo(directory,`db.packages.updateOne({_id:${JSON.stringify(id)}},{$set:{status:'failed'},$unset:{manifest:''}});`);
+  await page.route('**/native-installer-test.spk',route=>route.fulfill({status:200,body:bytes,contentType:'application/octet-stream'}));
+  const uploaded=await page.evaluate(async ()=>{
+    const body=await (await fetch('/native-installer-test.spk')).blob();
+    const response=await fetch('/upload-package',{method:'POST',body});
+    return {status:response.status,id:await response.text()};
+  });
+  assert.deepEqual(uploaded,{status:200,id});
+  await waitStage(id,6);
+  assert.ok((await status(id)).title);
+  await mongo(directory,`const pkg=db.packages.findOne({_id:${JSON.stringify(id)}}); if(!pkg.rustShellInstaller || !pkg.manifest.continueCommand.argv.length) throw new Error('Native manifest missing');`);
+  // Remove only this disposable server's package, forcing an actual HTTP download.
+  const path=join(directory,'var/sandstorm/apps',id), saved=join(directory,'native-installer-package');
+  await rename(path,saved);
+  let resumeRequests=0;
+  const server=createServer((req,res)=>{
+    if(req.url==='/resume' && ++resumeRequests===1) {
+      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':bytes.length});
+      res.flushHeaders();
+      return;
+    }
+    if(req.url==='/redirect') {res.writeHead(302,{Location:'/package'});res.end();}
+    else if(req.url==='/blocked') {res.writeHead(302,{Location:`http://127.0.0.2:${server.address().port}/package`});res.end();}
+    else {res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':bytes.length});res.end(bytes);}
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const mismatch='9'.repeat(32), blocked='8'.repeat(32);
+  try {
+    await mongo(directory,`db.packages.updateOne({_id:${JSON.stringify(id)}},{$set:{status:'failed'}}); db.settings.updateOne({_id:'ipBlacklist'},[{$set:{nativeInstallerOriginal:'$value',value:'127.0.0.0/8'}}]);`);
+    await request(id,base+'/package');
+    await waitStage(id,7);
+    assert.match((await status(id)).error,/network policy/);
+    await mongo(directory,`db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:'127.0.0.2/32'}});`);
+    await request(blocked,base+'/blocked',false);
+    await waitStage(blocked,7);
+    assert.match((await status(blocked)).error,/network policy/);
+    await request(mismatch,base+'/package',false);
+    await waitStage(mismatch,7);
+    assert.match((await status(mismatch)).error,/verification failed/);
+    await request(id,base+'/resume');
+    await expect.poll(()=>resumeRequests).toBe(1);
+    process.kill(await isolatedProcess(directory,'rust'),'SIGKILL');
+    await expect.poll(async ()=> {
+      try {return (await context.request.get(origin+'/auth/session')).status();} catch {return 0;}
+    },{timeout:30000,intervals:[250,500]}).toBe(200);
+    await waitStage(id,6);
+    assert.ok(resumeRequests>=2,'Pending package download must resume after Rust restarts');
+    // A ready package can be requested again without starting another download.
+    await request(id,base+'/redirect');
+    await waitStage(id,6);
+    await stat(path);
+    console.log('Verified Meteor stopped: native SPK upload, manifest publication, download restart recovery, hash validation, and redirect SSRF policy');
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+    await mongo(directory,`db.settings.updateOne({_id:'ipBlacklist',nativeInstallerOriginal:{$exists:true}},[{$set:{value:'$nativeInstallerOriginal'}},{$unset:'nativeInstallerOriginal'}]); db.packages.deleteMany({_id:{$in:[${JSON.stringify(mismatch)},${JSON.stringify(blocked)}]}});`);
+    try {await stat(path);} catch {await rename(saved,path);}
+    await page.unroute('**/native-installer-test.spk');
+  }
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
@@ -272,6 +343,8 @@ async function withoutMeteor(directory, page, context, grainId, login) {
       await page.evaluate(async () => (await import('/installation-probe.js')).close());
       await mongo(directory, `const grain=db.grains.findOne({_id:${JSON.stringify(grainId)}}); if(grain.nativeUpgradeOriginal) db.grains.updateOne({_id:grain._id},{$set:grain.nativeUpgradeOriginal,$unset:{nativeUpgradeOriginal:''}}); db.grains.deleteOne({_id:'nativeUpgradeProbe'}); db.sessions.deleteMany({grainId:'nativeUpgradeProbe'}); db.userActions.deleteMany({packageId:${JSON.stringify(packageProbeId)}}); db.packages.deleteOne({_id:${JSON.stringify(packageProbeId)}})`);
     }
+
+    await nativeInstaller(directory,page,context);
 
     process.kill(pid, 'SIGCONT');
     await page.reload();

@@ -190,6 +190,14 @@ impl api::installer::Server for Installer {
         mut results: api::installer::UploadResults,
     ) -> capnp::Result<()> {
         let _ = params;
+        if let Some(repo) = &self.0.repository {
+            let value = repo
+                .check_package_upload(&self.0.token)
+                .await
+                .map(|_| json!({"uploadUrl":"/upload-package"}))
+                .map_err(Into::into);
+            return complete!(value, results.get().init_result(), url);
+        }
         let operation = "upload";
         let data = json!({});
         let value = self
@@ -457,6 +465,25 @@ impl Installation {
                 return repo.installation_state(&self.session.token, &self.id).await.map_err(|error| {
                     let _: crate::application_error::Error = error.into();
                     (axum::http::StatusCode::BAD_GATEWAY, "Installation was committed, but its current status could not be read. Check before trying again.".into())
+                });
+            }
+        }
+        if operation == "download" || operation == "retry" {
+            if let Some(repo) = &self.session.repository {
+                self.session
+                    .backend
+                    .as_ref()
+                    .ok_or_else(crate::backend::unavailable)?;
+                repo.request_package(
+                    &self.session.token,
+                    &self.id,
+                    &self.url,
+                    operation == "retry",
+                )
+                .await?;
+                return repo.installation_state(&self.session.token, &self.id).await.map_err(|error| {
+                    let _: crate::application_error::Error = error.into();
+                    (axum::http::StatusCode::BAD_GATEWAY, "Installation was requested, but its current status could not be read. Check before trying again.".into())
                 });
             }
         }
