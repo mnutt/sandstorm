@@ -84,6 +84,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         "https://example.test",
         "*.example.test",
         true,
+        false,
     )
     .await
     .unwrap();
@@ -98,7 +99,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     let collection = |name| repo.db.collection::<Document>(name);
     let now = DateTime::now();
     let cookie = "a".repeat(64);
-    collection("users").insert_one(doc!{"_id":"alice","profile":{"name":"Alice","handle":"alice","pronoun":"female"},
+    collection("users").insert_one(doc!{"_id":"alice","type":"account","signupKey":"test-invite","profile":{"name":"Alice","handle":"alice","pronoun":"female"},
         "loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"login","when":now}]}}}).await.unwrap();
     collection("rustShellLinkedSessions").insert_one(doc!{"_id":hash(&cookie),"accountId":"alice","loginHash":"login","expires":now.timestamp_millis()+3_600_000}).await.unwrap();
     collection("packages").insert_one(doc!{"_id":"pkg","appId":"app","manifest":{"appTitle":{"defaultText":"Test app"},
@@ -342,6 +343,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_trash(&repo, &session).await;
     exercise_deletion(&repo, &session).await;
     exercise_backups(&repo, &session).await;
+    exercise_restore_policy(&repo).await;
     assert!(session.logout().await.is_ok());
     assert_eq!(
         repo.session(&cookie).await.unwrap_err(),
@@ -1168,6 +1170,7 @@ async fn exercise_restores(
     session: &crate::session::Session,
     info: &BackupInfo,
 ) {
+    repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"type":"account","signupKey":"test-invite","isAdmin":true}}).await.unwrap();
     let backups = repo.db.collection::<Document>("rustShellBackups");
     let id = repo.prepare_restore(&session.token).await.unwrap();
     assert!(repo.claim_restore(&session.token, &id).await.is_err());
@@ -1268,4 +1271,212 @@ async fn exercise_restores(
     assert!(repo.try_lock_file("independent-job").is_some());
     drop(guard);
     assert!(repo.try_lock_file(&abandoned).is_some());
+}
+
+async fn exercise_restore_policy(repo: &Repository) {
+    let users = repo.db.collection::<Document>("users");
+    let settings = repo.db.collection::<Document>("settings");
+    let grains = repo.db.collection::<Document>("grains");
+    let token = "c".repeat(64);
+    let now = DateTime::now();
+    users.insert_one(doc! {"_id":"policy","type":"account","loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"policy-login","when":now}]}}}).await.unwrap();
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {"_id":hash(&token),"accountId":"policy","loginHash":"policy-login","expires":now.timestamp_millis()+3600000}).await.unwrap();
+    repo.db
+        .collection::<Document>("plans")
+        .insert_one(doc! {"_id":"free","grains":2,"storage":100})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreInvitationRequired
+    );
+    users
+        .update_one(doc! {"_id":"policy"}, doc! {"$set":{"isAdmin":true}})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreInvitationRequired
+    );
+    users
+        .update_one(
+            doc! {"_id":"policy"},
+            doc! {"$set":{"signupKey":"invite","isAdmin":false}},
+        )
+        .await
+        .unwrap();
+    assert!(!repo.restore_needs_ldap_refresh(&token).await.unwrap());
+    repo.prepare_restore(&token).await.unwrap();
+    grains
+        .insert_many([
+            doc! {"_id":"policy-live","userId":"policy"},
+            doc! {"_id":"policy-trash","userId":"policy","trashed":now},
+        ])
+        .await
+        .unwrap();
+    let id = repo.prepare_restore(&token).await.unwrap();
+    repo.advance_restore(&token, &id, "awaitingUpload", "receiving")
+        .await
+        .unwrap();
+    repo.advance_restore(&token, &id, "receiving", "uploaded")
+        .await
+        .unwrap();
+    let plan = repo.claim_restore(&token, &id).await.unwrap();
+    grains
+        .insert_one(doc! {"_id":"policy-live-2","userId":"policy"})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreQuotaExceeded
+    );
+    let info = BackupInfo {
+        app_id: "policy-app".into(),
+        app_version: 1,
+        title: "Restored".into(),
+        owner_identity_id: "owner".into(),
+        users: vec![],
+    };
+    repo.db.collection::<Document>("userActions").insert_one(doc! {"_id":"policy-action","userId":"policy","appId":"policy-app","appVersion":1,"packageId":"policy-package"}).await.unwrap();
+    assert_eq!(
+        repo.publish_restore(&token, &plan, &info)
+            .await
+            .unwrap_err(),
+        Error::RestoreQuotaExceeded
+    );
+    users
+        .update_one(doc! {"_id":"policy"}, doc! {"$unset":{"signupKey":""}})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.publish_restore(&token, &plan, &info)
+            .await
+            .unwrap_err(),
+        Error::RestoreInvitationRequired
+    );
+    users
+        .update_one(doc! {"_id":"policy"}, doc! {"$set":{"signupKey":"invite"}})
+        .await
+        .unwrap();
+    assert!(grains
+        .find_one(doc! {"_id":&plan.grain_id})
+        .await
+        .unwrap()
+        .is_none());
+    grains
+        .delete_one(doc! {"_id":"policy-live-2"})
+        .await
+        .unwrap();
+    users
+        .update_one(doc! {"_id":"policy"}, doc! {"$set":{"storageUsage":100}})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreQuotaExceeded
+    );
+    users
+        .update_one(doc! {"_id":"policy"}, doc! {"$set":{"isAdmin":true}})
+        .await
+        .unwrap();
+    repo.prepare_restore(&token).await.unwrap();
+    users
+        .update_one(
+            doc! {"_id":"policy"},
+            doc! {"$set":{"isAdmin":false,"storageUsage":99}},
+        )
+        .await
+        .unwrap();
+    // Two candidates see room before extraction. Publication serializes against
+    // the account and rechecks the grain count; there is no unchecked second insert.
+    let second = repo.prepare_restore(&token).await.unwrap();
+    repo.advance_restore(&token, &second, "awaitingUpload", "receiving")
+        .await
+        .unwrap();
+    repo.advance_restore(&token, &second, "receiving", "uploaded")
+        .await
+        .unwrap();
+    let second = repo.claim_restore(&token, &second).await.unwrap();
+    repo.publish_restore(&token, &plan, &info).await.unwrap();
+    assert_eq!(
+        repo.publish_restore(&token, &second, &info)
+            .await
+            .unwrap_err(),
+        Error::RestoreQuotaExceeded
+    );
+    settings
+        .insert_one(doc! {"_id":"quotaLdapEnabled","value":true})
+        .await
+        .unwrap();
+    users
+        .update_one(
+            doc! {"_id":"policy"},
+            doc! {"$set":{"cachedStorageQuota":100}},
+        )
+        .await
+        .unwrap();
+    assert!(!repo.restore_needs_ldap_refresh(&token).await.unwrap());
+    repo.prepare_restore(&token).await.unwrap(); // LDAP has no grain-count limit.
+    settings
+        .insert_one(doc! {"_id":"quotaLdapAttribute","value":"storageQuota"})
+        .await
+        .unwrap();
+    assert!(repo.restore_needs_ldap_refresh(&token).await.unwrap());
+    users
+        .update_one(
+            doc! {"_id":"policy"},
+            doc! {"$set":{"cachedStorageQuota":99}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreQuotaExceeded
+    );
+    settings
+        .delete_many(doc! {"_id":{"$in":["quotaLdapEnabled","quotaLdapAttribute"]}})
+        .await
+        .unwrap();
+    // A login credential can grant organization membership; non-login credentials cannot.
+    users
+        .insert_one(
+            doc! {"_id":"policy-email","services":{"email":{"email":"member@example.test"}}},
+        )
+        .await
+        .unwrap();
+    settings.insert_one(doc! {"_id":"organizationMembership","value":{"emailToken":{"enabled":true,"domain":"example.test"}}}).await.unwrap();
+    users.update_one(doc! {"_id":"policy"},doc! {"$unset":{"signupKey":""},"$set":{"isAdmin":true,"nonloginCredentials":[{"id":"policy-email"}]}}).await.unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreInvitationRequired
+    );
+    users
+        .update_one(
+            doc! {"_id":"policy"},
+            doc! {"$set":{"loginCredentials":[{"id":"policy-email"}]}},
+        )
+        .await
+        .unwrap();
+    repo.prepare_restore(&token).await.unwrap();
+    settings
+        .delete_one(doc! {"_id":"organizationMembership"})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreInvitationRequired
+    );
+    users.update_one(doc! {"_id":"policy"},doc! {"$set":{"isAdmin":false,"expires":DateTime::from_millis(now.timestamp_millis()+3600000),"storageUsage":199999999}}).await.unwrap();
+    repo.prepare_restore(&token).await.unwrap(); // Demo does not need an invitation.
+    users
+        .update_one(
+            doc! {"_id":"policy"},
+            doc! {"$set":{"storageUsage":200000000}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.prepare_restore(&token).await.unwrap_err(),
+        Error::RestoreQuotaExceeded
+    );
 }

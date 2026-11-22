@@ -981,12 +981,25 @@ local cleanup from overtaking a claimed operation, without blocking unrelated
 uploads. Cleanup skips busy jobs and retries. Browser disconnection does not
 cancel a claimed restore or cause it to replay.
 
-Invitation and quota eligibility still use the explicit Meteor
-`checkBackupRestore` policy operation before preparation/extraction and again
-before publication, preserving organization and LDAP-managed quota behavior.
-Archive bytes, extraction, package lookup, grain publication, and cleanup are
-native. Restore therefore still requires Meteor for policy checks; it does not
-open the legacy UI.
+Invitation and quota eligibility are native Mongo checks at preparation,
+extraction claim, and final publication. They preserve account/demo eligibility,
+organization login credentials (email domains, hosted Google domains, LDAP,
+OIDC, and SAML), administrator quota exemption, plan experiments, referral and
+plan bonuses, and the existing demo limits. Only owned, non-trashed grains count
+against the grain quota. The publication transaction rechecks current usage and
+serializes against account changes and other native restores.
+
+Restores on servers without LDAP quotas work with Meteor stopped. LDAP quotas
+still use the narrow `refreshLdapQuota` adapter for the existing live directory
+lookup and cache update; Rust enforces the resulting cached storage quota in its
+transaction. No LDAP call is made when quotas are disabled, for administrators,
+or without a configured quota attribute. The old `checkBackupRestore` bridge
+operation is removed.
+
+`RUST_SHELL_ALLOW_UNINVITED` matches Meteor's `public.allowUninvited` in standalone
+development; bundled installs explicitly set it false, matching their generated
+Meteor settings. The existing referrals flag also implies quota enforcement,
+matching `public.quotaEnabled`. Mongo `quotaEnabled` covers non-billing installs.
 
 The shared backend validates backup/restore path IDs, removes partial grain directories on extraction
 failure, and waits for the extractor to exit successfully before returning

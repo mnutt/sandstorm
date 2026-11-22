@@ -8,6 +8,7 @@ pub use restores::RestorePlan;
 pub use backups::{BackupInfo, BackupPlan, BackupUser};
 pub use assets::ImageKind;
 mod grain_management;
+mod grain_policy;
 mod grain_deletion;
 pub use grain_deletion::PendingGrainDeletion;
 mod lists;
@@ -38,6 +39,7 @@ pub struct Repository {
     db: Database,
     main_url: reqwest::Url,
     referrals_enabled: bool,
+    allow_uninvited: bool,
     static_prefix: String,
     changes: watch::Sender<bool>,
     file_changes: watch::Sender<bool>,
@@ -55,6 +57,8 @@ pub enum Error {
     GrainNotTrashed,
     BackupOwnerRequired,
     BackupUnavailable,
+    RestoreInvitationRequired,
+    RestoreQuotaExceeded,
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -63,6 +67,8 @@ impl std::fmt::Display for Error {
             Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
             Self::BackupOwnerRequired => "Only the owner can back up this grain.",
+            Self::RestoreInvitationRequired => "You must be invited to restore backups.",
+            Self::RestoreQuotaExceeded => "You are out of storage space or grains. Free some space before restoring a backup.",
             Self::BackupUnavailable => "Backup is no longer available.",
             Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
@@ -96,6 +102,7 @@ impl Repository {
         main_url: &str,
         wildcard: &str,
         referrals_enabled: bool,
+        allow_uninvited: bool,
     ) -> Result<Arc<Self>, Error> {
         let mut options = mongodb::options::ClientOptions::parse(uri)
             .await
@@ -119,6 +126,7 @@ impl Repository {
             db: client.database(&db_name),
             main_url,
             referrals_enabled,
+            allow_uninvited,
             static_prefix,
             changes,
             file_changes,

@@ -585,16 +585,16 @@ test('a restart completed during login revocation is reported as uncertain and i
   assert.equal(restarts,1);
 });
 
-test('backup restore policy binds the account and rechecks revocation', async () => {
+test('LDAP quota refresh binds the account and rechecks revocation', async () => {
   let allowed = true;
   let revoke = false;
   const bridge = createRustShellBridge({
     authorize: async () => allowed ? {name:'Alice',expires:Date.now()+60000} : null,
-    checkBackupRestore: async account => { assert.equal(account,'alice'); if(revoke) allowed=false; },
+    refreshLdapQuota: async account => { assert.equal(account,'alice'); if(revoke) allowed=false; },
   });
   const state='a'.repeat(64), code=await bridge.issue('alice','hash',state);
   const {token}=await bridge.handle('exchange',{code,state});
-  await bridge.handle('checkBackupRestore',{token,accountId:'bob'});
+  await bridge.handle('refreshLdapQuota',{token,accountId:'bob'});
   revoke=true;
-  await assert.rejects(bridge.handle('checkBackupRestore',{token}),{status:401});
+  await assert.rejects(bridge.handle('refreshLdapQuota',{token}),{status:401});
 });

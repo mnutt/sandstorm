@@ -14,15 +14,25 @@ pub struct Restore {
     pub session: Session,
     pub id: String,
 }
+async fn refresh_ldap_quota(session: &Session) -> Result<(), Error> {
+    let repo = session
+        .repository
+        .as_ref()
+        .ok_or_else(backend::unavailable)?;
+    if repo.restore_needs_ldap_refresh(&session.token).await? {
+        session
+            .call("refreshLdapQuota", serde_json::json!({}))
+            .await?;
+    }
+    Ok(())
+}
 pub async fn prepare(session: &Session) -> Result<String, Error> {
     let repo = session
         .repository
         .as_ref()
         .ok_or_else(backend::unavailable)?;
     session.backend.as_ref().ok_or_else(backend::unavailable)?;
-    session
-        .call("checkBackupRestore", serde_json::json!({}))
-        .await?;
+    refresh_ldap_quota(session).await?;
     Ok(repo.prepare_restore(&session.token).await?)
 }
 impl api::backup_restore::Server for Restore {
@@ -83,16 +93,12 @@ async fn restore(session: Session, id: String) -> Result<String, Error> {
         .as_ref()
         .ok_or_else(backend::unavailable)?;
     let backend = session.backend.as_ref().ok_or_else(backend::unavailable)?;
-    session
-        .call("checkBackupRestore", serde_json::json!({}))
-        .await?;
+    refresh_ldap_quota(&session).await?;
     let _guard = repo.lock_file(&id).await;
     let plan = repo.claim_restore(&session.token, &id).await?;
     let result = async {
         let info = backend.restore_backup(&plan).await?;
-        session
-            .call("checkBackupRestore", serde_json::json!({}))
-            .await?;
+        refresh_ldap_quota(&session).await?;
         repo.publish_restore(&session.token, &plan, &info).await?;
         Ok(plan.grain_id.clone())
     }

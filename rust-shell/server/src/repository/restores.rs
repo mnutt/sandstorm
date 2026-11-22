@@ -47,6 +47,7 @@ impl Repository {
         let id = random_id()?;
         let (mut tx, account) = self.begin_write(token).await?;
         let result = async {
+            self.check_restore_policy(&mut tx, &account).await?;
             self.db.collection::<Document>("rustShellBackups").insert_one(doc! {
                 "_id": &id, "accountId": &account.account_id, "state": "awaitingUpload",
                 "expires": DateTime::from_millis(DateTime::now().timestamp_millis() + BACKUP_LIFETIME_MS),
@@ -96,6 +97,7 @@ impl Repository {
         let grain_id = random_id()?;
         let (mut tx, account) = self.begin_write(token).await?;
         let result = async {
+            self.check_restore_policy(&mut tx, &account).await?;
             let changed = self
                 .db
                 .collection::<Document>("rustShellBackups")
@@ -136,6 +138,7 @@ impl Repository {
         }
         let (mut tx, account) = self.begin_write(token).await?;
         let result = async {
+            self.check_restore_policy(&mut tx, &account).await?;
             if account.account_id != plan.owner_id { return Err(Error::Unauthorized); }
             let dev = self.db.collection::<Document>("devPackages").find_one(doc! {"appId": &info.app_id})
                 .session(&mut tx).await.map_err(|_| unavailable())?;
