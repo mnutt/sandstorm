@@ -315,13 +315,17 @@ impl api::account::Server for Account {
         params: api::account::UnlinkParams,
         mut results: api::account::UnlinkResults,
     ) -> capnp::Result<()> {
-        let input = params.get()?;
-        let data = json!({"id":input.get_credential_id()?.to_str()?});
         let value = self
             .0
-            .call("accountSettings", json!({"operation":"unlink","data":data}))
+            .change_credential(
+                params.get()?.get_credential_id()?.to_str()?,
+                crate::domain::CredentialChange::Unlink,
+            )
             .await;
-        complete!(value, results.get().init_result(), account)
+        match value {
+            Ok(value) => write_account(&value, results.get().init_result().init_value()),
+            Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
     }
     async fn set_login_allowed(
         self: Rc<Self>,
@@ -329,16 +333,17 @@ impl api::account::Server for Account {
         mut results: api::account::SetLoginAllowedResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let data =
-            json!({"id":input.get_credential_id()?.to_str()?,"allowLogin":input.get_allowed()});
         let value = self
             .0
-            .call(
-                "accountSettings",
-                json!({"operation":"allowLogin","data":data}),
+            .change_credential(
+                input.get_credential_id()?.to_str()?,
+                crate::domain::CredentialChange::SetLoginAllowed(input.get_allowed()),
             )
             .await;
-        complete!(value, results.get().init_result(), account)
+        match value {
+            Ok(value) => write_account(&value, results.get().init_result().init_value()),
+            Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
     }
     async fn start_saml(
         self: Rc<Self>,

@@ -3253,6 +3253,123 @@ async fn exercise_account_settings(repo: &Repository, session: &crate::session::
         )
         .await
         .unwrap();
+    use crate::domain::CredentialChange::{SetLoginAllowed, Unlink};
+    for change in [Unlink, SetLoginAllowed(false), SetLoginAllowed(true)] {
+        assert_eq!(
+            repo.change_credential(&session.token, "account-foreign", change)
+                .await
+                .unwrap_err(),
+            Error::CredentialNotOwned
+        );
+        assert!(repo
+            .change_credential("wrong-session", "account-email", change)
+            .await
+            .is_err());
+    }
+    // Other accounts' non-login links prevent promotion, too.
+    users.insert_one(doc!{"_id":"account-other","type":"account","nonloginCredentials":[{"id":"account-google"}]}).await.unwrap();
+    assert!(session
+        .change_credential("account-google", SetLoginAllowed(true))
+        .await
+        .is_err());
+    users.update_one(doc!{"_id":"account-other"},doc!{"$set":{"loginCredentials":[{"id":"account-google"}]},"$unset":{"nonloginCredentials":1}}).await.unwrap();
+    assert!(session
+        .change_credential("account-google", SetLoginAllowed(true))
+        .await
+        .is_err());
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$push":{"nonloginCredentials":{"id":"missing-credential"}}},
+        )
+        .await
+        .unwrap();
+    assert!(session
+        .change_credential("missing-credential", SetLoginAllowed(true))
+        .await
+        .is_err());
+    session
+        .change_credential("missing-credential", Unlink)
+        .await
+        .unwrap();
+    users
+        .delete_one(doc! {"_id":"account-other"})
+        .await
+        .unwrap();
+    let promoted = session
+        .change_credential("account-google", SetLoginAllowed(true))
+        .await
+        .unwrap();
+    assert!(promoted
+        .credentials
+        .iter()
+        .any(|row| row.id == "account-google" && row.login));
+    let repeated = session
+        .change_credential("account-google", SetLoginAllowed(true))
+        .await
+        .unwrap();
+    assert_eq!(promoted, repeated);
+    session
+        .change_credential("account-google", SetLoginAllowed(false))
+        .await
+        .unwrap();
+    let detached = session
+        .change_credential("account-ldap", Unlink)
+        .await
+        .unwrap();
+    assert!(!detached
+        .credentials
+        .iter()
+        .any(|row| row.id == "account-ldap"));
+    assert!(
+        users
+            .find_one(doc! {"_id":"account-ldap"})
+            .await
+            .unwrap()
+            .is_some(),
+        "unlink must not delete the credential"
+    );
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$push":{"nonloginCredentials":{"id":"account-ldap"}}},
+        )
+        .await
+        .unwrap();
+    // Use independent sessions so it is the account write, not the linked-session
+    // lock, that prevents simultaneous removal of both remaining login methods.
+    let other_token = "account-race-session";
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc!{"_id":hash(other_token),"accountId":"alice","loginHash":"login","expires":DateTime::now().timestamp_millis()+3600000}).await.unwrap();
+    let (first, second) = tokio::join!(
+        repo.change_credential(&session.token, "account-email", Unlink),
+        repo.change_credential(other_token, "account-github", SetLoginAllowed(false))
+    );
+    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+    let after = repo.account_settings(&session.token).await.unwrap();
+    let last = &after.credentials.iter().find(|row| row.login).unwrap().id;
+    assert!(repo
+        .change_credential(&session.token, last, Unlink)
+        .await
+        .is_err());
+    assert!(repo
+        .change_credential(&session.token, last, SetLoginAllowed(false))
+        .await
+        .is_err());
+    repo.db
+        .collection::<Document>("rustShellLinkedSessions")
+        .delete_one(doc! {"_id":hash(other_token)})
+        .await
+        .unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{
+                "loginCredentials":[{"id":"account-email"},{"id":"account-github"}],
+                "nonloginCredentials":[{"id":"account-google"},{"id":"account-ldap"}]
+            }},
+        )
+        .await
+        .unwrap();
     let state = session.account_settings().await.unwrap();
     assert_eq!(state.credentials.len(), 4);
     assert_eq!(state.credentials[1].name, "octocat");

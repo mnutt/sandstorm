@@ -575,10 +575,10 @@ async function withoutMeteor(directory, page, context, grainId, login) {
       assert.deepEqual(await page.evaluate(async () => {
         const probe = await import('/account-probe.js');
         return probe.checkSettings('native@example.test');
-      }), {read:true,rejected:true,updated:true});
+      }), {read:true,rejected:true,updated:true,promoted:true,demoted:true,lastLogin:true,foreign:true,unlinked:true});
       await mongo(directory, `const user=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
         if(user.primaryEmail!=='native@example.test') throw new Error('Native primary email not persisted');`);
-      console.log('Verified Meteor stopped: native account credentials, verified emails, primary selection and foreign-address rejection');
+      console.log('Verified Meteor stopped: native account settings, primary email, credential promotion/demotion/unlink, last-login and foreign-credential rejection');
     } finally {
       await mongo(directory, `const user=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
         db.users.updateOne({_id:user},{$pull:{nonloginCredentials:{id:'native-account-email'}},$unset:{primaryEmail:1}});

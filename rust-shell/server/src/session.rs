@@ -57,6 +57,28 @@ impl Session {
             }
         }
     }
+    pub async fn change_credential(
+        &self,
+        id: &str,
+        change: crate::domain::CredentialChange,
+    ) -> Result<crate::read_model::AccountSettings, Error> {
+        match &self.repository {
+            Some(repo) => Ok(repo.change_credential(&self.token, id, change).await?),
+            None => {
+                let (operation, data) = match change {
+                    crate::domain::CredentialChange::Unlink => ("unlink", json!({"id":id})),
+                    crate::domain::CredentialChange::SetLoginAllowed(allowed) => {
+                        ("allowLogin", json!({"id":id,"allowLogin":allowed}))
+                    }
+                };
+                self.read(
+                    "accountSettings",
+                    json!({"operation":operation,"data":data}),
+                )
+                .await
+            }
+        }
+    }
     pub async fn info(&self) -> Result<SessionInfo, Error> {
         match &self.repository {
             Some(repo) => Ok(repo.session(&self.token).await?),
