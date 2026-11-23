@@ -39,3 +39,10 @@ pub struct VerifiedPackage {
     pub manifest: Vec<u8>,
     pub fingerprint: String,
 }
+
+/// Changes authority on an already-linked credential; never creates a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialChange {
+    Unlink,
+    SetLoginAllowed(bool),
+}

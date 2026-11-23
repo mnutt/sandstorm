@@ -183,6 +183,84 @@ impl Repository {
         self.authorize(token).await?;
         Ok(result)
     }
+    pub async fn change_credential(
+        &self,
+        token: &str,
+        id: &str,
+        change: crate::domain::CredentialChange,
+    ) -> Result<AccountSettings, Error> {
+        use crate::domain::CredentialChange;
+        let mut write = self.begin_write(token).await?;
+        let (tx, account) = write.parts();
+        let outcome = async {
+            let login = credential_ids(&account.user, "loginCredentials");
+            let nonlogin = credential_ids(&account.user, "nonloginCredentials");
+            let is_login = login.iter().any(|value| value == id);
+            if id.is_empty() || (!is_login && !nonlogin.iter().any(|value| value == id)) {
+                return Err(Error::CredentialNotOwned);
+            }
+            if is_login
+                && change != CredentialChange::SetLoginAllowed(true)
+                && !login.iter().any(|value| value != id)
+            {
+                return Err(Error::Invalid("Keep at least one login method."));
+            }
+            let users = self.db.collection::<Document>("users");
+            // Native changes to a credential serialize across accounts as well as
+            // against primary-email selection. The account write below protects
+            // the last-login check even across distinct linked sessions.
+            let guarded = users
+                .update_one(doc! {"_id":id}, doc! {"$inc":{"rustShellWriteRevision":1}})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("account.credential_guard"))?;
+            if change == CredentialChange::SetLoginAllowed(true) && guarded.matched_count == 0 {
+                return Err(Error::Invalid("Credential is no longer available."));
+            }
+            if change == CredentialChange::SetLoginAllowed(true)
+                && users
+                    .find_one(doc! {"_id":{"$ne":&account.account_id},"$or":[
+                        {"loginCredentials.id":id},{"nonloginCredentials.id":id}
+                    ]})
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("account.credential_shared"))?
+                    .is_some()
+            {
+                return Err(Error::Invalid(
+                    "A credential shared with another account cannot be used to log in.",
+                ));
+            }
+            let modifier = match change {
+                CredentialChange::Unlink => Some(
+                    doc! {"$pull":{"loginCredentials":{"id":id},"nonloginCredentials":{"id":id}}},
+                ),
+                CredentialChange::SetLoginAllowed(allowed) if allowed != is_login => {
+                    let (from, to) = if allowed {
+                        ("nonloginCredentials", "loginCredentials")
+                    } else {
+                        ("loginCredentials", "nonloginCredentials")
+                    };
+                    Some(doc! {"$pull":{from:{"id":id}},"$addToSet":{to:{"id":id}}})
+                }
+                _ => None,
+            };
+            let user = if let Some(modifier) = modifier {
+                users
+                    .find_one_and_update(doc! {"_id":&account.account_id}, modifier)
+                    .return_document(mongodb::options::ReturnDocument::After)
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("account.change_credential"))?
+                    .ok_or(Error::Unauthorized)?
+            } else {
+                account.user.clone()
+            };
+            self.account_settings_projection(&user, tx).await
+        }
+        .await;
+        write.finish(outcome).await
+    }
     pub async fn set_primary_email(
         &self,
         token: &str,

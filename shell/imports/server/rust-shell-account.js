@@ -13,7 +13,6 @@ const fail = message => { throw new Meteor.Error(400, message); };
 export async function rustAccount(accountId, operation, input, beforeWrite) {
   const account = await Meteor.users.findOneAsync(accountId);
   if (!account?.loginCredentials) throw new Meteor.Error(403, "Account unavailable.");
-  const ids = SandstormDb.getUserCredentialIds(account);
   let authorization;
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
   const binding = 'link:'+accountId;
@@ -51,29 +50,6 @@ export async function rustAccount(accountId, operation, input, beforeWrite) {
     if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
     await linkEmailCredentialForAccount(globalDb, globalThis.globalBackend, accountId,
       input.email, input.code, input.allowLogin, beforeWrite);
-  } else if (["unlink", "allowLogin"].includes(operation)) {
-    if (!ids.includes(input.id)) throw new Meteor.Error(403, "Credential does not belong to this account.");
-    const login = account.loginCredentials.some(item => item.id === input.id);
-    const removingLogin = login && (operation === "unlink" || !input.allowLogin);
-    if (removingLogin && account.loginCredentials.length < 2) fail("Keep at least one login method.");
-    if (operation === "allowLogin" && input.allowLogin) {
-      const other = await Meteor.users.findOneAsync({_id: {$ne: accountId}, $or: [
-        {"loginCredentials.id": input.id}, {"nonloginCredentials.id": input.id},
-      ]});
-      if (other) fail("A credential shared with another account cannot be used to log in.");
-    }
-    await beforeWrite();
-    // Match the arrays we authorized, so concurrent legacy edits cannot remove the last login.
-    const selector = {_id: accountId, loginCredentials: account.loginCredentials,
-      nonloginCredentials: account.nonloginCredentials || []};
-    let modifier;
-    if (operation === "unlink") {
-      modifier = {$pull: {loginCredentials: {id: input.id}, nonloginCredentials: {id: input.id}}};
-    } else if (login !== input.allowLogin) {
-      modifier = {$pull: {[login ? "loginCredentials" : "nonloginCredentials"]: {id: input.id}},
-        $push: {[login ? "nonloginCredentials" : "loginCredentials"]: {id: input.id}}};
-    }
-    if (modifier && !await Meteor.users.updateAsync(selector, modifier)) fail("Login methods changed. Reload and try again.");
   } else {
     fail("Unsupported account operation.");
   }
