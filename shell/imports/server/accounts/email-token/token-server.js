@@ -308,7 +308,7 @@ export const createAndEmailTokenForUser = async function (db, email, options, ac
   return userId;
 };
 
-export async function verifyEmailCredentialForAccount(accountId, email, token, beforeWrite = async () => {}) {
+async function verifyEmailCredentialForAccount(accountId, email, token, beforeWrite = async () => {}) {
     check(email, String);
     check(token, String);
     const account = await Meteor.users.findOneAsync({ _id: accountId });

@@ -294,9 +294,18 @@ impl api::account::Server for Account {
         mut results: api::account::VerifyEmailResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let data = json!({"email":input.get_email()?.to_str()?,"code":input.get_code()?.to_str()?,"allowLogin":input.get_allow_login()});
-        let value = self.0.account_operation("verifyEmail", data).await;
-        complete!(value, results.get().init_result(), account)
+        let value = self
+            .0
+            .verify_email_credential(
+                input.get_email()?.to_str()?,
+                input.get_code()?.to_str()?,
+                input.get_allow_login(),
+            )
+            .await;
+        match value {
+            Ok(value) => write_account(&value, results.get().init_result().init_value()),
+            Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
     }
     async fn unlink(
         self: Rc<Self>,
