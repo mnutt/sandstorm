@@ -1779,8 +1779,6 @@ if(isTesting) {
 
     async testRustNativeLogin() {
       const flow = Crypto.randomBytes(32).toString('hex');
-      const options = await rustShellBridge.handle('nativeAuth',{operation:'options',data:{},flow});
-      if (!options.dev) throw new Error('Dev sign-in was not advertised');
       const result = await rustShellBridge.handle('nativeAuth',{operation:'dev',data:{name:'Alice'},flow});
       try {
         const session = await rustShellBridge.handle('session',{token:result.token});

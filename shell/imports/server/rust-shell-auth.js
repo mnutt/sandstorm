@@ -1,10 +1,10 @@
 import { loginExchange } from "./rust-shell-login-exchange.mjs";
 import { OAuth } from "meteor/oauth";
-import { startNativeSaml, finishNativeSaml, cancelNativeSaml, samlEnabled, discardNativeSamlCredential } from "/imports/server/accounts/saml/saml-server";
+import { startNativeSaml, finishNativeSaml, cancelNativeSaml, discardNativeSamlCredential } from "/imports/server/accounts/saml/saml-server";
 import Http from "node:http";
 import Crypto from "node:crypto";
 import { WebApp } from "meteor/webapp";
-import { oauthEnabled, oauthProvider, startOAuth, finishOAuth, cancelOAuth } from "/imports/server/rust-shell-oauth";
+import { oauthProvider, startOAuth, finishOAuth, cancelOAuth } from "/imports/server/rust-shell-oauth";
 import { Meteor } from "meteor/meteor";
 import { Accounts } from "meteor/accounts-base";
 import { DDP } from "meteor/ddp-client";
@@ -34,7 +34,6 @@ function authEndpoint() {
 const enabled = name => !!Accounts.loginServices[name]?.isEnabled();
 const fail = message => { throw new Meteor.Error(400, message); };
 export async function rustNativeAuth(operation, input, flow, signal) {
-  if (operation === "options") return {email:enabled("email"),dev:enabled("dev"),ldap:enabled("ldap"),github:oauthEnabled('github'),google:oauthEnabled('google'),oidc:oauthEnabled('oidc'),saml:samlEnabled()};
   const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request'],sendEmail:["email"],email:["email","code"],dev:["name"],ldap:["username","password"]};
   if (!Object.hasOwn(fields,operation) || !input || typeof input !== "object" || Array.isArray(input) ||
       Object.keys(input).some(key=>!fields[operation].includes(key)) || fields[operation].some(key=>typeof input[key] !== "string" || !input[key])) fail("Invalid sign-in request.");

@@ -347,6 +347,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_transactions(&repo, &session).await;
     exercise_images(&repo).await;
     exercise_tls(&repo).await;
+    exercise_login_options(&repo, &session).await;
     exercise_credential_linking(&repo, &session).await;
     exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
@@ -3776,5 +3777,87 @@ async fn exercise_email_credentials(repo: &Repository, session: &crate::session:
         .unwrap();
     if let Some(saved) = saved {
         settings.insert_one(saved).await.unwrap();
+    }
+}
+
+async fn exercise_login_options(repo: &Repository, session: &crate::session::Session) {
+    let settings = repo.db.collection::<Document>("settings");
+    let ids = [
+        "devAccounts",
+        "emailToken",
+        "ldap",
+        "github",
+        "google",
+        "oidc",
+        "saml",
+    ];
+    let saved: Vec<Document> = settings
+        .find(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.login_options(false).await.unwrap(),
+        crate::read_model::LoginOptions::default()
+    );
+    assert!(repo.login_options(true).await.unwrap().dev);
+    settings
+        .insert_many(
+            ids.iter()
+                .map(|id| doc! {"_id":id,"value":true,"private":"must-not-leak"}),
+        )
+        .await
+        .unwrap();
+    let options = repo.login_options(false).await.unwrap();
+    assert!(
+        options.dev
+            && options.email
+            && options.ldap
+            && options.github
+            && options.google
+            && options.oidc
+            && options.saml
+    );
+    let encoded = serde_json::to_value(&options).unwrap();
+    assert_eq!(encoded.as_object().unwrap().len(), 7);
+    assert!(encoded
+        .as_object()
+        .unwrap()
+        .values()
+        .all(serde_json::Value::is_boolean));
+    let account = session.account_settings().await.unwrap();
+    assert!(
+        account.email_enabled
+            && account.github_enabled
+            && account.google_enabled
+            && account.oidc_enabled
+            && account.saml_enabled
+    );
+    settings
+        .update_one(doc! {"_id":"devAccounts"}, doc! {"$set":{"value":false}})
+        .await
+        .unwrap();
+    settings.delete_one(doc! {"_id":"github"}).await.unwrap();
+    let options = repo.login_options(true).await.unwrap();
+    assert!(!options.dev && !options.github);
+    assert!(!session.account_settings().await.unwrap().github_enabled);
+    settings
+        .delete_one(doc! {"_id":"devAccounts"})
+        .await
+        .unwrap();
+    assert!(repo.login_options(true).await.unwrap().dev);
+    assert!(!repo.login_options(false).await.unwrap().dev);
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    if !saved.is_empty() {
+        settings.insert_many(saved).await.unwrap();
     }
 }

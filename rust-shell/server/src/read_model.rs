@@ -272,3 +272,15 @@ pub struct AccountCredential {
     pub picture_url: String,
     pub login: bool,
 }
+
+/// Public login-method flags; never includes provider credentials or configuration.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Default)]
+pub struct LoginOptions {
+    pub email: bool,
+    pub dev: bool,
+    pub ldap: bool,
+    pub github: bool,
+    pub google: bool,
+    pub oidc: bool,
+    pub saml: bool,
+}
