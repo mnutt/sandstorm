@@ -347,6 +347,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_transactions(&repo, &session).await;
     exercise_images(&repo).await;
     exercise_tls(&repo).await;
+    exercise_credential_linking(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
@@ -3428,4 +3429,216 @@ async fn exercise_account_settings(repo: &Repository, session: &crate::session::
         .is_err());
     users.update_one(doc!{"_id":"alice"},doc!{"$set":{"loginCredentials":[]},"$unset":{"nonloginCredentials":1,"primaryEmail":1}}).await.unwrap();
     users.delete_many(doc!{"_id":{"$in":["account-email","account-github","account-google","account-foreign","account-ldap"]}}).await.unwrap();
+}
+
+async fn exercise_credential_linking(repo: &Repository, session: &crate::session::Session) {
+    use crate::domain::{CredentialProfile, VerifiedCredential};
+    let users = repo.db.collection::<Document>("users");
+    let verified = |id: &str, account: &str, allow_login| VerifiedCredential {
+        id: id.into(),
+        account_id: account.into(),
+        allow_login,
+        profile: CredentialProfile {
+            name: "Verified profile".into(),
+            handle: "verified".into(),
+            pronoun: "neutral".into(),
+            identicon: id.into(),
+            picture: None,
+        },
+    };
+    for id in [
+        "link-new",
+        "link-shared",
+        "link-used",
+        "link-unused",
+        "link-demo-new",
+    ] {
+        users.insert_one(doc!{"_id":id,"type":"credential","profile":{"name":"Credential"},"services":{"email":{"email":format!("{id}@test")}}}).await.unwrap();
+    }
+    assert!(repo
+        .link_verified_credential(&session.token, &verified("link-new", "wrong-account", true))
+        .await
+        .is_err());
+    let state = repo
+        .link_verified_credential(&session.token, &verified("link-new", "alice", true))
+        .await
+        .unwrap();
+    assert!(state
+        .credentials
+        .iter()
+        .any(|row| row.id == "link-new" && row.login));
+    assert!(repo
+        .link_verified_credential(&session.token, &verified("link-new", "alice", true))
+        .await
+        .is_err());
+    users
+        .insert_one(
+            doc! {"_id":"link-other","type":"account","nonloginCredentials":[{"id":"link-shared"}]},
+        )
+        .await
+        .unwrap();
+    let shared = repo
+        .link_verified_credential(&session.token, &verified("link-shared", "alice", true))
+        .await
+        .unwrap();
+    assert!(shared
+        .credentials
+        .iter()
+        .any(|row| row.id == "link-shared" && !row.login));
+    for (account, credential) in [
+        ("link-used-account", "link-used"),
+        ("link-unused-account", "link-unused"),
+    ] {
+        users.insert_one(doc!{"_id":account,"type":"account","loginCredentials":[{"id":credential}],"nonloginCredentials":[]}).await.unwrap();
+    }
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {"_id":"link-owned-grain","userId":"link-used-account"})
+        .await
+        .unwrap();
+    assert!(repo
+        .link_verified_credential(&session.token, &verified("link-used", "alice", true))
+        .await
+        .is_err());
+    assert!(users
+        .find_one(doc! {"_id":"link-used-account"})
+        .await
+        .unwrap()
+        .is_some());
+    users
+        .update_one(
+            doc! {"_id":"link-unused-account"},
+            doc! {"$set":{"plan":"paid"}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .link_verified_credential(&session.token, &verified("link-unused", "alice", false))
+        .await
+        .is_err());
+    users
+        .update_one(
+            doc! {"_id":"link-unused-account"},
+            doc! {"$unset":{"plan":1},"$set":{"payments.id":"billing-customer"}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .link_verified_credential(&session.token, &verified("link-unused", "alice", false))
+        .await
+        .is_err());
+    users
+        .update_one(
+            doc! {"_id":"link-unused-account"},
+            doc! {"$unset":{"payments":1}},
+        )
+        .await
+        .unwrap();
+    repo.link_verified_credential(&session.token, &verified("link-unused", "alice", false))
+        .await
+        .unwrap();
+    assert!(users
+        .find_one(doc! {"_id":"link-unused-account"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(repo
+        .account_settings(&session.token)
+        .await
+        .unwrap()
+        .credentials
+        .iter()
+        .any(|row| row.id == "link-unused" && !row.login));
+    // Multiple owners must not make an in-use credential eligible.
+    users.insert_many([
+        doc!{"_id":"link-empty-conflict","type":"account","loginCredentials":[{"id":"link-used"}],"nonloginCredentials":[]},
+    ]).await.unwrap();
+    assert!(repo
+        .link_verified_credential(&session.token, &verified("link-used", "alice", true))
+        .await
+        .is_err());
+    assert!(users
+        .find_one(doc! {"_id":"link-empty-conflict"})
+        .await
+        .unwrap()
+        .is_some());
+    users
+        .delete_one(doc! {"_id":"link-empty-conflict"})
+        .await
+        .unwrap();
+    let token = hash("native-demo-link-test");
+    let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 3600000);
+    users.insert_many([
+        doc!{"_id":"link-demo","type":"account","expires":expires,"loginCredentials":[{"id":"link-demo-credential"}],"nonloginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"demo-link","when":DateTime::now()}]}}},
+        doc!{"_id":"link-demo-credential","type":"credential","expires":expires,"profile":{},"services":{"demo":{}}},
+    ]).await.unwrap();
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc!{"_id":hash(&token),"accountId":"link-demo","loginHash":"demo-link","expires":expires.timestamp_millis()}).await.unwrap();
+    assert!(repo
+        .link_verified_credential(&token, &verified("link-demo-new", "link-demo", true))
+        .await
+        .is_err());
+    let permitted = Repository {
+        db: repo.db.clone(),
+        main_url: repo.main_url.clone(),
+        referrals_enabled: repo.referrals_enabled,
+        allow_uninvited: true,
+        static_prefix: repo.static_prefix.clone(),
+        changes: repo.changes.clone(),
+        tls_changes: repo.tls_changes.clone(),
+        installation_changes: repo.installation_changes.clone(),
+        file_changes: repo.file_changes.clone(),
+    };
+    assert!(permitted
+        .link_verified_credential(&token, &verified("link-shared", "link-demo", true))
+        .await
+        .is_err());
+    let upgraded = permitted
+        .link_verified_credential(&token, &verified("link-demo-new", "link-demo", true))
+        .await
+        .unwrap();
+    assert!(upgraded
+        .credentials
+        .iter()
+        .any(|row| row.id == "link-demo-new" && row.login));
+    assert!(upgraded
+        .credentials
+        .iter()
+        .any(|row| row.id == "link-demo-credential" && !row.login));
+    let demo = users
+        .find_one(doc! {"_id":"link-demo"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!demo.contains_key("expires"));
+    assert_eq!(
+        demo.get_document("profile")
+            .unwrap()
+            .get_str("name")
+            .unwrap(),
+        "Verified profile"
+    );
+    assert!(!users
+        .find_one(doc! {"_id":"link-demo-credential"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("expires"));
+    repo.db
+        .collection::<Document>("rustShellLinkedSessions")
+        .delete_one(doc! {"_id":hash(&token)})
+        .await
+        .unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"loginCredentials":[],"nonloginCredentials":[]}},
+        )
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("grains")
+        .delete_one(doc! {"_id":"link-owned-grain"})
+        .await
+        .unwrap();
+    users.delete_many(doc!{"_id":{"$in":["link-new","link-shared","link-used","link-unused","link-demo-new","link-other","link-used-account","link-demo","link-demo-credential"]}}).await.unwrap();
 }

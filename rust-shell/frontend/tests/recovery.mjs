@@ -377,6 +377,26 @@ async function nativeInstaller(directory,page,context) {
   }
 }
 
+async function nativeCredentialLink(directory,page,grainId) {
+  const saved=await mongoValue(directory,'db.settings.findOne({_id:"emailToken"})');
+  const email='native-link@example.test',code='native-credential-link-test';
+  const digest=createHash('sha256').update(code).digest('hex');
+  await mongo(directory,`db.settings.updateOne({_id:'emailToken'},{$set:{value:true}},{upsert:true});
+    db.users.insertOne({_id:'native-link-email',type:'credential',profile:{name:'Native link'},services:{email:{email:${JSON.stringify(email)},tokens:[{algorithm:'sha-256',digest:${JSON.stringify(digest)},createdAt:new Date()}]}}});`);
+  try {
+    await serveProbe(page,'./account-probe.ts','account-probe.js');
+    assert.deepEqual(await page.evaluate(async ({email,code})=>(await import('/account-probe.js')).linkEmail(email,code),{email,code}),
+      {invalid:true,linked:true,replay:true,unlinked:true});
+    await mongo(directory,`const account=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
+      if(account.loginCredentials.some(c=>c.id==='native-link-email')) throw new Error('Unlink was not persisted');
+      if(db.users.findOne({_id:'native-link-email'}).services.email.tokens.length) throw new Error('Email code was not consumed');`);
+    console.log('Verified native email linking: real one-use code verification, transactional link, replay rejection and unlink through browser RPC');
+  } finally {
+    await mongo(directory,`db.users.deleteOne({_id:'native-link-email'});db.settings.deleteOne({_id:'emailToken'});`);
+    if(saved) await mongo(directory,`db.settings.insertOne(${JSON.stringify(saved)});`);
+  }
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
@@ -765,6 +785,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await app().waitFor({timeout:30000});
     console.log('Verified native Restart app: new supervisor and working app iframe');
     await nativeRestores(directory, page, context, grainId);
+    await nativeCredentialLink(directory,page,grainId);
     await withoutMeteor(directory, page, context, grainId, login);
   } catch (error) {
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));

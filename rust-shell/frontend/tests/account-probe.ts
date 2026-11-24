@@ -40,3 +40,21 @@ export async function checkSettings(email: string) {
     conn.shutdown();
   }
 }
+
+export async function linkEmail(email:string, code:string) {
+  const socket=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
+  await new Promise<void>((resolve,reject)=>{socket.onopen=()=>resolve();socket.onerror=()=>reject(new Error('connect'));});
+  const conn=new Conn(new WebSocketTransport(socket,error=>conn.shutdown(error)));
+  conn.onError=()=>{};
+  const account=conn.bootstrap(Shell).account().getAccount();
+  try {
+    const invalid=(await account.verifyEmail(p=>{p.email=email;p.code='wrong';p.allowLogin=true;}).promise()).result;
+    const result=(await account.verifyEmail(p=>{p.email=email;p.code=code;p.allowLogin=true;}).promise()).result;
+    if (!result._isValue) throw new Error('Email link failed: '+result.failure.message);
+    const linked=Array.from(result.value.credentials).find(row=>row.name===email && row.login);
+    if (!linked) throw new Error('Verified email was not linked');
+    const replay=(await account.verifyEmail(p=>{p.email=email;p.code=code;p.allowLogin=true;}).promise()).result;
+    const unlinked=(await account.unlink(p=>{p.credentialId=linked.id;}).promise()).result;
+    return {invalid:invalid._isFailure,linked:true,replay:replay._isFailure,unlinked:unlinked._isValue};
+  } finally {account.client.close();conn.shutdown();}
+}

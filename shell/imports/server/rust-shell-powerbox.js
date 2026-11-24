@@ -1,5 +1,6 @@
 import { OAuth } from "meteor/oauth";
 import { oauthProvider, oauthEnabled, startOAuth, finishOAuth, cancelOAuth } from "/imports/server/rust-shell-oauth";
+import { linkEmailCredentialForAccount } from "/imports/server/accounts/email-token/token-server";
 import { rustAccount } from "/imports/server/rust-shell-account";
 import { Accounts } from "meteor/accounts-base";
 import { redeemPowerboxWebkey } from "/imports/server/powerbox-webkey";
@@ -121,7 +122,8 @@ export function rustPowerbox(db) {
             return {status:"email",address:input.email};
           }
           if (input.mode !== "verifyEmail" || request.email?.key !== input.key || typeof input.code !== "string" || !input.code) fail("Send a verification code first.");
-          await rustAccount(request.parent.accountId,"verifyEmail",{email:request.email.address,code:input.code,allowLogin:false},beforeWrite);
+          if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
+          await linkEmailCredentialForAccount(db, globalThis.globalBackend, request.parent.accountId, request.email.address, input.code, false, beforeWrite);
         }
         if (option.grainId) {
           // Revalidate the provider separately from the requesting grain.

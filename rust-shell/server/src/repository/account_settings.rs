@@ -57,7 +57,7 @@ fn verified_emails(credential: &Document, ldap_field: &str) -> Vec<String> {
     }
 }
 impl Repository {
-    async fn account_settings_projection(
+    pub(super) async fn account_settings_projection(
         &self,
         user: &Document,
         tx: &mut ClientSession,

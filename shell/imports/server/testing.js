@@ -1536,7 +1536,8 @@ if(isTesting) {
         await Meteor.users.insertAsync({_id:identity+'-linked',type:'credential',services:{saml:{id:identity+'-linked',email:identity+'-linked@example.invalid'}},profile:{name:'Linked SAML test'}});
         require((await complete(requestId(linkPending),identity+'-linked')).status===303,'SAML link callback failed');
         const result=await account('samlFinish',{request:linkPending.request});
-        require(result.credentials.some(item=>item.id===identity+'-linked' && item.login),'SAML credential was not linked');
+        require(result.verifiedCredential?.id===identity+'-linked' && result.verifiedCredential.accountId===accountId && result.verifiedCredential.allowLogin,'SAML credential verification was not returned');
+        require(!(await Meteor.users.findOneAsync(accountId)).loginCredentials.some(item=>item.id===identity+'-linked'),'SAML verification mutated the account');
         pending=await native('samlStart');
         const canceledId=requestId(pending);
         await native('samlCancel',{request:pending.request});
@@ -1561,7 +1562,7 @@ if(isTesting) {
         const destination=new URL(logout.redirectUrl);
         require(destination.origin==='https://idp.example' && destination.pathname==='/logout','Native logout did not target the configured IdP');
         const xml=Zlib.inflateRawSync(Buffer.from(destination.searchParams.get('SAMLRequest'),'base64')).toString();
-        require(xml.includes(identity+'-linked'),'Logout used the wrong SAML credential');
+        require(xml.includes(identity) && !xml.includes(identity+'-linked'),'Logout used an unlinked SAML credential');
         denied=false;
         try {await rustShellBridge.handle('session',{token:linked.token});} catch (_) {denied=true;}
         require(denied,'SAML logout left the local session usable');
@@ -1644,7 +1645,8 @@ if(isTesting) {
           await OAuth._endOfLoginResponse({writeHead(){},end(){}},
             {query:{state:new URL(linkPending.url).searchParams.get('state')},loginStyle:'popup',credentials:{token:linkPending.request,secret:linkSecret}});
           const settingsResult = await settings('oauthFinish',{provider,request:linkPending.request});
-          require(settingsResult.credentials.some(item=>item.id===identity+'-linked' && item.login),'OAuth credential was not linked for login');
+          require(settingsResult.verifiedCredential?.id===identity+'-linked' && settingsResult.verifiedCredential.accountId===accountId && settingsResult.verifiedCredential.allowLogin,'OAuth credential verification was not returned');
+          require(!(await Meteor.users.findOneAsync(accountId)).loginCredentials.some(item=>item.id===identity+'-linked'),'OAuth verification mutated the account');
           require(!JSON.stringify(settingsResult).includes(linkSecret),'Linking exposed an OAuth secret');
           // A removed native request must never fall back to Meteor's browser
           // credential-delivery handler, even when a callback arrives late.

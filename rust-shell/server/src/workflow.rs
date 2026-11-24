@@ -285,13 +285,7 @@ impl api::account::Server for Account {
         let input = params.get()?;
         let data =
             json!({"email":input.get_email()?.to_str()?,"allowLogin":input.get_allow_login()});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"sendEmail","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("sendEmail", data).await;
         complete!(value, results.get().init_result(), account)
     }
     async fn verify_email(
@@ -301,13 +295,7 @@ impl api::account::Server for Account {
     ) -> capnp::Result<()> {
         let input = params.get()?;
         let data = json!({"email":input.get_email()?.to_str()?,"code":input.get_code()?.to_str()?,"allowLogin":input.get_allow_login()});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"verifyEmail","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("verifyEmail", data).await;
         complete!(value, results.get().init_result(), account)
     }
     async fn unlink(
@@ -351,13 +339,7 @@ impl api::account::Server for Account {
         mut results: api::account::StartSamlResults,
     ) -> capnp::Result<()> {
         let data = json!({});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"samlStart","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("samlStart", data).await;
         complete!(value, results.get().init_result(), account)
     }
     async fn finish_saml(
@@ -366,13 +348,7 @@ impl api::account::Server for Account {
         mut results: api::account::FinishSamlResults,
     ) -> capnp::Result<()> {
         let data = json!({"request":params.get()?.get_request()?.to_str()?});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"samlFinish","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("samlFinish", data).await;
         complete!(value, results.get().init_result(), account)
     }
     async fn cancel_saml(
@@ -381,13 +357,7 @@ impl api::account::Server for Account {
         mut results: api::account::CancelSamlResults,
     ) -> capnp::Result<()> {
         let data = json!({"request":params.get()?.get_request()?.to_str()?});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"samlCancel","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("samlCancel", data).await;
         complete!(value, results.get().init_result(), account)
     }
     async fn start_o_auth(
@@ -396,13 +366,7 @@ impl api::account::Server for Account {
         mut results: api::account::StartOAuthResults,
     ) -> capnp::Result<()> {
         let data = json!({"provider":oauth_provider(params.get()?.get_provider()?)});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"oauthStart","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("oauthStart", data).await;
         complete!(value, results.get().init_result(), account)
     }
     async fn finish_o_auth(
@@ -412,13 +376,7 @@ impl api::account::Server for Account {
     ) -> capnp::Result<()> {
         let input = params.get()?;
         let data = json!({"provider":oauth_provider(input.get_provider()?),"request":input.get_request()?.to_str()?});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"oauthFinish","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("oauthFinish", data).await;
         complete!(value, results.get().init_result(), account)
     }
     async fn cancel_o_auth(
@@ -428,13 +386,7 @@ impl api::account::Server for Account {
     ) -> capnp::Result<()> {
         let input = params.get()?;
         let data = json!({"provider":oauth_provider(input.get_provider()?),"request":input.get_request()?.to_str()?});
-        let value = self
-            .0
-            .call(
-                "accountSettings",
-                json!({"operation":"oauthCancel","data":data}),
-            )
-            .await;
+        let value = self.0.account_operation("oauthCancel", data).await;
         complete!(value, results.get().init_result(), account)
     }
 }
