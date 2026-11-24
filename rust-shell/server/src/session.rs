@@ -79,6 +79,37 @@ impl Session {
             }
         }
     }
+    pub async fn account_operation(&self, operation: &str, data: Value) -> Result<Value, Error> {
+        let result = self
+            .call(
+                "accountSettings",
+                json!({"operation":operation,"data":data}),
+            )
+            .await?;
+        if let Some(verified) = result.get("verifiedCredential") {
+            let repo = self.repository.as_ref().ok_or((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Native account storage is unavailable.".into(),
+            ))?;
+            let verified: crate::domain::VerifiedCredential =
+                serde_json::from_value(verified.clone()).map_err(|_| {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "Invalid credential verification response.".into(),
+                    )
+                })?;
+            let state = repo
+                .link_verified_credential(&self.token, &verified)
+                .await?;
+            return serde_json::to_value(state).map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not encode account settings.".into(),
+                )
+            });
+        }
+        Ok(result)
+    }
     pub async fn info(&self) -> Result<SessionInfo, Error> {
         match &self.repository {
             Some(repo) => Ok(repo.session(&self.token).await?),

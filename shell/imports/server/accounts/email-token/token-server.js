@@ -308,10 +308,9 @@ export const createAndEmailTokenForUser = async function (db, email, options, ac
   return userId;
 };
 
-export async function linkEmailCredentialForAccount(db, backend, accountId, email, token, allowLogin, beforeWrite = async () => {}) {
+export async function verifyEmailCredentialForAccount(accountId, email, token, beforeWrite = async () => {}) {
     check(email, String);
     check(token, String);
-    check(allowLogin, Boolean);
     const account = await Meteor.users.findOneAsync({ _id: accountId });
     if (!account || !account.loginCredentials) {
       throw new Meteor.Error(403, "Must be logged in to an account to link an email credential.");
@@ -329,13 +328,15 @@ export async function linkEmailCredentialForAccount(db, backend, accountId, emai
       throw new Meteor.Error(403, "Invalid authentication code.");
     }
 
-    await beforeWrite();
-    await Accounts.linkCredentialToAccount(db, backend,
-                                           credential._id, account._id, allowLogin);
+    return { credentialId: credential._id, resumePath: tryUnbox(maybeToken.secureBox, token) };
+}
 
-    // Return the resume path, if we have one.
-    const resumePath = tryUnbox(maybeToken.secureBox, token);
-    return resumePath;
+export async function linkEmailCredentialForAccount(db, backend, accountId, email, token, allowLogin, beforeWrite = async () => {}) {
+    check(allowLogin, Boolean);
+    const verified = await verifyEmailCredentialForAccount(accountId, email, token, beforeWrite);
+    await beforeWrite();
+    await Accounts.linkCredentialToAccount(db, backend, verified.credentialId, accountId, allowLogin);
+    return verified.resumePath;
 }
 
 Meteor.methods({

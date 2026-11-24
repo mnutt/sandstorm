@@ -46,3 +46,23 @@ pub enum CredentialChange {
     Unlink,
     SetLoginAllowed(bool),
 }
+
+/// Private provider-verification result. Never accepted as browser RPC input.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifiedCredential {
+    pub account_id: String,
+    pub id: String,
+    pub allow_login: bool,
+    pub profile: CredentialProfile,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialProfile {
+    pub name: String,
+    pub handle: String,
+    pub pronoun: String,
+    pub identicon: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+}
