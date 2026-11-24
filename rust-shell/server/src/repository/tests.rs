@@ -348,6 +348,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_images(&repo).await;
     exercise_tls(&repo).await;
     exercise_credential_linking(&repo, &session).await;
+    exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
@@ -3641,4 +3642,139 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         .await
         .unwrap();
     users.delete_many(doc!{"_id":{"$in":["link-new","link-shared","link-used","link-unused","link-demo-new","link-other","link-used-account","link-demo","link-demo-credential"]}}).await.unwrap();
+}
+
+async fn exercise_email_credentials(repo: &Repository, session: &crate::session::Session) {
+    let users = repo.db.collection::<Document>("users");
+    let settings = repo.db.collection::<Document>("settings");
+    let saved = settings.find_one(doc! {"_id":"emailToken"}).await.unwrap();
+    settings
+        .update_one(doc! {"_id":"emailToken"}, doc! {"$set":{"value":true}})
+        .upsert(true)
+        .await
+        .unwrap();
+    let now = DateTime::now();
+    let email = "native-code@example.test";
+    users.insert_one(doc!{"_id":"native-code-credential","type":"credential","profile":{},"services":{"email":{"email":email,"tokens":[
+        {"algorithm":"sha-256","digest":hash("valid-code"),"createdAt":now},
+        {"algorithm":"sha-256","digest":hash("expired-code"),"createdAt":DateTime::from_millis(now.timestamp_millis()-3600000)},
+        {"algorithm":"unsupported","digest":hash("wrong-algorithm"),"createdAt":now},
+        {"algorithm":"sha-256","digest":hash("separate-code"),"createdAt":now}
+    ]}}}).await.unwrap();
+    for code in ["bad-code", "expired-code", "wrong-algorithm", ""] {
+        assert_eq!(
+            repo.verify_email_credential(&session.token, email, code, true)
+                .await
+                .unwrap_err(),
+            Error::InvalidEmailCode
+        );
+    }
+    assert_eq!(
+        repo.verify_email_credential(&session.token, "other@example.test", "valid-code", true)
+            .await
+            .unwrap_err(),
+        Error::InvalidEmailCode
+    );
+    assert!(repo
+        .verify_email_credential("wrong-session", email, "valid-code", true)
+        .await
+        .is_err());
+    settings
+        .update_one(doc! {"_id":"emailToken"}, doc! {"$set":{"value":false}})
+        .await
+        .unwrap();
+    assert!(repo
+        .verify_email_credential(&session.token, email, "valid-code", true)
+        .await
+        .is_err());
+    settings
+        .update_one(doc! {"_id":"emailToken"}, doc! {"$set":{"value":true}})
+        .await
+        .unwrap();
+    // Failed linking must roll back code consumption rather than burn a valid code.
+    users.insert_one(doc!{"_id":"native-code-used","type":"account","plan":"paid","loginCredentials":[{"id":"native-code-credential"}],"nonloginCredentials":[]}).await.unwrap();
+    assert!(repo
+        .verify_email_credential(&session.token, email, "valid-code", true)
+        .await
+        .is_err());
+    assert!(users
+        .find_one(
+            doc! {"_id":"native-code-credential","services.email.tokens.digest":hash("valid-code")}
+        )
+        .await
+        .unwrap()
+        .is_some());
+    users
+        .delete_one(doc! {"_id":"native-code-used"})
+        .await
+        .unwrap();
+    let second = hash("native-email-race");
+    repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc!{"_id":hash(&second),"accountId":"alice","loginHash":"login","expires":now.timestamp_millis()+3600000}).await.unwrap();
+    let (first, second_result) = tokio::join!(
+        repo.verify_email_credential(&session.token, email, "  valid-code  ", true),
+        repo.verify_email_credential(&second, email, "valid-code", true)
+    );
+    assert_eq!(
+        usize::from(first.is_ok()) + usize::from(second_result.is_ok()),
+        1
+    );
+    assert!(repo
+        .account_settings(&session.token)
+        .await
+        .unwrap()
+        .credentials
+        .iter()
+        .any(|row| row.id == "native-code-credential" && row.login));
+    assert!(users
+        .find_one(
+            doc! {"_id":"native-code-credential","services.email.tokens.digest":hash("valid-code")}
+        )
+        .await
+        .unwrap()
+        .is_none());
+    assert!(users.find_one(doc!{"_id":"native-code-credential","services.email.tokens.digest":hash("separate-code")}).await.unwrap().is_some());
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"loginCredentials":[],"nonloginCredentials":[]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.verify_email_credential(&session.token, email, "valid-code", true)
+            .await
+            .unwrap_err(),
+        Error::InvalidEmailCode
+    );
+    let nonlogin = repo
+        .verify_email_credential(&session.token, email, "separate-code", false)
+        .await
+        .unwrap();
+    assert!(nonlogin
+        .credentials
+        .iter()
+        .any(|row| row.id == "native-code-credential" && !row.login));
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"nonloginCredentials":[]}},
+        )
+        .await
+        .unwrap();
+    users
+        .delete_one(doc! {"_id":"native-code-credential"})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("rustShellLinkedSessions")
+        .delete_one(doc! {"_id":hash(&second)})
+        .await
+        .unwrap();
+    settings
+        .delete_one(doc! {"_id":"emailToken"})
+        .await
+        .unwrap();
+    if let Some(saved) = saved {
+        settings.insert_one(saved).await.unwrap();
+    }
 }

@@ -15,6 +15,7 @@ impl From<crate::repository::Error> for Error {
             | crate::repository::Error::RestoreInvitationRequired
             | crate::repository::Error::BackupOwnerRequired
             | crate::repository::Error::GrainOwnerRequired
+            | crate::repository::Error::InvalidEmailCode
             | crate::repository::Error::CredentialNotOwned
             | crate::repository::Error::AdminRequired
             | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,

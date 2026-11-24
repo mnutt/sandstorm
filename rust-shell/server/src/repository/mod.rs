@@ -36,6 +36,7 @@ mod notifications;
 pub use notifications::Dismissal;
 mod account_settings;
 mod credential_linking;
+mod email_credentials;
 mod presentation;
 mod profile;
 mod sessions;
@@ -76,6 +77,7 @@ pub enum Error {
     Forbidden,
     AdminRequired,
     CredentialNotOwned,
+    InvalidEmailCode,
     GrainUnavailable,
     GrainOwnerRequired,
     GrainNotTrashed,
@@ -109,6 +111,7 @@ impl std::fmt::Display for Error {
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
             Self::GrainUnavailable => "This grain is no longer in your list.",
             Self::NotFound => "Notification id not found.",
+            Self::InvalidEmailCode => "Invalid authentication code.",
             Self::CredentialNotOwned => "Credential does not belong to this account.",
             Self::AdminRequired => "Administrator access is required.",
             Self::Forbidden => "Notification does not belong to current user.",

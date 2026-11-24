@@ -1324,7 +1324,7 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | Fixture notifications | Connection-local memory; no account authority | Rust fixture service | Browser/Rust tests; stop Rust |
 | C++ fixture capabilities | In-memory counters/streams; optional local socket | Separate C++ fixture; Rust owns connections | Three-language integration tests; unset fixture socket |
 | Real notifications | Account-scoped Mongo records | Rust reads, details, read markers and ordinary/update dismissal; ongoing capabilities retain their existing owner | Mongo and installed recovery with Meteor stopped |
-| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions; provider verification retains Meteor ownership | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
+| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions; OAuth/SAML verification retains Meteor ownership | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
 | Packages | Verified C++ packages and Mongo metadata | Rust installer, maintenance and collector; C++ verification/unpacking | Native install, maintenance and restart recovery tests |
 | Sharing and Powerbox | Existing permission and capability authority | Existing shell/backend | Dedicated bridge/browser tests; full legacy baseline remains separate |
 | HTTPS and certificate renewal | Native private TLS key source; existing issuance/renewal | Shared gateway TLS context; Mongo change stream | Installed gateway restart, rotation, removal/restoration with Meteor suspended |
@@ -1521,8 +1521,8 @@ fallback. It never exposes provider tokens or secrets.
 Primary-email selection uses the shared authorized transaction boundary and locks
 linked credential records against concurrent changes. Only a verified address
 currently attached to the account may be selected. Reads and primary selection
-work with Meteor stopped. Provider authentication and email delivery/verification
-still use their existing authentication owners; verified link publication is native. Unlinking and
+work with Meteor stopped. Provider sign-in and email delivery still use their
+existing owners; email-code verification for linking and link publication are native. Unlinking and
 login-permission changes are native authorized transactions: they require account
 ownership, retain at least one login method, and reject login through credentials
 shared with another account. Concurrent native edits serialize through the account
@@ -1534,13 +1534,15 @@ unlinking through browser RPC, including last-login and foreign-credential rejec
 
 ### Native credential linking
 
-Email code consumption and OAuth/SAML provider validation still run through the
-existing authentication handlers. They now return an account-bound verified
-credential over the private bridge; they do not modify account links. Rust consumes
+OAuth/SAML provider validation still runs through the existing authentication
+handlers. They return an account-bound verified credential over the private
+bridge; they do not modify account links. Email-code verification for account
+linking is native. Rust consumes
 that response directly, reauthorizes the current session, and publishes the link
 in one Mongo transaction. No browser RPC accepts a raw credential ID as proof.
 Temporary provider login tokens are still revoked by the authentication exchange.
-A lost response requires fresh verification; verification or linking is never replayed.
+A lost provider-verification response requires fresh verification; operations are
+never automatically replayed.
 
 The transaction preserves shared credentials as non-login credentials, rejects
 credentials used by another nonempty account, and retires eligible unused accounts
@@ -1551,8 +1553,16 @@ credential non-login and durable in the same transaction. Native credential writ
 share a credential lock; legacy main-shell linking and Powerbox still use their
 existing implementation and are separate migration work.
 
-The installed recovery test verifies a real email code through browser RPC, rejects
-invalid/replayed codes, then unlinks natively. Provider tests separately verify the
+The installed recovery test verifies a real email code through browser RPC with
+Meteor stopped, rejects invalid/replayed codes, then unlinks natively. Provider tests separately verify the
 OAuth/SAML private handoff and confirm it does not publish an account link. Mongo
 tests cover account binding, duplicates, shared credentials, unused-account
 retirement, and demo policy/conversion.
+
+Email linking consumes the existing `sha-256` code digest with its existing one-hour
+expiry and publishes the credential link in one authorized Mongo transaction. It
+respects the email-login setting and serializes against disabling it. A failed
+link rolls back code consumption; a committed link consumes the code exactly once,
+including concurrent attempts from separate sessions. Other issued codes remain
+valid. The code itself is never stored or logged. Sending email, unauthenticated
+email sign-in, and Powerbox email verification still use their existing owners.

@@ -79,6 +79,17 @@ impl Session {
             }
         }
     }
+    pub async fn verify_email_credential(
+        &self,
+        email: &str,
+        code: &str,
+        allow_login: bool,
+    ) -> Result<crate::read_model::AccountSettings, Error> {
+        match &self.repository {
+            Some(repo)=>Ok(repo.verify_email_credential(&self.token,email,code,allow_login).await?),
+            None=>self.read("accountSettings",json!({"operation":"verifyEmail","data":{"email":email,"code":code,"allowLogin":allow_login}})).await,
+        }
+    }
     pub async fn account_operation(&self, operation: &str, data: Value) -> Result<Value, Error> {
         let result = self
             .call(

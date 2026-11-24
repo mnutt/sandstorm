@@ -390,7 +390,7 @@ async function nativeCredentialLink(directory,page,grainId) {
     await mongo(directory,`const account=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
       if(account.loginCredentials.some(c=>c.id==='native-link-email')) throw new Error('Unlink was not persisted');
       if(db.users.findOne({_id:'native-link-email'}).services.email.tokens.length) throw new Error('Email code was not consumed');`);
-    console.log('Verified native email linking: real one-use code verification, transactional link, replay rejection and unlink through browser RPC');
+    console.log('Verified Meteor stopped: native one-use email code verification, transactional link, replay rejection and unlink through browser RPC');
   } finally {
     await mongo(directory,`db.users.deleteOne({_id:'native-link-email'});db.settings.deleteOne({_id:'emailToken'});`);
     if(saved) await mongo(directory,`db.settings.insertOne(${JSON.stringify(saved)});`);
@@ -406,6 +406,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   await page.locator('#rename-grain-title').fill('Native rename with Meteor stopped');
   process.kill(pid, 'SIGSTOP');
   try {
+    await nativeCredentialLink(directory,page,grainId);
     await page.getByRole('dialog').getByRole('button', {name:'Save title', exact:true}).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await mongo(directory, `if(db.grains.findOne({_id:${JSON.stringify(grainId)}}).title !== 'Native rename with Meteor stopped') throw new Error('Rename did not persist');`);
@@ -785,7 +786,6 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await app().waitFor({timeout:30000});
     console.log('Verified native Restart app: new supervisor and working app iframe');
     await nativeRestores(directory, page, context, grainId);
-    await nativeCredentialLink(directory,page,grainId);
     await withoutMeteor(directory, page, context, grainId, login);
   } catch (error) {
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));
