@@ -229,6 +229,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         package_uploads,
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
         auth: auth::Auth {
+            allow_dev_accounts: std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref()
+                == Ok("true"),
             file_jobs: Default::default(),
             backend: std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
                 .map(|path| backend::Backend::new(path.into())),

@@ -1566,3 +1566,19 @@ link rolls back code consumption; a committed link consumes the code exactly onc
 including concurrent attempts from separate sessions. Other issued codes remain
 valid. The code itself is never stored or logged. Sending email, unauthenticated
 email sign-in, and Powerbox email verification still use their existing owners.
+
+### Native login-method discovery
+
+`GET /auth/options` reads enabled providers directly from Mongo and returns only
+boolean method flags. It works without a login session or a running Meteor process.
+Account settings use the same configuration projection. Each request sees current
+settings; failures do not fall back to the Meteor bridge. The response is marked
+`no-store` and retains the existing secure, HttpOnly, SameSite flow cookie.
+
+The `devAccounts` setting overrides the bundled `ALLOW_DEV_ACCOUNTS` default,
+including an explicit false override. The monitor passes that default as
+`RUST_SHELL_ALLOW_DEV_ACCOUNTS` (also available to standalone development runs).
+Removing the setting restores the configured default. Advertising a method does
+not authorize sign-in: the authentication handlers still enforce their own policy.
+The installed recovery gate checks anonymous discovery and changed settings with
+Meteor stopped; Mongo tests check parity with private account settings.

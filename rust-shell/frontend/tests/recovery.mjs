@@ -397,6 +397,32 @@ async function nativeCredentialLink(directory,page,grainId) {
   }
 }
 
+async function nativeLoginOptions(directory,context) {
+  const ids=['devAccounts','emailToken','ldap','github','google','oidc','saml'];
+  const saved=await mongoValue(directory,`db.settings.find({_id:{$in:${JSON.stringify(ids)}}}).toArray()`);
+  const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
+  try {
+    await mongo(directory,`db.settings.deleteMany({_id:{$in:${JSON.stringify(ids)}}});`);
+    const response=await anonymous.request.get(origin+'/auth/options');
+    assert.equal(response.status(),200);
+    assert.equal(response.headers()['cache-control'],'no-store');
+    assert.deepEqual(await response.json(),{email:false,dev:true,ldap:false,github:false,google:false,oidc:false,saml:false});
+    const flow=(await anonymous.cookies()).find(cookie=>cookie.name==='__Host-sandstorm-rust-flow');
+    assert.ok(flow && flow.secure && flow.httpOnly && flow.sameSite==='Lax');
+    assert.match(flow.value,/^[a-f0-9]{64}$/);
+    assert.ok(!(await anonymous.cookies()).some(cookie=>cookie.name==='__Host-sandstorm-rust-session'));
+    await mongo(directory,`db.settings.insertMany(${JSON.stringify(ids)}.map(id=>({_id:id,value:id!=='devAccounts',private:'not-public'})));`);
+    const changed=await anonymous.request.get(origin+'/auth/options');
+    assert.deepEqual(await changed.json(),{email:true,dev:false,ldap:true,github:true,google:true,oidc:true,saml:true});
+    assert.equal((await anonymous.cookies()).find(cookie=>cookie.name===flow.name).value,flow.value);
+    console.log('Verified Meteor stopped: anonymous native login options, bundled dev-account fallback, live overrides and private flow cookie');
+  } finally {
+    await anonymous.close();
+    await mongo(directory,`db.settings.deleteMany({_id:{$in:${JSON.stringify(ids)}}});`);
+    if(saved.length) await mongo(directory,`db.settings.insertMany(${JSON.stringify(saved)});`);
+  }
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
@@ -406,6 +432,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   await page.locator('#rename-grain-title').fill('Native rename with Meteor stopped');
   process.kill(pid, 'SIGSTOP');
   try {
+    await nativeLoginOptions(directory,context);
     await nativeCredentialLink(directory,page,grainId);
     await page.getByRole('dialog').getByRole('button', {name:'Save title', exact:true}).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);

@@ -18,6 +18,7 @@ pub struct Auth {
     pub repository: Option<std::sync::Arc<crate::repository::Repository>>,
     pub bridge: Option<Bridge>,
     pub main_url: String,
+    pub allow_dev_accounts: bool,
     pub main_origin: String,
 }
 
@@ -99,15 +100,35 @@ pub async fn options(State(state): State<AppState>, headers: HeaderMap) -> Respo
         Ok(value) => value,
         Err(status) => return status.into_response(),
     };
-    match bridge
-        .call(
-            "nativeAuth",
-            json!({"operation":"options","data":{},"flow":flow}),
-        )
-        .await
-    {
+    let options = match &state.auth.repository {
+        Some(repo) => repo
+            .login_options(state.auth.allow_dev_accounts)
+            .await
+            .map_err(Into::into),
+        None => match bridge
+            .call(
+                "nativeAuth",
+                json!({"operation":"options","data":{},"flow":flow}),
+            )
+            .await
+        {
+            Ok(value) => {
+                serde_json::from_value::<crate::read_model::LoginOptions>(value).map_err(|_| {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "Invalid sign-in options response.".into(),
+                    )
+                })
+            }
+            Err(error) => Err(error),
+        },
+    };
+    match options {
         Ok(value) => {
             let mut response = Json(value).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             set_cookie(&mut response, FLOW, &flow, 600);
             response
         }

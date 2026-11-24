@@ -62,27 +62,14 @@ impl Repository {
         user: &Document,
         tx: &mut ClientSession,
     ) -> Result<AccountSettings, Error> {
-        let settings = self.db.collection::<Document>("settings");
-        let mut cursor = settings.find(doc! {"_id":{"$in":["emailToken","github","google","oidc","saml","ldapEmailField"]}})
-            .session(&mut *tx).await.map_err(storage_error("account.settings"))?;
-        let mut values = Document::new();
-        while let Some(setting) = cursor
-            .next(&mut *tx)
-            .await
-            .transpose()
-            .map_err(storage_error("account.settings"))?
-        {
-            if let (Ok(key), Some(value)) = (setting.get_str("_id"), setting.get("value")) {
-                values.insert(key, value.clone());
-            }
-        }
-        let enabled = |key| values.get_bool(key).unwrap_or(false);
+        let settings = self.authentication_settings(tx, false).await?;
+        let options = &settings.options;
         let mut result = AccountSettings {
-            email_enabled: enabled("emailToken"),
-            github_enabled: enabled("github"),
-            google_enabled: enabled("google"),
-            oidc_enabled: enabled("oidc"),
-            saml_enabled: enabled("saml"),
+            email_enabled: options.email,
+            github_enabled: options.github,
+            google_enabled: options.google,
+            oidc_enabled: options.oidc,
+            saml_enabled: options.saml,
             ..Default::default()
         };
         let login = credential_ids(user, "loginCredentials");
@@ -109,10 +96,7 @@ impl Repository {
             let Some(credential) = credentials.remove(&id) else {
                 continue;
             };
-            for email in verified_emails(
-                &credential,
-                values.get_str("ldapEmailField").unwrap_or("mail"),
-            ) {
+            for email in verified_emails(&credential, &settings.ldap_email_field) {
                 if !result.emails.iter().any(|row| row.email == email) {
                     result.emails.push(AccountEmail {
                         primary: email == string(user, "primaryEmail"),

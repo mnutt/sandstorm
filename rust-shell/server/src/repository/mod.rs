@@ -35,6 +35,7 @@ mod notification_details;
 mod notifications;
 pub use notifications::Dismissal;
 mod account_settings;
+mod authentication_settings;
 mod credential_linking;
 mod email_credentials;
 mod presentation;
