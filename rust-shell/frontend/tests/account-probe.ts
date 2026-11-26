@@ -72,7 +72,7 @@ export async function sendEmail(email:string) {
   } finally {account.client.close();conn.shutdown();}
 }
 
-export async function githubAttempt(operation: 'start' | 'finish' | 'cancel', request = '') {
+export async function oauthAttempt(operation: 'start' | 'finish' | 'cancel', request = '', provider: 'github' | 'google' = 'github') {
   const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
   await new Promise<void>((resolve, reject) => {
     socket.onopen = () => resolve(); socket.onerror = () => reject(new Error('connect'));
@@ -81,9 +81,9 @@ export async function githubAttempt(operation: 'start' | 'finish' | 'cancel', re
   conn.onError = () => {};
   const account = conn.bootstrap(Shell).account().getAccount();
   try {
-    const call = operation === 'start' ? account.startOAuth(p => {p.provider = OAuthProvider.GITHUB;})
-      : operation === 'finish' ? account.finishOAuth(p => {p.provider = OAuthProvider.GITHUB; p.request = request;})
-      : account.cancelOAuth(p => {p.provider = OAuthProvider.GITHUB; p.request = request;});
+    const call = operation === 'start' ? account.startOAuth(p => {p.provider = provider === 'google' ? OAuthProvider.GOOGLE : OAuthProvider.GITHUB;})
+      : operation === 'finish' ? account.finishOAuth(p => {p.provider = provider === 'google' ? OAuthProvider.GOOGLE : OAuthProvider.GITHUB; p.request = request;})
+      : account.cancelOAuth(p => {p.provider = provider === 'google' ? OAuthProvider.GOOGLE : OAuthProvider.GITHUB; p.request = request;});
     const result = (await call.promise()).result;
     return result._isValue ? {ok:true, request:result.value.authorization.request} : {ok:false};
   } catch (error) { throw new Error(String(error)); }

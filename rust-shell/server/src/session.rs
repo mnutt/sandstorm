@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Session {
-    pub github: crate::github::Github,
+    pub github: crate::oauth::Service,
+    pub google: crate::oauth::Service,
     pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
@@ -114,47 +115,49 @@ impl Session {
             None=>self.read("accountSettings",json!({"operation":"verifyEmail","data":{"email":email,"code":code,"allowLogin":allow_login}})).await,
         }
     }
-    pub async fn account_operation(&self, operation: &str, data: Value) -> Result<Value, Error> {
-        if let Some(repo) = self
-            .repository
-            .as_ref()
-            .filter(|_| data["provider"] == "github")
-        {
-            self.info().await?;
-            let binding = format!("link:{}", self.token);
-            let request = data["request"].as_str().unwrap_or("");
-            let authorization = match operation {
-                "oauthStart" => self.github.start(repo, &binding).await?,
-                "oauthCancel" => {
-                    self.github.cancel(&binding, request);
-                    json!({})
+    pub async fn authorize_account(
+        &self,
+        provider: crate::oauth::Provider,
+        action: crate::oauth::Action<'_>,
+    ) -> Result<crate::oauth::AccountAuthorization, Error> {
+        use crate::oauth::{AccountAuthorization, Action, Authorization, Completion, Provider};
+        let repo = self.repository.as_ref().ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Account storage unavailable.".into(),
+        ))?;
+        self.info().await?;
+        let service = match provider {
+            Provider::Github => &self.github,
+            Provider::Google => &self.google,
+        };
+        let binding = format!("link:{}", self.token);
+        let authorization = match action {
+            Action::Start => Some(service.start(repo, &binding).await?),
+            Action::Cancel(request) => {
+                service.cancel(&binding, request);
+                None
+            }
+            Action::Finish(request) => match service.finish(repo, &binding, request).await? {
+                Completion::Pending => Some(Authorization {
+                    request: request.into(),
+                    pending: true,
+                    ..Default::default()
+                }),
+                Completion::Verified(identity) => {
+                    return Ok(AccountAuthorization {
+                        settings: repo.link_oauth_credential(&self.token, &identity).await?,
+                        authorization: None,
+                    })
                 }
-                "oauthFinish" => match self.github.finish(repo, &binding, request).await? {
-                    crate::github::Completion::Pending => json!({"pending":true,"request":request}),
-                    crate::github::Completion::Verified(identity) => {
-                        return serde_json::to_value(
-                            repo.link_github_credential(&self.token, &identity).await?,
-                        )
-                        .map_err(|_| {
-                            (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "Could not encode account settings.".into(),
-                            )
-                        })
-                    }
-                },
-                _ => return Err((StatusCode::BAD_REQUEST, "Invalid GitHub operation.".into())),
-            };
-            let mut value = serde_json::to_value(self.account_settings().await?).map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not encode account settings.".into(),
-                )
-            })?;
-            value["authorization"] = authorization;
-            return Ok(value);
-        }
+            },
+        };
+        Ok(AccountAuthorization {
+            settings: self.account_settings().await?,
+            authorization,
+        })
+    }
 
+    pub async fn account_operation(&self, operation: &str, data: Value) -> Result<Value, Error> {
         let result = self
             .call(
                 "accountSettings",
