@@ -15,6 +15,7 @@ const FLOW: &str = "__Host-sandstorm-rust-flow";
 pub struct Auth {
     pub github: crate::oauth::Service,
     pub google: crate::oauth::Service,
+    pub oidc: crate::oauth::Service,
     pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
@@ -72,6 +73,7 @@ pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     Some(Session {
         github: auth.github.clone(),
         google: auth.google.clone(),
+        oidc: auth.oidc.clone(),
         origin: auth.origin.clone(),
         file_jobs: auth.file_jobs.clone(),
         backend: auth.backend.clone(),
@@ -317,6 +319,7 @@ async fn native_oauth(
     let service = match crate::oauth::Provider::parse(&data.provider) {
         Some(crate::oauth::Provider::Github) => &auth.github,
         Some(crate::oauth::Provider::Google) => &auth.google,
+        Some(crate::oauth::Provider::Oidc) => &auth.oidc,
         None => return Err((StatusCode::BAD_REQUEST, "Invalid provider.".into())),
     };
     let binding = format!("login:{flow}");
@@ -368,6 +371,7 @@ pub async fn oauth_callback(
     let service = match crate::oauth::Provider::parse(&provider) {
         Some(crate::oauth::Provider::Github) => &state.auth.github,
         Some(crate::oauth::Provider::Google) => &state.auth.google,
+        Some(crate::oauth::Provider::Oidc) => &state.auth.oidc,
         None => return StatusCode::NOT_FOUND.into_response(),
     };
     match service.callback(repo, &query.state, code).await {

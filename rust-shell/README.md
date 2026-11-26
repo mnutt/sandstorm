@@ -430,8 +430,8 @@ arrays to reject concurrent changes. Email codes are consumed atomically and
 checked for expiry at consumption, using the same stored code format as the Meteor UI.
 
 `/login` offers enabled development accounts, email codes, LDAP, GitHub, Google, OpenID Connect, and SAML.
-Email, development-account, GitHub, and Google sign-in run directly in Rust and Mongo. For LDAP,
-OIDC OAuth, and SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
+Email, development-account, GitHub, Google, and OIDC sign-in run directly in Rust and Mongo.
+For LDAP and SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
 through a secret-protected loopback upgrade listener into Meteor’s existing DDP
 handler. This avoids dependence on public DNS or gateway redirects. Existing login validators, organization checks,
 account creation, and login-token ownership for those providers remain in Meteor. Rust receives the
@@ -453,9 +453,9 @@ retain Meteor's handler. The callback retains the OAuth secret on the server and
 redirects its popup to `/oauth-complete`. The opener polls for completion; secrets
 never pass through postMessage, query strings, or localStorage. Cancellation and
 completion consume the request. Provider configuration is reused without changing
-provider callback registration. OIDC shares Meteor's authorization URL builder,
-including the configured issuer endpoint, client authentication, and requested
-scopes. Its popup destination is server-selected; HTTP endpoints remain supported
+provider callback registration. OIDC builds authorization URLs directly in Rust
+from the administrator-configured discovery metadata, client authentication, and
+requested scopes. Its popup destination is server-selected; HTTP endpoints remain supported
 for providers configured that way in Meteor. An explicit main-shell sign-in link
 remains available for reusing an existing session. Email sign-in messages now link directly to the Rust sign-in page;
 the code can be entered directly in the native form.
@@ -1325,7 +1325,7 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | Fixture notifications | Connection-local memory; no account authority | Rust fixture service | Browser/Rust tests; stop Rust |
 | C++ fixture capabilities | In-memory counters/streams; optional local socket | Separate C++ fixture; Rust owns connections | Three-language integration tests; unset fixture socket |
 | Real notifications | Account-scoped Mongo records | Rust reads, details, read markers and ordinary/update dismissal; ongoing capabilities retain their existing owner | Mongo and installed recovery with Meteor stopped |
-| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions; OIDC/SAML verification retains Meteor ownership | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
+| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions; SAML verification retains Meteor ownership | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
 | Packages | Verified C++ packages and Mongo metadata | Rust installer, maintenance and collector; C++ verification/unpacking | Native install, maintenance and restart recovery tests |
 | Sharing and Powerbox | Existing permission and capability authority | Existing shell/backend | Dedicated bridge/browser tests; full legacy baseline remains separate |
 | HTTPS and certificate renewal | Native private TLS key source; existing issuance/renewal | Shared gateway TLS context; Mongo change stream | Installed gateway restart, rotation, removal/restoration with Meteor suspended |
@@ -1522,7 +1522,7 @@ fallback. It never exposes provider tokens or secrets.
 Primary-email selection uses the shared authorized transaction boundary and locks
 linked credential records against concurrent changes. Only a verified address
 currently attached to the account may be selected. Reads and primary selection
-work with Meteor stopped. OIDC, SAML and directory sign-in still use their existing owners; email-code verification for linking and link publication are native. Unlinking and
+work with Meteor stopped. SAML and directory sign-in still use their existing owners; email-code verification for linking and link publication are native. Unlinking and
 login-permission changes are native authorized transactions: they require account
 ownership, retain at least one login method, and reject login through credentials
 shared with another account. Concurrent native edits serialize through the account
@@ -1534,9 +1534,9 @@ unlinking through browser RPC, including last-login and foreign-credential rejec
 
 ### Native credential linking
 
-OIDC and SAML provider validation still runs through the existing authentication
+SAML provider validation still runs through the existing authentication
 handlers. Those handlers return an account-bound verified credential over the private
-bridge; they do not modify account links. GitHub, Google and email-code verification run
+bridge; they do not modify account links. GitHub, Google, OIDC and email-code verification run
 directly in Rust. Rust reauthorizes the current session and publishes each verified
 link in one Mongo transaction. No browser RPC accepts a raw credential ID as proof.
 Temporary provider login tokens are still revoked by the authentication exchange.
@@ -1623,7 +1623,7 @@ Email links carry their code in the fragment and require an explicit Sign in
 click. The HTTP endpoint retains the same-origin and private flow-cookie checks.
 When LDAP quota lookup is configured, that separate directory adapter still runs
 before the sign-in response; ordinary email sign-in works with Meteor stopped.
-OIDC, SAML, LDAP, and Powerbox verification remain separate migration work.
+SAML, LDAP, and Powerbox verification remain separate migration work.
 
 Mongo tests cover new/existing account selection, preinstalled actions,
 non-login credentials, suspension, organization policy, disabled email login,
@@ -1669,7 +1669,7 @@ rather than downloading the provider avatar.
 Disposable Mongo tests exercise local GitHub and Google providers through token exchange, identity
 lookup, account reuse and linking. Installed recovery tests pause Meteor and exercise the
 original callback URL, cancellation, denial, replay and provider disablement without
-contacting either provider. OIDC, SAML, LDAP and Powerbox provider verification remain
+contacting either provider. SAML, LDAP and Powerbox provider verification remain
 separate migration work.
 
 Google uses the stable provider ID to reopen accounts even when email changes. Native
@@ -1689,3 +1689,35 @@ not require a Meteor bridge for native providers (except the separately configur
 LDAP quota integration). Neither native provider falls back to Meteor on failure.
 Mongo tests also cover changed Google emails, refresh-token retention, verified-email
 flags, and hosted-domain admission, including rejection of email-suffix impersonation.
+
+### Native OpenID Connect authentication
+
+OIDC sign-in and account linking run in Rust with `openidconnect` 4.1.0. Provider
+metadata comes directly from the configured Mongo service record; configuring and
+discovering a provider remains an administrator workflow. No running Meteor service
+is needed to start or finish authentication. The gateway routes `rust_oidc_` states
+at the existing `/_oauth/oidc` callback directly to Rust.
+
+The flow supports `client_secret_basic`, `client_secret_post`, and public clients
+(`none`), configured scopes plus the required `openid` scope, PKCE S256, and a fresh
+nonce. Token verification checks the signature against current JWKS, issuer,
+audience, expiry, nonce, authorized party, and access-token hash when supplied.
+User-info must have the same subject as the verified ID token. Multiple audiences
+require this client's authorized-party claim. JWKS are fetched for each exchange,
+so key rotation does not depend on restarting Rust. Requests do not follow redirects
+or retry a code exchange. HTTP providers remain supported when the administrator
+explicitly configures an HTTP issuer; HTTPS issuers cannot downgrade endpoints.
+
+Existing provider account IDs and profiles are retained. Native verification binds
+each credential to its issuer/subject pair, backed by a unique partial index; future
+logins use that pair even if a provider changes its optional ID alias. A conflicting
+binding is rejected. Refresh tokens survive grants that omit a replacement. OIDC
+email addresses retain the existing configured-provider trust policy.
+
+Disposable tests use locally signed RSA tokens, both rotated and deliberately
+incorrect signing keys, all three client-authentication methods, issuer/audience/
+nonce/expiry/authorized-party failures, access-token substitution, user-info subject
+mismatch, missing ID tokens, and redirect rejection. The installed recovery gate
+completes signed OIDC sign-in and account linking through the original callback URL
+with Meteor paused, then proves that the provider reopens the linked existing account.
+The checked-in PEM keys are public test fixtures, never used by the application.

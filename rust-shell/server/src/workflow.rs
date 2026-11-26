@@ -104,13 +104,6 @@ fn installation(
     out.set_older_grains(value.older_grains);
     Ok(())
 }
-fn oauth_provider(provider: api::OAuthProvider) -> &'static str {
-    match provider {
-        api::OAuthProvider::Github => "github",
-        api::OAuthProvider::Google => "google",
-        api::OAuthProvider::Oidc => "oidc",
-    }
-}
 fn account(value: &Value, mut out: api::account_state::Builder<'_>) -> capnp::Result<()> {
     let state: crate::read_model::AccountSettings = serde_json::from_value(value.clone())
         .map_err(|_| capnp::Error::failed("Invalid account settings response.".into()))?;
@@ -420,13 +413,16 @@ impl Account {
         provider: api::OAuthProvider,
         action: crate::oauth::Action<'_>,
     ) -> Result<crate::oauth::AccountAuthorization, crate::application_error::Error> {
-        let name = oauth_provider(provider);
-        if let Some(provider) =
-            crate::oauth::Provider::parse(name).filter(|_| self.0.repository.is_some())
-        {
+        let provider = match provider {
+            api::OAuthProvider::Github => crate::oauth::Provider::Github,
+            api::OAuthProvider::Google => crate::oauth::Provider::Google,
+            api::OAuthProvider::Oidc => crate::oauth::Provider::Oidc,
+        };
+        if self.0.repository.is_some() {
             return self.0.authorize_account(provider, action).await;
         }
-        // Only the unmigrated OIDC provider and standalone test adapter use JSON.
+        // Only the standalone test adapter uses JSON for OAuth.
+        let name = provider.name();
         let (operation, data) = match action {
             crate::oauth::Action::Start => ("oauthStart", json!({"provider":name})),
             crate::oauth::Action::Finish(request) => {

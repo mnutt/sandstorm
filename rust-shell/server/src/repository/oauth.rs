@@ -34,7 +34,49 @@ impl Repository {
             .ok_or(Error::Invalid("OAuth provider is not configured."))?;
         let client_id = string(&config, "clientId");
         let secret = string(&config, "secret");
-        if client_id.is_empty() || secret.is_empty() {
+        let oidc = if provider == Provider::Oidc {
+            let invalid = || Error::Invalid("OpenID Connect is not configured correctly.");
+            let metadata = serde_json::from_value(
+                serde_json::to_value(config.get_document("issuer").map_err(|_| invalid())?)
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())?;
+            let authentication = match config
+                .get_str("clientAuthMethod")
+                .unwrap_or("client_secret_basic")
+            {
+                "client_secret_basic" => crate::oidc::ClientAuthentication::Basic,
+                "client_secret_post" => crate::oidc::ClientAuthentication::Post,
+                "none" => crate::oidc::ClientAuthentication::None,
+                _ => return Err(invalid()),
+            };
+            let mut scopes = match config.get("requestPermissions") {
+                Some(mongodb::bson::Bson::Array(values)) => values
+                    .iter()
+                    .map(|value| value.as_str().map(str::to_owned).ok_or_else(invalid))
+                    .collect::<Result<Vec<_>, _>>()?,
+                None => vec!["openid".into(), "profile".into(), "email".into()],
+                _ => return Err(invalid()),
+            };
+            if !scopes.iter().any(|scope| scope == "openid") {
+                scopes.insert(0, "openid".into());
+            }
+            let oidc = crate::oidc::Configuration {
+                metadata,
+                authentication,
+                scopes,
+            };
+            oidc.validate().map_err(|_| invalid())?;
+            Some(oidc)
+        } else {
+            None
+        };
+        if client_id.is_empty()
+            || (secret.is_empty()
+                && !oidc
+                    .as_ref()
+                    .is_some_and(|o| o.authentication == crate::oidc::ClientAuthentication::None))
+        {
             return Err(Error::Invalid("OAuth provider is not configured."));
         }
         let parameters = if provider == Provider::Google {
@@ -71,6 +113,7 @@ impl Repository {
             client_id,
             secret,
             parameters,
+            oidc,
         })
     }
     pub(super) async fn oauth_credential(
@@ -81,6 +124,7 @@ impl Repository {
         match identity {
             Verified::Github(identity) => self.github_credential(tx, identity).await,
             Verified::Google(identity) => self.google_credential(tx, identity).await,
+            Verified::Oidc(identity) => self.oidc_credential(tx, identity).await,
         }
     }
     pub(super) async fn publish_oauth_credential(
