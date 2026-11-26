@@ -176,7 +176,7 @@ pub async fn native_login(
     }
     let result = if let Some(repo) = &state.auth.repository {
         match input.operation.as_str() {
-            "sendEmail" | "email" => native_email(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await,
+            "sendEmail" | "email" | "dev" => native_sign_in(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await,
             _ => bridge.call("nativeAuth",json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":cookie(&headers,SESSION)})).await,
         }
     } else {
@@ -199,7 +199,7 @@ pub async fn native_login(
     }
 }
 
-async fn native_email(
+async fn native_sign_in(
     auth: &Auth,
     repo: std::sync::Arc<crate::repository::Repository>,
     input: &NativeLogin,
@@ -216,6 +216,11 @@ async fn native_email(
         email: String,
         code: String,
     }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Development {
+        name: String,
+    }
     let invalid = |_| (StatusCode::BAD_REQUEST, "Invalid sign-in request.".into());
     if input.operation == "sendEmail" {
         let data: Send = serde_json::from_value(input.data.clone()).map_err(invalid)?;
@@ -231,10 +236,15 @@ async fn native_email(
             })??;
         return Ok(json!({"sent":true}));
     }
-    let data: Login = serde_json::from_value(input.data.clone()).map_err(invalid)?;
-    let login = repo
-        .login_with_email(&data.email, &data.code, previous.as_deref())
-        .await?;
+    let login = if input.operation == "dev" {
+        let data: Development = serde_json::from_value(input.data.clone()).map_err(invalid)?;
+        repo.login_with_dev_account(&data.name, auth.allow_dev_accounts, previous.as_deref())
+            .await?
+    } else {
+        let data: Login = serde_json::from_value(input.data.clone()).map_err(invalid)?;
+        repo.login_with_email(&data.email, &data.code, previous.as_deref())
+            .await?
+    };
     // LDAP quota refresh still belongs to its directory adapter. It is not an
     // authentication fallback, and is required only when configured.
     if login.refresh_quota {

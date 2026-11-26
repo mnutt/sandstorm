@@ -430,7 +430,7 @@ arrays to reject concurrent changes. Email codes are consumed atomically and
 checked for expiry at consumption, using the same stored code format as the Meteor UI.
 
 `/login` offers enabled development accounts, email codes, LDAP, GitHub, Google, OpenID Connect, and SAML.
-Email sign-in runs directly in Rust and Mongo. For development accounts, LDAP,
+Email and development-account sign-in run directly in Rust and Mongo. For LDAP,
 OAuth, and SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
 through a secret-protected loopback upgrade listener into Meteor’s existing DDP
 handler. This avoids dependence on public DNS or gateway redirects. Existing login validators, organization checks,
@@ -1624,11 +1624,32 @@ Email links carry their code in the fragment and require an explicit Sign in
 click. The HTTP endpoint retains the same-origin and private flow-cookie checks.
 When LDAP quota lookup is configured, that separate directory adapter still runs
 before the sign-in response; ordinary email sign-in works with Meteor stopped.
-Provider OAuth/SAML, LDAP, development-account sign-in, and Powerbox verification
-remain separate migration work.
+Provider OAuth/SAML, LDAP, and Powerbox verification remain separate migration work.
 
 Mongo tests cover new/existing account selection, preinstalled actions,
 non-login credentials, suspension, organization policy, disabled email login,
 expired codes, previous-session replacement, and concurrent redemption. Installed
 browser tests cover native SMTP sign-in for existing and new accounts with Meteor
 stopped, CSRF admission, explicit confirmation, and replay rejection.
+
+### Native development-account sign-in
+
+The Rust login endpoint now handles Alice, Bob, Carol, and Dave directly. Their
+credential names remain `Alice Dev Admin`, `Bob Dev User`, `Carol Dev User`, and
+`Dave Dev User`; existing credentials and their linked accounts are reused.
+Only a newly created Alice credential receives the initial admin flag. Logging
+in never restores removed privileges or replaces an existing account profile.
+New accounts inherit the credential's signup flags and dev profile defaults.
+
+An explicit `devAccounts` setting overrides the bundled default. Invalid names
+and caller-supplied privilege fields are rejected. Credential lookup/creation,
+organization and suspension checks, account selection/creation, and linked-session
+publication share the same transaction used by email sign-in. Credentials that
+cannot log in do not produce a replacement account. Previous Rust sessions are
+revoked atomically, and no failed transaction is automatically replayed.
+
+The installed recovery suite signs into the original Alice account and checks
+that its grain is still visible with Meteor stopped, then exercises the other
+named accounts, settings overrides, forged privilege fields, and previous-session
+revocation. Mongo tests additionally cover profile/privilege preservation,
+suspension, non-login credentials, organization policy, and concurrent logins.

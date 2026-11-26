@@ -34,7 +34,7 @@ function authEndpoint() {
 const enabled = name => !!Accounts.loginServices[name]?.isEnabled();
 const fail = message => { throw new Meteor.Error(400, message); };
 export async function rustNativeAuth(operation, input, flow, signal) {
-  const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request'],dev:["name"],ldap:["username","password"]};
+  const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request'],ldap:["username","password"]};
   if (!Object.hasOwn(fields,operation) || !input || typeof input !== "object" || Array.isArray(input) ||
       Object.keys(input).some(key=>!fields[operation].includes(key)) || fields[operation].some(key=>typeof input[key] !== "string" || !input[key])) fail("Invalid sign-in request.");
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
@@ -88,13 +88,6 @@ async function loginThroughMeteor(operation,input,link,provider,signal) {
       const identity = await Meteor.users.findOneAsync({_id:credential.id,['services.'+provider]:{$exists:true}},{fields:{_id:1}});
       if (!identity) throw new Meteor.Error(403,'Expected a '+(provider === 'saml' ? 'SAML' : oauthProvider(provider).label)+' credential.');
       if (link) { check(); await link(credential.id,check); return {linked:true}; }
-    } else if (operation === "dev") {
-      // These names are credential identifiers, not just display labels.
-      // Match the legacy devLoginForm exactly to reopen existing accounts.
-      const names = {Alice:"Alice Dev Admin",Bob:"Bob Dev User",Carol:"Carol Dev User",Dave:"Dave Dev User"};
-      if (!Object.hasOwn(names,input.name)) fail("Choose a listed development account.");
-      credential = await call("createDevAccount",names[input.name],input.name === "Alice");
-
     } else {
       credential = await call("login",{ldap:true,username:input.username,ldapPass:input.password});
     }
