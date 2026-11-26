@@ -501,6 +501,67 @@ async function nativeLoginOptions(directory,context) {
   }
 }
 
+async function nativeGithubLogin(directory, context, page) {
+  const saved = await mongoValue(directory, 'db.settings.findOne({_id:"github"})');
+  const configs = await mongoValue(directory, 'db.meteor_accounts_loginServiceConfiguration.find({service:"github"}).toArray()');
+  const browser = await context.browser().newContext({ignoreHTTPSErrors:true});
+  const stranger = await context.browser().newContext({ignoreHTTPSErrors:true});
+  const post = (client, operation, request) => client.request.post(origin+'/auth/native', {
+    headers:{Origin:origin}, data:{operation, data:{provider:'github', ...(request ? {request} : {})}},
+  });
+  const callback = (request, extra) => browser.request.get(mainOrigin+'/_oauth/github?'+new URLSearchParams({state:request,...extra}), {maxRedirects:0});
+  try {
+    await mongo(directory, `db.settings.updateOne({_id:"github"},{$set:{value:true}},{upsert:true});
+      db.meteor_accounts_loginServiceConfiguration.deleteMany({service:"github"});
+      db.meteor_accounts_loginServiceConfiguration.insertOne({service:"github",clientId:"native-test",secret:"private-test-secret"});`);
+    await browser.request.get(origin+'/auth/options');
+    await stranger.request.get(origin+'/auth/options');
+    const start = async () => {
+      const response = await post(browser,'oauthStart');
+      assert.equal(response.status(),200);
+      const value = await response.json();
+      const url = new URL(value.url);
+      assert.equal(url.origin,'https://github.com');
+      assert.equal(url.searchParams.get('redirect_uri'),mainOrigin+'/_oauth/github');
+      assert.equal(url.searchParams.get('code_challenge_method'),'S256');
+      assert.equal(url.searchParams.get('scope'),'user:email');
+      assert.equal(url.searchParams.get('state'),value.request);
+      assert.ok(!JSON.stringify(value).includes('private-test-secret'));
+      return value.request;
+    };
+    const canceled = await start();
+    assert.equal((await post(stranger,'oauthFinish',canceled)).status(),403);
+    assert.equal((await post(browser,'oauthCancel',canceled)).status(),200);
+    assert.equal((await callback(canceled,{code:'must-not-exchange'})).status(),410);
+    const denied = await start();
+    const response = await callback(denied,{error:'access_denied'});
+    assert.equal(response.status(),303);
+    assert.equal(response.headers().location,origin+'/oauth-complete');
+    assert.equal((await post(browser,'oauthFinish',denied)).status(),424);
+    assert.equal((await callback(denied,{error:'access_denied'})).status(),410);
+    await serveProbe(page,'./account-probe.ts','github-probe.js');
+    const linked = await page.evaluate(async () => (await import('/github-probe.js')).githubAttempt('start'));
+    assert.equal(linked.ok,true);
+    assert.equal((await post(browser,'oauthFinish',linked.request)).status(),403,'Login cannot consume account-link attempt');
+    assert.equal((await callback(linked.request,{error:'access_denied'})).status(),303);
+    const linkResult = await page.evaluate(async request => (await import('/github-probe.js')).githubAttempt('finish',request),linked.request);
+    assert.equal(linkResult.ok,false);
+    const linkCanceled = await page.evaluate(async () => (await import('/github-probe.js')).githubAttempt('start'));
+    assert.equal((await page.evaluate(async request => (await import('/github-probe.js')).githubAttempt('cancel',request),linkCanceled.request)).ok,true);
+    assert.equal((await callback(linkCanceled.request,{code:'must-not-exchange'})).status(),410);
+    const disabled = await start();
+    await mongo(directory,'db.settings.updateOne({_id:"github"},{$set:{value:false}});');
+    assert.equal((await post(browser,'oauthFinish',disabled)).status(),400);
+    assert.equal((await callback(disabled,{code:'must-not-exchange'})).status(),410);
+    console.log('Verified Meteor stopped: native GitHub start, PKCE, original callback gateway routing, browser binding, cancellation, denial, replay and provider disablement');
+  } finally {
+    await browser.close(); await stranger.close();
+    await mongo(directory,'db.settings.deleteOne({_id:"github"}); db.meteor_accounts_loginServiceConfiguration.deleteMany({service:"github"});');
+    if(saved) await mongo(directory,`db.settings.insertOne(${JSON.stringify(saved)});`);
+    if(configs.length) await mongo(directory,`db.meteor_accounts_loginServiceConfiguration.insertMany(${JSON.stringify(configs)});`);
+  }
+}
+
 async function nativeDevLogin(directory, context, grainId) {
   const saved=await mongoValue(directory,'db.settings.findOne({_id:"devAccounts"})');
   const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
@@ -556,6 +617,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   try {
     await nativeLoginOptions(directory,context);
     await nativeDevLogin(directory,context,grainId);
+    await nativeGithubLogin(directory,context,page);
     await nativeCredentialLink(directory,page,grainId);
     await nativeEmailDelivery(directory,page,context,grainId);
     await page.getByRole('dialog').getByRole('button', {name:'Save title', exact:true}).click();

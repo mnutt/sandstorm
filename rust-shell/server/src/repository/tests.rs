@@ -129,6 +129,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
     let session = crate::session::Session {
+        github: crate::github::Github::new("https://main.test"),
         origin: "https://example.test".into(),
         file_jobs: Default::default(),
         backend: None,
@@ -353,6 +354,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_email_delivery(&repo, &session).await;
     exercise_email_login(&repo).await;
     exercise_dev_login(&repo).await;
+    exercise_github_login(&repo, &session).await;
     exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
@@ -4308,4 +4310,282 @@ async fn exercise_dev_login(repo: &Repository) {
     if !saved.is_empty() {
         settings.insert_many(saved).await.unwrap();
     }
+}
+
+async fn exercise_github_login(repo: &Repository, session: &crate::session::Session) {
+    use crate::github::{Completion, Github};
+    use axum::{
+        extract::Form,
+        http::HeaderMap,
+        routing::{get, post},
+        Json, Router,
+    };
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let root = repo.authorize(&session.token).await.unwrap();
+    repo.db
+        .collection::<Document>("users")
+        .update_one(
+            doc! {"_id":&root.account_id},
+            doc! {"$addToSet":{"loginCredentials":{"id":"github-test-existing-login"}}},
+        )
+        .await
+        .unwrap();
+    let settings = repo.db.collection::<Document>("settings");
+    let configs = repo
+        .db
+        .collection::<Document>("meteor_accounts_loginServiceConfiguration");
+    let ids = [
+        "github",
+        "organizationSettings",
+        "organizationMembership",
+        "preinstalledApps",
+        "quotaLdapAttribute",
+    ];
+    let saved: Vec<Document> = settings
+        .find(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    let saved_config = configs.find_one(doc! {"service":"github"}).await.unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    configs
+        .delete_many(doc! {"service":"github"})
+        .await
+        .unwrap();
+    settings
+        .insert_one(doc! {"_id":"github","value":true})
+        .await
+        .unwrap();
+    configs
+        .insert_one(doc! {"service":"github","clientId":"test-client","secret":"test-secret"})
+        .await
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let challenge = Arc::new(std::sync::Mutex::new(String::new()));
+    let expected_challenge = challenge.clone();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let provider_entered = entered.clone();
+    let provider_release = release.clone();
+    let router=Router::new().route("/token",post(move |Form(form):Form<std::collections::HashMap<String,String>>| {
+        let counter=counter.clone();let challenge=expected_challenge.clone();
+        let entered=provider_entered.clone();let release=provider_release.clone();async move {
+            counter.fetch_add(1,Ordering::SeqCst);
+            assert_eq!(form["client_id"],"test-client");assert_eq!(form["client_secret"],"test-secret");
+            if form["code"] == "delayed-code" {entered.notify_one();release.notified().await;}
+            else {assert_eq!(form["code"],"test-code");}
+            assert_eq!(form["redirect_uri"],"https://main.test/_oauth/github");
+            assert_eq!(URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())),*challenge.lock().unwrap());
+            Json(serde_json::json!({"access_token":"test-access-token","token_type":"bearer"}))
+        }
+    })).route("/user",get(|headers:HeaderMap|async move {
+        assert_eq!(headers["authorization"],"Bearer test-access-token");
+        Json(serde_json::json!({"id":82901,"login":"native-github","name":"GitHub Person","email":"public@example.test","avatar_url":null,"company":null,"blog":null,"location":null,"bio":null}))
+    })).route("/user/emails",get(||async {Json(serde_json::json!([
+        {"email":"verified@example.test","verified":true,"primary":true},
+        {"email":"unverified@example.test","verified":false,"primary":false}
+    ]))}));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let github = Github::test_provider(&base);
+    let start = github.start(repo, "login:owner").await.unwrap();
+    let key = start["request"].as_str().unwrap();
+    let url = reqwest::Url::parse(start["url"].as_str().unwrap()).unwrap();
+    let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(params["scope"], "user:email");
+    assert_eq!(params["state"], key);
+    assert_eq!(params["code_challenge_method"], "S256");
+    *challenge.lock().unwrap() = params["code_challenge"].clone();
+    assert!(matches!(
+        github.finish(repo, "login:owner", key).await.unwrap(),
+        Completion::Pending
+    ));
+    assert!(github.finish(repo, "login:other", key).await.is_err());
+    github.cancel("login:other", key);
+    let (a, b) = tokio::join!(
+        github.callback(repo, key, Some("test-code")),
+        github.callback(repo, key, Some("test-code"))
+    );
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let Completion::Verified(identity) = github.finish(repo, "login:owner", key).await.unwrap()
+    else {
+        panic!("missing identity")
+    };
+    assert!(github.finish(repo, "login:owner", key).await.is_err());
+    assert!(github.callback(repo, key, Some("test-code")).await.is_err());
+    let login = repo.login_with_github(&identity, None).await.unwrap();
+    let account = repo.authorize(&login.token).await.unwrap();
+    assert_eq!(account.name, "GitHub Person");
+    assert!(!account.user.contains_key("isAdmin"));
+    assert!(!account.user.contains_key("signupKey"));
+    let credential = hash("github:82901");
+    let view = repo.account_settings(&login.token).await.unwrap();
+    assert!(view
+        .emails
+        .iter()
+        .any(|e| e.email == "verified@example.test" && e.verified));
+    assert!(!view
+        .emails
+        .iter()
+        .any(|e| e.email == "unverified@example.test" && e.verified));
+    assert!(!view
+        .emails
+        .iter()
+        .any(|e| e.email == "public@example.test" && e.verified));
+    let repeated = repo
+        .login_with_github(&identity, Some(&login.token))
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.authorize(&repeated.token).await.unwrap().account_id,
+        account.account_id
+    );
+    assert!(repo.session(&login.token).await.is_err());
+    let linked = repo
+        .link_github_credential(&session.token, &identity)
+        .await
+        .unwrap();
+    assert!(linked
+        .credentials
+        .iter()
+        .any(|c| c.id == credential && c.login));
+    assert!(repo.session(&repeated.token).await.is_err());
+    let reopened = repo.login_with_github(&identity, None).await.unwrap();
+    assert_eq!(
+        repo.session(&reopened.token).await.unwrap().account.key,
+        repo.session(&session.token).await.unwrap().account.key
+    );
+    repo.change_credential(
+        &session.token,
+        &credential,
+        crate::domain::CredentialChange::SetLoginAllowed(false),
+    )
+    .await
+    .unwrap();
+    assert!(repo.login_with_github(&identity, None).await.is_err());
+    repo.change_credential(
+        &session.token,
+        &credential,
+        crate::domain::CredentialChange::Unlink,
+    )
+    .await
+    .unwrap();
+    for mode in ["cancel", "expire", "deny", "disable", "rotate"] {
+        let start = github.start(repo, "owner").await.unwrap();
+        let key = start["request"].as_str().unwrap();
+        match mode {
+            "cancel" => github.cancel("owner", key),
+            "expire" => github.expire_for_test(key),
+            "deny" => github.callback(repo, key, None).await.unwrap(),
+            "disable" => {
+                settings
+                    .update_one(doc! {"_id":"github"}, doc! {"$set":{"value":false}})
+                    .await
+                    .unwrap();
+            }
+            "rotate" => {
+                configs
+                    .update_one(
+                        doc! {"service":"github"},
+                        doc! {"$set":{"secret":"changed"}},
+                    )
+                    .await
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert!(github.finish(repo, "owner", key).await.is_err());
+        settings
+            .update_one(doc! {"_id":"github"}, doc! {"$set":{"value":true}})
+            .await
+            .unwrap();
+        configs
+            .update_one(
+                doc! {"service":"github"},
+                doc! {"$set":{"secret":"test-secret"}},
+            )
+            .await
+            .unwrap();
+        assert!(github.callback(repo, key, Some("test-code")).await.is_err());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let delayed = github.start(repo, "owner").await.unwrap();
+    let key = delayed["request"].as_str().unwrap();
+    let url = reqwest::Url::parse(delayed["url"].as_str().unwrap()).unwrap();
+    *challenge.lock().unwrap() = url
+        .query_pairs()
+        .find(|(k, _)| k == "code_challenge")
+        .unwrap()
+        .1
+        .into_owned();
+    let (callback, ()) = tokio::join!(github.callback(repo, key, Some("delayed-code")), async {
+        entered.notified().await;
+        github.cancel("owner", key);
+        release.notify_one();
+    });
+    assert!(
+        callback.is_err(),
+        "Cancellation must discard an in-flight result"
+    );
+    assert!(github.finish(repo, "owner", key).await.is_err());
+    let restarted = Github::test_provider(&base);
+    assert!(restarted
+        .callback(repo, key, Some("test-code"))
+        .await
+        .is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    settings
+        .update_one(doc! {"_id":"github"}, doc! {"$set":{"value":false}})
+        .await
+        .unwrap();
+    assert!(repo.login_with_github(&identity, None).await.is_err());
+    assert!(repo
+        .link_github_credential(&session.token, &identity)
+        .await
+        .is_err());
+    repo.db
+        .collection::<Document>("users")
+        .delete_one(doc! {"_id":credential})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("userActions")
+        .delete_many(doc! {"userId":&account.account_id})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("rustShellLinkedSessions")
+        .delete_many(doc! {"$or":[{"accountId":&account.account_id},{"_id":hash(&reopened.token)}]})
+        .await
+        .unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    if !saved.is_empty() {
+        settings.insert_many(saved).await.unwrap();
+    }
+    configs
+        .delete_many(doc! {"service":"github"})
+        .await
+        .unwrap();
+    if let Some(config) = saved_config {
+        configs.insert_one(config).await.unwrap();
+    }
+    repo.db.collection::<Document>("users").update_one(doc!{"_id":&root.account_id},doc!{"$set":{"loginCredentials":root.user.get_array("loginCredentials").unwrap().clone(),"nonloginCredentials":root.user.get_array("nonloginCredentials").cloned().unwrap_or_default()}}).await.unwrap();
+    server.abort();
 }

@@ -13,6 +13,7 @@ const FLOW: &str = "__Host-sandstorm-rust-flow";
 
 #[derive(Clone)]
 pub struct Auth {
+    pub github: crate::github::Github,
     pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
@@ -68,6 +69,7 @@ pub fn error((status, message): crate::application_error::Error) -> Response {
 
 pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     Some(Session {
+        github: auth.github.clone(),
         origin: auth.origin.clone(),
         file_jobs: auth.file_jobs.clone(),
         backend: auth.backend.clone(),
@@ -176,6 +178,7 @@ pub async fn native_login(
     }
     let result = if let Some(repo) = &state.auth.repository {
         match input.operation.as_str() {
+            "oauthStart" | "oauthFinish" | "oauthCancel" if input.data["provider"] == "github" => native_github(&state.auth,repo,&input,&flow,cookie(&headers,SESSION)).await,
             "sendEmail" | "email" | "dev" => native_sign_in(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await,
             _ => bridge.call("nativeAuth",json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":cookie(&headers,SESSION)})).await,
         }
@@ -260,6 +263,85 @@ async fn native_sign_in(
         }
     }
     Ok(json!({"token":login.token}))
+}
+
+async fn native_github(
+    auth: &Auth,
+    repo: &crate::repository::Repository,
+    input: &NativeLogin,
+    flow: &str,
+    previous: Option<String>,
+) -> Result<serde_json::Value, crate::application_error::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        provider: String,
+        request: Option<String>,
+    }
+    let data: Input = serde_json::from_value(input.data.clone())
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid GitHub request.".into()))?;
+    if data.provider != "github" {
+        return Err((StatusCode::BAD_REQUEST, "Invalid provider.".into()));
+    }
+    let binding = format!("login:{flow}");
+    if input.operation == "oauthStart" {
+        return auth.github.start(repo, &binding).await;
+    }
+    let request = data
+        .request
+        .ok_or((StatusCode::BAD_REQUEST, "Missing GitHub request.".into()))?;
+    if input.operation == "oauthCancel" {
+        auth.github.cancel(&binding, &request);
+        return Ok(json!({}));
+    }
+    match auth.github.finish(repo, &binding, &request).await? {
+        crate::github::Completion::Pending => Ok(json!({"pending":true})),
+        crate::github::Completion::Verified(identity) => {
+            let login = repo
+                .login_with_github(&identity, previous.as_deref())
+                .await?;
+            if login.refresh_quota {
+                if let Err(error) = auth
+                    .bridge
+                    .as_ref()
+                    .unwrap()
+                    .call("refreshLdapQuota", json!({"token":login.token}))
+                    .await
+                {
+                    repo.revoke(&login.token).await?;
+                    return Err(error);
+                }
+            }
+            Ok(json!({"token":login.token}))
+        }
+    }
+}
+#[derive(Deserialize)]
+pub struct GithubCallback {
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+}
+pub async fn github_callback(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<GithubCallback>,
+) -> Response {
+    let Some(repo) = &state.auth.repository else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let code = if query.error.is_some() {
+        None
+    } else {
+        query.code.as_deref()
+    };
+    match state.auth.github.callback(repo, &query.state, code).await {
+        Ok(()) => Redirect::to(&format!("{}/oauth-complete", state.origin)).into_response(),
+        Err(_) => (
+            StatusCode::GONE,
+            "Authorization ended. Close this window and start again.",
+        )
+            .into_response(),
+    }
 }
 
 pub async fn start(State(state): State<AppState>) -> Response {

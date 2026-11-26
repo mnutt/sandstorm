@@ -11,7 +11,7 @@ use mongodb::{
 };
 
 // Match the existing email credential's profile defaults, including vanity domains.
-fn filter_handle(value: &str) -> String {
+pub(super) fn filter_handle(value: &str) -> String {
     let mut out = String::new();
     let mut replacing = false;
     for c in value.to_lowercase().chars() {

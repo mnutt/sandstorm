@@ -1,5 +1,5 @@
 import { Conn } from 'capnp-es';
-import { Shell } from '../src/generated/shell';
+import { Shell, OAuthProvider } from '../src/generated/shell';
 import { WebSocketTransport } from '../src/lib/transport';
 
 export async function checkSettings(email: string) {
@@ -70,4 +70,22 @@ export async function sendEmail(email:string) {
   } catch (error) {
     return {sent:false,error:String(error)};
   } finally {account.client.close();conn.shutdown();}
+}
+
+export async function githubAttempt(operation: 'start' | 'finish' | 'cancel', request = '') {
+  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve(); socket.onerror = () => reject(new Error('connect'));
+  });
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  conn.onError = () => {};
+  const account = conn.bootstrap(Shell).account().getAccount();
+  try {
+    const call = operation === 'start' ? account.startOAuth(p => {p.provider = OAuthProvider.GITHUB;})
+      : operation === 'finish' ? account.finishOAuth(p => {p.provider = OAuthProvider.GITHUB; p.request = request;})
+      : account.cancelOAuth(p => {p.provider = OAuthProvider.GITHUB; p.request = request;});
+    const result = (await call.promise()).result;
+    return result._isValue ? {ok:true, request:result.value.authorization.request} : {ok:false};
+  } catch (error) { throw new Error(String(error)); }
+  finally {account.client.close(); conn.shutdown();}
 }

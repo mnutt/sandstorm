@@ -7,6 +7,7 @@ mod cleanup;
 mod dev;
 mod domain;
 mod file_jobs;
+mod github;
 mod grain;
 mod image;
 mod interop;
@@ -230,6 +231,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         package_uploads,
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
         auth: auth::Auth {
+            github: github::Github::new(&main_url),
             origin: origin.clone(),
             allow_dev_accounts: std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref()
                 == Ok("true"),
@@ -310,6 +312,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
         .route("/auth/native", post(auth::native_login))
+        .route("/_oauth/github", get(auth::github_callback))
         .route("/auth/start", get(auth::start))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
@@ -326,7 +329,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/rpc", get(upgrade))
         .route("/shared-rpc", get(upgrade_shared))
         .layer(axum::middleware::from_fn_with_state(state.clone(), |State(state): State<AppState>, request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
-            if request.headers().get(header::HOST).and_then(|v| v.to_str().ok()) != Some(state.host.as_str()) {
+            let host = request.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+            let callback = request.uri().path() == "/_oauth/github" &&
+                (format!("https://{host}") == state.auth.main_origin || format!("http://{host}") == state.auth.main_origin);
+            if host != state.host && !callback {
                 return StatusCode::FORBIDDEN.into_response();
             }
             next.run(request).await

@@ -430,8 +430,8 @@ arrays to reject concurrent changes. Email codes are consumed atomically and
 checked for expiry at consumption, using the same stored code format as the Meteor UI.
 
 `/login` offers enabled development accounts, email codes, LDAP, GitHub, Google, OpenID Connect, and SAML.
-Email and development-account sign-in run directly in Rust and Mongo. For LDAP,
-OAuth, and SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
+Email, development-account, and GitHub sign-in run directly in Rust and Mongo. For LDAP,
+Google/OIDC OAuth, and SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
 through a secret-protected loopback upgrade listener into Meteor’s existing DDP
 handler. This avoids dependence on public DNS or gateway redirects. Existing login validators, organization checks,
 account creation, and login-token ownership for those providers remain in Meteor. Rust receives the
@@ -1522,7 +1522,7 @@ fallback. It never exposes provider tokens or secrets.
 Primary-email selection uses the shared authorized transaction boundary and locks
 linked credential records against concurrent changes. Only a verified address
 currently attached to the account may be selected. Reads and primary selection
-work with Meteor stopped. OAuth/SAML and directory sign-in still use their existing owners; email-code verification for linking and link publication are native. Unlinking and
+work with Meteor stopped. Google/OIDC, SAML and directory sign-in still use their existing owners; email-code verification for linking and link publication are native. Unlinking and
 login-permission changes are native authorized transactions: they require account
 ownership, retain at least one login method, and reject login through credentials
 shared with another account. Concurrent native edits serialize through the account
@@ -1534,12 +1534,11 @@ unlinking through browser RPC, including last-login and foreign-credential rejec
 
 ### Native credential linking
 
-OAuth/SAML provider validation still runs through the existing authentication
-handlers. They return an account-bound verified credential over the private
-bridge; they do not modify account links. Email-code verification for account
-linking is native. Rust consumes
-that response directly, reauthorizes the current session, and publishes the link
-in one Mongo transaction. No browser RPC accepts a raw credential ID as proof.
+Google/OIDC and SAML provider validation still runs through the existing authentication
+handlers. Those handlers return an account-bound verified credential over the private
+bridge; they do not modify account links. GitHub and email-code verification run
+directly in Rust. Rust reauthorizes the current session and publishes each verified
+link in one Mongo transaction. No browser RPC accepts a raw credential ID as proof.
 Temporary provider login tokens are still revoked by the authentication exchange.
 A lost provider-verification response requires fresh verification; operations are
 never automatically replayed.
@@ -1624,7 +1623,7 @@ Email links carry their code in the fragment and require an explicit Sign in
 click. The HTTP endpoint retains the same-origin and private flow-cookie checks.
 When LDAP quota lookup is configured, that separate directory adapter still runs
 before the sign-in response; ordinary email sign-in works with Meteor stopped.
-Provider OAuth/SAML, LDAP, and Powerbox verification remain separate migration work.
+Google/OIDC, SAML, LDAP, and Powerbox verification remain separate migration work.
 
 Mongo tests cover new/existing account selection, preinstalled actions,
 non-login credentials, suspension, organization policy, disabled email login,
@@ -1653,3 +1652,21 @@ that its grain is still visible with Meteor stopped, then exercises the other
 named accounts, settings overrides, forged privilege fields, and previous-session
 revocation. Mongo tests additionally cover profile/privilege preservation,
 suspension, non-login credentials, organization policy, and concurrent logins.
+
+### Native GitHub authentication
+
+Rust owns GitHub sign-in and credential linking, using the existing service configuration
+and callback registration. The gateway sends `rust_github_` callback states directly to
+Rust at the main shell's `/_oauth/github` URL; other GitHub callbacks retain Meteor's handler.
+Attempts are browser/session-bound, single-use, expire after five minutes, and use PKCE S256.
+Token exchange and identity lookup run server-side without redirects or mutation retries.
+Only GitHub's verified email flags confer email verification. Account creation, existing
+account selection and credential linking use the shared Mongo transactions and policies.
+Existing profile pictures are preserved; new GitHub credentials currently use an identicon
+rather than downloading the provider avatar.
+
+Disposable Mongo tests exercise a local GitHub provider through token exchange, identity
+lookup, account reuse and linking. Installed recovery tests pause Meteor and exercise the
+original callback URL, cancellation, denial, replay and provider disablement without
+contacting GitHub. Google/OIDC, SAML, LDAP and Powerbox provider verification remain
+separate migration work.
