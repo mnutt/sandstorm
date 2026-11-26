@@ -5,7 +5,7 @@ import {promisify} from 'node:util';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {createHash, X509Certificate} from 'node:crypto';
+import {createHash, createPrivateKey, createPublicKey, sign, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
 import {gzipSync} from 'node:zlib';
 import {createServer} from 'node:http';
@@ -563,6 +563,90 @@ async function nativeOAuthLogin(directory, context, page, provider) {
   }
 }
 
+async function nativeOidcLogin(directory, context, page) {
+  const saved = await mongoValue(directory,'db.settings.findOne({_id:"oidc"})');
+  const configs = await mongoValue(directory,'db.meteor_accounts_loginServiceConfiguration.find({service:"oidc"}).toArray()');
+  const anonymous = await context.browser().newContext({ignoreHTTPSErrors:true});
+  const key = createPrivateKey(await readFile(new URL('../../server/tests/fixtures/oidc-test-key.pem',import.meta.url)));
+  const jwk = {...createPublicKey(key).export({format:'jwk'}),kid:'fixture',use:'sig',alg:'RS256'};
+  let issuer, nonce, challenge, exchanges = 0;
+  const errors = [];
+  const provider = createServer(async (request,response) => {
+    try {
+      let body;
+      if(request.url==='/keys') body={keys:[jwk]};
+      else if(request.url==='/token') {
+        const chunks=[];for await(const chunk of request) chunks.push(chunk);
+        const form=new URLSearchParams(Buffer.concat(chunks).toString());
+        assert.equal(request.headers.authorization,'Basic '+Buffer.from('native-test:private-test-secret').toString('base64'));
+        assert.equal(form.get('grant_type'),'authorization_code');
+        assert.equal(form.get('code'),'fixture-proof');
+        assert.equal(form.get('redirect_uri'),mainOrigin+'/_oauth/oidc');
+        assert.equal(createHash('sha256').update(form.get('code_verifier')).digest('base64url'),challenge);
+        const now=Math.floor(Date.now()/1000);
+        const header=Buffer.from(JSON.stringify({alg:'RS256',kid:'fixture'})).toString('base64url');
+        const claims=Buffer.from(JSON.stringify({iss:issuer,sub:'native-oidc-subject',aud:'native-test',exp:now+600,iat:now,nonce,
+          at_hash:createHash('sha256').update('native-access').digest().subarray(0,16).toString('base64url')})).toString('base64url');
+        const content=header+'.'+claims;
+        body={access_token:'native-access',token_type:'Bearer',expires_in:600,id_token:content+'.'+sign('RSA-SHA256',Buffer.from(content),key).toString('base64url')};
+        exchanges++;
+      } else if(request.url==='/userinfo') {
+        assert.equal(request.headers.authorization,'Bearer native-access');
+        body={sub:'native-oidc-subject',name:'Native OIDC Person',email:'native-oidc@example.test',preferred_username:'native-oidc'};
+      } else {response.writeHead(404);response.end();return;}
+      response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify(body));
+    } catch(error) {errors.push(String(error));response.writeHead(500);response.end();}
+  });
+  await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+  issuer='http://127.0.0.1:'+provider.address().port;
+  const post=(operation,request)=>anonymous.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation,data:{provider:'oidc',...(request?{request}:{})}}});
+  const callback=request=>anonymous.request.get(mainOrigin+'/_oauth/oidc?'+new URLSearchParams({state:request,code:'fixture-proof'}),{maxRedirects:0});
+  const prepare=value=>{
+    const url=new URL(value.url);assert.equal(url.origin,issuer);
+    assert.equal(url.searchParams.get('redirect_uri'),mainOrigin+'/_oauth/oidc');
+    assert.equal(url.searchParams.get('state'),value.request);
+    assert.equal(url.searchParams.get('code_challenge_method'),'S256');
+    nonce=url.searchParams.get('nonce');challenge=url.searchParams.get('code_challenge');assert.ok(nonce && challenge);
+  };
+  try {
+    const metadata={issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',userinfo_endpoint:issuer+'/userinfo',jwks_uri:issuer+'/keys',response_types_supported:['code'],subject_types_supported:['public'],id_token_signing_alg_values_supported:['RS256']};
+    await mongo(directory,`db.settings.updateOne({_id:'oidc'},{$set:{value:true}},{upsert:true});db.meteor_accounts_loginServiceConfiguration.deleteMany({service:'oidc'});
+      db.meteor_accounts_loginServiceConfiguration.insertOne({service:'oidc',clientId:'native-test',secret:'private-test-secret',issuer:${JSON.stringify(metadata)}});`);
+    await anonymous.request.get(origin+'/auth/options');
+    const start=await post('oauthStart');assert.equal(start.status(),200);const attempt=await start.json();prepare(attempt);
+    assert.equal((await callback(attempt.request)).status(),303);
+    const finish=await post('oauthFinish',attempt.request);assert.equal(finish.status(),200);assert.deepEqual(await finish.json(),{signedIn:true});
+    const account=(await (await anonymous.request.get(origin+'/auth/session')).json()).account;
+    assert.equal(account.name,'Native OIDC Person');
+    assert.equal((await callback(attempt.request)).status(),410);assert.equal(exchanges,1);
+    await serveProbe(page,'./account-probe.ts','oidc-probe.js');
+    const accountAttempt=(operation,request='')=>page.evaluate(async ({operation,request})=>(await import('/oidc-probe.js')).oauthAttempt(operation,request,'oidc'),{operation,request});
+    const link=await accountAttempt('start');assert.equal(link.ok,true);prepare(link);
+    assert.equal((await callback(link.request)).status(),303);
+    assert.equal((await accountAttempt('finish',link.request)).ok,true);
+    assert.equal((await anonymous.request.get(origin+'/auth/session')).status(),401,'Linking retires the unused new account and revokes its session');
+    await anonymous.request.get(origin+'/auth/options');
+    const reopen=await (await post('oauthStart')).json();prepare(reopen);assert.equal((await callback(reopen.request)).status(),303);
+    assert.equal((await post('oauthFinish',reopen.request)).status(),200);
+    const owner=(await (await context.request.get(origin+'/auth/session')).json()).account;
+    assert.equal((await (await anonymous.request.get(origin+'/auth/session')).json()).account.key,owner.key,'OIDC must reopen the linked existing account');
+    await anonymous.request.get(origin+'/auth/options');
+    const disabled=await (await post('oauthStart')).json();
+    await mongo(directory,"db.settings.updateOne({_id:'oidc'},{$set:{value:false}});");
+    assert.equal((await post('oauthFinish',disabled.request)).status(),400);
+    assert.equal((await callback(disabled.request)).status(),410);assert.equal(exchanges,3);assert.deepEqual(errors,[]);
+    console.log('Verified Meteor stopped: signed OIDC login via original gateway callback, native cookie/session, one-use exchange, account-link RPC, existing-account reuse, and provider disablement');
+  } finally {
+    await anonymous.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
+    await anonymous.close();await new Promise(resolve=>provider.close(resolve));
+    await mongo(directory,`const credential=db.users.findOne({'services.oidc.subject':'native-oidc-subject'});
+      if(credential){db.users.updateMany({},{$pull:{loginCredentials:{id:credential._id},nonloginCredentials:{id:credential._id}}});db.users.deleteOne({_id:credential._id});}
+      db.settings.deleteOne({_id:'oidc'});db.meteor_accounts_loginServiceConfiguration.deleteMany({service:'oidc'});`);
+    if(saved) await mongo(directory,`db.settings.insertOne(${JSON.stringify(saved)});`);
+    if(configs.length) await mongo(directory,`db.meteor_accounts_loginServiceConfiguration.insertMany(${JSON.stringify(configs)});`);
+  }
+}
+
 async function nativeDevLogin(directory, context, grainId) {
   const saved=await mongoValue(directory,'db.settings.findOne({_id:"devAccounts"})');
   const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
@@ -623,6 +707,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await nativeLoginOptions(directory,context);
     await nativeDevLogin(directory,context,grainId);
     for (const provider of ['github','google']) await nativeOAuthLogin(directory,context,page,provider);
+    await nativeOidcLogin(directory,context,page);
     await nativeCredentialLink(directory,page,grainId);
     await nativeEmailDelivery(directory,page,context,grainId);
     await serveProbe(page,'./installation-probe.ts','installation-probe.js');
@@ -926,6 +1011,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     },{timeout:90000,intervals:[500,1000]}).toBe(200);
     await ready();
     page=await context.newPage();
+    // Login options are native and can be ready before the still-unmigrated
+    // grain opener. Wait for that owner before this suite opens its test grain.
+    await page.goto(mainOrigin);
+    await page.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
     await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});

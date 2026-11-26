@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub struct Session {
     pub github: crate::oauth::Service,
     pub google: crate::oauth::Service,
+    pub oidc: crate::oauth::Service,
     pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
@@ -129,6 +130,7 @@ impl Session {
         let service = match provider {
             Provider::Github => &self.github,
             Provider::Google => &self.google,
+            Provider::Oidc => &self.oidc,
         };
         let binding = format!("link:{}", self.token);
         let authorization = match action {

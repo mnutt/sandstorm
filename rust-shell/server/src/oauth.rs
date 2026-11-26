@@ -14,18 +14,21 @@ use std::{
 pub enum Provider {
     Github,
     Google,
+    Oidc,
 }
 impl Provider {
     pub fn name(self) -> &'static str {
         match self {
             Self::Github => "github",
             Self::Google => "google",
+            Self::Oidc => "oidc",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "github" => Some(Self::Github),
             "google" => Some(Self::Google),
+            "oidc" => Some(Self::Oidc),
             _ => None,
         }
     }
@@ -34,6 +37,7 @@ impl Provider {
 pub enum Verified {
     Github(crate::github::Verified),
     Google(crate::google::Verified),
+    Oidc(crate::oidc::Verified),
 }
 
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -42,6 +46,7 @@ pub struct Config {
     pub client_id: String,
     pub secret: String,
     pub parameters: std::collections::BTreeMap<String, String>,
+    pub oidc: Option<crate::oidc::Configuration>,
 }
 impl Config {
     fn fingerprint(&self) -> Vec<u8> {
@@ -59,6 +64,7 @@ struct Attempt {
     binding: String,
     expires: Instant,
     verifier: String,
+    nonce: String,
     callback: String,
     config: Vec<u8>,
     progress: Progress,
@@ -127,16 +133,19 @@ impl Service {
             authorize: match provider {
                 Provider::Github => "https://github.com/login/oauth/authorize",
                 Provider::Google => "https://accounts.google.com/o/oauth2/auth",
+                Provider::Oidc => "",
             }
             .into(),
             token: match provider {
                 Provider::Github => "https://github.com/login/oauth/access_token",
                 Provider::Google => "https://oauth2.googleapis.com/token",
+                Provider::Oidc => "",
             }
             .into(),
             api: match provider {
                 Provider::Github => "https://api.github.com",
                 Provider::Google => "https://www.googleapis.com/oauth2/v1",
+                Provider::Oidc => "",
             }
             .into(),
             callback: format!(
@@ -168,7 +177,20 @@ impl Service {
         let request = format!("rust_{}_{}", self.provider.name(), random()?);
         let verifier = random()?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let nonce = if self.provider == Provider::Oidc {
+            random()?
+        } else {
+            String::new()
+        };
         let mut parameters = config.parameters.clone();
+        let oidc = config.oidc.as_ref();
+        let oidc_scopes = oidc
+            .map(|config| config.scopes.join(" "))
+            .unwrap_or_default();
+        if self.provider == Provider::Oidc {
+            parameters.insert("response_type".into(), "code".into());
+            parameters.insert("nonce".into(), nonce.clone());
+        }
         if self.provider == Provider::Google {
             parameters.insert("response_type".into(), "code".into());
         }
@@ -180,6 +202,7 @@ impl Service {
                 match self.provider {
                     Provider::Github => "user:email",
                     Provider::Google => "email profile",
+                    Provider::Oidc => &oidc_scopes,
                 },
             ),
             ("state", request.as_str()),
@@ -188,14 +211,23 @@ impl Service {
         ] {
             parameters.insert(key.into(), value.into());
         }
-        let url = reqwest::Url::parse_with_params(&self.authorize, &parameters)
-            .map_err(|_| unavailable())?;
+        let endpoint = match oidc {
+            Some(oidc) => oidc.metadata.authorization_endpoint().url().as_str(),
+            None => &self.authorize,
+        };
+        let mut url = reqwest::Url::parse(endpoint).map_err(|_| unavailable())?;
+        let mut query: std::collections::BTreeMap<String, String> =
+            url.query_pairs().into_owned().collect();
+        query.extend(parameters);
+        url.set_query(None);
+        url.query_pairs_mut().extend_pairs(query);
         self.attempts.lock().unwrap().insert(
             request.clone(),
             Attempt {
                 binding: binding.into(),
                 expires: Instant::now() + LIFETIME,
                 verifier,
+                nonce,
                 callback: self.callback.clone(),
                 config: config.fingerprint(),
                 progress: Progress::Pending,
@@ -221,7 +253,7 @@ impl Service {
         state: &str,
         code: Option<&str>,
     ) -> Result<(), Error> {
-        let (verifier, callback, fingerprint, expires) = {
+        let (verifier, nonce, callback, fingerprint, expires) = {
             let mut attempts = self.attempts.lock().unwrap();
             let attempt = attempts
                 .get_mut(state)
@@ -230,6 +262,7 @@ impl Service {
             attempt.progress = Progress::Exchanging;
             (
                 std::mem::take(&mut attempt.verifier),
+                std::mem::take(&mut attempt.nonce),
                 attempt.callback.clone(),
                 attempt.config.clone(),
                 attempt.expires,
@@ -264,6 +297,11 @@ impl Service {
                 )
                 .await
                 .map(Verified::Google),
+                Provider::Oidc => {
+                    crate::oidc::exchange(&self.client, &config, &callback, &verifier, &nonce, code)
+                        .await
+                        .map(Verified::Oidc)
+                }
             }
         };
         let result = tokio::time::timeout_at(tokio::time::Instant::from_std(expires), exchange)

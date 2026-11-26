@@ -414,6 +414,10 @@ mod tests {
                         "https://main.test",
                         crate::oauth::Provider::Google,
                     ),
+                    oidc: crate::oauth::Service::new(
+                        "https://main.test",
+                        crate::oauth::Provider::Oidc,
+                    ),
                     origin: "https://example.test".into(),
                     file_jobs: Default::default(),
                     backend: None,
@@ -460,6 +464,10 @@ mod tests {
                     google: crate::oauth::Service::new(
                         "https://main.test",
                         crate::oauth::Provider::Google,
+                    ),
+                    oidc: crate::oauth::Service::new(
+                        "https://main.test",
+                        crate::oauth::Provider::Oidc,
                     ),
                     origin: "https://example.test".into(),
                     file_jobs: Default::default(),

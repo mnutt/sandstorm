@@ -43,6 +43,9 @@ mod github;
 mod google;
 mod login;
 mod oauth;
+mod oidc;
+#[cfg(test)]
+mod oidc_tests;
 mod presentation;
 mod profile;
 mod sessions;
@@ -214,6 +217,13 @@ impl Repository {
             .create_indexes(indexes)
             .await
             .map_err(storage_error("indexes.backups"))?;
+        // Existing credentials acquire this binding only after native verification.
+        // Unbound provider records are deliberately outside the unique index.
+        self.db.collection::<Document>("users").create_index(IndexModel::builder()
+            .keys(doc! {"services.oidc.issuer":1,"services.oidc.subject":1})
+            .options(IndexOptions::builder().name("rust_oidc_identity".to_owned()).unique(true)
+                .partial_filter_expression(doc! {"type":"credential","services.oidc.issuer":{"$type":"string"},"services.oidc.subject":{"$type":"string"}}).build())
+            .build()).await.map_err(storage_error("indexes.oidc_identity"))?;
         Ok(())
     }
 

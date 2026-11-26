@@ -17,6 +17,7 @@ mod mail;
 mod notification;
 mod oauth;
 mod observation;
+mod oidc;
 mod package_install;
 mod picture;
 mod powerbox;
@@ -235,6 +236,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth: auth::Auth {
             github: oauth::Service::new(&main_url, oauth::Provider::Github),
             google: oauth::Service::new(&main_url, oauth::Provider::Google),
+            oidc: oauth::Service::new(&main_url, oauth::Provider::Oidc),
             origin: origin.clone(),
             allow_dev_accounts: std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref()
                 == Ok("true"),
@@ -333,7 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/shared-rpc", get(upgrade_shared))
         .layer(axum::middleware::from_fn_with_state(state.clone(), |State(state): State<AppState>, request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
             let host = request.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-            let callback = matches!(request.uri().path(), "/_oauth/github" | "/_oauth/google") &&
+            let callback = matches!(request.uri().path(), "/_oauth/github" | "/_oauth/google" | "/_oauth/oidc") &&
                 (format!("https://{host}") == state.auth.main_origin || format!("http://{host}") == state.auth.main_origin);
             if host != state.host && !callback {
                 return StatusCode::FORBIDDEN.into_response();

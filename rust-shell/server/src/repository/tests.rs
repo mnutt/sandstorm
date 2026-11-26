@@ -131,6 +131,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     let session = crate::session::Session {
         github: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Github),
         google: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Google),
+        oidc: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Oidc),
         origin: "https://example.test".into(),
         file_jobs: Default::default(),
         backend: None,
@@ -357,6 +358,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_dev_login(&repo).await;
     exercise_oauth_login(&repo, &session, crate::oauth::Provider::Github).await;
     exercise_oauth_login(&repo, &session, crate::oauth::Provider::Google).await;
+    super::oidc_tests::exercise(&repo, &session).await;
     exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
