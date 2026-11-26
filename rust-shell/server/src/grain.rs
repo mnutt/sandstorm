@@ -406,7 +406,14 @@ mod tests {
                     axum::serve(listener, app).await.unwrap();
                 });
                 let scope = GrainScope::new(Session {
-                    github: crate::github::Github::new("https://main.test"),
+                    github: crate::oauth::Service::new(
+                        "https://main.test",
+                        crate::oauth::Provider::Github,
+                    ),
+                    google: crate::oauth::Service::new(
+                        "https://main.test",
+                        crate::oauth::Provider::Google,
+                    ),
                     origin: "https://example.test".into(),
                     file_jobs: Default::default(),
                     backend: None,
@@ -446,7 +453,14 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let scope = GrainScope::new(Session {
-                    github: crate::github::Github::new("https://main.test"),
+                    github: crate::oauth::Service::new(
+                        "https://main.test",
+                        crate::oauth::Provider::Github,
+                    ),
+                    google: crate::oauth::Service::new(
+                        "https://main.test",
+                        crate::oauth::Provider::Google,
+                    ),
                     origin: "https://example.test".into(),
                     file_jobs: Default::default(),
                     backend: None,

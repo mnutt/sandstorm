@@ -129,7 +129,8 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
     let session = crate::session::Session {
-        github: crate::github::Github::new("https://main.test"),
+        github: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Github),
+        google: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Google),
         origin: "https://example.test".into(),
         file_jobs: Default::default(),
         backend: None,
@@ -354,7 +355,8 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_email_delivery(&repo, &session).await;
     exercise_email_login(&repo).await;
     exercise_dev_login(&repo).await;
-    exercise_github_login(&repo, &session).await;
+    exercise_oauth_login(&repo, &session, crate::oauth::Provider::Github).await;
+    exercise_oauth_login(&repo, &session, crate::oauth::Provider::Google).await;
     exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
@@ -4312,8 +4314,13 @@ async fn exercise_dev_login(repo: &Repository) {
     }
 }
 
-async fn exercise_github_login(repo: &Repository, session: &crate::session::Session) {
-    use crate::github::{Completion, Github};
+async fn exercise_oauth_login(
+    repo: &Repository,
+    session: &crate::session::Session,
+    provider: crate::oauth::Provider,
+) {
+    use super::presentation::string;
+    use crate::oauth::{Completion, Provider, Service};
     use axum::{
         extract::Form,
         http::HeaderMap,
@@ -4339,7 +4346,7 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
         .db
         .collection::<Document>("meteor_accounts_loginServiceConfiguration");
     let ids = [
-        "github",
+        provider.name(),
         "organizationSettings",
         "organizationMembership",
         "preinstalledApps",
@@ -4352,21 +4359,24 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
         .try_collect()
         .await
         .unwrap();
-    let saved_config = configs.find_one(doc! {"service":"github"}).await.unwrap();
+    let saved_config = configs
+        .find_one(doc! {"service":provider.name()})
+        .await
+        .unwrap();
     settings
         .delete_many(doc! {"_id":{"$in":ids}})
         .await
         .unwrap();
     configs
-        .delete_many(doc! {"service":"github"})
+        .delete_many(doc! {"service":provider.name()})
         .await
         .unwrap();
     settings
-        .insert_one(doc! {"_id":"github","value":true})
+        .insert_one(doc! {"_id":provider.name(),"value":true})
         .await
         .unwrap();
     configs
-        .insert_one(doc! {"service":"github","clientId":"test-client","secret":"test-secret"})
+        .insert_one(doc! {"service":provider.name(),"clientId":"test-client","secret":"test-secret","loginUrlParameters":{"prompt":"select_account","hd":"example.test","state":"forged","code_challenge":"forged","response_type":"token"}})
         .await
         .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -4384,13 +4394,17 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
             assert_eq!(form["client_id"],"test-client");assert_eq!(form["client_secret"],"test-secret");
             if form["code"] == "delayed-code" {entered.notify_one();release.notified().await;}
             else {assert_eq!(form["code"],"test-code");}
-            assert_eq!(form["redirect_uri"],"https://main.test/_oauth/github");
+            assert_eq!(form["redirect_uri"],format!("https://main.test/_oauth/{}",provider.name()));
+            if provider == Provider::Google {assert_eq!(form["grant_type"],"authorization_code");}
             assert_eq!(URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())),*challenge.lock().unwrap());
-            Json(serde_json::json!({"access_token":"test-access-token","token_type":"bearer"}))
+            Json(serde_json::json!({"access_token":"test-access-token","token_type":"bearer","expires_in":3600,"scope":"email profile","refresh_token":"keep-refresh-token","id_token":"opaque-untrusted-id-token"}))
         }
     })).route("/user",get(|headers:HeaderMap|async move {
         assert_eq!(headers["authorization"],"Bearer test-access-token");
         Json(serde_json::json!({"id":82901,"login":"native-github","name":"GitHub Person","email":"public@example.test","avatar_url":null,"company":null,"blog":null,"location":null,"bio":null}))
+    })).route("/userinfo",get(|headers:HeaderMap|async move {
+        assert_eq!(headers["authorization"],"Bearer test-access-token");
+        Json(serde_json::json!({"id":"82901","name":"Google Person","email":"verified@example.test","verified_email":true,"hd":"example.test"}))
     })).route("/user/emails",get(||async {Json(serde_json::json!([
         {"email":"verified@example.test","verified":true,"primary":true},
         {"email":"unverified@example.test","verified":false,"primary":false}
@@ -4400,39 +4414,59 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    let github = Github::test_provider(&base);
-    let start = github.start(repo, "login:owner").await.unwrap();
-    let key = start["request"].as_str().unwrap();
-    let url = reqwest::Url::parse(start["url"].as_str().unwrap()).unwrap();
+    let oauth = Service::test_provider(&base, provider);
+    let start = oauth.start(repo, "login:owner").await.unwrap();
+    let key = start.request.as_str();
+    let url = reqwest::Url::parse(start.url.as_str()).unwrap();
     let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-    assert_eq!(params["scope"], "user:email");
+    assert_eq!(
+        params["scope"],
+        if provider == Provider::Github {
+            "user:email"
+        } else {
+            "email profile"
+        }
+    );
+    if provider == Provider::Google {
+        assert_eq!(params["response_type"], "code");
+        assert_eq!(params["prompt"], "select_account");
+        assert_eq!(params["hd"], "example.test");
+    }
+    assert_ne!(params["code_challenge"], "forged");
     assert_eq!(params["state"], key);
     assert_eq!(params["code_challenge_method"], "S256");
     *challenge.lock().unwrap() = params["code_challenge"].clone();
     assert!(matches!(
-        github.finish(repo, "login:owner", key).await.unwrap(),
+        oauth.finish(repo, "login:owner", key).await.unwrap(),
         Completion::Pending
     ));
-    assert!(github.finish(repo, "login:other", key).await.is_err());
-    github.cancel("login:other", key);
+    assert!(oauth.finish(repo, "login:other", key).await.is_err());
+    oauth.cancel("login:other", key);
     let (a, b) = tokio::join!(
-        github.callback(repo, key, Some("test-code")),
-        github.callback(repo, key, Some("test-code"))
+        oauth.callback(repo, key, Some("test-code")),
+        oauth.callback(repo, key, Some("test-code"))
     );
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let Completion::Verified(identity) = github.finish(repo, "login:owner", key).await.unwrap()
+    let Completion::Verified(identity) = oauth.finish(repo, "login:owner", key).await.unwrap()
     else {
         panic!("missing identity")
     };
-    assert!(github.finish(repo, "login:owner", key).await.is_err());
-    assert!(github.callback(repo, key, Some("test-code")).await.is_err());
-    let login = repo.login_with_github(&identity, None).await.unwrap();
+    assert!(oauth.finish(repo, "login:owner", key).await.is_err());
+    assert!(oauth.callback(repo, key, Some("test-code")).await.is_err());
+    let login = repo.login_with_oauth(&identity, None).await.unwrap();
     let account = repo.authorize(&login.token).await.unwrap();
-    assert_eq!(account.name, "GitHub Person");
+    assert_eq!(
+        account.name,
+        if provider == Provider::Github {
+            "GitHub Person"
+        } else {
+            "Google Person"
+        }
+    );
     assert!(!account.user.contains_key("isAdmin"));
     assert!(!account.user.contains_key("signupKey"));
-    let credential = hash("github:82901");
+    let credential = hash(&format!("{}:82901", provider.name()));
     let view = repo.account_settings(&login.token).await.unwrap();
     assert!(view
         .emails
@@ -4446,8 +4480,14 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
         .emails
         .iter()
         .any(|e| e.email == "public@example.test" && e.verified));
+    let mut identity = identity;
+    if let crate::oauth::Verified::Google(google) = &mut *identity {
+        google.refresh_token = None;
+        google.identity.email = "changed@example.test".into();
+        google.identity.verified_email = false;
+    }
     let repeated = repo
-        .login_with_github(&identity, Some(&login.token))
+        .login_with_oauth(&identity, Some(&login.token))
         .await
         .unwrap();
     assert_eq!(
@@ -4455,8 +4495,71 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
         account.account_id
     );
     assert!(repo.session(&login.token).await.is_err());
+    if provider == Provider::Google {
+        let stored = repo
+            .db
+            .collection::<Document>("users")
+            .find_one(doc! {"_id":&credential})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            string(&stored, "services.google.refreshToken"),
+            "keep-refresh-token"
+        );
+        assert_eq!(string(&stored, "services.google.id"), "82901");
+        assert_eq!(
+            string(&stored, "services.google.email"),
+            "changed@example.test"
+        );
+        assert_eq!(string(&stored, "services.google.hd"), "example.test");
+        assert!(!repo
+            .account_settings(&repeated.token)
+            .await
+            .unwrap()
+            .emails
+            .iter()
+            .any(|e| e.email == "changed@example.test" && e.verified));
+    }
+
+    if let crate::oauth::Verified::Google(google) = &*identity {
+        settings
+            .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
+            .await
+            .unwrap();
+        settings.insert_one(doc! {"_id":"organizationMembership","value":{"google":{"enabled":true,"domain":"example.test"}}}).await.unwrap();
+        let member = repo.login_with_oauth(&identity, None).await.unwrap();
+        repo.revoke(&member.token).await.unwrap();
+        let mut outsider = google.clone();
+        outsider.identity.hd = None;
+        outsider.identity.email = "pretend@example.test".into();
+        outsider.identity.verified_email = true;
+        assert!(
+            repo.login_with_oauth(&crate::oauth::Verified::Google(outsider.clone()), None)
+                .await
+                .is_err(),
+            "An email suffix must not replace Google's hosted domain"
+        );
+        outsider.identity.id = "new-outside-google".into();
+        assert!(repo
+            .login_with_oauth(&crate::oauth::Verified::Google(outsider), None)
+            .await
+            .is_err());
+        assert!(repo
+            .db
+            .collection::<Document>("users")
+            .find_one(doc! {"_id":hash("google:new-outside-google")})
+            .await
+            .unwrap()
+            .is_none());
+        settings
+            .delete_many(doc! {"_id":{"$in":["organizationSettings","organizationMembership"]}})
+            .await
+            .unwrap();
+    }
+
     let linked = repo
-        .link_github_credential(&session.token, &identity)
+        .link_oauth_credential(&session.token, &identity)
         .await
         .unwrap();
     assert!(linked
@@ -4464,7 +4567,7 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
         .iter()
         .any(|c| c.id == credential && c.login));
     assert!(repo.session(&repeated.token).await.is_err());
-    let reopened = repo.login_with_github(&identity, None).await.unwrap();
+    let reopened = repo.login_with_oauth(&identity, None).await.unwrap();
     assert_eq!(
         repo.session(&reopened.token).await.unwrap().account.key,
         repo.session(&session.token).await.unwrap().account.key
@@ -4476,7 +4579,7 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
     )
     .await
     .unwrap();
-    assert!(repo.login_with_github(&identity, None).await.is_err());
+    assert!(repo.login_with_oauth(&identity, None).await.is_err());
     repo.change_credential(
         &session.token,
         &credential,
@@ -4485,22 +4588,22 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
     .await
     .unwrap();
     for mode in ["cancel", "expire", "deny", "disable", "rotate"] {
-        let start = github.start(repo, "owner").await.unwrap();
-        let key = start["request"].as_str().unwrap();
+        let start = oauth.start(repo, "owner").await.unwrap();
+        let key = start.request.as_str();
         match mode {
-            "cancel" => github.cancel("owner", key),
-            "expire" => github.expire_for_test(key),
-            "deny" => github.callback(repo, key, None).await.unwrap(),
+            "cancel" => oauth.cancel("owner", key),
+            "expire" => oauth.expire_for_test(key),
+            "deny" => oauth.callback(repo, key, None).await.unwrap(),
             "disable" => {
                 settings
-                    .update_one(doc! {"_id":"github"}, doc! {"$set":{"value":false}})
+                    .update_one(doc! {"_id":provider.name()}, doc! {"$set":{"value":false}})
                     .await
                     .unwrap();
             }
             "rotate" => {
                 configs
                     .update_one(
-                        doc! {"service":"github"},
+                        doc! {"service":provider.name()},
                         doc! {"$set":{"secret":"changed"}},
                     )
                     .await
@@ -4508,53 +4611,53 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
             }
             _ => unreachable!(),
         }
-        assert!(github.finish(repo, "owner", key).await.is_err());
+        assert!(oauth.finish(repo, "owner", key).await.is_err());
         settings
-            .update_one(doc! {"_id":"github"}, doc! {"$set":{"value":true}})
+            .update_one(doc! {"_id":provider.name()}, doc! {"$set":{"value":true}})
             .await
             .unwrap();
         configs
             .update_one(
-                doc! {"service":"github"},
+                doc! {"service":provider.name()},
                 doc! {"$set":{"secret":"test-secret"}},
             )
             .await
             .unwrap();
-        assert!(github.callback(repo, key, Some("test-code")).await.is_err());
+        assert!(oauth.callback(repo, key, Some("test-code")).await.is_err());
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let delayed = github.start(repo, "owner").await.unwrap();
-    let key = delayed["request"].as_str().unwrap();
-    let url = reqwest::Url::parse(delayed["url"].as_str().unwrap()).unwrap();
+    let delayed = oauth.start(repo, "owner").await.unwrap();
+    let key = delayed.request.as_str();
+    let url = reqwest::Url::parse(delayed.url.as_str()).unwrap();
     *challenge.lock().unwrap() = url
         .query_pairs()
         .find(|(k, _)| k == "code_challenge")
         .unwrap()
         .1
         .into_owned();
-    let (callback, ()) = tokio::join!(github.callback(repo, key, Some("delayed-code")), async {
+    let (callback, ()) = tokio::join!(oauth.callback(repo, key, Some("delayed-code")), async {
         entered.notified().await;
-        github.cancel("owner", key);
+        oauth.cancel("owner", key);
         release.notify_one();
     });
     assert!(
         callback.is_err(),
         "Cancellation must discard an in-flight result"
     );
-    assert!(github.finish(repo, "owner", key).await.is_err());
-    let restarted = Github::test_provider(&base);
+    assert!(oauth.finish(repo, "owner", key).await.is_err());
+    let restarted = Service::test_provider(&base, provider);
     assert!(restarted
         .callback(repo, key, Some("test-code"))
         .await
         .is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     settings
-        .update_one(doc! {"_id":"github"}, doc! {"$set":{"value":false}})
+        .update_one(doc! {"_id":provider.name()}, doc! {"$set":{"value":false}})
         .await
         .unwrap();
-    assert!(repo.login_with_github(&identity, None).await.is_err());
+    assert!(repo.login_with_oauth(&identity, None).await.is_err());
     assert!(repo
-        .link_github_credential(&session.token, &identity)
+        .link_oauth_credential(&session.token, &identity)
         .await
         .is_err());
     repo.db
@@ -4580,7 +4683,7 @@ async fn exercise_github_login(repo: &Repository, session: &crate::session::Sess
         settings.insert_many(saved).await.unwrap();
     }
     configs
-        .delete_many(doc! {"service":"github"})
+        .delete_many(doc! {"service":provider.name()})
         .await
         .unwrap();
     if let Some(config) = saved_config {

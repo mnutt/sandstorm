@@ -13,7 +13,8 @@ const FLOW: &str = "__Host-sandstorm-rust-flow";
 
 #[derive(Clone)]
 pub struct Auth {
-    pub github: crate::github::Github,
+    pub github: crate::oauth::Service,
+    pub google: crate::oauth::Service,
     pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
@@ -70,6 +71,7 @@ pub fn error((status, message): crate::application_error::Error) -> Response {
 pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     Some(Session {
         github: auth.github.clone(),
+        google: auth.google.clone(),
         origin: auth.origin.clone(),
         file_jobs: auth.file_jobs.clone(),
         backend: auth.backend.clone(),
@@ -157,9 +159,6 @@ pub async fn native_login(
     let Some(flow) = cookie(&headers, FLOW) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let Some(bridge) = &state.auth.bridge else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
     if ![
         "sendEmail",
         "email",
@@ -178,12 +177,21 @@ pub async fn native_login(
     }
     let result = if let Some(repo) = &state.auth.repository {
         match input.operation.as_str() {
-            "oauthStart" | "oauthFinish" | "oauthCancel" if input.data["provider"] == "github" => native_github(&state.auth,repo,&input,&flow,cookie(&headers,SESSION)).await,
-            "sendEmail" | "email" | "dev" => native_sign_in(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await,
-            _ => bridge.call("nativeAuth",json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":cookie(&headers,SESSION)})).await,
+            "oauthStart" | "oauthFinish" | "oauthCancel"
+                if input.data["provider"]
+                    .as_str()
+                    .and_then(crate::oauth::Provider::parse)
+                    .is_some() =>
+            {
+                native_oauth(&state.auth, repo, &input, &flow, cookie(&headers, SESSION)).await
+            }
+            "sendEmail" | "email" | "dev" => {
+                native_sign_in(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await
+            }
+            _ => legacy_native_login(&state.auth, &input, &flow, cookie(&headers, SESSION)).await,
         }
     } else {
-        bridge.call("nativeAuth",json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":cookie(&headers,SESSION)})).await
+        legacy_native_login(&state.auth, &input, &flow, cookie(&headers, SESSION)).await
     };
     match result {
         Ok(value) => {
@@ -200,6 +208,37 @@ pub async fn native_login(
         }
         Err(err) => error(err),
     }
+}
+
+async fn legacy_native_login(
+    auth: &Auth,
+    input: &NativeLogin,
+    flow: &str,
+    previous: Option<String>,
+) -> Result<serde_json::Value, crate::application_error::Error> {
+    let bridge = auth.bridge.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Authentication provider unavailable.".into(),
+    ))?;
+    bridge
+        .call(
+            "nativeAuth",
+            json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":previous}),
+        )
+        .await
+}
+
+async fn refresh_login_quota(
+    auth: &Auth,
+    token: &str,
+) -> Result<serde_json::Value, crate::application_error::Error> {
+    let bridge = auth.bridge.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Directory quota service unavailable.".into(),
+    ))?;
+    bridge
+        .call("refreshLdapQuota", json!({"token":token}))
+        .await
 }
 
 async fn native_sign_in(
@@ -251,12 +290,7 @@ async fn native_sign_in(
     // LDAP quota refresh still belongs to its directory adapter. It is not an
     // authentication fallback, and is required only when configured.
     if login.refresh_quota {
-        let result = auth
-            .bridge
-            .as_ref()
-            .unwrap()
-            .call("refreshLdapQuota", json!({"token":login.token}))
-            .await;
+        let result = refresh_login_quota(auth, &login.token).await;
         if let Err(error) = result {
             repo.revoke(&login.token).await?;
             return Err(error);
@@ -265,7 +299,7 @@ async fn native_sign_in(
     Ok(json!({"token":login.token}))
 }
 
-async fn native_github(
+async fn native_oauth(
     auth: &Auth,
     repo: &crate::repository::Repository,
     input: &NativeLogin,
@@ -279,35 +313,31 @@ async fn native_github(
         request: Option<String>,
     }
     let data: Input = serde_json::from_value(input.data.clone())
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid GitHub request.".into()))?;
-    if data.provider != "github" {
-        return Err((StatusCode::BAD_REQUEST, "Invalid provider.".into()));
-    }
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid OAuth request.".into()))?;
+    let service = match crate::oauth::Provider::parse(&data.provider) {
+        Some(crate::oauth::Provider::Github) => &auth.github,
+        Some(crate::oauth::Provider::Google) => &auth.google,
+        None => return Err((StatusCode::BAD_REQUEST, "Invalid provider.".into())),
+    };
     let binding = format!("login:{flow}");
     if input.operation == "oauthStart" {
-        return auth.github.start(repo, &binding).await;
+        return Ok(json!(service.start(repo, &binding).await?));
     }
     let request = data
         .request
-        .ok_or((StatusCode::BAD_REQUEST, "Missing GitHub request.".into()))?;
+        .ok_or((StatusCode::BAD_REQUEST, "Missing OAuth request.".into()))?;
     if input.operation == "oauthCancel" {
-        auth.github.cancel(&binding, &request);
+        service.cancel(&binding, &request);
         return Ok(json!({}));
     }
-    match auth.github.finish(repo, &binding, &request).await? {
-        crate::github::Completion::Pending => Ok(json!({"pending":true})),
-        crate::github::Completion::Verified(identity) => {
+    match service.finish(repo, &binding, &request).await? {
+        crate::oauth::Completion::Pending => Ok(json!({"pending":true})),
+        crate::oauth::Completion::Verified(identity) => {
             let login = repo
-                .login_with_github(&identity, previous.as_deref())
+                .login_with_oauth(&identity, previous.as_deref())
                 .await?;
             if login.refresh_quota {
-                if let Err(error) = auth
-                    .bridge
-                    .as_ref()
-                    .unwrap()
-                    .call("refreshLdapQuota", json!({"token":login.token}))
-                    .await
-                {
+                if let Err(error) = refresh_login_quota(auth, &login.token).await {
                     repo.revoke(&login.token).await?;
                     return Err(error);
                 }
@@ -317,14 +347,15 @@ async fn native_github(
     }
 }
 #[derive(Deserialize)]
-pub struct GithubCallback {
+pub struct OAuthCallback {
     state: String,
     code: Option<String>,
     error: Option<String>,
 }
-pub async fn github_callback(
+pub async fn oauth_callback(
     State(state): State<AppState>,
-    axum::extract::Query(query): axum::extract::Query<GithubCallback>,
+    axum::extract::Path(provider): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<OAuthCallback>,
 ) -> Response {
     let Some(repo) = &state.auth.repository else {
         return StatusCode::NOT_FOUND.into_response();
@@ -334,7 +365,12 @@ pub async fn github_callback(
     } else {
         query.code.as_deref()
     };
-    match state.auth.github.callback(repo, &query.state, code).await {
+    let service = match crate::oauth::Provider::parse(&provider) {
+        Some(crate::oauth::Provider::Github) => &state.auth.github,
+        Some(crate::oauth::Provider::Google) => &state.auth.google,
+        None => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match service.callback(repo, &query.state, code).await {
         Ok(()) => Redirect::to(&format!("{}/oauth-complete", state.origin)).into_response(),
         Err(_) => (
             StatusCode::GONE,

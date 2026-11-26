@@ -17,7 +17,7 @@ use mongodb::{
 use sha2::{Digest, Sha256};
 
 enum LoginProof<'a> {
-    Github(&'a crate::github::Verified),
+    OAuth(&'a crate::oauth::Verified),
     Email {
         email: &'a str,
         code: &'a str,
@@ -38,12 +38,12 @@ fn secret() -> Result<String, Error> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Repository {
-    pub async fn login_with_github(
+    pub async fn login_with_oauth(
         &self,
-        identity: &crate::github::Verified,
+        identity: &crate::oauth::Verified,
         previous: Option<&str>,
     ) -> Result<LoginSession, Error> {
-        self.login_with_proof(LoginProof::Github(identity), previous)
+        self.login_with_proof(LoginProof::OAuth(identity), previous)
             .await
     }
     pub async fn login_with_email(
@@ -124,7 +124,7 @@ impl Repository {
     ) -> Result<bool, Error> {
         let settings = self.db.collection::<Document>("settings");
         let credential = match proof {
-            LoginProof::Github(identity) => self.github_credential(tx, identity).await?,
+            LoginProof::OAuth(identity) => self.oauth_credential(tx, identity).await?,
             LoginProof::Email { email, code } => {
                 self.email_login_credential(tx, email, code).await?
             }

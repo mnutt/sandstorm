@@ -379,9 +379,10 @@ impl api::account::Server for Account {
         params: api::account::StartOAuthParams,
         mut results: api::account::StartOAuthResults,
     ) -> capnp::Result<()> {
-        let data = json!({"provider":oauth_provider(params.get()?.get_provider()?)});
-        let value = self.0.account_operation("oauthStart", data).await;
-        complete!(value, results.get().init_result(), account)
+        let value = self
+            .oauth(params.get()?.get_provider()?, crate::oauth::Action::Start)
+            .await;
+        complete!(value, results.get().init_result(), account_authorization)
     }
     async fn finish_o_auth(
         self: Rc<Self>,
@@ -389,9 +390,13 @@ impl api::account::Server for Account {
         mut results: api::account::FinishOAuthResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let data = json!({"provider":oauth_provider(input.get_provider()?),"request":input.get_request()?.to_str()?});
-        let value = self.0.account_operation("oauthFinish", data).await;
-        complete!(value, results.get().init_result(), account)
+        let value = self
+            .oauth(
+                input.get_provider()?,
+                crate::oauth::Action::Finish(input.get_request()?.to_str()?),
+            )
+            .await;
+        complete!(value, results.get().init_result(), account_authorization)
     }
     async fn cancel_o_auth(
         self: Rc<Self>,
@@ -399,10 +404,59 @@ impl api::account::Server for Account {
         mut results: api::account::CancelOAuthResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let data = json!({"provider":oauth_provider(input.get_provider()?),"request":input.get_request()?.to_str()?});
-        let value = self.0.account_operation("oauthCancel", data).await;
-        complete!(value, results.get().init_result(), account)
+        let value = self
+            .oauth(
+                input.get_provider()?,
+                crate::oauth::Action::Cancel(input.get_request()?.to_str()?),
+            )
+            .await;
+        complete!(value, results.get().init_result(), account_authorization)
     }
+}
+
+impl Account {
+    async fn oauth(
+        &self,
+        provider: api::OAuthProvider,
+        action: crate::oauth::Action<'_>,
+    ) -> Result<crate::oauth::AccountAuthorization, crate::application_error::Error> {
+        let name = oauth_provider(provider);
+        if let Some(provider) =
+            crate::oauth::Provider::parse(name).filter(|_| self.0.repository.is_some())
+        {
+            return self.0.authorize_account(provider, action).await;
+        }
+        // Only the unmigrated OIDC provider and standalone test adapter use JSON.
+        let (operation, data) = match action {
+            crate::oauth::Action::Start => ("oauthStart", json!({"provider":name})),
+            crate::oauth::Action::Finish(request) => {
+                ("oauthFinish", json!({"provider":name,"request":request}))
+            }
+            crate::oauth::Action::Cancel(request) => {
+                ("oauthCancel", json!({"provider":name,"request":request}))
+            }
+        };
+        let value = self.0.account_operation(operation, data).await?;
+        serde_json::from_value(value).map_err(|_| {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                "Invalid account authorization response.".into(),
+            )
+        })
+    }
+}
+fn account_authorization(
+    value: &crate::oauth::AccountAuthorization,
+    mut out: api::account_state::Builder<'_>,
+) -> capnp::Result<()> {
+    write_account(&value.settings, out.reborrow())?;
+    if let Some(authorization) = &value.authorization {
+        let mut target = out.init_authorization();
+        target.set_request(&authorization.request);
+        target.set_url(&authorization.url);
+        target.set_pending(authorization.pending);
+    }
+    Ok(())
 }
 
 struct Installation {

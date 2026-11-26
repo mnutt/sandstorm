@@ -202,13 +202,16 @@ kj::Promise<void> GatewayService::requestHelper(
   }
 
   if (host == baseUrl.host) {
-    // Preserve the registered GitHub callback URL. Only the Rust state's
+    // Preserve the registered provider callback URLs. Only the Rust state's
     // namespace belongs to Rust; normal Meteor/Powerbox callbacks keep their owner.
-    if (method == kj::HttpMethod::GET && url.startsWith("/_oauth/github?")) {
+    if (method == kj::HttpMethod::GET &&
+        (url.startsWith("/_oauth/github?") || url.startsWith("/_oauth/google?"))) {
       KJ_IF_MAYBE(native, rustOAuth) {
         auto parsed = kj::Url::parse(url, kj::Url::HTTP_REQUEST);
         for (auto& parameter: parsed.query) {
-          if (parameter.name == "state" && parameter.value.startsWith("rust_github_")) {
+          if (parameter.name == "state" &&
+              ((url.startsWith("/_oauth/github?") && parameter.value.startsWith("rust_github_")) ||
+               (url.startsWith("/_oauth/google?") && parameter.value.startsWith("rust_google_")))) {
             return native->request(method, url, headers, requestBody, response);
           }
         }
