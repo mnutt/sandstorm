@@ -96,7 +96,7 @@ fn message(
     config: &MailSettings,
     to: &str,
     code: &str,
-    account: &str,
+    account: Option<&str>,
     origin: &str,
     allow_login: bool,
 ) -> Result<Message, Error> {
@@ -105,23 +105,31 @@ fn message(
     }
     let mut link = reqwest::Url::parse(origin).map_err(|_| failure())?;
     let hostname = link.host_str().ok_or_else(failure)?.to_owned();
-    link.set_path("/account");
+    link.set_path(if account.is_some() {
+        "/account"
+    } else {
+        "/login"
+    });
     link.set_query(None);
-    let fragment = reqwest::Url::parse_with_params(
-        "https://unused.invalid/",
-        [
-            ("email", to),
-            ("code", code),
+    let mut params = vec![("email", to), ("code", code)];
+    if let Some(account) = account {
+        params.extend([
             ("account", account),
             ("allowLogin", if allow_login { "true" } else { "false" }),
-        ],
-    )
-    .map_err(|_| failure())?;
+        ]);
+    }
+    let fragment = reqwest::Url::parse_with_params("https://unused.invalid/", params)
+        .map_err(|_| failure())?;
+    let action = if account.is_some() {
+        "Verify email"
+    } else {
+        "Sign in"
+    };
     link.set_fragment(fragment.query());
     let body = format!(
-        "To confirm this email address on {hostname}, open the link and choose Verify email:\n\n\
+        "To confirm this email address on {hostname}, open the link and choose {action}:\n\n\
          {link}\n\n\
-         Alternatively, enter this one-time verification code in the account settings window \
+         Alternatively, enter this one-time verification code in the window \
          where you requested it:\n\n{code}\n"
     );
     Message::builder()
@@ -173,6 +181,31 @@ pub async fn send_verification(
     let issued = repo
         .prepare_verification_email(&session.token, email, &code)
         .await?;
+    send_issued(repo, issued, email, &code, &session.origin, allow_login).await?;
+    session.account_settings().await
+}
+
+pub async fn send_login(
+    repo: &crate::repository::Repository,
+    email: &str,
+    origin: &str,
+) -> Result<(), Error> {
+    if !valid_email(email) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid e-mail address.".into()));
+    }
+    let code = code()?;
+    let issued = repo.prepare_login_email(email, &code).await?;
+    send_issued(repo, issued, email, &code, origin, false).await
+}
+
+async fn send_issued(
+    repo: &crate::repository::Repository,
+    issued: crate::domain::VerificationEmail,
+    email: &str,
+    code: &str,
+    origin: &str,
+    allow_login: bool,
+) -> Result<(), Error> {
     let result = async {
         let config = configuration(
             issued.settings.clone(),
@@ -181,22 +214,21 @@ pub async fn send_verification(
         let message = message(
             &config,
             email,
-            &code,
-            &issued.account_key,
-            &session.origin,
+            code,
+            issued.account_key.as_deref(),
+            origin,
             allow_login,
         )?;
         deliver(&config, message).await
     }
     .await;
     if let Err(error) = result {
-        if let Err(cleanup) = repo.discard_verification_email(&issued).await {
-            return Err(cleanup.into());
-        }
+        repo.discard_verification_email(&issued).await?;
         return Err(error);
     }
-    session.account_settings().await
+    Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,7 +281,7 @@ mod tests {
             &config,
             "person@test.example",
             &code,
-            "account-id",
+            Some("account-id"),
             "https://shell.test:7443",
             false,
         )

@@ -436,11 +436,41 @@ async function nativeEmailDelivery(directory,page,context,grainId) {
       const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
       if(!account.loginCredentials.some(c=>c.id===credential._id)||credential.services.email.tokens.length)throw new Error('Native mail link was not verified');`);
     console.log('Verified Meteor stopped: SMTP delivery, STARTTLS/authentication, failure cleanup, native email link confirmation and wrong-account rejection');
+    smtp.reject=false;
+    const original=(await (await context.request.get(origin+'/auth/session')).json()).account.key;
+    for (const [address,existing] of [[email,true],['native-new-login@example.test',false]]) {
+      const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
+      try {
+        const post=(operation,data,requestOrigin=origin)=>anonymous.request.post(origin+'/auth/native',{headers:{Origin:requestOrigin},data:{operation,data}});
+        assert.equal((await post('sendEmail',{email:address})).status(),403,'Login requires flow cookie');
+        assert.equal((await anonymous.request.get(origin+'/auth/options')).status(),200);
+        assert.equal((await post('sendEmail',{email:address},'https://other.example')).status(),403,'Login requires same origin');
+        const sent=await post('sendEmail',{email:address});assert.equal(sent.status(),200);assert.deepEqual(await sent.json(),{sent:true});
+        const link=new URL(textBody(smtp.messages.at(-1).raw).match(/https:\/\/[^\s]+/)[0]);
+        assert.equal(link.pathname,'/login');assert.equal(link.search,'');
+        const code=new URLSearchParams(link.hash.slice(1)).get('code');
+        const login=await anonymous.newPage();await login.goto(link.href);
+        await expect(login.locator('#sign-in-code')).toHaveValue(code);
+        assert.equal(new URL(login.url()).hash,'');
+        assert.equal((await anonymous.request.get(origin+'/auth/session')).status(),401,'Email link must not sign in automatically');
+        await login.getByRole('button',{name:'Sign in',exact:true}).click();
+        await expect.poll(async()=>new URL(login.url()).pathname).toBe('/');
+        const status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
+        const account=(await status.json()).account;
+        if(existing)assert.equal(account.key,original,'Email reopens original account');
+        else assert.notEqual(account.key,original,'Unlinked email creates its own account');
+        await anonymous.request.get(origin+'/auth/options');
+        assert.equal((await post('email',{email:address,code})).status(),403,'Email code is one-use');
+      } finally { await anonymous.close(); }
+    }
+    console.log('Verified Meteor stopped: native email sign-in, existing-account selection, new-account creation, CSRF admission, fragment confirmation and replay rejection');
   } finally {
     if(viewer)await viewer.close();await smtp.close();
     await mongo(directory,`const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
       if(credential){db.users.updateOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{$pull:{loginCredentials:{id:credential._id},nonloginCredentials:{id:credential._id}}});db.users.deleteOne({_id:credential._id});}
       db.settings.deleteMany({_id:{$in:${JSON.stringify(ids)}}});`);
+    await mongo(directory,`const credential=db.users.findOne({'services.email.email':'native-new-login@example.test'});
+      if(credential){const account=db.users.findOne({'loginCredentials.id':credential._id});if(account){db.userActions.deleteMany({userId:account._id});db.rustShellLinkedSessions.deleteMany({accountId:account._id});db.users.deleteOne({_id:account._id});}db.users.deleteOne({_id:credential._id});}`);
     if(saved.length)await mongo(directory,`db.settings.insertMany(${JSON.stringify(saved)});`);
   }
 }

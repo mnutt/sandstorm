@@ -351,6 +351,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_login_options(&repo, &session).await;
     exercise_credential_linking(&repo, &session).await;
     exercise_email_delivery(&repo, &session).await;
+    exercise_email_login(&repo).await;
     exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
@@ -3910,7 +3911,7 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
     assert_eq!(issued.credential_id, hash("email:send@example.test"));
     assert_eq!(
         issued.account_key,
-        repo.session(&session.token).await.unwrap().account.key
+        Some(repo.session(&session.token).await.unwrap().account.key)
     );
     assert_eq!(issued.settings.port, 2525);
     assert_eq!(issued.settings.server_title, "Native test");
@@ -3955,6 +3956,136 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
         .is_err());
     users
         .delete_one(doc! {"_id":&issued.credential_id})
+        .await
+        .unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    if !saved.is_empty() {
+        settings.insert_many(saved).await.unwrap();
+    }
+}
+
+async fn exercise_email_login(repo: &Repository) {
+    let settings = repo.db.collection::<Document>("settings");
+    let users = repo.db.collection::<Document>("users");
+    let ids = [
+        "emailToken",
+        "organizationSettings",
+        "organizationMembership",
+        "preinstalledApps",
+        "quotaLdapAttribute",
+    ];
+    let saved: Vec<Document> = settings
+        .find(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    settings.insert_many([
+        doc!{"_id":"emailToken","value":true},
+        doc!{"_id":"preinstalledApps","value":[{"appId":"login-app","packageId":"login-package","status":"ready"}]},
+    ]).await.unwrap();
+    repo.db.collection::<Document>("packages").insert_one(doc!{"_id":"login-package","appId":"login-app","status":"ready","manifest":{"appVersion":1,"actions":[{"input":{"none":null},"title":{"defaultText":"New"},"command":{"argv":["/app"]}}]}}).await.unwrap();
+    let email = "new-login@example.test";
+    let issued = repo.prepare_login_email(email, "first").await.unwrap();
+    assert_eq!(issued.account_key, None);
+    assert!(repo.login_with_email(email, "wrong", None).await.is_err());
+    repo.db
+        .collection::<Document>("rustShellLinkedSessions")
+        .insert_one(doc! {"_id":"expired-email-login-test","expires":0})
+        .await
+        .unwrap();
+    let login = repo.login_with_email(email, " first ", None).await.unwrap();
+    assert!(repo
+        .db
+        .collection::<Document>("rustShellLinkedSessions")
+        .find_one(doc! {"_id":"expired-email-login-test"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!login.refresh_quota);
+    let account = repo.authorize(&login.token).await.unwrap();
+    assert_eq!(account.name, "new_login");
+    assert!(!account.user.contains_key("isAdmin"));
+    assert!(!account.user.contains_key("signupKey"));
+    assert!(repo
+        .db
+        .collection::<Document>("userActions")
+        .find_one(doc! {"userId":&account.account_id,"packageId":"login-package"})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(repo.login_with_email(email, "first", None).await.is_err());
+    repo.prepare_login_email(email, "second").await.unwrap();
+    let second = repo
+        .login_with_email(email, "second", Some(&login.token))
+        .await
+        .unwrap();
+    assert!(repo.session(&login.token).await.is_err());
+    assert_eq!(
+        repo.authorize(&second.token).await.unwrap().account_id,
+        account.account_id
+    );
+    repo.prepare_login_email(email, "denied").await.unwrap();
+    users
+        .update_one(
+            doc! {"_id":&account.account_id},
+            doc! {"$set":{"suspended":{"admin":true}}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.login_with_email(email, "denied", None).await.is_err());
+    users.update_one(doc!{"_id":&account.account_id},doc!{"$unset":{"suspended":""},"$set":{"loginCredentials":[],"nonloginCredentials":[{"id":&issued.credential_id}]}}).await.unwrap();
+    assert!(repo.login_with_email(email, "denied", None).await.is_err());
+    users.update_one(doc!{"_id":&account.account_id},doc!{"$set":{"loginCredentials":[{"id":&issued.credential_id}],"nonloginCredentials":[]}}).await.unwrap();
+    settings.insert_many([doc!{"_id":"organizationSettings","value":{"disallowGuests":true}},doc!{"_id":"organizationMembership","value":{"emailToken":{"enabled":true,"domain":"elsewhere.test"}}}]).await.unwrap();
+    assert!(repo.login_with_email(email, "denied", None).await.is_err());
+    settings
+        .delete_many(doc! {"_id":{"$in":["organizationSettings","organizationMembership"]}})
+        .await
+        .unwrap();
+    settings
+        .update_one(doc! {"_id":"emailToken"}, doc! {"$set":{"value":false}})
+        .await
+        .unwrap();
+    assert!(repo.login_with_email(email, "denied", None).await.is_err());
+    settings
+        .update_one(doc! {"_id":"emailToken"}, doc! {"$set":{"value":true}})
+        .await
+        .unwrap();
+    // Rejections roll back consumption. Two competing valid logins cannot replay it.
+    let (a, b) = tokio::join!(
+        repo.login_with_email(email, "denied", None),
+        repo.login_with_email(email, "denied", None)
+    );
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    repo.prepare_login_email(email, "expired").await.unwrap();
+    users.update_one(doc!{"_id":&issued.credential_id},doc!{"$set":{"services.email.tokens.0.createdAt":DateTime::from_millis(DateTime::now().timestamp_millis()-3600001)}}).await.unwrap();
+    assert!(repo.login_with_email(email, "expired", None).await.is_err());
+    users
+        .delete_many(doc! {"_id":{"$in":[&account.account_id,&issued.credential_id]}})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("rustShellLinkedSessions")
+        .delete_many(doc! {"accountId":&account.account_id})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("userActions")
+        .delete_many(doc! {"userId":&account.account_id})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("packages")
+        .delete_one(doc! {"_id":"login-package"})
         .await
         .unwrap();
     settings

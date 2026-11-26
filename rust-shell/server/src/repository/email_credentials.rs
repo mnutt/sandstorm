@@ -1,5 +1,5 @@
 //! Consume an existing email code and publish its account link in one transaction.
-//! Unauthenticated sign-in retains its existing owner.
+//! Sign-in uses the separate email_login transaction.
 use super::{error::storage_error, hash, presentation::string, Error, Repository};
 use crate::{
     domain::{CredentialProfile, VerifiedCredential},
@@ -25,7 +25,7 @@ fn filter_handle(value: &str) -> String {
     }
     out
 }
-fn email_handle(email: &str) -> String {
+pub(super) fn email_handle(email: &str) -> String {
     let mut parts = email.split('@');
     let local = parts.next().unwrap_or("").split('+').next().unwrap_or("");
     let domain: Vec<_> = parts.next().unwrap_or("").split('.').collect();

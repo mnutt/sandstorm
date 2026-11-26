@@ -79,7 +79,7 @@ pub struct MailSettings {
 }
 pub struct VerificationEmail {
     pub credential_id: String,
-    pub account_key: String,
+    pub account_key: Option<String>,
     pub digest: String,
     pub settings: MailSettings,
 }
