@@ -427,13 +427,14 @@ primary-email selection, email-code verification, GitHub/Google/OIDC/SAML linkin
 removal/login toggles. Mutations are account-scoped and serialized; removing the
 last login method is rejected. Credential-array updates compare the authorized
 arrays to reject concurrent changes. Email codes are consumed atomically and
-checked for expiry at consumption, using the same helper as the Meteor UI.
+checked for expiry at consumption, using the same stored code format as the Meteor UI.
 
 `/login` offers enabled development accounts, email codes, LDAP, GitHub, Google, OpenID Connect, and SAML.
-The bridge invokes the real Meteor login methods using a temporary DDP connection
+Email sign-in runs directly in Rust and Mongo. For development accounts, LDAP,
+OAuth, and SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
 through a secret-protected loopback upgrade listener into Meteor’s existing DDP
 handler. This avoids dependence on public DNS or gateway redirects. Existing login validators, organization checks,
-account creation, and login-token ownership remain in Meteor. Rust receives the
+account creation, and login-token ownership for those providers remain in Meteor. Rust receives the
 linked session and sets its existing HttpOnly cookie; passwords and credential
 resume tokens are never persisted in frontend state or browser storage. The login
 exchange tracks temporary tokens before checking cancellation, revokes late results,
@@ -456,7 +457,7 @@ provider callback registration. OIDC shares Meteor's authorization URL builder,
 including the configured issuer endpoint, client authentication, and requested
 scopes. Its popup destination is server-selected; HTTP endpoints remain supported
 for providers configured that way in Meteor. An explicit main-shell sign-in link
-remains available for reusing an existing session. Email messages still include the canonical Meteor email link;
+remains available for reusing an existing session. Email sign-in messages now link directly to the Rust sign-in page;
 the code can be entered directly in the native form.
 
 SAML uses the existing assertion validation endpoint and Meteor login handler.
@@ -1521,7 +1522,7 @@ fallback. It never exposes provider tokens or secrets.
 Primary-email selection uses the shared authorized transaction boundary and locks
 linked credential records against concurrent changes. Only a verified address
 currently attached to the account may be selected. Reads and primary selection
-work with Meteor stopped. Provider sign-in still uses its existing owners; email-code verification for linking and link publication are native. Unlinking and
+work with Meteor stopped. OAuth/SAML and directory sign-in still use their existing owners; email-code verification for linking and link publication are native. Unlinking and
 login-permission changes are native authorized transactions: they require account
 ownership, retain at least one login method, and reject login through credentials
 shared with another account. Concurrent native edits serialize through the account
@@ -1563,7 +1564,7 @@ expiry and publishes the credential link in one authorized Mongo transaction. It
 respects the email-login setting and serializes against disabling it. A failed
 link rolls back code consumption; a committed link consumes the code exactly once,
 including concurrent attempts from separate sessions. Other issued codes remain
-valid. The code itself is never stored or logged. Unauthenticated email sign-in and Powerbox email verification still use their existing owners.
+valid. The code itself is never stored or logged. Powerbox email verification still uses its existing owner.
 
 ### Native login-method discovery
 
@@ -1605,3 +1606,29 @@ confirmation before consuming the code and linking the credential.
 The disposable recovery suite verifies delivery with Meteor stopped, authenticated
 STARTTLS, failed-delivery cleanup, wrong-account rejection, and confirmation through
 the native account page. It uses a local SMTP sink and never sends external mail.
+
+### Native email sign-in
+
+Email code issuance, SMTP delivery, verification, account selection/creation, and
+Rust session publication are native. Code consumption and session publication
+share one Mongo transaction: a rejected login cannot consume the code, and
+concurrent submissions cannot both redeem it. Existing login credentials reopen
+their account; credentials linked only for non-login use cannot create a second
+account. New accounts receive the same profile defaults and ready preinstalled
+apps, without admin or invitation privileges. Suspension, organization policy,
+email-login settings, token expiry, and previous-session revocation are checked
+before publication. Resume-token hashes use the existing Meteor representation
+so existing account revocation still applies.
+
+Email links carry their code in the fragment and require an explicit Sign in
+click. The HTTP endpoint retains the same-origin and private flow-cookie checks.
+When LDAP quota lookup is configured, that separate directory adapter still runs
+before the sign-in response; ordinary email sign-in works with Meteor stopped.
+Provider OAuth/SAML, LDAP, development-account sign-in, and Powerbox verification
+remain separate migration work.
+
+Mongo tests cover new/existing account selection, preinstalled actions,
+non-login credentials, suspension, organization policy, disabled email login,
+expired codes, previous-session replacement, and concurrent redemption. Installed
+browser tests cover native SMTP sign-in for existing and new accounts with Meteor
+stopped, CSRF admission, explicit confirmation, and replay rejection.

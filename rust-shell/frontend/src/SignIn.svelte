@@ -15,7 +15,14 @@
   let username = $state('');
   let password = $state('');
   const lifetime = new AbortController();
+  function consumeEmailLink() {
+    const link = new URLSearchParams(location.hash.slice(1));
+    if (!link.has('email') || !link.has('code')) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    email = link.get('email') || ''; code = link.get('code') || ''; sent = true;
+  }
   onMount(() => {
+    consumeEmailLink();
     void (async () => {
       try {
         options = await refreshLoginFlow(lifetime.signal);
@@ -55,6 +62,7 @@
     finally { if (!lifetime.signal.aborted) pending = false; }
   }
 </script>
+<svelte:window onhashchange={consumeEmailLink} />
 <Panel aria-labelledby="sign-in-title">
   <h2 id="sign-in-title">Sign in to Sandstorm</h2>
   {#if !options && !error}<LoadingStatus label="Loading sign-in methods…" />{/if}

@@ -34,7 +34,7 @@ function authEndpoint() {
 const enabled = name => !!Accounts.loginServices[name]?.isEnabled();
 const fail = message => { throw new Meteor.Error(400, message); };
 export async function rustNativeAuth(operation, input, flow, signal) {
-  const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request'],sendEmail:["email"],email:["email","code"],dev:["name"],ldap:["username","password"]};
+  const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request'],dev:["name"],ldap:["username","password"]};
   if (!Object.hasOwn(fields,operation) || !input || typeof input !== "object" || Array.isArray(input) ||
       Object.keys(input).some(key=>!fields[operation].includes(key)) || fields[operation].some(key=>typeof input[key] !== "string" || !input[key])) fail("Invalid sign-in request.");
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
@@ -52,7 +52,7 @@ export async function rustNativeAuth(operation, input, flow, signal) {
     if (!oauth) return {pending:true};
     return loginWithOAuth(input.provider,oauth,undefined,signal);
   }
-  const service = operation === "sendEmail" ? "email" : operation;
+  const service = operation;
   if (!enabled(service)) throw new Meteor.Error(403,"That login method is disabled.");
   return loginThroughMeteor(operation,input,undefined,undefined,signal);
 }
@@ -83,10 +83,6 @@ async function loginThroughMeteor(operation,input,link,provider,signal) {
     revoke: token => Meteor.users.updateAsync(token.id,{$pull:{"services.resume.loginTokens":{hashedToken:Accounts._hashLoginToken(token.token)}}}),
   }, async ({call,check,retain}) => {
     let credential;
-    if (operation === "sendEmail") {
-      await call("createAndEmailTokenForUser",input.email,{rootUrl:process.env.ROOT_URL,resumePath:"/"});
-      return {sent:true};
-    }
     if (operation === 'oauth' || operation === 'saml') {
       credential = await call('login',operation === 'saml' ? {saml:true,credentialToken:input.credentialToken} : {oauth:input});
       const identity = await Meteor.users.findOneAsync({_id:credential.id,['services.'+provider]:{$exists:true}},{fields:{_id:1}});
@@ -98,8 +94,7 @@ async function loginThroughMeteor(operation,input,link,provider,signal) {
       const names = {Alice:"Alice Dev Admin",Bob:"Bob Dev User",Carol:"Carol Dev User",Dave:"Dave Dev User"};
       if (!Object.hasOwn(names,input.name)) fail("Choose a listed development account.");
       credential = await call("createDevAccount",names[input.name],input.name === "Alice");
-    } else if (operation === "email") {
-      credential = await call("login",{email:{email:input.email,token:input.code}});
+
     } else {
       credential = await call("login",{ldap:true,username:input.username,ldapPass:input.password});
     }
@@ -110,7 +105,7 @@ async function loginThroughMeteor(operation,input,link,provider,signal) {
     return {accountId:result.id,loginHash:Accounts._hashLoginToken(result.token)};
   });
   // Only native sign-in transfers a new account token into a Rust session.
-  // Linking and email delivery leave no temporary login tokens behind.
+  // Linking leaves no temporary login tokens behind.
   if (exchange.value.accountId) return {...exchange.value,commit:exchange.commit,dispose:exchange.dispose};
   await exchange.dispose();
   return exchange.value;

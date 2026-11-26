@@ -174,20 +174,82 @@ pub async fn native_login(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match bridge.call("nativeAuth",json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":cookie(&headers,SESSION)})).await {
+    let result = if let Some(repo) = &state.auth.repository {
+        match input.operation.as_str() {
+            "sendEmail" | "email" => native_email(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await,
+            _ => bridge.call("nativeAuth",json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":cookie(&headers,SESSION)})).await,
+        }
+    } else {
+        bridge.call("nativeAuth",json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":cookie(&headers,SESSION)})).await
+    };
+    match result {
         Ok(value) => {
             if let Some(token) = value["token"].as_str().filter(|value| valid(value)) {
                 let mut response = Json(json!({"signedIn":true})).into_response();
-                set_cookie(&mut response,SESSION,token,12*60*60);
-                set_cookie(&mut response,FLOW,"",0);
+                set_cookie(&mut response, SESSION, token, 12 * 60 * 60);
+                set_cookie(&mut response, FLOW, "", 0);
                 response
             } else {
                 let mut response = Json(value).into_response();
-                set_cookie(&mut response,FLOW,&flow,600);
+                set_cookie(&mut response, FLOW, &flow, 600);
                 response
             }
-        }, Err(err) => error(err),
+        }
+        Err(err) => error(err),
     }
+}
+
+async fn native_email(
+    auth: &Auth,
+    repo: std::sync::Arc<crate::repository::Repository>,
+    input: &NativeLogin,
+    previous: Option<String>,
+) -> Result<serde_json::Value, crate::application_error::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Send {
+        email: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Login {
+        email: String,
+        code: String,
+    }
+    let invalid = |_| (StatusCode::BAD_REQUEST, "Invalid sign-in request.".into());
+    if input.operation == "sendEmail" {
+        let data: Send = serde_json::from_value(input.data.clone()).map_err(invalid)?;
+        let origin = auth.origin.clone();
+        // Complete delivery/cleanup even if the browser disconnects mid-request.
+        tokio::spawn(async move { crate::mail::send_login(&repo, &data.email, &origin).await })
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Could not confirm email delivery. It was not retried.".into(),
+                )
+            })??;
+        return Ok(json!({"sent":true}));
+    }
+    let data: Login = serde_json::from_value(input.data.clone()).map_err(invalid)?;
+    let login = repo
+        .login_with_email(&data.email, &data.code, previous.as_deref())
+        .await?;
+    // LDAP quota refresh still belongs to its directory adapter. It is not an
+    // authentication fallback, and is required only when configured.
+    if login.refresh_quota {
+        let result = auth
+            .bridge
+            .as_ref()
+            .unwrap()
+            .call("refreshLdapQuota", json!({"token":login.token}))
+            .await;
+        if let Err(error) = result {
+            repo.revoke(&login.token).await?;
+            return Err(error);
+        }
+    }
+    Ok(json!({"token":login.token}))
 }
 
 pub async fn start(State(state): State<AppState>) -> Response {
