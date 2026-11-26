@@ -82,6 +82,8 @@ public:
                  Tables& tables, kj::StringPtr baseUrl, kj::StringPtr wildcardHost,
                  kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP);
 
+  void setRustOAuthService(kj::HttpService& service) { rustOAuth = service; }
+
   kj::Promise<void> cleanupLoop();
   // Must run this to purge expired capabilities.
 
@@ -92,6 +94,7 @@ public:
 private:
   kj::Timer& timer;
   kj::Own<kj::HttpService> shellHttp;
+  kj::Maybe<kj::HttpService&> rustOAuth;
   GatewayRouter::Client router;
   Tables& tables;
 

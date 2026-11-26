@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Session {
+    pub github: crate::github::Github,
     pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
@@ -114,6 +115,46 @@ impl Session {
         }
     }
     pub async fn account_operation(&self, operation: &str, data: Value) -> Result<Value, Error> {
+        if let Some(repo) = self
+            .repository
+            .as_ref()
+            .filter(|_| data["provider"] == "github")
+        {
+            self.info().await?;
+            let binding = format!("link:{}", self.token);
+            let request = data["request"].as_str().unwrap_or("");
+            let authorization = match operation {
+                "oauthStart" => self.github.start(repo, &binding).await?,
+                "oauthCancel" => {
+                    self.github.cancel(&binding, request);
+                    json!({})
+                }
+                "oauthFinish" => match self.github.finish(repo, &binding, request).await? {
+                    crate::github::Completion::Pending => json!({"pending":true,"request":request}),
+                    crate::github::Completion::Verified(identity) => {
+                        return serde_json::to_value(
+                            repo.link_github_credential(&self.token, &identity).await?,
+                        )
+                        .map_err(|_| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Could not encode account settings.".into(),
+                            )
+                        })
+                    }
+                },
+                _ => return Err((StatusCode::BAD_REQUEST, "Invalid GitHub operation.".into())),
+            };
+            let mut value = serde_json::to_value(self.account_settings().await?).map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not encode account settings.".into(),
+                )
+            })?;
+            value["authorization"] = authorization;
+            return Ok(value);
+        }
+
         let result = self
             .call(
                 "accountSettings",

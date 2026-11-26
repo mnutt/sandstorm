@@ -39,6 +39,7 @@ mod authentication_settings;
 mod credential_linking;
 mod email_credentials;
 mod email_delivery;
+mod github;
 mod login;
 mod presentation;
 mod profile;
