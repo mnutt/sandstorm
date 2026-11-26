@@ -1,5 +1,5 @@
 //! Consume an existing email code and publish its account link in one transaction.
-//! Sign-in uses the separate email_login transaction.
+//! Sign-in uses the separate shared login transaction.
 use super::{error::storage_error, hash, presentation::string, Error, Repository};
 use crate::{
     domain::{CredentialProfile, VerifiedCredential},

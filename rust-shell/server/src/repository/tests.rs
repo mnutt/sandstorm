@@ -352,6 +352,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_credential_linking(&repo, &session).await;
     exercise_email_delivery(&repo, &session).await;
     exercise_email_login(&repo).await;
+    exercise_dev_login(&repo).await;
     exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
@@ -4086,6 +4087,218 @@ async fn exercise_email_login(repo: &Repository) {
     repo.db
         .collection::<Document>("packages")
         .delete_one(doc! {"_id":"login-package"})
+        .await
+        .unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    if !saved.is_empty() {
+        settings.insert_many(saved).await.unwrap();
+    }
+}
+
+async fn exercise_dev_login(repo: &Repository) {
+    use super::presentation::string;
+    let settings = repo.db.collection::<Document>("settings");
+    let users = repo.db.collection::<Document>("users");
+    let ids = [
+        "devAccounts",
+        "organizationSettings",
+        "organizationMembership",
+        "preinstalledApps",
+        "quotaLdapAttribute",
+    ];
+    let saved: Vec<Document> = settings
+        .find(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    assert!(repo
+        .login_with_dev_account("Alice", false, None)
+        .await
+        .is_err());
+    for invalid in ["alice", "Alice Dev Admin", "Eve", "", "../Alice"] {
+        assert!(repo
+            .login_with_dev_account(invalid, true, None)
+            .await
+            .is_err());
+    }
+    assert!(users
+        .find_one(doc! {"services.dev":{"$exists":true}})
+        .await
+        .unwrap()
+        .is_none());
+    let login = repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .unwrap();
+    let alice = repo.authorize(&login.token).await.unwrap();
+    let alice_credential = hash("dev:Alice Dev Admin");
+    assert_eq!(alice.name, "Alice Dev Admin");
+    assert_eq!(string(&alice.user, "profile.handle"), "alice");
+    assert_eq!(string(&alice.user, "profile.pronoun"), "female");
+    assert_eq!(string(&alice.user, "signupKey"), "devAccounts");
+    assert!(alice.user.get_bool("isAdmin").unwrap());
+    assert!(!alice.user.contains_key("hasCompletedSignup"));
+    let mut account_ids = vec![alice.account_id.clone()];
+    let mut credential_ids = vec![alice_credential.clone()];
+    // Existing authority and customized profiles must not be reset by a login.
+    users
+        .update_one(
+            doc! {"_id":&alice.account_id},
+            doc! {"$set":{"isAdmin":false,"profile.name":"Existing Alice"}},
+        )
+        .await
+        .unwrap();
+    // The credential still has its original admin flag; the account is demoted.
+    let reopened = repo
+        .login_with_dev_account("Alice", true, Some(&login.token))
+        .await
+        .unwrap();
+    let existing = repo.authorize(&reopened.token).await.unwrap();
+    assert_eq!(existing.account_id, alice.account_id);
+    assert_eq!(existing.name, "Existing Alice");
+    assert!(!existing.user.get_bool("isAdmin").unwrap());
+    assert!(repo.session(&login.token).await.is_err());
+    settings
+        .insert_one(doc! {"_id":"devAccounts","value":false})
+        .await
+        .unwrap();
+    assert!(repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .is_err());
+    assert!(repo
+        .login_with_dev_account("Bob", true, None)
+        .await
+        .is_err());
+    settings
+        .update_one(doc! {"_id":"devAccounts"}, doc! {"$set":{"value":true}})
+        .await
+        .unwrap();
+    for (name, pronoun) in [("Bob", "male"), ("Carol", "female")] {
+        let login = repo
+            .login_with_dev_account(name, false, None)
+            .await
+            .unwrap();
+        let account = repo.authorize(&login.token).await.unwrap();
+        assert_eq!(string(&account.user, "profile.pronoun"), pronoun);
+        assert!(!account.user.contains_key("isAdmin"));
+        account_ids.push(account.account_id);
+        credential_ids.push(hash(&format!("dev:{name} Dev User")));
+    }
+    users
+        .update_one(
+            doc! {"_id":&alice.account_id},
+            doc! {"$set":{"suspended":{"admin":true}}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .is_err());
+    users.update_one(doc!{"_id":&alice.account_id},doc!{"$unset":{"suspended":""},"$set":{"loginCredentials":[],"nonloginCredentials":[{"id":&alice_credential}]}}).await.unwrap();
+    assert!(repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .is_err());
+    users
+        .update_one(
+            doc! {"_id":&alice.account_id},
+            doc! {"$set":{"loginCredentials":[{"id":&alice_credential}],"nonloginCredentials":[]}},
+        )
+        .await
+        .unwrap();
+    users
+        .update_one(
+            doc! {"_id":&alice_credential},
+            doc! {"$set":{"suspended":{"admin":true}}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .is_err());
+    users
+        .update_one(
+            doc! {"_id":&alice_credential},
+            doc! {"$unset":{"suspended":""}},
+        )
+        .await
+        .unwrap();
+    settings
+        .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
+        .await
+        .unwrap();
+    assert!(repo
+        .login_with_dev_account("Bob", true, None)
+        .await
+        .is_err());
+    assert!(repo
+        .login_with_dev_account("Dave", true, None)
+        .await
+        .is_err());
+    assert!(users
+        .find_one(doc! {"services.dev.name":"Dave Dev User"})
+        .await
+        .unwrap()
+        .is_none());
+    settings
+        .delete_one(doc! {"_id":"organizationSettings"})
+        .await
+        .unwrap();
+    let dave = hash("dev:Dave Dev User");
+    users.insert_one(doc!{"_id":&dave,"type":"credential","profile":{"name":"Custom Dave","handle":"custom","pronoun":"robot"},"services":{"dev":{"name":"Dave Dev User","isAdmin":false,"hasCompletedSignup":true}}}).await.unwrap();
+    let login = repo
+        .login_with_dev_account("Dave", true, None)
+        .await
+        .unwrap();
+    let account = repo.authorize(&login.token).await.unwrap();
+    assert_eq!(account.name, "Custom Dave");
+    assert_eq!(string(&account.user, "profile.handle"), "custom");
+    assert_eq!(string(&account.user, "profile.pronoun"), "robot");
+    assert!(account.user.get_bool("hasCompletedSignup").unwrap());
+    account_ids.push(account.account_id);
+    credential_ids.push(dave);
+    let (a, b) = tokio::join!(
+        repo.login_with_dev_account("Alice", true, None),
+        repo.login_with_dev_account("Alice", true, None)
+    );
+    assert!(a.is_ok() || b.is_ok());
+    for result in [a, b].into_iter().flatten() {
+        assert_eq!(
+            repo.authorize(&result.token).await.unwrap().account_id,
+            alice.account_id
+        );
+    }
+    assert_eq!(
+        users
+            .count_documents(doc! {"loginCredentials.id":&alice_credential})
+            .await
+            .unwrap(),
+        1
+    );
+    users
+        .delete_many(doc! {"_id":{"$in":([account_ids.clone(),credential_ids].concat())}})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("rustShellLinkedSessions")
+        .delete_many(doc! {"accountId":{"$in":&account_ids}})
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("userActions")
+        .delete_many(doc! {"userId":{"$in":&account_ids}})
         .await
         .unwrap();
     settings

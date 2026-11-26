@@ -501,6 +501,50 @@ async function nativeLoginOptions(directory,context) {
   }
 }
 
+async function nativeDevLogin(directory, context, grainId) {
+  const saved=await mongoValue(directory,'db.settings.findOne({_id:"devAccounts"})');
+  const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
+  const original=(await (await context.request.get(origin+'/auth/session')).json()).account.key;
+  const post=data=>anonymous.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation:'dev',data}});
+  try {
+    assert.equal((await post({name:'Alice'})).status(),403,'Dev sign-in requires a flow cookie');
+    await mongo(directory,'db.settings.deleteOne({_id:"devAccounts"});');
+    const page=await anonymous.newPage();await page.goto(origin+'/login');
+    await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
+    await expect.poll(async()=>new URL(page.url()).pathname).toBe('/');
+    let status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
+    assert.equal((await status.json()).account.key,original,'Dev Alice must reopen the existing account');
+    await page.goto(origin+'/grains');
+    await expect(page.locator(`a[href="/grain/${grainId}"]`).first()).toBeVisible();
+    const aliceCookie=(await anonymous.cookies()).find(cookie=>cookie.name==='__Host-sandstorm-rust-session').value;
+    await anonymous.request.get(origin+'/auth/options');
+    for(const data of [{name:'Alice Dev Admin'},{name:'Eve'},{name:'Bob',isAdmin:true}]) {
+      assert.equal((await post(data)).status(),400,'Dev identities and authority are server-selected');
+    }
+    await mongo(directory,'db.settings.insertOne({_id:"devAccounts",value:false});');
+    assert.equal((await post({name:'Alice'})).status(),400,'Explicit disable overrides bundled default');
+    await mongo(directory,'db.settings.updateOne({_id:"devAccounts"},{$set:{value:true}});');
+    for(const name of ['Bob','Carol','Dave']) {
+      await anonymous.request.get(origin+'/auth/options');
+      const response=await post({name});assert.equal(response.status(),200);assert.deepEqual(await response.json(),{signedIn:true});
+      status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
+      assert.notEqual((await status.json()).account.key,original);
+      await mongo(directory,`const credential=db.users.findOne({'services.dev.name':${JSON.stringify(name+' Dev User')}});
+        const account=db.users.findOne({'loginCredentials.id':credential._id});
+        if(account.isAdmin||account.signupKey!=='devAccounts')throw new Error('Incorrect dev account privileges');`);
+    }
+    assert.equal((await anonymous.request.get(origin+'/auth/session',{headers:{Cookie:'__Host-sandstorm-rust-session='+aliceCookie}})).status(),401,'Previous Rust session is revoked');
+    await anonymous.request.get(origin+'/auth/options');
+    assert.equal((await post({name:'Alice'})).status(),200);
+    assert.equal((await (await anonymous.request.get(origin+'/auth/session')).json()).account.key,original);
+    console.log('Verified Meteor stopped: native dev sign-in, existing Alice grains, all named dev accounts, server-owned privileges, enablement overrides and previous-session revocation');
+  } finally {
+    await anonymous.close();
+    await mongo(directory,'db.settings.deleteOne({_id:"devAccounts"});');
+    if(saved)await mongo(directory,`db.settings.insertOne(${JSON.stringify(saved)});`);
+  }
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
@@ -511,6 +555,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   process.kill(pid, 'SIGSTOP');
   try {
     await nativeLoginOptions(directory,context);
+    await nativeDevLogin(directory,context,grainId);
     await nativeCredentialLink(directory,page,grainId);
     await nativeEmailDelivery(directory,page,context,grainId);
     await page.getByRole('dialog').getByRole('button', {name:'Save title', exact:true}).click();
