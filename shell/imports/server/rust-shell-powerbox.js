@@ -1,7 +1,6 @@
 import { OAuth } from "meteor/oauth";
 import { oauthProvider, oauthEnabled, startOAuth, finishOAuth, cancelOAuth } from "/imports/server/rust-shell-oauth";
-import { linkEmailCredentialForAccount } from "/imports/server/accounts/email-token/token-server";
-import { rustAccount } from "/imports/server/rust-shell-account";
+import { createAndEmailTokenForUser, linkEmailCredentialForAccount } from "/imports/server/accounts/email-token/token-server";
 import { Accounts } from "meteor/accounts-base";
 import { redeemPowerboxWebkey } from "/imports/server/powerbox-webkey";
 import Crypto from "crypto";
@@ -118,7 +117,9 @@ export function rustPowerbox(db) {
           if (input.mode === "sendEmail") {
             if (request.email || typeof input.email !== "string" || !input.email.includes("@")) fail("Invalid verification request.");
             request.email = {key:input.key,address:input.email};
-            await rustAccount(request.parent.accountId,"sendEmail",{email:input.email,allowLogin:false},beforeWrite);
+            if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
+            await beforeWrite();
+            await createAndEmailTokenForUser(db,input.email,{rootUrl:process.env.ROOT_URL,resumePath:"/account",linking:{allowLogin:false}},request.parent.accountId);
             return {status:"email",address:input.email};
           }
           if (input.mode !== "verifyEmail" || request.email?.key !== input.key || typeof input.code !== "string" || !input.code) fail("Send a verification code first.");

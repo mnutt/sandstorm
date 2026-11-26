@@ -11,6 +11,7 @@ mod grain;
 mod image;
 mod interop;
 mod list_delta;
+mod mail;
 mod notification;
 mod observation;
 mod package_install;
@@ -229,6 +230,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         package_uploads,
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
         auth: auth::Auth {
+            origin: origin.clone(),
             allow_dev_accounts: std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref()
                 == Ok("true"),
             file_jobs: Default::default(),

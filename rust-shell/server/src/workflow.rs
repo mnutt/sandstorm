@@ -20,6 +20,7 @@ pub(crate) fn failure(
         409 => api::FailureCode::Conflict,
         410 => api::FailureCode::Expired,
         429 => api::FailureCode::RateLimited,
+        424 => api::FailureCode::ExternalServiceFailed,
         _ => {
             return Err(capnp::Error::failed(
                 "The service is unavailable. The operation may not have completed.".into(),
@@ -283,10 +284,14 @@ impl api::account::Server for Account {
         mut results: api::account::SendEmailResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let data =
-            json!({"email":input.get_email()?.to_str()?,"allowLogin":input.get_allow_login()});
-        let value = self.0.account_operation("sendEmail", data).await;
-        complete!(value, results.get().init_result(), account)
+        let value = self
+            .0
+            .send_verification_email(input.get_email()?.to_str()?, input.get_allow_login())
+            .await;
+        match value {
+            Ok(value) => write_account(&value, results.get().init_result().init_value()),
+            Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
     }
     async fn verify_email(
         self: Rc<Self>,
@@ -579,6 +584,10 @@ mod tests {
             (StatusCode::CONFLICT, api::FailureCode::Conflict),
             (StatusCode::GONE, api::FailureCode::Expired),
             (StatusCode::TOO_MANY_REQUESTS, api::FailureCode::RateLimited),
+            (
+                StatusCode::FAILED_DEPENDENCY,
+                api::FailureCode::ExternalServiceFailed,
+            ),
         ] {
             let mut message = capnp::message::Builder::new_default();
             failure((status, "Readable explanation".into()), message.init_root()).unwrap();

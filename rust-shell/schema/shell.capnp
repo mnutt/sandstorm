@@ -170,6 +170,8 @@ enum FailureCode {
   rateLimited @5;
   expired @6;
   quotaExceeded @7;
+  externalServiceFailed @8;
+  # An external effect failed; safe explanatory text is available. Never auto-retry.
 }
 struct Failure {
   code @0 :FailureCode;

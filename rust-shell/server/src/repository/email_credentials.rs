@@ -1,5 +1,5 @@
 //! Consume an existing email code and publish its account link in one transaction.
-//! Email delivery and unauthenticated sign-in retain their existing owners.
+//! Unauthenticated sign-in retains its existing owner.
 use super::{error::storage_error, hash, presentation::string, Error, Repository};
 use crate::{
     domain::{CredentialProfile, VerifiedCredential},

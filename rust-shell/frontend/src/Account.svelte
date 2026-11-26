@@ -64,7 +64,7 @@
         </NativeSelect>
         <Button type="submit" disabled={profile.saving || !dirty || !name.trim()}>{profile.saving ? 'Saving profile…' : 'Save profile'}</Button>
       </form>
-      {#key model.accountKey}<AccountCredentials state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
+      {#key model.accountKey}<AccountCredentials accountKey={model.accountKey} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
     {/if}
   {/if}
   {#if profile.error}<p class="error" role="alert">{profile.error}</p>{/if}
