@@ -38,6 +38,7 @@ mod account_settings;
 mod authentication_settings;
 mod credential_linking;
 mod email_credentials;
+mod email_delivery;
 mod presentation;
 mod profile;
 mod sessions;

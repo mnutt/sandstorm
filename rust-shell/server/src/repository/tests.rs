@@ -129,6 +129,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
     let session = crate::session::Session {
+        origin: "https://example.test".into(),
         file_jobs: Default::default(),
         backend: None,
         repository: Some(repo.clone()),
@@ -349,6 +350,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_tls(&repo).await;
     exercise_login_options(&repo, &session).await;
     exercise_credential_linking(&repo, &session).await;
+    exercise_email_delivery(&repo, &session).await;
     exercise_email_credentials(&repo, &session).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
@@ -3853,6 +3855,108 @@ async fn exercise_login_options(repo: &Repository, session: &crate::session::Ses
         .unwrap();
     assert!(repo.login_options(true).await.unwrap().dev);
     assert!(!repo.login_options(false).await.unwrap().dev);
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    if !saved.is_empty() {
+        settings.insert_many(saved).await.unwrap();
+    }
+}
+
+async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Session) {
+    let settings = repo.db.collection::<Document>("settings");
+    let users = repo.db.collection::<Document>("users");
+    let ids = [
+        "emailToken",
+        "smtpConfig",
+        "serverTitle",
+        "organizationSettings",
+        "organizationMembership",
+    ];
+    let saved: Vec<Document> = settings
+        .find(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    settings
+        .delete_many(doc! {"_id":{"$in":ids}})
+        .await
+        .unwrap();
+    settings.insert_many([
+        doc!{"_id":"emailToken","value":true},doc!{"_id":"smtpConfig","value":{"hostname":"relay.test","port":"2525","returnAddress":"test@test.example","auth":{"user":"user","pass":"secret"}}},
+        doc!{"_id":"serverTitle","value":"Native test"},doc!{"_id":"organizationSettings","value":{"disallowGuests":true}},
+        doc!{"_id":"organizationMembership","value":{"emailToken":{"enabled":true,"domain":"example.test"}}},
+    ]).await.unwrap();
+    assert!(repo
+        .prepare_verification_email(&session.token, "outside@other.test", "code")
+        .await
+        .is_err());
+    assert!(users
+        .find_one(doc! {"services.email.email":"outside@other.test"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(repo
+        .prepare_verification_email("wrong-session", "send@example.test", "code")
+        .await
+        .is_err());
+    let issued = repo
+        .prepare_verification_email(&session.token, "send@example.test", "first")
+        .await
+        .unwrap();
+    assert_eq!(issued.credential_id, hash("email:send@example.test"));
+    assert_eq!(
+        issued.account_key,
+        repo.session(&session.token).await.unwrap().account.key
+    );
+    assert_eq!(issued.settings.port, 2525);
+    assert_eq!(issued.settings.server_title, "Native test");
+    let doc = users
+        .find_one(doc! {"_id":&issued.credential_id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.get_str("type").unwrap(), "credential");
+    assert!(doc.get_document("profile").unwrap().is_empty());
+    assert!(!doc.to_string().contains("first"));
+    repo.prepare_verification_email(&session.token, "send@example.test", "second")
+        .await
+        .unwrap();
+    repo.prepare_verification_email(&session.token, "send@example.test", "third")
+        .await
+        .unwrap();
+    assert!(repo
+        .prepare_verification_email(&session.token, "send@example.test", "fourth")
+        .await
+        .is_err());
+    repo.discard_verification_email(&issued).await.unwrap();
+    assert!(users
+        .find_one(doc! {"_id":&issued.credential_id,"services.email.tokens.digest":hash("second")})
+        .await
+        .unwrap()
+        .is_some());
+    repo.prepare_verification_email(&session.token, "send@example.test", "fourth")
+        .await
+        .unwrap();
+    users.update_one(doc!{"_id":&issued.credential_id},doc!{"$set":{"services.email.tokens.0.createdAt":DateTime::from_millis(DateTime::now().timestamp_millis()-3600001)}}).await.unwrap();
+    repo.prepare_verification_email(&session.token, "send@example.test", "after-expiry")
+        .await
+        .unwrap();
+    settings
+        .update_one(doc! {"_id":"emailToken"}, doc! {"$set":{"value":false}})
+        .await
+        .unwrap();
+    assert!(repo
+        .prepare_verification_email(&session.token, "disabled@example.test", "code")
+        .await
+        .is_err());
+    users
+        .delete_one(doc! {"_id":&issued.credential_id})
+        .await
+        .unwrap();
     settings
         .delete_many(doc! {"_id":{"$in":ids}})
         .await

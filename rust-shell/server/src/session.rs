@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Session {
+    pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
     pub bridge: Bridge,
@@ -78,6 +79,28 @@ impl Session {
                 .await
             }
         }
+    }
+    pub async fn send_verification_email(
+        &self,
+        email: &str,
+        allow_login: bool,
+    ) -> Result<crate::read_model::AccountSettings, Error> {
+        if self.repository.is_none() {
+            return self.read("accountSettings",json!({"operation":"sendEmail","data":{"email":email,"allowLogin":allow_login}})).await;
+        }
+        // Finish the issued send and its cleanup even if the browser disconnects.
+        let session = self.clone();
+        let email = email.to_owned();
+        tokio::task::spawn_local(async move {
+            crate::mail::send_verification(&session, &email, allow_login).await
+        })
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not confirm email delivery. It was not retried.".into(),
+            )
+        })?
     }
     pub async fn verify_email_credential(
         &self,

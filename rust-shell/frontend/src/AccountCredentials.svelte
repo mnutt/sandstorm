@@ -1,16 +1,30 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { authorizePopup, providerRequest, signInProviders, type SignInProviderName } from './lib/oauth';
   import type { AccountService, AccountState } from './lib/account';
   import Avatar from './components/ui/Avatar.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
-  let {state: model, settings, ready}: {state:AccountState; settings:AccountService; ready:boolean} = $props();
+  let {state: model, settings, ready, accountKey}: {state:AccountState; settings:AccountService; ready:boolean; accountKey:string | null} = $props();
   let email = $state('');
   let code = $state('');
   let allowLogin = $state(true);
   let verifying = $state(false);
   let removing = $state('');
+  let linkError = $state('');
+  function consumeVerificationLink() {
+    const link = new URLSearchParams(location.hash.slice(1));
+    if (!link.has('code') || !link.has('email')) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    linkError = ''; code = ''; verifying = false;
+    if (link.get('account') !== accountKey) {
+      linkError = 'This verification link belongs to another account. Sign in to that account and open the link again.';
+      return;
+    }
+    email = link.get('email') || ''; code = link.get('code') || '';
+    allowLogin = link.get('allowLogin') === 'true'; verifying = true;
+  }
+  onMount(consumeVerificationLink);
   const loginCount = $derived(model.value?.credentials.filter(item => item.login).length || 0);
   $effect(() => { if (ready) void settings.call(); });
   const lifetime = new AbortController();
@@ -50,6 +64,8 @@
   }
 </script>
 
+<svelte:window onhashchange={consumeVerificationLink} />
+
 <section aria-labelledby="login-methods-title">
   <h3 id="login-methods-title">Login methods</h3>
   {#if model.pending && !model.value}<p role="status">Loading login methods…</p>{/if}
@@ -77,6 +93,7 @@
     {#if oauthError}<p role="alert">{oauthError}</p>{/if}
     <p class="hint">Keep at least one login method so you can sign in again.</p>
     <h3>Email addresses</h3>
+    {#if linkError}<p role="alert">{linkError}</p>{/if}
     <ul>
       {#each model.value.emails as item (item.email)}
         <li><span class="identity"><span>{item.email}</span><small>{item.verified ? 'Verified' : 'Unverified'}</small></span>
@@ -89,6 +106,7 @@
         <form onsubmit={verify}>
           <label for="verification-code">Verification code for {email}</label>
           <TextInput id="verification-code" bind:value={code} autocomplete="one-time-code" required disabled={model.pending} />
+          <label><input type="checkbox" bind:checked={allowLogin} disabled={model.pending} /> Allow login</label>
           <div class="actions"><Button type="submit" disabled={model.pending || !code.trim()}>Verify email</Button><Button variant="secondary" disabled={model.pending} onclick={() => { verifying = false; code = ''; }}>Cancel</Button></div>
         </form>
       {:else}

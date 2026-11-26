@@ -66,3 +66,20 @@ pub struct CredentialProfile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
 }
+
+/// SMTP secrets stay inside the application/storage boundary, never browser projections.
+#[derive(Clone, Default)]
+pub struct MailSettings {
+    pub hostname: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub return_address: String,
+    pub server_title: String,
+}
+pub struct VerificationEmail {
+    pub credential_id: String,
+    pub account_key: String,
+    pub digest: String,
+    pub settings: MailSettings,
+}

@@ -4,8 +4,6 @@ import { loginWithOAuth, loginWithSaml } from "/imports/server/rust-shell-auth";
 import { Meteor } from "meteor/meteor";
 import { Accounts } from "meteor/accounts-base";
 import { SandstormDb } from "/imports/sandstorm-db/db";
-import { globalDb } from "/imports/db-deprecated";
-import { createAndEmailTokenForUser } from "/imports/server/accounts/email-token/token-server";
 import { rustUserPicture } from "/imports/server/rust-shell-users";
 
 const fail = message => { throw new Meteor.Error(400, message); };
@@ -40,12 +38,6 @@ export async function rustAccount(accountId, operation, input, beforeWrite) {
       check();
       verifiedCredential = await verifiedLink(accountId, id, true);
     });
-  } else if (operation === "sendEmail") {
-    if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
-    await beforeWrite();
-    await createAndEmailTokenForUser(globalDb, input.email, {
-      rootUrl: process.env.ROOT_URL, resumePath: "/account", linking: {allowLogin: input.allowLogin},
-    }, accountId);
   } else {
     fail("Unsupported account operation.");
   }

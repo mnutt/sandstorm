@@ -2922,6 +2922,9 @@ private:
         KJ_SYSCALL(unsetenv("RUST_SHELL_DEV_PORT"));
       }
       setupMongoEnvironment(config);
+      if (config.mailUrl != nullptr) {
+        KJ_SYSCALL(setenv("MAIL_URL", config.mailUrl.cStr(), true));
+      }
       KJ_SYSCALL(setenv("RUST_SHELL_BACKEND_SOCKET", "/var/sandstorm/socket/rust-shell-backend", true));
       KJ_SYSCALL(setenv("RUST_SHELL_MONGO_URL", getenv("MONGO_URL"), true));
       // makeMeteorSettings() does not enable allowUninvited in bundled installs.

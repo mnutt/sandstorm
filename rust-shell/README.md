@@ -1521,8 +1521,7 @@ fallback. It never exposes provider tokens or secrets.
 Primary-email selection uses the shared authorized transaction boundary and locks
 linked credential records against concurrent changes. Only a verified address
 currently attached to the account may be selected. Reads and primary selection
-work with Meteor stopped. Provider sign-in and email delivery still use their
-existing owners; email-code verification for linking and link publication are native. Unlinking and
+work with Meteor stopped. Provider sign-in still uses its existing owners; email-code verification for linking and link publication are native. Unlinking and
 login-permission changes are native authorized transactions: they require account
 ownership, retain at least one login method, and reject login through credentials
 shared with another account. Concurrent native edits serialize through the account
@@ -1564,8 +1563,7 @@ expiry and publishes the credential link in one authorized Mongo transaction. It
 respects the email-login setting and serializes against disabling it. A failed
 link rolls back code consumption; a committed link consumes the code exactly once,
 including concurrent attempts from separate sessions. Other issued codes remain
-valid. The code itself is never stored or logged. Sending email, unauthenticated
-email sign-in, and Powerbox email verification still use their existing owners.
+valid. The code itself is never stored or logged. Unauthenticated email sign-in and Powerbox email verification still use their existing owners.
 
 ### Native login-method discovery
 
@@ -1582,3 +1580,28 @@ Removing the setting restores the configured default. Advertising a method does
 not authorize sign-in: the authentication handlers still enforce their own policy.
 The installed recovery gate checks anonymous discovery and changed settings with
 Meteor stopped; Mongo tests check parity with private account settings.
+
+### Native account verification email
+
+`Account.sendEmail` now reserves a verification code in Mongo and sends it directly
+through SMTP, without Meteor. The authorized transaction checks the email-login
+setting and organization policy for new credentials, stores only the code digest,
+and preserves the existing allowance of three pending codes. Expired codes are
+pruned during issuance, so this works without Meteor's periodic collector.
+
+The transport reads `smtpConfig` and `serverTitle`, with the same `MAIL_URL`
+fallback as the main shell. It preserves the existing SMTP policy: implicit TLS
+on port 465, opportunistic STARTTLS elsewhere, and support for self-signed mail
+servers. Delivery is never automatically retried. SMTP failures return a typed
+`externalServiceFailed` result with safe, actionable text. Failure removes only the code
+issued by that attempt, leaving earlier codes usable. Browser disconnects do not
+cancel an already-started delivery or its cleanup.
+
+Messages link directly to the Rust account page. The email address, code, account,
+and requested login permission travel in the URL fragment, which the page clears
+on opening. The page rejects a different signed-in account and requires explicit
+confirmation before consuming the code and linking the credential.
+
+The disposable recovery suite verifies delivery with Meteor stopped, authenticated
+STARTTLS, failed-delivery cleanup, wrong-account rejection, and confirmation through
+the native account page. It uses a local SMTP sink and never sends external mail.

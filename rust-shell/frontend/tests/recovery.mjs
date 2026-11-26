@@ -10,6 +10,7 @@ import {connect as connectTls} from 'node:tls';
 import {gzipSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {serveProbe} from './harness.mjs';
+import {smtpFixture,textBody} from './smtp-harness.mjs';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
 const mainOrigin = 'https://local.sandstorm.io:9443';
@@ -397,6 +398,53 @@ async function nativeCredentialLink(directory,page,grainId) {
   }
 }
 
+async function nativeEmailDelivery(directory,page,context,grainId) {
+  const ids=['smtpConfig','serverTitle','emailToken'];
+  const saved=await mongoValue(directory,`db.settings.find({_id:{$in:${JSON.stringify(ids)}}}).toArray()`);
+  const smtp=await smtpFixture({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))});
+  const email='native-delivery@example.test';
+  let viewer;
+  try {
+    await mongo(directory,`db.settings.deleteMany({_id:{$in:${JSON.stringify(ids)}}});db.settings.insertMany([
+      {_id:'emailToken',value:true},{_id:'serverTitle',value:'Native SMTP test'},
+      {_id:'smtpConfig',value:{hostname:'127.0.0.1',port:${smtp.port},returnAddress:'sandstorm@example.test'}}]);`);
+    await serveProbe(page,'./account-probe.ts','email-delivery-probe.js');
+    const send=()=>page.evaluate(async email=>(await import('/email-delivery-probe.js')).sendEmail(email),email);
+    assert.deepEqual(await send(),{sent:true,error:''});
+    assert.equal(smtp.messages.length,1);
+    const link=new URL(textBody(smtp.messages[0].raw).match(/https:\/\/[^\s]+/)[0]);
+    assert.equal(link.origin,origin);assert.equal(link.pathname,'/account');assert.equal(link.search,'');
+    const params=new URLSearchParams(link.hash.slice(1)),code=params.get('code');
+    assert.equal(params.get('email'),email);assert.match(code,/^[a-zA-Z0-9]{12}$/);
+    const digest=createHash('sha256').update(code).digest('hex');
+    await mongo(directory,`const c=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
+      if(c._id!==${JSON.stringify(createHash('sha256').update('email:'+email).digest('hex'))}||c.services.email.tokens.length!==1||c.services.email.tokens[0].digest!==${JSON.stringify(digest)})throw new Error('Native code issuance mismatch');`);
+    smtp.startTls=true;smtp.reject=true;
+    await mongo(directory,`db.settings.updateOne({_id:'smtpConfig'},{$set:{'value.auth':{user:'fixture',pass:'password'}}});`);
+    const failure=await send();assert.equal(failure.sent,false);assert.match(failure.error,/Could not send the email/);
+    assert.equal(smtp.authentications,1,'SMTP STARTTLS authentication');assert.equal(smtp.messages.length,2,'SMTP accepted and rejected attempts');assert.deepEqual(smtp.errors,[]);
+    await mongo(directory,`const tokens=db.users.findOne({'services.email.email':${JSON.stringify(email)}}).services.email.tokens;
+      if(tokens.length!==1||tokens[0].digest!==${JSON.stringify(digest)})throw new Error('Failed SMTP delivery damaged the previous code');`);
+    viewer=await context.newPage();
+    const wrong=new URL(link);const wrongParams=new URLSearchParams(params);wrongParams.set('account','another-account');wrong.hash=wrongParams.toString();
+    await viewer.goto(wrong.href);await viewer.getByText(/This verification link belongs to another account/).waitFor();
+    await viewer.goto(link.href);await expect(viewer.locator('#verification-code')).toHaveValue(code);
+    assert.equal(new URL(viewer.url()).hash,'');
+    await viewer.getByRole('button',{name:'Verify email',exact:true}).click();
+    await expect(viewer.locator('#verification-code')).toHaveCount(0);
+    await mongo(directory,`const account=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
+      const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
+      if(!account.loginCredentials.some(c=>c.id===credential._id)||credential.services.email.tokens.length)throw new Error('Native mail link was not verified');`);
+    console.log('Verified Meteor stopped: SMTP delivery, STARTTLS/authentication, failure cleanup, native email link confirmation and wrong-account rejection');
+  } finally {
+    if(viewer)await viewer.close();await smtp.close();
+    await mongo(directory,`const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
+      if(credential){db.users.updateOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{$pull:{loginCredentials:{id:credential._id},nonloginCredentials:{id:credential._id}}});db.users.deleteOne({_id:credential._id});}
+      db.settings.deleteMany({_id:{$in:${JSON.stringify(ids)}}});`);
+    if(saved.length)await mongo(directory,`db.settings.insertMany(${JSON.stringify(saved)});`);
+  }
+}
+
 async function nativeLoginOptions(directory,context) {
   const ids=['devAccounts','emailToken','ldap','github','google','oidc','saml'];
   const saved=await mongoValue(directory,`db.settings.find({_id:{$in:${JSON.stringify(ids)}}}).toArray()`);
@@ -434,6 +482,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   try {
     await nativeLoginOptions(directory,context);
     await nativeCredentialLink(directory,page,grainId);
+    await nativeEmailDelivery(directory,page,context,grainId);
     await page.getByRole('dialog').getByRole('button', {name:'Save title', exact:true}).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await mongo(directory, `if(db.grains.findOne({_id:${JSON.stringify(grainId)}}).title !== 'Native rename with Meteor stopped') throw new Error('Rename did not persist');`);

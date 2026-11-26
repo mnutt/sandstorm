@@ -58,3 +58,16 @@ export async function linkEmail(email:string, code:string) {
     return {invalid:invalid._isFailure,linked:true,replay:replay._isFailure,unlinked:unlinked._isValue};
   } finally {account.client.close();conn.shutdown();}
 }
+
+export async function sendEmail(email:string) {
+  const socket=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
+  await new Promise<void>((resolve,reject)=>{socket.onopen=()=>resolve();socket.onerror=()=>reject(new Error('connect'));});
+  const conn=new Conn(new WebSocketTransport(socket,error=>conn.shutdown(error)));conn.onError=()=>{};
+  const account=conn.bootstrap(Shell).account().getAccount();
+  try {
+    const result=(await account.sendEmail(p=>{p.email=email;p.allowLogin=true;}).promise()).result;
+    return result._isValue ? {sent:true,error:''} : {sent:false,error:result.failure.message};
+  } catch (error) {
+    return {sent:false,error:String(error)};
+  } finally {account.client.close();conn.shutdown();}
+}

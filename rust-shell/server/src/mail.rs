@@ -1,0 +1,261 @@
+//! SMTP transport and orchestration. No automatic retry after an uncertain send.
+use crate::{application_error::Error, domain::MailSettings, session::Session};
+use axum::http::StatusCode;
+use lettre::{
+    message::{header::ContentType, Mailbox},
+    transport::smtp::{
+        authentication::Credentials,
+        client::{Tls, TlsParameters},
+    },
+    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+};
+use std::time::Duration;
+const FAILURE: &str = "Could not send the email. Ask the server administrator to check outgoing SMTP settings, then try again.";
+fn failure() -> Error {
+    (StatusCode::FAILED_DEPENDENCY, FAILURE.into())
+}
+fn code() -> Result<String, Error> {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut result = String::new();
+    while result.len() < 12 {
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not create a verification code.".into(),
+            )
+        })?;
+        for b in bytes {
+            if usize::from(b) < 256 - 256 % ALPHABET.len() {
+                result.push(ALPHABET[usize::from(b) % ALPHABET.len()] as char);
+                if result.len() == 12 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+fn valid_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".!#$%&’*+/=?^_`{|}~-".contains(c))
+        && !domain.is_empty()
+        && domain.split('.').all(|part| {
+            !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+fn unescape(value: &str) -> Result<String, Error> {
+    let mut result = Vec::new();
+    let mut chars = value.bytes();
+    while let Some(c) = chars.next() {
+        if c == b'%' {
+            let high = chars
+                .next()
+                .and_then(|b| (b as char).to_digit(16))
+                .ok_or_else(failure)?;
+            let low = chars
+                .next()
+                .and_then(|b| (b as char).to_digit(16))
+                .ok_or_else(failure)?;
+            result.push((high * 16 + low) as u8);
+        } else {
+            result.push(c);
+        }
+    }
+    String::from_utf8(result).map_err(|_| failure())
+}
+fn configuration(mut config: MailSettings, mail_url: Option<&str>) -> Result<MailSettings, Error> {
+    let legacy_default = config.hostname == "localhost"
+        && config.port == 25
+        && config.username.is_empty()
+        && config.password.is_empty();
+    if config.hostname.is_empty() || legacy_default {
+        if let Some(url) = mail_url
+            .and_then(|value| reqwest::Url::parse(value).ok())
+            .filter(|url| url.host_str().is_some())
+        {
+            config.hostname = url.host_str().unwrap().into();
+            config.port = url
+                .port()
+                .unwrap_or(if url.scheme() == "smtps" { 465 } else { 25 });
+            config.username = unescape(url.username())?;
+            config.password = unescape(url.password().unwrap_or(""))?;
+        }
+    }
+    if config.hostname.is_empty() || !valid_email(&config.return_address) {
+        return Err(failure());
+    }
+    Ok(config)
+}
+fn message(
+    config: &MailSettings,
+    to: &str,
+    code: &str,
+    account: &str,
+    origin: &str,
+    allow_login: bool,
+) -> Result<Message, Error> {
+    if !valid_email(to) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid e-mail address.".into()));
+    }
+    let mut link = reqwest::Url::parse(origin).map_err(|_| failure())?;
+    let hostname = link.host_str().ok_or_else(failure)?.to_owned();
+    link.set_path("/account");
+    link.set_query(None);
+    let fragment = reqwest::Url::parse_with_params(
+        "https://unused.invalid/",
+        [
+            ("email", to),
+            ("code", code),
+            ("account", account),
+            ("allowLogin", if allow_login { "true" } else { "false" }),
+        ],
+    )
+    .map_err(|_| failure())?;
+    link.set_fragment(fragment.query());
+    let body = format!(
+        "To confirm this email address on {hostname}, open the link and choose Verify email:\n\n\
+         {link}\n\n\
+         Alternatively, enter this one-time verification code in the account settings window \
+         where you requested it:\n\n{code}\n"
+    );
+    Message::builder()
+        .from(Mailbox::new(
+            Some(config.server_title.clone()),
+            config.return_address.parse().map_err(|_| failure())?,
+        ))
+        .to(Mailbox::new(None, to.parse().map_err(|_| failure())?))
+        .subject(format!("Confirm this email address on {hostname}"))
+        .header(ContentType::TEXT_PLAIN)
+        .body(body)
+        .map_err(|_| failure())
+}
+async fn deliver(config: &MailSettings, message: Message) -> Result<(), Error> {
+    // Match the existing server SMTP policy: implicit TLS on 465, opportunistic
+    // STARTTLS otherwise, including its existing self-signed certificate support.
+    let tls = TlsParameters::builder(config.hostname.clone())
+        .dangerous_accept_invalid_certs(true)
+        .dangerous_accept_invalid_hostnames(true)
+        .build()
+        .map_err(|_| failure())?;
+    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.hostname)
+        .port(config.port)
+        .timeout(Some(Duration::from_secs(600)))
+        .tls(if config.port == 465 {
+            Tls::Wrapper(tls)
+        } else {
+            Tls::Opportunistic(tls)
+        });
+    if !config.username.is_empty() || !config.password.is_empty() {
+        builder = builder.credentials(Credentials::new(
+            config.username.clone(),
+            config.password.clone(),
+        ));
+    }
+    builder.build().send(message).await.map_err(|_| failure())?;
+    Ok(())
+}
+pub async fn send_verification(
+    session: &Session,
+    email: &str,
+    allow_login: bool,
+) -> Result<crate::read_model::AccountSettings, Error> {
+    if !valid_email(email) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid e-mail address.".into()));
+    }
+    let repo = session.repository.as_ref().ok_or_else(failure)?;
+    let code = code()?;
+    let issued = repo
+        .prepare_verification_email(&session.token, email, &code)
+        .await?;
+    let result = async {
+        let config = configuration(
+            issued.settings.clone(),
+            std::env::var("MAIL_URL").ok().as_deref(),
+        )?;
+        let message = message(
+            &config,
+            email,
+            &code,
+            &issued.account_key,
+            &session.origin,
+            allow_login,
+        )?;
+        deliver(&config, message).await
+    }
+    .await;
+    if let Err(error) = result {
+        if let Err(cleanup) = repo.discard_verification_email(&issued).await {
+            return Err(cleanup.into());
+        }
+        return Err(error);
+    }
+    session.account_settings().await
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn addresses_are_single_mailboxes_and_configuration_preserves_precedence() {
+        for email in ["a@test.example", "a+b@test.example", "a’b@test.example"] {
+            assert!(valid_email(email));
+        }
+        for email in [
+            "a@test,b@test",
+            "a@test\r\nBcc:b@test",
+            "Name <a@test>",
+            "a@@test",
+            "",
+        ] {
+            assert!(!valid_email(email));
+        }
+        let base = MailSettings {
+            return_address: "sandstorm@test.example".into(),
+            hostname: "localhost".into(),
+            port: 25,
+            ..Default::default()
+        };
+        let overridden =
+            configuration(base.clone(), Some("smtps://u%40x:p%2Bq@relay.test")).unwrap();
+        assert_eq!(overridden.hostname, "relay.test");
+        assert_eq!(overridden.port, 465);
+        assert_eq!(overridden.username, "u@x");
+        assert_eq!(overridden.password, "p+q");
+        let explicit = MailSettings {
+            hostname: "explicit.test".into(),
+            ..base
+        };
+        assert_eq!(
+            configuration(explicit, Some("smtp://fallback.test"))
+                .unwrap()
+                .hostname,
+            "explicit.test"
+        );
+    }
+    #[test]
+    fn codes_and_links_keep_secrets_out_of_url_paths() {
+        let code = code().unwrap();
+        assert_eq!(code.len(), 12);
+        let config = MailSettings {
+            return_address: "sandstorm@test.example".into(),
+            ..Default::default()
+        };
+        let msg = message(
+            &config,
+            "person@test.example",
+            &code,
+            "account-id",
+            "https://shell.test:7443",
+            false,
+        )
+        .unwrap();
+        let bytes = String::from_utf8(msg.formatted()).unwrap();
+        assert!(bytes.contains("/account#email="));
+        assert!(!bytes.contains("/account?"));
+    }
+}
