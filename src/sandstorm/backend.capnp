@@ -139,6 +139,11 @@ interface GatewayRouter {
   # `parentOrigin` is the origin permitted to frame this UI session. E.g. Content-Security-Policy
   # frame-ancestors should be used to block clickjacking.
 
+  ownerSessionServices @9 (sessionCookie :Text) -> (context :import "grain.capnp".SessionContext,
+                                                    identity :import "identity.capnp".Identity);
+  # Legacy platform services for a native owner session. These capabilities
+  # can be pipelined into newSession without waiting for a Meteor round trip.
+
   openApiSession @1 (apiToken :Text, params :ApiSession.Params) -> (session :ApiSession);
   # Given a token from an `Authorization` header, find the ApiSession to handle requests.
   #

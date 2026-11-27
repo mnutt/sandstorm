@@ -34,6 +34,8 @@ pub struct GrainScope {
     session: Session,
     key: String,
     active: RefCell<Option<String>>,
+    owner_grain: RefCell<Option<String>>,
+    auxiliary: tokio::sync::Mutex<Option<String>>,
     busy: Cell<bool>,
     ended: watch::Sender<bool>,
 }
@@ -52,6 +54,8 @@ impl GrainScope {
             session,
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             active: RefCell::new(None),
+            owner_grain: RefCell::new(None),
+            auxiliary: Default::default(),
             busy: Cell::new(false),
             ended: watch::channel(false).0,
         }))
@@ -73,21 +77,39 @@ impl GrainScope {
                 "Close the current grain first".into(),
             ));
         }
-        let value = self
-            .session
-            .call(
-                "openGrain",
-                json!({ "scope": self.key, "grainId": grain_id }),
-            )
-            .await?;
-        let view: View = match serde_json::from_value(value) {
-            Ok(view) => view,
-            Err(_) => {
-                self.close_all().await;
-                return Err((
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Invalid grain session".into(),
-                ));
+        let owner = match &self.session.repository {
+            Some(repo) => {
+                repo.issue_owner_session(&self.session.token, &grain_id, &self.session.origin)
+                    .await?
+            }
+            None => None,
+        };
+        let view = if let Some(view) = owner {
+            if *self.ended.borrow() {
+                self.session
+                    .repository
+                    .as_ref()
+                    .unwrap()
+                    .discard_owner_session(&view.lease)
+                    .await?;
+                return Err((axum::http::StatusCode::GONE, "Grain session closed".into()));
+            }
+            self.owner_grain.replace(Some(grain_id));
+            view
+        } else {
+            let value = self
+                .session
+                .call("openGrain", json!({"scope": self.key, "grainId": grain_id}))
+                .await?;
+            match serde_json::from_value(value) {
+                Ok(view) => view,
+                Err(_) => {
+                    self.close_all().await;
+                    return Err((
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        "Invalid grain session".into(),
+                    ));
+                }
             }
         };
         *self.active.borrow_mut() = Some(view.lease.clone());
@@ -105,6 +127,20 @@ impl GrainScope {
             *self.active.borrow_mut() = None;
             self.ended.send_replace(true);
         }
+        if self.owner_grain.borrow().is_some() {
+            let repo = self.session.repository.as_ref().unwrap();
+            repo.discard_owner_session(lease)
+                .await
+                .map_err(|e| capnp::Error::failed(e.to_string()))?;
+            if self.auxiliary.lock().await.take().is_none() {
+                return Ok(());
+            }
+            self.session
+                .call("closeGrain", json!({"scope":self.key}))
+                .await
+                .map_err(|(_, e)| capnp::Error::failed(e))?;
+            return Ok(());
+        }
         self.session
             .call("closeGrain", json!({ "scope": self.key, "lease": lease }))
             .await
@@ -113,6 +149,13 @@ impl GrainScope {
     }
     pub async fn close_all(&self) {
         self.ended.send_replace(true);
+        let active = self.active.borrow().clone();
+        if self.owner_grain.borrow().is_some() {
+            if let Some(id) = active {
+                let _ = self.close(&id).await;
+            }
+            return;
+        }
         // Also closes a creation still in flight in Meteor after RPC cancellation.
         let _ = self
             .session
@@ -123,6 +166,23 @@ impl GrainScope {
     async fn keep(&self) {
         let lease = self.active.borrow().clone();
         if let Some(lease) = lease {
+            let owner_grain = self.owner_grain.borrow().clone();
+            if let Some(grain) = owner_grain {
+                let repo = self.session.repository.as_ref().unwrap();
+                if repo
+                    .keep_owner_session(&self.session.token, &lease, &grain)
+                    .await
+                    .is_err()
+                {
+                    let _ = self.close(&lease).await;
+                } else if let Some(aux) = self.auxiliary.lock().await.as_ref() {
+                    let _ = self
+                        .session
+                        .call("keepGrain", json!({"scope":self.key,"lease":aux}))
+                        .await;
+                }
+                return;
+            }
             if self
                 .session
                 .call("keepGrain", json!({ "scope": self.key, "lease": lease }))
@@ -158,7 +218,37 @@ impl Lease {
             ));
         }
         input["scope"] = json!(self.scope.key);
-        input["lease"] = json!(self.lease);
+        let lease = if self.scope.owner_grain.borrow().is_some() {
+            let mut auxiliary = self.scope.auxiliary.lock().await;
+            if *self.scope.ended.borrow() {
+                return Err((axum::http::StatusCode::GONE, "Grain session closed".into()));
+            }
+            if auxiliary.is_none() {
+                let value = self
+                    .scope
+                    .session
+                    .call(
+                        "openGrain",
+                        json!({"scope":self.scope.key,
+                    "grainId":self.grain_id,"ownerSession":self.lease}),
+                    )
+                    .await?;
+                *auxiliary = Some(
+                    serde_json::from_value::<View>(value)
+                        .map_err(|_| {
+                            (
+                                axum::http::StatusCode::BAD_GATEWAY,
+                                "Invalid grain lease".into(),
+                            )
+                        })?
+                        .lease,
+                );
+            }
+            auxiliary.as_ref().unwrap().clone()
+        } else {
+            self.lease.clone()
+        };
+        input["lease"] = json!(lease);
         self.scope.session.call(operation, input).await
     }
 }
@@ -179,6 +269,26 @@ impl grain_session::Server for Lease {
         _: grain_session::WhenReadyParams,
         mut results: grain_session::WhenReadyResults,
     ) -> capnp::Result<()> {
+        if self.scope.owner_grain.borrow().is_some() {
+            let repo = self.scope.session.repository.clone().unwrap();
+            let id = self.lease.clone();
+            let mut ended = self.scope.ended.subscribe();
+            drop(self);
+            let result = tokio::select! {
+                biased;
+                _ = ended.wait_for(|closed|*closed) => Err(crate::repository::Error::GrainUnavailable),
+                result = repo.owner_session_response(&id) => result,
+            };
+            return match result {
+                Ok(()) => {
+                    results.get().init_result().init_value();
+                    Ok(())
+                }
+                Err(e) => {
+                    crate::workflow::failure(e.into(), results.get().init_result().init_failure())
+                }
+            };
+        }
         let bridge = match self.scope.session.main_shell() {
             Ok(bridge) => bridge.clone(),
             Err(error) => {
@@ -335,7 +445,7 @@ impl Drop for Lease {
     }
 }
 
-// One independently authorized Meteor scope per open grain. The browser connection
+// One independently authorized scope per open grain. The browser connection
 // owns the group, including pending opens, so disconnect still closes everything.
 pub struct Scope {
     session: Session,

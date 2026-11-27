@@ -90,20 +90,27 @@ export const rustShellBridge = createRustShellBridge({
   },
   grains: {
     powerbox: rustPowerbox(globalDb),
-    async open(accountId, grainId) {
+    async open(accountId, grainId, ownerSession, loginToken) {
       const parentOrigin = Meteor.settings.public.rustShellOrigin;
       if (!parentOrigin) throw new Meteor.Error(503, "Rust grain sessions are not enabled.");
       const titles = await rustGrainTitles(globalDb, accountId, grainId);
       const title = text(titles.title, 256);
       const ownerTitle = text(titles.ownerTitle, 256);
-      const session = await createRustGrainSession(globalDb, accountId, grainId, parentOrigin);
+      const session = ownerSession === undefined
+        ? await createRustGrainSession(globalDb, accountId, grainId, parentOrigin)
+        : typeof ownerSession === "string" && await globalDb.collections.sessions.findOneAsync({
+          _id: ownerSession, userId: accountId, grainId, parentOrigin, rustShellSession: true,
+          rustOwnerLogin: createHash("sha256").update(loginToken).digest("hex"),
+          rustShellLeaseExpires: { $gt: Date.now() }, hashedToken: { $exists: false },
+        });
+      if (!session) throw new Meteor.Error(403, "This grain session has ended.");
       const origin = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("ui-" + session.hostId);
-      return { handle: { sessionId: session._id, accountId, grainId },
+      return { handle: { sessionId: session._id, accountId, grainId, nativeOwner: ownerSession !== undefined },
         view: { grainId, origin, title, ownerTitle, owned: titles.owned, backupWarning: titles.backupWarning || "", iconSrc: titles.iconSrc, mainHref: new URL("/grain/" + encodeURIComponent(grainId), process.env.ROOT_URL).href, url: origin + "/_sandstorm-init?sessionid=" + session._id + "&path=%2F" } };
     },
     waitForResponse: (handle, signal) => waitForGrainResponse(globalDb, handle, signal),
     keep: (handle) => keepRustGrainSession(globalDb, handle),
-    close: (handle) => closeRustGrainSession(globalDb, handle),
+    close: (handle) => handle.nativeOwner ? undefined : closeRustGrainSession(globalDb, handle),
     template: (handle, options) => createRustTemplateToken(globalDb, handle, options),
     sharing: handle => rustSharingState(globalDb, handle),
     createShare: (handle, input, beforeWrite) => createRustShare(globalDb, handle, input, beforeWrite),
@@ -272,7 +279,7 @@ Meteor.startup(async () => {
   // silently reopens a grain or replays a Powerbox operation.
   await linkedSessions.rawCollection().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   await rustShellBridge.pruneSessions();
-  await globalDb.collections.sessions.removeAsync({ rustShellSession: true });
+  await globalDb.collections.sessions.removeAsync({ rustShellSession: true, rustOwnerLogin: { $exists: false } });
   Meteor.setInterval(() => (async () => {
     await rustShellBridge.pruneSessions();
     await rustShellBridge.sweepGrains();

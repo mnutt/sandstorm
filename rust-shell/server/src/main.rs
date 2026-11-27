@@ -43,9 +43,7 @@ pub mod sandstorm_capnp {
     include!(concat!(env!("OUT_DIR"), "/sandstorm_capnp.rs"));
 }
 
-pub mod tls_capnp {
-    include!(concat!(env!("OUT_DIR"), "/tls_capnp.rs"));
-}
+mod owner_router;
 
 // capnpc 0.25 emits an unused generic parameter in annotation introspection.
 #[allow(clippy::extra_unused_type_parameters)]
@@ -216,20 +214,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    let backend = std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
+        .map(|path| backend::Backend::new(path.into()));
     let tls_listener = if let Some(path) = std::env::var_os("RUST_SHELL_TLS_SOCKET") {
         use std::os::unix::fs::PermissionsExt;
         let repo = repository.clone().ok_or("TLS source requires Mongo")?;
         let listener = tokio::net::UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        Some((listener, repo))
+        repo.end_previous_owner_sessions().await?;
+        Some((
+            listener,
+            repo,
+            backend
+                .clone()
+                .ok_or("owner router requires backend socket")?,
+        ))
     } else {
         None
     };
     let (package_uploads, package_requests) = mpsc::unbounded_channel();
-    let package_worker = repository.clone().zip(
-        std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
-            .map(|path| backend::Backend::new(path.into())),
-    );
+    let package_worker = repository.clone().zip(backend.clone());
     let state = AppState {
         package_uploads,
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
@@ -241,8 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             allow_dev_accounts: std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref()
                 == Ok("true"),
             file_jobs: Default::default(),
-            backend: std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
-                .map(|path| backend::Backend::new(path.into())),
+            backend,
             repository,
             bridge,
             main_origin: reqwest::Url::parse(&main_url)?
@@ -404,7 +407,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let tls_server = async move {
                 match tls_listener {
-                    Some((listener, repo)) => tls::serve(listener, repo).await,
+                    Some((listener, repo, backend)) => tls::serve(listener, repo, backend).await,
                     None => std::future::pending().await,
                 }
             };

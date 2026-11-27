@@ -17,6 +17,8 @@ pub use assets::ImageKind;
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;
+mod grain_sessions;
+pub use grain_sessions::OwnerLaunch;
 mod grain_titles;
 
 mod app_updates;
@@ -78,6 +80,8 @@ pub struct Repository {
     referrals_enabled: bool,
     allow_uninvited: bool,
     static_prefix: String,
+    wildcard: String,
+    grain_session_changes: watch::Sender<Observation>,
     changes: watch::Sender<Observation>,
     tls_changes: watch::Sender<Observation>,
     installation_changes: watch::Sender<Observation>,
@@ -193,6 +197,8 @@ impl Repository {
             referrals_enabled,
             allow_uninvited,
             static_prefix,
+            wildcard: wildcard.to_owned(),
+            grain_session_changes: watch::channel(Observation::default()).0,
             changes,
             tls_changes,
             installation_changes,
@@ -205,12 +211,16 @@ impl Repository {
 
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
-        for name in ["rustShellSamlAttempts", "rustShellLoginGrants"] {
+        for (name, field) in [
+            ("rustShellSamlAttempts", "expires"),
+            ("rustShellLoginGrants", "expires"),
+            ("sessions", "rustOwnerExpiresAt"),
+        ] {
             self.db
                 .collection::<Document>(name)
                 .create_index(
                     IndexModel::builder()
-                        .keys(doc! {"expires":1})
+                        .keys(doc! {(field):1})
                         .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
                         .build(),
                 )

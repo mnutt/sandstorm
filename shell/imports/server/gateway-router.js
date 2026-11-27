@@ -303,7 +303,22 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
 }
 
 class GatewayRouterImpl {
+  ownerSessionServices(sessionId) {
+    return inMeteor(async () => {
+      const row = await globalDb.collections.sessions.findOneAsync({
+        _id: sessionId, rustOwnerLogin: { $type: "string" }, rustShellLeaseExpires: { $gt: Date.now() },
+      });
+      if (!row) throw new Meteor.Error(403, "Grain session ended.");
+      await rustGrainPowerboxContext(globalDb, row.userId, sessionId);
+      const requirement = {permissionsHeld: {accountId:row.userId, grainId:row.grainId}};
+      return {
+        context: makeHackSessionContext(row.grainId, sessionId, row.userId, row.tabId),
+        identity: globalThis.makeIdentity(row.userId, [requirement]),
+      };
+    });
+  }
   openUiSession(sessionId, params) {
+    if (sessionId.startsWith("ro-")) throw new Meteor.Error(403, "Native grain session required.");
     const observer = new PermissionsObserver();
     return inMeteor(async () => {
       // We need to know both when this session appears and when it disappears.

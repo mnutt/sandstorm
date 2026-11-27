@@ -42,7 +42,7 @@ export function createGrainLeases({ open, keep, close, waitForResponse, template
         expires: now() + 45000, handle: null, closed: false, rendering: false, ended: new AbortController() };
       leases.set(input.scope, record);
       try {
-        const result = await open(accountId, input.grainId);
+        const result = await open(accountId, input.grainId, input.ownerSession, token);
         record.handle = result.handle;
         await validate(token);
         if (record.closed || signal.aborted || now() >= record.expires) throw failure(410, "Grain opening was canceled.");

@@ -2833,7 +2833,7 @@ private:
       if (config.rustShellPort != nullptr) {
         tlsAddress = io.provider->getNetwork().parseAddress(
             "unix:/var/sandstorm/socket/rust-shell-tls").wait(io.waitScope);
-        keys = tlsManager.subscribeKeys(*tlsAddress, io.provider->getTimer());
+        keys = tlsManager.subscribeKeys(*tlsAddress, io.provider->getTimer(), service);
       } else {
         keys = tlsManager.subscribeKeys(kj::mv(router));
       }

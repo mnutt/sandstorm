@@ -2,6 +2,7 @@ fn main() {
     // Keep canonical backend types separate from the browser-shell protocol.
     let schemas = [
         "backend",
+        "tls",
         "supervisor",
         "grain",
         "package",
@@ -72,12 +73,6 @@ fn main() {
         modules,
     )
     .unwrap();
-    println!("cargo:rerun-if-changed=../../src/sandstorm/tls.capnp");
-    capnpc::CompilerCommand::new()
-        .src_prefix("../../src/sandstorm")
-        .file("../../src/sandstorm/tls.capnp")
-        .run()
-        .expect("compile private TLS schema");
     println!("cargo:rerun-if-changed=../schema/shell.capnp");
     println!("cargo:rerun-if-changed=../schema/fixture.capnp");
     capnpc::CompilerCommand::new()

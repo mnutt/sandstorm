@@ -1138,7 +1138,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await page.evaluate(async id => (await import('/grain-management-probe.js')).restore(id), grainId);
     console.log('Verified Meteor stopped: native owner trash shuts down a running grain and removes its sessions');
 
-    // Discard open-grain restoration: opening apps is a later migration slice.
+    // Start the following list tests with no restored tabs.
     await page.evaluate(() => sessionStorage.clear());
     await page.goto(origin + '/grains');
     await page.locator('.grain-name').first().waitFor();
@@ -1361,6 +1361,73 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   } finally { process.kill(pid, 'SIGCONT'); }
 }
 
+// Open a fresh browser lease only after the old supervisor has exited. The
+// init redirect alone succeeds even when no process can serve the grain.
+async function coldOwnerOpen(directory, page, grainId) {
+  await page.goto(origin + '/grain/' + grainId);
+  const iframe = page.locator('.frame-stage iframe');
+  await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+  const iframeSrc = await iframe.getAttribute('src');
+  const warmFrame = page.frames().find(frame => frame.url().startsWith(new URL(iframeSrc).origin + '/'));
+  assert.equal(await warmFrame.evaluate(async () => (await doGet('/publicId')).status), 200);
+  const title = await iframe.getAttribute('title');
+  const close = page.getByRole('button', {name:'Close ' + title, exact:true});
+  const closeTab = async () => {
+    await page.locator('li').filter({has:close}).hover();
+    await close.click();
+    await expect(iframe).toHaveCount(0);
+  };
+  await closeTab();
+  await page.goto(origin + '/grains');
+  await serveProbe(page, './grain-management-probe.ts', 'grain-management-probe.js');
+  const previous = await isolatedProcess(directory, 'grain', grainId);
+  await page.evaluate(async id => (await import('/grain-management-probe.js')).restart(id), grainId);
+  await expect.poll(() => stat(`/proc/${previous}`).then(() => true, error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  })).toBe(false);
+
+  const meteor = await isolatedProcess(directory);
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    await page.locator(`.grain-name[href="/grain/${grainId}"]`).click();
+    await expect(iframe).toBeAttached({timeout:30000});
+    const init = new URL(await iframe.getAttribute('src'));
+    assert.match(init.hostname, /^ui-[0-9a-f]{32}\.local\.sandstorm\.io$/);
+    assert.equal(init.pathname, '/_sandstorm-init');
+    await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+    await expect.poll(() => mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(init.searchParams.get('sessionid'))}})?.hasLoaded === true`)).toBe(true);
+    await expect(iframe).toHaveAttribute('aria-busy', 'false');
+    const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
+    assert.ok(frame);
+    assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
+    const replay = await page.context().newPage();
+    try {
+      // Use Chromium for both requests so they share the wildcard DNS mapping
+      // and trust configuration used for the iframe.
+      const live = await replay.goto(init.origin + '/', {timeout:10000});
+      assert.equal(live?.status(), 200);
+      await closeTab();
+      await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(init.searchParams.get('sessionid'))}})`)).toBe(0);
+      // Use XMLHttpRequest because the test app defines its own window.fetch.
+      const status = await replay.evaluate(() => new Promise((resolve, reject) => {
+        const req = new XMLHttpRequest();
+        req.open('GET', '/');
+        req.setRequestHeader('Cache-Control', 'no-cache');
+        req.timeout = 10000;
+        req.onload = () => resolve(req.status);
+        req.onerror = req.ontimeout = () => reject(new Error('No HTTP response to closed-session request'));
+        req.send();
+      }));
+      assert.ok(status >= 400, 'Closed grain still served the app');
+    } finally {
+      await replay.close();
+    }
+  } finally {
+    process.kill(meteor, 'SIGCONT');
+  }
+}
+
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
   assert.ok(bundle && grainId && meteorToken);
@@ -1380,13 +1447,15 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     },{timeout:90000,intervals:[500,1000]}).toBe(200);
     await ready();
     page=await context.newPage();
-    // Login options are native and can be ready before the still-unmigrated
-    // grain opener. Wait for that owner before this suite opens its test grain.
+    // The warm control also exercises platform services supplied by Meteor.
     await page.goto(mainOrigin);
     await page.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
     await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
+    await coldOwnerOpen(directory, page, grainId);
+    console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
+    if (process.env.RUST_RECOVERY_CASE === 'cold-owner-open') return;
     const cookie=()=>context.cookies().then(cookies=>cookies.find(c=>c.name==='__Host-sandstorm-rust-session')?.value);
     const login=await cookie();assert.ok(login);
     await page.goto(origin+'/grain/'+grainId);
@@ -1428,10 +1497,6 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await control(...(action==='update'?['update',bundle]:['restart']));
       await expect(page.locator('iframe')).toHaveCount(0,{timeout:30000});
       await ready();
-      // The grain opener still needs Meteor after each server restart.
-      const mainPage = await context.newPage();
-      await mainPage.goto(mainOrigin);
-      await mainPage.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
       await page.getByRole('button',{name:'Reopen grain',exact:true}).waitFor({timeout:90000});
       assert.equal(await cookie(),login,action+' preserves the login cookie');
       assert.equal(new URL(page.url()).pathname,'/grain/'+grainId);
@@ -1443,6 +1508,9 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       // existing Rust browser, rather than merely rendering a cached snapshot.
       // This tab supplies an independent test write. Authenticate it after the
       // restart so its DDP session has the current server's connection context.
+      const mainPage = await context.newPage();
+      await mainPage.goto(mainOrigin);
+      await mainPage.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
       await mainPage.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,error=>error?reject(error):resolve())),meteorToken);
       const title='Recovered after '+action;
       await mainPage.evaluate(({grainId,title})=>Meteor.callAsync('updateGrainTitle',grainId,title),{grainId,title});

@@ -1521,6 +1521,41 @@ Deploy the updated bundle and reload the frontend together; there is no wire
 compatibility layer for the removed root creation/opening methods or full-list
 observer payloads.
 
+### Opening an existing owned grain
+
+1. The browser calls `ViewReference.open()` over the Rust shell RPC WebSocket.
+   In a Mongo transaction Rust checks the linked login, grain ownership, trash,
+   suspension, and quota. It creates a session bound to the grain’s existing
+   owner identity and returns a `GrainSession` capability and a wildcard iframe
+   URL. The `ro-` cookie prefix selects the native owner router.
+2. The iframe visits `/_sandstorm-init` on the app host. The C++ gateway sets
+   the HTTP-only app cookie and redirects to the requested path. It obtains
+   the owner router over its private Unix RPC connection to the Rust shell.
+   When the app request arrives, Rust rechecks authority and the iframe origin.
+3. Rust calls the C++ backend’s `startGrain()` with the package’s continue
+   command. The backend starts or reuses the supervisor. Rust gets the main
+   view, reads the app’s declared permissions, and calls `UiView.newSession()`
+   with the owner profile, identity, permissions, and tab ID. The gateway
+   caches the resulting revocable `WebSession` and translates iframe HTTP
+   and WebSocket requests into app RPC calls.
+4. The gateway releases the loading handle on the first app response. Rust
+   records `hasLoaded` and resolves the browser’s readiness call. Closing the
+   tab deletes the lease. A Mongo change stream and the lease expiry govern
+   revocation, including disconnecting the dedicated backend RPC connection.
+
+Meteor still supplies the grain’s platform core and the identity and session
+context capabilities used by app APIs. Cap’n Proto pipelining lets the app
+serve requests while those capabilities are unresolved. An app that calls
+one during startup can still wait for Meteor. The Rust shell obtains a Meteor
+bridge lease on demand for sharing writes and Powerbox. Shared-link and recipient
+sessions continue through the existing sharing authorization path.
+
+Run `RUST_RECOVERY_CASE=cold-owner-open make -C rust-shell test-recovery` after
+`make fast` to exercise this path in a disposable install. The test closes the
+warm tab, stops the supervisor, pauses Meteor, opens the grain, checks the
+first response, makes another request, and reuses the cookie after close to
+verify that the app is inaccessible.
+
 ### Grain first-response readiness
 
 `GrainSession.whenReady()` and `SharedSession.whenReady()` resolve when the
@@ -1530,7 +1565,7 @@ its remaining assets and JavaScript finish loading. The iframe `load` event
 remains a fallback for browser/gateway error documents; the existing slow-load
 message and manual “Show app” control remain available.
 
-The private bridge observes only the session named by an authorized lease.
+For shared and recipient sessions, the private bridge observes only the session named by an authorized lease.
 It revalidates account or shared-link authority before and after each observation,
 renews a bounded long poll when necessary, and stops the Mongo observer on
 completion, disconnect, or lease close. Pending readiness RPCs do not retain the
