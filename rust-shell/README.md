@@ -466,9 +466,9 @@ The AuthnRequest ID sent to the identity provider is separate from both
 that polling key and the one-use DDP credential, which never reaches the browser.
 Canceled, expired, disabled, and consumed native requests cannot accept callbacks;
 pending requests expire after five minutes. Account linking revalidates account
-authority before writing. Native logout also generates the existing SAML LogoutRequest for accounts with
-SAML login credentials. It revokes the Rust session and grain leases before
-returning the configured identity-provider URL. Missing or broken provider
+authority before writing. Rust generates the SAML LogoutRequest for accounts with a SAML login credential
+and an HTTPS logout endpoint. It revokes the local session in Mongo and requests
+cleanup of Meteor-owned grain leases before returning the identity-provider URL. Missing or broken provider
 configuration leaves the user locally signed out with a visible warning.
 Provider-initiated single logout still uses Meteor's existing SAML logout route.
 

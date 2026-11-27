@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {createHash, createPrivateKey, createPublicKey, sign, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
-import {gzipSync} from 'node:zlib';
+import {gzipSync, inflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {ldapFixture} from './ldap-harness.mjs';
 import {serveProbe} from './harness.mjs';
@@ -1047,8 +1047,23 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await page.reload();
     await expect(page.locator('.account-name')).toHaveText(/Alice/);
     console.log('Verified Meteor stopped: interrupted file deletion recovered after Rust restart');
-    const logout = await page.evaluate(async () => (await fetch('/auth/logout', {method:'POST'})).status);
-    assert.equal(logout,200);
+    const sessionKey = createHash('sha256').update(login).digest('hex');
+    const endpoint = 'https://idp.example.test/logout?tenant=one';
+    await mongo(directory,`
+      const account = db.rustShellLinkedSessions.findOne({_id:${JSON.stringify(sessionKey)}}).accountId;
+      db.users.insertOne({_id:'recovery-saml',services:{saml:{id:'Alice & Bob'}}});
+      db.users.updateOne({_id:account},{$push:{loginCredentials:{id:'recovery-saml'}}});
+      db.settings.replaceOne({_id:'samlLogout'},{value:${JSON.stringify(endpoint)}},{upsert:true});
+    `);
+    const logout = await context.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
+    assert.equal(logout.status(),200);
+    const destination = new URL((await logout.json()).redirectUrl);
+    assert.equal(destination.searchParams.get('tenant'),'one');
+    const xml = inflateRawSync(Buffer.from(destination.searchParams.get('SAMLRequest'),'base64')).toString();
+    destination.searchParams.delete('SAMLRequest');
+    assert.equal(destination.href,endpoint);
+    assert.ok(xml.includes('Destination="'+endpoint+'"'));
+    assert.ok(xml.includes('<saml:NameID Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent">Alice &amp; Bob</saml:NameID>'));
     assert.equal((await context.request.get(origin + '/auth/session')).status(),401);
     // Replaying the old cookie must fail too: logout revoked durable authority.
     const replay = await context.request.get(origin + '/auth/session', {headers:{Cookie:`__Host-sandstorm-rust-session=${login}`}});

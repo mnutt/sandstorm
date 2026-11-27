@@ -10,7 +10,7 @@ use mongodb::{
     ClientSession,
 };
 
-fn credential_ids(user: &Document, field: &str) -> Vec<String> {
+pub(super) fn credential_ids(user: &Document, field: &str) -> Vec<String> {
     user.get_array(field)
         .into_iter()
         .flatten()
