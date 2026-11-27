@@ -68,12 +68,8 @@ impl Repository {
         {
             return Err(invalid);
         }
-        let issuer = values
-            .get_str("samlEntityId")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or(self.main_url.host_str())
-            .ok_or(INVALID)?
+        let issuer = self
+            .saml_entity_id(values.get_str("samlEntityId").ok())?
             .to_owned();
         Ok(Config {
             logout_endpoint: string(&values, "samlLogout"),

@@ -488,7 +488,10 @@ print('db.rustShellSamlKeys.updateOne({_id:"signing"}, {$set:' +
 PEM
 ```
 
-Refresh the IdP's copy of `/_saml/config/default`. With the signing certificate
+The provider setup page links to `/auth/saml/metadata` on the Rust origin. This
+public endpoint works before SAML is enabled and while Meteor is offline. It
+lists both assertion consumers with the main shell as the default, so an IdP
+can use one registration for both shells. Refresh the IdP’s copy of this URL. With the signing certificate
 and logout URL configured, metadata includes the Rust origin's
 `/auth/saml/logout` HTTP-Redirect endpoint and its `/auth/saml/logout/response`
 response endpoint. Both outgoing message types carry RSA-SHA256 signatures.

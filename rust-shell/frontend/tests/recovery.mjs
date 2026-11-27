@@ -672,6 +672,26 @@ async function signedSamlLogin(directory, context) {
     for (const [key,value] of Object.entries(settings)) {
       await mongo(directory,`db.settings.updateOne({_id:${JSON.stringify(key)}},{$set:{value:${JSON.stringify(value)}}},{upsert:true})`);
     }
+    const metadata = await browser.request.get(origin+'/auth/saml/metadata');
+    assert.equal(metadata.status(),200);
+    assert.equal(metadata.headers()['content-type'],'application/samlmetadata+xml');
+    const {DOMParser} = createRequire(new URL('../../../shell/package.json',import.meta.url))('@xmldom/xmldom');
+    const xml = new DOMParser().parseFromString(await metadata.text(),'application/xml');
+    const ns = 'urn:oasis:names:tc:SAML:2.0:metadata';
+    assert.equal(xml.documentElement.namespaceURI,ns);
+    assert.equal(xml.documentElement.getAttribute('entityID'),settings.samlEntityId);
+    const consumers = Array.from(xml.getElementsByTagNameNS(ns,'AssertionConsumerService'));
+    assert.deepEqual(consumers.map(el=>[el.getAttribute('Location'),el.getAttribute('index')]),[
+      [mainOrigin+'/_saml/validate/default','1'],[origin+'/auth/saml/callback','2'],
+    ]);
+    assert.equal(consumers[0].getAttribute('isDefault'),'true');
+    const logoutServices = Array.from(xml.getElementsByTagNameNS(ns,'SingleLogoutService'));
+    assert.ok(logoutServices.some(el=>el.getAttribute('Location')===origin+'/auth/saml/logout' &&
+        el.getAttribute('ResponseLocation')===origin+'/auth/saml/logout/response'));
+    const publicKey = xml.getElementsByTagNameNS('http://www.w3.org/2000/09/xmldsig#','X509Certificate');
+    assert.equal(publicKey.length,1);
+    const spCert = await readFile(join(directory,'saml-sp.pem'));
+    assert.equal(publicKey[0].textContent,new X509Certificate(spCert).raw.toString('base64'));
     await browser.request.get(origin+'/auth/options');
     async function signedCallback(url, signedElement, email, options={}) {
       const authn = inflateRawSync(Buffer.from(new URL(url).searchParams.get('SAMLRequest'),'base64')).toString();
@@ -786,7 +806,6 @@ async function signedSamlLogin(directory, context) {
     const signedLogout = logoutRequest('_valid',{index:'idp-session'});
     const ack = await deliver(signedLogout);
     assert.equal(ack.status(),303);
-    const spCert = await readFile(join(directory,'saml-sp.pem'));
     function verifyRedirect(url) {
       const fields = new URLSearchParams(url.search);
       fields.delete('tenant');
@@ -1400,6 +1419,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     assert.equal(metadata.status(),200);
     const descriptor = await metadata.text();
     assert.ok(!descriptor.includes('Location="'+origin+'/auth/saml/logout"'));
+    const nativeSetup = await context.request.get(origin+'/auth/saml/metadata');
+    assert.equal(nativeSetup.status(),200);
+    const setupXml = await nativeSetup.text();
+    assert.ok(setupXml.includes('Location="'+origin+'/auth/saml/callback"'));
+    assert.ok(!setupXml.includes('Location="'+origin+'/auth/saml/logout"'));
     const spKeyFile = join(directory,'saml-sp-key.pem'), spCertFile = join(directory,'saml-sp.pem');
     await exec('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=Recovery SP','-keyout',spKeyFile,'-out',spCertFile]);
     const signing = {privateKey:await readFile(spKeyFile,'utf8'),certificate:await readFile(spCertFile,'utf8')};

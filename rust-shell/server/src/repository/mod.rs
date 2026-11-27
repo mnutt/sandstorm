@@ -53,6 +53,7 @@ mod presentation;
 mod profile;
 mod saml;
 mod saml_flow;
+mod saml_metadata;
 mod saml_slo;
 mod sessions;
 mod snapshot;
