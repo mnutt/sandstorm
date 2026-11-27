@@ -20,6 +20,88 @@ impl Drop for Mongo {
     }
 }
 
+// Exercise the same HTTP and WebSocket admission paths as a packaged shell,
+// with a real repository and no configured Meteor socket.
+async fn session_without_bridge(repo: Arc<Repository>, token: &str) -> crate::session::Session {
+    use axum::{http::header, routing::get, Router};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let origin = format!("https://{host}");
+    let main = "https://main.test";
+    let (sockets, mut connections) = tokio::sync::mpsc::channel(1);
+    let state = crate::AppState {
+        auth: crate::auth::Auth {
+            github: crate::oauth::Service::new(main, crate::oauth::Provider::Github),
+            google: crate::oauth::Service::new(main, crate::oauth::Provider::Google),
+            oidc: crate::oauth::Service::new(main, crate::oauth::Provider::Oidc),
+            origin: origin.clone(),
+            main_url: main.into(),
+            main_origin: main.into(),
+            file_jobs: Default::default(),
+            backend: None,
+            bridge: None,
+            repository: Some(repo),
+            allow_dev_accounts: false,
+        },
+        origin: origin.clone(),
+        host: host.clone(),
+        sockets,
+        backup_dir: None,
+        package_uploads: tokio::sync::mpsc::unbounded_channel().0,
+    };
+    let router = Router::new()
+        .route("/auth/session", get(crate::auth::status))
+        .route("/rpc", get(crate::upgrade))
+        .with_state(state);
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let cookie = format!("__Host-sandstorm-rust-session={token}");
+    let status = client.get(format!("http://{host}/auth/session"));
+    assert_eq!(
+        status.try_clone().unwrap().send().await.unwrap().status(),
+        401
+    );
+    let value: serde_json::Value = status
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(value["fixture"], false);
+    assert_eq!(value["account"]["name"], "Alice");
+
+    let request = |cookie: Option<&str>| {
+        let mut req = format!("ws://{host}/rpc").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(header::ORIGIN, origin.parse().unwrap());
+        if let Some(cookie) = cookie {
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+        }
+        req
+    };
+    for invalid in [None, Some("__Host-sandstorm-rust-session=invalid")] {
+        assert!(
+            matches!(tokio_tungstenite::connect_async(request(invalid)).await,
+            Err(WsError::Http(response)) if response.status() == 401)
+        );
+    }
+    let (_socket, _) = tokio_tungstenite::connect_async(request(Some(&cookie)))
+        .await
+        .unwrap();
+    let (_, session, _) = connections.recv().await.unwrap();
+    server.abort();
+    session.expect("authenticated RPC bootstrap")
+}
+
 #[tokio::test]
 #[ignore = "requires bundled mongod7; run make -C rust-shell test-mongo"]
 async fn native_reads_and_session_revocation_without_meteor() {
@@ -128,17 +210,15 @@ async fn native_reads_and_session_revocation_without_meteor() {
         doc!{"_id":"other-notice","userId":"bob","timestamp":now,"isUnread":true},
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
-    let session = crate::session::Session {
-        github: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Github),
-        google: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Google),
-        oidc: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Oidc),
-        origin: "https://example.test".into(),
-        file_jobs: Default::default(),
-        backend: None,
-        repository: Some(repo.clone()),
-        token: cookie.clone(),
-        bridge: crate::bridge::Bridge::new(mongo.directory.join("absent.sock")).unwrap(),
-    };
+    let session = session_without_bridge(repo.clone(), &cookie).await;
+    assert_eq!(
+        session
+            .call("openGrain", serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .0,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
     assert_eq!(
         repo.grain_owner_for_restart(&cookie, "owned")

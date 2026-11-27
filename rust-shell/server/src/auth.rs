@@ -26,6 +26,12 @@ pub struct Auth {
     pub main_origin: String,
 }
 
+impl Auth {
+    pub fn is_fixture(&self) -> bool {
+        self.repository.is_none() && self.bridge.is_none()
+    }
+}
+
 fn secret() -> Result<String, StatusCode> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -70,6 +76,9 @@ pub fn error((status, message): crate::application_error::Error) -> Response {
 }
 
 pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
+    if auth.is_fixture() {
+        return None;
+    }
     Some(Session {
         github: auth.github.clone(),
         google: auth.google.clone(),
@@ -78,13 +87,13 @@ pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
         file_jobs: auth.file_jobs.clone(),
         backend: auth.backend.clone(),
         repository: auth.repository.clone(),
-        bridge: auth.bridge.clone()?,
+        bridge: auth.bridge.clone(),
         token: cookie(headers, SESSION)?,
     })
 }
 
 pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if state.auth.bridge.is_none() {
+    if state.auth.is_fixture() {
         return Json(json!({ "fixture": true, "account": null })).into_response();
     }
     let Some(session) = session(&state.auth, &headers) else {
@@ -518,7 +527,7 @@ pub async fn oauth_callback(
 }
 
 pub async fn start(State(state): State<AppState>) -> Response {
-    if state.auth.repository.is_none() && state.auth.bridge.is_none() {
+    if state.auth.is_fixture() {
         return Redirect::to("/").into_response();
     }
     let nonce = match secret() {

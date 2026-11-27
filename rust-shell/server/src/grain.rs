@@ -179,7 +179,12 @@ impl grain_session::Server for Lease {
         _: grain_session::WhenReadyParams,
         mut results: grain_session::WhenReadyResults,
     ) -> capnp::Result<()> {
-        let bridge = self.scope.session.bridge.clone();
+        let bridge = match self.scope.session.main_shell() {
+            Ok(bridge) => bridge.clone(),
+            Err(error) => {
+                return crate::workflow::failure(error, results.get().init_result().init_failure())
+            }
+        };
         let input =
             json!({"token":self.scope.session.token,"scope":self.scope.key,"lease":self.lease});
         let ended = self.scope.ended.subscribe();
@@ -422,7 +427,7 @@ mod tests {
                     file_jobs: Default::default(),
                     backend: None,
                     repository: None,
-                    bridge: crate::bridge::Bridge::new(path.clone()).unwrap(),
+                    bridge: Some(crate::bridge::Bridge::new(path.clone()).unwrap()),
                     token: "token".into(),
                 })
                 .unwrap();
@@ -473,7 +478,9 @@ mod tests {
                     file_jobs: Default::default(),
                     backend: None,
                     repository: None,
-                    bridge: crate::bridge::Bridge::new("/dev/null/grain-test.sock".into()).unwrap(),
+                    bridge: Some(
+                        crate::bridge::Bridge::new("/dev/null/grain-test.sock".into()).unwrap(),
+                    ),
                     token: "test".into(),
                 })
                 .unwrap();

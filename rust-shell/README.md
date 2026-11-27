@@ -13,7 +13,10 @@ Mongo documents stay on opposite sides of this boundary. `session.rs` coordinate
 authenticated reads/writes and the remaining Meteor commands. `repository/` owns BSON
 queries, existing login-token validation, list projections, and one shared database
 change stream. Database failures fail closed without deleting the login cookie or
-falling back to Meteor. The bridge read adapter is retained for isolated fixtures.
+falling back to Meteor. With Mongo configured, the session endpoint and account RPC
+require an authenticated session even when the Meteor bridge socket is omitted.
+Native operations work in that configuration. Opening a grain still needs the
+bridge. The bridge read adapter is retained for isolated fixtures.
 
 `repository/writes.rs` owns authorization and transaction completion. Domain methods
 return an outcome to this owner, which commits successful writes and aborts rejected
