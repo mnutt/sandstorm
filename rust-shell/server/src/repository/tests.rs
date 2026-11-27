@@ -324,6 +324,64 @@ async fn native_reads_and_session_revocation_without_meteor() {
         &doc! {"roleId":0i64}
     );
     assert!(record.get_bool("forSharing").unwrap());
+    let link = doc! {"_id":token_hash(&secret)};
+    assert!(repo.inspect_direct_link(&secret).await.unwrap().unwrap().1);
+    let settings = collection("settings");
+    settings
+        .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
+        .await
+        .unwrap();
+    assert!(!repo.inspect_direct_link(&secret).await.unwrap().unwrap().1);
+    settings
+        .delete_one(doc! {"_id":"organizationSettings"})
+        .await
+        .unwrap();
+    let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 60000);
+    tokens
+        .update_one(link.clone(), doc! {"$set":{"expiresIfUnused":expires}})
+        .await
+        .unwrap();
+    assert!(repo.inspect_direct_link(&secret).await.unwrap().is_some());
+    assert!(tokens
+        .find_one(doc! {"_id":token_hash(&secret),"expiresIfUnused":expires})
+        .await
+        .unwrap()
+        .is_some());
+    for (field, value) in [
+        ("parentToken", Bson::from("parent")),
+        (
+            "requirements",
+            Bson::Array(vec![Bson::Document(doc! {"tokenValid":"other"})]),
+        ),
+    ] {
+        tokens
+            .update_one(link.clone(), doc! {"$set":{(field):value}})
+            .await
+            .unwrap();
+        assert!(repo.inspect_direct_link(&secret).await.unwrap().is_none());
+        tokens
+            .update_one(link.clone(), doc! {"$unset":{(field):1}})
+            .await
+            .unwrap();
+    }
+    for (field, value) in [
+        ("expiresIfUnused", Bson::DateTime(DateTime::from_millis(1))),
+        ("revoked", Bson::Boolean(true)),
+        ("objectId", Bson::Document(doc! {})),
+    ] {
+        tokens
+            .update_one(link.clone(), doc! {"$set":{(field):value}})
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.inspect_direct_link(&secret).await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        tokens
+            .update_one(link.clone(), doc! {"$unset":{(field):1}})
+            .await
+            .unwrap();
+    }
     tokens
         .delete_one(doc! {"_id":token_hash(&secret)})
         .await

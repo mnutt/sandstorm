@@ -629,7 +629,12 @@ only for the active, account-owned UI session after exact origin/source checks.
 Paths and fragments are validated independently of the shell origin. Creating a
 link requires an explicit user action; the new webkey is shown only in the trusted
 shell, held in component memory until close, and never sent to the embedded app.
-Links point at the Rust shell's existing anonymous/identity-aware shared viewer.
+Links point at the Rust shell's existing anonymous/identity-aware shared viewer. The viewer
+can show the identity choice for a direct owner sharing link while Meteor is
+offline. Rust reads the link, current grain owner, and guest policy from one Mongo
+snapshot. Previewing a link preserves its unused-link expiration. Delegated links
+and links with membrane requirements still use Meteor’s permission evaluator.
+Opening the app always performs its own authorization check.
 
 `GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On an owner
 session, Rust serves `read`, `create`, `edit`, and `revoke` directly from MongoDB.

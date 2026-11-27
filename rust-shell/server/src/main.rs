@@ -246,7 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 == Ok("true"),
             file_jobs: Default::default(),
             backend,
-            repository,
+            repository: repository.clone(),
             bridge,
             main_origin: reqwest::Url::parse(&main_url)?
                 .origin()
@@ -419,8 +419,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     result = &mut server => { result?; break; }
                     Some((socket, session, shared_bridge)) = receiver.recv() => {
                         let fixture_socket = fixture_socket.clone();
+                        let repository = repository.clone();
                         connections.spawn_local(async move {
-                            if let Some(bridge) = shared_bridge { transport::serve_shared(socket,bridge,session).await; }
+                            if let Some(bridge) = shared_bridge { transport::serve_shared(socket,bridge,repository,session).await; }
                             else { transport::serve(socket, fixture_socket, session).await; }
                         });
                     }

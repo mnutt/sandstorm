@@ -14,6 +14,7 @@ impl From<crate::repository::Error> for Error {
             | crate::repository::Error::InstallInvitationRequired
             | crate::repository::Error::RestoreInvitationRequired
             | crate::repository::Error::BackupOwnerRequired
+            | crate::repository::Error::SharedLinkUnavailable
             | crate::repository::Error::GrantNotEditable
             | crate::repository::Error::GrainOwnerRequired
             | crate::repository::Error::InvalidEmailCode

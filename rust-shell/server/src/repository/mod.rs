@@ -18,6 +18,7 @@ mod grain_deletion;
 mod grain_management;
 mod grain_policy;
 mod grain_sessions;
+mod shared_links;
 mod sharing;
 pub use grain_sessions::OwnerLaunch;
 pub use sharing::GrantChange;
@@ -103,6 +104,7 @@ pub enum Error {
     GrainUnavailable,
     GrainOwnerRequired,
     GrantNotEditable,
+    SharedLinkUnavailable,
     GrainNotTrashed,
     BackupOwnerRequired,
     BackupUnavailable,
@@ -131,6 +133,7 @@ impl std::fmt::Display for Error {
             }
             Self::BackupUnavailable => "Backup is no longer available.",
             Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
+            Self::SharedLinkUnavailable => "This sharing link is no longer available.",
             Self::GrantNotEditable => "This grant cannot be changed by this account.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
             Self::GrainUnavailable => "This grain is no longer in your list.",

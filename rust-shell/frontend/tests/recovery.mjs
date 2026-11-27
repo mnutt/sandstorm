@@ -1411,6 +1411,14 @@ async function coldOwnerOpen(directory, page, grainId) {
     const newLink = sharing.getByLabel('New sharing link');
     await expect(newLink).toBeVisible();
     shareUrl = await newLink.inputValue();
+    const preview = await page.context().newPage();
+    try {
+      await preview.goto(shareUrl);
+      await expect(preview.getByRole('button', {name:'Open anonymously'})).toBeVisible();
+      await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
+    } finally {
+      await preview.close();
+    }
     await sharing.getByRole('button', {name:'Done'}).click();
     await page.getByRole('button', {name:'Who has access', exact:true}).click();
     const grants = sharing.getByRole('table', {name:'Current access'});

@@ -7,9 +7,20 @@ use crate::{
 use serde_json::{json, Value};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkInfo {
+    title: Option<String>,
+    guests_allowed: bool,
+    signed_in: bool,
+    account_name: String,
+    account_picture_url: String,
+}
+
 #[derive(Clone)]
 pub struct SharedShell {
     bridge: Bridge,
+    repository: Option<std::sync::Arc<crate::repository::Repository>>,
     account: Option<Session>,
     key: String,
     busy: Rc<Cell<bool>>,
@@ -26,12 +37,17 @@ impl Drop for Busy<'_> {
     }
 }
 impl SharedShell {
-    pub fn new(bridge: Bridge, account: Option<Session>) -> capnp::Result<Self> {
+    pub fn new(
+        bridge: Bridge,
+        repository: Option<std::sync::Arc<crate::repository::Repository>>,
+        account: Option<Session>,
+    ) -> capnp::Result<Self> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)
             .map_err(|_| capnp::Error::failed("Cannot create shared scope".into()))?;
         Ok(Self {
             bridge,
+            repository,
             account,
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             busy: Rc::new(Cell::new(false)),
@@ -53,6 +69,43 @@ impl SharedShell {
         }
         self.bridge.call(action, input).await
     }
+    async fn inspect_link(
+        &self,
+        webkey: &str,
+    ) -> Result<LinkInfo, crate::application_error::Error> {
+        if let Some(repo) = &self.repository {
+            if let Some((title, guests_allowed)) = repo.inspect_direct_link(webkey).await? {
+                let account = match &self.account {
+                    Some(session) => match session.info().await {
+                        Ok(info) => Some(info.account),
+                        Err((axum::http::StatusCode::UNAUTHORIZED, _)) => None,
+                        Err(error) => return Err(error),
+                    },
+                    None => None,
+                };
+                let signed_in = account.is_some();
+                let (account_name, account_picture_url) =
+                    account.map(|a| (a.name, a.picture_url)).unwrap_or_default();
+                return Ok(LinkInfo {
+                    title: Some(title),
+                    guests_allowed,
+                    signed_in,
+                    account_name,
+                    account_picture_url,
+                });
+            }
+        }
+        let value = self
+            .call("inspectSharedGrain", json!({"webkey":webkey}))
+            .await?;
+        serde_json::from_value(value).map_err(|_| {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                "Invalid sharing response".into(),
+            )
+        })
+    }
+
     pub async fn close(&self) {
         self.ended.send_replace(true);
         self.active.set(false);
@@ -94,23 +147,19 @@ impl shared_shell::Server for SharedShell {
         }
         let _busy = Busy(&self.busy);
         let webkey = params.get()?.get_webkey()?.to_str()?;
-        let info = match self
-            .call("inspectSharedGrain", json!({"webkey":webkey}))
-            .await
-        {
+        let info = match self.inspect_link(webkey).await {
             Ok(value) => value,
             Err(error) => {
                 return crate::workflow::failure(error, results.get().init_result().init_failure())
             }
         };
-        self.signed_in
-            .set(info["signedIn"].as_bool().unwrap_or(false));
+        self.signed_in.set(info.signed_in);
         let mut out = results.get().init_result().init_value();
-        out.set_title(info["title"].as_str().unwrap_or("Shared grain"));
-        out.set_guests_allowed(info["guestsAllowed"].as_bool().unwrap_or(false));
-        out.set_signed_in(info["signedIn"].as_bool().unwrap_or(false));
-        out.set_account_picture_url(info["accountPictureUrl"].as_str().unwrap_or_default());
-        out.set_account_name(info["accountName"].as_str().unwrap_or_default());
+        out.set_title(info.title.as_deref().unwrap_or("Shared grain"));
+        out.set_guests_allowed(info.guests_allowed);
+        out.set_signed_in(info.signed_in);
+        out.set_account_picture_url(info.account_picture_url.as_str());
+        out.set_account_name(info.account_name.as_str());
         Ok(())
     }
     async fn open(
