@@ -41,6 +41,7 @@ mod email_credentials;
 mod email_delivery;
 mod github;
 mod google;
+mod ldap;
 mod login;
 mod oauth;
 mod oidc;

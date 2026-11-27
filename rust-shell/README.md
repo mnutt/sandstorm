@@ -431,7 +431,7 @@ checked for expiry at consumption, using the same stored code format as the Mete
 
 `/login` offers enabled development accounts, email codes, LDAP, GitHub, Google, OpenID Connect, and SAML.
 Email, development-account, GitHub, Google, and OIDC sign-in run directly in Rust and Mongo.
-For LDAP and SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
+For SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
 through a secret-protected loopback upgrade listener into Meteor’s existing DDP
 handler. This avoids dependence on public DNS or gateway redirects. Existing login validators, organization checks,
 account creation, and login-token ownership for those providers remain in Meteor. Rust receives the
@@ -1014,10 +1014,7 @@ plan bonuses, and the existing demo limits. Only owned, non-trashed grains count
 against the grain quota. The publication transaction rechecks current usage and
 serializes against account changes and other native restores.
 
-Restores on servers without LDAP quotas work with Meteor stopped. LDAP quotas
-still use the narrow `refreshLdapQuota` adapter for the existing live directory
-lookup and cache update; Rust enforces the resulting cached storage quota in its
-transaction. No LDAP call is made when quotas are disabled, for administrators,
+Rust refreshes LDAP storage quotas directly and checks the cached value in the restore transaction. No LDAP call is made when quotas are disabled, for administrators,
 or without a configured quota attribute. The old `checkBackupRestore` bridge
 operation is removed.
 
@@ -1621,9 +1618,8 @@ so existing account revocation still applies.
 
 Email links carry their code in the fragment and require an explicit Sign in
 click. The HTTP endpoint retains the same-origin and private flow-cookie checks.
-When LDAP quota lookup is configured, that separate directory adapter still runs
-before the sign-in response; ordinary email sign-in works with Meteor stopped.
-SAML, LDAP, and Powerbox verification remain separate migration work.
+When LDAP quotas apply, Rust refreshes the cache before returning the sign-in response.
+SAML and Powerbox verification remain separate migration work.
 
 Mongo tests cover new/existing account selection, preinstalled actions,
 non-login credentials, suspension, organization policy, disabled email login,
@@ -1669,7 +1665,7 @@ rather than downloading the provider avatar.
 Disposable Mongo tests exercise local GitHub and Google providers through token exchange, identity
 lookup, account reuse and linking. Installed recovery tests pause Meteor and exercise the
 original callback URL, cancellation, denial, replay and provider disablement without
-contacting either provider. SAML, LDAP and Powerbox provider verification remain
+contacting either provider. SAML and Powerbox provider verification remain
 separate migration work.
 
 Google uses the stable provider ID to reopen accounts even when email changes. Native
@@ -1685,8 +1681,7 @@ The providers share one native attempt lifecycle and transactional credential
 publication. Native account OAuth uses typed Rust operations and results directly
 behind the Cap'n Proto methods; bridge JSON remains only for unmigrated providers
 and standalone test fixtures. Login HTTP endpoints own flow/session cookies and do
-not require a Meteor bridge for native providers (except the separately configured
-LDAP quota integration). Neither native provider falls back to Meteor on failure.
+not require a Meteor bridge for native providers. Neither native provider falls back to Meteor on failure.
 Mongo tests also cover changed Google emails, refresh-token retention, verified-email
 flags, and hosted-domain admission, including rejection of email-suffix impersonation.
 
@@ -1721,3 +1716,17 @@ mismatch, missing ID tokens, and redirect rejection. The installed recovery gate
 completes signed OIDC sign-in and account linking through the original callback URL
 with Meteor paused, then proves that the provider reopens the linked existing account.
 The checked-in PEM keys are public test fixtures, never used by the application.
+
+### Native LDAP sign-in and quota lookup
+
+Rust reads the LDAP connection and search settings from Mongo. It searches using
+a required read-only search account over LDAPS, then binds as the returned DN
+with the submitted password. Only the successful user bind permits account
+publication. The DN identifies the credential across subsequent sign-ins.
+Directory attributes supply profile fields. The account transaction determines
+invitation, organization membership, and administrator privileges.
+
+LDAPS validates the server certificate and accepts the configured CA bundle.
+Eligible sign-ins and backup restores look up the account's primary email using
+its directory mail attribute. A failed lookup or invalid quota leaves the
+cached storage quota in place.

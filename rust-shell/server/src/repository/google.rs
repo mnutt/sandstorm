@@ -43,9 +43,9 @@ impl Repository {
             Some("robot") => "robot",
             _ => "neutral",
         };
-        self.publish_oauth_credential(
+        self.publish_provider_credential(
             tx,
-            Provider::Google,
+            Provider::Google.name(),
             service,
             (name, &handle, pronoun),
             &identity.id,

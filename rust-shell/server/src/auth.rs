@@ -187,7 +187,7 @@ pub async fn native_login(
             {
                 native_oauth(&state.auth, repo, &input, &flow, cookie(&headers, SESSION)).await
             }
-            "sendEmail" | "email" | "dev" => {
+            "sendEmail" | "email" | "dev" | "ldap" => {
                 native_sign_in(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await
             }
             _ => legacy_native_login(&state.auth, &input, &flow, cookie(&headers, SESSION)).await,
@@ -230,19 +230,6 @@ async fn legacy_native_login(
         .await
 }
 
-async fn refresh_login_quota(
-    auth: &Auth,
-    token: &str,
-) -> Result<serde_json::Value, crate::application_error::Error> {
-    let bridge = auth.bridge.as_ref().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Directory quota service unavailable.".into(),
-    ))?;
-    bridge
-        .call("refreshLdapQuota", json!({"token":token}))
-        .await
-}
-
 async fn native_sign_in(
     auth: &Auth,
     repo: std::sync::Arc<crate::repository::Repository>,
@@ -280,7 +267,17 @@ async fn native_sign_in(
             })??;
         return Ok(json!({"sent":true}));
     }
-    let login = if input.operation == "dev" {
+    let login = if input.operation == "ldap" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DirectoryLogin {
+            username: String,
+            password: String,
+        }
+        let data: DirectoryLogin = serde_json::from_value(input.data.clone()).map_err(invalid)?;
+        repo.login_with_ldap(&data.username, &data.password, previous.as_deref())
+            .await?
+    } else if input.operation == "dev" {
         let data: Development = serde_json::from_value(input.data.clone()).map_err(invalid)?;
         repo.login_with_dev_account(&data.name, auth.allow_dev_accounts, previous.as_deref())
             .await?
@@ -289,13 +286,11 @@ async fn native_sign_in(
         repo.login_with_email(&data.email, &data.code, previous.as_deref())
             .await?
     };
-    // LDAP quota refresh still belongs to its directory adapter. It is not an
-    // authentication fallback, and is required only when configured.
     if login.refresh_quota {
-        let result = refresh_login_quota(auth, &login.token).await;
+        let result = repo.refresh_directory_quota(&login.token).await;
         if let Err(error) = result {
             repo.revoke(&login.token).await?;
-            return Err(error);
+            return Err(error.into());
         }
     }
     Ok(json!({"token":login.token}))
@@ -340,9 +335,9 @@ async fn native_oauth(
                 .login_with_oauth(&identity, previous.as_deref())
                 .await?;
             if login.refresh_quota {
-                if let Err(error) = refresh_login_quota(auth, &login.token).await {
+                if let Err(error) = repo.refresh_directory_quota(&login.token).await {
                     repo.revoke(&login.token).await?;
-                    return Err(error);
+                    return Err(error.into());
                 }
             }
             Ok(json!({"token":login.token}))

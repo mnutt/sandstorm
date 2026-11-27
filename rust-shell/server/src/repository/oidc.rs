@@ -75,9 +75,9 @@ impl Repository {
         if handle.is_empty() {
             handle = filter_handle(name);
         }
-        self.publish_oauth_credential(
+        self.publish_provider_credential(
             tx,
-            Provider::Oidc,
+            Provider::Oidc.name(),
             service,
             (name, &handle, "neutral"),
             &key,

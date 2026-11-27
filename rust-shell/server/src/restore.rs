@@ -22,9 +22,7 @@ async fn refresh_ldap_quota(session: &Session) -> Result<(), Error> {
         .as_ref()
         .ok_or_else(backend::unavailable)?;
     if repo.restore_needs_ldap_refresh(&session.token).await? {
-        session
-            .call("refreshLdapQuota", serde_json::json!({}))
-            .await?;
+        repo.refresh_directory_quota(&session.token).await?;
     }
     Ok(())
 }

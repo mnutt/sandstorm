@@ -9,6 +9,7 @@ import {createHash, createPrivateKey, createPublicKey, sign, X509Certificate} fr
 import {connect as connectTls} from 'node:tls';
 import {gzipSync} from 'node:zlib';
 import {createServer} from 'node:http';
+import {ldapFixture} from './ldap-harness.mjs';
 import {serveProbe} from './harness.mjs';
 import {smtpFixture,textBody} from './smtp-harness.mjs';
 import {chromium, expect} from '@playwright/test';
@@ -647,6 +648,69 @@ async function nativeOidcLogin(directory, context, page) {
   }
 }
 
+async function nativeDirectoryLogin(directory, context) {
+  const ca=await readFile(join(directory,'recovery-cert.pem'),'utf8');
+  const key=join(directory,'ldap-key.pem'), csr=join(directory,'ldap.csr'), cert=join(directory,'ldap-cert.pem');
+  const extensions=join(directory,'ldap-extensions.cnf');
+  await writeFile(extensions,'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n');
+  await exec('openssl',['req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=LDAP fixture','-keyout',key,'-out',csr]);
+  await exec('openssl',['x509','-req','-in',csr,'-CA',join(directory,'recovery-cert.pem'),'-CAkey',join(directory,'recovery-key.pem'),'-set_serial','2','-days','1','-extfile',extensions,'-out',cert]);
+  const fixture=await ldapFixture({key:await readFile(key),cert:await readFile(cert)});
+  const settings={ldap:true,ldapUrl:'ldaps://127.0.0.1:'+fixture.port,ldapBase:'dc=test',ldapSearchUsername:'uid',
+    ldapFilter:'(objectClass=person)',ldapSearchBindDn:'cn=reader',ldapSearchBindPassword:'reader-password',
+    ldapNameField:'cn',ldapEmailField:'mail',ldapCaCert:ca,quotaLdapAttribute:'storage',quotaLdapEnabled:true,quotaEnabled:true};
+  const ids=JSON.stringify(Object.keys(settings));
+  const saved=await mongoValue(directory,`db.settings.find({_id:{$in:${ids}}}).toArray()`);
+  const browser=await context.browser().newContext({ignoreHTTPSErrors:true});
+  const login=async(password,username='alice')=>{
+    await browser.request.get(origin+'/auth/options');
+    return browser.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation:'ldap',data:{username,password}}});
+  };
+  try {
+    await mongo(directory,`db.settings.deleteMany({_id:{$in:${ids}}});db.settings.insertMany(${JSON.stringify(Object.entries(settings).map(([_id,value])=>({_id,value})))});`);
+    for (const [key,value] of [['ldapSearchBindDn',''],['ldapSearchBindPassword',''],['ldapUrl','ldap://127.0.0.1:'+fixture.port]]) {
+      const set=value=>mongo(directory,`db.settings.updateOne({_id:${JSON.stringify(key)}},{$set:{value:${JSON.stringify(value)}}});`);
+      await set(value);
+      assert.ok((await login('directory-password')).status()>=400);
+      await set(settings[key]);
+    }
+    assert.equal((await login('')).status(),401);
+    assert.deepEqual(fixture.binds,[]);
+    assert.deepEqual(fixture.searches,[]);
+    await mongo(directory,"db.settings.updateOne({_id:'ldapSearchBindPassword'},{$set:{value:'incorrect'}});");
+    assert.ok((await login('directory-password')).status()>=400);
+    assert.deepEqual(fixture.binds,['cn=reader']);
+    assert.deepEqual(fixture.searches,[]);
+    await mongo(directory,"db.settings.updateOne({_id:'ldapSearchBindPassword'},{$set:{value:'reader-password'}});");
+    assert.equal((await login('incorrect')).status(),401);
+    assert.deepEqual(fixture.binds,['cn=reader','cn=reader','uid=alice,dc=test']);
+    assert.equal((await browser.request.get(origin+'/auth/session')).status(),401);
+    assert.equal(await mongoValue(directory,"db.users.countDocuments({'services.ldap.id':'uid=alice,dc=test'})"),0);
+    assert.equal((await login('directory-password')).status(),200);
+    const first=(await (await browser.request.get(origin+'/auth/session')).json()).account;
+    assert.equal(first.name,'Directory Alice');
+    const record=()=>mongoValue(directory,`(()=>{const c=db.users.findOne({'services.ldap.id':'uid=alice,dc=test'});const a=db.users.findOne({'loginCredentials.id':c._id});return {quota:a.cachedStorageQuota,attrs:c.services.ldap.rawAttrs,admin:!!a.isAdmin,invited:!!a.signupKey};})()`);
+    assert.equal((await record()).quota,12345);
+    assert.equal((await record()).admin,false);
+    assert.equal((await record()).invited,false);
+    assert.ok(!Object.hasOwn((await record()).attrs,'userPassword'));
+    fixture.directory.storage='invalid';
+    assert.equal((await login('directory-password')).status(),200);
+    assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first.key);
+    assert.equal((await record()).quota,12345);
+    assert.ok(fixture.binds.includes('cn=reader') && fixture.binds.includes('uid=alice,dc=test'));
+    assert.ok(fixture.searches.some(filter=>filter.includes('alice@directory.test')));
+    await mongo(directory,"db.settings.updateOne({_id:'ldapCaCert'},{$set:{value:''}});");
+    assert.notEqual((await login('directory-password')).status(),200);
+    assert.deepEqual(fixture.errors,[]);
+    console.log('Verified native LDAPS bind, account reuse, custom CA verification and cached directory quota with Meteor paused');
+  } finally {
+    await browser.close();await fixture.close();
+    await mongo(directory,`db.settings.deleteMany({_id:{$in:${ids}}});`);
+    if(saved.length)await mongo(directory,`db.settings.insertMany(${JSON.stringify(saved)});`);
+  }
+}
+
 async function nativeDevLogin(directory, context, grainId) {
   const saved=await mongoValue(directory,'db.settings.findOne({_id:"devAccounts"})');
   const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
@@ -708,6 +772,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await nativeDevLogin(directory,context,grainId);
     for (const provider of ['github','google']) await nativeOAuthLogin(directory,context,page,provider);
     await nativeOidcLogin(directory,context,page);
+    await nativeDirectoryLogin(directory,context);
     await nativeCredentialLink(directory,page,grainId);
     await nativeEmailDelivery(directory,page,context,grainId);
     await serveProbe(page,'./installation-probe.ts','installation-probe.js');

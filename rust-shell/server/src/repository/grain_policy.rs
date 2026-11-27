@@ -13,7 +13,7 @@ use mongodb::{
 };
 
 impl Repository {
-    async fn policy_setting(
+    pub(super) async fn policy_setting(
         &self,
         tx: &mut ClientSession,
         id: &str,
