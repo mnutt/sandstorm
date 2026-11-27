@@ -1370,6 +1370,13 @@ async function coldOwnerOpen(directory, page, grainId) {
   const iframeSrc = await iframe.getAttribute('src');
   const warmFrame = page.frames().find(frame => frame.url().startsWith(new URL(iframeSrc).origin + '/'));
   assert.equal(await warmFrame.evaluate(async () => (await doGet('/publicId')).status), 200);
+  await page.getByRole('button', {name:'Share', exact:true}).click();
+  const sharing = page.getByRole('dialog', {name:'Sharing'});
+  const linkLabel = 'Cold-open access check';
+  await sharing.getByLabel('Link label').fill(linkLabel);
+  await sharing.getByRole('button', {name:'Create link'}).click();
+  await expect(sharing.getByLabel('New sharing link')).toBeVisible();
+  await sharing.getByRole('button', {name:'Done'}).click();
   const title = await iframe.getAttribute('title');
   const close = page.getByRole('button', {name:'Close ' + title, exact:true});
   const closeTab = async () => {
@@ -1401,6 +1408,13 @@ async function coldOwnerOpen(directory, page, grainId) {
     const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
     assert.ok(frame);
     assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
+    await page.getByRole('button', {name:'Who has access', exact:true}).click();
+    const grants = sharing.getByRole('table', {name:'Current access'});
+    await expect(grants.getByText(linkLabel, {exact:true})).toBeVisible();
+    await sharing.getByRole('button', {name:'Refresh sharing'}).click();
+    await expect(sharing.getByRole('button', {name:'Refresh sharing'})).toBeEnabled();
+    await expect(grants.getByText(linkLabel, {exact:true})).toBeVisible();
+    await sharing.getByRole('button', {name:'Done'}).click();
     const replay = await page.context().newPage();
     try {
       // Use Chromium for both requests so they share the wildcard DNS mapping

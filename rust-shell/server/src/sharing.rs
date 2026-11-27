@@ -70,7 +70,7 @@ impl api::sharing::Server for Sharing {
         _: api::sharing::ReadParams,
         mut results: api::sharing::ReadResults,
     ) -> capnp::Result<()> {
-        match self.0.bridge_call("getSharing", json!({})).await {
+        match self.0.sharing_state().await {
             Ok(value) => write_state(&value, results.get().init_result().init_value()),
             Err(error) => failure(error, results.get().init_result().init_failure()),
         }

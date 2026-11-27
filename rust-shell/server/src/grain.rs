@@ -206,6 +206,36 @@ pub(crate) struct Lease {
     renaming: Cell<bool>,
 }
 impl Lease {
+    pub(crate) async fn sharing_state(
+        &self,
+    ) -> Result<serde_json::Value, crate::application_error::Error> {
+        if self.scope.owner_grain.borrow().is_none() {
+            return self.bridge_call("getSharing", json!({})).await;
+        }
+        let closed = || self.closed.get() || *self.scope.ended.borrow();
+        if closed() {
+            return Err((
+                axum::http::StatusCode::CONFLICT,
+                "Grain session closed".into(),
+            ));
+        }
+        let state = self
+            .scope
+            .session
+            .repository
+            .as_ref()
+            .unwrap()
+            .owner_sharing_state(&self.lease)
+            .await?;
+        if closed() {
+            return Err((
+                axum::http::StatusCode::CONFLICT,
+                "Grain session closed".into(),
+            ));
+        }
+        Ok(state)
+    }
+
     pub(crate) async fn bridge_call(
         &self,
         operation: &str,
