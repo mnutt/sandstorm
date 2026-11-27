@@ -101,19 +101,16 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
 }
 
 pub async fn options(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(bridge) = &state.auth.bridge else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
     let flow = match cookie(&headers, FLOW).map(Ok).unwrap_or_else(secret) {
         Ok(value) => value,
         Err(status) => return status.into_response(),
     };
-    let options = match &state.auth.repository {
-        Some(repo) => repo
+    let options = match (&state.auth.repository, &state.auth.bridge) {
+        (Some(repo), _) => repo
             .login_options(state.auth.allow_dev_accounts)
             .await
             .map_err(Into::into),
-        None => match bridge
+        (None, Some(bridge)) => match bridge
             .call(
                 "nativeAuth",
                 json!({"operation":"options","data":{},"flow":flow}),
@@ -130,6 +127,7 @@ pub async fn options(State(state): State<AppState>, headers: HeaderMap) -> Respo
             }
             Err(error) => Err(error),
         },
+        (None, None) => return StatusCode::NOT_FOUND.into_response(),
     };
     match options {
         Ok(value) => {
@@ -144,9 +142,26 @@ pub async fn options(State(state): State<AppState>, headers: HeaderMap) -> Respo
     }
 }
 
+#[derive(Clone, Copy, Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum LoginOperation {
+    SendEmail,
+    Email,
+    Dev,
+    Ldap,
+    SamlStart,
+    SamlFinish,
+    SamlCancel,
+    OauthStart,
+    OauthFinish,
+    OauthCancel,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Deserialize)]
 pub struct NativeLogin {
-    operation: String,
+    operation: LoginOperation,
     data: serde_json::Value,
 }
 
@@ -161,49 +176,20 @@ pub async fn native_login(
     let Some(flow) = cookie(&headers, FLOW) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if ![
-        "sendEmail",
-        "email",
-        "dev",
-        "ldap",
-        "samlStart",
-        "samlFinish",
-        "samlCancel",
-        "oauthStart",
-        "oauthFinish",
-        "oauthCancel",
-    ]
-    .contains(&input.operation.as_str())
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let result = if let Some(repo) = &state.auth.repository {
-        match input.operation.as_str() {
-            "oauthStart" | "oauthFinish" | "oauthCancel"
-                if input.data["provider"]
-                    .as_str()
-                    .and_then(crate::oauth::Provider::parse)
-                    .is_some() =>
-            {
-                native_oauth(&state.auth, repo, &input, &flow, cookie(&headers, SESSION)).await
-            }
-            "samlStart" | "samlFinish" | "samlCancel" => {
-                saml_login(
-                    repo,
-                    &state.origin,
-                    &input,
-                    &flow,
-                    cookie(&headers, SESSION),
-                )
-                .await
-            }
-            "sendEmail" | "email" | "dev" | "ldap" => {
-                native_sign_in(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await
-            }
-            _ => legacy_native_login(&state.auth, &input, &flow, cookie(&headers, SESSION)).await,
+    use LoginOperation::*;
+    let previous = cookie(&headers, SESSION);
+    let result = match (&state.auth.repository, input.operation) {
+        (_, Unknown) => return StatusCode::BAD_REQUEST.into_response(),
+        (Some(repo), OauthStart | OauthFinish | OauthCancel) => {
+            native_oauth(&state.auth, repo, &input, &flow, previous).await
         }
-    } else {
-        legacy_native_login(&state.auth, &input, &flow, cookie(&headers, SESSION)).await
+        (Some(repo), SamlStart | SamlFinish | SamlCancel) => {
+            saml_login(repo, &state.origin, &input, &flow, previous).await
+        }
+        (Some(repo), SendEmail | Email | Dev | Ldap) => {
+            native_sign_in(&state.auth, repo.clone(), &input, previous).await
+        }
+        (None, _) => legacy_native_login(&state.auth, &input, &flow, previous).await,
     };
     match result {
         Ok(value) => {
@@ -347,13 +333,13 @@ async fn saml_login(
     previous: Option<String>,
 ) -> Result<serde_json::Value, crate::application_error::Error> {
     let binding = format!("login:{flow}");
-    if input.operation == "samlStart" {
+    if input.operation == LoginOperation::SamlStart {
         return Ok(json!(repo.start_saml(&binding, origin).await?));
     }
     let key = input.data["request"]
         .as_str()
         .ok_or((StatusCode::BAD_REQUEST, "Missing SAML request.".into()))?;
-    if input.operation == "samlCancel" {
+    if input.operation == LoginOperation::SamlCancel {
         repo.cancel_saml(&binding, key).await?;
         return Ok(json!({}));
     }
@@ -387,7 +373,7 @@ async fn native_sign_in(
         name: String,
     }
     let invalid = |_| (StatusCode::BAD_REQUEST, "Invalid sign-in request.".into());
-    if input.operation == "sendEmail" {
+    if input.operation == LoginOperation::SendEmail {
         let data: Send = serde_json::from_value(input.data.clone()).map_err(invalid)?;
         let origin = auth.origin.clone();
         // Complete delivery/cleanup even if the browser disconnects mid-request.
@@ -401,7 +387,7 @@ async fn native_sign_in(
             })??;
         return Ok(json!({"sent":true}));
     }
-    let login = if input.operation == "ldap" {
+    let login = if input.operation == LoginOperation::Ldap {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct DirectoryLogin {
@@ -411,7 +397,7 @@ async fn native_sign_in(
         let data: DirectoryLogin = serde_json::from_value(input.data.clone()).map_err(invalid)?;
         repo.login_with_ldap(&data.username, &data.password, previous.as_deref())
             .await?
-    } else if input.operation == "dev" {
+    } else if input.operation == LoginOperation::Dev {
         let data: Development = serde_json::from_value(input.data.clone()).map_err(invalid)?;
         repo.login_with_dev_account(&data.name, auth.allow_dev_accounts, previous.as_deref())
             .await?
@@ -459,13 +445,13 @@ async fn native_oauth(
         None => return Err((StatusCode::BAD_REQUEST, "Invalid provider.".into())),
     };
     let binding = format!("login:{flow}");
-    if input.operation == "oauthStart" {
+    if input.operation == LoginOperation::OauthStart {
         return Ok(json!(service.start(repo, &binding).await?));
     }
     let request = data
         .request
         .ok_or((StatusCode::BAD_REQUEST, "Missing OAuth request.".into()))?;
-    if input.operation == "oauthCancel" {
+    if input.operation == LoginOperation::OauthCancel {
         service.cancel(&binding, &request);
         return Ok(json!({}));
     }
