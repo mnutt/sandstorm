@@ -1373,6 +1373,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     }
     await legacy.evaluate(keys => Meteor.callAsync('setTlsKeys',null,keys), keys);
 
+    await legacy.close();
     for (const action of ['restart','update']) {
       const previous=await page.locator('iframe').getAttribute('src');
       await control(...(action==='update'?['update',bundle]:['restart']));
@@ -1380,10 +1381,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await ready();
       // The grain opener still needs Meteor after each server restart.
       const mainPage = await context.newPage();
-      try {
-        await mainPage.goto(mainOrigin);
-        await mainPage.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
-      } finally { await mainPage.close(); }
+      await mainPage.goto(mainOrigin);
+      await mainPage.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
       await page.getByRole('button',{name:'Reopen grain',exact:true}).waitFor({timeout:90000});
       assert.equal(await cookie(),login,action+' preserves the login cookie');
       assert.equal(new URL(page.url()).pathname,'/grain/'+grainId);
@@ -1393,9 +1392,12 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       assert.notEqual(await page.locator('iframe').getAttribute('src'),previous,'reopen creates a fresh lease');
       // A live legacy write proves the restarted Mongo observer reached the
       // existing Rust browser, rather than merely rendering a cached snapshot.
-      await legacy.waitForFunction(()=>Meteor.status().connected && Meteor.userId(),{},{timeout:90000});
+      // This tab supplies an independent test write. Authenticate it after the
+      // restart so its DDP session has the current server's connection context.
+      await mainPage.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,error=>error?reject(error):resolve())),meteorToken);
       const title='Recovered after '+action;
-      await legacy.evaluate(({grainId,title})=>Meteor.callAsync('updateGrainTitle',grainId,title),{grainId,title});
+      await mainPage.evaluate(({grainId,title})=>Meteor.callAsync('updateGrainTitle',grainId,title),{grainId,title});
+      await mainPage.close();
       await expect(page.locator('.grain-title h2')).toHaveText(title);
       await page.getByRole('link',{name:'Grains',exact:true}).click();
       await expect(page.locator('.grain-name').filter({hasText:title})).toBeVisible();
