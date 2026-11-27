@@ -491,6 +491,13 @@ async function nativeLoginOptions(directory,context) {
     assert.ok(flow && flow.secure && flow.httpOnly && flow.sameSite==='Lax');
     assert.match(flow.value,/^[a-f0-9]{64}$/);
     assert.ok(!(await anonymous.cookies()).some(cookie=>cookie.name==='__Host-sandstorm-rust-session'));
+    for (const operation of ['oauthStart','oauthFinish','oauthCancel']) {
+      for (const [data,message] of [[{},'Invalid OAuth request.'],[{provider:'unknown'},'Invalid provider.']]) {
+        const invalid = await anonymous.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation,data}});
+        assert.equal(invalid.status(),400);
+        assert.deepEqual(await invalid.json(),{error:message});
+      }
+    }
     await mongo(directory,`db.settings.insertMany(${JSON.stringify(ids)}.map(id=>({_id:id,value:id!=='devAccounts',private:'not-public'})));`);
     const changed=await anonymous.request.get(origin+'/auth/options');
     assert.deepEqual(await changed.json(),{email:true,dev:false,ldap:true,github:true,google:true,oidc:true,saml:true});

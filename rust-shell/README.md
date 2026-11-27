@@ -4,7 +4,7 @@ A separate Rust/Axum process serving a static Svelte 5 / TypeScript frontend.
 This is an initial spike for `~/docs/sandstorm/new-architecture.md`, using
 native Mongo-backed session validation, profile operations, notifications, and grain/app lists when installed.
 Standalone runs use fixtures, including a separate C++ capability fixture for
-browser → Rust → C++ RPC. Unported commands and sign-in providers still use a private Meteor bridge.
+browser → Rust → C++ RPC. Installed sign-in runs in Rust. Grain sessions and other unported commands use a private Meteor bridge.
 
 ## Storage boundary
 
@@ -39,8 +39,8 @@ coordinates upload/restore and cleanup of the same archive.
 
 The bundle provides `RUST_SHELL_MONGO_URL` using the same private Mongo configuration
 as Meteor. No schema migration or second session store is needed. Native logout
-deletes the existing hashed linked-session record; Meteor still initiates provider
-logout when available. Upstream token removal, suspension, and expiry revoke native
+deletes the hashed linked-session record. Rust initiates provider logout for sessions
+established with SAML. Upstream token removal, suspension, and expiry revoke native
 access too. Idle subscriptions revalidate authorization independently of UI changes.
 
 Grain lists use one combined owned/shared query, filtering and sorting before
@@ -49,9 +49,7 @@ data, not global database activity. Change-stream interruption closes live
 subscriptions; reconnect reads fresh authorized snapshots.
 
 With Meteor unavailable an already authenticated browser can reload and read live
-grain/app lists, edit profiles, and upload/display avatars. Opening grains, other
-mutations, provider sign-in, and credential settings still use existing Sandstorm
-services. App/grain icons load directly through Rust, including persisted SVG/PNG assets.
+grain/app lists, edit profiles, and upload/display avatars. Sign-in and credential settings also run natively. Opening grains still uses Meteor. App/grain icons load directly through Rust, including persisted SVG/PNG assets.
 When the Rust shell is enabled, gateway HTTPS startup reads persisted `tlsKeys`
 through Rust's private local RPC source, independently of Meteor. The source uses
 the shared Mongo change stream for certificate replacement/removal. Database or
@@ -411,7 +409,7 @@ and old-reference cleanup commit together, preserving the existing `staticAssets
 format and hash algorithm. Rejected authorization explicitly aborts its
 transaction before returning. Known validation failures have safe messages;
 transport/commit failures leave the outcome uncertain. No schema migration or new
-dependency is needed. Credential settings and provider operations still use Meteor.
+dependency is needed.
 
 The profile service owns request lifetimes and save outcomes across route changes.
 Disconnect clears account data; an unconfirmed save displays an explicit warning
