@@ -121,7 +121,7 @@ async fn upgrade(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let session = if state.auth.bridge.is_some() {
+    let session = if !state.auth.is_fixture() {
         let Some(session) = auth::session(&state.auth, &headers) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
@@ -198,10 +198,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|v| !v.is_empty())
         .map(|path| bridge::Bridge::new(PathBuf::from(path)))
         .transpose()?;
-    if bridge.is_some() && !origin.starts_with("https://") {
-        return Err("The authenticated bridge requires an HTTPS origin behind the gateway".into());
+    let mongo_uri = std::env::var("RUST_SHELL_MONGO_URL");
+    if (bridge.is_some() || mongo_uri.is_ok()) && !origin.starts_with("https://") {
+        return Err("The authenticated shell requires an HTTPS origin behind the gateway".into());
     }
-    let repository = match std::env::var("RUST_SHELL_MONGO_URL") {
+    let repository = match mongo_uri {
         Ok(uri) => Some(
             repository::Repository::connect(
                 &uri,
@@ -224,7 +225,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
-    let fixture = bridge.is_none();
     let (package_uploads, package_requests) = mpsc::unbounded_channel();
     let package_worker = repository.clone().zip(
         std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
@@ -254,6 +254,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         host,
         sockets,
     };
+    let fixture = state.auth.is_fixture();
     let static_origin = match std::env::var("RUST_SHELL_WILDCARD_HOST") {
         Ok(host) if !host.is_empty() => {
             let url = reqwest::Url::parse(&format!(
@@ -313,7 +314,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Keep the isolated offer-template document out of Vite's HTML transforms.
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))
         .route_service("/offer-template.js", ServeFile::new(assets.join("offer-template.js")))
-        .route("/healthz", get(move || async move { if fixture { "rust-shell fixture spike\n" } else { "rust-shell authenticated bridge\n" } }))
+        .route("/healthz", get(move || async move { if fixture { "rust-shell fixture spike\n" } else { "rust-shell authenticated\n" } }))
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
         .route("/auth/native", post(auth::native_login))
@@ -373,7 +374,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if fixture {
             "fixture data only"
         } else {
-            "native Mongo repository"
+            "authenticated shell"
         }
     );
     // Axum hands Send sockets to this LocalSet; all capability state stays local.

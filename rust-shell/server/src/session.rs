@@ -19,15 +19,24 @@ pub struct Session {
     pub origin: String,
     pub file_jobs: std::sync::Arc<crate::file_jobs::FileJobs>,
     pub backend: Option<crate::backend::Backend>,
-    pub bridge: Bridge,
+    pub bridge: Option<Bridge>,
     pub token: String,
     pub repository: Option<Arc<Repository>>,
 }
 
 impl Session {
+    pub fn main_shell(&self) -> Result<&Bridge, Error> {
+        self.bridge.as_ref().ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "This operation requires the main shell.".into(),
+            )
+        })
+    }
+
     pub async fn call(&self, action: &str, mut input: Value) -> Result<Value, Error> {
         input["token"] = json!(self.token);
-        self.bridge.call(action, input).await
+        self.main_shell()?.call(action, input).await
     }
     async fn read<T: DeserializeOwned>(&self, action: &str, input: Value) -> Result<T, Error> {
         serde_json::from_value(self.call(action, input).await?).map_err(|_| {
@@ -496,7 +505,9 @@ impl Session {
         };
         let destination = repo.saml_logout_destination(&self.token).await;
         repo.revoke(&self.token).await?;
-        let _ = self.call("revokeGrainLeases", json!({})).await;
+        if self.bridge.is_some() {
+            let _ = self.call("revokeGrainLeases", json!({})).await;
+        }
         Ok(match destination {
             Ok(Some(url)) => json!({"redirectUrl":url}),
             Ok(None) | Err(crate::repository::Error::Unauthorized) => json!({}),
