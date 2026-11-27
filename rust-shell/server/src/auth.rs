@@ -222,12 +222,28 @@ async fn legacy_native_login(
         StatusCode::SERVICE_UNAVAILABLE,
         "Authentication provider unavailable.".into(),
     ))?;
-    bridge
+    let mut result = bridge
         .call(
             "nativeAuth",
             json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":previous}),
         )
-        .await
+        .await?;
+    if input.operation == "samlFinish"
+        && (auth.repository.is_some() || result.get("identity").is_some())
+    {
+        if result["pending"] == true {
+            return Ok(json!({"pending":true}));
+        }
+        let repo = auth.repository.as_ref().ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sign-in is unavailable.".into(),
+        ))?;
+        let identity = serde_json::from_value(result["identity"].take())
+            .map_err(|_| (StatusCode::BAD_GATEWAY, "Invalid SAML identity.".into()))?;
+        let login = repo.login_with_saml(&identity, previous.as_deref()).await?;
+        return finish_login(repo, login).await;
+    }
+    Ok(result)
 }
 
 async fn native_sign_in(
@@ -286,6 +302,13 @@ async fn native_sign_in(
         repo.login_with_email(&data.email, &data.code, previous.as_deref())
             .await?
     };
+    finish_login(&repo, login).await
+}
+
+async fn finish_login(
+    repo: &crate::repository::Repository,
+    login: crate::repository::LoginSession,
+) -> Result<serde_json::Value, crate::application_error::Error> {
     if login.refresh_quota {
         let result = repo.refresh_directory_quota(&login.token).await;
         if let Err(error) = result {
@@ -334,13 +357,7 @@ async fn native_oauth(
             let login = repo
                 .login_with_oauth(&identity, previous.as_deref())
                 .await?;
-            if login.refresh_quota {
-                if let Err(error) = repo.refresh_directory_quota(&login.token).await {
-                    repo.revoke(&login.token).await?;
-                    return Err(error.into());
-                }
-            }
-            Ok(json!({"token":login.token}))
+            finish_login(repo, login).await
         }
     }
 }

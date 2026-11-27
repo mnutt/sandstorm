@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
+import {createRequire} from 'node:module';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
@@ -648,6 +649,58 @@ async function nativeOidcLogin(directory, context, page) {
   }
 }
 
+async function signedSamlLogin(directory, context) {
+  const {SignedXml} = createRequire(new URL('../../../shell/package.json', import.meta.url))('xml-crypto');
+  const privateKey = await readFile(join(directory,'recovery-key.pem'));
+  const cert = await readFile(join(directory,'recovery-cert.pem'),'utf8');
+  const settings = {saml:true, samlEntryPoint:'https://idp.example.test/sso', samlEntityId:'sandstorm-test', samlPublicCert:cert};
+  const ids = JSON.stringify(Object.keys(settings));
+  const saved = await mongoValue(directory,`db.settings.find({_id:{$in:${ids}}}).toArray()`);
+  const browser = await context.browser().newContext({ignoreHTTPSErrors:true});
+  const call = (operation,data={}) => browser.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation,data}});
+  const email = 'saml-user@example.test';
+  try {
+    for (const [key,value] of Object.entries(settings)) {
+      await mongo(directory,`db.settings.updateOne({_id:${JSON.stringify(key)}},{$set:{value:${JSON.stringify(value)}}},{upsert:true})`);
+    }
+    await browser.request.get(origin+'/auth/options');
+    let first;
+    for (const signedElement of ['Response','Assertion']) {
+      let start;
+      await expect.poll(async () => {start=await call('samlStart');return start.status();}).toBe(200);
+      const {request,url} = await start.json();
+      const authn = inflateRawSync(Buffer.from(new URL(url).searchParams.get('SAMLRequest'),'base64')).toString();
+      const id = authn.match(/ ID="([^"]+)"/)[1];
+      const callback = authn.match(/ AssertionConsumerServiceURL="([^"]+)"/)[1];
+      assert.deepEqual(await (await call('samlFinish',{request})).json(),{pending:true});
+      const xml = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_response" InResponseTo="${id}" Destination="${callback}"><saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_assertion"><saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${email}</saml:NameID><saml:SubjectConfirmation><saml:SubjectConfirmationData InResponseTo="${id}" Recipient="${callback}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions><saml:AudienceRestriction><saml:Audience>sandstorm-test</saml:Audience></saml:AudienceRestriction></saml:Conditions></saml:Assertion></samlp:Response>`;
+      const c14n='http://www.w3.org/2001/10/xml-exc-c14n#';
+      const postSigned = async payload => {
+        const signer=new SignedXml({privateKey,signatureAlgorithm:'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',canonicalizationAlgorithm:c14n});
+        const xpath=`//*[local-name()='${signedElement}']`;
+        signer.addReference({xpath,digestAlgorithm:'http://www.w3.org/2001/04/xmlenc#sha256',transforms:['http://www.w3.org/2000/09/xmldsig#enveloped-signature',c14n]});
+        signer.computeSignature(payload,{location:{reference:xpath,action:'prepend'}});
+        return browser.request.post(callback,{form:{SAMLResponse:Buffer.from(signer.getSignedXml()).toString('base64')},maxRedirects:0});
+      };
+      assert.notEqual((await postSigned(xml.replace('sandstorm-test','other-service'))).status(),303);
+      assert.deepEqual(await (await call('samlFinish',{request})).json(),{pending:true});
+      const response = await postSigned(xml);
+      assert.equal(response.status(),303);
+      assert.deepEqual(await (await call('samlFinish',{request})).json(),{signedIn:true});
+      const session = await (await browser.request.get(origin+'/auth/session')).json();
+      if (first) assert.equal(session.account.key,first);
+      first=session.account.key;
+      await browser.request.get(origin+'/auth/options');
+      assert.ok((await call('samlFinish',{request})).status()>=400);
+    }
+    console.log('Verified signed SAML response and assertion login, account reuse and single-use completion');
+  } finally {
+    await browser.close();
+    await mongo(directory,`db.settings.deleteMany({_id:{$in:${ids}}});`);
+    if(saved.length) await mongo(directory,`db.settings.insertMany(${JSON.stringify(saved)});`);
+  }
+}
+
 async function nativeDirectoryLogin(directory, context) {
   const ca=await readFile(join(directory,'recovery-cert.pem'),'utf8');
   const key=join(directory,'ldap-key.pem'), csr=join(directory,'ldap.csr'), cert=join(directory,'ldap-cert.pem');
@@ -1169,6 +1222,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await app().waitFor({timeout:30000});
     console.log('Verified native Restart app: new supervisor and working app iframe');
     await nativeRestores(directory, page, context, grainId);
+    await signedSamlLogin(directory,context);
     await withoutMeteor(directory, page, context, grainId, login);
   } catch (error) {
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));

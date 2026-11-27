@@ -430,15 +430,13 @@ arrays to reject concurrent changes. Email codes are consumed atomically and
 checked for expiry at consumption, using the same stored code format as the Meteor UI.
 
 `/login` offers enabled development accounts, email codes, LDAP, GitHub, Google, OpenID Connect, and SAML.
-Email, development-account, GitHub, Google, and OIDC sign-in run directly in Rust and Mongo.
-For SAML, the bridge invokes the real Meteor login methods using a temporary DDP connection
-through a secret-protected loopback upgrade listener into Meteor’s existing DDP
-handler. This avoids dependence on public DNS or gateway redirects. Existing login validators, organization checks,
-account creation, and login-token ownership for those providers remain in Meteor. Rust receives the
-linked session and sets its existing HttpOnly cookie; passwords and credential
-resume tokens are never persisted in frontend state or browser storage. The login
-exchange tracks temporary tokens before checking cancellation, revokes late results,
-and transfers the account token only after the Rust session has been issued.
+Rust publishes sessions for all supported sign-in methods. For SAML, Meteor owns the
+callback and verifies the signed response or assertion against the configured IdP
+certificate. The signed data must identify the pending request, the exact callback
+URL, and the configured service-provider audience. Rust consumes the resulting
+one-use, browser-bound identity on the
+private bridge and applies the same account and organization policies as other
+providers. Only the session cookie is returned to the browser.
 Starting sign-in refreshes the flow cookie, including on an idle login page.
 OAuth and SAML attempts have a five-minute lifetime with active expiry. Popup cleanup
 uses its own short-lived signal so leaving the page does not cancel cancellation.
@@ -460,7 +458,7 @@ for providers configured that way in Meteor. An explicit main-shell sign-in link
 remains available for reusing an existing session. Email sign-in messages now link directly to the Rust sign-in page;
 the code can be entered directly in the native form.
 
-SAML uses the existing assertion validation endpoint and Meteor login handler.
+SAML uses the existing assertion validation endpoint. Credential linking still uses the Meteor login handler.
 Its server-side flow binds an opaque polling key to the sign-in cookie or account.
 The AuthnRequest ID sent to the identity provider is separate from both
 that polling key and the one-use DDP credential, which never reaches the browser.
@@ -1519,7 +1517,7 @@ fallback. It never exposes provider tokens or secrets.
 Primary-email selection uses the shared authorized transaction boundary and locks
 linked credential records against concurrent changes. Only a verified address
 currently attached to the account may be selected. Reads and primary selection
-work with Meteor stopped. SAML and directory sign-in still use their existing owners; email-code verification for linking and link publication are native. Unlinking and
+work with Meteor stopped. SAML assertion verification still uses Meteor; email-code verification for linking and link publication are native. Unlinking and
 login-permission changes are native authorized transactions: they require account
 ownership, retain at least one login method, and reject login through credentials
 shared with another account. Concurrent native edits serialize through the account

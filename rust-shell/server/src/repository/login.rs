@@ -17,6 +17,7 @@ use mongodb::{
 use sha2::{Digest, Sha256};
 
 enum LoginProof<'a> {
+    Saml(&'a super::saml::SamlIdentity),
     Ldap(&'a super::ldap::Identity),
     OAuth(&'a crate::oauth::Verified),
     Email {
@@ -39,6 +40,14 @@ fn secret() -> Result<String, Error> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Repository {
+    pub async fn login_with_saml(
+        &self,
+        identity: &super::saml::SamlIdentity,
+        previous: Option<&str>,
+    ) -> Result<LoginSession, Error> {
+        self.login_with_proof(LoginProof::Saml(identity), previous)
+            .await
+    }
     pub(super) async fn login_with_directory_identity(
         &self,
         identity: &super::ldap::Identity,
@@ -133,6 +142,7 @@ impl Repository {
     ) -> Result<bool, Error> {
         let settings = self.db.collection::<Document>("settings");
         let credential = match proof {
+            LoginProof::Saml(identity) => self.saml_credential(tx, identity).await?,
             LoginProof::Ldap(identity) => self.ldap_credential(tx, identity).await?,
             LoginProof::OAuth(identity) => self.oauth_credential(tx, identity).await?,
             LoginProof::Email { email, code } => {
