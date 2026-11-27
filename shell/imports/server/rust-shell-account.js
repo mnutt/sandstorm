@@ -1,6 +1,6 @@
 import { oauthEnabled, oauthProvider, startOAuth, finishOAuth, cancelOAuth } from "/imports/server/rust-shell-oauth";
-import { startNativeSaml, finishNativeSaml, cancelNativeSaml, samlEnabled } from "/imports/server/accounts/saml/saml-server";
-import { loginWithOAuth, loginWithSaml } from "/imports/server/rust-shell-auth";
+import { startNativeSaml, takeNativeSamlIdentity, cancelNativeSaml, samlEnabled } from "/imports/server/accounts/saml/saml-server";
+import { loginWithOAuth } from "/imports/server/rust-shell-auth";
 import { Meteor } from "meteor/meteor";
 import { Accounts } from "meteor/accounts-base";
 import { SandstormDb } from "/imports/sandstorm-db/db";
@@ -8,24 +8,20 @@ import { rustUserPicture } from "/imports/server/rust-shell-users";
 
 const fail = message => { throw new Meteor.Error(400, message); };
 
-export async function rustAccount(accountId, operation, input, beforeWrite) {
+export async function rustAccount(accountId, operation, input, beforeWrite, sessionKey) {
   const account = await Meteor.users.findOneAsync(accountId);
   if (!account?.loginCredentials) throw new Meteor.Error(403, "Account unavailable.");
   let authorization, verifiedCredential;
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
-  const binding = 'link:'+accountId;
+  const binding = 'link:'+(operation.startsWith('saml') ? sessionKey : accountId);
   if (operation === 'samlStart') {
     await beforeWrite(); authorization = await startNativeSaml(binding);
   } else if (operation === 'samlCancel') {
     cancelNativeSaml(binding,input.request);
   } else if (operation === 'samlFinish') {
-    const credential = finishNativeSaml(binding,input.request);
-    if (!credential) authorization = {pending:true,request:input.request};
-    else await loginWithSaml(credential,async (id,check) => {
-      await beforeWrite();
-      check();
-      verifiedCredential = await verifiedLink(accountId, id, true);
-    });
+    const identity = takeNativeSamlIdentity(binding,input.request);
+    if (identity) return {samlIdentity:identity};
+    authorization = {pending:true,request:input.request};
   } else if (operation === 'oauthStart') {
     await beforeWrite(); authorization = await startOAuth(input.provider,binding);
   } else if (operation === 'oauthCancel') {

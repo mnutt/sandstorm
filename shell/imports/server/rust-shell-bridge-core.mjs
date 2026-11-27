@@ -166,7 +166,7 @@ export function createRustShellBridge({ authorize, nativeAuth, logoutDestination
             if (signal.aborted) throw Object.assign(new Error("Account request disconnected."), {status:409});
           };
           await beforeWrite();
-          const result = await accountSettings(record.accountId, operation, data, beforeWrite);
+          const result = await accountSettings(record.accountId, operation, data, beforeWrite, hash(input.token));
           if (writing) await confirmMutation(beforeWrite);
           else await beforeWrite();
           return result;

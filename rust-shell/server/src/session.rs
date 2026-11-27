@@ -147,7 +147,12 @@ impl Session {
                 }),
                 Completion::Verified(identity) => {
                     return Ok(AccountAuthorization {
-                        settings: repo.link_oauth_credential(&self.token, &identity).await?,
+                        settings: repo
+                            .link_provider_credential(
+                                &self.token,
+                                crate::repository::ProviderIdentity::OAuth(&identity),
+                            )
+                            .await?,
                         authorization: None,
                     })
                 }
@@ -166,6 +171,21 @@ impl Session {
                 json!({"operation":operation,"data":data}),
             )
             .await?;
+        if let Some(identity) = result.get("samlIdentity") {
+            let repo = self.repository.as_ref().ok_or((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Native account storage is unavailable.".into(),
+            ))?;
+            let identity = serde_json::from_value(identity.clone())
+                .map_err(|_| (StatusCode::BAD_GATEWAY, "Invalid SAML identity.".into()))?;
+            let settings = repo
+                .link_provider_credential(
+                    &self.token,
+                    crate::repository::ProviderIdentity::Saml(&identity),
+                )
+                .await?;
+            return Ok(json!(settings));
+        }
         if let Some(verified) = result.get("verifiedCredential") {
             let repo = self.repository.as_ref().ok_or((
                 StatusCode::SERVICE_UNAVAILABLE,

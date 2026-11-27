@@ -1,6 +1,6 @@
 import { loginExchange } from "./rust-shell-login-exchange.mjs";
 import { OAuth } from "meteor/oauth";
-import { startNativeSaml, takeNativeSamlProfile, cancelNativeSaml, discardNativeSamlCredential } from "/imports/server/accounts/saml/saml-server";
+import { startNativeSaml, takeNativeSamlIdentity, cancelNativeSaml } from "/imports/server/accounts/saml/saml-server";
 import Http from "node:http";
 import Crypto from "node:crypto";
 import { WebApp } from "meteor/webapp";
@@ -41,11 +41,8 @@ export async function rustNativeAuth(operation, input, flow, signal) {
   if (operation === 'samlStart') return startNativeSaml(binding);
   if (operation === 'samlCancel') { cancelNativeSaml(binding,input.request); return {}; }
   if (operation === 'samlFinish') {
-    const profile = takeNativeSamlProfile(binding,input.request);
-    if (!profile) return {pending:true};
-    const {nameID, email, displayName, nameIDFormat} = profile;
-    if (!nameID || !email) fail("SAML sign-in requires a subject and email address.");
-    return {identity:{id:nameID, email, displayName, nameIDFormat}};
+    const identity = takeNativeSamlIdentity(binding,input.request);
+    return identity ? {identity} : {pending:true};
   }
   if (operation === 'oauthStart') return startOAuth(input.provider,binding);
   if (operation === 'oauthCancel') { await cancelOAuth(input.provider,binding,input.request); return {}; }
@@ -59,16 +56,11 @@ export async function rustNativeAuth(operation, input, flow, signal) {
 
 export async function loginWithOAuth(provider, oauth, link, signal) {
   oauthProvider(provider);
-  try { return await loginThroughMeteor('oauth',oauth,link,provider,signal); }
+  try { return await loginThroughMeteor(oauth,link,provider,signal); }
   finally { await OAuth.retrieveCredential(oauth.credentialToken,oauth.credentialSecret); }
 }
 
-export async function loginWithSaml(input, link, signal) {
-  try { return await loginThroughMeteor('saml',input,link,'saml',signal); }
-  finally { discardNativeSamlCredential(input.credentialToken); }
-}
-
-async function loginThroughMeteor(operation,input,link,provider,signal) {
+async function loginThroughMeteor(input,link,provider,signal) {
   const exchange = await loginExchange({
     signal,
     timeoutError: () => new Meteor.Error(503,"Sign-in timed out. Check before trying again."),
@@ -82,9 +74,9 @@ async function loginThroughMeteor(operation,input,link,provider,signal) {
     },
     revoke: token => Meteor.users.updateAsync(token.id,{$pull:{"services.resume.loginTokens":{hashedToken:Accounts._hashLoginToken(token.token)}}}),
   }, async ({call,check,retain}) => {
-    const credential = await call('login',operation === 'saml' ? {saml:true,credentialToken:input.credentialToken} : {oauth:input});
+    const credential = await call('login',{oauth:input});
     const identity = await Meteor.users.findOneAsync({_id:credential.id,['services.'+provider]:{$exists:true}},{fields:{_id:1}});
-    if (!identity) throw new Meteor.Error(403,'Expected a '+(provider === 'saml' ? 'SAML' : oauthProvider(provider).label)+' credential.');
+    if (!identity) throw new Meteor.Error(403,'Expected a '+oauthProvider(provider).label+' credential.');
     if (link) { check(); await link(credential.id,check); return {linked:true}; }
     const account = await Meteor.users.findOneAsync({"loginCredentials.id":credential.id},{fields:{_id:1}});
     const id = account?._id || await call("createAccountForCredential");

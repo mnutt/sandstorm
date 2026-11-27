@@ -102,8 +102,7 @@ const generateService = async function () {
   return service;
 };
 
-// Native flows keep the browser request key, AuthnRequest ID, and DDP
-// login credential separate. Knowing the ID sent to the IdP cannot redeem login.
+// Only the initiating flow can redeem its polling key. The IdP sees a separate request ID.
 const nativeIds = new Map();
 const nativeRequests = new AuthorizationAttempts({onRemove: (_key, request) => nativeIds.delete(request.id)});
 const nativePrefix = "_rust_";
@@ -131,7 +130,7 @@ export async function startNativeSaml(binding) {
 export function cancelNativeSaml(binding, key) {
   if (nativeRequests.get(key)?.binding === binding) void nativeRequests.discard(key);
 }
-export function takeNativeSamlProfile(binding, key) {
+export function takeNativeSamlIdentity(binding, key) {
   const request = nativeRequests.get(key);
   if (!request || request.binding !== binding) throw new Meteor.Error(403, "Authorization does not belong to this session.");
   if (request.expires <= Date.now() || !samlEnabled()) {
@@ -140,17 +139,9 @@ export function takeNativeSamlProfile(binding, key) {
   }
   if (!request.profile) return null;
   nativeRequests.take(key);
-  return request.profile;
-}
-export function finishNativeSaml(binding, key) {
-  const profile = takeNativeSamlProfile(binding, key);
-  if (!profile) return null;
-  const credentialToken = Crypto.randomBytes(32).toString("hex");
-  _loginResultForCredentialToken[credentialToken] = {profile};
-  return {credentialToken};
-}
-export function discardNativeSamlCredential(credentialToken) {
-  retrieveCredential(credentialToken);
+  const {nameID, email, displayName, nameIDFormat} = request.profile;
+  if (!nameID || !email) throw new Meteor.Error(400, "SAML requires a subject and email address.");
+  return {id:nameID, email, displayName, nameIDFormat};
 }
 function completeNativeSaml(profile, res) {
   const id = profile.inResponseToId || profile.InResponseTo;

@@ -3,8 +3,8 @@ import { appInstallPermissions } from "/imports/server/install-server";
 import { grainMenu } from "/imports/server/rust-shell-grains";
 import { SAML } from "/imports/server/accounts/saml-utils";
 import Zlib from "node:zlib";
-import { handleSamlRequest, finishNativeSaml, cancelNativeSaml } from "/imports/server/accounts/saml/saml-server";
-import { rustNativeAuth, loginWithSaml } from "/imports/server/rust-shell-auth";
+import { handleSamlRequest, takeNativeSamlIdentity, cancelNativeSaml } from "/imports/server/accounts/saml/saml-server";
+import { rustNativeAuth } from "/imports/server/rust-shell-auth";
 import { fetchApiToken } from "/imports/server/persistent";
 import { rustPowerbox } from "/imports/server/rust-shell-powerbox";
 import { finishOAuth, cancelOAuth } from "/imports/server/rust-shell-oauth";
@@ -1512,7 +1512,7 @@ if(isTesting) {
         pending = await native('samlStart');
         const id = requestId(pending);
         let denied=false;
-        try { finishNativeSaml('login:foreign',pending.request); } catch(error) {denied=error.error===403;}
+        try { takeNativeSamlIdentity('login:foreign',pending.request); } catch(error) {denied=error.error===403;}
         require(denied,'Foreign flow consumed SAML request');
         cancelNativeSaml('login:foreign',pending.request);
         require((await native('samlFinish',{request:pending.request})).pending,'Uncompleted SAML request was accepted');
@@ -1521,7 +1521,7 @@ if(isTesting) {
         require(response.status===303 && response.headers.Location==='https://rust.example.test/oauth-complete','SAML completion did not return to native shell');
         for (const credentialToken of [id,pending.request,'unsigned-token']) {
           denied=false;
-          try {await loginWithSaml({credentialToken});} catch (_) {denied=true;}
+          try {await native('samlFinish',{request:credentialToken});} catch (_) {denied=true;}
           require(denied,'Public SAML identifier was redeemable as a credential');
         }
         const proof=await native('samlFinish',{request:pending.request});
@@ -1540,7 +1540,7 @@ if(isTesting) {
         await Meteor.users.insertAsync({_id:identity+'-linked',type:'credential',services:{saml:{id:identity+'-linked',email:identity+'-linked@example.invalid'}},profile:{name:'Linked SAML test'}});
         require((await complete(requestId(linkPending),identity+'-linked')).status===303,'SAML link callback failed');
         const result=await account('samlFinish',{request:linkPending.request});
-        require(result.verifiedCredential?.id===identity+'-linked' && result.verifiedCredential.accountId===accountId && result.verifiedCredential.allowLogin,'SAML credential verification was not returned');
+        require(result.samlIdentity?.id===identity+'-linked','SAML credential verification was not returned');
         require(!(await Meteor.users.findOneAsync(accountId)).loginCredentials.some(item=>item.id===identity+'-linked'),'SAML verification mutated the account');
         pending=await native('samlStart');
         const canceledId=requestId(pending);
@@ -1552,7 +1552,7 @@ if(isTesting) {
         denied=false;
         try {
           Date.now=()=>expiredTime;
-          try {finishNativeSaml('login:'+flow,pending.request);} catch (_) {denied=true;}
+          try {takeNativeSamlIdentity('login:'+flow,pending.request);} catch (_) {denied=true;}
         } finally {Date.now=realNow;}
         require(denied,'Expired SAML request completed');
         pending=await native('samlStart');
@@ -1573,7 +1573,7 @@ if(isTesting) {
 
       } finally {
         if(pending) cancelNativeSaml('login:'+flow,pending.request);
-        if(linkPending) cancelNativeSaml('link:'+accountId,linkPending.request);
+        if(linkPending) cancelNativeSaml('link:'+Crypto.createHash('sha256').update(linked.token).digest('hex'),linkPending.request);
         SAML.prototype.validateResponse=originalValidate;
         Accounts.loginServices.saml.isEnabled=originalEnabled;
         Meteor.settings.public.rustShellOrigin=originalOrigin;

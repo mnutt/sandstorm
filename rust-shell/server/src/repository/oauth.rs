@@ -16,6 +16,11 @@ use mongodb::{
     options::ReturnDocument,
     ClientSession,
 };
+pub enum ProviderIdentity<'a> {
+    OAuth(&'a Verified),
+    Saml(&'a super::saml::SamlIdentity),
+}
+
 impl Repository {
     pub async fn oauth_configuration(&self, provider: Provider) -> Result<Config, Error> {
         if self
@@ -221,15 +226,18 @@ impl Repository {
         credential.insert("profile", profile);
         Ok(credential)
     }
-    pub async fn link_oauth_credential(
+    pub async fn link_provider_credential(
         &self,
         token: &str,
-        identity: &crate::oauth::Verified,
+        identity: ProviderIdentity<'_>,
     ) -> Result<AccountSettings, Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let result = async {
-            let credential = self.oauth_credential(tx, identity).await?;
+            let credential = match identity {
+                ProviderIdentity::OAuth(identity) => self.oauth_credential(tx, identity).await?,
+                ProviderIdentity::Saml(identity) => self.saml_credential(tx, identity).await?,
+            };
             let profile = CredentialProfile {
                 name: string(&credential, "profile.name"),
                 handle: string(&credential, "profile.handle"),

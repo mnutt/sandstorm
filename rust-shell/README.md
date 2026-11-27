@@ -458,10 +458,10 @@ for providers configured that way in Meteor. An explicit main-shell sign-in link
 remains available for reusing an existing session. Email sign-in messages now link directly to the Rust sign-in page;
 the code can be entered directly in the native form.
 
-SAML uses the existing assertion validation endpoint. Credential linking still uses the Meteor login handler.
-Its server-side flow binds an opaque polling key to the sign-in cookie or account.
-The AuthnRequest ID sent to the identity provider is separate from both
-that polling key and the one-use DDP credential, which never reaches the browser.
+SAML sign-in and credential linking use the existing assertion validation endpoint.
+The private bridge binds each polling key to the sign-in flow or authenticated linking session.
+Rust consumes the verified identity and publishes the credential and account link in one Mongo transaction.
+The identity provider receives only the AuthnRequest ID.
 Canceled, expired, disabled, and consumed native requests cannot accept callbacks;
 pending requests expire after five minutes. Account linking revalidates account
 authority before writing. Rust generates the SAML LogoutRequest for accounts with a SAML login credential
