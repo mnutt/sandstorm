@@ -15,10 +15,11 @@ const ASSERTION: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
 const PROTOCOL: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
 const BEARER: &str = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
 
-struct Config {
+pub(super) struct Config {
+    pub(super) logout_endpoint: String,
     endpoint: Url,
-    issuer: String,
-    certificate: String,
+    pub(super) issuer: String,
+    pub(super) certificate: String,
 }
 impl Config {
     fn fingerprint(&self) -> String {
@@ -29,11 +30,11 @@ impl Config {
     }
 }
 impl Repository {
-    async fn saml_config(&self) -> Result<Config, Error> {
+    pub(super) async fn saml_config(&self) -> Result<Config, Error> {
         let mut rows = self
             .db
             .collection::<Document>("settings")
-            .find(doc! {"_id":{"$in":["saml","samlEntityId","samlPublicCert","samlEntryPoint"]}})
+            .find(doc! {"_id":{"$in":["saml","samlEntityId","samlPublicCert","samlEntryPoint","samlLogout"]}})
             .await
             .map_err(storage_error("saml.settings"))?;
         let mut values = Document::new();
@@ -63,11 +64,6 @@ impl Repository {
         {
             return Err(invalid);
         }
-        let certificate = if cert.contains("-----BEGIN CERTIFICATE-----") {
-            cert
-        } else {
-            format!("-----BEGIN CERTIFICATE-----\n{cert}\n-----END CERTIFICATE-----")
-        };
         let issuer = values
             .get_str("samlEntityId")
             .ok()
@@ -76,9 +72,10 @@ impl Repository {
             .ok_or(INVALID)?
             .to_owned();
         Ok(Config {
+            logout_endpoint: string(&values, "samlLogout"),
             issuer,
             endpoint,
-            certificate,
+            certificate: cert,
         })
     }
     fn saml_attempts(&self) -> mongodb::Collection<Document> {
@@ -329,6 +326,15 @@ fn verify(
     Ok((
         id.into(),
         SamlIdentity {
+            logout_subject: super::saml_slo::subject_key(
+                child(assertion, "Issuer")?.text().ok_or(INVALID)?,
+                name,
+            )?,
+            session_indexes: assertion
+                .children()
+                .filter(|n| n.has_tag_name((ASSERTION, "AuthnStatement")))
+                .filter_map(|n| n.attribute("SessionIndex").map(str::to_owned))
+                .collect(),
             id: subject_id.into(),
             email: email.into(),
             display_name: attrs

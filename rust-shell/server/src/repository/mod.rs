@@ -53,6 +53,7 @@ mod presentation;
 mod profile;
 mod saml;
 mod saml_flow;
+mod saml_slo;
 mod sessions;
 mod snapshot;
 #[cfg(test)]
@@ -213,6 +214,18 @@ impl Repository {
             )
             .await
             .map_err(storage_error("indexes.saml_expiry"))?;
+        for collection in ["rustShellLinkedSessions", "rustShellSamlAttempts"] {
+            self.db
+                .collection::<Document>(collection)
+                .create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"samlSubject":1})
+                        .options(IndexOptions::builder().sparse(true).build())
+                        .build(),
+                )
+                .await
+                .map_err(storage_error("indexes.saml_subject"))?;
+        }
         let indexes = [
             ("rust_backup_expiry", doc! {"expires":1}),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),

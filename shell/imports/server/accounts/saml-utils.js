@@ -449,10 +449,11 @@ SAML.prototype.generateServiceProviderMetadata = function () {
     };
   }
 
-  metadata.EntityDescriptor.SPSSODescriptor.SingleLogoutService = {
+  const logoutServices = [{
     "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
     "@Location": Meteor.absoluteUrl("saml/logout/default"),
-  };
+  }];
+  metadata.EntityDescriptor.SPSSODescriptor.SingleLogoutService = logoutServices;
 
   metadata.EntityDescriptor.SPSSODescriptor.NameIDFormat = this.options.identifierFormat;
   const postBinding = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
@@ -464,6 +465,11 @@ SAML.prototype.generateServiceProviderMetadata = function () {
   }];
   const rustOrigin = Meteor.settings.public.rustShellOrigin;
   if (rustOrigin && new URL(rustOrigin).protocol === "https:") {
+    logoutServices.push({
+      "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
+      "@Location": new URL("/auth/saml/logout", rustOrigin).href,
+      "@ResponseLocation": new URL("/login", rustOrigin).href,
+    });
     consumers.push({
       "@index": "2",
       "@Binding": postBinding,

@@ -464,7 +464,16 @@ Rust generates the SAML LogoutRequest for accounts with a SAML login credential
 and an HTTPS logout endpoint. It revokes the local session in Mongo and requests
 cleanup of Meteor-owned grain leases before returning the identity-provider URL. Missing or broken provider
 configuration leaves the user locally signed out with a visible warning.
-Provider-initiated single logout still uses Meteor's existing SAML logout route.
+For IdP-initiated logout, register the Rust origin plus `/auth/saml/logout` as the
+HTTP-Redirect SingleLogoutService in the IdP. Metadata advertises this alongside
+the legacy endpoint. Rust verifies the detached signature with the configured IdP
+certificate and requires a request issued within five minutes for this endpoint.
+It revokes native SAML sessions for the signed issuer and qualified NameID,
+restricted to the supplied session indexes when present. A matching assertion
+cannot establish a session before the logout request expires (NotOnOrAfter, or
+five minutes after issue when omitted). Rust redirects the
+browser to the configured HTTPS IdP logout URL with an unsigned LogoutResponse
+and the original RelayState. The SP has no signing key configured.
 
 
 Lists now have native Previous/Next controls. Grains and notification pages remain
