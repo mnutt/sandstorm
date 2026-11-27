@@ -52,6 +52,7 @@ mod oidc_tests;
 mod presentation;
 mod profile;
 mod saml;
+mod saml_flow;
 mod sessions;
 mod snapshot;
 #[cfg(test)]
@@ -202,6 +203,16 @@ impl Repository {
 
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
+        self.db
+            .collection::<Document>("rustShellSamlAttempts")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"expires":1})
+                    .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                    .build(),
+            )
+            .await
+            .map_err(storage_error("indexes.saml_expiry"))?;
         let indexes = [
             ("rust_backup_expiry", doc! {"expires":1}),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),

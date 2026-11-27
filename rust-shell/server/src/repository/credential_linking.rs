@@ -78,6 +78,7 @@ impl Repository {
         // Deleting the account invalidates both Meteor and Rust linked logins.
         Ok(())
     }
+    #[cfg(test)]
     pub async fn link_verified_credential(
         &self,
         token: &str,

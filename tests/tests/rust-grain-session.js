@@ -246,7 +246,6 @@ module.exports['Real grain iframe session, close/reopen, shared access and revoc
   utils.callMeteorTestMethod(browser, "testRustEmailDeliveryFailure");
   utils.callMeteorTestMethod(browser, "testRustDevAccountIdentity");
   utils.callMeteorTestMethod(browser, "testRustOAuth");
-  utils.callMeteorTestMethod(browser, "testRustSaml");
   utils.callMeteorTestMethod(browser, "testRustProfile");
   utils.callMeteorTestMethod(browser, "testRustGrainManagement");
   utils.callMeteorTestMethod(browser, "testRegressionEmailCredentialLinkAwaitsFailure");

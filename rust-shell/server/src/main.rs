@@ -317,6 +317,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
         .route("/auth/native", post(auth::native_login))
+        // Match the legacy URL-encoded SAML POST limit before decoding XML.
+        .route("/auth/saml/callback", post(auth::saml_callback).layer(DefaultBodyLimit::max(100 * 1024)))
         .route("/_oauth/{provider}", get(auth::oauth_callback))
         .route("/auth/start", get(auth::start))
         .route("/auth/login", post(auth::login))

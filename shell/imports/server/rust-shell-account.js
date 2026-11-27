@@ -1,5 +1,4 @@
 import { oauthEnabled, oauthProvider, startOAuth, finishOAuth, cancelOAuth } from "/imports/server/rust-shell-oauth";
-import { startNativeSaml, takeNativeSamlIdentity, cancelNativeSaml, samlEnabled } from "/imports/server/accounts/saml/saml-server";
 import { loginWithOAuth } from "/imports/server/rust-shell-auth";
 import { Meteor } from "meteor/meteor";
 import { Accounts } from "meteor/accounts-base";
@@ -8,21 +7,13 @@ import { rustUserPicture } from "/imports/server/rust-shell-users";
 
 const fail = message => { throw new Meteor.Error(400, message); };
 
-export async function rustAccount(accountId, operation, input, beforeWrite, sessionKey) {
+export async function rustAccount(accountId, operation, input, beforeWrite) {
   const account = await Meteor.users.findOneAsync(accountId);
   if (!account?.loginCredentials) throw new Meteor.Error(403, "Account unavailable.");
   let authorization, verifiedCredential;
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
-  const binding = 'link:'+(operation.startsWith('saml') ? sessionKey : accountId);
-  if (operation === 'samlStart') {
-    await beforeWrite(); authorization = await startNativeSaml(binding);
-  } else if (operation === 'samlCancel') {
-    cancelNativeSaml(binding,input.request);
-  } else if (operation === 'samlFinish') {
-    const identity = takeNativeSamlIdentity(binding,input.request);
-    if (identity) return {samlIdentity:identity};
-    authorization = {pending:true,request:input.request};
-  } else if (operation === 'oauthStart') {
+  const binding = 'link:'+accountId;
+  if (operation === 'oauthStart') {
     await beforeWrite(); authorization = await startOAuth(input.provider,binding);
   } else if (operation === 'oauthCancel') {
     await cancelOAuth(input.provider,binding,input.request);
@@ -41,7 +32,7 @@ export async function rustAccount(accountId, operation, input, beforeWrite, sess
   const current = await Meteor.users.findOneAsync(accountId);
   const credentials = await Meteor.users.find({_id: {$in: SandstormDb.getUserCredentialIds(current)}}).fetchAsync();
   return {
-    authorization, githubEnabled:oauthEnabled('github'), googleEnabled:oauthEnabled('google'), oidcEnabled:oauthEnabled('oidc'), samlEnabled:samlEnabled(),
+    authorization, githubEnabled:oauthEnabled('github'), googleEnabled:oauthEnabled('google'), oidcEnabled:oauthEnabled('oidc'), samlEnabled:!!Accounts.loginServices.saml.isEnabled(),
     emailEnabled: !!Accounts.loginServices.email.isEnabled(),
     emails: await SandstormDb.getUserEmailsAsync(current),
     credentials: credentials.map(credential => ({id: credential._id,

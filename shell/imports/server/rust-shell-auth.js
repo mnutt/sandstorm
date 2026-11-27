@@ -1,6 +1,5 @@
 import { loginExchange } from "./rust-shell-login-exchange.mjs";
 import { OAuth } from "meteor/oauth";
-import { startNativeSaml, takeNativeSamlIdentity, cancelNativeSaml } from "/imports/server/accounts/saml/saml-server";
 import Http from "node:http";
 import Crypto from "node:crypto";
 import { WebApp } from "meteor/webapp";
@@ -33,17 +32,11 @@ function authEndpoint() {
 
 const fail = message => { throw new Meteor.Error(400, message); };
 export async function rustNativeAuth(operation, input, flow, signal) {
-  const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request']};
+  const fields = {oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request']};
   if (!Object.hasOwn(fields,operation) || !input || typeof input !== "object" || Array.isArray(input) ||
       Object.keys(input).some(key=>!fields[operation].includes(key)) || fields[operation].some(key=>typeof input[key] !== "string" || !input[key])) fail("Invalid sign-in request.");
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
   const binding = 'login:'+flow;
-  if (operation === 'samlStart') return startNativeSaml(binding);
-  if (operation === 'samlCancel') { cancelNativeSaml(binding,input.request); return {}; }
-  if (operation === 'samlFinish') {
-    const identity = takeNativeSamlIdentity(binding,input.request);
-    return identity ? {identity} : {pending:true};
-  }
   if (operation === 'oauthStart') return startOAuth(input.provider,binding);
   if (operation === 'oauthCancel') { await cancelOAuth(input.provider,binding,input.request); return {}; }
   if (operation === 'oauthFinish') {

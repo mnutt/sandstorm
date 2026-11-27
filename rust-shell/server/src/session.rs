@@ -165,49 +165,41 @@ impl Session {
     }
 
     pub async fn account_operation(&self, operation: &str, data: Value) -> Result<Value, Error> {
+        if let Some(repo) = &self.repository {
+            let mut state = json!(repo.account_settings(&self.token).await?);
+            let binding = format!("link:{}", self.token);
+            match operation {
+                "samlStart" => {
+                    state["authorization"] = json!(repo.start_saml(&binding, &self.origin).await?)
+                }
+                "samlFinish" | "samlCancel" => {
+                    let key = data["request"]
+                        .as_str()
+                        .ok_or((StatusCode::BAD_REQUEST, "Missing SAML request.".into()))?;
+                    if operation == "samlCancel" {
+                        repo.cancel_saml(&binding, key).await?;
+                    } else if let Some(identity) = repo.finish_saml(&binding, key).await? {
+                        return Ok(json!(
+                            repo.link_provider_credential(
+                                &self.token,
+                                crate::repository::ProviderIdentity::Saml(&identity)
+                            )
+                            .await?
+                        ));
+                    } else {
+                        state["authorization"] = json!({"request":key,"pending":true});
+                    }
+                }
+                _ => return Err((StatusCode::BAD_REQUEST, "Unknown account operation.".into())),
+            }
+            return Ok(state);
+        }
         let result = self
             .call(
                 "accountSettings",
                 json!({"operation":operation,"data":data}),
             )
             .await?;
-        if let Some(identity) = result.get("samlIdentity") {
-            let repo = self.repository.as_ref().ok_or((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Native account storage is unavailable.".into(),
-            ))?;
-            let identity = serde_json::from_value(identity.clone())
-                .map_err(|_| (StatusCode::BAD_GATEWAY, "Invalid SAML identity.".into()))?;
-            let settings = repo
-                .link_provider_credential(
-                    &self.token,
-                    crate::repository::ProviderIdentity::Saml(&identity),
-                )
-                .await?;
-            return Ok(json!(settings));
-        }
-        if let Some(verified) = result.get("verifiedCredential") {
-            let repo = self.repository.as_ref().ok_or((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Native account storage is unavailable.".into(),
-            ))?;
-            let verified: crate::domain::VerifiedCredential =
-                serde_json::from_value(verified.clone()).map_err(|_| {
-                    (
-                        StatusCode::BAD_GATEWAY,
-                        "Invalid credential verification response.".into(),
-                    )
-                })?;
-            let state = repo
-                .link_verified_credential(&self.token, &verified)
-                .await?;
-            return serde_json::to_value(state).map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not encode account settings.".into(),
-                )
-            });
-        }
         Ok(result)
     }
     pub async fn info(&self) -> Result<SessionInfo, Error> {
