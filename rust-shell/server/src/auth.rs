@@ -245,6 +245,21 @@ pub struct SamlPost {
     #[serde(rename = "SAMLResponse")]
     response: String,
 }
+pub async fn saml_logout(
+    State(state): State<AppState>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    let Some(repo) = &state.auth.repository else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match repo
+        .provider_saml_logout(query.unwrap_or_default(), &state.origin)
+        .await
+    {
+        Ok(destination) => Redirect::to(&destination).into_response(),
+        Err(reason) => error(reason.into()),
+    }
+}
 pub async fn saml_callback(State(state): State<AppState>, Form(form): Form<SamlPost>) -> Response {
     let Some(repo) = &state.auth.repository else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

@@ -8,6 +8,8 @@ use reqwest::Url;
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SamlIdentity {
+    pub(super) logout_subject: String,
+    pub(super) session_indexes: Vec<String>,
     pub(super) id: String,
     pub(super) email: String,
     pub(super) display_name: Option<String>,
@@ -24,6 +26,23 @@ impl Repository {
         if identity.id.is_empty() || identity.email.is_empty() {
             return Err(Error::Invalid(
                 "SAML sign-in requires a subject and email address.",
+            ));
+        }
+        let applies = doc! {
+            "samlSubject":&identity.logout_subject,"appliesUntil":{"$gt":DateTime::now()},
+            "$or":[{"indexes":{"$size":0}},{"indexes":{"$in":&identity.session_indexes}}],
+        };
+        if self
+            .db
+            .collection::<mongodb::bson::Document>("rustShellSamlAttempts")
+            .find_one(applies)
+            .session(&mut *tx)
+            .await
+            .map_err(super::error::storage_error("slo.check"))?
+            .is_some()
+        {
+            return Err(Error::Invalid(
+                "The identity provider has signed this session out.",
             ));
         }
         let handle = super::email_credentials::email_handle(&identity.email);

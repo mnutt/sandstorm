@@ -141,6 +141,11 @@ impl Repository {
         login_hash: &str,
     ) -> Result<bool, Error> {
         let settings = self.db.collection::<Document>("settings");
+        let mut linked_session = Document::new();
+        if let LoginProof::Saml(identity) = &proof {
+            linked_session.insert("samlSubject", &identity.logout_subject);
+            linked_session.insert("samlSessionIndexes", &identity.session_indexes);
+        }
         let credential = match proof {
             LoginProof::Saml(identity) => self.saml_credential(tx, identity).await?,
             LoginProof::Ldap(identity) => self.ldap_credential(tx, identity).await?,
@@ -297,10 +302,11 @@ impl Repository {
                 .await
                 .map_err(storage_error("login.replace"))?;
         }
+        linked_session.extend(
+            doc! {"_id":hash(token),"accountId":id,"loginHash":login_hash,"expires":expires},
+        );
         sessions
-            .insert_one(
-                doc! {"_id":hash(token),"accountId":id,"loginHash":login_hash,"expires":expires},
-            )
+            .insert_one(linked_session)
             .session(&mut *tx)
             .await
             .map_err(storage_error("login.publish"))?;
