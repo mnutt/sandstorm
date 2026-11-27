@@ -20,6 +20,7 @@ mod grain_policy;
 mod grain_sessions;
 mod sharing;
 pub use grain_sessions::OwnerLaunch;
+pub use sharing::GrantChange;
 mod grain_titles;
 
 mod app_updates;
@@ -101,6 +102,7 @@ pub enum Error {
     InvalidEmailCode,
     GrainUnavailable,
     GrainOwnerRequired,
+    GrantNotEditable,
     GrainNotTrashed,
     BackupOwnerRequired,
     BackupUnavailable,
@@ -129,6 +131,7 @@ impl std::fmt::Display for Error {
             }
             Self::BackupUnavailable => "Backup is no longer available.",
             Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
+            Self::GrantNotEditable => "This grant cannot be changed by this account.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
             Self::GrainUnavailable => "This grain is no longer in your list.",
             Self::NotFound => "Notification id not found.",

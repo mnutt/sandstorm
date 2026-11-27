@@ -352,6 +352,72 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
+    tokens.insert_many([
+        doc! {"_id":"access-child","grainId":"owned","accountId":"alice","parentToken":"access-root","forSharing":true},
+        doc! {"_id":"access-suspended","grainId":"owned","accountId":"alice","forSharing":true,"suspended":true},
+        doc! {"_id":"access-foreign-grain","grainId":"other","accountId":"alice","forSharing":true},
+        doc! {"_id":"access-direct","grainId":"owned","accountId":"alice","owner":{"user":{"accountId":"sharing-recipient"}}},
+    ]).await.unwrap();
+    for id in [
+        "access-person",
+        "access-object",
+        "access-app",
+        "access-other",
+        "access-revoked",
+        "access-child",
+        "access-suspended",
+        "access-foreign-grain",
+    ] {
+        assert!(
+            matches!(
+                repo.update_owner_share(&cookie, &issued, id, GrantChange::Revoke)
+                    .await,
+                Err(Error::GrantNotEditable)
+            ),
+            "{id}"
+        );
+    }
+    repo.update_owner_share(&cookie, &issued, "access-direct", GrantChange::Revoke)
+        .await
+        .unwrap();
+    assert!(tokens
+        .find_one(doc! {"_id":"access-direct","revoked":true})
+        .await
+        .unwrap()
+        .is_some());
+    // Remove the synthetic child before checking the public-grain projection.
+    tokens
+        .delete_one(doc! {"_id":"access-child"})
+        .await
+        .unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":"access-root"},
+            doc! {"$set":{"roleAssignment":{"addPermissions":[true]}}},
+        )
+        .await
+        .unwrap();
+    repo.update_owner_share(
+        &cookie,
+        &issued,
+        "access-root",
+        GrantChange::Edit {
+            label: "  New label ",
+            role: None,
+        },
+    )
+    .await
+    .unwrap();
+    let edited = tokens
+        .find_one(doc! {"_id":"access-root"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(edited.get_str("petname").unwrap(), "New label");
+    assert_eq!(
+        edited.get_document("roleAssignment").unwrap(),
+        &doc! {"addPermissions":[true]}
+    );
     let public = repo.owner_sharing_state(&issued).await.unwrap();
     assert_eq!(public["grants"].as_array().unwrap().len(), 1);
     assert_eq!(public["grants"][0]["id"], "access-root");

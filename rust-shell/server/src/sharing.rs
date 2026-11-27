@@ -1,5 +1,6 @@
+use crate::repository::GrantChange;
 use crate::{grain::Lease, shell_capnp as api, workflow::failure};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::rc::Rc;
 
 pub struct Sharing(pub Rc<Lease>);
@@ -104,18 +105,15 @@ impl api::sharing::Server for Sharing {
         mut results: api::sharing::EditResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let mut changes = json!({"label":input.get_label()?.to_str()?});
-        if let api::share_role_change::Set(role) = input.get_role()?.which()? {
-            changes["role"] = json!(read_role(role?)?);
-        }
-        match self
-            .0
-            .bridge_call(
-                "updateShare",
-                json!({"id":input.get_id()?.to_str()?,"changes":changes}),
-            )
-            .await
-        {
+        let role = match input.get_role()?.which()? {
+            api::share_role_change::Set(role) => Some(read_role(role?)?),
+            api::share_role_change::Unchanged(()) => None,
+        };
+        let change = GrantChange::Edit {
+            label: input.get_label()?.to_str()?,
+            role: role.as_deref(),
+        };
+        match self.0.update_share(input.get_id()?.to_str()?, change).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())
@@ -129,11 +127,7 @@ impl api::sharing::Server for Sharing {
         mut results: api::sharing::RevokeResults,
     ) -> capnp::Result<()> {
         let id = params.get()?.get_id()?.to_str()?;
-        match self
-            .0
-            .bridge_call("updateShare", json!({"id":id,"changes":{"revoked":true}}))
-            .await
-        {
+        match self.0.update_share(id, GrantChange::Revoke).await {
             Ok(_) => {
                 results.get().init_result().init_value();
                 Ok(())
@@ -146,6 +140,7 @@ impl api::sharing::Server for Sharing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn default_role_does_not_request_all_access() {

@@ -242,6 +242,43 @@ impl Lease {
             .await?)
     }
 
+    pub(crate) async fn update_share(
+        &self,
+        id: &str,
+        change: crate::repository::GrantChange<'_>,
+    ) -> Result<(), crate::application_error::Error> {
+        use crate::repository::GrantChange;
+        if self.closed.get() || *self.scope.ended.borrow() {
+            return Err((
+                axum::http::StatusCode::CONFLICT,
+                "Grain session closed".into(),
+            ));
+        }
+        if self.scope.owner_grain.borrow().is_some() {
+            return Ok(self
+                .scope
+                .session
+                .repository
+                .as_ref()
+                .unwrap()
+                .update_owner_share(&self.scope.session.token, &self.lease, id, change)
+                .await?);
+        }
+        let changes = match change {
+            GrantChange::Edit { label, role } => {
+                let mut fields = json!({"label":label});
+                if let Some(role) = role {
+                    fields["role"] = json!(role);
+                }
+                fields
+            }
+            GrantChange::Revoke => json!({"revoked":true}),
+        };
+        self.bridge_call("updateShare", json!({"id":id, "changes":changes}))
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn sharing_state(
         &self,
     ) -> Result<serde_json::Value, crate::application_error::Error> {
