@@ -31,9 +31,9 @@ impl Repository {
         "avatar":&identity.avatar_url,"company":&identity.company,"blog":&identity.blog,"location":&identity.location,"bio":&identity.bio,
         "emails":serialize_to_bson(&verified.emails).map_err(|_|Error::Unavailable)?,"accessToken":&verified.access_token};
         let handle = super::email_credentials::filter_handle(&identity.login);
-        self.publish_oauth_credential(
+        self.publish_provider_credential(
             tx,
-            Provider::Github,
+            Provider::Github.name(),
             service,
             (
                 identity

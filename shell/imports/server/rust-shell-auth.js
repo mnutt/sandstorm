@@ -31,10 +31,9 @@ function authEndpoint() {
   return localEndpoint;
 }
 
-const enabled = name => !!Accounts.loginServices[name]?.isEnabled();
 const fail = message => { throw new Meteor.Error(400, message); };
 export async function rustNativeAuth(operation, input, flow, signal) {
-  const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request'],ldap:["username","password"]};
+  const fields = {samlStart:[],samlFinish:['request'],samlCancel:['request'],oauthStart:['provider'],oauthFinish:['provider','request'],oauthCancel:['provider','request']};
   if (!Object.hasOwn(fields,operation) || !input || typeof input !== "object" || Array.isArray(input) ||
       Object.keys(input).some(key=>!fields[operation].includes(key)) || fields[operation].some(key=>typeof input[key] !== "string" || !input[key])) fail("Invalid sign-in request.");
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
@@ -52,9 +51,7 @@ export async function rustNativeAuth(operation, input, flow, signal) {
     if (!oauth) return {pending:true};
     return loginWithOAuth(input.provider,oauth,undefined,signal);
   }
-  const service = operation;
-  if (!enabled(service)) throw new Meteor.Error(403,"That login method is disabled.");
-  return loginThroughMeteor(operation,input,undefined,undefined,signal);
+
 }
 
 export async function loginWithOAuth(provider, oauth, link, signal) {
@@ -82,15 +79,10 @@ async function loginThroughMeteor(operation,input,link,provider,signal) {
     },
     revoke: token => Meteor.users.updateAsync(token.id,{$pull:{"services.resume.loginTokens":{hashedToken:Accounts._hashLoginToken(token.token)}}}),
   }, async ({call,check,retain}) => {
-    let credential;
-    if (operation === 'oauth' || operation === 'saml') {
-      credential = await call('login',operation === 'saml' ? {saml:true,credentialToken:input.credentialToken} : {oauth:input});
-      const identity = await Meteor.users.findOneAsync({_id:credential.id,['services.'+provider]:{$exists:true}},{fields:{_id:1}});
-      if (!identity) throw new Meteor.Error(403,'Expected a '+(provider === 'saml' ? 'SAML' : oauthProvider(provider).label)+' credential.');
-      if (link) { check(); await link(credential.id,check); return {linked:true}; }
-    } else {
-      credential = await call("login",{ldap:true,username:input.username,ldapPass:input.password});
-    }
+    const credential = await call('login',operation === 'saml' ? {saml:true,credentialToken:input.credentialToken} : {oauth:input});
+    const identity = await Meteor.users.findOneAsync({_id:credential.id,['services.'+provider]:{$exists:true}},{fields:{_id:1}});
+    if (!identity) throw new Meteor.Error(403,'Expected a '+(provider === 'saml' ? 'SAML' : oauthProvider(provider).label)+' credential.');
+    if (link) { check(); await link(credential.id,check); return {linked:true}; }
     const account = await Meteor.users.findOneAsync({"loginCredentials.id":credential.id},{fields:{_id:1}});
     const id = account?._id || await call("createAccountForCredential");
     const result = await call("loginWithCredential",id);

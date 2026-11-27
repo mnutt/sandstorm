@@ -127,10 +127,10 @@ impl Repository {
             Verified::Oidc(identity) => self.oidc_credential(tx, identity).await,
         }
     }
-    pub(super) async fn publish_oauth_credential(
+    pub(super) async fn publish_provider_credential(
         &self,
         tx: &mut ClientSession,
-        provider: Provider,
+        provider: &'static str,
         service: Document,
         defaults: (&str, &str, &str),
         id: &str,
@@ -139,7 +139,7 @@ impl Repository {
         let settings = self.db.collection::<Document>("settings");
         if settings
             .update_one(
-                doc! {"_id":provider.name(),"value":true},
+                doc! {"_id":provider,"value":true},
                 doc! {"$inc":{"rustShellRevision":1}},
             )
             .session(&mut *tx)
@@ -148,16 +148,16 @@ impl Repository {
             .matched_count
             == 0
         {
-            return Err(Error::Invalid("OAuth provider sign-in is disabled."));
+            return Err(Error::Invalid("Provider sign-in is disabled."));
         }
         let updates: Document = service
             .iter()
-            .map(|(key, value)| (format!("services.{}.{key}", provider.name()), value.clone()))
+            .map(|(key, value)| (format!("services.{}.{key}", provider), value.clone()))
             .collect();
         let users = self.db.collection::<Document>("users");
         let mut credential = if let Some(existing) = users
             .find_one_and_update(
-                doc! {(format!("services.{}.id", provider.name())):service.get("id").cloned().ok_or(Error::Unauthorized)?,"type":"credential"},
+                doc! {(format!("services.{}.id", provider)):service.get("id").cloned().ok_or(Error::Unauthorized)?,"type":"credential"},
                 doc! {"$set":updates,"$inc":{"rustShellWriteRevision":1}},
             )
             .return_document(ReturnDocument::After)
@@ -167,7 +167,7 @@ impl Repository {
         {
             existing
         } else {
-            let row = doc! {"_id":hash(&format!("{}:{}",provider.name(), id)),"type":"credential","createdAt":DateTime::now(),"profile":{"name":name},"services":{(provider.name()):service}};
+            let row = doc! {"_id":hash(&format!("{}:{}",provider, id)),"type":"credential","createdAt":DateTime::now(),"profile":{"name":name},"services":{(provider):service}};
             let policy = settings
                 .find_one_and_update(
                     doc! {"_id":"organizationSettings"},

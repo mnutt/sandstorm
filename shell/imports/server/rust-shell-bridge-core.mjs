@@ -11,7 +11,7 @@ const unauthorized = () => Object.assign(new Error("Sign in again through the ma
 
 // A deliberately narrow adapter. Grants and grain leases remain ephemeral. No browser account IDs, Mongo query
 // selectors, Meteor resume tokens or privileged backend capabilities cross it.
-export function createRustShellBridge({ authorize, nativeAuth, logoutDestination, snapshot, dismiss, markRead, observe, notification, accountSettings, install, listApps, createGrain, refreshLdapQuota, manageGrain, backupDownload, getProfile, updateProfile, uploadPicture, grains = {}, shared = {}, sessionStore = memorySessionStore(), now = Date.now }) {
+export function createRustShellBridge({ authorize, nativeAuth, logoutDestination, snapshot, dismiss, markRead, observe, notification, accountSettings, install, listApps, createGrain, manageGrain, backupDownload, getProfile, updateProfile, uploadPicture, grains = {}, shared = {}, sessionStore = memorySessionStore(), now = Date.now }) {
   const creating = new Set();
   const installing = new Set();
   const notificationWrites = new Set();
@@ -82,7 +82,7 @@ export function createRustShellBridge({ authorize, nativeAuth, logoutDestination
         return { token, account: { name: account.name, pictureUrl: account.pictureUrl || "", key: hash(record.accountId) }, expires: linked.expires };
       }
       if (action === "nativeAuth") {
-        if (!nativeAuth || !validSecret(input.flow) || !["options","sendEmail","email","dev","ldap","oauthStart","oauthFinish","oauthCancel","samlStart","samlFinish","samlCancel"].includes(input.operation)) throw Object.assign(new Error("Invalid sign-in request."), {status:400});
+        if (!nativeAuth || !validSecret(input.flow) || !["options","sendEmail","email","dev","oauthStart","oauthFinish","oauthCancel","samlStart","samlFinish","samlCancel"].includes(input.operation)) throw Object.assign(new Error("Invalid sign-in request."), {status:400});
         const result = await nativeAuth(input.operation,input.data,input.flow,signal);
         if (result.accountId && result.loginHash) {
           try {
@@ -249,12 +249,6 @@ export function createRustShellBridge({ authorize, nativeAuth, logoutDestination
         await beforeWrite();
         return result;
       }
-      if (action === "refreshLdapQuota") {
-        if (!refreshLdapQuota) throw Object.assign(new Error("LDAP quota lookup unavailable."), {status:503});
-        await refreshLdapQuota(record.accountId);
-        await session(input.token);
-        return {};
-      }
       if (action === "manageGrain") {
         if (!manageGrain || typeof input.grainId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(input.grainId) ||
             !['read','trash','restore','remove','restart','backup'].includes(input.operation)) throw Object.assign(new Error('Invalid grain action.'),{status:400});
@@ -395,7 +389,7 @@ export function bridgeHandler(bridge) {
     const disconnected = () => controller.abort();
     res.once("close", disconnected);
     try {
-      if (req.method !== "POST" || !/^\/(inspectSharedGrain|openSharedGrain|keepSharedGrain|waitSharedGrainResponse|closeSharedGrain|exchange|session|snapshot|watch|dismiss|read|logout|openGrain|keepGrain|waitGrainResponse|closeGrain|renderTemplate|powerbox|renameGrain|getSharing|createShare|updateShare|listApps|createGrain|manageGrain|refreshLdapQuota|backupDownload|getProfile|updateProfile|uploadPicture|install|notification|accountSettings|nativeAuth)$/.test(req.url)) {
+      if (req.method !== "POST" || !/^\/(inspectSharedGrain|openSharedGrain|keepSharedGrain|waitSharedGrainResponse|closeSharedGrain|exchange|session|snapshot|watch|dismiss|read|logout|openGrain|keepGrain|waitGrainResponse|closeGrain|renderTemplate|powerbox|renameGrain|getSharing|createShare|updateShare|listApps|createGrain|manageGrain|backupDownload|getProfile|updateProfile|uploadPicture|install|notification|accountSettings|nativeAuth)$/.test(req.url)) {
         throw Object.assign(new Error("Not found."), { status: 404 });
       }
       const parts = [];

@@ -17,6 +17,7 @@ use mongodb::{
 use sha2::{Digest, Sha256};
 
 enum LoginProof<'a> {
+    Ldap(&'a super::ldap::Identity),
     OAuth(&'a crate::oauth::Verified),
     Email {
         email: &'a str,
@@ -38,6 +39,14 @@ fn secret() -> Result<String, Error> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Repository {
+    pub(super) async fn login_with_directory_identity(
+        &self,
+        identity: &super::ldap::Identity,
+        previous: Option<&str>,
+    ) -> Result<LoginSession, Error> {
+        self.login_with_proof(LoginProof::Ldap(identity), previous)
+            .await
+    }
     pub async fn login_with_oauth(
         &self,
         identity: &crate::oauth::Verified,
@@ -124,6 +133,7 @@ impl Repository {
     ) -> Result<bool, Error> {
         let settings = self.db.collection::<Document>("settings");
         let credential = match proof {
+            LoginProof::Ldap(identity) => self.ldap_credential(tx, identity).await?,
             LoginProof::OAuth(identity) => self.oauth_credential(tx, identity).await?,
             LoginProof::Email { email, code } => {
                 self.email_login_credential(tx, email, code).await?
@@ -289,7 +299,11 @@ impl Repository {
             .session(&mut *tx)
             .await
             .map_err(storage_error("login.quota"))?;
-        Ok(quota.as_ref().is_some_and(|q| truth(q.get("value"))))
+        Ok(quota.as_ref().is_some_and(|q| truth(q.get("value")))
+            && !truth(account.get("isAdmin"))
+            && (self.referrals_enabled
+                || truth(self.policy_setting(tx, "quotaEnabled").await?.as_ref()))
+            && truth(self.policy_setting(tx, "quotaLdapEnabled").await?.as_ref()))
     }
 
     async fn email_login_credential(

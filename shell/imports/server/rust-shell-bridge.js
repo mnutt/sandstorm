@@ -70,15 +70,6 @@ export const rustShellBridge = createRustShellBridge({
   updateProfile: updateProfileForUser,
   listApps: rustAppActions,
   createGrain: createRustGrain,
-  async refreshLdapQuota(accountId) {
-    const user = await Meteor.users.findOneAsync(accountId);
-    if (user && !user.isAdmin && await globalDb.isQuotaEnabledAsync() &&
-        await globalDb.isQuotaLdapEnabledAsync()) {
-      // Only the external directory lookup remains here. Native transactions
-      // enforce invitation, grain count, and the resulting cached storage quota.
-      await globalDb.updateUserQuota(user);
-    }
-  },
   sessionStore: rustShellSessionStore,
   shared: {
     inspect: webkey => inspectRustSharedGrain(globalDb,webkey),

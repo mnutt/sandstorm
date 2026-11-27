@@ -26,5 +26,8 @@ lettre = { version = "=0.11.24", default-features = false, features = ["builder"
 
 openidconnect = { version = "=4.1.0", default-features = false, features = ["reqwest", "rustls-tls"] }
 
+ldap3 = { version = "=0.12.1", default-features = false, features = ["tls-rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 [build-dependencies]
 capnpc = "=0.25.3"
