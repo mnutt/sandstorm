@@ -1389,6 +1389,7 @@ async function coldOwnerOpen(directory, page, grainId) {
 
   const meteor = await isolatedProcess(directory);
   let shareUrl;
+  const editedLabel = 'Renamed access check';
   process.kill(meteor, 'SIGSTOP');
   try {
     await page.locator(`.grain-name[href="/grain/${grainId}"]`).click();
@@ -1417,6 +1418,11 @@ async function coldOwnerOpen(directory, page, grainId) {
     await sharing.getByRole('button', {name:'Refresh sharing'}).click();
     await expect(sharing.getByRole('button', {name:'Refresh sharing'})).toBeEnabled();
     await expect(grants.getByText(linkLabel, {exact:true})).toBeVisible();
+    await grants.getByRole('row').filter({hasText:linkLabel}).getByRole('button', {name:'Edit'}).click();
+    await sharing.getByLabel('Edit label').fill(editedLabel);
+    await sharing.getByLabel('Edit permissions').selectOption('all');
+    await sharing.getByRole('button', {name:'Save changes'}).click();
+    await expect(grants.getByRole('row').filter({hasText:editedLabel})).toContainText('All permissions from sharer');
     await sharing.getByRole('button', {name:'Done'}).click();
     const replay = await page.context().newPage();
     try {
@@ -1448,6 +1454,26 @@ async function coldOwnerOpen(directory, page, grainId) {
     const viewer = await guest.newPage();
     await viewer.goto(shareUrl);
     await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+    const guestFrame = viewer.frames().find(f => f !== viewer.mainFrame() && f.url().startsWith('https://ui-'));
+    const appOrigin = new URL(guestFrame.url()).origin;
+    await page.goto(origin + '/grain/' + grainId);
+    await page.getByRole('button', {name:'Who has access', exact:true}).click();
+    const sharing = page.getByRole('dialog', {name:'Sharing'});
+    const row = sharing.getByRole('row').filter({hasText:editedLabel});
+    await expect(row).toBeVisible();
+    process.kill(meteor, 'SIGSTOP');
+    try {
+      await row.getByRole('button', {name:'Revoke'}).click();
+      await sharing.getByRole('button', {name:'Confirm revoke'}).click();
+      await expect(row).toHaveCount(0);
+      await expect(sharing.getByRole('table', {name:'Current access'})).toBeVisible();
+    } finally {
+      process.kill(meteor, 'SIGCONT');
+    }
+    const existingSession = await guest.newPage();
+    await expect.poll(async () => (await existingSession.goto(appOrigin + '/'))?.status(), {timeout:30000}).toBeGreaterThanOrEqual(400);
+    await viewer.reload();
+    await expect(viewer.locator('.shared-message [role=alert]')).toBeVisible();
   } finally {
     await guest.close();
   }

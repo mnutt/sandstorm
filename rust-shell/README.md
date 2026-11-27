@@ -631,15 +631,14 @@ link requires an explicit user action; the new webkey is shown only in the trust
 shell, held in component memory until close, and never sent to the embedded app.
 Links point at the Rust shell's existing anonymous/identity-aware shared viewer.
 
-`GrainSession.sharing()` returns a grain-scoped `Sharing` capability. Its typed
-`read`, `create`, `edit`, and `revoke` methods reach narrowly scoped
-private bridge operations. Meteor rechecks the linked account, grain lease and
-canonical grain authorization before and after operations. Creation uses
-`SandstormPermissions.createNewApiToken`; edits share `updateApiTokenForAccount`
-with the legacy Meteor method. A canceled creation removes its late token. Calls
-are serialized per lease, with no lifetime issuance quota. Mutations
-are never automatically replayed; an uncertain outcome asks the user to inspect
-existing links before retrying.
+`GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On an owner
+session, Rust serves `read`, `create`, `edit`, and `revoke` directly from MongoDB.
+Each mutation checks the linked account, open lease, and current grain ownership
+in the transaction that writes the grant. Label-only edits preserve custom
+permissions. Revocation sets the existing token’s `revoked` flag, which the
+recipient permission observers already watch. On recipient sessions these calls
+use the Meteor bridge. After an uncertain write, the dialog asks the user to
+inspect existing links before retrying.
 
 The dialog supports labels, roles, copy, and confirmed revocation of the current
 account's root sharing links and direct user grants. The access view projects the
@@ -1547,8 +1546,9 @@ Meteor still supplies the grain’s platform core and the identity and session
 context capabilities used by app APIs. Cap’n Proto pipelining lets the app
 serve requests while those capabilities are unresolved. An app that calls
 one during startup can still wait for Meteor. The Rust shell obtains a Meteor
-bridge lease on demand for sharing edits, revocation, and Powerbox. Owners create
-sharing links in a native Mongo transaction. The owner access table reads
+bridge lease on demand for Powerbox. Owners create, edit, and revoke direct sharing
+grants in native Mongo transactions. Recipient sessions rely on the existing
+permission observers to invalidate access after a role change or revocation. The owner access table reads
 roles, reachable grants, and recipient profiles directly from Mongo. Shared-link and recipient
 sessions continue through the existing sharing authorization path.
 
