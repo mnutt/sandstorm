@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
+import {randomBytes, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
@@ -474,6 +474,55 @@ async function nativeEmailDelivery(directory,page,context,grainId) {
     await mongo(directory,`const credential=db.users.findOne({'services.email.email':'native-new-login@example.test'});
       if(credential){const account=db.users.findOne({'loginCredentials.id':credential._id});if(account){db.userActions.deleteMany({userId:account._id});db.rustShellLinkedSessions.deleteMany({accountId:account._id});db.users.deleteOne({_id:account._id});}db.users.deleteOne({_id:credential._id});}`);
     if(saved.length)await mongo(directory,`db.settings.insertMany(${JSON.stringify(saved)});`);
+  }
+}
+
+async function nativeLoginHandoff(directory, context, meteorToken) {
+  const client = await context.browser().newContext({ignoreHTTPSErrors:true});
+  const source = randomBytes(32).toString('hex');
+  const loginHash = token => createHash('sha256').update(token).digest('base64');
+  const sourceHash = loginHash(source);
+  const accountId = await mongoValue(directory,`db.users.findOne({"services.resume.loginTokens.hashedToken":${JSON.stringify(loginHash(meteorToken))}})._id`);
+  const removeSource = () => mongo(directory,`db.users.updateOne({_id:${JSON.stringify(accountId)}},{$pull:{"services.resume.loginTokens":{hashedToken:${JSON.stringify(sourceHash)}}}})`);
+  try {
+    // Use a separate Meteor login for this account so the fixture can revoke
+    // its source token without affecting the rest of the recovery suite.
+    await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(accountId)}},{$push:{"services.resume.loginTokens":{hashedToken:${JSON.stringify(sourceHash)},when:new Date()}}})`);
+    const legacy = await client.newPage();
+    await legacy.goto(mainOrigin);
+    await legacy.waitForFunction(()=>globalThis.Meteor?.loginWithToken);
+    await legacy.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,err=>err?reject(err):resolve())),source);
+    await client.request.get(origin+'/auth/options');
+    const oldLogin = await client.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation:'dev',data:{name:'Bob'}}});
+    assert.equal(oldLogin.status(),200);
+    const oldToken = (await client.cookies()).find(c=>c.name==='__Host-sandstorm-rust-session').value;
+    const start = await client.request.get(origin+'/auth/start',{maxRedirects:0});
+    const state = new URL(start.headers().location).searchParams.get('state');
+    const issue = () => legacy.evaluate(s=>Meteor.callAsync('createRustShellGrant',s),state);
+    const code = await issue(), expired = await issue(), revoked = await issue();
+    await mongo(directory,`db.rustShellLoginGrants.updateOne({_id:${JSON.stringify(createHash('sha256').update(expired).digest('hex'))}},{$set:{expires:new Date(0)}})`);
+    const post = (code, requestOrigin=mainOrigin) => client.request.post(origin+'/auth/login',{
+      headers:{Origin:requestOrigin,Cookie:`__Host-sandstorm-rust-flow=${state}; __Host-sandstorm-rust-session=${oldToken}`},
+      form:{code,state},maxRedirects:0,
+    });
+    const pid = await isolatedProcess(directory);
+    process.kill(pid,'SIGSTOP');
+    try {
+      assert.equal((await post(code,origin)).status(),403);
+      assert.equal((await post(expired)).status(),401);
+      const results = await Promise.all([post(code),post(code)]);
+      assert.deepEqual(results.map(r=>r.status()).sort(),[303,401]);
+      const status = await client.request.get(origin+'/auth/session');
+      assert.equal((await status.json()).account.key,createHash('sha256').update(accountId).digest('hex'));
+      assert.equal((await client.request.get(origin+'/auth/session',{headers:{Cookie:'__Host-sandstorm-rust-session='+oldToken}})).status(),401);
+      await removeSource();
+      assert.equal((await post(revoked)).status(),401);
+      assert.equal((await client.request.get(origin+'/auth/session')).status(),401);
+      console.log('Verified native main-shell handoff with Meteor paused, single redemption, account switching and source revocation');
+    } finally { process.kill(pid,'SIGCONT'); }
+  } finally {
+    await client.close();
+    await removeSource();
   }
 }
 
@@ -1436,6 +1485,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     assert.ok(!configured.includes('PRIVATE KEY'));
     assert.ok(descriptor.includes('Location="'+origin+'/auth/saml/callback"'));
     assert.ok(descriptor.includes('Location="'+mainOrigin+'/_saml/validate/default"'));
+    await nativeLoginHandoff(directory, context, meteorToken);
     await withoutMeteor(directory, page, context, grainId, login);
   } catch (error) {
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));

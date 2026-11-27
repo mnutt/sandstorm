@@ -207,8 +207,9 @@ Remove those entries before rolling back to a bundle without this feature.
 
 Choose **Sign in with Sandstorm**, then confirm your account in the main shell.
 Meteor issues a one-use, 60-second grant bound to the browser's sign-in nonce.
-The form posts it to Rust, which exchanges it through a private mode-0600 Unix
-socket. The browser receives a Secure, HttpOnly, SameSite=Lax session cookie;
+Meteor stores the grant hash in the unpublished `rustShellLoginGrants` collection.
+The form posts the code to Rust. Rust consumes it once, checks the original
+account and login token, and replaces the linked session in a Mongo transaction. The browser receives a Secure, HttpOnly, SameSite=Lax session cookie;
 Meteor resume tokens never cross the bridge. Sessions last at most 12 hours and
 are revalidated against the original Meteor login token on every native read
 and every remaining bridge call.
@@ -219,8 +220,8 @@ change the Rust shell's selected account. **Disconnect** revokes the Rust sessio
 Linked sessions survive Meteor restarts and `sandstorm update`. A server-only,
 unpublished `rustShellLinkedSessions` Mongo collection stores the SHA-256 hash of
 the random bearer token, the account ID, the original Meteor login-token hash,
-and a fixed expiry. It never stores the raw bearer or Meteor resume token. Meteor mints links and owns provider sign-in; Rust validates the existing
-Mongo records directly. Expiry is enforced on reads, with
+and a fixed expiry. It never stores the raw bearer or Meteor resume token. Meteor authorizes the handoff on the signed-in DDP connection. Rust mints the
+linked session and validates it directly against Mongo. Expiry is enforced on reads, with
 periodic pruning and a TTL index for cleanup. Restart does not extend the 12-hour
 limit. Disconnect and account switching remove the persisted link; source logout
 and suspension invalidate it on the next authorization check. Database outages
