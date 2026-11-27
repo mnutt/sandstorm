@@ -838,6 +838,8 @@ Template.adminLoginProviderConfigureSaml.helpers({
   },
 
   configUrl() {
+    const origin = Meteor.settings.public.rustShellOrigin;
+    if (origin && new URL(origin).protocol === "https:") return new URL("/auth/saml/metadata", origin).href;
     return Meteor.absoluteUrl("_saml/config/default");
   },
 });

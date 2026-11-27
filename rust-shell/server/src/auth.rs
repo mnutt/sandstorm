@@ -231,6 +231,23 @@ pub struct SamlPost {
     #[serde(rename = "SAMLResponse")]
     response: String,
 }
+pub async fn saml_metadata(State(state): State<AppState>) -> Response {
+    let Some(repo) = &state.auth.repository else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match repo.saml_metadata(&state.origin).await {
+        Ok(xml) => (
+            [
+                (header::CONTENT_TYPE, "application/samlmetadata+xml"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            xml,
+        )
+            .into_response(),
+        Err(reason) => error(reason.into()),
+    }
+}
+
 pub async fn saml_logout(
     State(state): State<AppState>,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
