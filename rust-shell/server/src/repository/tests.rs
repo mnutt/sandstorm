@@ -283,7 +283,61 @@ async fn native_reads_and_session_revocation_without_meteor() {
     );
     assert_eq!(row.get_str("parentOrigin").unwrap(), session.origin);
     assert!(row.get_bool("hasLoaded").unwrap());
+    collection("grains")
+        .update_one(doc! {"_id":"owned"}, doc! {"$set":{"private":true,"cachedViewInfo.roles":[{"title":{"defaultText":"Writer"},"default":true}]}})
+        .await
+        .unwrap();
+    collection("users")
+        .insert_one(doc! {"_id":"sharing-recipient","profile":{"name":"Bob","picture":"avatar"}})
+        .await
+        .unwrap();
+    let tokens = collection("apiTokens");
+    tokens.insert_many([
+        doc!{"_id":"access-root","grainId":"owned","accountId":"alice","forSharing":true,"roleAssignment":{"roleId":0},"owner":{"webkey":null}},
+        doc!{"_id":"access-person","grainId":"owned","parentToken":"access-root","roleAssignment":{"removePermissions":[true]},"owner":{"user":{"accountId":"sharing-recipient"}}},
+        doc!{"_id":"access-app","grainId":"owned","accountId":"sharing-recipient","owner":{"grain":{"grainId":"dest"}}},
+        doc!{"_id":"access-object","grainId":"owned","accountId":"alice","objectId":"secret","owner":{"user":{"accountId":"sharing-recipient"}}},
+        doc!{"_id":"access-other","grainId":"owned","accountId":"unrelated","forSharing":true},
+        doc!{"_id":"access-revoked","grainId":"owned","accountId":"alice","forSharing":true,"revoked":true},
+        doc!{"_id":"access-orphan","grainId":"owned","parentToken":"access-revoked","forSharing":true},
+    ]).await.unwrap();
+    let state = repo.owner_sharing_state(&issued).await.unwrap();
+    assert_eq!(state["defaultRole"], "0");
+    assert_eq!(state["roles"][0]["title"], "Writer");
+    let grants = state["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 3);
+    let root = grants.iter().find(|g| g["id"] == "access-root").unwrap();
+    assert_eq!(root["editable"], true);
+    assert_eq!(root["role"], "0");
+    let person = grants.iter().find(|g| g["id"] == "access-person").unwrap();
+    assert_eq!(person["role"], "custom");
+    assert_eq!(person["recipient"], "Bob");
+    assert_eq!(person["recipientPictureUrl"], "/profile-picture/avatar");
+    assert_eq!(person["inherited"], true);
+    assert_eq!(person["editable"], false);
+    assert!(grants
+        .iter()
+        .any(|g| g["id"] == "access-app" && g["kind"] == "grain"));
+    collection("grains")
+        .update_one(
+            doc! {"_id":"owned"},
+            doc! {"$unset":{"private":1,"cachedViewInfo":1}},
+        )
+        .await
+        .unwrap();
+    let public = repo.owner_sharing_state(&issued).await.unwrap();
+    assert_eq!(public["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(public["grants"][0]["id"], "access-root");
+    tokens
+        .delete_many(doc! {"_id":{"$regex":"^access-"}})
+        .await
+        .unwrap();
+    collection("users")
+        .delete_one(doc! {"_id":"sharing-recipient"})
+        .await
+        .unwrap();
     repo.discard_owner_session(&issued).await.unwrap();
+    assert!(repo.owner_sharing_state(&issued).await.is_err());
     tokio::time::timeout(
         Duration::from_secs(2),
         repo.owner_revoked(&issued, launch.expires),

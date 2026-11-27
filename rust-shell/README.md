@@ -1547,7 +1547,8 @@ Meteor still supplies the grain’s platform core and the identity and session
 context capabilities used by app APIs. Cap’n Proto pipelining lets the app
 serve requests while those capabilities are unresolved. An app that calls
 one during startup can still wait for Meteor. The Rust shell obtains a Meteor
-bridge lease on demand for sharing writes and Powerbox. Shared-link and recipient
+bridge lease on demand for sharing writes and Powerbox. The owner access table reads
+roles, reachable grants, and recipient profiles directly from Mongo. Shared-link and recipient
 sessions continue through the existing sharing authorization path.
 
 Run `RUST_RECOVERY_CASE=cold-owner-open make -C rust-shell test-recovery` after

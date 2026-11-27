@@ -18,6 +18,7 @@ mod grain_deletion;
 mod grain_management;
 mod grain_policy;
 mod grain_sessions;
+mod sharing;
 pub use grain_sessions::OwnerLaunch;
 mod grain_titles;
 
