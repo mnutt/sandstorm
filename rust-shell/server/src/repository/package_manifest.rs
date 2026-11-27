@@ -15,7 +15,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Document, Error> {
     };
     decode().map_err(|_| unavailable())
 }
-fn structure(value: capnp::dynamic_struct::Reader<'_>) -> capnp::Result<Document> {
+pub(super) fn structure(value: capnp::dynamic_struct::Reader<'_>) -> capnp::Result<Document> {
     let mut result = Document::new();
     for field in value.get_schema().get_fields()? {
         if value.has(field)? {

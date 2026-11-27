@@ -115,6 +115,22 @@ impl Repository {
         account: &Account,
     ) -> Result<(), Error> {
         self.restore_invitation(tx, account).await?;
+        self.check_grain_quota(tx, account, false).await
+    }
+
+    pub(super) async fn check_grain_quota(
+        &self,
+        tx: &mut ClientSession,
+        account: &Account,
+        resuming: bool,
+    ) -> Result<(), Error> {
+        let exceeded = || {
+            if resuming {
+                Error::Invalid("The owner is over the quota for running grains.")
+            } else {
+                Error::RestoreQuotaExceeded
+            }
+        };
         if !self.quota_enabled(tx, account).await? {
             return Ok(());
         }
@@ -149,13 +165,13 @@ impl Repository {
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("grain_policy.check_restore_policy"))?;
-            if count as f64 >= quota.grains {
-                return Err(Error::RestoreQuotaExceeded);
+            if count as f64 >= quota.grains * if resuming { 2.0 } else { 1.0 } {
+                return Err(exceeded());
             }
         }
         let used = number_or_zero(account.user.get("storageUsage"))?;
-        if used != 0.0 && used >= quota.storage {
-            return Err(Error::RestoreQuotaExceeded);
+        if used != 0.0 && used >= quota.storage * if resuming { 1.2 } else { 1.0 } {
+            return Err(exceeded());
         }
         Ok(())
     }

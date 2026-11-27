@@ -23,10 +23,12 @@ kj::HttpHeaders ExtraHeadersResponse::addExtraHeaders(const kj::HttpHeaders& hea
 kj::Own<kj::AsyncOutputStream> ExtraHeadersResponse::send(
     kj::uint statusCode, kj::StringPtr statusText, const kj::HttpHeaders& headers,
     kj::Maybe<uint64_t> expectedBodySize) {
+  started = true;
   return origResponse.send(statusCode, statusText, addExtraHeaders(headers), expectedBodySize);
 }
 
 kj::Own<kj::WebSocket> ExtraHeadersResponse::acceptWebSocket(const kj::HttpHeaders& headers) {
+  started = true;
   return origResponse.acceptWebSocket(addExtraHeaders(headers));
 }
 

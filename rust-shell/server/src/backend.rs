@@ -262,6 +262,68 @@ fn read_backup_info(
     })
 }
 
+impl Connection {
+    pub(crate) fn owner_view(
+        self,
+        launch: &crate::repository::OwnerLaunch,
+        revoked: impl std::future::Future<Output = ()> + 'static,
+    ) -> capnp::Result<crate::sandstorm_capnp::grain_capnp::ui_view::Client> {
+        let mut start = self.client.start_grain_request();
+        let mut params = start.get();
+        params.set_owner_id(&launch.owner);
+        params.set_grain_id(&launch.grain);
+        params.set_package_id(&launch.package);
+        params.set_dev_mode(launch.dev);
+        params.set_mount_proc(launch.mount_proc);
+        let mut cmd = params.init_command();
+        if !launch.command.executable.is_empty() {
+            cmd.set_deprecated_executable_path(&launch.command.executable)
+        }
+        let mut argv = cmd.reborrow().init_argv(
+            launch
+                .command
+                .argv
+                .len()
+                .try_into()
+                .map_err(|_| capnp::Error::failed("Invalid manifest".into()))?,
+        );
+        for (i, arg) in launch.command.argv.iter().enumerate() {
+            argv.set(i as u32, arg)
+        }
+        let mut env = cmd.init_environ(
+            launch
+                .command
+                .environ
+                .len()
+                .try_into()
+                .map_err(|_| capnp::Error::failed("Invalid manifest".into()))?,
+        );
+        for (i, pair) in launch.command.environ.iter().enumerate() {
+            let mut entry = env.reborrow().get(i as u32);
+            entry.set_key(&pair.key);
+            entry.set_value(&pair.value)
+        }
+        let view = start
+            .send()
+            .pipeline
+            .get_supervisor()
+            .get_main_view_request()
+            .send()
+            .pipeline
+            .get_view();
+        // This connection belongs to just this web session. Ending it also
+        // cuts off already-pipelined requests and outstanding app capabilities.
+        let disconnect = self.rpc.get_disconnector();
+        tokio::task::spawn_local(async move {
+            tokio::select! {
+                _ = self.rpc => {},
+                _ = async { revoked.await; let _ = disconnect.await; } => {},
+            }
+        });
+        Ok(view)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

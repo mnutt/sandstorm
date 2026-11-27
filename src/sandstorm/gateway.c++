@@ -191,7 +191,7 @@ kj::Promise<void> GatewayService::request(
 
 kj::Promise<void> GatewayService::requestHelper(
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-    kj::AsyncInputStream& requestBody, Response& response) {
+    kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response) {
   KJ_ASSERT(isPurging, "forgot to call cleanupLoop()");
 
   kj::StringPtr host;
@@ -340,6 +340,13 @@ kj::Promise<void> GatewayService::requestHelper(
           path = kj::str('/', path);
         }
 
+        // Restart reloads the init URL with the existing lease. The old
+        // WebSession can still be cached after its supervisor has exited.
+        auto cookie = parsed.query[0].value.asPtr();
+        if (cookie.startsWith("ro-")) {
+          auto cached = uiHosts.find(cookie);
+          if (cached != uiHosts.end() && cached->second.host == host) uiHosts.erase(cached);
+        }
         kj::HttpHeaders responseHeaders(tables.headerTable);
         // We avoid registering a header ID for Set-Cookie. See comments in web-session-bridge.c++.
         responseHeaders.add("Set-Cookie", kj::str(
@@ -374,8 +381,18 @@ kj::Promise<void> GatewayService::requestHelper(
       }
 
       auto headersCopy = kj::heap(headers.cloneShallow());
-      KJ_IF_MAYBE(bridge, getUiBridge(*headersCopy)) {
+      bool nativeOwner = false;
+      KJ_IF_MAYBE(bridge, getUiBridge(*headersCopy, nativeOwner)) {
         auto promise = bridge->get()->request(method, url, *headersCopy, requestBody, response);
+        if (nativeOwner) {
+          promise = promise.catch_([this, &response](kj::Exception&& e) -> kj::Promise<void> {
+            if (response.hasStarted()) return kj::mv(e);
+            if (e.getType() == kj::Exception::Type::DISCONNECTED) {
+              return response.sendError(410, "Grain session ended", tables.headerTable);
+            }
+            return response.sendError(502, "Grain unavailable", tables.headerTable);
+          });
+        }
         return promise.attach(kj::mv(*bridge), kj::mv(headersCopy));
       } else {
         return sendError(403, "Unauthorized", response,
@@ -446,7 +463,13 @@ kj::String WildcardMatcher::makeHost(kj::StringPtr hostId) {
   return kj::str(prefix, hostId, suffix);
 }
 
-kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders& headers) {
+void GatewayService::connectOwnerRouter(TlsKeySource::Client source) {
+  auto req = source.ownerRouterRequest();
+  req.setLegacy(router);
+  ownerRouter = req.send().getRouter();
+}
+
+kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders& headers, bool& nativeOwner) {
   kj::Vector<kj::String> forwardedCookies;
   kj::String sessionId;
 
@@ -466,18 +489,19 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
     return nullptr;
   }
 
+  nativeOwner = sessionId.startsWith("ro-");
   if (forwardedCookies.empty()) {
     headers.unset(tables.hCookie);
   } else {
     headers.set(tables.hCookie, kj::strArray(forwardedCookies, "; "));
   }
 
+  kj::StringPtr host = KJ_ASSERT_NONNULL(headers.get(kj::HttpHeaderId::HOST));
   auto iter = uiHosts.find(sessionId);
   if (iter == uiHosts.end()) {
     capnp::MallocMessageBuilder requestMessage(128);
     auto params = requestMessage.getRoot<WebSession::Params>();
 
-    kj::StringPtr host = KJ_ASSERT_NONNULL(headers.get(kj::HttpHeaderId::HOST));
     auto basePath = kj::str(baseUrl.scheme, "://", host);
     params.setBasePath(basePath);
     params.setUserAgent(headers.get(tables.hUserAgent).orDefault("UnknownAgent/0.0"));
@@ -497,6 +521,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
 
     kj::StringPtr key = sessionId;
 
+    auto generation = ++nextUiGeneration;
     auto loadingPaf = kj::newPromiseAndFulfiller<Handle::Client>();
 
     // Use a CapRedirector to re-establish the session on disconenct.
@@ -505,7 +530,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
     //   ClientHook-based library to Cap'n Proto implementing the CapRedirector pattern more
     //   efficiently.
     capnp::Capability::Client sessionRedirector = kj::heap<CapRedirector>(
-        [this,router = this->router,KJ_MVCAP(ownParams),KJ_MVCAP(sessionId),KJ_MVCAP(basePath),
+        [this,generation,router = nativeOwner ? ownerRouter : this->router,KJ_MVCAP(ownParams),KJ_MVCAP(sessionId),KJ_MVCAP(basePath),
          loadingFulfiller = kj::mv(loadingPaf.fulfiller)]() mutable
         -> capnp::Capability::Client {
       auto req = router.openUiSessionRequest();
@@ -516,26 +541,29 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
         loadingFulfiller->fulfill(sent.getLoadingIndicator());
       }
       auto result = sent.getSession();
-      return sent.then([this,&sessionId,&basePath]
+      return sent.then([this,generation,&sessionId,&basePath]
                        (capnp::Response<GatewayRouter::OpenUiSessionResults>&& response)
                        -> capnp::Capability::Client {
         auto iter = uiHosts.find(sessionId);
-        KJ_ASSERT(iter != uiHosts.end());
+        if (iter == uiHosts.end() || iter->second.generation != generation) {
+          return KJ_EXCEPTION(DISCONNECTED, "Grain frame was replaced");
+        }
         iter->second.bridge->restrictParentFrame(response.getParentOrigin(), basePath);
         return response.getSession();
-      }, [this,&sessionId](kj::Exception&& e) -> capnp::Capability::Client {
+      }, [this,generation,&sessionId](kj::Exception&& e) -> capnp::Capability::Client {
         // On error, invalidate the cached session immediately.
         // Catch: We can't actually do uiHosts.erase(sessionId) here because it might delete the
         //   current promise, leading to a crash. Add it to tasks instead.
-        tasks.add(kj::evalLater([this, sessionId = kj::str(sessionId)]() {
-          uiHosts.erase(sessionId);
+        tasks.add(kj::evalLater([this, generation, sessionId = kj::str(sessionId)]() {
+          auto iter = uiHosts.find(sessionId);
+          if (iter != uiHosts.end() && iter->second.generation == generation) uiHosts.erase(iter);
         }));
         kj::throwFatalException(kj::mv(e));
       });
     });
 
     UiHostEntry entry {
-      timer.now(),
+      generation, kj::str(host), timer.now(),
       kj::refcounted<WebSessionBridge>(timer, sessionRedirector.castAs<WebSession>(),
                                        Handle::Client(kj::mv(loadingPaf.promise)),
                                        tables.bridgeTables, options,
@@ -546,6 +574,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
     KJ_ASSERT(insertResult.second);
     iter = insertResult.first;
   } else {
+    if (iter->second.host != host) return nullptr;
     iter->second.lastUsed = timer.now();
   }
 
@@ -1058,17 +1087,18 @@ kj::Promise<void> GatewayTlsManager::watchKeys(TlsKeySource::Client source, kj::
   });
 }
 
-kj::Promise<void> GatewayTlsManager::subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer) {
-  return source.connect().then([this](kj::Own<kj::AsyncIoStream> stream) {
+kj::Promise<void> GatewayTlsManager::subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer, GatewayService& gateway) {
+  return source.connect().then([this, &gateway](kj::Own<kj::AsyncIoStream> stream) {
     auto client = kj::heap<capnp::TwoPartyClient>(*stream);
     auto keys = client->bootstrap().castAs<TlsKeySource>();
+    gateway.connectOwnerRouter(kj::cp(keys));
     return watchKeys(kj::mv(keys), kj::str(""))
         .attach(kj::mv(stream), kj::mv(client));
-  }).catch_([this, &source, &timer](kj::Exception&&) {
+  }).catch_([this, &source, &timer, &gateway](kj::Exception&&) {
     // Startup ordering, database outages and Rust restarts are all recoverable.
     // Retain the last context while disconnected; only an explicit removal clears it.
-    return timer.afterDelay(kj::SECONDS).then([this, &source, &timer]() {
-      return subscribeKeys(source, timer);
+    return timer.afterDelay(kj::SECONDS).then([this, &source, &timer, &gateway]() {
+      return subscribeKeys(source, timer, gateway);
     });
   });
 }

@@ -24,6 +24,7 @@
 #include <map>
 #include <kj/compat/tls.h>
 #include "web-session-bridge.h"
+#include "util/http.h"
 
 namespace sandstorm {
 
@@ -82,6 +83,7 @@ public:
                  Tables& tables, kj::StringPtr baseUrl, kj::StringPtr wildcardHost,
                  kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP);
 
+  void connectOwnerRouter(TlsKeySource::Client source);
   void setRustOAuthService(kj::HttpService& service) { rustOAuth = service; }
 
   kj::Promise<void> cleanupLoop();
@@ -96,13 +98,17 @@ private:
   kj::Own<kj::HttpService> shellHttp;
   kj::Maybe<kj::HttpService&> rustOAuth;
   GatewayRouter::Client router;
+  GatewayRouter::Client ownerRouter = nullptr;
   Tables& tables;
 
   kj::Url baseUrl;
   WildcardMatcher wildcardHost;
   kj::Maybe<kj::StringPtr> termsPublicId;
 
+  uint64_t nextUiGeneration = 0;
   struct UiHostEntry {
+    uint64_t generation;
+    kj::String host;
     kj::TimePoint lastUsed;
     kj::Own<WebSessionBridge> bridge;
   };
@@ -159,13 +165,13 @@ private:
 
   kj::Promise<void> requestHelper(
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody, Response& response);
+      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response);
 
   kj::Promise<void> send401Unauthorized(Response& response);
   kj::Promise<void> sendError(
       uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message);
 
-  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers);
+  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers, bool& nativeOwner);
 
   kj::Maybe<kj::String> getAuthToken(
       const kj::HttpHeaders& headers, kj::StringPtr& path, bool isDedicatedHost);
@@ -211,7 +217,7 @@ public:
   void unsetKeys();
 
   kj::Promise<void> subscribeKeys(GatewayRouter::Client gatewayRouter);
-  kj::Promise<void> subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer);
+  kj::Promise<void> subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer, GatewayService& gateway);
 
 private:
   struct RefcountedTlsContext: public kj::Refcounted {

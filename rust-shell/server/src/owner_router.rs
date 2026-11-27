@@ -1,0 +1,153 @@
+//! The private gateway opens owner web sessions over the canonical app RPC
+//! interfaces. The browser only receives an iframe URL and a shell lease.
+use crate::{
+    backend::Backend,
+    repository::Repository,
+    sandstorm_capnp::{
+        backend_capnp::gateway_router, identity_capnp::profile::Pronouns,
+        supervisor_capnp::system_persistent, util_capnp::handle, web_session_capnp::web_session,
+    },
+};
+use capnp::traits::HasTypeId;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+pub struct Router {
+    pub repo: Arc<Repository>,
+    pub backend: Backend,
+    pub legacy: gateway_router::Client,
+}
+
+struct FirstResponse(Arc<Repository>, String);
+impl handle::Server for FirstResponse {}
+impl Drop for FirstResponse {
+    fn drop(&mut self) {
+        let repo = self.0.clone();
+        let id = self.1.clone();
+        tokio::task::spawn_local(async move {
+            let _ = repo.owner_loaded(&id).await;
+        });
+    }
+}
+
+struct Observer {
+    handles: RefCell<Vec<handle::Client>>,
+    // Releasing the WebSession releases its observer and the backend RPC driver.
+    _live: tokio::sync::oneshot::Sender<()>,
+}
+impl system_persistent::revocation_observer::Server for Observer {
+    async fn drop_when_revoked(
+        self: Rc<Self>,
+        p: system_persistent::revocation_observer::DropWhenRevokedParams,
+        _: system_persistent::revocation_observer::DropWhenRevokedResults,
+    ) -> capnp::Result<()> {
+        self.handles.borrow_mut().push(p.get()?.get_handle()?);
+        Ok(())
+    }
+}
+impl gateway_router::Server for Router {
+    async fn open_ui_session(
+        self: Rc<Self>,
+        params: gateway_router::OpenUiSessionParams,
+        mut results: gateway_router::OpenUiSessionResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let id = p.get_session_cookie()?.to_str()?.to_owned();
+        let web = p.get_params()?;
+        let launch = self
+            .repo
+            .owner_launch(&id, web.get_base_path()?.to_str()?)
+            .await
+            .map_err(public_error)?;
+        let connection = self.backend.connect().await.map_err(public_error)?;
+        let repo = self.repo.clone();
+        let ticket = id.clone();
+        let (live, released) = tokio::sync::oneshot::channel();
+        let observer = Rc::new(Observer {
+            handles: Default::default(),
+            _live: live,
+        });
+        let handles = Rc::downgrade(&observer);
+        let expires = launch.expires;
+        let view = connection.owner_view(&launch, async move {
+            tokio::select! {
+                _ = repo.owner_revoked(&ticket, expires) => {
+                    if let Some(observer) = handles.upgrade() { observer.handles.borrow_mut().clear(); }
+                }
+                _ = released => {}
+            }
+        })?;
+        let info = view.get_view_info_request().send().promise.await;
+        let n = match info {
+            Ok(response) => {
+                let info = response.get()?;
+                let n = info.get_permissions()?.len();
+                if let capnp::dynamic_value::Reader::Struct(v) = info.into() {
+                    self.repo
+                        .owner_view_info(&id, &launch.grain, v, n)
+                        .await
+                        .map_err(public_error)?;
+                }
+                n
+            }
+            Err(e)
+                if matches!(
+                    e.kind,
+                    capnp::ErrorKind::Failed | capnp::ErrorKind::Unimplemented
+                ) =>
+            {
+                0
+            }
+            Err(e) => return Err(e),
+        };
+        let mut services = self.legacy.owner_session_services_request();
+        services.get().set_session_cookie(&id);
+        let services = services.send().pipeline;
+        let mut request = view.new_session_request();
+        let mut p = request.get();
+        p.set_context(services.get_context());
+        p.set_session_type(web_session::Client::TYPE_ID);
+        p.reborrow()
+            .get_session_params()
+            .set_as::<web_session::params::Owned>(web)?;
+        p.set_tab_id(&launch.tab);
+        let mut user = p.init_user_info();
+        user.reborrow()
+            .init_display_name()
+            .set_default_text(&launch.profile.name);
+        user.set_preferred_handle(&launch.profile.handle);
+        user.set_picture_url(&launch.profile.picture_url);
+        user.set_pronouns(match launch.profile.pronoun.as_str() {
+            "female" => Pronouns::Female,
+            "male" => Pronouns::Male,
+            "robot" => Pronouns::Robot,
+            _ => Pronouns::Neutral,
+        });
+        user.set_identity_id(&launch.identity);
+        user.set_identity(services.get_identity());
+        let mut permissions = user.reborrow().init_permissions(n);
+        for i in 0..n {
+            permissions.set(i, true)
+        }
+        let mut blob = vec![255; n.div_ceil(8) as usize];
+        if n % 8 != 0 {
+            *blob.last_mut().unwrap() = (1 << (n % 8)) - 1
+        }
+        user.set_deprecated_permissions_blob(&blob);
+        let raw = request.send().promise.await?.get()?.get_session()?;
+        let persistent = system_persistent::Client { client: raw.client };
+        let mut wrap = persistent.add_requirements_request();
+        wrap.get()
+            .set_observer(capnp_rpc::new_client_from_rc(observer));
+        let session = wrap.send().promise.await?.get()?.get_cap()?;
+        let mut out = results.get();
+        out.set_session(web_session::Client {
+            client: session.client,
+        });
+        out.set_parent_origin(&launch.parent);
+        out.set_loading_indicator(capnp_rpc::new_client(FirstResponse(self.repo.clone(), id)));
+        Ok(())
+    }
+}
+fn public_error(e: impl std::fmt::Display) -> capnp::Error {
+    capnp::Error::failed(e.to_string())
+}

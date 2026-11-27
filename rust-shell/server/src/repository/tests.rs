@@ -219,6 +219,96 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .0,
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
+    collection("grains")
+        .update_one(
+            doc! {"_id":"owned"},
+            doc! {"$set":{"identityId":"ab".repeat(32)}},
+        )
+        .await
+        .unwrap();
+    collection("plans")
+        .insert_one(doc! {"_id":"free", "grains":100, "storage":1_000_000})
+        .await
+        .unwrap();
+    collection("packages")
+        .update_one(
+            doc! {"_id":"pkg"},
+            doc! {"$set":{
+                "status":"ready","manifest.continueCommand":{"argv":["/app"],"environ":[]}
+            }},
+        )
+        .await
+        .unwrap();
+    let issued = repo
+        .issue_owner_session(&cookie, "owned", &session.origin)
+        .await
+        .unwrap()
+        .unwrap();
+    let reopened = futures::future::join_all(
+        (0..4).map(|_| repo.issue_owner_session(&cookie, "owned", &session.origin)),
+    )
+    .await;
+    for result in reopened {
+        repo.discard_owner_session(&result.unwrap().unwrap().lease)
+            .await
+            .unwrap();
+    }
+    let launch = repo
+        .owner_launch(&issued.lease, &issued.origin)
+        .await
+        .unwrap();
+    assert_eq!(launch.grain, "owned");
+    assert_eq!(launch.command.argv, ["/app"]);
+    assert!(repo
+        .owner_launch(&issued.lease, "https://wrong.example.test")
+        .await
+        .is_err());
+    repo.keep_owner_session(&cookie, &issued.lease, "owned")
+        .await
+        .unwrap();
+    repo.owner_loaded(&issued.lease).await.unwrap();
+    repo.owner_session_response(&issued.lease).await.unwrap();
+    let issued = issued.lease;
+    let row = collection("sessions")
+        .find_one(doc! {"_id":&issued})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("identityId").unwrap(), "ab".repeat(32));
+    assert_eq!(row.get_str("userId").unwrap(), "alice");
+    assert_eq!(row.get_str("hostId").unwrap(), &hash(&issued)[..32]);
+    assert_eq!(
+        row.get_str("tabId").unwrap(),
+        &hash(&format!("tab:{issued}"))[..32]
+    );
+    assert_eq!(row.get_str("parentOrigin").unwrap(), session.origin);
+    assert!(row.get_bool("hasLoaded").unwrap());
+    repo.discard_owner_session(&issued).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        repo.owner_revoked(&issued, launch.expires),
+    )
+    .await
+    .unwrap();
+    collection("plans")
+        .delete_one(doc! {"_id":"free"})
+        .await
+        .unwrap();
+    assert!(repo
+        .issue_owner_session(&cookie, "shared", &session.origin)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        repo.issue_owner_session(&cookie, "trash", &session.origin)
+            .await,
+        Err(Error::GrainUnavailable)
+    ));
+    assert!(collection("sessions")
+        .find_one(doc! {})
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(session.info().await.unwrap().account.name, "Alice");
     assert_eq!(
         repo.grain_owner_for_restart(&cookie, "owned")
@@ -3675,6 +3765,8 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         referrals_enabled: repo.referrals_enabled,
         allow_uninvited: true,
         static_prefix: repo.static_prefix.clone(),
+        wildcard: repo.wildcard.clone(),
+        grain_session_changes: repo.grain_session_changes.clone(),
         changes: repo.changes.clone(),
         tls_changes: repo.tls_changes.clone(),
         installation_changes: repo.installation_changes.clone(),

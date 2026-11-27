@@ -28,7 +28,12 @@ fn shell_collection(collection: Option<&str>) -> bool {
 
 impl Repository {
     fn observation_health(&self, ready: bool) {
-        for channel in [&self.changes, &self.tls_changes, &self.installation_changes] {
+        for channel in [
+            &self.changes,
+            &self.tls_changes,
+            &self.grain_session_changes,
+            &self.installation_changes,
+        ] {
             channel.send_modify(|state| {
                 state.ready = ready;
                 state.epoch += 1;
@@ -52,6 +57,12 @@ impl Repository {
                     .map_err(storage_error("observe.next"))?
                 {
                     let collection = event.ns.as_ref().and_then(|ns| ns.coll.as_deref());
+                    if matches!(
+                        collection,
+                        None | Some("sessions" | "users" | "grains" | "rustShellLinkedSessions")
+                    ) {
+                        self.grain_session_changes.send_modify(|_| {});
+                    }
                     if shell_collection(collection) {
                         self.changes.send_modify(|_| {});
                     }
