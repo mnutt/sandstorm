@@ -106,6 +106,7 @@ if (Meteor.isServer) {
         "services.oidc.name": 1,
 
         "services.saml.id": 1,
+        "services.saml.nameID": 1,
         "services.saml.email": 1,
         "services.saml.displayName": 1,
       },
@@ -329,7 +330,7 @@ SandstormDb.getIntrinsicName = function (credential, usePrivate) {
   } else if (services.ldap) {
     return services.ldap.username;
   } else if (services.saml) {
-    return services.saml.id;
+    return services.saml.nameID || services.saml.id;
   } else {
     throw new Error("unrecognized authentication service: " +
                     SandstormDb.getServiceName(credential));

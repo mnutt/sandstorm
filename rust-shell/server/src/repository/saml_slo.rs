@@ -5,18 +5,33 @@ use mongodb::bson::{doc, DateTime, Document};
 use quick_xml::escape::escape;
 use reqwest::Url;
 use roxmltree::Node;
-use saml_rs::{raw::HttpRequest, BrowserInput, LogoutRequest};
+use saml_rs::{raw::HttpRequest, BrowserInput, LogoutRequest, LogoutResponse};
 
 const INVALID: Error = Error::Invalid("Invalid SAML logout request.");
 const PROTOCOL: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
 const ASSERTION: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
 const WINDOW_MS: i64 = 300_000;
 
+// Refuse mixed or split content instead of using only a prefix of an identifier.
+pub(super) fn simple_text<'a, 'i>(node: Node<'a, 'i>) -> Result<&'a str, Error> {
+    let mut children = node.children();
+    let text = children
+        .next()
+        .filter(Node::is_text)
+        .and_then(|n| n.text())
+        .filter(|s| !s.is_empty())
+        .ok_or(INVALID)?;
+    if children.next().is_some() {
+        return Err(INVALID);
+    }
+    Ok(text)
+}
+
 // A NameID is scoped to its issuer, format and qualifiers. XML values cannot
 // contain NUL, so the separators preserve these boundaries before hashing.
 pub(super) fn subject_key(issuer: &str, name: Node<'_, '_>) -> Result<String, Error> {
-    let id = name.text().filter(|id| !id.is_empty()).ok_or(INVALID)?;
-    if issuer.is_empty() || name.children().any(|n| n.is_element()) {
+    let id = simple_text(name)?;
+    if issuer.is_empty() {
         return Err(INVALID);
     }
     Ok(hash(
@@ -41,18 +56,38 @@ struct Request {
     relay: Option<String>,
 }
 
-fn verified_request(raw: String, cert: String, location: String) -> Result<Request, Error> {
+fn exactly_one<'a, 'i>(parent: Node<'a, 'i>, ns: &str, name: &str) -> Option<Node<'a, 'i>> {
+    let mut children = parent.children().filter(|n| n.has_tag_name((ns, name)));
+    let first = children.next()?;
+    children.next().is_none().then_some(first)
+}
+
+enum Message {
+    Request,
+    Response,
+}
+fn verified_xml(
+    raw: String,
+    cert: &str,
+    message: Message,
+) -> Result<(String, Option<String>), Error> {
+    let field = match message {
+        Message::Request => "SAMLRequest",
+        Message::Response => "SAMLResponse",
+    };
     // Parse only literal binding parameter names so the signed octets and
     // URL-decoded fields always identify the same parameters.
     if !raw.split('&').all(|pair| {
-        pair.split_once('=').is_some_and(|(k, _)| {
-            matches!(k, "SAMLRequest" | "SigAlg" | "Signature" | "RelayState")
-        })
+        pair.split_once('=')
+            .is_some_and(|(k, _)| k == field || matches!(k, "SigAlg" | "Signature" | "RelayState"))
     }) {
         return Err(INVALID);
     }
-    let input =
-        HttpRequest::try_from(BrowserInput::<LogoutRequest>::redirect(raw)).map_err(|_| INVALID)?;
+    let input = match message {
+        Message::Request => HttpRequest::try_from(BrowserInput::<LogoutRequest>::redirect(raw)),
+        Message::Response => HttpRequest::try_from(BrowserInput::<LogoutResponse>::redirect(raw)),
+    }
+    .map_err(|_| INVALID)?;
     let get = |key| {
         input
             .query
@@ -72,7 +107,7 @@ fn verified_request(raw: String, cert: String, location: String) -> Result<Reque
     ) || !saml_rs::crypto::verify_message_signature(
         input.octet_string.as_deref().ok_or(INVALID)?,
         get("Signature").ok_or(INVALID)?,
-        &cert,
+        cert,
         alg,
     )
     .map_err(|_| INVALID)?
@@ -80,12 +115,19 @@ fn verified_request(raw: String, cert: String, location: String) -> Result<Reque
         return Err(INVALID);
     }
     let bytes = STANDARD
-        .decode(get("SAMLRequest").ok_or(INVALID)?)
+        .decode(get(field).ok_or(INVALID)?)
         .map_err(|_| INVALID)?;
     let xml = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes, 100 * 1024)
         .map_err(|_| INVALID)?;
-    let document = roxmltree::Document::parse(std::str::from_utf8(&xml).map_err(|_| INVALID)?)
-        .map_err(|_| INVALID)?;
+    Ok((
+        String::from_utf8(xml).map_err(|_| INVALID)?,
+        get("RelayState").map(str::to_owned),
+    ))
+}
+
+fn verified_request(raw: String, cert: String, location: String) -> Result<Request, Error> {
+    let (xml, relay) = verified_xml(raw, &cert, Message::Request)?;
+    let document = roxmltree::Document::parse(&xml).map_err(|_| INVALID)?;
     let root = document.root_element();
     let now = DateTime::now().timestamp_millis();
     let instant = DateTime::parse_rfc3339_str(root.attribute("IssueInstant").ok_or(INVALID)?)
@@ -124,7 +166,7 @@ fn verified_request(raw: String, cert: String, location: String) -> Result<Reque
         }
         Ok(first)
     };
-    let issuer = child("Issuer")?.text().ok_or(INVALID)?;
+    let issuer = simple_text(child("Issuer")?)?;
     let subject = subject_key(issuer, child("NameID")?)?;
     let indexes = root
         .children()
@@ -145,11 +187,155 @@ fn verified_request(raw: String, cert: String, location: String) -> Result<Reque
         subject,
         applies_until,
         indexes,
-        relay: get("RelayState").map(str::to_owned),
+        relay,
     })
 }
 
+pub(super) fn endpoint(value: &str) -> Result<Url, Error> {
+    let destination = Url::parse(value)
+        .map_err(|_| Error::Invalid("Configure the SAML provider HTTPS logout URL."))?;
+    if destination.scheme() != "https"
+        || !destination.username().is_empty()
+        || destination.password().is_some()
+        || destination.fragment().is_some()
+        || destination.query_pairs().any(|(k, _)| {
+            matches!(
+                k.as_ref(),
+                "SAMLRequest" | "SAMLResponse" | "RelayState" | "Signature" | "SigAlg"
+            )
+        })
+    {
+        return Err(Error::Invalid("Invalid SAML provider logout URL."));
+    }
+    Ok(destination)
+}
+
+pub(super) struct Signer {
+    key: String,
+    certificate: String,
+}
+
+impl Signer {
+    pub(super) async fn redirect(
+        self,
+        url: Url,
+        field: &'static str,
+        xml: String,
+        relay: Option<String>,
+    ) -> Result<String, Error> {
+        tokio::task::spawn_blocking(move || self.sign_redirect(url, field, &xml, relay.as_deref()))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
+
+    fn sign_redirect(
+        &self,
+        mut url: Url,
+        field: &str,
+        xml: &str,
+        relay: Option<&str>,
+    ) -> Result<String, Error> {
+        const ALGORITHM: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+        let invalid = || {
+            Error::Invalid("Configure a matching SAML service-provider RSA key and certificate.")
+        };
+        let key =
+            saml_rs::crypto::keys::load_private_key(&self.key, None).map_err(|_| invalid())?;
+        let mut binding = url.clone();
+        binding.set_query(None);
+        binding.query_pairs_mut().append_pair(
+            field,
+            &STANDARD.encode(miniz_oxide::deflate::compress_to_vec(xml.as_bytes(), 6)),
+        );
+        if let Some(relay) = relay {
+            binding.query_pairs_mut().append_pair("RelayState", relay);
+        }
+        binding.query_pairs_mut().append_pair("SigAlg", ALGORITHM);
+        let octets = binding.query().ok_or(INVALID)?;
+        let signature = saml_rs::crypto::construct_message_signature(octets, &key, ALGORITHM)
+            .map_err(|_| invalid())?;
+        if !saml_rs::crypto::verify_message_signature(
+            octets,
+            &signature,
+            &self.certificate,
+            ALGORITHM,
+        )
+        .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+        url.query_pairs_mut()
+            .extend_pairs(binding.query_pairs())
+            .append_pair("Signature", &signature);
+        Ok(url.into())
+    }
+}
+
 impl Repository {
+    pub(super) async fn saml_signer(&self) -> Result<Signer, Error> {
+        let invalid =
+            || Error::Invalid("Configure the SAML service-provider signing key and certificate.");
+        let row = self
+            .find("rustShellSamlKeys", doc! {"_id":"signing"})
+            .await?
+            .ok_or_else(invalid)?;
+        Ok(Signer {
+            key: row.get_str("privateKey").map_err(|_| invalid())?.into(),
+            certificate: row.get_str("certificate").map_err(|_| invalid())?.into(),
+        })
+    }
+
+    pub async fn finish_saml_logout(&self, query: String, origin: &str) -> Result<(), Error> {
+        let config = self.saml_config().await?;
+        let destination = format!("{origin}/auth/saml/logout/response");
+        let fingerprint = config.fingerprint();
+        let (id, issuer, success) = tokio::task::spawn_blocking(move || {
+            let (xml, _) = verified_xml(query, &config.certificate, Message::Response)?;
+            let document = roxmltree::Document::parse(&xml).map_err(|_| INVALID)?;
+            let root = document.root_element();
+            let instant =
+                DateTime::parse_rfc3339_str(root.attribute("IssueInstant").ok_or(INVALID)?)
+                    .map_err(|_| INVALID)?;
+            if !root.has_tag_name((PROTOCOL, "LogoutResponse"))
+                || root.attribute("Version") != Some("2.0")
+                || root.attribute("Destination") != Some(&destination)
+                || root.attribute("ID").is_none_or(str::is_empty)
+                || DateTime::now()
+                    .timestamp_millis()
+                    .abs_diff(instant.timestamp_millis())
+                    > WINDOW_MS as u64
+            {
+                return Err(INVALID);
+            }
+            let issuer = simple_text(exactly_one(root, ASSERTION, "Issuer").ok_or(INVALID)?)?;
+            let status = exactly_one(root, PROTOCOL, "Status")
+                .and_then(|n| exactly_one(n, PROTOCOL, "StatusCode"))
+                .ok_or(INVALID)?;
+            let success = status.attribute("Value").ok_or(INVALID)?
+                == "urn:oasis:names:tc:SAML:2.0:status:Success"
+                && !status
+                    .children()
+                    .any(|n| n.has_tag_name((PROTOCOL, "StatusCode")));
+            Ok((
+                root.attribute("InResponseTo").ok_or(INVALID)?.to_owned(),
+                issuer.to_owned(),
+                success,
+            ))
+        })
+        .await
+        .map_err(|_| Error::Unavailable)??;
+        let row = self.db.collection::<Document>("rustShellSamlAttempts").find_one_and_delete(doc!{
+            "_id":format!("sp-logout:{id}"), "issuer":issuer,"config":fingerprint,"expires":{"$gt":DateTime::now()}
+        }).await.map_err(storage_error("slo.finish"))?;
+        if row.is_none() {
+            return Err(INVALID);
+        }
+        if !success {
+            return Err(Error::Invalid("Signed out of Sandstorm. The identity provider reported that logout did not complete."));
+        }
+        Ok(())
+    }
+
     pub async fn provider_saml_logout(&self, query: String, origin: &str) -> Result<String, Error> {
         let config = self.saml_config().await?;
         let location = format!("{origin}/auth/saml/logout");
@@ -157,43 +343,7 @@ impl Repository {
         let request = tokio::task::spawn_blocking(move || verified_request(query, cert, location))
             .await
             .map_err(|_| Error::Unavailable)??;
-        let mut destination = Url::parse(&config.logout_endpoint)
-            .map_err(|_| Error::Invalid("Configure the SAML provider HTTPS logout URL."))?;
-        if destination.scheme() != "https"
-            || !destination.username().is_empty()
-            || destination.password().is_some()
-            || destination.fragment().is_some()
-            || destination.query_pairs().any(|(k, _)| {
-                matches!(
-                    k.as_ref(),
-                    "SAMLRequest" | "SAMLResponse" | "RelayState" | "Signature" | "SigAlg"
-                )
-            })
-        {
-            return Err(Error::Invalid("Invalid SAML provider logout URL."));
-        }
         let now = DateTime::now();
-        let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|_| Error::Unavailable)?;
-        let xml = format!(
-            r#"<samlp:LogoutResponse xmlns:samlp="{PROTOCOL}" ID="_{:032x}" Version="2.0" IssueInstant="{}" Destination="{}" InResponseTo="{}"><saml:Issuer xmlns:saml="{ASSERTION}">{}</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status></samlp:LogoutResponse>"#,
-            u128::from_be_bytes(nonce),
-            now.try_to_rfc3339_string()
-                .map_err(|_| Error::Unavailable)?,
-            escape(destination.as_str()),
-            escape(&request.id),
-            escape(&config.issuer)
-        );
-        destination.query_pairs_mut().append_pair(
-            "SAMLResponse",
-            &STANDARD.encode(miniz_oxide::deflate::compress_to_vec(xml.as_bytes(), 6)),
-        );
-        if let Some(relay) = request.relay {
-            destination
-                .query_pairs_mut()
-                .append_pair("RelayState", &relay);
-        }
-
         // A duplicate delivery may be acknowledged, but must never sign out
         // sessions established after the first successful processing.
         let mut tx = self
@@ -241,9 +391,9 @@ impl Repository {
             .await
             .map_err(storage_error("slo.receipt"))?;
         if first.upserted_id.is_some() {
-            let mut filter = doc! {"samlSubject":request.subject};
+            let mut filter = doc! {"saml.subject":request.subject};
             if !request.indexes.is_empty() {
-                filter.insert("samlSessionIndexes", doc! {"$in":request.indexes});
+                filter.insert("saml.sessionIndexes", doc! {"$in":request.indexes});
             }
             self.db
                 .collection::<Document>("rustShellLinkedSessions")
@@ -253,6 +403,38 @@ impl Repository {
                 .map_err(storage_error("slo.sessions"))?;
         }
         commit_once_more_if_unknown(&mut tx).await?;
-        Ok(destination.into())
+        let destination = endpoint(&config.logout_endpoint)?;
+        let signer = self.saml_signer().await?;
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|_| Error::Unavailable)?;
+        let xml = format!(
+            r#"<samlp:LogoutResponse xmlns:samlp="{PROTOCOL}" ID="_{:032x}" Version="2.0" IssueInstant="{}" Destination="{}" InResponseTo="{}"><saml:Issuer xmlns:saml="{ASSERTION}">{}</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status></samlp:LogoutResponse>"#,
+            u128::from_be_bytes(nonce),
+            now.try_to_rfc3339_string()
+                .map_err(|_| Error::Unavailable)?,
+            escape(destination.as_str()),
+            escape(&request.id),
+            escape(&config.issuer)
+        );
+        signer
+            .redirect(destination, "SAMLResponse", xml, request.relay)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::endpoint;
+    #[test]
+    fn logout_rejects_unsafe_or_ambiguous_destinations() {
+        for url in [
+            "http://idp.test/logout",
+            "https://user@idp.test/logout",
+            "https://idp.test/logout#fragment",
+            "https://idp.test/logout?SAMLRequest=old",
+            "https://idp.test/logout?Signature=old",
+        ] {
+            assert!(endpoint(url).is_err());
+        }
     }
 }

@@ -175,7 +175,7 @@ Accounts.loginServices.saml = {
   },
 
   getLoginId: function (identity) {
-    return identity.services.saml.id;
+    return identity.services.saml.nameID || identity.services.saml.id;
   },
 
   initiateLogin: function (_loginId) {

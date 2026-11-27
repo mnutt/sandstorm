@@ -260,14 +260,84 @@ pub async fn saml_logout(
         Err(reason) => error(reason.into()),
     }
 }
+pub async fn saml_logout_response(
+    State(state): State<AppState>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    let Some(repo) = &state.auth.repository else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match repo
+        .finish_saml_logout(query.unwrap_or_default(), &state.origin)
+        .await
+    {
+        Ok(()) => Redirect::to("/login").into_response(),
+        Err(reason) => error(reason.into()),
+    }
+}
 pub async fn saml_callback(State(state): State<AppState>, Form(form): Form<SamlPost>) -> Response {
     let Some(repo) = &state.auth.repository else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     match repo.accept_saml(form.response, &state.origin).await {
-        Ok(()) => Redirect::to("/oauth-complete").into_response(),
+        Ok((id, receipt)) => {
+            let mut response = Redirect::to(&format!("/auth/saml/confirm?id={id}")).into_response();
+            set_cookie(
+                &mut response,
+                &format!("__Host-sandstorm-saml-{id}"),
+                &receipt,
+                300,
+            );
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response.headers_mut().insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
+            response
+        }
         Err(reason) => error(reason.into()),
     }
+}
+#[derive(Deserialize)]
+pub struct SamlConfirmation {
+    id: String,
+}
+
+pub async fn saml_confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<SamlConfirmation>,
+) -> Response {
+    let Some(repo) = &state.auth.repository else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let bindings: Vec<_> = cookie(&headers, FLOW)
+        .map(|c| format!("login:{c}"))
+        .into_iter()
+        .chain(cookie(&headers, SESSION).map(|c| format!("link:{c}")))
+        .collect();
+    if !query.id.strip_prefix("_rust_").is_some_and(valid) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let name = format!("__Host-sandstorm-saml-{}", query.id);
+    let Some(receipt) = cookie(&headers, &name) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let mut response = match repo.confirm_saml(&query.id, &receipt, &bindings).await {
+        Ok(()) => Redirect::to("/oauth-complete").into_response(),
+        Err(reason) => error(reason.into()),
+    };
+    set_cookie(&mut response, &name, "", 0);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
 }
 async fn saml_login(
     repo: &crate::repository::Repository,

@@ -1,6 +1,7 @@
 import Url from "url";
 import zlib from "zlib";
 
+import { Mongo } from "meteor/mongo";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 import { pick } from "/imports/shared/collection-utils";
@@ -16,6 +17,8 @@ if (!Accounts.saml) {
 }
 
 RoutePolicy.declare("/_saml/", "network");
+
+const spSigningKeys = new Mongo.Collection("rustShellSamlKeys", { defineMutationMethods: false });
 
 const HOSTNAME = Url.parse(process.env.ROOT_URL).hostname;
 
@@ -111,7 +114,12 @@ export const handleSamlRequest = async function (req, res, next) {
     }
 
     if (samlObject.actionName === "config") {
-      const _saml = new SAML(await generateService());
+      const service = await generateService();
+      const signing = await spSigningKeys.findOneAsync(
+          { _id: "signing", privateKey: { $type: "string", $ne: "" } },
+          { fields: { certificate: 1 } });
+      service.rustSigningCertificate = signing?.certificate;
+      const _saml = new SAML(service);
       res.writeHead(200, { "Content-Type": "text/xml" });
       res.end(_saml.generateServiceProviderMetadata());
       return;
@@ -216,7 +224,7 @@ export async function samlLogoutUrl(accountId, {optional = false} = {}) {
   const url = await new Promise((resolve, reject) => {
     _saml.getLogoutUrl({
       user: {
-        nameID: credential.services.saml.id,
+        nameID: credential.services.saml.nameID || credential.services.saml.id,
         nameIDFormat: credential.services.saml.nameIDFormat ||
           "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent",
       },

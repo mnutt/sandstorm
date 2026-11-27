@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, X509Certificate} from 'node:crypto';
+import {generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
@@ -671,14 +671,34 @@ async function signedSamlLogin(directory, context) {
       const id = authn.match(/ ID="([^"]+)"/)[1];
       const callback = authn.match(/ AssertionConsumerServiceURL="([^"]+)"/)[1];
       assert.equal(callback,origin+'/auth/saml/callback');
-      const xml = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_response" InResponseTo="${id}" Destination="${callback}"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status><saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_assertion"><saml:Issuer>test-idp</saml:Issuer><saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${email}</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="${new Date(Date.now()+(options.expired ? -1000 : 300000)).toISOString()}" InResponseTo="${id}" Recipient="${options.recipient || callback}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions><saml:AudienceRestriction><saml:Audience>${options.audience || 'sandstorm-test'}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement SessionIndex="${options.index || id}" AuthnInstant="${new Date().toISOString()}"/></saml:Assertion></samlp:Response>`;
+      const xml = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_response" Version="2.0" IssueInstant="${new Date().toISOString()}" InResponseTo="${id}" Destination="${callback}"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status><saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_assertion" Version="2.0" IssueInstant="${new Date().toISOString()}"><saml:Issuer>${options.issuer || 'test-idp'}</saml:Issuer><saml:Subject><saml:NameID ${options.qualifier ? 'NameQualifier="'+options.qualifier+'"' : ''} Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${email}</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="${new Date(Date.now()+(options.expired ? -1000 : 300000)).toISOString()}" InResponseTo="${id}" Recipient="${options.recipient || callback}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions><saml:AudienceRestriction><saml:Audience>${options.audience || 'sandstorm-test'}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement ${options.deadline ? 'SessionNotOnOrAfter="'+options.deadline+'"' : ''} SessionIndex="${options.index || id}" AuthnInstant="${new Date().toISOString()}"/></saml:Assertion></samlp:Response>`;
       const c14n='http://www.w3.org/2001/10/xml-exc-c14n#';
       const postSigned = async payload => {
-        const signer=new SignedXml({privateKey:options.key || privateKey,signatureAlgorithm:'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',canonicalizationAlgorithm:c14n});
+        const signer=new SignedXml({privateKey:options.key || privateKey,signatureAlgorithm:options.signatureAlgorithm || 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',canonicalizationAlgorithm:c14n});
         const xpath=`//*[local-name()='${signedElement}']`;
-        signer.addReference({xpath,digestAlgorithm:'http://www.w3.org/2001/04/xmlenc#sha256',transforms:['http://www.w3.org/2000/09/xmldsig#enveloped-signature',c14n]});
+        signer.addReference({xpath,digestAlgorithm:options.digestAlgorithm || 'http://www.w3.org/2001/04/xmlenc#sha256',transforms:['http://www.w3.org/2000/09/xmldsig#enveloped-signature',c14n]});
         signer.computeSignature(payload,{location:{reference:xpath,action:'prepend'}});
-        return browser.request.post(callback,{form:{SAMLResponse:Buffer.from(signer.getSignedXml()).toString('base64')},maxRedirects:0});
+        const client = options.client || browser;
+        if (options.browserPost) {
+          const tab = await client.newPage();
+          try {
+            await tab.route('https://fixture-idp.test/sso', route => route.fulfill({
+              contentType:'text/html', body:'<form method="post"><input name="SAMLResponse"></form>',
+            }));
+            await tab.goto('https://fixture-idp.test/sso');
+            const confirmed = tab.waitForResponse(r => r.url().startsWith(origin+'/auth/saml/confirm?'));
+            await tab.locator('form').evaluate((form, args) => {
+              form.action = args.callback;
+              form.elements.SAMLResponse.value = args.response;
+              form.submit();
+            },{callback,response:Buffer.from(signer.getSignedXml()).toString('base64')});
+            return await confirmed;
+          } finally { await tab.close(); }
+        }
+        const posted = await client.request.post(callback,{form:{SAMLResponse:Buffer.from(signer.getSignedXml()).toString('base64')},maxRedirects:0});
+        if (posted.status() !== 303) return posted;
+        assert.ok(posted.headers().location.startsWith('/auth/saml/confirm?id='));
+        return client.request.get(origin+posted.headers().location,{maxRedirects:0});
       };
       return postSigned(xml);
     }
@@ -687,11 +707,11 @@ async function signedSamlLogin(directory, context) {
       let start;
       await expect.poll(async () => {start=await call('samlStart');return start.status();}).toBe(200);
       const {request,url} = await start.json();
-      for (const invalid of [{audience:'other-service'},{recipient:origin+'/wrong'},{expired:true},{key:otherKey}]) {
+      for (const invalid of [{audience:'other-service'},{recipient:origin+'/wrong'},{expired:true},{key:otherKey},{deadline:new Date(Date.now()-1000).toISOString()},{signatureAlgorithm:'http://www.w3.org/2000/09/xmldsig#rsa-sha1'},{digestAlgorithm:'http://www.w3.org/2000/09/xmldsig#sha1'}]) {
         assert.equal((await signedCallback(url,signedElement,email,invalid)).status(),400);
       }
       assert.deepEqual(await (await call('samlFinish',{request})).json(),{pending:true});
-      const response = await signedCallback(url,signedElement,email);
+      const response = await signedCallback(url,signedElement,email,{browserPost:true});
       assert.equal(response.status(),303);
       assert.deepEqual(await (await call('samlFinish',{request})).json(),{signedIn:true});
       const session = await (await browser.request.get(origin+'/auth/session')).json();
@@ -716,9 +736,13 @@ async function signedSamlLogin(directory, context) {
     await page.goto(origin+'/account');
     await otherSession.request.get(origin+'/auth/options');
     const otherLogin = await (await call('samlStart',{},otherSession)).json();
-    assert.equal((await signedCallback(otherLogin.url,'Response',email,{index:'idp-session'})).status(),303);
+    assert.equal((await signedCallback(otherLogin.url,'Response',email)).status(),400);
+    assert.deepEqual(await (await call('samlFinish',{request:otherLogin.request},otherSession)).json(),{pending:true});
+    const deadline = new Date(Date.now()+240000);
+    assert.equal((await signedCallback(otherLogin.url,'Response',email,{index:'idp-session',client:otherSession,deadline:deadline.toISOString()})).status(),303);
     assert.deepEqual(await (await call('samlFinish',{request:otherLogin.request},otherSession)).json(),{signedIn:true});
     assert.equal((await (await otherSession.request.get(origin+'/auth/session')).json()).account.key,first);
+    assert.equal(await mongoValue(directory,`db.rustShellLinkedSessions.findOne({"saml.sessionIndexes":"idp-session"}).expires.toNumber()`),deadline.getTime());
     const foreign = await otherSession.newPage();
     await foreign.goto(origin+'/account');
     const attempt = (page,operation,request='') => page.evaluate(async ({operation,request}) =>
@@ -727,13 +751,14 @@ async function signedSamlLogin(directory, context) {
     const link = await attempt(page,'start');
     assert.equal(link.ok,true);
     const linkedEmail = 'linked-saml-user@example.test';
+    assert.equal((await signedCallback(link.url,'Assertion',linkedEmail,{client:otherSession})).status(),400);
     assert.equal((await signedCallback(link.url,'Assertion',linkedEmail)).status(),303);
     assert.equal((await attempt(foreign,'finish',link.request)).ok,false);
     assert.equal((await attempt(page,'finish',link.request)).ok,true);
     assert.equal((await attempt(page,'finish',link.request)).ok,false);
     await foreign.close();
     const reopen = await (await call('samlStart')).json();
-    assert.equal((await signedCallback(reopen.url,'Response',linkedEmail)).status(),303);
+    assert.equal((await signedCallback(reopen.url,'Response',linkedEmail,{index:'linked-index'})).status(),303);
     assert.deepEqual(await (await call('samlFinish',{request:reopen.request})).json(),{signedIn:true});
     assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first);
     const endpoint = origin+'/auth/saml/logout';
@@ -754,7 +779,16 @@ async function signedSamlLogin(directory, context) {
     const signedLogout = logoutRequest('_valid',{index:'idp-session'});
     const ack = await deliver(signedLogout);
     assert.equal(ack.status(),303);
+    const spCert = await readFile(join(directory,'saml-sp.pem'));
+    function verifyRedirect(url) {
+      const fields = new URLSearchParams(url.search);
+      fields.delete('tenant');
+      const signature = Buffer.from(fields.get('Signature'),'base64');
+      fields.delete('Signature');
+      assert.ok(verify('sha256',Buffer.from(fields.toString()),spCert,signature));
+    }
     const answer = new URL(ack.headers().location);
+    verifyRedirect(answer);
     assert.equal(answer.origin+answer.pathname,'https://idp.example.test/logout');
     assert.equal(answer.searchParams.get('RelayState'),'next + /');
     const reply = inflateRawSync(Buffer.from(answer.searchParams.get('SAMLResponse'),'base64')).toString();
@@ -763,16 +797,66 @@ async function signedSamlLogin(directory, context) {
     assert.equal(await active(browser),200);
     await otherSession.request.get(origin+'/auth/options');
     const delayed = await (await call('samlStart',{},otherSession)).json();
-    assert.equal((await signedCallback(delayed.url,'Response',email,{index:'idp-session'})).status(),303);
+    assert.equal((await signedCallback(delayed.url,'Response',email,{index:'idp-session',client:otherSession})).status(),303);
     assert.equal((await call('samlFinish',{request:delayed.request},otherSession)).status(),400);
     const fresh = await (await call('samlStart',{},otherSession)).json();
-    assert.equal((await signedCallback(fresh.url,'Response',email,{index:'new-idp-session'})).status(),303);
+    assert.equal((await signedCallback(fresh.url,'Response',email,{index:'new-idp-session',client:otherSession})).status(),303);
     assert.deepEqual(await (await call('samlFinish',{request:fresh.request},otherSession)).json(),{signedIn:true});
     assert.equal((await deliver(signedLogout)).status(),303);
     assert.equal(await active(otherSession),200);
     assert.equal((await deliver(logoutRequest('_all'))).status(),303);
     assert.equal(await active(otherSession),401);
     assert.equal(await active(browser),200);
+    const signedOut = await browser.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
+    const outgoing = new URL((await signedOut.json()).redirectUrl);
+    verifyRedirect(outgoing);
+    const requestXml = inflateRawSync(Buffer.from(outgoing.searchParams.get('SAMLRequest'),'base64')).toString();
+    assert.ok(requestXml.includes(linkedEmail) && requestXml.includes('<samlp:SessionIndex>linked-index</samlp:SessionIndex>'));
+    const requestId = requestXml.match(/ ID="([^"]+)"/)[1];
+    const responseEndpoint = endpoint+'/response';
+    async function acknowledge(id,status,key=privateKey) {
+      const xml = `<p:LogoutResponse xmlns:p="urn:oasis:names:tc:SAML:2.0:protocol" ID="_reply" Version="2.0" IssueInstant="${new Date().toISOString()}" Destination="${responseEndpoint}" InResponseTo="${id}"><a:Issuer xmlns:a="urn:oasis:names:tc:SAML:2.0:assertion">test-idp</a:Issuer><p:Status><p:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:${status === 'PartialLogout' ? 'Success' : status}">${status === 'PartialLogout' ? '<p:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:PartialLogout"/>' : ''}</p:StatusCode></p:Status></p:LogoutResponse>`;
+      const query = new URLSearchParams({SAMLResponse:deflateRawSync(xml).toString('base64'),SigAlg:'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'});
+      query.append('Signature',sign('sha256',Buffer.from(query.toString()),key).toString('base64'));
+      return deliver(responseEndpoint+'?'+query);
+    }
+    assert.equal((await acknowledge('_unknown','Success')).status(),400);
+    assert.equal((await acknowledge(requestId,'Success',otherKey)).status(),400);
+    assert.equal((await acknowledge(requestId,'Success')).status(),303);
+    assert.equal((await acknowledge(requestId,'Success')).status(),400);
+
+    async function loginSubject(subject,options) {
+      await browser.request.get(origin+'/auth/options');
+      const start = await (await call('samlStart')).json();
+      assert.equal((await signedCallback(start.url,'Assertion',subject,options)).status(),303);
+      return call('samlFinish',{request:start.request});
+    }
+    for (const options of [{issuer:'other-issuer'}, {qualifier:'other-scope'}]) {
+      assert.equal((await loginSubject(email,options)).status(),200);
+      assert.notEqual((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first);
+    }
+    const finalLogout = await browser.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
+    const finalUrl = new URL((await finalLogout.json()).redirectUrl);
+    const finalXml = inflateRawSync(Buffer.from(finalUrl.searchParams.get('SAMLRequest'),'base64')).toString();
+    assert.ok(finalXml.includes('NameQualifier="other-scope"'));
+    assert.equal((await acknowledge(finalXml.match(/ ID="([^"]+)"/)[1],'PartialLogout')).status(),400);
+    await mongo(directory,`db.users.insertOne({_id:'old-saml',type:'credential',services:{saml:{id:'legacy@example.test'}}})`);
+    assert.equal((await loginSubject('legacy@example.test',{})).status(),400);
+    // The original account holder can authorize a scoped credential from account settings.
+    assert.equal((await loginSubject(linkedEmail,{})).status(),200);
+    await page.reload();
+    const migration = await attempt(page,'start');
+    assert.ok(migration.ok);
+    assert.equal((await signedCallback(migration.url,'Assertion','legacy@example.test')).status(),303);
+    assert.ok((await attempt(page,'finish',migration.request)).ok);
+    assert.equal((await loginSubject('legacy@example.test',{})).status(),200);
+    assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first);
+    await browser.request.get(origin+'/auth/options');
+    const pending = await (await call('samlStart')).json();
+    const shortDeadline = Date.now()+2500;
+    assert.equal((await signedCallback(pending.url,'Assertion',linkedEmail,{deadline:new Date(shortDeadline).toISOString()})).status(),303);
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,shortDeadline-Date.now()+10)));
+    assert.equal((await call('samlFinish',{request:pending.request})).status(),400);
     console.log('Verified native IdP logout, session-index and subject isolation, response correlation and replay');
     console.log('Verified signed SAML login and linking over account RPC, foreign-session rejection, account reuse and single-use completion');
   } finally {
@@ -1193,13 +1277,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     `);
     const logout = await context.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
     assert.equal(logout.status(),200);
-    const destination = new URL((await logout.json()).redirectUrl);
-    assert.equal(destination.searchParams.get('tenant'),'one');
-    const xml = inflateRawSync(Buffer.from(destination.searchParams.get('SAMLRequest'),'base64')).toString();
-    destination.searchParams.delete('SAMLRequest');
-    assert.equal(destination.href,endpoint);
-    assert.ok(xml.includes('Destination="'+endpoint+'"'));
-    assert.ok(xml.includes('<saml:NameID Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent">Alice &amp; Bob</saml:NameID>'));
+    assert.equal((await logout.json()).redirectUrl,undefined, 'a development-account session signs out locally');
     assert.equal((await context.request.get(origin + '/auth/session')).status(),401);
     // Replaying the old cookie must fail too: logout revoked durable authority.
     const replay = await context.request.get(origin + '/auth/session', {headers:{Cookie:`__Host-sandstorm-rust-session=${login}`}});
@@ -1314,7 +1392,15 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     const metadata = await context.request.get(mainOrigin+'/_saml/config/default');
     assert.equal(metadata.status(),200);
     const descriptor = await metadata.text();
-    assert.ok(descriptor.includes('Location="'+origin+'/auth/saml/logout"'));
+    assert.ok(!descriptor.includes('Location="'+origin+'/auth/saml/logout"'));
+    const spKeyFile = join(directory,'saml-sp-key.pem'), spCertFile = join(directory,'saml-sp.pem');
+    await exec('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=Recovery SP','-keyout',spKeyFile,'-out',spCertFile]);
+    const signing = {privateKey:await readFile(spKeyFile,'utf8'),certificate:await readFile(spCertFile,'utf8')};
+    await mongo(directory,`db.rustShellSamlKeys.insertOne({_id:"signing",...${JSON.stringify(signing)}}); db.settings.updateOne({_id:"samlLogout"},{$set:{value:"https://idp.example.test/logout"}},{upsert:true});`);
+    const configured = await (await context.request.get(mainOrigin+'/_saml/config/default')).text();
+    assert.ok(configured.includes('Location="'+origin+'/auth/saml/logout"') && configured.includes('ResponseLocation="'+origin+'/auth/saml/logout/response"'));
+    assert.ok(configured.includes(signing.certificate.replace(/-----[^-]+-----|\s/g,'')));
+    assert.ok(!configured.includes('PRIVATE KEY'));
     assert.ok(descriptor.includes('Location="'+origin+'/auth/saml/callback"'));
     assert.ok(descriptor.includes('Location="'+mainOrigin+'/_saml/validate/default"'));
     await withoutMeteor(directory, page, context, grainId, login);
