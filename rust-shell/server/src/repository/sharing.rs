@@ -94,6 +94,61 @@ fn visible_grants<'a>(rows: &'a [Document], owner: &str, private: bool) -> Vec<&
 }
 
 impl Repository {
+    pub async fn create_owner_share(
+        &self,
+        login: &str,
+        lease: &str,
+        label: &str,
+        role: &str,
+    ) -> Result<String, Error> {
+        let mut write = self.begin_write(login).await?;
+        let (tx, account) = write.parts();
+        let outcome = async {
+            // Touch both authority documents so a concurrent close, transfer, or
+            // suspension conflicts with publishing the grant in this transaction.
+            let now = mongodb::bson::DateTime::now();
+            let guard = doc! {"$inc": {"rustSharingRevision": 1}};
+            let session = self.db.collection::<Document>("sessions")
+                .find_one_and_update(doc! {
+                    "_id":lease, "rustOwnerLogin":super::hash(login), "userId":&account.account_id,
+                    "rustShellSession":true, "rustShellLeaseExpires":{"$gt":now.timestamp_millis()},
+                    "hashedToken":{"$exists":false}, "denied":{"$exists":false}
+                }, guard.clone())
+                .projection(doc! {"grainId":1, "identityId":1})
+                .session(&mut *tx).await.map_err(storage_error("sharing.lease"))?
+                .ok_or(Error::GrainUnavailable)?;
+            let grain_id = session.get_str("grainId").map_err(|_| Error::GrainUnavailable)?;
+            let identity = session.get_str("identityId").map_err(|_| Error::GrainUnavailable)?;
+            let grain = self.db.collection::<Document>("grains")
+                .find_one_and_update(doc! {
+                    "_id":grain_id, "userId":&account.account_id, "identityId":identity,
+                    "suspended":{"$exists":false}, "trashed":{"$exists":false}
+                }, guard)
+                .projection(doc! {"cachedViewInfo.roles":1})
+                .session(&mut *tx).await.map_err(storage_error("sharing.owner"))?
+                .ok_or(Error::GrainUnavailable)?;
+            let assignment = match role {
+                "all" => doc! {"allAccess":Bson::Null},
+                "none" => doc! {"none":Bson::Null},
+                _ => {
+                    let roles = at(&grain, "cachedViewInfo.roles").and_then(Bson::as_array);
+                    let index = role.parse::<u32>().ok().filter(|&id| {
+                        roles.is_some_and(|list| (id as usize) < list.len())
+                    }).ok_or(Error::Invalid("Unknown permission role."))?;
+                    doc! {"roleId":i64::from(index)}
+                }
+            };
+            let secret = super::login::secret()?;
+            self.db.collection::<Document>("apiTokens").insert_one(doc! {
+                "_id":super::token_hash(&secret), "grainId":grain_id, "accountId":&account.account_id,
+                "roleAssignment":assignment, "petname":label.trim(), "created":now, "expires":Bson::Null,
+                "owner":{"webkey":Bson::Null}, "forSharing":true,
+            }).session(&mut *tx).await.map_err(storage_error("sharing.create"))?;
+            Ok(secret)
+        }.await;
+        write.finish(outcome).await
+    }
+
     pub async fn owner_sharing_state(&self, lease: &str) -> Result<Value, Error> {
         let (_, account, grain, _) = self.owner_authority(lease).await?;
         let owner = &account.account_id;

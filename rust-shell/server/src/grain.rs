@@ -206,6 +206,42 @@ pub(crate) struct Lease {
     renaming: Cell<bool>,
 }
 impl Lease {
+    pub(crate) async fn create_share(
+        &self,
+        label: &str,
+        role: &str,
+    ) -> Result<String, crate::application_error::Error> {
+        if self.scope.owner_grain.borrow().is_none() {
+            let value = self
+                .bridge_call("createShare", json!({"label":label,"role":role}))
+                .await?;
+            return value["token"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        "Invalid sharing response".into(),
+                    )
+                });
+        }
+        if self.closed.get() || *self.scope.ended.borrow() {
+            return Err((
+                axum::http::StatusCode::CONFLICT,
+                "Grain session closed".into(),
+            ));
+        }
+        Ok(self
+            .scope
+            .session
+            .repository
+            .as_ref()
+            .unwrap()
+            .create_owner_share(&self.scope.session.token, &self.lease, label, role)
+            .await?)
+    }
+
     pub(crate) async fn sharing_state(
         &self,
     ) -> Result<serde_json::Value, crate::application_error::Error> {

@@ -1,24 +1,19 @@
 //! Logical removal is atomic; filesystem cleanup survives process/transport loss.
 use super::error::storage_error;
+use super::token_hash;
 use super::{
     grain_management::validate_id,
     presentation::{at, string, truth},
     Error, Repository,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use futures::TryStreamExt;
 use mongodb::{
     bson::{doc, oid::ObjectId, Bson, DateTime, Document},
     ClientSession,
 };
-use sha2::{Digest, Sha256};
 
 use super::records::GrainDeletionRecord;
 use crate::domain::PendingGrainDeletion;
-
-fn token_hash(value: &str) -> String {
-    STANDARD.encode(Sha256::digest(value.as_bytes()))
-}
 
 impl Repository {
     async fn remove_tokens(&self, query: Document, tx: &mut ClientSession) -> Result<(), Error> {
