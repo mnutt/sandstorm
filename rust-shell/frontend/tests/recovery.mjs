@@ -657,22 +657,18 @@ async function signedSamlLogin(directory, context) {
   const ids = JSON.stringify(Object.keys(settings));
   const saved = await mongoValue(directory,`db.settings.find({_id:{$in:${ids}}}).toArray()`);
   const browser = await context.browser().newContext({ignoreHTTPSErrors:true});
-  const call = (operation,data={}) => browser.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation,data}});
+  const otherSession = await context.browser().newContext({ignoreHTTPSErrors:true});
+  const call = (operation,data={},client=browser) => client.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation,data}});
   const email = 'saml-user@example.test';
   try {
     for (const [key,value] of Object.entries(settings)) {
       await mongo(directory,`db.settings.updateOne({_id:${JSON.stringify(key)}},{$set:{value:${JSON.stringify(value)}}},{upsert:true})`);
     }
     await browser.request.get(origin+'/auth/options');
-    let first;
-    for (const signedElement of ['Response','Assertion']) {
-      let start;
-      await expect.poll(async () => {start=await call('samlStart');return start.status();}).toBe(200);
-      const {request,url} = await start.json();
+    async function signedCallback(url, signedElement, email, wrongAudience=false) {
       const authn = inflateRawSync(Buffer.from(new URL(url).searchParams.get('SAMLRequest'),'base64')).toString();
       const id = authn.match(/ ID="([^"]+)"/)[1];
       const callback = authn.match(/ AssertionConsumerServiceURL="([^"]+)"/)[1];
-      assert.deepEqual(await (await call('samlFinish',{request})).json(),{pending:true});
       const xml = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_response" InResponseTo="${id}" Destination="${callback}"><saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_assertion"><saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${email}</saml:NameID><saml:SubjectConfirmation><saml:SubjectConfirmationData InResponseTo="${id}" Recipient="${callback}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions><saml:AudienceRestriction><saml:Audience>sandstorm-test</saml:Audience></saml:AudienceRestriction></saml:Conditions></saml:Assertion></samlp:Response>`;
       const c14n='http://www.w3.org/2001/10/xml-exc-c14n#';
       const postSigned = async payload => {
@@ -682,9 +678,16 @@ async function signedSamlLogin(directory, context) {
         signer.computeSignature(payload,{location:{reference:xpath,action:'prepend'}});
         return browser.request.post(callback,{form:{SAMLResponse:Buffer.from(signer.getSignedXml()).toString('base64')},maxRedirects:0});
       };
-      assert.notEqual((await postSigned(xml.replace('sandstorm-test','other-service'))).status(),303);
+      return postSigned(wrongAudience ? xml.replace('sandstorm-test','other-service') : xml);
+    }
+    let first;
+    for (const signedElement of ['Response','Assertion']) {
+      let start;
+      await expect.poll(async () => {start=await call('samlStart');return start.status();}).toBe(200);
+      const {request,url} = await start.json();
+      assert.notEqual((await signedCallback(url,signedElement,email,true)).status(),303);
       assert.deepEqual(await (await call('samlFinish',{request})).json(),{pending:true});
-      const response = await postSigned(xml);
+      const response = await signedCallback(url,signedElement,email);
       assert.equal(response.status(),303);
       assert.deepEqual(await (await call('samlFinish',{request})).json(),{signedIn:true});
       const session = await (await browser.request.get(origin+'/auth/session')).json();
@@ -693,8 +696,33 @@ async function signedSamlLogin(directory, context) {
       await browser.request.get(origin+'/auth/options');
       assert.ok((await call('samlFinish',{request})).status()>=400);
     }
-    console.log('Verified signed SAML response and assertion login, account reuse and single-use completion');
+    const page = await browser.newPage();
+    await page.goto(origin+'/account');
+    await otherSession.request.get(origin+'/auth/options');
+    const otherLogin = await (await call('samlStart',{},otherSession)).json();
+    assert.equal((await signedCallback(otherLogin.url,'Response',email)).status(),303);
+    assert.deepEqual(await (await call('samlFinish',{request:otherLogin.request},otherSession)).json(),{signedIn:true});
+    assert.equal((await (await otherSession.request.get(origin+'/auth/session')).json()).account.key,first);
+    const foreign = await otherSession.newPage();
+    await foreign.goto(origin+'/account');
+    const attempt = (page,operation,request='') => page.evaluate(async ({operation,request}) =>
+      (await import('/saml-probe.js')).oauthAttempt(operation,request,'saml'),{operation,request});
+    for (const tab of [page,foreign]) await serveProbe(tab,'./account-probe.ts','saml-probe.js');
+    const link = await attempt(page,'start');
+    assert.equal(link.ok,true);
+    const linkedEmail = 'linked-saml-user@example.test';
+    assert.equal((await signedCallback(link.url,'Assertion',linkedEmail)).status(),303);
+    assert.equal((await attempt(foreign,'finish',link.request)).ok,false);
+    assert.equal((await attempt(page,'finish',link.request)).ok,true);
+    assert.equal((await attempt(page,'finish',link.request)).ok,false);
+    await foreign.close();
+    const reopen = await (await call('samlStart')).json();
+    assert.equal((await signedCallback(reopen.url,'Response',linkedEmail)).status(),303);
+    assert.deepEqual(await (await call('samlFinish',{request:reopen.request})).json(),{signedIn:true});
+    assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first);
+    console.log('Verified signed SAML login and linking over account RPC, foreign-session rejection, account reuse and single-use completion');
   } finally {
+    await otherSession.close();
     await browser.close();
     await mongo(directory,`db.settings.deleteMany({_id:{$in:${ids}}});`);
     if(saved.length) await mongo(directory,`db.settings.insertMany(${JSON.stringify(saved)});`);

@@ -4561,7 +4561,10 @@ async fn exercise_oauth_login(
     }
 
     let linked = repo
-        .link_oauth_credential(&session.token, &identity)
+        .link_provider_credential(
+            &session.token,
+            crate::repository::ProviderIdentity::OAuth(&identity),
+        )
         .await
         .unwrap();
     assert!(linked
@@ -4659,7 +4662,10 @@ async fn exercise_oauth_login(
         .unwrap();
     assert!(repo.login_with_oauth(&identity, None).await.is_err());
     assert!(repo
-        .link_oauth_credential(&session.token, &identity)
+        .link_provider_credential(
+            &session.token,
+            crate::repository::ProviderIdentity::OAuth(&identity)
+        )
         .await
         .is_err());
     repo.db

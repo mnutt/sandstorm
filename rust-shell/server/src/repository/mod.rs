@@ -45,6 +45,7 @@ mod ldap;
 mod login;
 pub use login::LoginSession;
 mod oauth;
+pub use oauth::ProviderIdentity;
 mod oidc;
 #[cfg(test)]
 mod oidc_tests;

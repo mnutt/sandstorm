@@ -261,12 +261,18 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
         }
         assert!(repo.login_with_oauth(&wrong, None).await.is_err());
         assert!(repo
-            .link_oauth_credential(&session.token, &wrong)
+            .link_provider_credential(
+                &session.token,
+                crate::repository::ProviderIdentity::OAuth(&wrong)
+            )
             .await
             .is_err());
     }
     let linked = repo
-        .link_oauth_credential(&session.token, &identity)
+        .link_provider_credential(
+            &session.token,
+            crate::repository::ProviderIdentity::OAuth(&identity),
+        )
         .await
         .unwrap();
     assert!(linked.credentials.iter().any(|c| c.id == id && c.login));
