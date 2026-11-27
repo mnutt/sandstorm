@@ -29,5 +29,8 @@ openidconnect = { version = "=4.1.0", default-features = false, features = ["req
 ldap3 = { version = "=0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+miniz_oxide = "=0.9.1"
+quick-xml = "=0.42.0"
+
 [build-dependencies]
 capnpc = "=0.25.3"

@@ -49,6 +49,7 @@ mod oidc;
 mod oidc_tests;
 mod presentation;
 mod profile;
+mod saml;
 mod sessions;
 mod snapshot;
 #[cfg(test)]

@@ -479,13 +479,18 @@ impl Session {
         }
     }
     pub async fn logout(&self) -> Result<Value, Error> {
-        // Let Meteor initiate SAML logout when available, but its availability
-        // must not prevent revoking a native session in Mongo.
-        let legacy = self.call("logout", json!({})).await;
-        if let Some(repo) = &self.repository {
-            repo.revoke(&self.token).await?;
-            return Ok(legacy.unwrap_or_else(|_| json!({})));
-        }
-        legacy
+        let Some(repo) = &self.repository else {
+            return self.call("logout", json!({})).await;
+        };
+        let destination = repo.saml_logout_destination(&self.token).await;
+        repo.revoke(&self.token).await?;
+        let _ = self.call("revokeGrainLeases", json!({})).await;
+        Ok(match destination {
+            Ok(Some(url)) => json!({"redirectUrl":url}),
+            Ok(None) | Err(crate::repository::Error::Unauthorized) => json!({}),
+            Err(_) => {
+                json!({"warning":"Signed out of Sandstorm, but identity-provider logout could not start."})
+            }
+        })
     }
 }
