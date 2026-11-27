@@ -3,7 +3,7 @@ import { waitForGrainResponse } from "./rust-shell-grain-ready.mjs";
 import { rustNativeAuth } from "/imports/server/rust-shell-auth";
 import { rustAccount } from "/imports/server/rust-shell-account";
 import { rustUserPicture } from "/imports/server/rust-shell-users";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { nativeNotificationPath, nativeNotificationAction } from "./rust-shell-notification-targets.mjs";
 import { rustPowerbox } from "/imports/server/rust-shell-powerbox";
 import { rustSharingState, createRustShare, updateRustShare } from "/imports/server/rust-shell-sharing";
@@ -25,6 +25,7 @@ import { createRustShellBridge, bridgeHandler } from "./rust-shell-bridge-core.m
 import { mongoSessionStore } from "./rust-shell-session-store.mjs";
 
 // Server-only collection: no publication and no client write methods.
+const loginGrants = new Mongo.Collection("rustShellLoginGrants", { defineMutationMethods: false });
 const linkedSessions = new Mongo.Collection("rustShellLinkedSessions");
 export const rustShellSessionStore = mongoSessionStore(linkedSessions);
 const text = (value, bytes) => Buffer.from(String(value || "")).subarray(0, bytes).toString();
@@ -248,9 +249,19 @@ Meteor.methods({
     if (!process.env.RUST_SHELL_BRIDGE_SOCKET || !Meteor.settings.public.rustShellOrigin) {
       throw new Meteor.Error(503, "The Rust shell is not enabled.");
     }
-    const hash = Accounts._getLoginToken(this.connection.id);
-    try { return await rustShellBridge.issue(this.userId, hash, state); }
-    catch (error) { throw new Meteor.Error(error.status || 500, error.message); }
+    const accountId = this.userId;
+    const loginHash = Accounts._getLoginToken(this.connection.id);
+    if (!/^[a-f0-9]{64}$/.test(state) || !accountId || !loginHash) {
+      throw new Meteor.Error(401, "Sign in to Sandstorm first.");
+    }
+    const account = await authorizeRustShellAccount(accountId, loginHash);
+    if (!account || account.expires <= Date.now()) throw new Meteor.Error(401, "Session expired.");
+    const code = randomBytes(32).toString("hex");
+    await loginGrants.insertAsync({
+      _id: createHash("sha256").update(code).digest("hex"), accountId, loginHash, state,
+      expires: new Date(Math.min(account.expires, Date.now() + 60000)),
+    });
+    return code;
   },
 });
 

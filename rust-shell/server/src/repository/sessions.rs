@@ -79,6 +79,68 @@ impl Repository {
         })
     }
 
+    /// Redeem Meteor's short-lived grant without extending the source login.
+    pub async fn exchange_login_grant(
+        &self,
+        code: &str,
+        state: &str,
+        previous: Option<&str>,
+    ) -> Result<String, Error> {
+        use mongodb::bson::DateTime;
+        // Consume before validation. A rejected or interrupted exchange always
+        // requires a fresh confirmation from the main shell.
+        let grant = self
+            .db
+            .collection::<Document>("rustShellLoginGrants")
+            .find_one_and_delete(doc! {"_id":hash(code)})
+            .await
+            .map_err(storage_error("handoff.consume"))?
+            .ok_or_else(denied)?;
+        if grant.get_str("state").ok() != Some(state)
+            || grant
+                .get_datetime("expires")
+                .map_or(true, |t| *t <= DateTime::now())
+        {
+            return Err(denied());
+        }
+        let account = grant.get_str("accountId").map_err(|_| denied())?;
+        let login = grant.get_str("loginHash").map_err(|_| denied())?;
+        let token = super::login::secret()?;
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("handoff.begin"))?;
+        tx.start_transaction()
+            .await
+            .map_err(storage_error("handoff.begin"))?;
+        // Serialize publication with suspension and source-token revocation.
+        let user = self.db.collection::<Document>("users").find_one_and_update(
+            doc! {"_id":account,"suspended":{"$exists":false},"loginCredentials":{"$exists":true},"services.resume.loginTokens.hashedToken":login},
+            doc! {"$inc":{"rustShellWriteRevision":1}}).session(&mut tx).await
+            .map_err(storage_error("handoff.authorize"))?.ok_or_else(denied)?;
+        let mut linked = doc! {"_id":hash(&token),"accountId":account,"loginHash":login,"expires":DateTime::now().timestamp_millis() + 12*60*60*1000};
+        let expiry = self.account_from_documents(&linked, user)?.expires;
+        linked.insert("expires", expiry);
+        linked.insert("expiresAt", DateTime::from_millis(expiry));
+        let sessions = self.db.collection::<Document>("rustShellLinkedSessions");
+        if let Some(previous) = previous {
+            sessions
+                .delete_one(doc! {"_id":hash(previous)})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("handoff.replace"))?;
+        }
+        sessions
+            .insert_one(linked)
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("handoff.publish"))?;
+        super::writes::commit_once_more_if_unknown(&mut tx).await?;
+        Ok(token)
+    }
+
     pub async fn revoke(&self, token: &str) -> Result<(), Error> {
         self.db
             .collection::<Document>("rustShellLinkedSessions")

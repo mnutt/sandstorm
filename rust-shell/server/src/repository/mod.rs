@@ -205,16 +205,18 @@ impl Repository {
 
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
-        self.db
-            .collection::<Document>("rustShellSamlAttempts")
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {"expires":1})
-                    .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
-                    .build(),
-            )
-            .await
-            .map_err(storage_error("indexes.saml_expiry"))?;
+        for name in ["rustShellSamlAttempts", "rustShellLoginGrants"] {
+            self.db
+                .collection::<Document>(name)
+                .create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"expires":1})
+                        .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                        .build(),
+                )
+                .await
+                .map_err(storage_error("indexes.auth_expiry"))?;
+        }
         for (collection, field) in [
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellSamlAttempts", "samlSubject"),

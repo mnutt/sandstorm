@@ -518,7 +518,7 @@ pub async fn oauth_callback(
 }
 
 pub async fn start(State(state): State<AppState>) -> Response {
-    if state.auth.bridge.is_none() {
+    if state.auth.repository.is_none() && state.auth.bridge.is_none() {
         return Redirect::to("/").into_response();
     }
     let nonce = match secret() {
@@ -556,19 +556,47 @@ pub async fn login(
             "Invalid sign-in handoff. Start again from the Rust shell.".into(),
         ));
     }
-    let Some(bridge) = &state.auth.bridge else {
+    let previous = cookie(&headers, SESSION);
+    let token = if let Some(repo) = &state.auth.repository {
+        match repo
+            .exchange_login_grant(&form.code, &form.state, previous.as_deref())
+            .await
+        {
+            Ok(token) => token,
+            Err(reason) => return error(reason.into()),
+        }
+    } else if let Some(bridge) = &state.auth.bridge {
+        match bridge
+            .call(
+                "exchange",
+                json!({ "code":form.code, "state":form.state, "previous":previous }),
+            )
+            .await
+        {
+            Ok(value) => match value["token"].as_str().filter(|s| valid(s)) {
+                Some(token) => token.to_owned(),
+                None => return StatusCode::BAD_GATEWAY.into_response(),
+            },
+            Err(reason) => return error(reason),
+        }
+    } else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match bridge.call("exchange", json!({ "code": form.code, "state": form.state, "previous": cookie(&headers, SESSION) })).await {
-        Ok(value) => {
-            let Some(token) = value["token"].as_str().filter(|s| valid(s)) else { return StatusCode::BAD_GATEWAY.into_response(); };
-            let mut response = Redirect::to("/").into_response();
-            set_cookie(&mut response, SESSION, token, 12 * 60 * 60);
-            set_cookie(&mut response, FLOW, "", 0);
-            response
-        },
-        Err(err) => error(err),
+    if state.auth.repository.is_some() {
+        if let (Some(previous), Some(bridge)) = (previous, state.auth.bridge.clone()) {
+            // The old link has already been revoked. Notify the lease owner
+            // promptly; its regular sweep also closes leases after an outage.
+            tokio::spawn(async move {
+                let _ = bridge
+                    .call("revokeGrainLeases", json!({"token":previous}))
+                    .await;
+            });
+        }
     }
+    let mut response = Redirect::to("/").into_response();
+    set_cookie(&mut response, SESSION, &token, 12 * 60 * 60);
+    set_cookie(&mut response, FLOW, "", 0);
+    response
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {

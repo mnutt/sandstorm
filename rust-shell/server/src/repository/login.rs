@@ -34,7 +34,7 @@ pub struct LoginSession {
     pub token: String,
     pub refresh_quota: bool,
 }
-fn secret() -> Result<String, Error> {
+pub(super) fn secret() -> Result<String, Error> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
