@@ -1,6 +1,6 @@
 import { loginExchange } from "./rust-shell-login-exchange.mjs";
 import { OAuth } from "meteor/oauth";
-import { startNativeSaml, finishNativeSaml, cancelNativeSaml, discardNativeSamlCredential } from "/imports/server/accounts/saml/saml-server";
+import { startNativeSaml, takeNativeSamlProfile, cancelNativeSaml, discardNativeSamlCredential } from "/imports/server/accounts/saml/saml-server";
 import Http from "node:http";
 import Crypto from "node:crypto";
 import { WebApp } from "meteor/webapp";
@@ -41,8 +41,11 @@ export async function rustNativeAuth(operation, input, flow, signal) {
   if (operation === 'samlStart') return startNativeSaml(binding);
   if (operation === 'samlCancel') { cancelNativeSaml(binding,input.request); return {}; }
   if (operation === 'samlFinish') {
-    const credential = finishNativeSaml(binding,input.request);
-    return credential ? loginWithSaml(credential,undefined,signal) : {pending:true};
+    const profile = takeNativeSamlProfile(binding,input.request);
+    if (!profile) return {pending:true};
+    const {nameID, email, displayName, nameIDFormat} = profile;
+    if (!nameID || !email) fail("SAML sign-in requires a subject and email address.");
+    return {identity:{id:nameID, email, displayName, nameIDFormat}};
   }
   if (operation === 'oauthStart') return startOAuth(input.provider,binding);
   if (operation === 'oauthCancel') { await cancelOAuth(input.provider,binding,input.request); return {}; }

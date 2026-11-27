@@ -1524,13 +1524,17 @@ if(isTesting) {
           try {await loginWithSaml({credentialToken});} catch (_) {denied=true;}
           require(denied,'Public SAML identifier was redeemable as a credential');
         }
-        linked=await native('samlFinish',{request:pending.request});
-        require(!!linked.token,'SAML login did not issue a session');
+        const proof=await native('samlFinish',{request:pending.request});
+        require(proof.identity?.id===identity && proof.identity.email===identity+'@example.invalid','SAML login returned the wrong identity');
         denied=false;
         try {await native('samlFinish',{request:pending.request});} catch (_) {denied=true;}
         require(denied,'SAML request was reused');
         require((await complete(id)).status!==303,'Consumed SAML response was replayed');
-        accountId=(await Meteor.users.findOneAsync({'loginCredentials.id':identity}))._id;
+        accountId=Random.id();
+        const hash=Crypto.randomBytes(32).toString('hex');
+        await Meteor.users.insertAsync({_id:accountId,type:'account',profile:{name:'SAML test'},loginCredentials:[{id:identity}],nonloginCredentials:[],services:{resume:{loginTokens:[{hashedToken:hash,when:new Date()}]}}});
+        const code=await rustShellBridge.issue(accountId,hash,flow);
+        linked=await rustShellBridge.handle('exchange',{code,state:flow});
         const account=(operation,data={})=>rustShellBridge.handle('accountSettings',{token:linked.token,operation,data});
         linkPending=(await account('samlStart')).authorization;
         await Meteor.users.insertAsync({_id:identity+'-linked',type:'credential',services:{saml:{id:identity+'-linked',email:identity+'-linked@example.invalid'}},profile:{name:'Linked SAML test'}});

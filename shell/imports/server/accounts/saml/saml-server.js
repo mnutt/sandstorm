@@ -115,6 +115,7 @@ export async function startNativeSaml(binding) {
   const key = Crypto.randomBytes(32).toString("hex");
   const id = nativePrefix + Crypto.randomBytes(32).toString("hex");
   const service = await generateService();
+  if (!service.cert) throw new Meteor.Error(400, "Configure the SAML identity provider signing certificate.");
   service.callbackUrl = Meteor.absoluteUrl("_saml/validate/default");
   service.id = id;
   const url = new URL(await new Promise((resolve, reject) => {
@@ -130,7 +131,7 @@ export async function startNativeSaml(binding) {
 export function cancelNativeSaml(binding, key) {
   if (nativeRequests.get(key)?.binding === binding) void nativeRequests.discard(key);
 }
-export function finishNativeSaml(binding, key) {
+export function takeNativeSamlProfile(binding, key) {
   const request = nativeRequests.get(key);
   if (!request || request.binding !== binding) throw new Meteor.Error(403, "Authorization does not belong to this session.");
   if (request.expires <= Date.now() || !samlEnabled()) {
@@ -138,9 +139,14 @@ export function finishNativeSaml(binding, key) {
     throw new Meteor.Error(403, "SAML authorization expired.");
   }
   if (!request.profile) return null;
-  const credentialToken = Crypto.randomBytes(32).toString("hex");
-  _loginResultForCredentialToken[credentialToken] = {profile:request.profile};
   nativeRequests.take(key);
+  return request.profile;
+}
+export function finishNativeSaml(binding, key) {
+  const profile = takeNativeSamlProfile(binding, key);
+  if (!profile) return null;
+  const credentialToken = Crypto.randomBytes(32).toString("hex");
+  _loginResultForCredentialToken[credentialToken] = {profile};
   return {credentialToken};
 }
 export function discardNativeSamlCredential(credentialToken) {
@@ -210,10 +216,9 @@ export const handleSamlRequest = async function (req, res, next) {
     } else if (samlObject.actionName === "validate") {
       const _saml = new SAML(service);
       const profile = await new Promise((resolve, reject) => {
-        _saml.validateResponse(req.body.SAMLResponse, (err, nextProfile, _loggedOut, responseText) => {
+        _saml.validateResponse(req.body.SAMLResponse, (err, nextProfile) => {
           if (err) {
-            console.error("Error validating SAML response:", err.toString(),
-                          "\nFull SAML response XML:\n", responseText);
+            console.error("Error validating SAML response:", err.toString());
             reject(new Error("Unable to validate SAML response."));
           } else {
             resolve(nextProfile);
@@ -230,7 +235,11 @@ export const handleSamlRequest = async function (req, res, next) {
             "from the user choosing SAML login in the Sandstorm UI.");
       }
 
-      if (completeNativeSaml(profile, res)) return;
+      if (credentialToken.startsWith(nativePrefix)) {
+        if (!service.cert) throw new Error("Missing SAML signing certificate.");
+        completeNativeSaml(profile, res);
+        return;
+      }
 
       _loginResultForCredentialToken[credentialToken] = {
         profile: profile,

@@ -5,7 +5,49 @@ use mongodb::bson::{doc, DateTime};
 use quick_xml::escape::escape;
 use reqwest::Url;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamlIdentity {
+    id: String,
+    email: String,
+    display_name: Option<String>,
+    #[serde(rename = "nameIDFormat")]
+    name_id_format: Option<String>,
+}
+
 impl Repository {
+    pub(super) async fn saml_credential(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        identity: &SamlIdentity,
+    ) -> Result<mongodb::bson::Document, Error> {
+        if identity.id.is_empty() || identity.email.is_empty() {
+            return Err(Error::Invalid(
+                "SAML sign-in requires a subject and email address.",
+            ));
+        }
+        let handle = super::email_credentials::email_handle(&identity.email);
+        let name = identity
+            .display_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&handle);
+        let mut service = doc! {"id":&identity.id,"email":&identity.email};
+        if let Some(value) = &identity.display_name {
+            service.insert("displayName", value);
+        }
+        if let Some(value) = &identity.name_id_format {
+            service.insert("nameIDFormat", value);
+        }
+        self.publish_provider_credential(
+            tx,
+            "saml",
+            service,
+            (name, &handle, "neutral"),
+            &identity.id,
+        )
+        .await
+    }
     pub async fn saml_logout_destination(&self, token: &str) -> Result<Option<String>, Error> {
         let account = self.authorize(token).await?;
         let ids = credential_ids(&account.user, "loginCredentials");

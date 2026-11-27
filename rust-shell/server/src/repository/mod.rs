@@ -43,6 +43,7 @@ mod github;
 mod google;
 mod ldap;
 mod login;
+pub use login::LoginSession;
 mod oauth;
 mod oidc;
 #[cfg(test)]
