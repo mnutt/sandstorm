@@ -214,12 +214,15 @@ impl Repository {
             )
             .await
             .map_err(storage_error("indexes.saml_expiry"))?;
-        for collection in ["rustShellLinkedSessions", "rustShellSamlAttempts"] {
+        for (collection, field) in [
+            ("rustShellLinkedSessions", "saml.subject"),
+            ("rustShellSamlAttempts", "samlSubject"),
+        ] {
             self.db
                 .collection::<Document>(collection)
                 .create_index(
                     IndexModel::builder()
-                        .keys(doc! {"samlSubject":1})
+                        .keys(doc! {(field):1})
                         .options(IndexOptions::builder().sparse(true).build())
                         .build(),
                 )

@@ -455,26 +455,54 @@ for providers configured that way in Meteor. An explicit main-shell sign-in link
 remains available for reusing an existing session. Email sign-in messages now link directly to the Rust sign-in page;
 the code can be entered directly in the native form.
 
-Rust verifies SAML sign-in and credential-link callbacks against the configured IdP certificate.
-It requires a signed bearer assertion (directly or within a signed response), the pending
-request ID, exact recipient, matching audience and valid time window. The IdP receives
-only the AuthnRequest ID. Mongo stores expiring attempts bound to the initiating sign-in
-flow or authenticated session. A successful finish consumes the verified identity once.
-Rust generates the SAML LogoutRequest for accounts with a SAML login credential
-and an HTTPS logout endpoint. It revokes the local session in Mongo and requests
-cleanup of Meteor-owned grain leases before returning the identity-provider URL. Missing or broken provider
-configuration leaves the user locally signed out with a visible warning.
-For IdP-initiated logout, register the Rust origin plus `/auth/saml/logout` as the
-HTTP-Redirect SingleLogoutService in the IdP. Metadata advertises this alongside
-the legacy endpoint. Rust verifies the detached signature with the configured IdP
-certificate and requires a request issued within five minutes for this endpoint.
-It revokes native SAML sessions for the signed issuer and qualified NameID,
-restricted to the supplied session indexes when present. A matching assertion
-cannot establish a session before the logout request expires (NotOnOrAfter, or
-five minutes after issue when omitted). Rust redirects the
-browser to the configured HTTPS IdP logout URL with an unsigned LogoutResponse
-and the original RelayState. The SP has no signing key configured.
+Rust validates SAML bearer assertions against the configured IdP certificate using
+the strict RSA-SHA2 XML signature profile (RSA keys of at least 2048 bits).
+It checks audience, recipient, request correlation and validity. After the IdP
+posts the response, a same-origin redirect presents both a one-use callback
+receipt and the initiating sign-in or account session cookie. Only then can the
+opener finish. The earliest signed `SessionNotOnOrAfter` caps the local session.
 
+Native credentials identify a principal by issuer, NameID, format and qualifiers.
+To migrate an existing unscoped Meteor credential, sign in to the original account
+using another method or connect an existing main-shell session, then link SAML
+from account settings. This proves control of both the account and the scoped
+identity before native SAML can open that account.
+
+### SAML single logout
+
+Set the IdP's HTTPS logout URL in the existing SAML provider settings. Provision a
+dedicated RSA signing key and X.509 certificate for Sandstorm in the private Mongo
+collection `rustShellSamlKeys`. The document has `_id: "signing"`, a PEM-encoded
+unencrypted `privateKey`, and its matching PEM-encoded `certificate`. Keep the
+private key in server-only storage and backups. The metadata handler reads only
+the public certificate. For example, with an SP key and certificate already in
+`sp-key.pem` and `sp-cert.pem`, run the following from their directory. It passes
+the key to the database on standard input.
+
+```sh
+python3 - <<'PEM' | sudo sandstorm mongo
+import json
+from pathlib import Path
+pair = {field: Path(path).read_text() for field, path in
+        [("privateKey", "sp-key.pem"), ("certificate", "sp-cert.pem")]}
+print('db.rustShellSamlKeys.updateOne({_id:"signing"}, {$set:' +
+      json.dumps(pair) + '}, {upsert:true})')
+PEM
+```
+
+Refresh the IdP's copy of `/_saml/config/default`. With the signing certificate
+and logout URL configured, metadata includes the Rust origin's
+`/auth/saml/logout` HTTP-Redirect endpoint and its `/auth/saml/logout/response`
+response endpoint. Both outgoing message types carry RSA-SHA256 signatures.
+Sandstorm validates the IdP's signed response, its issuer, destination, request
+ID, freshness and status. Refresh the metadata on signing certificate rotation.
+
+Local sign-out always revokes the shell session. Only a session established by
+SAML initiates provider logout. Its request carries that session's NameID,
+qualifiers and session indexes. For provider-initiated logout, Rust revokes the
+sessions matching the signed subject and any supplied indexes. A matching
+assertion cannot establish a new session before the logout request expires
+(`NotOnOrAfter`, or five minutes after issue when omitted).
 
 Lists now have native Previous/Next controls. Grains and notification pages remain
 live through independent query-scoped subscriptions, with at most 100 entries per list.

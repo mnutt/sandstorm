@@ -449,6 +449,19 @@ SAML.prototype.generateServiceProviderMetadata = function () {
     };
   }
 
+  const rustOrigin = Meteor.settings.public.rustShellOrigin;
+  const hasRustShell = rustOrigin && new URL(rustOrigin).protocol === "https:";
+  const hasRustLogout = hasRustShell && this.options.rustSigningCertificate && this.options.logoutUrl;
+  if (hasRustLogout) {
+    const certificate = this.options.rustSigningCertificate.replace(/-----[^-]+-----|\s/g, "");
+    const descriptor = metadata.EntityDescriptor.SPSSODescriptor;
+    const signing = {
+      "@use": "signing",
+      "ds:KeyInfo": { "ds:X509Data": { "ds:X509Certificate": certificate } },
+    };
+    descriptor.KeyDescriptor = [signing].concat(descriptor.KeyDescriptor || []);
+  }
+
   const logoutServices = [{
     "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
     "@Location": Meteor.absoluteUrl("saml/logout/default"),
@@ -463,13 +476,14 @@ SAML.prototype.generateServiceProviderMetadata = function () {
     "@Binding": postBinding,
     "@Location": Meteor.absoluteUrl("_saml/validate/default"),
   }];
-  const rustOrigin = Meteor.settings.public.rustShellOrigin;
-  if (rustOrigin && new URL(rustOrigin).protocol === "https:") {
-    logoutServices.push({
-      "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
-      "@Location": new URL("/auth/saml/logout", rustOrigin).href,
-      "@ResponseLocation": new URL("/login", rustOrigin).href,
-    });
+  if (hasRustShell) {
+    if (hasRustLogout) {
+      logoutServices.push({
+        "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
+        "@Location": new URL("/auth/saml/logout", rustOrigin).href,
+        "@ResponseLocation": new URL("/auth/saml/logout/response", rustOrigin).href,
+      });
+    }
     consumers.push({
       "@index": "2",
       "@Binding": postBinding,

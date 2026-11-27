@@ -1,6 +1,10 @@
 //! Browser-bound SAML authentication attempts for both login and account linking.
 use super::{
-    error::storage_error, hash, presentation::string, saml::SamlIdentity, Error, Repository,
+    error::storage_error,
+    hash,
+    presentation::string,
+    saml::{SamlIdentity, SamlSession},
+    Error, Repository,
 };
 use crate::oauth::Authorization;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -22,7 +26,7 @@ pub(super) struct Config {
     pub(super) certificate: String,
 }
 impl Config {
-    fn fingerprint(&self) -> String {
+    pub(super) fn fingerprint(&self) -> String {
         hash(&format!(
             "{}\0{}\0{}",
             self.endpoint, self.issuer, self.certificate
@@ -118,7 +122,11 @@ impl Repository {
             pending: false,
         })
     }
-    pub async fn accept_saml(&self, encoded: String, origin: &str) -> Result<(), Error> {
+    pub async fn accept_saml(
+        &self,
+        encoded: String,
+        origin: &str,
+    ) -> Result<(String, String), Error> {
         let config = self.saml_config().await?;
         let fingerprint = config.fingerprint();
         let callback = format!("{origin}/auth/saml/callback");
@@ -127,20 +135,46 @@ impl Repository {
                 .await
                 .map_err(|_| Error::Unavailable)??;
         let identity = bson::serialize_to_document(&identity).map_err(|_| INVALID)?;
+        let mut nonce = [0u8; 32];
+        getrandom::fill(&mut nonce).map_err(|_| Error::Unavailable)?;
+        let receipt = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let pending = doc! {
-            "_id":id, "config":fingerprint, "expires":{"$gt":DateTime::now()},
+            "_id":&id, "config":fingerprint, "expires":{"$gt":DateTime::now()},
             "identity":{"$exists":false},
         };
         let updated = self
             .saml_attempts()
-            .update_one(pending, doc! {"$set":{"identity":identity}})
+            .update_one(
+                pending,
+                doc! {"$set":{"stagedIdentity":identity,"receipt":hash(&receipt)}},
+            )
             .await
             .map_err(storage_error("saml.callback"))?;
         if updated.matched_count != 1 {
             return Err(INVALID);
         }
+        Ok((id, receipt))
+    }
+
+    // The cross-site IdP POST cannot carry SameSite=Lax cookies. Its redirect
+    // can. Only this second step makes the assertion available to the opener.
+    pub async fn confirm_saml(
+        &self,
+        id: &str,
+        receipt: &str,
+        bindings: &[String],
+    ) -> Result<(), Error> {
+        let bindings: Vec<_> = bindings.iter().map(|binding| hash(binding)).collect();
+        let result = self.saml_attempts().update_one(
+            doc! {"_id":id,"receipt":hash(receipt),"binding":{"$in":bindings},"expires":{"$gt":DateTime::now()}},
+            doc! {"$rename":{"stagedIdentity":"identity"},"$unset":{"receipt":""}},
+        ).await.map_err(storage_error("saml.confirm"))?;
+        if result.matched_count != 1 {
+            return Err(INVALID);
+        }
         Ok(())
     }
+
     pub async fn finish_saml(
         &self,
         binding: &str,
@@ -203,16 +237,26 @@ fn verify(
     config: Config,
     callback: &str,
 ) -> Result<(String, SamlIdentity), Error> {
-    let bytes = STANDARD
-        .decode(encoded.split_ascii_whitespace().collect::<String>())
-        .map_err(|_| INVALID)?;
-    let xml = std::str::from_utf8(&bytes).map_err(|_| INVALID)?;
-    let (true, Some(signed)) =
-        saml_rs::crypto::verify_signature(xml, &[config.certificate]).map_err(|_| INVALID)?
-    else {
-        return Err(INVALID);
+    use saml_rs::{
+        constants::ParserType,
+        raw::{flow, Binding, FlowOptions, HttpRequest},
+        XmlSignatureProfile,
     };
-    let document = roxmltree::Document::parse(xml).map_err(|_| INVALID)?;
+    let provider = config.fingerprint();
+    let certificates = [config.certificate];
+    let mut options = FlowOptions::default();
+    options.binding = Some(Binding::Post);
+    options.parser_type = Some(ParserType::SamlResponse);
+    options.check_signature = true;
+    options.signing_certs = &certificates;
+    options.xml_signatures = XmlSignatureProfile::StrictRsaSha2;
+    options.expected_audience = Some(&config.issuer);
+    let verified = flow(
+        &options,
+        &HttpRequest::post(vec![("SAMLResponse".into(), encoded)]),
+    )
+    .map_err(|_| INVALID)?;
+    let document = roxmltree::Document::parse(&verified.saml_content).map_err(|_| INVALID)?;
     let response = document.root_element();
     if !response.has_tag_name((PROTOCOL, "Response"))
         || response
@@ -233,16 +277,32 @@ fn verify(
         return Err(INVALID);
     }
     let assertion = child(response, "Assertion")?;
-    // The verifier returns the exact assertion covered by the signature, including
-    // for a signed response. Parse it in context to retain inherited namespaces.
-    if xml.get(assertion.range()) != Some(signed.as_str()) {
-        return Err(INVALID);
-    }
-    if !assertion
-        .children()
-        .any(|n| n.has_tag_name((ASSERTION, "AuthnStatement")))
+    // Only consume the sole assertion in the verified protocol document.
+    if document
+        .descendants()
+        .filter(|n| n.has_tag_name((ASSERTION, "Assertion")))
+        .count()
+        != 1
     {
         return Err(INVALID);
+    }
+    let statements: Vec<_> = assertion
+        .children()
+        .filter(|n| n.has_tag_name((ASSERTION, "AuthnStatement")))
+        .collect();
+    if statements.is_empty() {
+        return Err(INVALID);
+    }
+    let mut deadline = None;
+    for value in statements
+        .iter()
+        .filter_map(|n| n.attribute("SessionNotOnOrAfter"))
+    {
+        let time = DateTime::parse_rfc3339_str(value).map_err(|_| INVALID)?;
+        if time <= DateTime::now() {
+            return Err(INVALID);
+        }
+        deadline = Some(deadline.map_or(time, |previous: DateTime| previous.min(time)));
     }
     let conditions = child(assertion, "Conditions")?;
     let now = DateTime::now();
@@ -283,7 +343,8 @@ fn verify(
         return Err(INVALID);
     }
     let name = child(subject, "NameID")?;
-    let subject_id = name.text().filter(|v| !v.is_empty()).ok_or(INVALID)?;
+    let subject_id = super::saml_slo::simple_text(name)?;
+    let issuer = super::saml_slo::simple_text(child(assertion, "Issuer")?)?;
     let format = name.attribute("Format");
     if format.is_some_and(|f| f.ends_with(":transient")) {
         return Err(INVALID);
@@ -326,22 +387,26 @@ fn verify(
     Ok((
         id.into(),
         SamlIdentity {
-            logout_subject: super::saml_slo::subject_key(
-                child(assertion, "Issuer")?.text().ok_or(INVALID)?,
-                name,
-            )?,
-            session_indexes: assertion
-                .children()
-                .filter(|n| n.has_tag_name((ASSERTION, "AuthnStatement")))
-                .filter_map(|n| n.attribute("SessionIndex").map(str::to_owned))
-                .collect(),
-            id: subject_id.into(),
+            session: SamlSession {
+                subject: super::saml_slo::subject_key(issuer, name)?,
+                session_indexes: statements
+                    .iter()
+                    .filter_map(|n| n.attribute("SessionIndex").map(str::to_owned))
+                    .collect(),
+                deadline,
+                provider,
+                issuer: issuer.into(),
+                qualifier: name.attribute("NameQualifier").map(str::to_owned),
+                sp_qualifier: name.attribute("SPNameQualifier").map(str::to_owned),
+                sp_provided_id: name.attribute("SPProvidedID").map(str::to_owned),
+                name_id: subject_id.into(),
+                name_id_format: format.map(str::to_owned),
+            },
             email: email.into(),
             display_name: attrs
                 .get("displayName")
                 .or_else(|| attrs.get("http://schemas.microsoft.com/identity/claims/displayname"))
                 .map(|v| v.to_string()),
-            name_id_format: format.map(str::to_owned),
         },
     ))
 }

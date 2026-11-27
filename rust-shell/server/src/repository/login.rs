@@ -142,9 +142,17 @@ impl Repository {
     ) -> Result<bool, Error> {
         let settings = self.db.collection::<Document>("settings");
         let mut linked_session = Document::new();
+        let mut provider_deadline = i64::MAX;
         if let LoginProof::Saml(identity) = &proof {
-            linked_session.insert("samlSubject", &identity.logout_subject);
-            linked_session.insert("samlSessionIndexes", &identity.session_indexes);
+            provider_deadline = identity
+                .session
+                .deadline
+                .map_or(i64::MAX, |d| d.timestamp_millis());
+            linked_session.insert(
+                "saml",
+                mongodb::bson::serialize_to_document(&identity.session)
+                    .map_err(|_| Error::Unavailable)?,
+            );
         }
         let credential = match proof {
             LoginProof::Saml(identity) => self.saml_credential(tx, identity).await?,
@@ -211,6 +219,19 @@ impl Repository {
                     .is_some()
                 {
                     return Err(Error::Invalid("This login method is linked to an account but is not allowed to sign in. Use another login method."));
+                }
+                if let LoginProof::Saml(identity) = proof {
+                    if users
+                        .find_one(
+                            doc! {"type":"credential","services.saml.id":&identity.session.name_id},
+                        )
+                        .session(&mut *tx)
+                        .await
+                        .map_err(storage_error("saml.legacy"))?
+                        .is_some()
+                    {
+                        return Err(Error::Invalid("Sign in to your existing account and link SAML in account settings to verify this identity."));
+                    }
                 }
                 let id = ObjectId::new().to_hex();
                 let dev = credential
@@ -283,6 +304,7 @@ impl Repository {
             ));
         }
         let expires = (now.timestamp_millis() + 12 * 60 * 60 * 1000)
+            .min(provider_deadline)
             .min(millis(at(&account, "expires")).unwrap_or(i64::MAX));
         if expires <= now.timestamp_millis() {
             return Err(Error::Invalid("This account has expired."));
