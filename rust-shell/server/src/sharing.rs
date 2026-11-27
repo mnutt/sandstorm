@@ -81,15 +81,18 @@ impl api::sharing::Server for Sharing {
         mut results: api::sharing::CreateResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let data =
-            json!({"label":input.get_label()?.to_str()?,"role":read_role(input.get_role()?)?});
-        match self.0.bridge_call("createShare", data).await {
-            Ok(value) => {
-                let token = value["token"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(invalid)?;
-                results.get().init_result().init_value().set_token(token);
+        let role = read_role(input.get_role()?)?;
+        match self
+            .0
+            .create_share(input.get_label()?.to_str()?, &role)
+            .await
+        {
+            Ok(token) => {
+                results
+                    .get()
+                    .init_result()
+                    .init_value()
+                    .set_token(token.as_str());
                 Ok(())
             }
             Err(error) => failure(error, results.get().init_result().init_failure()),

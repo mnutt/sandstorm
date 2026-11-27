@@ -301,6 +301,33 @@ async fn native_reads_and_session_revocation_without_meteor() {
         doc!{"_id":"access-revoked","grainId":"owned","accountId":"alice","forSharing":true,"revoked":true},
         doc!{"_id":"access-orphan","grainId":"owned","parentToken":"access-revoked","forSharing":true},
     ]).await.unwrap();
+    assert!(matches!(
+        repo.create_owner_share(&cookie, &issued, "invalid", "1")
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    let secret = repo
+        .create_owner_share(&cookie, &issued, "  Created natively  ", "0")
+        .await
+        .unwrap();
+    let record = tokens
+        .find_one(doc! {"_id":token_hash(&secret)})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.get_str("petname").unwrap(), "Created natively");
+    assert_eq!(record.get_str("grainId").unwrap(), "owned");
+    assert_eq!(record.get_str("accountId").unwrap(), "alice");
+    assert_eq!(record.get_document("owner").unwrap(), &doc! {"webkey":null});
+    assert_eq!(
+        record.get_document("roleAssignment").unwrap(),
+        &doc! {"roleId":0i64}
+    );
+    assert!(record.get_bool("forSharing").unwrap());
+    tokens
+        .delete_one(doc! {"_id":token_hash(&secret)})
+        .await
+        .unwrap();
     let state = repo.owner_sharing_state(&issued).await.unwrap();
     assert_eq!(state["defaultRole"], "0");
     assert_eq!(state["roles"][0]["title"], "Writer");
@@ -337,6 +364,11 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     repo.discard_owner_session(&issued).await.unwrap();
+    assert!(matches!(
+        repo.create_owner_share(&cookie, &issued, "closed", "all")
+            .await,
+        Err(Error::GrainUnavailable)
+    ));
     assert!(repo.owner_sharing_state(&issued).await.is_err());
     tokio::time::timeout(
         Duration::from_secs(2),
