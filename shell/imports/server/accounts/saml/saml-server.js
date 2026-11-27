@@ -1,7 +1,5 @@
-import { AuthorizationAttempts } from "/imports/server/rust-shell-auth-attempts.mjs";
 import Url from "url";
 import zlib from "zlib";
-import Crypto from "node:crypto";
 
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
@@ -102,61 +100,6 @@ const generateService = async function () {
   return service;
 };
 
-// Only the initiating flow can redeem its polling key. The IdP sees a separate request ID.
-const nativeIds = new Map();
-const nativeRequests = new AuthorizationAttempts({onRemove: (_key, request) => nativeIds.delete(request.id)});
-const nativePrefix = "_rust_";
-export const samlEnabled = () => !!Accounts.loginServices.saml?.isEnabled();
-export async function startNativeSaml(binding) {
-  if (!samlEnabled()) throw new Meteor.Error(403, "SAML service is disabled.");
-  const origin = Meteor.settings.public.rustShellOrigin;
-  if (!origin || new URL(origin).protocol !== "https:") throw new Meteor.Error(503, "Rust shell is unavailable.");
-  const key = Crypto.randomBytes(32).toString("hex");
-  const id = nativePrefix + Crypto.randomBytes(32).toString("hex");
-  const service = await generateService();
-  if (!service.cert) throw new Meteor.Error(400, "Configure the SAML identity provider signing certificate.");
-  service.callbackUrl = Meteor.absoluteUrl("_saml/validate/default");
-  service.id = id;
-  const url = new URL(await new Promise((resolve, reject) => {
-    new SAML(service).getAuthorizeUrl({}, (error, value) => error ? reject(error) : resolve(value));
-  }));
-  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.hash) {
-    throw new Meteor.Error(400, "Invalid SAML authorization endpoint.");
-  }
-  nativeRequests.set(key, {id, binding, origin});
-  nativeIds.set(id, key);
-  return {request:key, url:url.href};
-}
-export function cancelNativeSaml(binding, key) {
-  if (nativeRequests.get(key)?.binding === binding) void nativeRequests.discard(key);
-}
-export function takeNativeSamlIdentity(binding, key) {
-  const request = nativeRequests.get(key);
-  if (!request || request.binding !== binding) throw new Meteor.Error(403, "Authorization does not belong to this session.");
-  if (request.expires <= Date.now() || !samlEnabled()) {
-    void nativeRequests.discard(key);
-    throw new Meteor.Error(403, "SAML authorization expired.");
-  }
-  if (!request.profile) return null;
-  nativeRequests.take(key);
-  const {nameID, email, displayName, nameIDFormat} = request.profile;
-  if (!nameID || !email) throw new Meteor.Error(400, "SAML requires a subject and email address.");
-  return {id:nameID, email, displayName, nameIDFormat};
-}
-function completeNativeSaml(profile, res) {
-  const id = profile.inResponseToId || profile.InResponseTo;
-  if (typeof id !== "string" || !id.startsWith(nativePrefix)) return false;
-  const request = nativeRequests.get(nativeIds.get(id));
-  if (!request || request.expires <= Date.now() || !samlEnabled()) {
-    throw new Meteor.Error(403, "SAML authorization expired.");
-  }
-  if (request.profile) throw new Meteor.Error(403, "SAML response was already received.");
-  request.profile = profile;
-  res.writeHead(303, {Location:request.origin + "/oauth-complete", "Cache-Control":"no-store", "Referrer-Policy":"no-referrer"});
-  res.end();
-  return true;
-}
-
 export const handleSamlRequest = async function (req, res, next) {
   // Make sure to catch any exceptions because otherwise we'd crash
   // the runner
@@ -226,12 +169,7 @@ export const handleSamlRequest = async function (req, res, next) {
             "from the user choosing SAML login in the Sandstorm UI.");
       }
 
-      if (credentialToken.startsWith(nativePrefix)) {
-        if (!service.cert) throw new Error("Missing SAML signing certificate.");
-        completeNativeSaml(profile, res);
-        return;
-      }
-
+      if (credentialToken.startsWith("_rust_")) throw new Error("Unexpected Rust shell SAML response.");
       _loginResultForCredentialToken[credentialToken] = {
         profile: profile,
       };

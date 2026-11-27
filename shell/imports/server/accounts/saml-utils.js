@@ -455,12 +455,22 @@ SAML.prototype.generateServiceProviderMetadata = function () {
   };
 
   metadata.EntityDescriptor.SPSSODescriptor.NameIDFormat = this.options.identifierFormat;
-  metadata.EntityDescriptor.SPSSODescriptor.AssertionConsumerService = {
+  const postBinding = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
+  const consumers = [{
     "@index": "1",
     "@isDefault": "true",
-    "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST",
-    "@Location":  Meteor.absoluteUrl("_saml/validate/default"),
-  };
+    "@Binding": postBinding,
+    "@Location": Meteor.absoluteUrl("_saml/validate/default"),
+  }];
+  const rustOrigin = Meteor.settings.public.rustShellOrigin;
+  if (rustOrigin && new URL(rustOrigin).protocol === "https:") {
+    consumers.push({
+      "@index": "2",
+      "@Binding": postBinding,
+      "@Location": new URL("/auth/saml/callback", rustOrigin).href,
+    });
+  }
+  metadata.EntityDescriptor.SPSSODescriptor.AssertionConsumerService = consumers;
 
   return xmlbuilder.create(metadata).end({ pretty: true, indent: "  ", newline: "\n" });
 };

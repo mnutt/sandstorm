@@ -187,6 +187,16 @@ pub async fn native_login(
             {
                 native_oauth(&state.auth, repo, &input, &flow, cookie(&headers, SESSION)).await
             }
+            "samlStart" | "samlFinish" | "samlCancel" => {
+                saml_login(
+                    repo,
+                    &state.origin,
+                    &input,
+                    &flow,
+                    cookie(&headers, SESSION),
+                )
+                .await
+            }
             "sendEmail" | "email" | "dev" | "ldap" => {
                 native_sign_in(&state.auth, repo.clone(), &input, cookie(&headers, SESSION)).await
             }
@@ -222,28 +232,51 @@ async fn legacy_native_login(
         StatusCode::SERVICE_UNAVAILABLE,
         "Authentication provider unavailable.".into(),
     ))?;
-    let mut result = bridge
+    bridge
         .call(
             "nativeAuth",
             json!({"operation":input.operation,"data":input.data,"flow":flow,"previous":previous}),
         )
-        .await?;
-    if input.operation == "samlFinish"
-        && (auth.repository.is_some() || result.get("identity").is_some())
-    {
-        if result["pending"] == true {
-            return Ok(json!({"pending":true}));
-        }
-        let repo = auth.repository.as_ref().ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Sign-in is unavailable.".into(),
-        ))?;
-        let identity = serde_json::from_value(result["identity"].take())
-            .map_err(|_| (StatusCode::BAD_GATEWAY, "Invalid SAML identity.".into()))?;
-        let login = repo.login_with_saml(&identity, previous.as_deref()).await?;
-        return finish_login(repo, login).await;
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct SamlPost {
+    #[serde(rename = "SAMLResponse")]
+    response: String,
+}
+pub async fn saml_callback(State(state): State<AppState>, Form(form): Form<SamlPost>) -> Response {
+    let Some(repo) = &state.auth.repository else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match repo.accept_saml(form.response, &state.origin).await {
+        Ok(()) => Redirect::to("/oauth-complete").into_response(),
+        Err(reason) => error(reason.into()),
     }
-    Ok(result)
+}
+async fn saml_login(
+    repo: &crate::repository::Repository,
+    origin: &str,
+    input: &NativeLogin,
+    flow: &str,
+    previous: Option<String>,
+) -> Result<serde_json::Value, crate::application_error::Error> {
+    let binding = format!("login:{flow}");
+    if input.operation == "samlStart" {
+        return Ok(json!(repo.start_saml(&binding, origin).await?));
+    }
+    let key = input.data["request"]
+        .as_str()
+        .ok_or((StatusCode::BAD_REQUEST, "Missing SAML request.".into()))?;
+    if input.operation == "samlCancel" {
+        repo.cancel_saml(&binding, key).await?;
+        return Ok(json!({}));
+    }
+    let Some(identity) = repo.finish_saml(&binding, key).await? else {
+        return Ok(json!({"pending":true}));
+    };
+    let login = repo.login_with_saml(&identity, previous.as_deref()).await?;
+    finish_login(repo, login).await
 }
 
 async fn native_sign_in(

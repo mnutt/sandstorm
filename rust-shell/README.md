@@ -430,13 +430,10 @@ arrays to reject concurrent changes. Email codes are consumed atomically and
 checked for expiry at consumption, using the same stored code format as the Meteor UI.
 
 `/login` offers enabled development accounts, email codes, LDAP, GitHub, Google, OpenID Connect, and SAML.
-Rust publishes sessions for all supported sign-in methods. For SAML, Meteor owns the
-callback and verifies the signed response or assertion against the configured IdP
-certificate. The signed data must identify the pending request, the exact callback
-URL, and the configured service-provider audience. Rust consumes the resulting
-one-use, browser-bound identity on the
-private bridge and applies the same account and organization policies as other
-providers. Only the session cookie is returned to the browser.
+Rust publishes sessions for all supported sign-in methods. Refresh the identity provider's
+copy of Sandstorm's service-provider metadata or register the Rust shell's HTTPS origin plus `/auth/saml/callback` as an additional HTTP-POST assertion consumer
+URL in your identity provider. Keep the existing service-provider entity ID and IdP
+signing certificate. The legacy shell continues using its own registered URL.
 Starting sign-in refreshes the flow cookie, including on an idle login page.
 OAuth and SAML attempts have a five-minute lifetime with active expiry. Popup cleanup
 uses its own short-lived signal so leaving the page does not cancel cancellation.
@@ -458,13 +455,12 @@ for providers configured that way in Meteor. An explicit main-shell sign-in link
 remains available for reusing an existing session. Email sign-in messages now link directly to the Rust sign-in page;
 the code can be entered directly in the native form.
 
-SAML sign-in and credential linking use the existing assertion validation endpoint.
-The private bridge binds each polling key to the sign-in flow or authenticated linking session.
-Rust consumes the verified identity and publishes the credential and account link in one Mongo transaction.
-The identity provider receives only the AuthnRequest ID.
-Canceled, expired, disabled, and consumed native requests cannot accept callbacks;
-pending requests expire after five minutes. Account linking revalidates account
-authority before writing. Rust generates the SAML LogoutRequest for accounts with a SAML login credential
+Rust verifies SAML sign-in and credential-link callbacks against the configured IdP certificate.
+It requires a signed bearer assertion (directly or within a signed response), the pending
+request ID, exact recipient, matching audience and valid time window. The IdP receives
+only the AuthnRequest ID. Mongo stores expiring attempts bound to the initiating sign-in
+flow or authenticated session. A successful finish consumes the verified identity once.
+Rust generates the SAML LogoutRequest for accounts with a SAML login credential
 and an HTTPS logout endpoint. It revokes the local session in Mongo and requests
 cleanup of Meteor-owned grain leases before returning the identity-provider URL. Missing or broken provider
 configuration leaves the user locally signed out with a visible warning.
@@ -1240,10 +1236,9 @@ Rust tests cover framing boundaries, segmented frames and size limits.
 Authentication tests use the production bridge core and HTTP handler with an
 in-memory database adapter: one-use grants, account isolation, shared writes,
 account switching across tabs, logout, expiration, and source-token revocation.
-`tests/tests/rust-auth.js` exercises native development-account sign-in, GitHub/Google/OIDC/SAML
+`tests/tests/rust-auth.js` exercises native development-account sign-in, GitHub/Google/OIDC
 callback completion and credential linking, account settings, and atomic email-code
-consumption against real Meteor methods and Mongo. Its OAuth credentials and SAML validation
-results are synthetic; it does not exercise live provider consent or send
+consumption against real Meteor methods and Mongo. Its OAuth credentials are synthetic; it does not exercise live provider consent or send
 email. These checks also run in the packaged grain-session suite, alongside nested
 Powerbox provider-session isolation. The browser suite mocks all four provider popups and
 checks native pagination and account controls.
@@ -1320,7 +1315,7 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | Fixture notifications | Connection-local memory; no account authority | Rust fixture service | Browser/Rust tests; stop Rust |
 | C++ fixture capabilities | In-memory counters/streams; optional local socket | Separate C++ fixture; Rust owns connections | Three-language integration tests; unset fixture socket |
 | Real notifications | Account-scoped Mongo records | Rust reads, details, read markers and ordinary/update dismissal; ongoing capabilities retain their existing owner | Mongo and installed recovery with Meteor stopped |
-| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions; SAML verification retains Meteor ownership | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
+| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions and native SAML assertion verification | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
 | Packages | Verified C++ packages and Mongo metadata | Rust installer, maintenance and collector; C++ verification/unpacking | Native install, maintenance and restart recovery tests |
 | Sharing and Powerbox | Existing permission and capability authority | Existing shell/backend | Dedicated bridge/browser tests; full legacy baseline remains separate |
 | HTTPS and certificate renewal | Native private TLS key source; existing issuance/renewal | Shared gateway TLS context; Mongo change stream | Installed gateway restart, rotation, removal/restoration with Meteor suspended |
@@ -1517,7 +1512,7 @@ fallback. It never exposes provider tokens or secrets.
 Primary-email selection uses the shared authorized transaction boundary and locks
 linked credential records against concurrent changes. Only a verified address
 currently attached to the account may be selected. Reads and primary selection
-work with Meteor stopped. SAML assertion verification still uses Meteor; email-code verification for linking and link publication are native. Unlinking and
+work with Meteor stopped. email-code verification for linking and link publication are native. Unlinking and
 login-permission changes are native authorized transactions: they require account
 ownership, retain at least one login method, and reject login through credentials
 shared with another account. Concurrent native edits serialize through the account
@@ -1529,12 +1524,9 @@ unlinking through browser RPC, including last-login and foreign-credential rejec
 
 ### Native credential linking
 
-SAML provider validation still runs through the existing authentication
-handlers. Those handlers return an account-bound verified credential over the private
-bridge; they do not modify account links. GitHub, Google, OIDC and email-code verification run
-directly in Rust. Rust reauthorizes the current session and publishes each verified
-link in one Mongo transaction. No browser RPC accepts a raw credential ID as proof.
-Temporary provider login tokens are still revoked by the authentication exchange.
+GitHub, Google, OIDC, SAML and email-code verification run directly in Rust.
+Rust reauthorizes the current session and publishes each verified link in one Mongo
+transaction. No browser RPC accepts a raw credential ID as proof.
 A lost provider-verification response requires fresh verification; operations are
 never automatically replayed.
 
@@ -1617,7 +1609,7 @@ so existing account revocation still applies.
 Email links carry their code in the fragment and require an explicit Sign in
 click. The HTTP endpoint retains the same-origin and private flow-cookie checks.
 When LDAP quotas apply, Rust refreshes the cache before returning the sign-in response.
-SAML and Powerbox verification remain separate migration work.
+Powerbox verification remains separate migration work.
 
 Mongo tests cover new/existing account selection, preinstalled actions,
 non-login credentials, suspension, organization policy, disabled email login,
@@ -1663,8 +1655,7 @@ rather than downloading the provider avatar.
 Disposable Mongo tests exercise local GitHub and Google providers through token exchange, identity
 lookup, account reuse and linking. Installed recovery tests pause Meteor and exercise the
 original callback URL, cancellation, denial, replay and provider disablement without
-contacting either provider. SAML and Powerbox provider verification remain
-separate migration work.
+contacting either provider. Powerbox provider verification remains separate migration work.
 
 Google uses the stable provider ID to reopen accounts even when email changes. Native
 credential updates retain an existing refresh token when Google omits a new one,

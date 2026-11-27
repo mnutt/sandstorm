@@ -5,14 +5,14 @@ use mongodb::bson::{doc, DateTime};
 use quick_xml::escape::escape;
 use reqwest::Url;
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SamlIdentity {
-    id: String,
-    email: String,
-    display_name: Option<String>,
+    pub(super) id: String,
+    pub(super) email: String,
+    pub(super) display_name: Option<String>,
     #[serde(rename = "nameIDFormat")]
-    name_id_format: Option<String>,
+    pub(super) name_id_format: Option<String>,
 }
 
 impl Repository {
