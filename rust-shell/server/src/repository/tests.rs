@@ -1390,6 +1390,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         )
         .await
         .unwrap();
+    let future = DateTime::from_millis(now.timestamp_millis() + 60_000);
     let direct = doc! {"grainId":"permission-source","accountId":"carol","owner":{"user":{"accountId":"bob"}}};
     let mut read = direct.clone();
     read.extend(doc! {
@@ -1398,15 +1399,18 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
     });
     let mut write = direct;
     write.extend(doc! {
-        "_id":"direct-write","requirements":[{"tokenValid":"grant-dependency"}],
+        "_id":"direct-write","expires":future,"expiresIfUnused":future,"requirements":[{"tokenValid":"grant-dependency"}],
         "roleAssignment":{"none":null,"addPermissions":[false,true]}
     });
     tokens.insert_many([read, write,
         doc! {"_id":"grant-dependency","parentToken":"grant-parent","requirements":[{"tokenValid":"grant-parent"}]},
-        doc! {"_id":"grant-parent","requirements":[{"userIsAdmin":"share-admin-a"}]},
+        doc! {"_id":"grant-parent","expires":future,"requirements":[{"userIsAdmin":"share-admin-a"}]},
     ]).await.unwrap();
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
     for change in [
+        doc! {"expires":now},
+        doc! {"expiresIfUnused":now},
+        doc! {"expires":"invalid"},
         doc! {"revoked":true},
         doc! {"trashed":now},
         doc! {"suspended":true},
@@ -1427,6 +1431,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .unwrap();
     }
     for change in [
+        doc! {"expires":now},
         doc! {"revoked":true},
         doc! {"suspended":true},
         doc! {"parentToken":"grant-dependency"},
@@ -1512,6 +1517,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
     for change in [
         doc! {"roleAssignment.removePermissions":[false,true]},
+        doc! {"expiresIfUnused":now},
         doc! {"revoked":true},
     ] {
         let previous = tokens
@@ -1539,7 +1545,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
     let ancestor = doc! {"grainId":"permission-source","accountId":"carol","owner":{"webkey":null},
     "forSharing":true,"roleAssignment":{"allAccess":null}};
     let mut saved_root = ancestor.clone();
-    saved_root.extend(doc! {"_id":"saved-root","requirements":[{"tokenValid":"grant-parent"}]});
+    saved_root.extend(doc! {"_id":"saved-root","expiresIfUnused":future,"requirements":[{"tokenValid":"grant-parent"}]});
     let mut saved_parent = ancestor;
     saved_parent.extend(doc! {"_id":"saved-parent","parentToken":"saved-root"});
     tokens
@@ -1556,6 +1562,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
     for change in [
         doc! {"roleAssignment.removePermissions":[false,true]},
+        doc! {"expiresIfUnused":now},
         doc! {"revoked":true},
         doc! {"grainId":"other-grain"},
         doc! {"accountId":"other-owner"},

@@ -1418,7 +1418,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
       db.apiTokens.insertOne({_id:parent._id+'-recipient',grainId:parent.grainId,accountId:parent.accountId,parentToken:parent._id,
         owner:{user:{accountId:'recovery-recipient',title:'Shared test app'}},roleAssignment:{none:null},
-        requirements:[{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}}]});
+        expires:new Date(Date.now()+600000),requirements:[{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}}]});
       db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:parent._id}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
     const derivedUrl = new URL('/shared/' + childKey, shareUrl).href;
     const preview = await page.context().newPage();
@@ -1619,7 +1619,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     try {
       const gatedUrl = new URL('/shared/' + adminGate, shareUrl).href;
       const rust = await isolatedProcess(directory, 'rust');
-      const checkDenial = async (revoke, url = gatedUrl) => {
+      const checkDenial = async (revoke, url = gatedUrl, expectStillOpen = false) => {
         await gated.goto(url);
         const iframe = gated.locator('.shared-view:not([hidden]) iframe');
         await expect(iframe.contentFrame().getByRole('heading', {name:'Test App'})).toBeVisible();
@@ -1636,6 +1636,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         process.kill(rust, 'SIGSTOP');
         try {
           await mongo(directory, revoke);
+          if (expectStillOpen) assert.equal(await getStatus(), 200);
           await expect.poll(getStatus, {timeout:10000}).toBe(403);
         } finally { process.kill(rust, 'SIGCONT'); }
       };
@@ -1643,6 +1644,9 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:true}})`);
       await checkDenial(`db.users.updateOne({_id:${JSON.stringify(sourceAdmin)}},{$set:{isAdmin:false}})`);
       await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(sourceAdmin)}},{$set:{isAdmin:true}})`);
+      await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(validityParent)}},
+        {$set:{expiresIfUnused:new Date(Date.now()+3000)}})`, gatedUrl, true);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(validityParent)}},{$unset:{expiresIfUnused:1}})`);
       await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(validityParent)}},{$set:{revoked:true}})`);
       await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(validityParent)}},{$unset:{revoked:1}})`);
       await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(prerequisite)}},{$set:{revoked:true}})`);

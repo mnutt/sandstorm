@@ -175,12 +175,7 @@ impl ProofAttempt<'_> {
             let Some(tokens) = requirements.token_dependencies(row) else {
                 return Ok(false);
             };
-            if ["expires", "expiresIfUnused"]
-                .iter()
-                .any(|key| !matches!(row.get(*key), None | Some(Bson::Null)))
-            {
-                return Ok(false);
-            }
+            super::check_token_expiration(row)?;
             let Some(allowed) = granted_bits(row.get("roleAssignment"), roles, &bits) else {
                 return Ok(false);
             };
@@ -278,10 +273,9 @@ impl ProofAttempt<'_> {
                 "objectId":{"$exists":false},
                 "frontendRef":{"$exists":false},"trashed":{"$exists":false},
                 "suspended":{"$ne":true},"revoked":{"$ne":true},
-                "expires":null,"expiresIfUnused":null,
             })
             .projection(
-                doc! {"requirements":1,"parentToken":1,"roleAssignment":1,"grainId":1,"accountId":1,"owner.user.accountId":1},
+                doc! {"expires":1,"expiresIfUnused":1,"requirements":1,"parentToken":1,"roleAssignment":1,"grainId":1,"accountId":1,"owner.user.accountId":1},
             )
             .session(&mut *snapshot)
             .await

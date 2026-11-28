@@ -469,6 +469,17 @@ class ActiveToken {
   }
 }
 
+function tokenDeadline(token) {
+  let deadline = Infinity;
+  for (const date of [token.expires, token.expiresIfUnused]) {
+    if (date != null) {
+      if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return -Infinity;
+      deadline = Math.min(deadline, date.getTime());
+    }
+  }
+  return deadline;
+}
+
 class Context {
   // An ongoing permissions computation, including cached database state.
 
@@ -523,7 +534,7 @@ class Context {
 
     const isUiView = token.grainId && !token.objectId;
 
-    if (this.tokensById[token._id]) return;
+    if (this.tokensById[token._id] || tokenDeadline(token) <= Date.now()) return;
 
     this.tokensById[token._id] = token;
     if (isUiView && token.owner && token.owner.user) {
@@ -562,7 +573,7 @@ class Context {
     db.collections.apiTokens.find(query).forEach((token) => this.addToken(token));
   }
 
-  async addGrainsAsync(db, grainIds) {
+  async addGrainsAsync(db, grainIds, includeTokens = true) {
     check(db, SandstormDb);
     check(grainIds, [String]);
     if (grainIds.length == 0) return;
@@ -576,6 +587,8 @@ class Context {
       this.grains[grain._id] = grain;
     });
 
+    // The verification pass has already loaded the observed tokens.
+    if (!includeTokens) return;
     const query = { grainId: { $in: grainIds },
                     revoked: { $ne: true },
                     trashed: { $exists: false },
@@ -1363,6 +1376,52 @@ class CompoundObserveHandle {
   }
 }
 
+// Mongo observers report document changes, but a deadline can pass without a write.
+function observeProofTokens(cursor, handles, invalidate) {
+  const timers = new Map();
+  let stopped = false;
+  const stop = () => {
+    handles.stop();
+    invalidate();
+  };
+  function watchDeadline(token) {
+    if (stopped) return;
+    clearTimeout(timers.get(token._id));
+    timers.delete(token._id);
+    const deadline = tokenDeadline(token);
+    if (deadline === Infinity) return;
+    function schedule() {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        stop();
+      } else {
+        // Node timers take a signed 32-bit delay.
+        timers.set(token._id, setTimeout(schedule, Math.min(remaining, 0x7fffffff)));
+      }
+    }
+    schedule();
+  }
+  handles.push(() => {
+    stopped = true;
+    timers.forEach(timer => clearTimeout(timer));
+    timers.clear();
+  });
+  const observer = cursor.observe({
+    added: watchDeadline,
+    changed(token, old) {
+      if (token.trashed || !deepEqual(token.roleAssignment, old.roleAssignment) ||
+          !deepEqual(token.suspended, old.suspended) || !deepEqual(token.revoked, old.revoked)) {
+        stop();
+      } else if (tokenDeadline(token) !== tokenDeadline(old)) {
+        watchDeadline(token);
+      }
+    },
+    removed: stop,
+  });
+  handles.push(observer);
+  return observer;
+}
+
 function requiredAdminCursor(db, ids) {
   return (db.collections.users || Meteor.users).find(
       { _id: { $in: ids }, isAdmin: true }, { fields: { _id: 1 } });
@@ -1440,22 +1499,7 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
 
     if (onInvalidated) {
       observeHandle = new CompoundObserveHandle();
-      observeHandle.push(tokenCursor.observe({
-        changed(newApiToken, oldApiToken) {
-          if (newApiToken.trashed ||
-              !deepEqual(newApiToken.roleAssignment, oldApiToken.roleAssignment) ||
-              !deepEqual(newApiToken.suspended, oldApiToken.suspended) ||
-              !deepEqual(newApiToken.revoked, oldApiToken.revoked)) {
-            observeHandle.stop();
-            guardedOnInvalidated();
-          }
-        },
-
-        removed(oldApiToken) {
-          observeHandle.stop();
-          guardedOnInvalidated();
-        },
-      }));
+      observeProofTokens(tokenCursor, observeHandle, guardedOnInvalidated);
 
       const grainCursor = db.collections.grains.find({ _id: { $in: neededGrains } });
       observeHandle.push(grainCursor.observe({
@@ -1486,7 +1530,8 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
 
     resultPermissions = context.tryToProve(grainId, vertexId, firstPhasePermissions);
 
-    if (invalidated) resultPermissions = null;
+    if (invalidated || neededTokens.some(id => context.tokensById[id] &&
+        tokenDeadline(context.tokensById[id]) <= Date.now())) resultPermissions = null;
     if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
       // We've confirmed the permissions that we found the in the first phase. Done!
       break;
@@ -1556,22 +1601,7 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
 
     if (onInvalidated) {
       observeHandle = new CompoundObserveHandle();
-      observeHandle.push(tokenCursor.observe({
-        changed(newApiToken, oldApiToken) {
-          if (newApiToken.trashed ||
-              !deepEqual(newApiToken.roleAssignment, oldApiToken.roleAssignment) ||
-              !deepEqual(newApiToken.suspended, oldApiToken.suspended) ||
-              !deepEqual(newApiToken.revoked, oldApiToken.revoked)) {
-            observeHandle.stop();
-            guardedOnInvalidated();
-          }
-        },
-
-        removed(oldApiToken) {
-          observeHandle.stop();
-          guardedOnInvalidated();
-        },
-      }));
+      await observeProofTokens(tokenCursor, observeHandle, guardedOnInvalidated);
 
       const grainCursor = db.collections.grains.find({ _id: { $in: neededGrains } });
       observeHandle.push(grainCursor.observe({
@@ -1600,12 +1630,13 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
     }
     const tokens = await tokenCursor.fetchAsync();
     tokens.forEach((token) => context.addToken(token));
-    await context.addGrainsAsync(db, neededGrains.filter((id) => id !== "tokenValid"));
+    await context.addGrainsAsync(db, neededGrains.filter((id) => id !== "tokenValid"), false);
 
     resultPermissions = await context.tryToProveAsync(
         grainId, vertexId, firstPhasePermissions, undefined);
 
-    if (invalidated) resultPermissions = null;
+    if (invalidated || neededTokens.some(id => context.tokensById[id] &&
+        tokenDeadline(context.tokensById[id]) <= Date.now())) resultPermissions = null;
     if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
       break;
     }

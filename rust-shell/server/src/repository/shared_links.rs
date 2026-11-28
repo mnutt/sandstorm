@@ -29,6 +29,18 @@ struct SharedLink {
     guests_allowed: bool,
 }
 
+fn check_token_expiration(token: &Document) -> Result<(), Error> {
+    let now = DateTime::now();
+    for field in ["expires", "expiresIfUnused"] {
+        match token.get(field) {
+            None | Some(Bson::Null) => (),
+            Some(Bson::DateTime(expiry)) if *expiry > now => (),
+            _ => return Err(Error::SharedLinkUnavailable),
+        }
+    }
+    Ok(())
+}
+
 fn link_hash(webkey: &str) -> Result<String, Error> {
     if webkey.is_empty()
         || webkey.len() > 256
@@ -189,13 +201,11 @@ impl Repository {
             if token.contains_key("grainId")
                 && (token.get_str("grainId").map_or(true, str::is_empty)
                     || token.get_str("accountId").map_or(true, str::is_empty)
-                    || token.contains_key("trashed")
-                    || ["expires", "expiresIfUnused"]
-                        .iter()
-                        .any(|k| !matches!(token.get(*k), None | Some(Bson::Null))))
+                    || token.contains_key("trashed"))
             {
                 return Ok(false);
             }
+            check_token_expiration(&token)?;
             let Some(children) = requirements.token_dependencies(&token) else {
                 return Ok(false);
             };
@@ -288,15 +298,7 @@ impl Repository {
         let mut dependencies = Vec::new();
         let chain = self
             .read_link_chain(snapshot, hash, |token| {
-                let now = DateTime::now();
-                let unexpired = |key| match token.get(key) {
-                    None | Some(Bson::Null) => true,
-                    Some(Bson::DateTime(expiry)) => *expiry > now,
-                    _ => false,
-                };
-                if !unexpired("expires") || !unexpired("expiresIfUnused") {
-                    return Err(Error::SharedLinkUnavailable);
-                }
+                check_token_expiration(token)?;
                 let Some(tokens) = requirements.token_dependencies(token) else {
                     return Ok(false);
                 };

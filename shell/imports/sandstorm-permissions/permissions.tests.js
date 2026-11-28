@@ -828,6 +828,25 @@ describe("permissions", function() {
     await checkBoth([true], null);
   });
 
+  it("checks both expiration fields on a prerequisite without consuming it", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const dependency = await owner.shareToWebkey(grain, { allAccess: null });
+    const link = await owner.shareToWebkey(grain, { allAccess: null }, [{ tokenValid: dependency.hashedToken }]);
+    const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+    const future = new Date(Date.now() + 60000);
+    for (const [expires, expiresIfUnused, expected] of [
+      [future, future, [true, true, true]], [new Date(0), future, null], [future, new Date(0), null],
+    ]) {
+      await globalDb.collections.apiTokens.updateAsync(dependency.hashedToken, { $set: { expires, expiresIfUnused } });
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo);
+      chai.assert.deepEqual(result.permissions, expected);
+      const stored = await globalDb.collections.apiTokens.findOneAsync(dependency.hashedToken);
+      chai.assert.deepEqual(stored.expiresIfUnused, expiresIfUnused);
+    }
+  });
+
   it("tokenValid requirements", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);
