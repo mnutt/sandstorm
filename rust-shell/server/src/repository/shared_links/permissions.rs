@@ -47,8 +47,19 @@ impl Repository {
                 };
             }
             Principal::Account(account) => {
-                if !within_width || grain.get_bool("private").ok() != Some(true) {
+                if !within_width {
                     return Ok(false);
+                }
+                match grain.get("private") {
+                    // Legacy grains may predate the private flag. Every account
+                    // receives the default role on these grains.
+                    None | Some(Bson::Boolean(false)) => {
+                        return Ok(
+                            granted_bits(None, roles, &bits).is_some_and(|allowed| allowed == bits)
+                        );
+                    }
+                    Some(Bson::Boolean(true)) => (),
+                    _ => return Ok(false),
                 }
                 // Keep the Mongo cursor and ancestor traversal out of the common
                 // shared-session future, including sessions with no recipient checks.
@@ -92,7 +103,7 @@ impl Repository {
                 {
                     return Ok(false);
                 }
-                let Some(allowed) = granted_bits(grant, roles, &bits) else {
+                let Some(allowed) = granted_bits(grant.get("roleAssignment"), roles, &bits) else {
                     return Ok(false);
                 };
                 bits = allowed;
@@ -148,7 +159,7 @@ impl Repository {
             {
                 continue;
             }
-            let Some(mut allowed) = granted_bits(&row, roles, &bits) else {
+            let Some(mut allowed) = granted_bits(row.get("roleAssignment"), roles, &bits) else {
                 continue;
             };
             match row.get("parentToken") {
@@ -183,8 +194,11 @@ fn mask_bit(mask: Option<&Bson>, bit: usize) -> Option<bool> {
     }
 }
 
-fn granted_bits(grant: &Document, roles: &[Bson], bits: &HashSet<usize>) -> Option<HashSet<usize>> {
-    let assignment = grant.get("roleAssignment");
+fn granted_bits(
+    assignment: Option<&Bson>,
+    roles: &[Bson],
+    bits: &HashSet<usize>,
+) -> Option<HashSet<usize>> {
     let empty = Document::new();
     let role = match assignment {
         None | Some(Bson::Null) => &empty,
@@ -239,17 +253,20 @@ mod tests {
         ];
         let read = HashSet::from([0]);
         let write = HashSet::from([1]);
-        assert_eq!(granted_bits(&doc! {}, &roles, &read), Some(read.clone()));
-        assert_eq!(granted_bits(&doc! {}, &roles, &write), Some(HashSet::new()));
-        let modified = doc! {"roleAssignment":{"none":null,
-        "addPermissions":[false,true],"removePermissions":[false,true]}};
-        assert_eq!(granted_bits(&modified, &roles, &read), Some(read.clone()));
+        assert_eq!(granted_bits(None, &roles, &read), Some(read.clone()));
+        assert_eq!(granted_bits(None, &roles, &write), Some(HashSet::new()));
+        let modified = Bson::Document(doc! {"none":null,
+        "addPermissions":[false,true],"removePermissions":[false,true]});
         assert_eq!(
-            granted_bits(&modified, &roles, &write),
+            granted_bits(Some(&modified), &roles, &read),
+            Some(read.clone())
+        );
+        assert_eq!(
+            granted_bits(Some(&modified), &roles, &write),
             Some(HashSet::new())
         );
         assert_eq!(
-            granted_bits(&doc! {}, &[], &HashSet::new()),
+            granted_bits(None, &[], &HashSet::new()),
             Some(HashSet::new())
         );
     }
