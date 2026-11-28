@@ -1414,7 +1414,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         doc! {"parentToken":"grant-dependency"},
         doc! {"requirements":[{"userIsAdmin":"nobody"}]},
         doc! {"parentToken":"missing"},
-        doc! {"requirements":[{"permissionsHeld":{"grainId":"permission-source","accountId":"bob"}}]},
+        doc! {"requirements":[{"permissionsHeld":{"grainId":"permission-source","accountId":"bob","permissions":[false,true]}}]},
     ] {
         let previous = tokens
             .find_one_and_update(doc! {"_id":"grant-parent"}, doc! {"$set":change})
@@ -1427,6 +1427,57 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .await
             .unwrap();
     }
+    // The write grant depends on a token in another grain. That token asks for
+    // Bob's read permission, which his independent read grant can establish.
+    grains
+        .insert_one(
+            doc! {"_id":"nested-source","private":true,"userId":"nested-owner",
+            "cachedViewInfo":{"permissions":[{"name":"use"}]}},
+        )
+        .await
+        .unwrap();
+    tokens.insert_one(doc! {"_id":"nested-webkey","grainId":"nested-source","accountId":"nested-owner",
+        "forSharing":true,"owner":{"webkey":null},"roleAssignment":{"allAccess":null},
+        "requirements":[{"permissionsHeld":{"grainId":"permission-source","accountId":"bob","permissions":[true]}}]}).await.unwrap();
+    let previous = tokens.find_one_and_update(doc! {"_id":"grant-parent"}, doc! {"$push":{"requirements":{
+        "permissionsHeld":{"grainId":"nested-source","tokenId":"nested-webkey","permissions":[true]}
+    }}}).await.unwrap().unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            doc! {"_id":"nested-webkey"},
+            doc! {"$set":{"requirements.0.permissionsHeld.permissions":[false,true]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    tokens
+        .update_one(
+            doc! {"_id":"direct-read"},
+            doc! {"$unset":{"roleAssignment.removePermissions":1}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            doc! {"_id":"direct-read"},
+            doc! {"$set":{"roleAssignment.removePermissions":[false,true]}},
+        )
+        .await
+        .unwrap();
+    tokens
+        .replace_one(doc! {"_id":"grant-parent"}, previous)
+        .await
+        .unwrap();
+    tokens
+        .delete_one(doc! {"_id":"nested-webkey"})
+        .await
+        .unwrap();
+    grains
+        .delete_one(doc! {"_id":"nested-source"})
+        .await
+        .unwrap();
     // Bob's read and write grants converge at the same intermediary. Each
     // permission needs an owner-rooted path even when there is a cycle.
     tokens
@@ -1621,7 +1672,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         )
         .await
         .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
     tokens
         .update_one(
             rights_root,

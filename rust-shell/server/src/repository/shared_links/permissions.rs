@@ -1,9 +1,9 @@
 //! Permission proofs rooted in the grain owner’s sharing grants.
 use super::{at, storage_error, Bson, Document, Error, HashSet, LinkRequirements, Repository};
 use mongodb::{bson::doc, ClientSession};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-#[derive(Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) enum Principal {
     Account(String),
     Token(String),
@@ -14,6 +14,19 @@ enum Grant<'a> {
     Recipient(&'a Document),
 }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct PermissionRequirement {
+    grain: String,
+    principal: Principal,
+    bits: BTreeSet<usize>,
+}
+
+struct ProofAttempt<'a> {
+    repo: &'a Repository,
+    proven: &'a HashSet<PermissionRequirement>,
+    missing: HashSet<PermissionRequirement>,
+}
+
 impl Repository {
     pub(super) async fn check_permissions_held(
         &self,
@@ -22,7 +35,68 @@ impl Repository {
         principal: Principal,
         bits: HashSet<usize>,
     ) -> Result<bool, Error> {
-        let grain = self
+        let root = PermissionRequirement {
+            grain: grain_id.to_owned(),
+            principal,
+            bits: bits.into_iter().collect(),
+        };
+        // A condition can recur through another grain or token. Only successful
+        // independent proofs wake their dependents; an ungrounded cycle goes idle.
+        let mut proven = HashSet::new();
+        let mut dependents =
+            HashMap::<PermissionRequirement, HashSet<PermissionRequirement>>::new();
+        let mut pending = vec![root.clone()];
+        dependents.insert(root.clone(), HashSet::new());
+        while let Some(request) = pending.pop() {
+            if proven.contains(&request) {
+                continue;
+            }
+            let mut attempt = ProofAttempt {
+                repo: self,
+                proven: &proven,
+                missing: HashSet::new(),
+            };
+            match Box::pin(attempt.evaluate(
+                snapshot,
+                &request.grain,
+                request.principal.clone(),
+                request.bits.iter().copied().collect(),
+            ))
+            .await
+            {
+                Ok(true) => {
+                    if request == root {
+                        return Ok(true);
+                    }
+                    pending.extend(dependents.remove(&request).unwrap_or_default());
+                    proven.insert(request);
+                }
+                Ok(false) => {
+                    for required in attempt.missing {
+                        let waiting = dependents.entry(required.clone()).or_insert_with(|| {
+                            pending.push(required);
+                            HashSet::new()
+                        });
+                        waiting.insert(request.clone());
+                    }
+                }
+                Err(Error::SharedLinkUnavailable) if request != root => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+}
+
+impl ProofAttempt<'_> {
+    async fn evaluate(
+        &mut self,
+        snapshot: &mut ClientSession,
+        grain_id: &str,
+        principal: Principal,
+        bits: HashSet<usize>,
+    ) -> Result<bool, Error> {
+        let grain = self.repo
             .db
             .collection::<Document>("grains")
             .find_one(doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$ne":true}})
@@ -88,7 +162,7 @@ impl Repository {
     // Intersect the role on every ancestor. Even an empty requested mask needs
     // an intact path to the owner to prove basic access.
     async fn grant_permission_bits(
-        &self,
+        &mut self,
         snapshot: &mut ClientSession,
         grain_id: &str,
         grant: Grant<'_>,
@@ -101,10 +175,9 @@ impl Repository {
             let Some(tokens) = requirements.token_dependencies(row) else {
                 return Ok(false);
             };
-            if !requirements.permissions.is_empty()
-                || ["expires", "expiresIfUnused"]
-                    .iter()
-                    .any(|key| !matches!(row.get(*key), None | Some(Bson::Null)))
+            if ["expires", "expiresIfUnused"]
+                .iter()
+                .any(|key| !matches!(row.get(*key), None | Some(Bson::Null)))
             {
                 return Ok(false);
             }
@@ -133,7 +206,8 @@ impl Repository {
             }
         };
         let issuer = if let Some(id) = parent {
-            let Some((source_grain, sharer)) = self.read_link_chain(snapshot, id, accept).await?
+            let Some((source_grain, sharer)) =
+                self.repo.read_link_chain(snapshot, id, accept).await?
             else {
                 return Ok(None);
             };
@@ -150,22 +224,33 @@ impl Repository {
         if issuer.is_empty() {
             return Ok(None);
         }
-        // Dependencies may introduce more admin checks. A nested permissionsHeld
-        // condition needs the full graph evaluator to resolve interdependent grants.
         if !self
+            .repo
             .check_token_dependencies(snapshot, dependencies, &mut requirements)
             .await?
-            || !requirements.permissions.is_empty()
         {
             return Ok(None);
         }
-        self.check_link_admins(snapshot, requirements.admins)
+        self.repo
+            .check_link_admins(snapshot, requirements.admins)
             .await?;
-        Ok(Some((issuer, bits)))
+        let mut ready = true;
+        for ((grain, principal), bits) in requirements.permissions {
+            let required = PermissionRequirement {
+                grain,
+                principal,
+                bits: bits.into_iter().collect(),
+            };
+            if !self.proven.contains(&required) {
+                self.missing.insert(required);
+                ready = false;
+            }
+        }
+        Ok(ready.then_some((issuer, bits)))
     }
 
     async fn recipient_grants_cover(
-        &self,
+        &mut self,
         snapshot: &mut ClientSession,
         grain_id: &str,
         owner: &str,
@@ -185,7 +270,7 @@ impl Repository {
             if needed.is_empty() && !(basic_access && first_visit) {
                 continue;
             }
-            let mut grants = self
+            let mut grants = self.repo
             .db
             .collection::<Document>("apiTokens")
             .find(doc! {
