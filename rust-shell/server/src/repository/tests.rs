@@ -346,12 +346,10 @@ async fn native_reads_and_session_revocation_without_meteor() {
         doc!{"_id":"access-orphan","grainId":"owned","parentToken":"access-revoked","forSharing":true},
     ]).await.unwrap();
     assert!(matches!(
-        repo.create_owner_share(&cookie, &issued, "invalid", "1")
-            .await,
+        Box::pin(repo.create_share(&cookie, &issued, "invalid", "1")).await,
         Err(Error::Invalid(_))
     ));
-    let secret = repo
-        .create_owner_share(&cookie, &issued, "  Created natively  ", "0")
+    let secret = Box::pin(repo.create_share(&cookie, &issued, "  Created natively  ", "0"))
         .await
         .unwrap();
     let record = tokens
@@ -1018,7 +1016,9 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .delete_one(doc! {"_id":token_hash(&secret)})
         .await
         .unwrap();
-    let state = repo.owner_sharing_state(&issued).await.unwrap();
+    let state = Box::pin(repo.sharing_state(&cookie, &issued))
+        .await
+        .unwrap();
     assert_eq!(state["defaultRole"], "0");
     assert_eq!(state["roles"][0]["title"], "Writer");
     let grants = state["grants"].as_array().unwrap();
@@ -1060,14 +1060,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ] {
         assert!(
             matches!(
-                repo.update_owner_share(&cookie, &issued, id, GrantChange::Revoke)
-                    .await,
+                Box::pin(repo.update_share(&cookie, &issued, id, GrantChange::Revoke)).await,
                 Err(Error::GrantNotEditable)
             ),
             "{id}"
         );
     }
-    repo.update_owner_share(&cookie, &issued, "access-direct", GrantChange::Revoke)
+    Box::pin(repo.update_share(&cookie, &issued, "access-direct", GrantChange::Revoke))
         .await
         .unwrap();
     assert!(tokens
@@ -1087,7 +1086,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
-    repo.update_owner_share(
+    Box::pin(repo.update_share(
         &cookie,
         &issued,
         "access-root",
@@ -1095,7 +1094,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             label: "  New label ",
             role: None,
         },
-    )
+    ))
     .await
     .unwrap();
     let edited = tokens
@@ -1108,7 +1107,9 @@ async fn native_reads_and_session_revocation_without_meteor() {
         edited.get_document("roleAssignment").unwrap(),
         &doc! {"addPermissions":[true]}
     );
-    let public = repo.owner_sharing_state(&issued).await.unwrap();
+    let public = Box::pin(repo.sharing_state(&cookie, &issued))
+        .await
+        .unwrap();
     assert_eq!(public["grants"].as_array().unwrap().len(), 1);
     assert_eq!(public["grants"][0]["id"], "access-root");
     tokens
@@ -1137,11 +1138,12 @@ async fn native_reads_and_session_revocation_without_meteor() {
         1
     );
     assert!(matches!(
-        repo.create_owner_share(&cookie, &issued, "closed", "all")
-            .await,
+        Box::pin(repo.create_share(&cookie, &issued, "closed", "all")).await,
         Err(Error::GrainUnavailable)
     ));
-    assert!(repo.owner_sharing_state(&issued).await.is_err());
+    assert!(Box::pin(repo.sharing_state(&cookie, &issued))
+        .await
+        .is_err());
     tokio::time::timeout(
         Duration::from_secs(2),
         repo.owner_revoked(&issued, launch.expires),
@@ -1171,7 +1173,24 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert!(!recipient.lease.starts_with("ro-"));
     assert_eq!(recipient.title, "Personal title");
     assert_eq!(recipient.owner_title, "New owner title");
-    assert!(repo.owner_sharing_state(&recipient.lease).await.is_err());
+    let state = Box::pin(repo.sharing_state(&cookie, &recipient.lease))
+        .await
+        .unwrap();
+    assert_eq!(state["owner"], false);
+    assert_eq!(state["grants"].as_array().unwrap().len(), 0);
+    assert!(matches!(
+        Box::pin(repo.update_share(&cookie, &recipient.lease, "share1", GrantChange::Revoke)).await,
+        Err(Error::GrantNotEditable)
+    ));
+    let downstream = Box::pin(repo.create_share(&cookie, &recipient.lease, "Downstream", "all"))
+        .await
+        .unwrap();
+    let downstream_id = token_hash(&downstream);
+    let state = Box::pin(repo.sharing_state(&cookie, &recipient.lease))
+        .await
+        .unwrap();
+    assert_eq!(state["grants"][0]["id"], downstream_id);
+    assert_eq!(state["grants"][0]["editable"], true);
     repo.keep_recipient_session(&cookie, &recipient.lease, "shared")
         .await
         .unwrap();
@@ -1184,6 +1203,16 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     other_link.insert("_id", hash(&other_cookie));
     links.insert_one(other_link).await.unwrap();
+    assert!(
+        Box::pin(repo.sharing_state(&other_cookie, &recipient.lease))
+            .await
+            .is_err()
+    );
+    assert!(
+        Box::pin(repo.create_share(&other_cookie, &recipient.lease, "Wrong login", "all"))
+            .await
+            .is_err()
+    );
     assert!(repo
         .keep_recipient_session(&other_cookie, &recipient.lease, "shared")
         .await
@@ -1211,6 +1240,22 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .keep_recipient_session(&cookie, &recipient.lease, "shared")
         .await
         .is_err());
+    assert!(Box::pin(repo.sharing_state(&cookie, &recipient.lease))
+        .await
+        .is_err());
+    assert!(Box::pin(repo.update_share(
+        &cookie,
+        &recipient.lease,
+        &downstream_id,
+        GrantChange::Revoke
+    ))
+    .await
+    .is_err());
+    assert!(repo
+        .inspect_shared_link(&downstream)
+        .await
+        .unwrap()
+        .is_none());
     assert!(repo
         .issue_account_session(&cookie, "shared", &session.origin)
         .await

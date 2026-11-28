@@ -150,7 +150,7 @@ impl Repository {
         })
     }
 
-    async fn recipient_grain_entry(
+    pub(super) async fn recipient_grain_entry(
         &self,
         tx: &mut mongodb::ClientSession,
         grain: &str,

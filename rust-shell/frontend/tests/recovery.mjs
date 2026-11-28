@@ -1361,10 +1361,10 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   } finally { process.kill(pid, 'SIGCONT'); }
 }
 
-// Open a fresh browser lease only after the old supervisor has exited. The
-// init redirect alone succeeds even when no process can serve the grain.
-async function recipientListOpen(directory, browser, grainId) {
+// Alice owns the grain. Bob manages downstream shares while Meteor is paused.
+async function recipientListOpen(directory, browser, grainId, alice) {
   const context = await browser.newContext({ignoreHTTPSErrors:true});
+  const carol = await browser.newContext({ignoreHTTPSErrors:true});
   const grant = randomBytes(32).toString('hex');
   const identity = randomBytes(32).toString('hex');
   try {
@@ -1378,11 +1378,11 @@ async function recipientListOpen(directory, browser, grainId) {
     await mongo(directory, `const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
       if (!grain.private || grain.userId === ${JSON.stringify(recipient)}) throw new Error('Expected private grain owned by another account');
       db.apiTokens.insertOne({_id:${JSON.stringify(grant)},grainId:grain._id,accountId:grain.userId,created:new Date(),
-        roleAssignment:{none:null},owner:{user:{accountId:${JSON.stringify(recipient)},identityId:${JSON.stringify(identity)},
+        petname:'Access for Bob',roleAssignment:{allAccess:null},owner:{user:{accountId:${JSON.stringify(recipient)},identityId:${JSON.stringify(identity)},
         title:'Recipient list test',denormalizedGrainMetadata:{appId:grain.appId,appTitle:{defaultText:'Test App'}}}}})`);
     const page = await context.newPage();
     const meteor = await isolatedProcess(directory);
-    let sessionId;
+    let sessionId, shareUrl;
     process.kill(meteor,'SIGSTOP');
     try {
       await page.goto(origin + '/grains');
@@ -1403,20 +1403,74 @@ async function recipientListOpen(directory, browser, grainId) {
       assert.equal(initial.hashedToken, undefined);
       await expect.poll(async () => (await row())?.expires, {timeout:20000})
         .toBeGreaterThan(initial.expires);
+      await page.getByRole('button',{name:'Share',exact:true}).click();
+      const dialog = page.getByRole('dialog',{name:'Sharing'});
+      const create = async label => {
+        await dialog.getByRole('tab',{name:'Create link'}).click();
+        await dialog.getByLabel('Link label').fill(label);
+        await dialog.getByRole('button',{name:'Create link'}).click();
+        return dialog.getByLabel('New sharing link',{exact:true}).inputValue();
+      };
+      const disposable = await create('Temporary link');
+      await dialog.getByRole('tab',{name:'Who has access'}).click();
+      const temporary = dialog.getByRole('row').filter({hasText:'Temporary link'});
+      await temporary.getByRole('button',{name:'Revoke'}).click();
+      await dialog.getByRole('button',{name:'Confirm revoke'}).click();
+      await expect(temporary).toHaveCount(0);
+      shareUrl = await create('For Carol');
+      assert.notEqual(shareUrl, disposable);
+      await dialog.getByRole('tab',{name:'Who has access'}).click();
+      await expect(dialog.getByText('Access for Bob')).toHaveCount(0);
+      await dialog.getByRole('row').filter({hasText:'For Carol'}).getByRole('button',{name:'Edit'}).click();
+      await dialog.getByLabel('Edit label').fill('Carol’s link');
+      await dialog.getByLabel('Edit permissions').selectOption('all');
+      await dialog.getByRole('button',{name:'Save changes'}).click();
+      await expect(dialog.getByRole('row').filter({hasText:'Carol’s link'})).toContainText('All permissions from sharer');
+      await dialog.getByRole('button',{name:'Done'}).click();
     } finally {
       process.kill(meteor,'SIGCONT');
     }
     await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
-    await page.getByRole('button',{name:'Who has access',exact:true}).click();
-    await expect(page.getByRole('table',{name:'Current access'})).toBeVisible();
-    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(grant)}},{$set:{revoked:true}})`);
+    await carol.request.get(origin + '/auth/options');
+    const login = await carol.request.post(origin + '/auth/native',{
+      headers:{Origin:origin}, data:{operation:'dev',data:{name:'Carol'}},
+    });
+    assert.equal(login.status(),200);
+    const viewer = await carol.newPage();
+    const openAsCarol = async () => {
+      await viewer.goto(shareUrl);
+      await viewer.getByRole('button',{name:/Open as Carol/}).click();
+      await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
+      const frame = viewer.frames().find(f => f.url().startsWith('https://ui-'));
+      return frame.evaluate(async () => (await doGet('/editing-permission')).responseText);
+    };
+    assert.equal(await openAsCarol(),'editor');
+    await alice.goto(origin + '/grain/' + grainId);
+    await alice.getByRole('button',{name:'Who has access',exact:true}).click();
+    const access = alice.getByRole('dialog',{name:'Sharing'});
+    const upstream = access.getByRole('row').filter({hasText:'Access for Bob'});
+    await upstream.getByRole('button',{name:'Edit'}).click();
+    await access.getByLabel('Edit permissions').selectOption('none');
+    await access.getByRole('button',{name:'Save changes'}).click();
+    await expect(upstream.getByText('App default',{exact:true})).toBeVisible();
+    await viewer.goto('about:blank');
+    assert.equal(await openAsCarol(),'viewer');
+    await upstream.getByRole('button',{name:'Revoke'}).click();
+    await access.getByRole('button',{name:'Confirm revoke'}).click();
+    await expect(upstream).toHaveCount(0);
+    await access.getByRole('button',{name:'Done'}).click();
+    await viewer.reload();
+    await expect(viewer.locator('.shared-message [role=alert]')).toBeVisible();
     await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(sessionId)}})`), {timeout:20000}).toBe(0);
   } finally {
+    await carol.close();
     await context.close();
     await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(grant)}})`);
   }
 }
 
+// Open a fresh browser lease only after the old supervisor has exited. The
+// init redirect alone succeeds even when no process can serve the grain.
 async function coldOwnerOpen(directory, page, grainId, testReferral) {
   await page.goto(origin + '/grain/' + grainId);
   const iframe = page.locator('.frame-stage iframe');
@@ -1823,8 +1877,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     await coldOwnerOpen(directory, page, grainId, testReferral);
     console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
-    await recipientListOpen(directory, browser, grainId);
-    console.log('Verified native recipient open and renewal with Meteor paused, app access, and revocation');
+    await recipientListOpen(directory, browser, grainId, page);
+    console.log('Verified native recipient sessions and sharing with Meteor paused, downstream app permissions and revocation');
     if (testReferral || process.env.RUST_RECOVERY_CASE === 'cold-owner-open') return;
     const cookie=()=>context.cookies().then(cookies=>cookies.find(c=>c.name==='__Host-sandstorm-rust-session')?.value);
     const login=await cookie();assert.ok(login);
