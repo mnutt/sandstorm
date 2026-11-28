@@ -474,7 +474,7 @@ class Context {
 
   constructor() {
     this.grains = {};            // Map from grain ID to entry in Grains table.
-    this.adminUsers = {};        // Set of account IDs for admins.
+    this.adminUsers = new Set();
     this.tokensById = {};        // Map from token ID to token.
     this.tokensByRecipient = {}; // Map from grain ID and account ID to token array.
 
@@ -506,7 +506,8 @@ class Context {
   }
 
   reset() {
-    // Resets all state except this.grains and this.adminUsers.
+    // Admin membership is re-read for the verification pass.
+    this.adminUsers.clear();
     this.tokensById = {};
     this.tokensByRecipient = {};
     this.unmetRequirements = new RequirementSet();
@@ -765,7 +766,7 @@ class Context {
   }
 
   resolveAdminRequirement(accountId) {
-    if (!this.adminUsers[accountId]) return false;
+    if (!this.adminUsers.has(accountId)) return false;
     const variable = this.getUserIsAdminVariable(accountId);
     if (variable.value) return false;
 
@@ -933,10 +934,10 @@ class Context {
         }
       } else if (req.userIsAdmin) {
         let accountId = req.userIsAdmin;
-        if (!(accountId in this.adminUsers) && db) {
+        if (!this.adminUsers.has(accountId) && db) {
           const usersCollection = (db.collections && db.collections.users) || Meteor.users;
           usersCollection.find({ isAdmin: true }).forEach((user) => {
-            this.adminUsers[user._id] = true;
+            this.adminUsers.add(user._id);
           });
         }
 
@@ -1000,11 +1001,11 @@ class Context {
         }
       } else if (req.userIsAdmin) {
         const accountId = req.userIsAdmin;
-        if (!(accountId in this.adminUsers) && db) {
+        if (!this.adminUsers.has(accountId) && db) {
           const usersCollection = (db.collections && db.collections.users) || Meteor.users;
           const admins = await usersCollection.find({ isAdmin: true }).fetchAsync();
           admins.forEach((user) => {
-            this.adminUsers[user._id] = true;
+            this.adminUsers.add(user._id);
           });
         }
 
@@ -1104,6 +1105,7 @@ class Context {
     }
 
     const neededTokens = {}; // TokenId -> bool
+    const adminIds = new Set();
 
     forEachPermission(this.getPermissions(grainId, vertexId).array, (permissionId) => {
       pushVertex(grainId, vertexId, permissionId);
@@ -1133,6 +1135,8 @@ class Context {
                 forEachPermission(held.permissions || [], (permissionId) => {
                   pushVertex(requirement.permissionsHeld.grainId, reqVertexId, permissionId);
                 });
+              } else if (requirement.userIsAdmin) {
+                adminIds.add(requirement.userIsAdmin);
               } else if (requirement.tokenValid) {
                 pushVertex("tokenValid", "t:" + requirement.tokenValid, "canAccess");
               }
@@ -1142,7 +1146,7 @@ class Context {
       }
     }
 
-    return { tokenIds: Object.keys(neededTokens), grainIds: Object.keys(visited) };
+    return { tokenIds: Object.keys(neededTokens), grainIds: Object.keys(visited), adminIds: [...adminIds] };
   }
 }
 
@@ -1353,6 +1357,11 @@ class CompoundObserveHandle {
   }
 }
 
+function requiredAdminCursor(db, ids) {
+  return (db.collections.users || Meteor.users).find(
+      { _id: { $in: ids }, isAdmin: true }, { fields: { _id: 1 } });
+}
+
 SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvalidated) {
   // Computes the set of permissions received by `vertex`. Returns an object with a
   // `permissions` field containing the computed permissions. If the field is null then
@@ -1397,7 +1406,7 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
     const allPermissions = PermissionSet.fromRoleAssignment({ allAccess: null }, viewInfo);
     const firstPhasePermissions = context.tryToProve(grainId, vertexId, allPermissions, db);
 
-    if (!firstPhasePermissions) break; // No permissions; give up now.
+    if (!firstPhasePermissions) { resultPermissions = null; break; } // No permissions; give up now.
 
     const needed = context.getResponsibleTokens(grainId, vertexId);
     const neededTokens = needed.tokenIds;
@@ -1460,13 +1469,18 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
       }));
     }
 
+    if (needed.adminIds.length) {
+      const admins = requiredAdminCursor(db, needed.adminIds);
+      if (onInvalidated) {
+        observeHandle.push(admins.observeChanges({ removed: guardedOnInvalidated }));
+      }
+      admins.forEach(user => context.adminUsers.add(user._id));
+    }
     context.addTokensFromCursor(tokenCursor);
-
-    // TODO(someday): Also account for accounts losing admin privileges. Currently we do not call
-    //   `onInvalided()` on such events. We would need to set up more cursor observers.
 
     resultPermissions = context.tryToProve(grainId, vertexId, firstPhasePermissions);
 
+    if (invalidated) resultPermissions = null;
     if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
       // We've confirmed the permissions that we found the in the first phase. Done!
       break;
@@ -1510,7 +1524,7 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
     const allPermissions = PermissionSet.fromRoleAssignment({ allAccess: null }, viewInfo);
     const firstPhasePermissions = await context.tryToProveAsync(grainId, vertexId, allPermissions, db);
 
-    if (!firstPhasePermissions) break;
+    if (!firstPhasePermissions) { resultPermissions = null; break; }
 
     const needed = context.getResponsibleTokens(grainId, vertexId);
     const neededTokens = needed.tokenIds;
@@ -1571,6 +1585,13 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
       }));
     }
 
+    if (needed.adminIds.length) {
+      const admins = requiredAdminCursor(db, needed.adminIds);
+      if (onInvalidated) {
+        observeHandle.push(await admins.observeChangesAsync({ removed: guardedOnInvalidated }));
+      }
+      (await admins.fetchAsync()).forEach(user => context.adminUsers.add(user._id));
+    }
     const tokens = await tokenCursor.fetchAsync();
     tokens.forEach((token) => context.addToken(token));
     await context.addGrainsAsync(db, neededGrains.filter((id) => id !== "tokenValid"));
@@ -1578,6 +1599,7 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
     resultPermissions = await context.tryToProveAsync(
         grainId, vertexId, firstPhasePermissions, undefined);
 
+    if (invalidated) resultPermissions = null;
     if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
       break;
     }
