@@ -131,7 +131,7 @@ impl Repository {
             .find_one(doc! {"_id":id})
             .projection(doc! {
                 "grainId":1, "accountId":1, "owner":1, "forSharing":1, "revoked":1,
-                "trashed":1, "suspended":1, "objectId":1, "frontendRef":1, "parentToken":1,
+                "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "frontendRef":1, "parentToken":1,
                 "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
             })
             .session(snapshot)
@@ -195,13 +195,24 @@ impl Repository {
             }
             // A validity requirement checks this token and its parents. Using
             // the same token as a permission grant is a separate proof.
-            if token.contains_key("objectId") {
-                return Ok(false);
+            let object_type = token.get_str("objectType").unwrap_or("");
+            if token.contains_key("trashed") {
+                return Err(Error::SharedLinkUnavailable);
             }
-            if token.contains_key("grainId")
+            if object_type != "missing" {
+                // Core.makeToken stores a supervisor object ID and the issuing
+                // grain, without an account ID. Only the BSON type is projected.
+                if object_type != "object"
+                    || token.get_str("grainId").map_or(true, str::is_empty)
+                    || ["accountId", "parentToken", "frontendRef"]
+                        .iter()
+                        .any(|key| token.contains_key(*key))
+                {
+                    return Ok(false);
+                }
+            } else if token.contains_key("grainId")
                 && (token.get_str("grainId").map_or(true, str::is_empty)
-                    || token.get_str("accountId").map_or(true, str::is_empty)
-                    || token.contains_key("trashed"))
+                    || token.get_str("accountId").map_or(true, str::is_empty))
             {
                 return Ok(false);
             }
@@ -265,7 +276,7 @@ impl Repository {
             if truth(token.get("revoked"))
                 || truth(token.get("suspended"))
                 || token.contains_key("trashed")
-                || token.contains_key("objectId")
+                || token.get_str("objectType").ok() != Some("missing")
                 || truth(token.get("frontendRef"))
             {
                 return Err(Error::SharedLinkUnavailable);

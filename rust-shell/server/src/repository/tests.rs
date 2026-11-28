@@ -840,8 +840,41 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await
             .unwrap();
     }
+    tokens.insert_many([
+        doc! {"_id":"object-child","parentToken":"object-root","owner":{"grain":{"grainId":"owned"}}},
+        doc! {"_id":"object-root","grainId":"owned","objectId":{"wakeLockNotification":1},"owner":{"grain":{"grainId":"owned"}}},
+    ]).await.unwrap();
     tokens
-        .delete_many(doc! {"_id":{"$in":["another-token","nested-token","dependency-root","valid-grain-root"]}})
+        .update_one(
+            doc! {"_id":"valid-grain-root"},
+            doc! {"$set":{"requirements":[{"tokenValid":"object-child"}]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [
+        doc! {"revoked":true},
+        doc! {"suspended":true},
+        doc! {"trashed":now},
+        doc! {"expires":now},
+        doc! {"requirements":[{"tokenValid":"object-child"}]},
+    ] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"object-root"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            renew_gated().await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        tokens
+            .replace_one(doc! {"_id":"object-root"}, previous)
+            .await
+            .unwrap();
+    }
+    tokens
+        .delete_many(doc! {"_id":{"$in":["another-token","nested-token","dependency-root","valid-grain-root","object-root","object-child"]}})
         .await
         .unwrap();
     guest_repo
