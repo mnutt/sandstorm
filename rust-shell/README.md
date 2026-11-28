@@ -659,7 +659,9 @@ permissions are checked independently when the same token serves both roles.
 Rust checks both `expires` and `expiresIfUnused` on grants and token
 dependencies without consuming the link. The gateway watches the tokens in an
 active proof and invalidates it when a deadline passes, even without a database
-write. Object-capability dependencies still use Meteor.
+write. An object capability can satisfy `tokenValid`, including through a saved child.
+The gateway observes its validity metadata for revocation and expiration. Only
+UiView grants contribute grain permissions.
 Previewing preserves unused-link expiration.
 For a recipient-issued link, Rust proves the issuing account still has basic
 access, using the same account-grant evaluator. The session uses the sharer’s

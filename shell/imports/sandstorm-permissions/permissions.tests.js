@@ -847,6 +847,29 @@ describe("permissions", function() {
     }
   });
 
+  it("uses an object capability as a validity prerequisite without granting grain access", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const object = Crypto.randomBytes(20).toString("base64");
+    const child = Crypto.randomBytes(20).toString("base64");
+    await globalDb.collections.apiTokens.insertAsync({ _id: object, grainId: grain.id,
+      objectId: { wakeLockNotification: 1 }, owner: { grain: { grainId: grain.id } } });
+    await globalDb.collections.apiTokens.insertAsync({ _id: child, parentToken: object });
+    const valid = await owner.shareToWebkey(grain, { allAccess: null }, [{ tokenValid: child }]);
+    const gated = await owner.shareToWebkey(grain, { allAccess: null }, [
+      { tokenValid: child }, { permissionsHeld: { grainId: grain.id, tokenId: object } },
+    ]);
+    const check = async (link, expected) => {
+      const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      chai.assert.deepEqual((await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo)).permissions, expected);
+    };
+    await check(valid, [true, true, true]);
+    await check(gated, null);
+    await globalDb.collections.apiTokens.removeAsync(object);
+    await check(valid, null);
+  });
+
   it("tokenValid requirements", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);
