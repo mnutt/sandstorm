@@ -428,7 +428,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await,
         Err(Error::SharedLinkUnavailable)
     ));
-    assert!(renew().await.unwrap());
+    assert_eq!(renew().await.unwrap(), GuestRenewal::Renewed);
     let renewed = sessions
         .find_one(doc! {"_id":&guest.lease})
         .await
@@ -448,7 +448,24 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .insert_one(doc! {"_id":"quotaEnabled","value":true})
         .await
         .unwrap();
-    assert!(!renew().await.unwrap());
+    assert_eq!(
+        renew().await.unwrap(),
+        GuestRenewal::RefreshStorage("alice".into())
+    );
+    guest_repo
+        .record_storage_usage("alice", 9_000_000_000)
+        .await
+        .unwrap();
+    let users = collection("users");
+    assert!(users
+        .find_one(doc! {"_id":"alice","storageUsage":9_000_000_000i64})
+        .await
+        .unwrap()
+        .is_some());
+    users
+        .update_one(doc! {"_id":"alice"}, doc! {"$unset":{"storageUsage":1}})
+        .await
+        .unwrap();
     settings
         .delete_one(doc! {"_id":"quotaEnabled"})
         .await

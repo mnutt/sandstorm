@@ -637,8 +637,11 @@ and links with membrane requirements still use Meteor’s permission evaluator.
 For anonymous opens of these owner-issued links, Rust checks the link chain and
 guest policy and inserts a webkey-bound session in one Mongo transaction. The
 gateway independently checks the link before serving app content. Rust renews the anonymous lease and records grain activity after checking the
-link chain and guest policy again. Quota-enabled renewals use Meteor to refresh
-the owner’s storage usage. Meteor also handles identity-revealing opens, graphs
+link chain and guest policy again. Quota-enabled renewals query the C++ backend for the owner’s storage usage
+in the background. Concurrent refreshes for the same owner share one query.
+The single-machine backend reports storage measurement as unimplemented, so
+Rust preserves the stored value and skips further queries until restart.
+Meteor still handles identity-revealing opens, graphs
 that require its permission evaluator, and opens that award referral credit.
 
 `GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On an owner

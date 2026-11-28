@@ -25,6 +25,7 @@ struct LinkInfo {
 pub struct SharedShell {
     bridge: Bridge,
     repository: Option<std::sync::Arc<crate::repository::Repository>>,
+    storage_usage: Option<Rc<crate::storage_usage::StorageUsage>>,
     account: Option<Session>,
     key: String,
     origin: String,
@@ -76,6 +77,7 @@ impl SharedShell {
     pub fn new(
         bridge: Bridge,
         repository: Option<std::sync::Arc<crate::repository::Repository>>,
+        storage_usage: Option<Rc<crate::storage_usage::StorageUsage>>,
         account: Option<Session>,
         origin: String,
     ) -> capnp::Result<Self> {
@@ -85,6 +87,7 @@ impl SharedShell {
         Ok(Self {
             bridge,
             origin,
+            storage_usage,
             repository,
             account,
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
@@ -208,11 +211,19 @@ impl SharedShell {
     async fn renew(&self) -> Result<(), crate::application_error::Error> {
         let input = match (self.repository.as_ref(), self.session_row.get()) {
             (Some(repo), Some(row)) if row.native_guest => {
-                if repo
+                use crate::repository::GuestRenewal;
+                match repo
                     .try_renew_guest_session(&row.id, &self.key, &row.webkey_hash)
                     .await?
                 {
-                    return Ok(());
+                    GuestRenewal::Renewed => return Ok(()),
+                    GuestRenewal::RefreshStorage(owner) => {
+                        if let Some(storage) = &self.storage_usage {
+                            storage.refresh(owner);
+                            return Ok(());
+                        }
+                    }
+                    GuestRenewal::RequiresBridge => {}
                 }
                 json!({"guestSession":row.id})
             }

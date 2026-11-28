@@ -7,7 +7,15 @@ use super::{
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use std::collections::HashSet;
 
+#[derive(Debug, PartialEq)]
+pub enum GuestRenewal {
+    RequiresBridge,
+    Renewed,
+    RefreshStorage(String),
+}
+
 struct OwnerLink {
+    owner: String,
     grain_id: String,
     title: String,
     package_id: String,
@@ -144,6 +152,7 @@ impl Repository {
             .map_err(storage_error("shared_links.guests"))?;
         let guests_allowed = !truth(setting.as_ref().and_then(|s| at(s, "value.disallowGuests")));
         Ok(Some(OwnerLink {
+            owner: owner.to_owned(),
             grain_id,
             title: grain.get_str("title").unwrap_or("Shared grain").into(),
             package_id: grain.get_str("packageId").unwrap_or_default().into(),
@@ -151,13 +160,12 @@ impl Repository {
         }))
     }
 
-    /// Returns false when the full graph evaluator or quota accounting is needed.
     pub async fn try_renew_guest_session(
         &self,
         id: &str,
         scope: &str,
         hash: &str,
-    ) -> Result<bool, Error> {
+    ) -> Result<GuestRenewal, Error> {
         let mut snapshot = self
             .db
             .client()
@@ -166,21 +174,17 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.snapshot"))?;
         let Some(link) = self.owner_link(&mut snapshot, hash).await? else {
-            return Ok(false);
+            return Ok(GuestRenewal::RequiresBridge);
         };
         if !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
         }
-        if self.referrals_enabled
+        let refresh_storage = self.referrals_enabled
             || truth(
                 self.policy_setting(&mut snapshot, "quotaEnabled")
                     .await?
                     .as_ref(),
-            )
-        {
-            // updateLastActive also refreshes the owner's backend storage usage.
-            return Ok(false);
-        }
+            );
 
         let now = DateTime::now();
         let millis = now.timestamp_millis();
@@ -204,7 +208,22 @@ impl Repository {
         {
             eprintln!("Rust shell guest activity update failed: {error:?}");
         }
-        Ok(true)
+        Ok(if refresh_storage {
+            GuestRenewal::RefreshStorage(link.owner)
+        } else {
+            GuestRenewal::Renewed
+        })
+    }
+
+    pub async fn record_storage_usage(&self, owner: &str, bytes: u64) -> Result<(), Error> {
+        let size = i64::try_from(bytes)
+            .map_err(|_| Error::Invalid("Storage usage exceeds the database integer range."))?;
+        self.db
+            .collection::<Document>("users")
+            .update_one(doc! {"_id":owner}, doc! {"$set":{"storageUsage":size}})
+            .await
+            .map_err(storage_error("shared_links.storage_usage"))?;
+        Ok(())
     }
 
     pub async fn issue_guest_session(

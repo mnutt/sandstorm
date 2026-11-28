@@ -32,6 +32,7 @@ mod service;
 mod session;
 mod shared;
 mod sharing;
+mod storage_usage;
 mod template;
 mod tls;
 mod transport;
@@ -384,6 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::LocalSet::new()
         .run_until(async move {
             tokio::task::spawn_local(package_install::uploads(package_requests));
+            let storage_usage = package_worker.clone().map(|(repo, backend)| storage_usage::StorageUsage::new(repo, backend));
             if let Some((repo, backend)) = package_worker {
                 tokio::task::spawn_local(package_install::maintenance::run(repo.clone()));
                 tokio::task::spawn_local(package_install::run(repo, backend));
@@ -419,10 +421,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     result = &mut server => { result?; break; }
                     Some((socket, session, shared_bridge)) = receiver.recv() => {
                         let fixture_socket = fixture_socket.clone();
+                        let storage_usage = storage_usage.clone();
                         let origin = origin.clone();
                         let repository = repository.clone();
                         connections.spawn_local(async move {
-                            if let Some(bridge) = shared_bridge { transport::serve_shared(socket,bridge,repository,session,origin).await; }
+                            if let Some(bridge) = shared_bridge { transport::serve_shared(socket,bridge,repository,storage_usage,session,origin).await; }
                             else { transport::serve(socket, fixture_socket, session).await; }
                         });
                     }
