@@ -27,10 +27,12 @@ pub struct SharedShell {
     repository: Option<std::sync::Arc<crate::repository::Repository>>,
     account: Option<Session>,
     key: String,
+    origin: String,
     busy: Rc<Cell<bool>>,
     session_row: Rc<OnceCell<SharedRow>>,
     active: Rc<Cell<bool>>,
     opened: Rc<Cell<bool>>,
+    bridge_opened: Rc<Cell<bool>>,
     closed: Rc<Cell<bool>>,
     signed_in: Rc<Cell<bool>>,
     ended: tokio::sync::watch::Sender<bool>,
@@ -40,6 +42,7 @@ struct SharedRow {
     id: String,
     webkey_hash: String,
     reveal_identity: bool,
+    native_guest: bool,
 }
 impl SharedRow {
     // Complex sharing graphs still need the bridge's validated readiness wait.
@@ -74,12 +77,14 @@ impl SharedShell {
         bridge: Bridge,
         repository: Option<std::sync::Arc<crate::repository::Repository>>,
         account: Option<Session>,
+        origin: String,
     ) -> capnp::Result<Self> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)
             .map_err(|_| capnp::Error::failed("Cannot create shared scope".into()))?;
         Ok(Self {
             bridge,
+            origin,
             repository,
             account,
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
@@ -87,6 +92,7 @@ impl SharedShell {
             session_row: Default::default(),
             active: Rc::new(Cell::new(false)),
             opened: Rc::new(Cell::new(false)),
+            bridge_opened: Rc::new(Cell::new(false)),
             closed: Rc::new(Cell::new(false)),
             signed_in: Rc::new(Cell::new(false)),
             ended: tokio::sync::watch::channel(false).0,
@@ -140,6 +146,37 @@ impl SharedShell {
         })
     }
 
+    async fn open_view(
+        &self,
+        webkey: &str,
+        reveal: bool,
+    ) -> Result<(View, bool), crate::application_error::Error> {
+        if !reveal {
+            if let Some(repo) = &self.repository {
+                if let Some(view) = repo
+                    .issue_guest_session(webkey, &self.key, &self.origin)
+                    .await?
+                {
+                    return Ok((view, true));
+                }
+            }
+        }
+        self.bridge_opened.set(true);
+        let value = self
+            .call(
+                "openSharedGrain",
+                json!({"webkey":webkey,"revealIdentity":reveal}),
+            )
+            .await?;
+        let view = serde_json::from_value(value).map_err(|_| {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                "Invalid shared session".into(),
+            )
+        })?;
+        Ok((view, false))
+    }
+
     pub async fn close(&self) {
         self.ended.send_replace(true);
         self.active.set(false);
@@ -150,6 +187,9 @@ impl SharedShell {
         if let (Some(repo), Some(row)) = (&self.repository, self.session_row.get()) {
             match repo.discard_shared_session(&row.id, &row.webkey_hash).await {
                 Ok(()) => {
+                    if row.native_guest {
+                        return;
+                    }
                     // The gateway session is gone. Release Meteor's in-memory
                     // scope too; its lease sweeper covers a lost notification.
                     let shell = self.clone();
@@ -161,7 +201,9 @@ impl SharedShell {
                 Err(error) => eprintln!("Rust shell shared session cleanup: {error}"),
             }
         }
-        let _ = self.call("closeSharedGrain", json!({})).await;
+        if self.bridge_opened.get() {
+            let _ = self.call("closeSharedGrain", json!({})).await;
+        }
     }
     pub async fn maintain(&self) {
         let started = std::time::Instant::now();
@@ -172,8 +214,14 @@ impl SharedShell {
             {
                 return;
             }
-            if self.active.get() && self.call("keepSharedGrain", json!({})).await.is_err() {
-                return;
+            if self.active.get() {
+                let input = match self.session_row.get() {
+                    Some(row) if row.native_guest => json!({"guestSession":row.id}),
+                    _ => json!({}),
+                };
+                if self.call("keepSharedGrain", input).await.is_err() {
+                    return;
+                }
             }
         }
     }
@@ -236,23 +284,11 @@ impl shared_shell::Server for SharedShell {
         }
         let input = params.get()?;
         let webkey = input.get_webkey()?.to_str()?;
-        let value = match self
-            .call(
-                "openSharedGrain",
-                json!({"webkey":webkey,"revealIdentity":input.get_reveal_identity()}),
-            )
-            .await
-        {
-            Ok(value) => value,
+        let (view, native_guest) = match self.open_view(webkey, input.get_reveal_identity()).await {
+            Ok(opened) => opened,
             Err(error) => {
-                return crate::workflow::failure(error, results.get().init_result().init_failure())
-            }
-        };
-        let view: View = match serde_json::from_value(value) {
-            Ok(view) => view,
-            Err(_) => {
                 self.close().await;
-                return Err(capnp::Error::failed("Invalid shared session".into()));
+                return crate::workflow::failure(error, results.get().init_result().init_failure());
             }
         };
         if self.repository.is_some() {
@@ -264,6 +300,7 @@ impl shared_shell::Server for SharedShell {
                 id: view.lease.clone(),
                 webkey_hash: crate::repository::token_hash(webkey),
                 reveal_identity: input.get_reveal_identity(),
+                native_guest,
             });
         }
         self.active.set(true);
@@ -305,6 +342,9 @@ impl shared_session::Server for SharedLease {
                     if row.can_observe(&repo, account.as_ref()).await? {
                         return Ok(());
                     }
+                }
+                if row.native_guest {
+                    return Err(crate::repository::Error::SharedLinkUnavailable.into());
                 }
             }
             crate::readiness::wait(&bridge, "waitSharedGrainResponse", input, ended.clone()).await

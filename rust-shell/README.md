@@ -634,7 +634,11 @@ can show the identity choice for an owner sharing link or a webkey derived from 
 Meteor is offline. Rust checks the parent chain, current grain owner, and guest
 policy in one Mongo snapshot. Previewing a link preserves its unused-link expiration. Links issued through a recipient’s account
 and links with membrane requirements still use Meteor’s permission evaluator.
-Opening the app always performs its own authorization check.
+For anonymous opens of these owner-issued links, Rust checks the link chain and
+guest policy and inserts a webkey-bound session in one Mongo transaction. The
+gateway independently checks the link before serving app content. Meteor still
+handles lease renewal and activity accounting, identity-revealing opens, and
+opens on installations that award referral credit.
 
 `GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On an owner
 session, Rust serves `read`, `create`, `edit`, and `revoke` directly from MongoDB.

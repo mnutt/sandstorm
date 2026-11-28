@@ -3,7 +3,7 @@
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const validScope = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const validWebkey = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(value);
-export function createSharedLeases({ inspect, open, keep, close, waitForResponse, account, now = Date.now }) {
+export function createSharedLeases({ inspect, open, keep, keepGuest, close, waitForResponse, account, now = Date.now }) {
   const records = new Map();
   const dispose = async record => {
     record.closed = true;
@@ -64,6 +64,10 @@ export function createSharedLeases({ inspect, open, keep, close, waitForResponse
       return result;
     },
     async keep(input) {
+      if (input.guestSession !== undefined) {
+        if (!validScope(input.scope) || !validScope(input.guestSession)) throw fail(400, 'Invalid guest session.');
+        return keepGuest(input.scope, input.guestSession);
+      }
       const record = records.get(input.scope);
       if (!record?.handle) throw fail(410, 'Shared session unavailable.');
       try {

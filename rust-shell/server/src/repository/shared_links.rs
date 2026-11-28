@@ -7,6 +7,25 @@ use super::{
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use std::collections::HashSet;
 
+struct OwnerLink {
+    grain_id: String,
+    title: String,
+    package_id: String,
+    guests_allowed: bool,
+}
+
+fn link_hash(webkey: &str) -> Result<String, Error> {
+    if webkey.is_empty()
+        || webkey.len() > 256
+        || !webkey
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(Error::SharedLinkUnavailable);
+    }
+    Ok(token_hash(webkey))
+}
+
 impl Repository {
     async fn sharing_token(
         &self,
@@ -30,15 +49,7 @@ impl Repository {
     /// Inspect bearer links derived exclusively from the grain owner. Other
     /// grants need the full permission evaluator before revealing a title.
     pub async fn inspect_owner_link(&self, webkey: &str) -> Result<Option<(String, bool)>, Error> {
-        if webkey.is_empty()
-            || webkey.len() > 256
-            || !webkey
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(Error::SharedLinkUnavailable);
-        }
-        self.inspect_owner_link_hash(&token_hash(webkey)).await
+        self.inspect_owner_link_hash(&link_hash(webkey)?).await
     }
 
     pub async fn inspect_owner_link_hash(
@@ -52,9 +63,20 @@ impl Repository {
             .snapshot(true)
             .await
             .map_err(storage_error("shared_links.snapshot"))?;
+        Ok(self
+            .owner_link(&mut snapshot, hash)
+            .await?
+            .map(|link| (link.title, link.guests_allowed)))
+    }
+
+    async fn owner_link(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        hash: &str,
+    ) -> Result<Option<OwnerLink>, Error> {
         let mut seen = HashSet::new();
         let mut id = hash.to_owned();
-        let mut token = self.sharing_token(&mut snapshot, &id).await?;
+        let mut token = self.sharing_token(snapshot, &id).await?;
         let grain_id = token
             .get_str("grainId")
             .map_err(|_| Error::SharedLinkUnavailable)?
@@ -92,14 +114,14 @@ impl Repository {
                 Some(Bson::String(parent)) if !parent.is_empty() => id = parent.clone(),
                 _ => return Ok(None),
             }
-            token = self.sharing_token(&mut snapshot, &id).await?;
+            token = self.sharing_token(snapshot, &id).await?;
         }
         let grain = self
             .db
             .collection::<Document>("grains")
-            .find_one(doc! {"_id":grain_id,"trashed":{"$exists":false}})
-            .projection(doc! {"userId":1,"title":1,"suspended":1})
-            .session(&mut snapshot)
+            .find_one(doc! {"_id":&grain_id,"trashed":{"$exists":false}})
+            .projection(doc! {"userId":1,"title":1,"packageId":1,"suspended":1})
+            .session(&mut *snapshot)
             .await
             .map_err(storage_error("shared_links.grain"))?
             .ok_or(Error::SharedLinkUnavailable)?;
@@ -117,13 +139,84 @@ impl Repository {
             .collection::<Document>("settings")
             .find_one(doc! {"_id":"organizationSettings"})
             .projection(doc! {"value.disallowGuests":1})
-            .session(&mut snapshot)
+            .session(&mut *snapshot)
             .await
             .map_err(storage_error("shared_links.guests"))?;
         let guests_allowed = !truth(setting.as_ref().and_then(|s| at(s, "value.disallowGuests")));
-        Ok(Some((
-            grain.get_str("title").unwrap_or("Shared grain").into(),
+        Ok(Some(OwnerLink {
+            grain_id,
+            title: grain.get_str("title").unwrap_or("Shared grain").into(),
+            package_id: grain.get_str("packageId").unwrap_or_default().into(),
             guests_allowed,
-        )))
+        }))
+    }
+
+    pub async fn issue_guest_session(
+        &self,
+        webkey: &str,
+        scope: &str,
+        parent_origin: &str,
+    ) -> Result<Option<crate::grain::View>, Error> {
+        // Referral-enabled installations record sharing credit during the bridge open.
+        if self.referrals_enabled {
+            return Ok(None);
+        }
+        let hash = link_hash(webkey)?;
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("shared_links.begin"))?;
+        tx.start_transaction()
+            .read_concern(mongodb::options::ReadConcern::snapshot())
+            .await
+            .map_err(storage_error("shared_links.begin"))?;
+        let Some(link) = self.owner_link(&mut tx, &hash).await? else {
+            return Ok(None);
+        };
+        if !link.guests_allowed {
+            return Err(Error::GuestAccessDisabled);
+        }
+        let id = super::login::secret()?;
+        let host = super::hash(&id);
+        let tab = super::hash(&format!("tab:{id}"));
+        let now = DateTime::now().timestamp_millis();
+        let origin = format!(
+            "{}://{}",
+            self.main_url.scheme(),
+            self.wildcard.replace('*', &format!("ui-{}", &host[..32]))
+        );
+        let package = self
+            .db
+            .collection::<Document>("packages")
+            .find_one(doc! {"_id":&link.package_id})
+            .projection(doc! {"manifest.metadata.icons":1,"appId":1})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("shared_links.icon"))?;
+        self.db.collection::<Document>("sessions").insert_one(doc! {
+            "_id":&id,"grainId":&link.grain_id,"hashedToken":hash,"sharersTitle":&link.title,
+            "hostId":&host[..32],"tabId":&tab[..32],"timestamp":now,"hasLoaded":false,"parentOrigin":parent_origin,
+            "rustShellSession":true,"rustGuestScope":scope,"rustShellLeaseExpires":now+45000,
+        }).session(&mut tx).await.map_err(storage_error("shared_links.issue"))?;
+        super::writes::commit_once_more_if_unknown(&mut tx).await?;
+        let title = super::presentation::clipped(&link.title, 256, "Shared grain");
+        Ok(Some(crate::grain::View {
+            url: format!("{origin}/_sandstorm-init?sessionid={id}&path=%2F"),
+            origin,
+            lease: id,
+            main_href: self
+                .main_url
+                .join(&format!("/shared/{webkey}"))
+                .map_err(|_| Error::Unavailable)?
+                .to_string(),
+            grain_id: link.grain_id,
+            title: title.clone(),
+            owner_title: title,
+            icon_src: self.package_icon(package.as_ref(), false),
+            owned: false,
+            backup_warning: String::new(),
+        }))
     }
 }

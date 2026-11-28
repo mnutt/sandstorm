@@ -73,8 +73,9 @@ pub async fn serve_shared(
     bridge: crate::bridge::Bridge,
     repository: Option<std::sync::Arc<crate::repository::Repository>>,
     account: Option<crate::session::Session>,
+    origin: String,
 ) {
-    let Ok(service) = crate::shared::SharedShell::new(bridge, repository, account) else {
+    let Ok(service) = crate::shared::SharedShell::new(bridge, repository, account, origin) else {
         return;
     };
     let bootstrap: crate::shell_capnp::shared_shell::Client =
