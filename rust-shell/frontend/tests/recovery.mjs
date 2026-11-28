@@ -1424,6 +1424,17 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
       await preview.goto(derivedUrl);
       await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
+      await preview.getByRole('button', {name:/Open as Alice/}).click();
+      const revealed = preview.locator('.frame-stage iframe');
+      await expect(revealed).toBeAttached();
+      const revealedId = new URL(await revealed.getAttribute('src')).searchParams.get('sessionid');
+      const restricted = await mongoValue(directory, `(() => {
+        const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+        const session = db.sessions.findOne({_id:${JSON.stringify(revealedId)}});
+        return session?.hashedToken === ${JSON.stringify(digest(childKey))} && session?.userId === grain.userId &&
+          session.identityId === grain.identityId && typeof session.rustSharedLogin === 'string';
+      })()`);
+      assert.equal(restricted, true);
       shareUrl = derivedUrl;
     } finally {
       await preview.close();
@@ -1486,10 +1497,10 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await expect(iframe).toBeAttached();
       const guestSessionId = new URL(await iframe.getAttribute('src')).searchParams.get('sessionid');
       assert.ok(guestSessionId);
-      const row = await mongoValue(directory, `(() => {const row = db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}},{rustShellLeaseExpires:1,userId:1,identityId:1,hashedToken:1,rustGuestScope:1}); return {...row, expires:Number(row.rustShellLeaseExpires)};})()`);
+      const row = await mongoValue(directory, `(() => {const row = db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}},{rustShellLeaseExpires:1,userId:1,identityId:1,hashedToken:1,rustSharedScope:1}); return {...row, expires:Number(row.rustShellLeaseExpires)};})()`);
       assert.equal(row.userId, undefined);
       assert.equal(row.identityId, undefined);
-      assert.match(row.rustGuestScope, /^[0-9a-f]{64}$/);
+      assert.match(row.rustSharedScope, /^[0-9a-f]{64}$/);
       assert.equal(row.hashedToken, createHash('sha256').update(new URL(shareUrl).pathname.split('/')[2]).digest('base64'));
       if (testReferral) {
         assert.deepEqual(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(referrer)}}).referredAccountIds`), [owner]);

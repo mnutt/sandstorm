@@ -19,7 +19,7 @@ mod grain_management;
 mod grain_policy;
 mod grain_sessions;
 mod shared_links;
-pub use shared_links::GuestRenewal;
+pub use shared_links::SharedRenewal;
 mod sharing;
 pub use grain_sessions::OwnerLaunch;
 pub use sharing::GrantChange;
@@ -245,6 +245,7 @@ impl Repository {
         for (collection, field) in [
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellSamlAttempts", "samlSubject"),
+            ("sessions", "rustSharedLogin"),
         ] {
             self.db
                 .collection::<Document>(collection)
@@ -255,7 +256,7 @@ impl Repository {
                         .build(),
                 )
                 .await
-                .map_err(storage_error("indexes.saml_subject"))?;
+                .map_err(storage_error("indexes.session_lookup"))?;
         }
         let indexes = [
             ("rust_backup_expiry", doc! {"expires":1}),

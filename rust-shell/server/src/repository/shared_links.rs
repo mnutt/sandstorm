@@ -1,14 +1,16 @@
 //! Shared-link inspection is read-only. Opening a session independently checks
 //! the webkey and proves its permissions in the gateway.
 use super::{
+    account_settings::credential_ids,
     presentation::{at, truth},
+    sessions::Account,
     storage_error, token_hash, Error, Repository,
 };
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use std::collections::HashSet;
 
 #[derive(Debug, PartialEq)]
-pub enum GuestRenewal {
+pub enum SharedRenewal {
     RequiresBridge,
     Renewed,
     RefreshStorage(String),
@@ -19,6 +21,8 @@ struct OwnerLink {
     grain_id: String,
     title: String,
     package_id: String,
+    owner_identity: Option<String>,
+    private: bool,
     guests_allowed: bool,
 }
 
@@ -128,7 +132,9 @@ impl Repository {
             .db
             .collection::<Document>("grains")
             .find_one(doc! {"_id":&grain_id,"trashed":{"$exists":false}})
-            .projection(doc! {"userId":1,"title":1,"packageId":1,"suspended":1})
+            .projection(
+                doc! {"userId":1,"title":1,"packageId":1,"suspended":1,"identityId":1,"private":1},
+            )
             .session(&mut *snapshot)
             .await
             .map_err(storage_error("shared_links.grain"))?
@@ -153,6 +159,8 @@ impl Repository {
         let guests_allowed = !truth(setting.as_ref().and_then(|s| at(s, "value.disallowGuests")));
         Ok(Some(OwnerLink {
             owner: owner.to_owned(),
+            owner_identity: grain.get_str("identityId").ok().map(str::to_owned),
+            private: truth(grain.get("private")),
             grain_id,
             title: grain.get_str("title").unwrap_or("Shared grain").into(),
             package_id: grain.get_str("packageId").unwrap_or_default().into(),
@@ -160,12 +168,13 @@ impl Repository {
         }))
     }
 
-    pub async fn try_renew_guest_session(
+    pub async fn try_renew_shared_session(
         &self,
         id: &str,
         scope: &str,
         hash: &str,
-    ) -> Result<GuestRenewal, Error> {
+        login: Option<&str>,
+    ) -> Result<SharedRenewal, Error> {
         let mut snapshot = self
             .db
             .client()
@@ -174,9 +183,9 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.snapshot"))?;
         let Some(link) = self.owner_link(&mut snapshot, hash).await? else {
-            return Ok(GuestRenewal::RequiresBridge);
+            return Ok(SharedRenewal::RequiresBridge);
         };
-        if !link.guests_allowed {
+        if login.is_none() && !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
         }
         let refresh_storage = self.referrals_enabled
@@ -188,12 +197,35 @@ impl Repository {
 
         let now = DateTime::now();
         let millis = now.timestamp_millis();
-        let renewed = self.db.collection::<Document>("sessions").update_one(doc! {
-            "_id":id, "rustGuestScope":scope, "rustShellSession":true,
+        let mut selector = doc! {
+            "_id":id, "rustSharedScope":scope, "rustShellSession":true,
             "grainId":&link.grain_id, "hashedToken":hash, "rustShellLeaseExpires":{"$gt":millis},
-            "userId":{"$exists":false}, "identityId":{"$exists":false}, "denied":{"$exists":false},
-        }, doc! {"$max":{"timestamp":millis,"rustShellLeaseExpires":millis+45000}})
-            .await.map_err(storage_error("shared_links.renew"))?;
+            "denied":{"$exists":false},
+        };
+        let mut expires = millis + 45000;
+        let visitor = if let Some(login) = login {
+            let account = self.authorize(login).await?;
+            expires = expires.min(account.expires);
+            selector.insert("rustSharedLogin", super::hash(login));
+            selector.insert("identityId", doc! {"$type":"string"});
+            selector.insert("userId", &account.account_id);
+            Some(account.account_id)
+        } else {
+            selector.insert("identityId", doc! {"$exists":false});
+            selector.insert("userId", doc! {"$exists":false});
+            None
+        };
+        let update = if visitor.is_some() {
+            doc! {"$max":{"timestamp":millis},"$set":{"rustShellLeaseExpires":expires}}
+        } else {
+            doc! {"$max":{"timestamp":millis,"rustShellLeaseExpires":expires}}
+        };
+        let renewed = self
+            .db
+            .collection::<Document>("sessions")
+            .update_one(selector, update)
+            .await
+            .map_err(storage_error("shared_links.renew"))?;
         if renewed.matched_count == 0 {
             return Err(Error::SharedLinkUnavailable);
         }
@@ -202,16 +234,36 @@ impl Repository {
         if let Err(error) = self
             .db
             .collection::<Document>("grains")
-            .update_one(doc! {"_id":link.grain_id}, doc! {"$max":{"lastUsed":now}})
+            .update_one(doc! {"_id":&link.grain_id}, doc! {"$max":{"lastUsed":now}})
             .await
             .map_err(storage_error("shared_links.activity"))
         {
             eprintln!("Rust shell guest activity update failed: {error:?}");
         }
+        if let Some(visitor) = visitor {
+            let activity = async {
+                self.db
+                    .collection::<Document>("users")
+                    .update_one(doc! {"_id":&visitor}, doc! {"$max":{"lastActive":now}})
+                    .await?;
+                self.db
+                    .collection::<Document>("apiTokens")
+                    .update_many(
+                        doc! {"grainId":&link.grain_id,"owner.user.accountId":visitor},
+                        doc! {"$max":{"lastUsed":now}},
+                    )
+                    .await?;
+                mongodb::error::Result::Ok(())
+            }
+            .await;
+            if let Err(error) = activity.map_err(storage_error("shared_links.visitor_activity")) {
+                eprintln!("Rust shell shared visitor activity update failed: {error:?}");
+            }
+        }
         Ok(if refresh_storage {
-            GuestRenewal::RefreshStorage(link.owner)
+            SharedRenewal::RefreshStorage(link.owner)
         } else {
-            GuestRenewal::Renewed
+            SharedRenewal::Renewed
         })
     }
 
@@ -226,23 +278,47 @@ impl Repository {
         Ok(())
     }
 
-    pub async fn issue_guest_session(
+    pub async fn issue_shared_session(
         &self,
         webkey: &str,
         scope: &str,
         parent_origin: &str,
-    ) -> Result<Option<crate::grain::View>, Error> {
-        super::writes::retry_aborted(|| self.try_issue_guest_session(webkey, scope, parent_origin))
-            .await
-    }
-
-    async fn try_issue_guest_session(
-        &self,
-        webkey: &str,
-        scope: &str,
-        parent_origin: &str,
+        login: Option<&str>,
     ) -> Result<Option<crate::grain::View>, Error> {
         let hash = link_hash(webkey)?;
+        super::writes::retry_aborted(|| {
+            self.try_issue_shared_session(webkey, &hash, scope, parent_origin, login)
+        })
+        .await
+    }
+
+    async fn try_issue_shared_session(
+        &self,
+        webkey: &str,
+        hash: &str,
+        scope: &str,
+        parent_origin: &str,
+        login: Option<&str>,
+    ) -> Result<Option<crate::grain::View>, Error> {
+        if let Some(login) = login {
+            let mut write = self.begin_write(login).await?;
+            let (tx, account) = write.parts();
+            let result = self
+                .insert_shared_session(
+                    tx,
+                    webkey,
+                    hash,
+                    scope,
+                    parent_origin,
+                    Some((account, login)),
+                )
+                .await;
+            return if matches!(result, Ok(None)) {
+                write.abort(result).await
+            } else {
+                write.finish(result).await
+            };
+        }
         let mut tx = self
             .db
             .client()
@@ -253,10 +329,28 @@ impl Repository {
             .read_concern(mongodb::options::ReadConcern::snapshot())
             .await
             .map_err(storage_error("shared_links.begin"))?;
-        let Some(link) = self.owner_link(&mut tx, &hash).await? else {
+        let view = self
+            .insert_shared_session(&mut tx, webkey, hash, scope, parent_origin, None)
+            .await?;
+        if view.is_some() {
+            super::writes::commit_once_more_if_unknown(&mut tx).await?;
+        }
+        Ok(view)
+    }
+
+    async fn insert_shared_session(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        webkey: &str,
+        hash: &str,
+        scope: &str,
+        parent_origin: &str,
+        visitor: Option<(&Account, &str)>,
+    ) -> Result<Option<crate::grain::View>, Error> {
+        let Some(link) = self.owner_link(tx, hash).await? else {
             return Ok(None);
         };
-        if !link.guests_allowed {
+        if visitor.is_none() && !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
         }
         let id = super::login::secret()?;
@@ -273,18 +367,32 @@ impl Repository {
             .collection::<Document>("packages")
             .find_one(doc! {"_id":&link.package_id})
             .projection(doc! {"manifest.metadata.icons":1,"appId":1})
-            .session(&mut tx)
+            .session(&mut *tx)
             .await
             .map_err(storage_error("shared_links.icon"))?;
-        self.db.collection::<Document>("sessions").insert_one(doc! {
+        let mut row = doc! {
             "_id":&id,"grainId":&link.grain_id,"hashedToken":hash,"sharersTitle":&link.title,
             "hostId":&host[..32],"tabId":&tab[..32],"timestamp":now,"hasLoaded":false,"parentOrigin":parent_origin,
-            "rustShellSession":true,"rustGuestScope":scope,"rustShellLeaseExpires":now+45000,
-        }).session(&mut tx).await.map_err(storage_error("shared_links.issue"))?;
-        if self.referrals_enabled {
-            self.credit_sharing_referral(&mut tx, &link.owner).await?;
+            "rustShellSession":true,"rustSharedScope":scope,"rustShellLeaseExpires":now+45000,
+        };
+        if let Some((account, login)) = visitor {
+            row.insert("rustShellLeaseExpires", account.expires.min(now + 45000));
+            row.insert("userId", &account.account_id);
+            row.insert(
+                "identityId",
+                self.shared_identity(tx, &link, account).await?,
+            );
+            row.insert("rustSharedLogin", super::hash(login));
         }
-        super::writes::commit_once_more_if_unknown(&mut tx).await?;
+        self.db
+            .collection::<Document>("sessions")
+            .insert_one(row)
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("shared_links.issue"))?;
+        if self.referrals_enabled {
+            self.credit_sharing_referral(tx, &link.owner).await?;
+        }
         let title = super::presentation::clipped(&link.title, 256, "Shared grain");
         Ok(Some(crate::grain::View {
             url: format!("{origin}/_sandstorm-init?sessionid={id}&path=%2F"),
@@ -302,6 +410,63 @@ impl Repository {
             owned: false,
             backup_warning: String::new(),
         }))
+    }
+
+    async fn shared_identity(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        link: &OwnerLink,
+        account: &Account,
+    ) -> Result<String, Error> {
+        let identity = |value: Option<&str>| {
+            value
+                .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned)
+                .ok_or(Error::GrainUnavailable)
+        };
+        if account.account_id == link.owner {
+            return identity(link.owner_identity.as_deref());
+        }
+        let tokens = self.db.collection::<Document>("apiTokens");
+        // Even a revoked grant records the identity the app already knows.
+        if let Some(row) = tokens.find_one(doc! {"grainId":&link.grain_id,"owner.user.accountId":&account.account_id,"owner.user.identityId":{"$exists":true}})
+            .projection(doc! {"owner.user.identityId":1}).session(&mut *tx).await.map_err(storage_error("shared_links.identity"))? {
+            return identity(at(&row,"owner.user.identityId").and_then(Bson::as_str));
+        }
+        let mut credentials = credential_ids(&account.user, "loginCredentials");
+        credentials.extend(credential_ids(&account.user, "nonloginCredentials"));
+        if !credentials.is_empty() {
+            let old = self
+                .db
+                .collection::<Document>("grains")
+                .find_one(doc! {"_id":&link.grain_id,"oldUsers.credentialIds":{"$in":credentials}})
+                .projection(doc! {"oldUsers.$":1})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("shared_links.old_identity"))?;
+            if let Some(old) = old {
+                let id = identity(
+                    old.get_array("oldUsers")
+                        .ok()
+                        .and_then(|rows| rows.first())
+                        .and_then(Bson::as_document)
+                        .and_then(|u| u.get_str("identityId").ok()),
+                )?;
+                let claimed = tokens
+                    .find_one(doc! {"grainId":&link.grain_id,"owner.user.identityId":&id})
+                    .projection(doc! {"_id":1})
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("shared_links.claimed_identity"))?;
+                if claimed.is_none() {
+                    return Ok(id);
+                }
+            }
+        }
+        if !link.private {
+            return identity(at(&account.user, "profile.identicon").and_then(Bson::as_str));
+        }
+        super::login::secret()
     }
 
     async fn credit_sharing_referral(

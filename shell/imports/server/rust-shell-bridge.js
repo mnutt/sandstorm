@@ -15,7 +15,7 @@ import { check } from "meteor/check";
 import Http from "node:http";
 import Fs from "node:fs/promises";
 import { computeTitleFromTokenOwnerUser } from "/imports/shared/grain-title";
-import { inspectRustSharedGrain, createRustSharedGrainSession, keepRustGuestSession, keepRustSharedGrainSession, closeRustSharedGrainSession, createRustTemplateToken, rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
+import { inspectRustSharedGrain, createRustSharedGrainSession, keepNativeSharedSession, keepRustSharedGrainSession, closeRustSharedGrainSession, createRustTemplateToken, rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
 import { grainMenu, rustGrainTitles } from "/imports/server/rust-shell-grains";
 import { rustAppActions, createRustGrain } from "/imports/server/rust-shell-apps";
 import { globalDb } from "/imports/db-deprecated";
@@ -85,7 +85,7 @@ export const rustShellBridge = createRustShellBridge({
           mainHref:new URL("/shared/"+encodeURIComponent(webkey),process.env.ROOT_URL).href}};
     },
     waitForResponse: (handle, signal) => waitForGrainResponse(globalDb, handle, signal),
-    keepGuest: (scope, id) => keepRustGuestSession(globalDb, scope, id),
+    keepNative: (scope, id, accountId, login) => keepNativeSharedSession(globalDb, scope, id, accountId, login),
     keep: handle => keepRustSharedGrainSession(globalDb,handle),
     close: handle => closeRustSharedGrainSession(globalDb, handle),
   },

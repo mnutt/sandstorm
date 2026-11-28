@@ -43,7 +43,7 @@ struct SharedRow {
     id: String,
     webkey_hash: String,
     reveal_identity: bool,
-    native_guest: bool,
+    native_session: bool,
 }
 impl SharedRow {
     // Complex sharing graphs still need the bridge's validated readiness wait.
@@ -149,19 +149,35 @@ impl SharedShell {
         })
     }
 
+    fn revealed_login(
+        &self,
+        reveal: bool,
+    ) -> Result<Option<&str>, crate::application_error::Error> {
+        if reveal {
+            Ok(Some(
+                &self
+                    .account
+                    .as_ref()
+                    .ok_or(crate::repository::Error::Unauthorized)?
+                    .token,
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn open_view(
         &self,
         webkey: &str,
         reveal: bool,
     ) -> Result<(View, bool), crate::application_error::Error> {
-        if !reveal {
-            if let Some(repo) = &self.repository {
-                if let Some(view) = repo
-                    .issue_guest_session(webkey, &self.key, &self.origin)
-                    .await?
-                {
-                    return Ok((view, true));
-                }
+        if let Some(repo) = &self.repository {
+            let login = self.revealed_login(reveal)?;
+            if let Some(view) = repo
+                .issue_shared_session(webkey, &self.key, &self.origin, login)
+                .await?
+            {
+                return Ok((view, true));
             }
         }
         self.bridge_opened.set(true);
@@ -190,7 +206,7 @@ impl SharedShell {
         if let (Some(repo), Some(row)) = (&self.repository, self.session_row.get()) {
             match repo.discard_shared_session(&row.id, &row.webkey_hash).await {
                 Ok(()) => {
-                    if row.native_guest {
+                    if row.native_session {
                         return;
                     }
                     // The gateway session is gone. Release Meteor's in-memory
@@ -210,22 +226,27 @@ impl SharedShell {
     }
     async fn renew(&self) -> Result<(), crate::application_error::Error> {
         let input = match (self.repository.as_ref(), self.session_row.get()) {
-            (Some(repo), Some(row)) if row.native_guest => {
-                use crate::repository::GuestRenewal;
+            (Some(repo), Some(row)) if row.native_session => {
+                use crate::repository::SharedRenewal;
                 match repo
-                    .try_renew_guest_session(&row.id, &self.key, &row.webkey_hash)
+                    .try_renew_shared_session(
+                        &row.id,
+                        &self.key,
+                        &row.webkey_hash,
+                        self.revealed_login(row.reveal_identity)?,
+                    )
                     .await?
                 {
-                    GuestRenewal::Renewed => return Ok(()),
-                    GuestRenewal::RefreshStorage(owner) => {
+                    SharedRenewal::Renewed => return Ok(()),
+                    SharedRenewal::RefreshStorage(owner) => {
                         if let Some(storage) = &self.storage_usage {
                             storage.refresh(owner);
                             return Ok(());
                         }
                     }
-                    GuestRenewal::RequiresBridge => {}
+                    SharedRenewal::RequiresBridge => {}
                 }
-                json!({"guestSession":row.id})
+                json!({"nativeSession":row.id,"revealIdentity":row.reveal_identity})
             }
             _ => json!({}),
         };
@@ -306,7 +327,8 @@ impl shared_shell::Server for SharedShell {
         }
         let input = params.get()?;
         let webkey = input.get_webkey()?.to_str()?;
-        let (view, native_guest) = match self.open_view(webkey, input.get_reveal_identity()).await {
+        let (view, native_session) = match self.open_view(webkey, input.get_reveal_identity()).await
+        {
             Ok(opened) => opened,
             Err(error) => {
                 self.close().await;
@@ -322,7 +344,7 @@ impl shared_shell::Server for SharedShell {
                 id: view.lease.clone(),
                 webkey_hash: crate::repository::token_hash(webkey),
                 reveal_identity: input.get_reveal_identity(),
-                native_guest,
+                native_session,
             });
         }
         self.active.set(true);
@@ -365,7 +387,7 @@ impl shared_session::Server for SharedLease {
                         return Ok(());
                     }
                 }
-                if row.native_guest {
+                if row.native_session {
                     return Err(crate::repository::Error::SharedLinkUnavailable.into());
                 }
             }
