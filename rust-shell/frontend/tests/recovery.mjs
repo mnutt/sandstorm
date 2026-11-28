@@ -1416,10 +1416,13 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const parentId = digest(new URL(shareUrl).pathname.split('/')[2]);
     const dependency = parentId + '-dependency';
     await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
+      const offered = parent._id + '-offered-view';
+      db.apiTokens.insertOne({_id:offered,grainId:parent.grainId,parentToken:parent._id,
+        owner:{clientPowerboxOffer:{sessionId:'offer-session'}},roleAssignment:{allAccess:null}});
       const saved = parent._id + '-saved-view';
-      db.apiTokens.insertOne({_id:saved,grainId:parent.grainId,accountId:parent.accountId,parentToken:parent._id,
+      db.apiTokens.insertOne({_id:saved,grainId:parent.grainId,parentToken:offered,
         owner:{grain:{grainId:parent.grainId}},roleAssignment:{allAccess:null}});
-      db.apiTokens.insertOne({_id:parent._id+'-recipient',grainId:parent.grainId,accountId:parent.accountId,parentToken:parent._id,
+      db.apiTokens.insertOne({_id:parent._id+'-recipient',grainId:parent.grainId,parentToken:parent._id,
         owner:{user:{accountId:'recovery-recipient',title:'Shared test app'}},roleAssignment:{none:null},
         expires:new Date(Date.now()+600000),requirements:[{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}}]});
       db.apiTokens.insertOne({grainId:parent.grainId,accountId:parent.accountId,roleAssignment:parent.roleAssignment, _id:${JSON.stringify(digest(childKey))}, parentToken:saved, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:saved}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
@@ -1429,6 +1432,15 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await preview.goto(shareUrl);
       await expect(preview.getByRole('button', {name:'Open anonymously'})).toBeVisible();
       await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
+      await expect(preview.locator('iframe')).toHaveCount(0);
+      await serveProbe(preview, './shared-probe.ts', 'shared-probe.js');
+      assert.ok(await preview.evaluate(async () => (await import('/shared-probe.js')).probe()));
+      assert.ok(await preview.evaluate(async key => (await import('/shared-probe.js')).checkResults(key),
+        new URL(shareUrl).pathname.split('/')[2]));
+      for (const kind of ['reply', 'flood']) {
+        assert.equal(await preview.evaluate(async kind => (await import('/shared-probe.js')).attack(kind), kind), kind === 'reply');
+      }
+      assert.equal((await preview.request.get(origin + '/healthz')).status(), 200);
       await preview.goto(derivedUrl);
       await expect(preview.locator('.shared-message [role=alert]')).toBeVisible();
       await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
@@ -1530,6 +1542,18 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await mongo(directory, `db.users.insertOne({_id:${JSON.stringify(referrer)}});
         db.users.updateOne({_id:${JSON.stringify(owner)}},{$set:{referredBy:${JSON.stringify(referrer)}}});`);
     }
+    const organization = await mongoValue(directory, "db.settings.findOne({_id:'organizationSettings'})");
+    try {
+      await mongo(directory, "db.settings.updateOne({_id:'organizationSettings'},{$set:{'value.disallowGuests':true}},{upsert:true})");
+      await viewer.goto(shareUrl);
+      await expect(viewer.getByText('This server requires you to sign in before viewing shared grains.')).toBeVisible();
+      await expect(viewer.locator('iframe')).toHaveCount(0);
+      await viewer.goto('about:blank');
+    } finally {
+      await mongo(directory, organization
+        ? `db.settings.replaceOne({_id:'organizationSettings'},${JSON.stringify(organization)})`
+        : "db.settings.deleteOne({_id:'organizationSettings'})");
+    }
     const previousQuota = await mongoValue(directory, "db.settings.findOne({_id:'quotaEnabled'})");
     await mongo(directory, "db.settings.updateOne({_id:'quotaEnabled'},{$set:{value:true}},{upsert:true})");
     process.kill(meteor, 'SIGSTOP');
@@ -1560,7 +1584,19 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     }
     await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
 
-    const guestFrame = viewer.frames().find(f => f !== viewer.mainFrame() && f.url().startsWith('https://ui-'));
+    let guestFrame = viewer.frames().find(f => f !== viewer.mainFrame() && f.url().startsWith('https://ui-'));
+    // Preserve the app-selected path when switching away and restoring the shared tab.
+    await guestFrame.evaluate(() => parent.postMessage({setPath:'/#document'}, '*'));
+    await expect.poll(() => new URL(viewer.url()).hash).toBe('#document');
+    const restoredHref = new URL(viewer.url());
+    await viewer.getByRole('link', {name:'Notifications', exact:true}).click();
+    await viewer.reload();
+    await expect(viewer.locator('iframe:visible')).toHaveCount(0);
+    const restored = viewer.getByRole('link', {name:/Switch to /}).first();
+    await expect(restored).toHaveAttribute('href', restoredHref.pathname + restoredHref.search + restoredHref.hash);
+    await restored.click();
+    await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+    guestFrame = viewer.frames().find(f => f !== viewer.mainFrame() && f.url().startsWith('https://ui-'));
     const appOrigin = new URL(guestFrame.url()).origin;
     await page.goto(origin + '/grain/' + grainId);
     await page.getByRole('button', {name:'Who has access', exact:true}).click();

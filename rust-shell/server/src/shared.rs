@@ -1,20 +1,18 @@
 use crate::{
-    bridge::Bridge,
     grain::View,
+    repository::{Error, Repository, SharedRenewal},
     session::Session,
     shell_capnp::{shared_session, shared_shell},
 };
-use serde_json::{json, Value};
 use std::{
     cell::{Cell, OnceCell},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct LinkInfo {
-    title: Option<String>,
+    title: String,
     guests_allowed: bool,
     signed_in: bool,
     account_name: String,
@@ -23,8 +21,7 @@ struct LinkInfo {
 
 #[derive(Clone)]
 pub struct SharedShell {
-    bridge: Bridge,
-    repository: Option<std::sync::Arc<crate::repository::Repository>>,
+    repository: Arc<Repository>,
     storage_usage: Option<Rc<crate::storage_usage::StorageUsage>>,
     account: Option<Session>,
     key: String,
@@ -32,7 +29,6 @@ pub struct SharedShell {
     busy: Rc<Cell<bool>>,
     session_row: Rc<OnceCell<SharedRow>>,
     phase: Rc<Cell<Phase>>,
-    bridge_opened: Rc<Cell<bool>>,
     signed_in: Rc<Cell<bool>>,
     ended: tokio::sync::watch::Sender<bool>,
 }
@@ -49,19 +45,17 @@ struct SharedRow {
     id: String,
     webkey_hash: String,
     reveal_identity: bool,
-    native_session: bool,
 }
 impl SharedRow {
-    // Complex sharing graphs still need the bridge's validated readiness wait.
-    async fn can_observe(
+    async fn authorize(
         &self,
-        repo: &crate::repository::Repository,
+        repo: &Repository,
         account: Option<&Session>,
-    ) -> Result<bool, crate::application_error::Error> {
-        let Some((_, guests_allowed)) = repo.inspect_shared_link_hash(&self.webkey_hash).await?
-        else {
-            return Ok(false);
-        };
+    ) -> Result<(), crate::application_error::Error> {
+        let (_, guests_allowed) = repo
+            .inspect_shared_link_hash(&self.webkey_hash)
+            .await?
+            .ok_or(Error::SharedLinkUnavailable)?;
         if self.reveal_identity {
             account
                 .ok_or(crate::repository::Error::Unauthorized)?
@@ -70,7 +64,7 @@ impl SharedRow {
         } else if !guests_allowed {
             return Err(crate::repository::Error::SharedLinkUnavailable.into());
         }
-        Ok(true)
+        Ok(())
     }
 }
 struct Busy<'a>(&'a Cell<bool>);
@@ -81,8 +75,7 @@ impl Drop for Busy<'_> {
 }
 impl SharedShell {
     pub fn new(
-        bridge: Bridge,
-        repository: Option<std::sync::Arc<crate::repository::Repository>>,
+        repository: Arc<Repository>,
         storage_usage: Option<Rc<crate::storage_usage::StorageUsage>>,
         account: Option<Session>,
         origin: String,
@@ -91,7 +84,6 @@ impl SharedShell {
         getrandom::fill(&mut bytes)
             .map_err(|_| capnp::Error::failed("Cannot create shared scope".into()))?;
         Ok(Self {
-            bridge,
             origin,
             storage_usage,
             repository,
@@ -100,63 +92,40 @@ impl SharedShell {
             busy: Rc::new(Cell::new(false)),
             session_row: Default::default(),
             phase: Rc::new(Cell::new(Phase::Fresh)),
-            bridge_opened: Rc::new(Cell::new(false)),
             signed_in: Rc::new(Cell::new(false)),
             ended: tokio::sync::watch::channel(false).0,
         })
-    }
-    async fn call(
-        &self,
-        action: &str,
-        mut input: Value,
-    ) -> Result<Value, crate::application_error::Error> {
-        input["scope"] = json!(self.key);
-        if let Some(account) = &self.account {
-            input["accountToken"] = json!(account.token);
-        }
-        self.bridge.call(action, input).await
     }
     async fn inspect_link(
         &self,
         webkey: &str,
     ) -> Result<LinkInfo, crate::application_error::Error> {
-        if let Some(repo) = &self.repository {
-            if let Some((title, guests_allowed)) = repo.inspect_shared_link(webkey).await? {
-                let account = match &self.account {
-                    Some(session) => match session.info().await {
-                        Ok(info) => Some(info.account),
-                        Err((axum::http::StatusCode::UNAUTHORIZED, _)) => None,
-                        Err(error) => return Err(error),
-                    },
-                    None => None,
-                };
-                let signed_in = account.is_some();
-                let (account_name, account_picture_url) =
-                    account.map(|a| (a.name, a.picture_url)).unwrap_or_default();
-                return Ok(LinkInfo {
-                    title: Some(title),
-                    guests_allowed,
-                    signed_in,
-                    account_name,
-                    account_picture_url,
-                });
-            }
-        }
-        let value = self
-            .call("inspectSharedGrain", json!({"webkey":webkey}))
-            .await?;
-        serde_json::from_value(value).map_err(|_| {
-            (
-                axum::http::StatusCode::BAD_GATEWAY,
-                "Invalid sharing response".into(),
-            )
+        let (title, guests_allowed) = self
+            .repository
+            .inspect_shared_link(webkey)
+            .await?
+            .ok_or(Error::SharedLinkUnavailable)?;
+        let account = match &self.account {
+            Some(session) => match session.info().await {
+                Ok(info) => Some(info.account),
+                Err((axum::http::StatusCode::UNAUTHORIZED, _)) => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let signed_in = account.is_some();
+        let (account_name, account_picture_url) =
+            account.map(|a| (a.name, a.picture_url)).unwrap_or_default();
+        Ok(LinkInfo {
+            title,
+            guests_allowed,
+            signed_in,
+            account_name,
+            account_picture_url,
         })
     }
 
-    fn revealed_login(
-        &self,
-        reveal: bool,
-    ) -> Result<Option<&str>, crate::application_error::Error> {
+    fn revealed_login(&self, reveal: bool) -> Result<Option<&str>, Error> {
         if reveal {
             Ok(Some(
                 &self
@@ -170,36 +139,6 @@ impl SharedShell {
         }
     }
 
-    async fn open_view(
-        &self,
-        webkey: &str,
-        reveal: bool,
-    ) -> Result<(View, bool), crate::application_error::Error> {
-        if let Some(repo) = &self.repository {
-            let login = self.revealed_login(reveal)?;
-            if let Some(view) = repo
-                .issue_shared_session(webkey, &self.key, &self.origin, login)
-                .await?
-            {
-                return Ok((view, true));
-            }
-        }
-        self.bridge_opened.set(true);
-        let value = self
-            .call(
-                "openSharedGrain",
-                json!({"webkey":webkey,"revealIdentity":reveal}),
-            )
-            .await?;
-        let view = serde_json::from_value(value).map_err(|_| {
-            (
-                axum::http::StatusCode::BAD_GATEWAY,
-                "Invalid shared session".into(),
-            )
-        })?;
-        Ok((view, false))
-    }
-
     pub async fn close(&self) {
         self.ended.send_replace(true);
         if self.phase.replace(Phase::Closed) == Phase::Active {
@@ -209,25 +148,14 @@ impl SharedShell {
     }
 
     async fn release_session(&self) {
-        if let (Some(repo), Some(row)) = (&self.repository, self.session_row.get()) {
-            match repo.discard_shared_session(&row.id, &row.webkey_hash).await {
-                Ok(()) => {
-                    if row.native_session {
-                        return;
-                    }
-                    // The gateway session is gone. Release Meteor's in-memory
-                    // scope too; its lease sweeper covers a lost notification.
-                    let shell = self.clone();
-                    tokio::task::spawn_local(async move {
-                        let _ = shell.call("closeSharedGrain", json!({})).await;
-                    });
-                    return;
-                }
-                Err(error) => eprintln!("Rust shell shared session cleanup: {error}"),
+        if let Some(row) = self.session_row.get() {
+            if let Err(error) = self
+                .repository
+                .discard_shared_session(&row.id, &row.webkey_hash)
+                .await
+            {
+                eprintln!("Rust shell shared session cleanup: {error}");
             }
-        }
-        if self.bridge_opened.get() {
-            let _ = self.call("closeSharedGrain", json!({})).await;
         }
     }
     async fn finish_open(
@@ -235,67 +163,59 @@ impl SharedShell {
         webkey: String,
         reveal: bool,
     ) -> Result<(View, SharedLease), crate::application_error::Error> {
-        let opened = self
-            .open_view(&webkey, reveal)
-            .await
-            .and_then(|(view, native)| {
-                if self.repository.is_some() {
-                    if view.lease.is_empty() {
-                        return Err((
-                            axum::http::StatusCode::BAD_GATEWAY,
-                            "Missing shared session ID".into(),
-                        ));
-                    }
-                    let _ = self.session_row.set(SharedRow {
-                        id: view.lease.clone(),
-                        webkey_hash: crate::repository::token_hash(&webkey),
-                        reveal_identity: reveal,
-                        native_session: native,
-                    });
-                }
-                Ok(view)
+        let opened = async {
+            self.repository
+                .issue_shared_session(
+                    &webkey,
+                    &self.key,
+                    &self.origin,
+                    self.revealed_login(reveal)?,
+                )
+                .await?
+                .ok_or(Error::SharedLinkUnavailable)
+        }
+        .await;
+        if let Ok(view) = &opened {
+            let _ = self.session_row.set(SharedRow {
+                id: view.lease.clone(),
+                webkey_hash: crate::repository::token_hash(&webkey),
+                reveal_identity: reveal,
             });
+        }
         let error = match opened {
             Ok(view) if self.phase.get() == Phase::Opening => {
                 self.phase.set(Phase::Active);
                 return Ok((view, SharedLease(self)));
             }
-            Ok(_) => crate::repository::Error::GrainUnavailable.into(),
+            Ok(_) => Error::GrainUnavailable,
             Err(error) => error,
         };
         self.phase.set(Phase::Closed);
         self.ended.send_replace(true);
         self.release_session().await;
-        Err(error)
+        Err(error.into())
     }
 
     async fn renew(&self) -> Result<(), crate::application_error::Error> {
-        let input = match (self.repository.as_ref(), self.session_row.get()) {
-            (Some(repo), Some(row)) if row.native_session => {
-                use crate::repository::SharedRenewal;
-                match repo
-                    .try_renew_shared_session(
-                        &row.id,
-                        &self.key,
-                        &row.webkey_hash,
-                        self.revealed_login(row.reveal_identity)?,
-                    )
-                    .await?
-                {
-                    SharedRenewal::Renewed => return Ok(()),
-                    SharedRenewal::RefreshStorage(owner) => {
-                        if let Some(storage) = &self.storage_usage {
-                            storage.refresh(owner);
-                            return Ok(());
-                        }
-                    }
-                    SharedRenewal::RequiresBridge => {}
+        let row = self.session_row.get().ok_or(Error::GrainUnavailable)?;
+        match self
+            .repository
+            .try_renew_shared_session(
+                &row.id,
+                &self.key,
+                &row.webkey_hash,
+                self.revealed_login(row.reveal_identity)?,
+            )
+            .await?
+        {
+            SharedRenewal::Renewed => (),
+            SharedRenewal::RefreshStorage(owner) => {
+                if let Some(storage) = &self.storage_usage {
+                    storage.refresh(owner);
                 }
-                json!({"nativeSession":row.id,"revealIdentity":row.reveal_identity})
             }
-            _ => json!({}),
-        };
-        self.call("keepSharedGrain", input).await?;
+            SharedRenewal::Denied => return Err(Error::SharedLinkUnavailable.into()),
+        }
         Ok(())
     }
 
@@ -339,7 +259,7 @@ impl shared_shell::Server for SharedShell {
         };
         self.signed_in.set(info.signed_in);
         let mut out = results.get().init_result().init_value();
-        out.set_title(info.title.as_deref().unwrap_or("Shared grain"));
+        out.set_title(&info.title);
         out.set_guests_allowed(info.guests_allowed);
         out.set_signed_in(info.signed_in);
         out.set_account_picture_url(info.account_picture_url.as_str());
@@ -408,32 +328,18 @@ impl shared_session::Server for SharedLease {
         _: shared_session::WhenReadyParams,
         mut results: shared_session::WhenReadyResults,
     ) -> capnp::Result<()> {
-        let bridge = self.0.bridge.clone();
-        let input = json!({"scope":self.0.key});
-        let ended = self.0.ended.subscribe();
-        let native = self
-            .0
-            .repository
-            .clone()
-            .zip(self.0.session_row.get().cloned());
+        let mut closed = self.0.ended.subscribe();
+        let repo = self.0.repository.clone();
+        let row = self.0.session_row.get().cloned();
         let account = self.0.account.clone();
         drop(self);
         let wait = async {
-            if let Some((repo, row)) = native {
-                if row.can_observe(&repo, account.as_ref()).await? {
-                    repo.session_response(&row.id, Some(&row.webkey_hash))
-                        .await?;
-                    if row.can_observe(&repo, account.as_ref()).await? {
-                        return Ok(());
-                    }
-                }
-                if row.native_session {
-                    return Err(crate::repository::Error::SharedLinkUnavailable.into());
-                }
-            }
-            crate::readiness::wait(&bridge, "waitSharedGrainResponse", input, ended.clone()).await
+            let row = row.ok_or(Error::GrainUnavailable)?;
+            row.authorize(&repo, account.as_ref()).await?;
+            repo.session_response(&row.id, Some(&row.webkey_hash))
+                .await?;
+            row.authorize(&repo, account.as_ref()).await
         };
-        let mut closed = ended.clone();
         let result = tokio::select! {
             biased;
             _ = closed.wait_for(|closed| *closed) => Err(crate::repository::Error::GrainUnavailable.into()),
@@ -471,53 +377,21 @@ impl Drop for SharedLease {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{routing::post, Json, Router};
-    use std::sync::Arc;
-    use tokio::sync::Notify;
-
-    #[tokio::test]
-    async fn disconnect_during_shared_open_releases_the_completed_session() {
-        tokio::task::LocalSet::new().run_until(async {
-            let path = std::env::temp_dir().join(format!("rust-shared-open-{}.sock", std::process::id()));
-            let listener = tokio::net::UnixListener::bind(&path).unwrap();
-            let entered = Arc::new(Notify::new());
-            let resume = Arc::new(Notify::new());
-            let closed = Arc::new(Notify::new());
-            let open = {
-                let entered = entered.clone();
-                let resume = resume.clone();
-                move || async move {
-                    entered.notify_one();
-                    resume.notified().await;
-                    Json(json!({"lease":"session", "grainId":"grain", "origin":"https://grain.test", "url":"/"}))
-                }
-            };
-            let close = {
-                let closed = closed.clone();
-                move || async move {
-                    closed.notify_one();
-                    Json(json!({}))
-                }
-            };
-            let app = Router::new().route("/openSharedGrain", post(open)).route("/closeSharedGrain", post(close));
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let shell = SharedShell::new(Bridge::new(path.clone()).unwrap(), None, None, None, "https://shell.test".into()).unwrap();
-            let client: shared_shell::Client = capnp_rpc::new_client(shell.clone());
-            let mut req = client.open_request();
-            req.get().set_webkey("key");
-            let response = tokio::task::spawn_local(req.send().promise);
-            let timeout = Duration::from_secs(3);
-            tokio::time::timeout(timeout, entered.notified()).await.unwrap();
-            shell.close().await;
-            resume.notify_one();
-            let response = tokio::time::timeout(timeout, response).await.unwrap().unwrap().unwrap();
-            assert!(response.get().unwrap().get_result().unwrap().has_failure());
-            tokio::time::timeout(timeout, closed.notified()).await.unwrap();
-            assert!(shell.phase.get() == Phase::Closed);
-            server.abort();
-            std::fs::remove_file(path).unwrap();
-        }).await;
-    }
+pub(crate) async fn check_disconnect_during_open(
+    repo: Arc<Repository>,
+    webkey: &str,
+    origin: &str,
+) -> String {
+    let shell = Rc::new(SharedShell::new(repo, None, None, origin.to_owned()).unwrap());
+    shell.phase.set(Phase::Opening);
+    let (opened, ()) = tokio::join!(biased;
+        shell.clone().finish_open(webkey.to_owned(), false),
+        shell.close(),
+    );
+    assert!(opened.is_err());
+    let row = shell
+        .session_row
+        .get()
+        .expect("session write should have completed");
+    row.id.clone()
 }

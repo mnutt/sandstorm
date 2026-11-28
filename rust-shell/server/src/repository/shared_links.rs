@@ -13,13 +13,13 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, PartialEq)]
 pub enum SharedRenewal {
-    RequiresBridge,
+    Denied,
     Renewed,
     RefreshStorage(String),
 }
 
 struct SharedLink {
-    sharer: String,
+    sharer: Option<String>,
     owner: String,
     grain_id: String,
     title: String,
@@ -39,16 +39,38 @@ fn is_bearer_token(token: &Document) -> bool {
     }
 }
 
-// A grain-owned UiView receives permissions at its token vertex. Its owner
-// can save or delegate it, but only a bearer token may be presented by URL.
+// User grants end at the recipient account. All other declared owner variants
+// receive UiView permissions at the token itself (vertexIdOfTokenOwner).
 fn is_token_vertex(token: &Document) -> bool {
-    is_bearer_token(token)
-        || token.get_document("owner").is_ok_and(|owner| {
-            owner.len() == 1
-                && at(owner, "grain.grainId")
-                    .and_then(Bson::as_str)
-                    .is_some_and(|id| !id.is_empty())
-        })
+    if is_bearer_token(token) {
+        return true;
+    }
+    let Ok(owner) = token.get_document("owner") else {
+        return false;
+    };
+    if owner.len() != 1 {
+        return false;
+    }
+    let (kind, value) = owner.iter().next().unwrap();
+    match kind.as_str() {
+        "frontend" => matches!(value, Bson::Null),
+        "internet" => true,
+        "grain" => at(owner, "grain.grainId")
+            .and_then(Bson::as_str)
+            .is_some_and(|id| !id.is_empty()),
+        "clientPowerboxRequest"
+            if at(owner, "clientPowerboxRequest.grainId")
+                .and_then(Bson::as_str)
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            true
+        }
+        "clientPowerboxOffer" | "clientPowerboxRequest" => value
+            .as_document()
+            .and_then(|group| group.get_str("sessionId").ok())
+            .is_some_and(|id| !id.is_empty()),
+        _ => false,
+    }
 }
 
 fn check_token_expiration(token: &Document) -> Result<(), Error> {
@@ -211,33 +233,13 @@ impl Repository {
             if !visiting.insert(id.clone()) {
                 return Err(Error::SharedLinkUnavailable);
             }
-            let token = self.sharing_token(snapshot, &id).await?;
-            if truth(token.get("revoked")) || truth(token.get("suspended")) {
-                return Err(Error::SharedLinkUnavailable);
-            }
-            // A validity requirement checks this token and its parents. Using
-            // the same token as a permission grant is a separate proof.
-            let object_type = token.get_str("objectType").unwrap_or("");
-            if token.contains_key("trashed") {
-                return Err(Error::SharedLinkUnavailable);
-            }
-            if object_type != "missing" {
-                // Core.makeToken stores a supervisor object ID and the issuing
-                // grain, without an account ID. Only the BSON type is projected.
-                if object_type != "object"
-                    || token.get_str("grainId").map_or(true, str::is_empty)
-                    || ["accountId", "parentToken", "frontendRef"]
-                        .iter()
-                        .any(|key| token.contains_key(*key))
-                {
-                    return Ok(false);
-                }
-            } else if token.contains_key("grainId")
-                && (token.get_str("grainId").map_or(true, str::is_empty)
-                    || token.get_str("accountId").map_or(true, str::is_empty))
-            {
-                return Ok(false);
-            }
+            // Validity applies to every capability type. Read only the fields
+            // that can revoke it, without loading its payload or owner.
+            let token = self.db.collection::<Document>("apiTokens")
+                .find_one(doc! {"_id":&id,"revoked":{"$ne":true},"suspended":{"$ne":true},"trashed":{"$exists":false}})
+                .projection(doc! {"parentToken":1,"requirements":1,"expires":1,"expiresIfUnused":1})
+                .session(&mut *snapshot).await.map_err(storage_error("shared_links.validity"))?
+                .ok_or(Error::SharedLinkUnavailable)?;
             check_token_expiration(&token)?;
             let Some(children) = requirements.token_dependencies(&token) else {
                 return Ok(false);
@@ -290,7 +292,6 @@ impl Repository {
             .get_str("grainId")
             .map_err(|_| Error::SharedLinkUnavailable)?
             .to_owned();
-        let sharer = token.get_str("accountId").unwrap_or_default().to_owned();
         loop {
             if !seen.insert(id) || token.get_str("grainId").ok() != Some(grain_id.as_str()) {
                 return Err(Error::SharedLinkUnavailable);
@@ -303,21 +304,25 @@ impl Repository {
             {
                 return Err(Error::SharedLinkUnavailable);
             }
-            if !is_token_vertex(&token) || token.get_str("accountId").ok() != Some(sharer.as_str())
-            {
+            if !is_token_vertex(&token) {
                 return Ok(None);
             }
             if !accept(&token)? {
                 return Ok(None);
             }
             match token.get("parentToken") {
-                None => break,
+                None => {
+                    return Ok(token
+                        .get_str("accountId")
+                        .ok()
+                        .filter(|id| !id.is_empty())
+                        .map(|issuer| (grain_id, issuer.to_owned())))
+                }
                 Some(Bson::String(parent)) if !parent.is_empty() => id = parent.clone(),
                 _ => return Ok(None),
             }
             token = self.sharing_token(snapshot, &id).await?;
         }
-        Ok(Some((grain_id, sharer)))
     }
 
     async fn shared_link(
@@ -331,6 +336,7 @@ impl Repository {
         if !is_bearer_token(&presented) {
             return Err(Error::SharedLinkUnavailable);
         }
+        let attributed = presented.get_str("accountId").ok().map(str::to_owned);
         let chain = self
             .read_link_chain(snapshot, hash, presented, |token| {
                 check_token_expiration(token)?;
@@ -398,13 +404,14 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.guests"))?;
         let guests_allowed = !truth(setting.as_ref().and_then(|s| at(s, "value.disallowGuests")));
-        let title = if sharer == owner {
+        let sharer = attributed.filter(|id| id == &sharer);
+        let title = if sharer.as_deref() == Some(owner) {
             grain.get_str("title").unwrap_or("Shared grain").to_owned()
-        } else {
+        } else if let Some(sharer) = &sharer {
             let grant = self
                 .db
                 .collection::<Document>("apiTokens")
-                .find_one(doc! {"grainId":&grain_id,"owner.user.accountId":&sharer})
+                .find_one(doc! {"grainId":&grain_id,"owner.user.accountId":sharer})
                 .sort(doc! {"lastUsed":-1})
                 .projection(doc! {"owner.user.title":1})
                 .session(snapshot)
@@ -416,6 +423,8 @@ impl Repository {
                 .and_then(Bson::as_str)
                 .unwrap_or("shared grain")
                 .to_owned()
+        } else {
+            "shared grain".into()
         };
         Ok(Some(SharedLink {
             sharer,
@@ -444,7 +453,7 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.snapshot"))?;
         let Some(link) = self.shared_link(&mut snapshot, hash).await? else {
-            return Ok(SharedRenewal::RequiresBridge);
+            return Ok(SharedRenewal::Denied);
         };
         if login.is_none() && !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
@@ -653,7 +662,9 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.issue"))?;
         if self.referrals_enabled {
-            self.credit_sharing_referral(tx, &link.sharer).await?;
+            if let Some(sharer) = &link.sharer {
+                self.credit_sharing_referral(tx, sharer).await?;
+            }
         }
         let title = super::presentation::clipped(&link.title, 256, "Shared grain");
         Ok(Some(crate::grain::View {

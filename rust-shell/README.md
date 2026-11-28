@@ -631,7 +631,7 @@ Paths and fragments are validated independently of the shell origin. Creating a
 link requires an explicit user action; the new webkey is shown only in the trusted
 shell, held in component memory until close, and never sent to the embedded app.
 Links point at the Rust shell's existing anonymous/identity-aware shared viewer. The viewer
-can show the identity choice for owner-issued links and supported recipient-issued
+can show the identity choice for owner-issued links and recipient-issued
 links while Meteor is offline. Both ordinary UiView webkeys and older bearer
 tokens with no stored owner can open in the viewer. The browser identity comes
 from the visitor’s anonymous or signed-in choice. The HTTP API uses the token’s
@@ -686,8 +686,11 @@ account once. Previews and denied opens leave the referral pending.
 
 When a visitor chooses **Open as**, Rust validates the linked login and assigns
 the grain-specific identity in the issuance transaction. The session retains
-the webkey hash, including when the visitor owns the grain. Meteor handles
-opens that require its full permission evaluator and gateway app authorization.
+the webkey hash, including when the visitor owns the grain. Rust owns preview, issue, renewal, readiness, and close for every shared link.
+A missing grant or an unproven requirement denies access. Child grants derive authority
+from their parent; only a root grant derives authority from its issuing account.
+Powerbox, frontend, and grain-owned UiViews can contribute token permissions.
+The gateway independently authorizes app traffic and observes revocation.
 
 `GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On an owner
 session, Rust serves `read`, `create`, `edit`, and `revoke` directly from MongoDB.
@@ -1628,12 +1631,12 @@ message and manual “Show app” control remain available.
 For natively authorized sharing links, Rust watches the gateway session in Mongo, matching
 both the server-issued session ID and the link hash. It checks link authority and
 guest policy or the revealed login before and after the wait. Closing a shared
-tab removes its session row directly and releases the bridge scope. The gateway's
+tab removes its session row directly. The gateway's
 existing permission observer handles invalidation of the app connection.
 
-For other sharing graphs and recipient account sessions, the private bridge
+For recipient account sessions opened from the grain list, the private bridge
 observes the session named by the authorized lease.
-It revalidates account or shared-link authority before and after each observation,
+It revalidates account authority before and after each observation,
 renews a bounded long poll when necessary, and stops the Mongo observer on
 completion, disconnect, or lease close. Pending readiness RPCs do not retain the
 lease. Frontend generation checks prevent a late response from updating a closed

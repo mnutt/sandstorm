@@ -258,24 +258,6 @@ test('authenticated notifications: handoff, shared writes, account switching and
     },
     markRead: async (id,key) => { for (const row of rows.values()) if (row.user === id && (key === undefined || row.key === key)) row.unread = false; changed(); },
   };
-  let sharedRevoked = false;
-  let guestsAllowed = true;
-  const sharedOpens = [];
-  bridgeOptions.shared = {
-    waitForResponse,
-    inspect: async webkey => {
-      if (webkey !== 'valid-share' || sharedRevoked) throw Object.assign(new Error('Sharing link revoked or invalid'), {status:403});
-      return {title:'Shared test grain',guestsAllowed};
-    },
-    open: async (webkey,accountId) => {
-      sharedOpens.push({webkey,accountId});
-      const handle = ++serial; liveGrains.add(handle);
-      return {handle,view:{grainId:'shared-grain',title:'Shared test grain',ownerTitle:'Shared test grain',
-        origin:grainOrigin,url:grainOrigin+'/_sandstorm-init?sessionid='+handle,mainHref:mainOrigin+'/shared/'+webkey}};
-    },
-    keep: async handle => {if (!liveGrains.has(handle)) throw new Error('Revoked');},
-    close: async handle => {liveGrains.delete(handle);},
-  };
   let bridge = createRustShellBridge(bridgeOptions);
   try {
     if (process.env.RUST_SHELL_TEST_DEV === '1') {
@@ -367,44 +349,6 @@ test('authenticated notifications: handoff, shared writes, account switching and
 
 
     assert.equal(await page.getByRole('button', { name: 'Add test notification' }).count(), 0);
-    const guest = await context.newPage();
-    stallAssets=true;
-    await guest.goto(proxy.origin+'/shared/valid-share/folder?view=guest#document',{waitUntil:'domcontentloaded'});
-    await guest.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
-    await expect(guest.locator('.frame-loading')).toHaveCount(0);
-    assert.notEqual(await guest.frames().find(frame=>frame.url().startsWith(grainOrigin)).evaluate(()=>document.readyState),'complete','shared readiness reveals the frame before assets finish');
-    releaseAssets();
-
-    await serveProbe(guest, './shared-probe.ts', 'shared-probe.js');
-    assert.equal(await guest.evaluate(async ()=>(await import('/shared-probe.js')).probe()),true,'public shared bootstrap cannot be cast to account Shell');
-    assert.equal(await guest.evaluate(async ()=>(await import('/shared-probe.js')).checkResults()),true,'shared policy failures are typed without issuing a lease');
-    for (const kind of ['reply', 'flood']) {
-      assert.equal(await guest.evaluate(async kind => (await import('/shared-probe.js')).attack(kind), kind), kind === 'reply',
-        `only malformed replies are disconnected (${kind})`);
-    }
-    assert.equal(await guest.evaluate(async () => (await fetch('/healthz')).status), 200, 'server survives malformed RPC and flooding');
-    assert.equal(sharedOpens.at(-1).accountId,null);
-    assert.equal(new URL(await guest.locator('iframe').getAttribute('src')).searchParams.get('path'),'/folder?view=guest#document');
-    assert.equal(await guest.getByRole('button',{name:'Rename grain',exact:true}).count(),0);
-    await guest.frameLocator('iframe').locator('body').evaluate(()=>parent.postMessage({setPath:'/next?x=1#part'},'*'));
-    await guest.waitForURL('**/shared/valid-share/next?x=1#part');
-    await guest.getByRole('link',{name:'Notifications',exact:true}).click();
-    assert.equal(await guest.locator('iframe').count(),1,'shared views stay mounted in the background');
-    await guest.reload();
-    await expect(guest.locator('iframe')).toHaveCount(1);
-    await expect(guest.locator('iframe:visible')).toHaveCount(0);
-    await expect(guest.getByRole('link',{name:'Switch to Shared test grain'})).toHaveAttribute('href','/shared/valid-share/next?x=1#part');
-    await guest.getByRole('link',{name:'Switch to Shared test grain'}).click();
-    sharedRevoked = true; await bridge.sweepGrains();
-    await expect.poll(()=>liveGrains.size).toBe(0);
-    await expect(guest.getByRole('alert')).toContainText('Shared session ended',{timeout:15000});
-    await guest.close(); sharedRevoked = false;
-    guestsAllowed = false;
-    const blockedGuest = await context.newPage();
-    await blockedGuest.goto(proxy.origin+'/shared/valid-share');
-    await blockedGuest.getByText('This server requires you to sign in before viewing shared grains.').waitFor();
-    assert.equal(await blockedGuest.locator('iframe').count(),0);
-    await blockedGuest.close(); guestsAllowed = true;
     const denied = await page.evaluate(() => new Promise((resolve) => {
       const ws = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
       ws.onopen = () => { ws.close(); resolve(false); }; ws.onerror = () => resolve(true);
@@ -669,20 +613,6 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await page.getByRole('button', {name:'Create grain',exact:true}).click();
     await expect.poll(() => new URL(page.url()).pathname).toBe('/grain/alice-created');
     await page.locator('.open-grains li.current button').waitFor();
-    const signedShare = await context.newPage();
-    await signedShare.goto(proxy.origin+'/shared/valid-share');
-    await signedShare.getByRole('button',{name:'Open as Alice',exact:true}).waitFor();
-    await expect(signedShare.getByRole('button',{name:'Open as Alice',exact:true}).locator('.avatar img')).toHaveAttribute('src',fixtureAvatar);
-    assert.equal(await signedShare.locator('iframe').count(),0,'signed-in identity must not be revealed automatically');
-    await signedShare.getByRole('button',{name:'Open anonymously',exact:true}).click();
-    await signedShare.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
-    assert.equal(sharedOpens.at(-1).accountId,null);
-    await signedShare.reload();
-    await signedShare.getByRole('button',{name:'Open as Alice',exact:true}).click();
-    await signedShare.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
-    assert.equal(sharedOpens.at(-1).accountId,'alice');
-    await signedShare.screenshot({path:'/tmp/sandstorm-rust-ui-shared.png'});
-    await signedShare.close();
     await expect.poll(()=>liveGrains.size).toBe(1);
     assert.equal(creations,1);
     await page.locator('.open-grains li.current button').click();

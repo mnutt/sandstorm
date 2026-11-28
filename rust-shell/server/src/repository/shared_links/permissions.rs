@@ -183,26 +183,24 @@ impl ProofAttempt<'_> {
             bits = allowed;
             Ok(true)
         };
-        let (parent, recipient_issuer) = match grant {
-            Grant::Token(id) => (Some(id), None),
+        let parent = match grant {
+            Grant::Token(id) => Some(id),
             Grant::Recipient(row) => {
                 if !accept(row)? {
                     return Ok(None);
                 }
-                let Ok(issuer) = row.get_str("accountId") else {
-                    return Ok(None);
-                };
-                let parent = match row.get("parentToken") {
+                match row.get("parentToken") {
                     None => None,
                     Some(Bson::String(id)) if !id.is_empty() => Some(id.as_str()),
                     _ => return Ok(None),
-                };
-                (parent, Some(issuer))
+                }
             }
         };
         let issuer = if let Some(id) = parent {
+            // A saved grant receives its rights from its parent. Child accountId
+            // is denormalized metadata and cannot confer permissions.
             let token = self.repo.sharing_token(snapshot, id).await?;
-            let Some((source_grain, sharer)) = self
+            let Some((source_grain, issuer)) = self
                 .repo
                 .read_link_chain(snapshot, id, token, accept)
                 .await?
@@ -212,16 +210,15 @@ impl ProofAttempt<'_> {
             if source_grain != grain_id {
                 return Err(Error::SharedLinkUnavailable);
             }
-            if recipient_issuer.is_some_and(|issuer| issuer != sharer) {
+            issuer
+        } else if let Grant::Recipient(row) = grant {
+            let Some(issuer) = row.get_str("accountId").ok().filter(|id| !id.is_empty()) else {
                 return Ok(None);
-            }
-            sharer
+            };
+            issuer.to_owned()
         } else {
-            recipient_issuer.unwrap_or_default().to_owned()
-        };
-        if issuer.is_empty() {
             return Ok(None);
-        }
+        };
         if !self
             .repo
             .check_token_dependencies(snapshot, dependencies, &mut requirements)

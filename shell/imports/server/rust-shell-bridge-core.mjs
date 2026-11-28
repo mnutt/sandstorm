@@ -1,5 +1,4 @@
 import { confirmMutation } from "./rust-shell-mutations.mjs";
-import { createSharedLeases } from "./rust-shell-shared-leases.mjs";
 import { memorySessionStore } from "./rust-shell-session-store.mjs";
 import { createGrainLeases } from "./rust-shell-grain-leases.mjs";
 import { createHash, randomBytes } from "node:crypto";
@@ -11,7 +10,7 @@ const unauthorized = () => Object.assign(new Error("Sign in again through the ma
 
 // A deliberately narrow adapter. Grants and grain leases remain ephemeral. No browser account IDs, Mongo query
 // selectors, Meteor resume tokens or privileged backend capabilities cross it.
-export function createRustShellBridge({ authorize, nativeAuth, logoutDestination, snapshot, dismiss, markRead, observe, notification, accountSettings, install, listApps, createGrain, manageGrain, backupDownload, getProfile, updateProfile, uploadPicture, grains = {}, shared = {}, sessionStore = memorySessionStore(), now = Date.now }) {
+export function createRustShellBridge({ authorize, nativeAuth, logoutDestination, snapshot, dismiss, markRead, observe, notification, accountSettings, install, listApps, createGrain, manageGrain, backupDownload, getProfile, updateProfile, uploadPicture, grains = {}, sessionStore = memorySessionStore(), now = Date.now }) {
   const creating = new Set();
   const installing = new Set();
   const notificationWrites = new Set();
@@ -40,12 +39,8 @@ export function createRustShellBridge({ authorize, nativeAuth, logoutDestination
     }
   };
   const leases = createGrainLeases({ ...grains, validate: session, now });
-  const sharedLeases = createSharedLeases({ ...shared, now, account: async token => {
-    const value = await session(token);
-    return {id:value.record.accountId, expires:Math.min(value.record.expires, value.account.expires), name:value.account.name, pictureUrl:value.account.pictureUrl || ""};
-  } });
   return {
-    sweepGrains: () => Promise.all([leases.sweep(), sharedLeases.sweep()]),
+    sweepGrains: () => leases.sweep(),
     pruneSessions: () => sessions.prune(now()),
     async issue(accountId, loginHash, state) {
       prune();
@@ -58,11 +53,6 @@ export function createRustShellBridge({ authorize, nativeAuth, logoutDestination
     },
     async handle(action, input, signal = new AbortController().signal) {
       prune();
-      if (action === "inspectSharedGrain") return sharedLeases.inspect(input);
-      if (action === "openSharedGrain") return sharedLeases.open(input, signal);
-      if (action === "waitSharedGrainResponse") return sharedLeases.waitForResponse(input, signal);
-      if (action === "keepSharedGrain") return sharedLeases.keep(input);
-      if (action === "closeSharedGrain") return sharedLeases.close(input);
       if (action === "exchange") {
         if (!validSecret(input.code) || !validSecret(input.state)) throw unauthorized();
         const key = hash(input.code);
@@ -393,7 +383,7 @@ export function bridgeHandler(bridge) {
     const disconnected = () => controller.abort();
     res.once("close", disconnected);
     try {
-      if (req.method !== "POST" || !/^\/(inspectSharedGrain|openSharedGrain|keepSharedGrain|waitSharedGrainResponse|closeSharedGrain|exchange|session|snapshot|watch|dismiss|read|logout|revokeGrainLeases|openGrain|keepGrain|waitGrainResponse|closeGrain|renderTemplate|powerbox|renameGrain|getSharing|createShare|updateShare|listApps|createGrain|manageGrain|backupDownload|getProfile|updateProfile|uploadPicture|install|notification|accountSettings|nativeAuth)$/.test(req.url)) {
+      if (req.method !== "POST" || !/^\/(exchange|session|snapshot|watch|dismiss|read|logout|revokeGrainLeases|openGrain|keepGrain|waitGrainResponse|closeGrain|renderTemplate|powerbox|renameGrain|getSharing|createShare|updateShare|listApps|createGrain|manageGrain|backupDownload|getProfile|updateProfile|uploadPicture|install|notification|accountSettings|nativeAuth)$/.test(req.url)) {
         throw Object.assign(new Error("Not found."), { status: 404 });
       }
       const parts = [];
