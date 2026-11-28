@@ -59,7 +59,13 @@ impl Repository {
                     let collection = event.ns.as_ref().and_then(|ns| ns.coll.as_deref());
                     if matches!(
                         collection,
-                        None | Some("sessions" | "users" | "grains" | "rustShellLinkedSessions")
+                        None | Some(
+                            "sessions"
+                                | "apiTokens"
+                                | "users"
+                                | "grains"
+                                | "rustShellLinkedSessions"
+                        )
                     ) {
                         self.grain_session_changes.send_modify(|_| {});
                     }

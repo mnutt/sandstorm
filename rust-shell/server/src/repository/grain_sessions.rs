@@ -1,4 +1,4 @@
-//! Account sessions use the owner router for owners and the gateway permission observer for recipients.
+//! Account-session leases and the authority used by the private gateway router.
 use super::{
     grain_management::validate_id,
     hash,
@@ -108,7 +108,7 @@ impl Repository {
         let (id, login_field) = if owned {
             (format!("ro-{}", secret()?), "rustOwnerLogin")
         } else {
-            (secret()?, "rustRecipientLogin")
+            (format!("rr-{}", secret()?), "rustRecipientLogin")
         };
         let expires = account.expires.min(now.timestamp_millis() + 45000);
         let host = hash(&id);
@@ -362,9 +362,10 @@ pub struct Environment {
     pub key: String,
     pub value: String,
 }
-pub struct OwnerLaunch {
+pub struct AccountLaunch {
     pub grain: String,
     pub owner: String,
+    pub account: String,
     pub package: String,
     pub dev: bool,
     pub mount_proc: bool,
@@ -386,29 +387,93 @@ fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
         .collect()
 }
 impl Repository {
-    pub(super) async fn owner_authority(
+    async fn session_authority(
         &self,
+        tx: &mut mongodb::ClientSession,
         id: &str,
     ) -> Result<(Document, super::sessions::Account, Document, i64), Error> {
+        let owner = id.starts_with("ro-");
+        let field = if owner {
+            "rustOwnerLogin"
+        } else if id.starts_with("rr-") {
+            "rustRecipientLogin"
+        } else {
+            return Err(Error::GrainUnavailable);
+        };
         let now = DateTime::now().timestamp_millis();
-        let row=self.find("sessions",doc! {"_id":id,"rustShellSession":true,"rustShellLeaseExpires":{"$gt":now},"hashedToken":{"$exists":false},"denied":{"$exists":false}})
-            .await?.ok_or(Error::GrainUnavailable)?;
-        let owner = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
-        let link=self.find("rustShellLinkedSessions",doc! {"_id":row.get_str("rustOwnerLogin").map_err(|_|Error::Unauthorized)?,"accountId":owner}).await?.ok_or(Error::Unauthorized)?;
+        let row = self.db.collection::<Document>("sessions").find_one(doc! {"_id":id,"rustShellSession":true,"rustShellLeaseExpires":{"$gt":now},"hashedToken":{"$exists":false},"denied":{"$exists":false}})
+            .session(&mut *tx).await.map_err(storage_error("gateway.session"))?.ok_or(Error::GrainUnavailable)?;
+        let actor = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
+        let link = self
+            .db
+            .collection::<Document>("rustShellLinkedSessions")
+            .find_one(
+                doc! {"_id":row.get_str(field).map_err(|_|Error::Unauthorized)?,"accountId":actor},
+            )
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("gateway.login"))?
+            .ok_or(Error::Unauthorized)?;
         let user = self
-            .find("users", doc! {"_id":owner,"suspended":{"$exists":false}})
-            .await?
+            .db
+            .collection::<Document>("users")
+            .find_one(doc! {"_id":actor,"suspended":{"$exists":false}})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("gateway.account"))?
             .ok_or(Error::Unauthorized)?;
         let account = self.account_from_documents(&link, user)?;
-        let grain=self.find("grains",doc! {"_id":string(&row,"grainId"),"userId":owner,"identityId":string(&row,"identityId"),"trashed":{"$exists":false},"suspended":{"$exists":false}}).await?.ok_or(Error::GrainUnavailable)?;
+        let grain_id = row
+            .get_str("grainId")
+            .map_err(|_| Error::GrainUnavailable)?;
+        let mut filter =
+            doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$exists":false}};
+        if owner {
+            filter.insert("userId", actor);
+            filter.insert(
+                "identityId",
+                row.get_str("identityId")
+                    .map_err(|_| Error::GrainUnavailable)?,
+            );
+        } else {
+            filter.insert("userId", doc! {"$ne":actor});
+            self.recipient_grain_entry(tx, grain_id, actor).await?;
+        }
+        let grain = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(filter)
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("gateway.grain"))?
+            .ok_or(Error::GrainUnavailable)?;
         let until = account.expires.min(
             row.get_i64("rustShellLeaseExpires")
                 .map_err(|_| Error::GrainUnavailable)?,
         );
         Ok((row, account, grain, until))
     }
-    pub async fn owner_launch(&self, id: &str, base: &str) -> Result<OwnerLaunch, Error> {
-        let (row, account, grain, expires) = self.owner_authority(id).await?;
+    async fn gateway_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
+        self.db
+            .client()
+            .start_session()
+            .snapshot(true)
+            .await
+            .map_err(storage_error("gateway.snapshot"))
+    }
+    pub async fn account_launch(&self, id: &str, base: &str) -> Result<AccountLaunch, Error> {
+        let mut tx = self.gateway_snapshot().await?;
+        let (row, account, grain, mut expires) = self.session_authority(&mut tx, id).await?;
+        if id.starts_with("rr-") {
+            Box::pin(self.recipient_permissions(
+                &mut tx,
+                &string(&grain, "_id"),
+                &account.account_id,
+                0,
+                &mut expires,
+            ))
+            .await?;
+        }
         let origin = format!(
             "{}://{}",
             self.main_url.scheme(),
@@ -436,9 +501,13 @@ impl Repository {
             .get_document("manifest")
             .and_then(|m| m.get_document("continueCommand"))
             .map_err(|_| Error::Invalid("Package has no continue command."))?;
-        Ok(OwnerLaunch {
+        Ok(AccountLaunch {
             grain: string(&grain, "_id"),
-            owner: account.account_id,
+            owner: grain
+                .get_str("userId")
+                .map_err(|_| Error::GrainUnavailable)?
+                .to_owned(),
+            account: account.account_id,
             package: string(&pkg, "_id"),
             dev: is_dev,
             mount_proc: is_dev && truth(pkg.get("mountProc")),
@@ -454,7 +523,55 @@ impl Repository {
             expires,
         })
     }
-    pub async fn owner_revoked(&self, id: &str, mut expires: i64) {
+    pub async fn gateway_permissions(
+        &self,
+        id: &str,
+        launch: &AccountLaunch,
+        info: &Document,
+        width: usize,
+    ) -> Result<(Vec<bool>, i64), Error> {
+        let mut tx = self.gateway_snapshot().await?;
+        if !self.grain_session_changes.borrow().ready {
+            return Err(Error::Unavailable);
+        }
+        let (row, account, grain, mut until) = self.session_authority(&mut tx, id).await?;
+        if string(&grain, "_id") != launch.grain
+            || string(&grain, "userId") != launch.owner
+            || account.account_id != launch.account
+            || unhex(&string(&row, "identityId"), 32)? != launch.identity
+        {
+            return Err(Error::GrainUnavailable);
+        }
+        let mask = if id.starts_with("ro-") {
+            vec![true; width]
+        } else {
+            for key in ["permissions", "roles"] {
+                if width > 0 && at(&grain, &format!("cachedViewInfo.{key}")) != info.get(key) {
+                    return Err(Error::GrainUnavailable);
+                }
+            }
+            Box::pin(self.recipient_permissions(
+                &mut tx,
+                &launch.grain,
+                &launch.account,
+                width,
+                &mut until,
+            ))
+            .await?
+        };
+        if until <= DateTime::now().timestamp_millis() {
+            return Err(Error::GrainUnavailable);
+        }
+        Ok((mask, until))
+    }
+    pub async fn account_revoked(
+        &self,
+        id: &str,
+        launch: &AccountLaunch,
+        info: &Document,
+        mask: &[bool],
+        mut until: i64,
+    ) {
         let mut changes = self.grain_session_changes.subscribe();
         let epoch = changes.borrow().epoch;
         loop {
@@ -462,19 +579,22 @@ impl Repository {
             if !state.ready || state.epoch != epoch {
                 return;
             }
-            let remaining = expires.saturating_sub(DateTime::now().timestamp_millis());
+            let remaining = until - DateTime::now().timestamp_millis();
             if remaining <= 0 {
                 return;
             }
-            let Ok(Ok((_, _, _, until))) = tokio::time::timeout(
+            let Ok(Ok((current, deadline))) = tokio::time::timeout(
                 std::time::Duration::from_millis(remaining as u64),
-                self.owner_authority(id),
+                self.gateway_permissions(id, launch, info, mask.len()),
             )
             .await
             else {
                 return;
             };
-            expires = until;
+            if mask != current {
+                return;
+            }
+            until = deadline;
             let millis = until - DateTime::now().timestamp_millis();
             if millis <= 0 {
                 return;
@@ -485,7 +605,7 @@ impl Repository {
             }
         }
     }
-    pub async fn owner_loaded(&self, id: &str) -> Result<(), Error> {
+    pub async fn account_loaded(&self, id: &str) -> Result<(), Error> {
         self.db
             .collection::<Document>("sessions")
             .update_one(doc! {"_id":id}, doc! {"$set":{"hasLoaded":true}})
@@ -493,23 +613,27 @@ impl Repository {
             .map_err(storage_error("grain_sessions.loaded"))?;
         Ok(())
     }
-    pub async fn owner_view_info(
+    pub fn session_view_info(view: capnp::dynamic_struct::Reader<'_>) -> capnp::Result<Document> {
+        super::package_manifest::structure(view)
+    }
+    pub async fn store_session_view(
         &self,
         id: &str,
-        grain: &str,
-        view: capnp::dynamic_struct::Reader<'_>,
-        permissions: u32,
+        info: &Document,
+        mask: &[bool],
     ) -> Result<(), Error> {
-        let info = super::package_manifest::structure(view).map_err(|_| Error::Unavailable)?;
         self.db
             .collection::<Document>("sessions")
             .update_one(
                 doc! {"_id":id},
-                doc! {"$set":{"viewInfo":&info,"permissions":vec![true;permissions as usize]}},
+                doc! {"$set":{"viewInfo":info,"permissions":mask.to_vec()}},
             )
             .await
             .map_err(storage_error("grain_sessions.view_info"))?;
-        let mut cached = info;
+        Ok(())
+    }
+    pub async fn cache_view_info(&self, grain: &str, info: &Document) -> Result<(), Error> {
+        let mut cached = info.clone();
         cached.remove("appTitle");
         cached.remove("grainIcon");
         self.db

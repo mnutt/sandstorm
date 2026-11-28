@@ -253,19 +253,19 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .unwrap();
     }
     let launch = repo
-        .owner_launch(&issued.lease, &issued.origin)
+        .account_launch(&issued.lease, &issued.origin)
         .await
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
     assert!(repo
-        .owner_launch(&issued.lease, "https://wrong.example.test")
+        .account_launch(&issued.lease, "https://wrong.example.test")
         .await
         .is_err());
     repo.keep_owner_session(&cookie, &issued.lease, "owned")
         .await
         .unwrap();
-    repo.owner_loaded(&issued.lease).await.unwrap();
+    repo.account_loaded(&issued.lease).await.unwrap();
     repo.session_response(&issued.lease, None).await.unwrap();
     let sessions = collection("sessions");
     // Meteor writes numeric millisecond deadlines as doubles.
@@ -1146,7 +1146,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .is_err());
     tokio::time::timeout(
         Duration::from_secs(2),
-        repo.owner_revoked(&issued, launch.expires),
+        Box::pin(repo.account_revoked(&issued, &launch, &doc! {}, &[], launch.expires)),
     )
     .await
     .unwrap();
@@ -1170,7 +1170,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert!(!recipient.owned);
-    assert!(!recipient.lease.starts_with("ro-"));
+    assert!(recipient.lease.starts_with("rr-"));
     assert_eq!(recipient.title, "Personal title");
     assert_eq!(recipient.owner_title, "New owner title");
     let state = Box::pin(repo.sharing_state(&cookie, &recipient.lease))
@@ -1615,6 +1615,30 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         doc! {"_id":"grant-parent","expires":future,"requirements":[{"userIsAdmin":"share-admin-a"}]},
     ]).await.unwrap();
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    let recipient_mask = || async {
+        let mut snapshot = repo
+            .db
+            .client()
+            .start_session()
+            .snapshot(true)
+            .await
+            .unwrap();
+        let mut until = i64::MAX;
+        let mask = Box::pin(repo.recipient_permissions(
+            &mut snapshot,
+            "permission-source",
+            "bob",
+            2,
+            &mut until,
+        ))
+        .await
+        .unwrap();
+        (mask, until)
+    };
+    assert_eq!(
+        recipient_mask().await,
+        (vec![true, true], future.timestamp_millis())
+    );
     for change in [
         doc! {"expires":now},
         doc! {"expiresIfUnused":now},
@@ -1633,6 +1657,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .unwrap()
             .unwrap();
         assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
+        assert_eq!(recipient_mask().await.0, [true, false]);
         tokens
             .replace_one(doc! {"_id":"direct-write"}, previous)
             .await

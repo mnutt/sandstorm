@@ -99,12 +99,20 @@ fn link_hash(webkey: &str) -> Result<String, Error> {
 
 #[derive(Default)]
 struct LinkRequirements {
+    earliest_expiry: Option<i64>,
     admins: HashSet<String>,
     permissions: HashMap<(String, permissions::Principal), HashSet<usize>>,
 }
 
 impl LinkRequirements {
     fn token_dependencies(&mut self, token: &Document) -> Option<Vec<String>> {
+        for field in ["expires", "expiresIfUnused"] {
+            if let Ok(date) = token.get_datetime(field) {
+                let millis = date.timestamp_millis();
+                self.earliest_expiry =
+                    Some(self.earliest_expiry.map_or(millis, |old| old.min(millis)));
+            }
+        }
         let mut dependencies = Vec::new();
         if let Some(requirements) = token.get("requirements") {
             for requirement in requirements.as_array()? {
@@ -701,6 +709,41 @@ impl Repository {
             owned: false,
             backup_warning: String::new(),
         }))
+    }
+
+    pub(super) async fn recipient_permissions(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        grain: &str,
+        account: &str,
+        width: usize,
+        until: &mut i64,
+    ) -> Result<Vec<bool>, Error> {
+        let principal = permissions::Principal::Account(account.to_owned());
+        let mut covered = HashSet::new();
+        if self
+            .prove_permissions(
+                tx,
+                grain,
+                principal.clone(),
+                (0..width).collect(),
+                until,
+                Some(&mut covered),
+            )
+            .await?
+        {
+            return Ok(vec![true; width]);
+        }
+        // A valid path may grant basic access without granting any named bits.
+        if covered.is_empty()
+            && (width == 0
+                || !self
+                    .prove_permissions(tx, grain, principal, HashSet::new(), until, None)
+                    .await?)
+        {
+            return Err(Error::GrainUnavailable);
+        }
+        Ok((0..width).map(|bit| covered.contains(&bit)).collect())
     }
 
     pub(super) async fn require_account_grain_access(

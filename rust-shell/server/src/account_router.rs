@@ -1,4 +1,4 @@
-//! The private gateway opens owner web sessions over the canonical app RPC
+//! The private gateway opens signed-in account web sessions over the canonical app RPC
 //! interfaces. The browser only receives an iframe URL and a shell lease.
 use crate::{
     backend::Backend,
@@ -24,7 +24,7 @@ impl Drop for FirstResponse {
         let repo = self.0.clone();
         let id = self.1.clone();
         tokio::task::spawn_local(async move {
-            let _ = repo.owner_loaded(&id).await;
+            let _ = repo.account_loaded(&id).await;
         });
     }
 }
@@ -55,7 +55,7 @@ impl gateway_router::Server for Router {
         let web = p.get_params()?;
         let launch = self
             .repo
-            .owner_launch(&id, web.get_base_path()?.to_str()?)
+            .account_launch(&id, web.get_base_path()?.to_str()?)
             .await
             .map_err(public_error)?;
         let connection = self.backend.connect().await.map_err(public_error)?;
@@ -67,27 +67,44 @@ impl gateway_router::Server for Router {
             _live: live,
         });
         let handles = Rc::downgrade(&observer);
-        let expires = launch.expires;
-        let view = connection.owner_view(&launch, async move {
-            tokio::select! {
-                _ = repo.owner_revoked(&ticket, expires) => {
-                    if let Some(observer) = handles.upgrade() { observer.handles.borrow_mut().clear(); }
+        let launch = Rc::new(launch);
+        let subject = launch.clone();
+        let (bound, binding) =
+            tokio::sync::oneshot::channel::<(mongodb::bson::Document, Vec<bool>, i64)>();
+        let view = connection.account_view(&launch, async move {
+            let observe = async {
+                let remaining = subject
+                    .expires
+                    .saturating_sub(mongodb::bson::DateTime::now().timestamp_millis())
+                    .max(0);
+                if let Ok(Ok((info, mask, until))) = tokio::time::timeout(
+                    std::time::Duration::from_millis(remaining as u64),
+                    binding,
+                )
+                .await
+                {
+                    repo.account_revoked(&ticket, &subject, &info, &mask, until)
+                        .await;
                 }
-                _ = released => {}
-            }
+                if let Some(observer) = handles.upgrade() {
+                    observer.handles.borrow_mut().clear();
+                }
+            };
+            tokio::select! { _ = observe => {}, _ = released => {} }
         })?;
-        let info = view.get_view_info_request().send().promise.await;
-        let n = match info {
+        let (info, n) = match view.get_view_info_request().send().promise.await {
             Ok(response) => {
                 let info = response.get()?;
                 let n = info.get_permissions()?.len();
-                if let capnp::dynamic_value::Reader::Struct(v) = info.into() {
-                    self.repo
-                        .owner_view_info(&id, &launch.grain, v, n)
-                        .await
-                        .map_err(public_error)?;
-                }
-                n
+                let capnp::dynamic_value::Reader::Struct(value) = info.into() else {
+                    unreachable!()
+                };
+                let info = Repository::session_view_info(value)?;
+                self.repo
+                    .cache_view_info(&launch.grain, &info)
+                    .await
+                    .map_err(public_error)?;
+                (info, n)
             }
             Err(e)
                 if matches!(
@@ -95,11 +112,23 @@ impl gateway_router::Server for Router {
                     capnp::ErrorKind::Failed | capnp::ErrorKind::Unimplemented
                 ) =>
             {
-                0
+                (mongodb::bson::Document::new(), 0)
             }
             Err(e) => return Err(e),
         };
-        let mut services = self.legacy.owner_session_services_request();
+        let (mask, until) = self
+            .repo
+            .gateway_permissions(&id, &launch, &info, n as usize)
+            .await
+            .map_err(public_error)?;
+        self.repo
+            .store_session_view(&id, &info, &mask)
+            .await
+            .map_err(public_error)?;
+        bound
+            .send((info, mask.clone(), until))
+            .map_err(|_| public_error("Grain session ended"))?;
+        let mut services = self.legacy.account_session_services_request();
         services.get().set_session_cookie(&id);
         let services = services.send().pipeline;
         let mut request = view.new_session_request();
@@ -125,12 +154,12 @@ impl gateway_router::Server for Router {
         user.set_identity_id(&launch.identity);
         user.set_identity(services.get_identity());
         let mut permissions = user.reborrow().init_permissions(n);
-        for i in 0..n {
-            permissions.set(i, true)
-        }
-        let mut blob = vec![255; n.div_ceil(8) as usize];
-        if n % 8 != 0 {
-            *blob.last_mut().unwrap() = (1 << (n % 8)) - 1
+        let mut blob = vec![0; n.div_ceil(8) as usize];
+        for (i, &allowed) in mask.iter().enumerate() {
+            permissions.set(i as u32, allowed);
+            if allowed {
+                blob[i / 8] |= 1 << (i % 8);
+            }
         }
         user.set_deprecated_permissions_blob(&blob);
         let raw = request.send().promise.await?.get()?.get_session()?;

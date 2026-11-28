@@ -303,10 +303,10 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
 }
 
 class GatewayRouterImpl {
-  ownerSessionServices(sessionId) {
+  accountSessionServices(sessionId) {
     return inMeteor(async () => {
       const row = await globalDb.collections.sessions.findOneAsync({
-        _id: sessionId, rustOwnerLogin: { $type: "string" }, rustShellLeaseExpires: { $gt: Date.now() },
+        _id: sessionId, $or: [{rustOwnerLogin: {$type: "string"}}, {rustRecipientLogin: {$type: "string"}}], rustShellLeaseExpires: { $gt: Date.now() },
       });
       if (!row) throw new Meteor.Error(403, "Grain session ended.");
       await rustGrainPowerboxContext(globalDb, row.userId, sessionId);
@@ -318,7 +318,9 @@ class GatewayRouterImpl {
     });
   }
   openUiSession(sessionId, params) {
-    if (sessionId.startsWith("ro-")) throw new Meteor.Error(403, "Native grain session required.");
+    if (sessionId.startsWith("ro-") || sessionId.startsWith("rr-")) {
+      throw new Meteor.Error(403, "Native grain session required.");
+    }
     const observer = new PermissionsObserver();
     let parentOrigin = process.env.ROOT_URL;
     return inMeteor(async () => {

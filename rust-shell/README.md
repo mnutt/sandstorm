@@ -1588,10 +1588,10 @@ observer payloads.
    In a Mongo transaction Rust checks the linked login, grain ownership, trash,
    suspension, and quota. It creates a session bound to the grain’s existing
    owner identity and returns a `GrainSession` capability and a wildcard iframe
-   URL. The `ro-` cookie prefix selects the native owner router.
+   URL. The `ro-` cookie prefix selects the native account router.
 2. The iframe visits `/_sandstorm-init` on the app host. The C++ gateway sets
    the HTTP-only app cookie and redirects to the requested path. It obtains
-   the owner router over its private Unix RPC connection to the Rust shell.
+   the account router over its private Unix RPC connection to the Rust shell.
    When the app request arrives, Rust rechecks authority and the iframe origin.
 3. Rust calls the C++ backend’s `startGrain()` with the package’s continue
    command. The backend starts or reuses the supervisor. Rust gets the main
@@ -1608,11 +1608,9 @@ Meteor still supplies the grain’s platform core and the identity and session
 context capabilities used by app APIs. Cap’n Proto pipelining lets the app
 serve requests while those capabilities are unresolved. An app that calls
 one during startup can still wait for Meteor. The Rust shell obtains a Meteor
-bridge lease on demand for Powerbox. Owners create, edit, and revoke direct sharing
-grants in native Mongo transactions. Recipient sessions rely on the existing
-permission observers to invalidate access after a role change or revocation. The owner access table reads
-roles, reachable grants, and recipient profiles directly from Mongo. Shared-link and recipient
-sessions continue through the existing sharing authorization path.
+bridge lease on demand for Powerbox. Owners and signed-in recipients manage their own direct
+grants in Rust. The native account router handles owner and recipient grain-list
+sessions. Shared-link app sessions still use the legacy gateway router.
 
 Run `RUST_RECOVERY_CASE=cold-owner-open make -C rust-shell test-recovery` after
 `make fast` to exercise this path in a disposable install. The test closes the
@@ -1637,10 +1635,11 @@ existing permission observer handles invalidation of the app connection.
 
 For a signed-in recipient opening from the grain list, Rust proves account access
 in the transaction that issues the gateway session. Renewal checks the account
-grant again. The session uses the recipient’s grain identity and the gateway’s
-account-permission observer. Rust watches the session row for readiness and
-removes it on close. Sharing and Powerbox actions attach a private bridge lease
-to the existing session on demand. Pending readiness RPCs do not retain the
+grant again. The `rr-` cookie selects the native account router. Rust starts the
+grain under its owner's account and supplies the recipient’s identity and effective
+permissions to the app. Mongo changes trigger a fresh permission proof. A changed
+mask, lost authority, observation failure, or expired proof disconnects the backend
+RPC connection. Powerbox attaches a private bridge lease on demand. Pending readiness RPCs do not retain the
 lease. Frontend generation checks prevent a late response from updating a closed
 or replacement tab. No readiness signal is accepted from app postMessages.
 

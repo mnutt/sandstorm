@@ -21,7 +21,7 @@ mod grain_sessions;
 mod shared_links;
 pub use shared_links::SharedRenewal;
 mod sharing;
-pub use grain_sessions::OwnerLaunch;
+pub use grain_sessions::AccountLaunch;
 pub use sharing::GrantChange;
 mod grain_titles;
 
