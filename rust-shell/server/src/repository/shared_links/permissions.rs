@@ -1,5 +1,5 @@
-//! Permission proofs rooted in the grain owner’s unconditional grants.
-use super::{at, storage_error, Bson, Document, Error, HashSet, Repository};
+//! Permission proofs rooted in the grain owner’s sharing grants.
+use super::{at, storage_error, Bson, Document, Error, HashSet, LinkRequirements, Repository};
 use mongodb::{bson::doc, ClientSession};
 
 #[derive(Eq, Hash, PartialEq)]
@@ -61,12 +61,9 @@ impl Repository {
                     Some(Bson::Boolean(true)) => (),
                     _ => return Ok(false),
                 }
-                // Keep the Mongo cursor and ancestor traversal out of the common
-                // shared-session future, including sessions with no recipient checks.
-                return Box::pin(
-                    self.recipient_grants_cover(snapshot, grain_id, owner, &account, roles, bits),
-                )
-                .await;
+                return self
+                    .recipient_grants_cover(snapshot, grain_id, owner, &account, roles, bits)
+                    .await;
             }
         };
         let required_count = bits.len();
@@ -93,10 +90,14 @@ impl Repository {
         roles: &[Bson],
         mut bits: HashSet<usize>,
     ) -> Result<Option<HashSet<usize>>, Error> {
+        let mut requirements = LinkRequirements::default();
         let chain = self
             .read_link_chain(snapshot, token, |grant| {
-                if !matches!(grant.get("requirements"), None | Some(Bson::Array(_)))
-                    || grant.get_array("requirements").is_ok_and(|r| !r.is_empty())
+                let Some(dependencies) = requirements.token_dependencies(grant) else {
+                    return Ok(false);
+                };
+                if !dependencies.is_empty()
+                    || !requirements.permissions.is_empty()
                     || ["expires", "expiresIfUnused"]
                         .iter()
                         .any(|k| !matches!(grant.get(*k), None | Some(Bson::Null)))
@@ -116,7 +117,12 @@ impl Repository {
         if source_grain != grain_id {
             return Err(Error::SharedLinkUnavailable);
         }
-        Ok((sharer == owner).then_some(bits))
+        if sharer != owner {
+            return Ok(None);
+        }
+        self.check_link_admins(snapshot, requirements.admins)
+            .await?;
+        Ok(Some(bits))
     }
 
     async fn recipient_grants_cover(

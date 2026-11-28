@@ -127,6 +127,27 @@ impl Repository {
             .ok_or(Error::SharedLinkUnavailable)
     }
 
+    async fn check_link_admins(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        admins: HashSet<String>,
+    ) -> Result<(), Error> {
+        if !admins.is_empty() {
+            let required = admins.len() as u64;
+            let count = self
+                .db
+                .collection::<Document>("users")
+                .count_documents(doc! {"_id":{"$in":Vec::from_iter(admins)}, "isAdmin":true})
+                .session(&mut *snapshot)
+                .await
+                .map_err(storage_error("shared_links.admin_requirements"))?;
+            if count != required {
+                return Err(Error::SharedLinkUnavailable);
+            }
+        }
+        Ok(())
+    }
+
     async fn check_token_dependencies(
         &self,
         snapshot: &mut mongodb::ClientSession,
@@ -302,28 +323,13 @@ impl Repository {
             return Ok(None);
         }
         for ((grain, principal), bits) in requirements.permissions {
-            if !self
-                .check_permissions_held(snapshot, &grain, principal, bits)
-                .await?
-            {
+            // Allocate the grant traversal only for links with permission requirements.
+            if !Box::pin(self.check_permissions_held(snapshot, &grain, principal, bits)).await? {
                 return Ok(None);
             }
         }
-        if !requirements.admins.is_empty() {
-            let required = requirements.admins.len() as u64;
-            let admins = self
-                .db
-                .collection::<Document>("users")
-                .count_documents(
-                    doc! {"_id":{"$in":Vec::from_iter(requirements.admins)}, "isAdmin":true},
-                )
-                .session(&mut *snapshot)
-                .await
-                .map_err(storage_error("shared_links.admin_requirements"))?;
-            if admins != required {
-                return Err(Error::SharedLinkUnavailable);
-            }
-        }
+        self.check_link_admins(snapshot, requirements.admins)
+            .await?;
         let setting = self
             .db
             .collection::<Document>("settings")
