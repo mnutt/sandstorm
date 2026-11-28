@@ -420,6 +420,65 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert_eq!(row.get_str("hashedToken").unwrap(), token_hash(&secret));
     assert_eq!(row.get_str("parentOrigin").unwrap(), session.origin);
     assert!(!row.contains_key("userId") && !row.contains_key("identityId"));
+    let guest_hash = token_hash(&secret);
+    let renew = || guest_repo.try_renew_guest_session(&guest.lease, &scope, &guest_hash);
+    assert!(matches!(
+        guest_repo
+            .try_renew_guest_session(&guest.lease, "wrong-scope", &guest_hash)
+            .await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    assert!(renew().await.unwrap());
+    let renewed = sessions
+        .find_one(doc! {"_id":&guest.lease})
+        .await
+        .unwrap()
+        .unwrap();
+    let used = renewed.get_i64("timestamp").unwrap();
+    assert_eq!(
+        renewed.get_i64("rustShellLeaseExpires").unwrap(),
+        used + 45000
+    );
+    assert!(collection("grains")
+        .find_one(doc! {"_id":"owned","lastUsed":{"$gte":DateTime::from_millis(used)}})
+        .await
+        .unwrap()
+        .is_some());
+    settings
+        .insert_one(doc! {"_id":"quotaEnabled","value":true})
+        .await
+        .unwrap();
+    assert!(!renew().await.unwrap());
+    settings
+        .delete_one(doc! {"_id":"quotaEnabled"})
+        .await
+        .unwrap();
+    settings
+        .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
+        .await
+        .unwrap();
+    assert!(matches!(renew().await, Err(Error::GuestAccessDisabled)));
+    settings
+        .delete_one(doc! {"_id":"organizationSettings"})
+        .await
+        .unwrap();
+    tokens
+        .update_one(link.clone(), doc! {"$set":{"revoked":true}})
+        .await
+        .unwrap();
+    assert!(matches!(renew().await, Err(Error::SharedLinkUnavailable)));
+    tokens
+        .update_one(link.clone(), doc! {"$unset":{"revoked":1}})
+        .await
+        .unwrap();
+    sessions
+        .update_one(
+            doc! {"_id":&guest.lease},
+            doc! {"$set":{"rustShellLeaseExpires":0}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(renew().await, Err(Error::SharedLinkUnavailable)));
     guest_repo
         .discard_shared_session(&guest.lease, &token_hash(&secret))
         .await

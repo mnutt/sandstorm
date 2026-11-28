@@ -151,6 +151,62 @@ impl Repository {
         }))
     }
 
+    /// Returns false when the full graph evaluator or quota accounting is needed.
+    pub async fn try_renew_guest_session(
+        &self,
+        id: &str,
+        scope: &str,
+        hash: &str,
+    ) -> Result<bool, Error> {
+        let mut snapshot = self
+            .db
+            .client()
+            .start_session()
+            .snapshot(true)
+            .await
+            .map_err(storage_error("shared_links.snapshot"))?;
+        let Some(link) = self.owner_link(&mut snapshot, hash).await? else {
+            return Ok(false);
+        };
+        if !link.guests_allowed {
+            return Err(Error::GuestAccessDisabled);
+        }
+        if self.referrals_enabled
+            || truth(
+                self.policy_setting(&mut snapshot, "quotaEnabled")
+                    .await?
+                    .as_ref(),
+            )
+        {
+            // updateLastActive also refreshes the owner's backend storage usage.
+            return Ok(false);
+        }
+
+        let now = DateTime::now();
+        let millis = now.timestamp_millis();
+        let renewed = self.db.collection::<Document>("sessions").update_one(doc! {
+            "_id":id, "rustGuestScope":scope, "rustShellSession":true,
+            "grainId":&link.grain_id, "hashedToken":hash, "rustShellLeaseExpires":{"$gt":millis},
+            "userId":{"$exists":false}, "identityId":{"$exists":false}, "denied":{"$exists":false},
+        }, doc! {"$max":{"timestamp":millis,"rustShellLeaseExpires":millis+45000}})
+            .await.map_err(storage_error("shared_links.renew"))?;
+        if renewed.matched_count == 0 {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        // Activity accounting is best effort in the gateway as well. A delayed
+        // heartbeat must not move the grain's last-used time backwards.
+        if let Err(error) = self
+            .db
+            .collection::<Document>("grains")
+            .update_one(doc! {"_id":link.grain_id}, doc! {"$max":{"lastUsed":now}})
+            .await
+            .map_err(storage_error("shared_links.activity"))
+        {
+            eprintln!("Rust shell guest activity update failed: {error:?}");
+        }
+        Ok(true)
+    }
+
     pub async fn issue_guest_session(
         &self,
         webkey: &str,
