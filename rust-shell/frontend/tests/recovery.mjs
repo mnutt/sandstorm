@@ -1414,8 +1414,9 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const childKey = randomBytes(32).toString('base64url');
     const digest = value => createHash('sha256').update(value).digest('base64');
     const parentId = digest(new URL(shareUrl).pathname.split('/')[2]);
+    const dependency = parentId + '-dependency';
     await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
-      db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{userIsAdmin:parent.accountId}], petname:'Derived sharing link'});`);
+      db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
     const derivedUrl = new URL('/shared/' + childKey, shareUrl).href;
     const preview = await page.context().newPage();
     try {
@@ -1423,6 +1424,9 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await expect(preview.getByRole('button', {name:'Open anonymously'})).toBeVisible();
       await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
       await preview.goto(derivedUrl);
+      await expect(preview.locator('.shared-message [role=alert]')).toBeVisible();
+      await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(dependency)}})`);
+      await preview.reload();
       await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
       await preview.getByRole('button', {name:/Open as Alice/}).click();
       const revealed = preview.locator('.frame-stage iframe');

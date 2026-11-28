@@ -758,6 +758,43 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
+    assert!(matches!(
+        repo.inspect_owner_link(&secret).await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens.insert_many([
+        doc! {"_id":"another-token","parentToken":"dependency-root","requirements":[{"tokenValid":"nested-token"}]},
+        doc! {"_id":"nested-token","requirements":[{"tokenValid":"dependency-root"}]},
+        doc! {"_id":"dependency-root","requirements":[{"userIsAdmin":"share-admin-a"}]},
+    ]).await.unwrap();
+    let renew_gated =
+        || guest_repo.try_renew_shared_session(&gated.lease, &scope, &gated_hash, None);
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [
+        doc! {"revoked":true},
+        doc! {"suspended":true},
+        doc! {"parentToken":"another-token"},
+    ] {
+        tokens
+            .update_one(doc! {"_id":"dependency-root"}, doc! {"$set":&change})
+            .await
+            .unwrap();
+        assert!(matches!(
+            renew_gated().await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        tokens
+            .update_one(doc! {"_id":"dependency-root"}, doc! {"$unset":change})
+            .await
+            .unwrap();
+    }
+    tokens
+        .update_one(
+            doc! {"_id":"nested-token"},
+            doc! {"$set":{"grainId":"owned"}},
+        )
+        .await
+        .unwrap();
     assert!(repo.inspect_owner_link(&secret).await.unwrap().is_none());
     assert_eq!(
         guest_repo
@@ -766,6 +803,10 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .unwrap(),
         SharedRenewal::RequiresBridge
     );
+    tokens
+        .delete_many(doc! {"_id":{"$in":["another-token","nested-token","dependency-root"]}})
+        .await
+        .unwrap();
     guest_repo
         .discard_shared_session(&gated.lease, &gated_hash)
         .await
@@ -781,7 +822,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     tokens
         .update_one(
             root.clone(),
-            doc! {"$set":{"requirements":[{"tokenValid":"other"}]}},
+            doc! {"$set":{"requirements":[{"permissionsHeld":{"accountId":"other","grainId":"owned"}}]}},
         )
         .await
         .unwrap();
