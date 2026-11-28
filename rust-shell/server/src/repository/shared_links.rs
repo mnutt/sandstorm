@@ -29,6 +29,16 @@ struct SharedLink {
     guests_allowed: bool,
 }
 
+fn is_bearer_token(token: &Document) -> bool {
+    // Older bearer tokens omit owner. forSharing selects an HTTP API identity.
+    // A browser session uses the visitor’s explicit identity choice.
+    match token.get("owner") {
+        None => true,
+        Some(Bson::Document(owner)) => owner == &doc! {"webkey":Bson::Null},
+        _ => false,
+    }
+}
+
 fn check_token_expiration(token: &Document) -> Result<(), Error> {
     let now = DateTime::now();
     for field in ["expires", "expiresIfUnused"] {
@@ -130,7 +140,7 @@ impl Repository {
             .collection::<Document>("apiTokens")
             .find_one(doc! {"_id":id})
             .projection(doc! {
-                "grainId":1, "accountId":1, "owner":1, "forSharing":1, "revoked":1,
+                "grainId":1, "accountId":1, "owner":1, "revoked":1,
                 "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "frontendRef":1, "parentToken":1,
                 "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
             })
@@ -259,11 +269,11 @@ impl Repository {
         &self,
         snapshot: &mut mongodb::ClientSession,
         hash: &str,
+        mut token: Document,
         mut accept: impl FnMut(&Document) -> Result<bool, Error>,
     ) -> Result<Option<(String, String)>, Error> {
         let mut seen = HashSet::new();
         let mut id = hash.to_owned();
-        let mut token = self.sharing_token(snapshot, &id).await?;
         let grain_id = token
             .get_str("grainId")
             .map_err(|_| Error::SharedLinkUnavailable)?
@@ -281,9 +291,7 @@ impl Repository {
             {
                 return Err(Error::SharedLinkUnavailable);
             }
-            if !token.get_bool("forSharing").unwrap_or(false)
-                || token.get_document("owner").ok() != Some(&doc! {"webkey":Bson::Null})
-                || token.get_str("accountId").ok() != Some(sharer.as_str())
+            if !is_bearer_token(&token) || token.get_str("accountId").ok() != Some(sharer.as_str())
             {
                 return Ok(None);
             }
@@ -307,8 +315,12 @@ impl Repository {
     ) -> Result<Option<SharedLink>, Error> {
         let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
+        let presented = self.sharing_token(snapshot, hash).await?;
+        if !is_bearer_token(&presented) {
+            return Err(Error::SharedLinkUnavailable);
+        }
         let chain = self
-            .read_link_chain(snapshot, hash, |token| {
+            .read_link_chain(snapshot, hash, presented, |token| {
                 check_token_expiration(token)?;
                 let Some(tokens) = requirements.token_dependencies(token) else {
                     return Ok(false);

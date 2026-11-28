@@ -632,7 +632,10 @@ link requires an explicit user action; the new webkey is shown only in the trust
 shell, held in component memory until close, and never sent to the embedded app.
 Links point at the Rust shell's existing anonymous/identity-aware shared viewer. The viewer
 can show the identity choice for owner-issued links and supported recipient-issued
-links while Meteor is offline. Rust checks the parent chain, sharer access, and guest
+links while Meteor is offline. Both ordinary UiView webkeys and older bearer
+tokens with no stored owner can open in the viewer. The browser identity comes
+from the visitor’s anonymous or signed-in choice. The HTTP API uses the token’s
+`forSharing` flag for its own identity policy. Rust checks the parent chain, sharer access, and guest
 policy in one Mongo snapshot. If a link or its ancestors require named accounts
 to be server admins, Rust checks every required account in that same snapshot
 on preview, open, and renewal. For `tokenValid` requirements on non-grain
