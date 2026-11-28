@@ -1,4 +1,4 @@
-//! The private gateway opens signed-in account web sessions over the canonical app RPC
+//! The private gateway opens account and shared-link web sessions over the canonical app RPC
 //! interfaces. The browser only receives an iframe URL and a shell lease.
 use crate::{
     backend::Backend,
@@ -24,7 +24,7 @@ impl Drop for FirstResponse {
         let repo = self.0.clone();
         let id = self.1.clone();
         tokio::task::spawn_local(async move {
-            let _ = repo.account_loaded(&id).await;
+            let _ = repo.app_loaded(&id).await;
         });
     }
 }
@@ -55,7 +55,7 @@ impl gateway_router::Server for Router {
         let web = p.get_params()?;
         let launch = self
             .repo
-            .account_launch(&id, web.get_base_path()?.to_str()?)
+            .app_launch(&id, web.get_base_path()?.to_str()?)
             .await
             .map_err(public_error)?;
         let connection = self.backend.connect().await.map_err(public_error)?;
@@ -71,7 +71,7 @@ impl gateway_router::Server for Router {
         let subject = launch.clone();
         let (bound, binding) =
             tokio::sync::oneshot::channel::<(mongodb::bson::Document, Vec<bool>, i64)>();
-        let view = connection.account_view(&launch, async move {
+        let view = connection.app_view(&launch, async move {
             let observe = async {
                 let remaining = subject
                     .expires
@@ -83,7 +83,7 @@ impl gateway_router::Server for Router {
                 )
                 .await
                 {
-                    repo.account_revoked(&ticket, &subject, &info, &mask, until)
+                    repo.app_revoked(&ticket, &subject, &info, &mask, until)
                         .await;
                 }
                 if let Some(observer) = handles.upgrade() {
@@ -128,7 +128,7 @@ impl gateway_router::Server for Router {
         bound
             .send((info, mask.clone(), until))
             .map_err(|_| public_error("Grain session ended"))?;
-        let mut services = self.legacy.account_session_services_request();
+        let mut services = self.legacy.app_session_services_request();
         services.get().set_session_cookie(&id);
         let services = services.send().pipeline;
         let mut request = view.new_session_request();
@@ -140,19 +140,26 @@ impl gateway_router::Server for Router {
             .set_as::<web_session::params::Owned>(web)?;
         p.set_tab_id(&launch.tab);
         let mut user = p.init_user_info();
-        user.reborrow()
-            .init_display_name()
-            .set_default_text(&launch.profile.name);
-        user.set_preferred_handle(&launch.profile.handle);
-        user.set_picture_url(&launch.profile.picture_url);
-        user.set_pronouns(match launch.profile.pronoun.as_str() {
-            "female" => Pronouns::Female,
-            "male" => Pronouns::Male,
-            "robot" => Pronouns::Robot,
-            _ => Pronouns::Neutral,
-        });
-        user.set_identity_id(&launch.identity);
-        user.set_identity(services.get_identity());
+        if let (Some(profile), Some(identity)) = (&launch.profile, &launch.identity) {
+            user.reborrow()
+                .init_display_name()
+                .set_default_text(&profile.name);
+            user.set_preferred_handle(&profile.handle);
+            user.set_picture_url(&profile.picture_url);
+            user.set_pronouns(match profile.pronoun.as_str() {
+                "female" => Pronouns::Female,
+                "male" => Pronouns::Male,
+                "robot" => Pronouns::Robot,
+                _ => Pronouns::Neutral,
+            });
+            user.set_identity_id(identity);
+            user.set_identity(services.get_identity());
+        } else {
+            user.reborrow()
+                .init_display_name()
+                .set_default_text("Anonymous User");
+            user.set_preferred_handle("anonymous");
+        }
         let mut permissions = user.reborrow().init_permissions(n);
         let mut blob = vec![0; n.div_ceil(8) as usize];
         for (i, &allowed) in mask.iter().enumerate() {

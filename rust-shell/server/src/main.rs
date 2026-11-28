@@ -44,7 +44,7 @@ pub mod sandstorm_capnp {
     include!(concat!(env!("OUT_DIR"), "/sandstorm_capnp.rs"));
 }
 
-mod account_router;
+mod app_router;
 
 // capnpc 0.25 emits an unused generic parameter in annotation introspection.
 #[allow(clippy::extra_unused_type_parameters)]

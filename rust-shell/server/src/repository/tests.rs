@@ -253,19 +253,19 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .unwrap();
     }
     let launch = repo
-        .account_launch(&issued.lease, &issued.origin)
+        .app_launch(&issued.lease, &issued.origin)
         .await
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
     assert!(repo
-        .account_launch(&issued.lease, "https://wrong.example.test")
+        .app_launch(&issued.lease, "https://wrong.example.test")
         .await
         .is_err());
     repo.keep_owner_session(&cookie, &issued.lease, "owned")
         .await
         .unwrap();
-    repo.account_loaded(&issued.lease).await.unwrap();
+    repo.app_loaded(&issued.lease).await.unwrap();
     repo.session_response(&issued.lease, None).await.unwrap();
     let sessions = collection("sessions");
     // Meteor writes numeric millisecond deadlines as doubles.
@@ -1146,7 +1146,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .is_err());
     tokio::time::timeout(
         Duration::from_secs(2),
-        Box::pin(repo.account_revoked(&issued, &launch, &doc! {}, &[], launch.expires)),
+        Box::pin(repo.app_revoked(&issued, &launch, &doc! {}, &[], launch.expires)),
     )
     .await
     .unwrap();
@@ -1615,7 +1615,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         doc! {"_id":"grant-parent","expires":future,"requirements":[{"userIsAdmin":"share-admin-a"}]},
     ]).await.unwrap();
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    let recipient_mask = || async {
+    let mask_for = |principal| async move {
         let mut snapshot = repo
             .db
             .client()
@@ -1624,10 +1624,10 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .await
             .unwrap();
         let mut until = i64::MAX;
-        let mask = Box::pin(repo.recipient_permissions(
+        let mask = Box::pin(repo.effective_permissions(
             &mut snapshot,
             "permission-source",
-            "bob",
+            principal,
             2,
             &mut until,
         ))
@@ -1636,9 +1636,12 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         (mask, until)
     };
     assert_eq!(
-        recipient_mask().await,
+        mask_for(shared_links::Principal::Account("bob".into())).await,
         (vec![true, true], future.timestamp_millis())
     );
+    tokens.insert_one(doc! {"_id":"partial-webkey","grainId":"permission-source","accountId":"bob","roleAssignment":{"none":null,"addPermissions":[false,true]}}).await.unwrap();
+    let webkey = || shared_links::Principal::Token("partial-webkey".into());
+    assert_eq!(mask_for(webkey()).await.0, [false, true]);
     for change in [
         doc! {"expires":now},
         doc! {"expiresIfUnused":now},
@@ -1657,7 +1660,13 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .unwrap()
             .unwrap();
         assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
-        assert_eq!(recipient_mask().await.0, [true, false]);
+        assert_eq!(
+            mask_for(shared_links::Principal::Account("bob".into()))
+                .await
+                .0,
+            [true, false]
+        );
+        assert_eq!(mask_for(webkey()).await.0, [false, false]);
         tokens
             .replace_one(doc! {"_id":"direct-write"}, previous)
             .await

@@ -303,22 +303,31 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
 }
 
 class GatewayRouterImpl {
-  accountSessionServices(sessionId) {
+  appSessionServices(sessionId) {
     return inMeteor(async () => {
       const row = await globalDb.collections.sessions.findOneAsync({
-        _id: sessionId, $or: [{rustOwnerLogin: {$type: "string"}}, {rustRecipientLogin: {$type: "string"}}], rustShellLeaseExpires: { $gt: Date.now() },
+        _id: sessionId, rustShellSession: true, denied: {$exists: false}, $or: [{rustSharedScope: {$type: "string"}}, {rustOwnerLogin: {$type: "string"}}, {rustRecipientLogin: {$type: "string"}}], rustShellLeaseExpires: { $gt: Date.now() },
       });
       if (!row) throw new Meteor.Error(403, "Grain session ended.");
-      await rustGrainPowerboxContext(globalDb, row.userId, sessionId);
-      const requirement = {permissionsHeld: {accountId:row.userId, grainId:row.grainId}};
+      const requirements = [];
+      if (sessionId.startsWith("rs-")) {
+        const {grain} = await rustSharedContextByHash(globalDb, row.hashedToken);
+        if (grain._id !== row.grainId || (!row.userId && await globalDb.getOrganizationDisallowGuestsAsync())) {
+          throw new Meteor.Error(403, "Shared grain unavailable.");
+        }
+        requirements.push({permissionsHeld: {tokenId:row.hashedToken, grainId:row.grainId}});
+      } else {
+        await rustGrainPowerboxContext(globalDb, row.userId, sessionId);
+      }
+      if (row.userId) requirements.push({permissionsHeld: {accountId:row.userId, grainId:row.grainId}});
       return {
-        context: makeHackSessionContext(row.grainId, sessionId, row.userId, row.tabId),
-        identity: globalThis.makeIdentity(row.userId, [requirement]),
+        context: makeHackSessionContext(row.grainId, sessionId, row.userId || null, row.tabId),
+        ...(row.userId ? {identity: globalThis.makeIdentity(row.userId, requirements)} : {}),
       };
     });
   }
   openUiSession(sessionId, params) {
-    if (sessionId.startsWith("ro-") || sessionId.startsWith("rr-")) {
+    if (sessionId.startsWith("ro-") || sessionId.startsWith("rr-") || sessionId.startsWith("rs-")) {
       throw new Meteor.Error(403, "Native grain session required.");
     }
     const observer = new PermissionsObserver();

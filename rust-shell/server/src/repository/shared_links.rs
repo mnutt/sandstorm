@@ -1,6 +1,7 @@
 //! Shared-link inspection is read-only. Opening a session independently checks
 //! the webkey and proves its permissions in the gateway.
 mod permissions;
+pub(super) use permissions::Principal;
 
 use super::{
     account_settings::credential_ids,
@@ -641,7 +642,7 @@ impl Repository {
         if visitor.is_none() && !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
         }
-        let id = super::login::secret()?;
+        let id = format!("rs-{}", super::login::secret()?);
         let host = super::hash(&id);
         let tab = super::hash(&format!("tab:{id}"));
         let now = DateTime::now().timestamp_millis();
@@ -711,15 +712,25 @@ impl Repository {
         }))
     }
 
-    pub(super) async fn recipient_permissions(
+    pub(super) async fn bearer_principal(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        hash: &str,
+    ) -> Result<Principal, Error> {
+        if !is_bearer_token(&self.sharing_token(tx, hash).await?) {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        Ok(Principal::Token(hash.to_owned()))
+    }
+
+    pub(super) async fn effective_permissions(
         &self,
         tx: &mut mongodb::ClientSession,
         grain: &str,
-        account: &str,
+        principal: Principal,
         width: usize,
         until: &mut i64,
     ) -> Result<Vec<bool>, Error> {
-        let principal = permissions::Principal::Account(account.to_owned());
         let mut covered = HashSet::new();
         if self
             .prove_permissions(

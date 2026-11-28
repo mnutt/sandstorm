@@ -142,6 +142,8 @@ public:
                  bool isPowerboxRequest = false)
       : isPowerboxRequest(isPowerboxRequest),
         canEdit(userInfo.getPermissions().size() > 0 && userInfo.getPermissions()[0]),
+        visitor(kj::str(userInfo.getDisplayName().getDefaultText(),
+            userInfo.hasIdentityId() ? "/id" : "", userInfo.hasIdentity() ? "/cap" : "")),
         sessionContext(kj::mv(context)),
         api(api),
         conn(conn) {}
@@ -155,6 +157,11 @@ public:
       auto response = context.getResults().initContent();
       response.setMimeType("text/html");
       response.initBody().setBytes(isPowerboxRequest ? *TEST_POWERBOX_HTML : *TEST_APP_HTML);
+      return kj::READY_NOW;
+    } else if (path == "visitor") {
+      auto content = context.getResults().initContent();
+      content.setMimeType("text/plain");
+      content.getBody().setBytes(visitor.asBytes());
       return kj::READY_NOW;
     } else if (path == "editing-permission") {
       auto content = context.getResults().initContent();
@@ -279,6 +286,7 @@ public:
 private:
   bool isPowerboxRequest;
   bool canEdit;
+  kj::String visitor;
   sandstorm::SessionContext::Client sessionContext;
   kj::Promise<sandstorm::SandstormApi<>::Client>& api;
   capnp::TwoPartyVatNetwork::Connection& conn;
