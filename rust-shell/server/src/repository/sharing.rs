@@ -1,11 +1,10 @@
-//! The owner's access table follows active sharing edges. This projection does
+//! The access table follows sharing edges downstream of the signed-in account. This projection does
 //! not grant access or authorize edits to a token.
 use super::{
     error::storage_error,
     presentation::{at, date, string, truth},
     Error, Repository,
 };
-use futures::TryStreamExt;
 use mongodb::bson::{doc, Bson, Document};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -48,14 +47,19 @@ fn sharing_link(row: &Document) -> bool {
     truth(row.get("forSharing")) && (!truth(row.get("owner")) || at(row, "owner.webkey").is_some())
 }
 
-fn visible_grants<'a>(rows: &'a [Document], owner: &str, private: bool) -> Vec<&'a Document> {
+fn visible_grants<'a>(
+    rows: &'a [Document],
+    account: &str,
+    grain_owner: &str,
+    private: bool,
+) -> Vec<&'a Document> {
     let mut by_parent = HashMap::<&str, Vec<usize>>::new();
     let mut by_sharer = HashMap::<&str, Vec<usize>>::new();
     let mut included = HashSet::new();
     for (index, row) in rows.iter().enumerate() {
         let sharer = row.get_str("accountId").unwrap_or("");
-        // The legacy public-grain table starts with the owner's active forSharing tokens.
-        if sharer == owner
+        // The legacy public-grain table starts with the account's active forSharing tokens.
+        if sharer == account
             && row.get_bool("forSharing").unwrap_or(false)
             && matches!(at(row, "owner.webkey"), None | Some(Bson::Null))
         {
@@ -69,7 +73,7 @@ fn visible_grants<'a>(rows: &'a [Document], owner: &str, private: bool) -> Vec<&
             }
         }
     }
-    let mut pending = by_sharer.remove(owner).unwrap_or_default();
+    let mut pending = by_sharer.remove(account).unwrap_or_default();
     while let Some(index) = pending.pop() {
         included.insert(index);
         let row = &rows[index];
@@ -77,7 +81,9 @@ fn visible_grants<'a>(rows: &'a [Document], owner: &str, private: bool) -> Vec<&
             pending.extend(by_parent.remove(id).unwrap_or_default());
         }
         if let Some(recipient) = at(row, "owner.user.accountId").and_then(Bson::as_str) {
-            pending.extend(by_sharer.remove(recipient).unwrap_or_default());
+            if recipient != grain_owner {
+                pending.extend(by_sharer.remove(recipient).unwrap_or_default());
+            }
         }
     }
     rows.iter()
@@ -125,58 +131,78 @@ fn role_assignment(grain: &Document, role: &str) -> Result<Document, Error> {
 }
 
 impl Repository {
+    async fn sharing_grain(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        login: &str,
+        lease: &str,
+        account: &str,
+    ) -> Result<Document, Error> {
+        let owner_session = lease.starts_with("ro-");
+        let login_field = if owner_session {
+            "rustOwnerLogin"
+        } else {
+            "rustRecipientLogin"
+        };
+        let session = self.db.collection::<Document>("sessions").find_one(doc! {
+            "_id":lease, (login_field):super::hash(login), "userId":account, "rustShellSession":true,
+            "rustShellLeaseExpires":{"$gt":mongodb::bson::DateTime::now().timestamp_millis()},
+            "hashedToken":{"$exists":false}, "denied":{"$exists":false},
+        }).projection(doc! {"grainId":1,"identityId":1}).session(&mut *tx)
+            .await.map_err(storage_error("sharing.lease"))?.ok_or(Error::GrainUnavailable)?;
+        let id = session
+            .get_str("grainId")
+            .map_err(|_| Error::GrainUnavailable)?;
+        let mut selector = doc! {"_id":id, "trashed":{"$exists":false}, "suspended":{"$ne":true}};
+        if owner_session {
+            selector.insert("userId", account);
+            selector.insert(
+                "identityId",
+                session
+                    .get_str("identityId")
+                    .map_err(|_| Error::GrainUnavailable)?,
+            );
+        } else {
+            selector.insert("userId", doc! {"$ne":account});
+            Box::pin(self.require_account_grain_access(tx, id, account)).await?;
+        }
+        let grain = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(selector)
+            .projection(doc! {"cachedViewInfo.roles":1,"userId":1,"private":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("sharing.grain"))?
+            .ok_or(Error::GrainUnavailable)?;
+        if !owner_session && !truth(grain.get("private")) {
+            self.recipient_grain_entry(tx, id, account).await?;
+        }
+        Ok(grain)
+    }
+
     async fn lock_sharing_grain(
         &self,
         tx: &mut mongodb::ClientSession,
         login: &str,
         lease: &str,
-        owner: &str,
+        account: &str,
     ) -> Result<Document, Error> {
-        // Touch both authority documents so a concurrent close, transfer, or
-        // suspension conflicts with publishing the grant in this transaction.
-        let now = mongodb::bson::DateTime::now();
-        let guard = doc! {"$inc": {"rustSharingRevision": 1}};
-        let session = self
-            .db
-            .collection::<Document>("sessions")
-            .find_one_and_update(
-                doc! {
-                    "_id":lease, "rustOwnerLogin":super::hash(login), "userId":owner,
-                    "rustShellSession":true, "rustShellLeaseExpires":{"$gt":now.timestamp_millis()},
-                    "hashedToken":{"$exists":false}, "denied":{"$exists":false}
-                },
-                guard.clone(),
-            )
-            .projection(doc! {"grainId":1, "identityId":1})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("sharing.lease"))?
-            .ok_or(Error::GrainUnavailable)?;
-        let grain_id = session
-            .get_str("grainId")
-            .map_err(|_| Error::GrainUnavailable)?;
-        let identity = session
-            .get_str("identityId")
-            .map_err(|_| Error::GrainUnavailable)?;
-        let grain = self
-            .db
-            .collection::<Document>("grains")
-            .find_one_and_update(
-                doc! {
-                    "_id":grain_id, "userId":owner, "identityId":identity,
-                    "suspended":{"$exists":false}, "trashed":{"$exists":false}
-                },
-                guard,
-            )
-            .projection(doc! {"cachedViewInfo.roles":1})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("sharing.owner"))?
-            .ok_or(Error::GrainUnavailable)?;
+        let grain = Box::pin(self.sharing_grain(tx, login, lease, account)).await?;
+        let id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
+        // Conflicting lease closure, grain transfer, and native sharing writes must serialize.
+        for (collection, key) in [("sessions", lease), ("grains", id)] {
+            self.db
+                .collection::<Document>(collection)
+                .update_one(doc! {"_id":key}, doc! {"$inc":{"rustSharingRevision":1}})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("sharing.lock"))?;
+        }
         Ok(grain)
     }
 
-    pub async fn update_owner_share(
+    pub async fn update_share(
         &self,
         login: &str,
         lease: &str,
@@ -189,7 +215,8 @@ impl Repository {
             let grain = self.lock_sharing_grain(tx, login, lease, &account.account_id).await?;
             let tokens = self.db.collection::<Document>("apiTokens");
             let filter = doc! {"_id":id, "grainId":grain.get_str("_id").map_err(|_|Error::GrainUnavailable)?,
-                "accountId":&account.account_id, "revoked":{"$ne":true}, "suspended":{"$ne":true}};
+                "accountId":&account.account_id, "revoked":{"$ne":true}, "suspended":{"$ne":true}, "trashed":{"$exists":false},
+                "objectId":{"$exists":false},"frontendRef":{"$exists":false}};
             tokens.find_one(filter.clone()).session(&mut *tx)
                 .await.map_err(storage_error("sharing.grant"))?
                 .filter(|r| editable(r, &account.account_id)).ok_or(Error::GrantNotEditable)?;
@@ -210,7 +237,7 @@ impl Repository {
         write.finish(outcome).await
     }
 
-    pub async fn create_owner_share(
+    pub async fn create_share(
         &self,
         login: &str,
         lease: &str,
@@ -235,9 +262,30 @@ impl Repository {
         write.finish(outcome).await
     }
 
-    pub async fn owner_sharing_state(&self, lease: &str) -> Result<Value, Error> {
-        let (_, account, grain, _) = self.owner_authority(lease).await?;
-        let owner = &account.account_id;
+    async fn sharing_snapshot(
+        &self,
+        login: &str,
+        lease: &str,
+    ) -> Result<(mongodb::ClientSession, String, Document), Error> {
+        let account = self.authorize(login).await?;
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .snapshot(true)
+            .await
+            .map_err(storage_error("sharing.snapshot"))?;
+        let grain =
+            Box::pin(self.sharing_grain(&mut tx, login, lease, &account.account_id)).await?;
+        Ok((tx, account.account_id, grain))
+    }
+
+    pub async fn sharing_state(&self, login: &str, lease: &str) -> Result<Value, Error> {
+        let (mut tx, account, grain) = self.sharing_snapshot(login, lease).await?;
+        let actor = account.as_str();
+        let owner = grain
+            .get_str("userId")
+            .map_err(|_| Error::GrainUnavailable)?;
         let private = truth(grain.get("private"));
         let roles = at(&grain, "cachedViewInfo.roles")
             .and_then(Bson::as_array)
@@ -251,13 +299,22 @@ impl Repository {
             json!({"key":i.to_string(), "title":localized(role.and_then(|r| r.get("title")), &format!("Role {}",i+1)),
                 "description":localized(role.and_then(|r| r.get("description")), "")})
         }).collect();
-        let rows:Vec<Document> = self.db.collection("apiTokens")
-            .find(doc!{"grainId":string(&grain,"_id"),"revoked":{"$ne":true},"suspended":{"$ne":true}})
-            .projection(doc!{"accountId":1,"parentToken":1,"objectId":1,"owner.webkey":1,"owner.user.accountId":1,
+        let mut cursor = self.db.collection("apiTokens")
+            .find(doc!{"grainId":string(&grain,"_id"),"revoked":{"$ne":true},"suspended":{"$ne":true},"trashed":{"$exists":false},
+                "objectId":{"$exists":false},"frontendRef":{"$exists":false}})
+            .projection(doc!{"accountId":1,"parentToken":1,"owner.webkey":1,"owner.user.accountId":1,
                 "owner.grain.grainId":1,"forSharing":1,"petname":1,"roleAssignment":1,"created":1})
-            .sort(doc!{"created":-1,"_id":1}).await.map_err(storage_error("sharing.tokens"))?
-            .try_collect().await.map_err(storage_error("sharing.tokens"))?;
-        let rows = visible_grants(&rows, owner, private);
+            .sort(doc!{"created":-1,"_id":1}).session(&mut tx).await.map_err(storage_error("sharing.tokens"))?;
+        let mut rows = Vec::new();
+        while let Some(row) = cursor
+            .next(&mut tx)
+            .await
+            .transpose()
+            .map_err(storage_error("sharing.tokens"))?
+        {
+            rows.push(row);
+        }
+        let rows = visible_grants(&rows, actor, owner, private);
         let recipients: HashSet<_> = rows
             .iter()
             .filter_map(|r| at(r, "owner.user.accountId")?.as_str())
@@ -269,11 +326,13 @@ impl Repository {
                 .collection::<Document>("users")
                 .find(doc! {"_id":{"$in":recipients.into_iter().collect::<Vec<_>>()}})
                 .projection(doc! {"profile.name":1,"profile.picture":1,"profile.identicon":1})
+                .session(&mut tx)
                 .await
                 .map_err(storage_error("sharing.recipients"))?;
             while let Some(user) = cursor
-                .try_next()
+                .next(&mut tx)
                 .await
+                .transpose()
                 .map_err(storage_error("sharing.recipients"))?
             {
                 users.insert(string(&user, "_id"), user);
@@ -286,15 +345,16 @@ impl Repository {
             let inherited = truth(row.get("parentToken"));
             json!({"id":string(row,"_id"),"label":localized(row.get("petname"),"Unlabeled link"),
                 "role":role_key(row),"created":date(row.get("created")),"inherited":inherited,
-                "editable": editable(row, owner),
+                "editable": editable(row, actor),
                 "kind":if link {"link"} else if recipient.is_some() {"person"} else {"grain"},
                 "recipient": if recipient.is_some() {localized(user.and_then(|u|at(u,"profile.name")),"Unknown user")}
                     else if truth(at(row,"owner.grain")) {"Connected grain".into()} else {"Anyone with the link".into()},
                 "recipientPictureUrl":user.map(|u| self.picture(u)).unwrap_or_default()})
         }).collect();
-        self.owner_authority(lease).await?;
+
+        self.sharing_snapshot(login, lease).await?;
         Ok(
-            json!({"owner":true,"private":private,"roles":roles,"grants":grants,
+            json!({"owner":actor == owner,"private":private,"roles":roles,"grants":grants,
             "defaultRole":default.map_or_else(||"none".into(),|n|n.to_string())}),
         )
     }

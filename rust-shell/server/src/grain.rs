@@ -214,20 +214,12 @@ pub(crate) struct Lease {
     renaming: Cell<bool>,
 }
 impl Lease {
-    fn native_owner(&self) -> bool {
-        self.scope
-            .native_grain
-            .borrow()
-            .as_ref()
-            .is_some_and(|(_, owned)| *owned)
-    }
-
     pub(crate) async fn create_share(
         &self,
         label: &str,
         role: &str,
     ) -> Result<String, crate::application_error::Error> {
-        if !self.native_owner() {
+        if self.scope.session.repository.is_none() {
             let value = self
                 .bridge_call("createShare", json!({"label":label,"role":role}))
                 .await?;
@@ -254,7 +246,7 @@ impl Lease {
             .repository
             .as_ref()
             .unwrap()
-            .create_owner_share(&self.scope.session.token, &self.lease, label, role)
+            .create_share(&self.scope.session.token, &self.lease, label, role)
             .await?)
     }
 
@@ -270,14 +262,9 @@ impl Lease {
                 "Grain session closed".into(),
             ));
         }
-        if self.native_owner() {
-            return Ok(self
-                .scope
-                .session
-                .repository
-                .as_ref()
-                .unwrap()
-                .update_owner_share(&self.scope.session.token, &self.lease, id, change)
+        if let Some(repo) = &self.scope.session.repository {
+            return Ok(repo
+                .update_share(&self.scope.session.token, &self.lease, id, change)
                 .await?);
         }
         let changes = match change {
@@ -298,7 +285,7 @@ impl Lease {
     pub(crate) async fn sharing_state(
         &self,
     ) -> Result<serde_json::Value, crate::application_error::Error> {
-        if !self.native_owner() {
+        if self.scope.session.repository.is_none() {
             return self.bridge_call("getSharing", json!({})).await;
         }
         let closed = || self.closed.get() || *self.scope.ended.borrow();
@@ -314,7 +301,7 @@ impl Lease {
             .repository
             .as_ref()
             .unwrap()
-            .owner_sharing_state(&self.lease)
+            .sharing_state(&self.scope.session.token, &self.lease)
             .await?;
         if closed() {
             return Err((

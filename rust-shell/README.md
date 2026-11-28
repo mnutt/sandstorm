@@ -692,14 +692,15 @@ from their parent; only a root grant derives authority from its issuing account.
 Powerbox, frontend, and grain-owned UiViews can contribute token permissions.
 The gateway independently authorizes app traffic and observes revocation.
 
-`GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On an owner
-session, Rust serves `read`, `create`, `edit`, and `revoke` directly from MongoDB.
-Each mutation checks the linked account, open lease, and current grain ownership
+`GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On owner and
+signed-in recipient sessions, Rust serves `read`, `create`, `edit`, and `revoke` directly from MongoDB.
+Each mutation checks the linked account, open lease, and current sharing authority
 in the transaction that writes the grant. Label-only edits preserve custom
 permissions. Revocation sets the existing token’s `revoked` flag, which the
-recipient permission observers already watch. On recipient sessions these calls
-use the Meteor bridge. After an uncertain write, the dialog asks the user to
-inspect existing links before retrying.
+recipient permission observers already watch. Recipients see downstream grants
+and can edit or revoke their own direct grants. New links derive authority from
+the issuing account, so upstream role changes and revocation apply on use. After
+an uncertain write, the dialog asks the user to inspect existing links before retrying.
 
 The dialog supports labels, roles, copy, and confirmed revocation of the current
 account's root sharing links and direct user grants. The access view projects the
