@@ -10,7 +10,7 @@ pub(super) enum Principal {
 }
 
 enum Grant<'a> {
-    Webkey(&'a str),
+    Token(&'a str),
     Recipient(&'a Document),
 }
 
@@ -122,7 +122,7 @@ impl ProofAttempt<'_> {
             Principal::Token(token) => {
                 let required = bits.len();
                 let Some((issuer, allowed)) = self
-                    .grant_permission_bits(snapshot, grain_id, Grant::Webkey(&token), roles, bits)
+                    .grant_permission_bits(snapshot, grain_id, Grant::Token(&token), roles, bits)
                     .await?
                 else {
                     return Ok(false);
@@ -184,7 +184,7 @@ impl ProofAttempt<'_> {
             Ok(true)
         };
         let (parent, recipient_issuer) = match grant {
-            Grant::Webkey(id) => (Some(id), None),
+            Grant::Token(id) => (Some(id), None),
             Grant::Recipient(row) => {
                 if !accept(row)? {
                     return Ok(None);

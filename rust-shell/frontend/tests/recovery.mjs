@@ -1416,10 +1416,13 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const parentId = digest(new URL(shareUrl).pathname.split('/')[2]);
     const dependency = parentId + '-dependency';
     await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
+      const saved = parent._id + '-saved-view';
+      db.apiTokens.insertOne({_id:saved,grainId:parent.grainId,accountId:parent.accountId,parentToken:parent._id,
+        owner:{grain:{grainId:parent.grainId}},roleAssignment:{allAccess:null}});
       db.apiTokens.insertOne({_id:parent._id+'-recipient',grainId:parent.grainId,accountId:parent.accountId,parentToken:parent._id,
         owner:{user:{accountId:'recovery-recipient',title:'Shared test app'}},roleAssignment:{none:null},
         expires:new Date(Date.now()+600000),requirements:[{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}}]});
-      db.apiTokens.insertOne({grainId:parent.grainId,accountId:parent.accountId,roleAssignment:parent.roleAssignment, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:parent._id}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
+      db.apiTokens.insertOne({grainId:parent.grainId,accountId:parent.accountId,roleAssignment:parent.roleAssignment, _id:${JSON.stringify(digest(childKey))}, parentToken:saved, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:saved}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
     const derivedUrl = new URL('/shared/' + childKey, shareUrl).href;
     const preview = await page.context().newPage();
     try {
