@@ -246,6 +246,7 @@ impl Repository {
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellSamlAttempts", "samlSubject"),
             ("sessions", "rustSharedLogin"),
+            ("sessions", "rustRecipientLogin"),
         ] {
             self.db
                 .collection::<Document>(collection)

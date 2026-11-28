@@ -74,27 +74,32 @@ export const rustShellBridge = createRustShellBridge({
   sessionStore: rustShellSessionStore,
   grains: {
     powerbox: rustPowerbox(globalDb),
-    async open(accountId, grainId, ownerSession, loginToken) {
+    async open(accountId, grainId, accountSession, loginToken) {
       const parentOrigin = Meteor.settings.public.rustShellOrigin;
       if (!parentOrigin) throw new Meteor.Error(503, "Rust grain sessions are not enabled.");
+      const attached = accountSession !== undefined;
+      const session = attached
+        ? typeof accountSession === "string" && await globalDb.collections.sessions.findOneAsync({
+          _id: accountSession, userId: accountId, grainId, parentOrigin, rustShellSession: true,
+          [accountSession.startsWith("ro-") ? "rustOwnerLogin" : "rustRecipientLogin"]:
+              createHash("sha256").update(loginToken).digest("hex"),
+          denied: { $exists: false }, hashedToken: { $exists: false }, rustShellLeaseExpires: { $gt: Date.now() },
+        })
+        : await createRustGrainSession(globalDb, accountId, grainId, parentOrigin);
+      if (!session) throw new Meteor.Error(403, "This grain session has ended.");
+      if (attached) await rustGrainPowerboxContext(globalDb, accountId, accountSession);
       const titles = await rustGrainTitles(globalDb, accountId, grainId);
       const title = text(titles.title, 256);
       const ownerTitle = text(titles.ownerTitle, 256);
-      const session = ownerSession === undefined
-        ? await createRustGrainSession(globalDb, accountId, grainId, parentOrigin)
-        : typeof ownerSession === "string" && await globalDb.collections.sessions.findOneAsync({
-          _id: ownerSession, userId: accountId, grainId, parentOrigin, rustShellSession: true,
-          rustOwnerLogin: createHash("sha256").update(loginToken).digest("hex"),
-          rustShellLeaseExpires: { $gt: Date.now() }, hashedToken: { $exists: false },
-        });
-      if (!session) throw new Meteor.Error(403, "This grain session has ended.");
       const origin = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("ui-" + session.hostId);
-      return { handle: { sessionId: session._id, accountId, grainId, nativeOwner: ownerSession !== undefined },
+      return { handle: { sessionId: session._id, accountId, grainId, attached },
         view: { grainId, origin, title, ownerTitle, owned: titles.owned, backupWarning: titles.backupWarning || "", iconSrc: titles.iconSrc, mainHref: new URL("/grain/" + encodeURIComponent(grainId), process.env.ROOT_URL).href, url: origin + "/_sandstorm-init?sessionid=" + session._id + "&path=%2F" } };
     },
     waitForResponse: (handle, signal) => waitForGrainResponse(globalDb, handle, signal),
-    keep: (handle) => keepRustGrainSession(globalDb, handle),
-    close: (handle) => handle.nativeOwner ? undefined : closeRustGrainSession(globalDb, handle),
+    keep: handle => handle.attached
+      ? rustGrainPowerboxContext(globalDb, handle.accountId, handle.sessionId)
+      : keepRustGrainSession(globalDb, handle),
+    close: handle => handle.attached ? undefined : closeRustGrainSession(globalDb, handle),
     template: (handle, options) => createRustTemplateToken(globalDb, handle, options),
     sharing: handle => rustSharingState(globalDb, handle),
     createShare: (handle, input, beforeWrite) => createRustShare(globalDb, handle, input, beforeWrite),

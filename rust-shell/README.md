@@ -1634,11 +1634,12 @@ guest policy or the revealed login before and after the wait. Closing a shared
 tab removes its session row directly. The gateway's
 existing permission observer handles invalidation of the app connection.
 
-For recipient account sessions opened from the grain list, the private bridge
-observes the session named by the authorized lease.
-It revalidates account authority before and after each observation,
-renews a bounded long poll when necessary, and stops the Mongo observer on
-completion, disconnect, or lease close. Pending readiness RPCs do not retain the
+For a signed-in recipient opening from the grain list, Rust proves account access
+in the transaction that issues the gateway session. Renewal checks the account
+grant again. The session uses the recipient’s grain identity and the gateway’s
+account-permission observer. Rust watches the session row for readiness and
+removes it on close. Sharing and Powerbox actions attach a private bridge lease
+to the existing session on demand. Pending readiness RPCs do not retain the
 lease. Frontend generation checks prevent a late response from updating a closed
 or replacement tab. No readiness signal is accepted from app postMessages.
 

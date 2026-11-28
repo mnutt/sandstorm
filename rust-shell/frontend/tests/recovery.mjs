@@ -1363,6 +1363,60 @@ async function withoutMeteor(directory, page, context, grainId, login) {
 
 // Open a fresh browser lease only after the old supervisor has exited. The
 // init redirect alone succeeds even when no process can serve the grain.
+async function recipientListOpen(directory, browser, grainId) {
+  const context = await browser.newContext({ignoreHTTPSErrors:true});
+  const grant = randomBytes(32).toString('hex');
+  const identity = randomBytes(32).toString('hex');
+  try {
+    await context.request.get(origin + '/auth/options');
+    const signIn = await context.request.post(origin + '/auth/native', {
+      headers:{Origin:origin}, data:{operation:'dev',data:{name:'Bob'}},
+    });
+    assert.equal(signIn.status(), 200);
+    const recipient = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
+      db.users.findOne({"services.dev.name":"Bob Dev User"})._id})._id`);
+    await mongo(directory, `const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+      if (!grain.private || grain.userId === ${JSON.stringify(recipient)}) throw new Error('Expected private grain owned by another account');
+      db.apiTokens.insertOne({_id:${JSON.stringify(grant)},grainId:grain._id,accountId:grain.userId,created:new Date(),
+        roleAssignment:{none:null},owner:{user:{accountId:${JSON.stringify(recipient)},identityId:${JSON.stringify(identity)},
+        title:'Recipient list test',denormalizedGrainMetadata:{appId:grain.appId,appTitle:{defaultText:'Test App'}}}}})`);
+    const page = await context.newPage();
+    const meteor = await isolatedProcess(directory);
+    let sessionId;
+    process.kill(meteor,'SIGSTOP');
+    try {
+      await page.goto(origin + '/grains');
+      await page.getByRole('link',{name:'Recipient list test',exact:true}).click();
+      const iframe = page.locator('.frame-stage iframe');
+      await expect(iframe).toBeAttached();
+      sessionId = new URL(await iframe.getAttribute('src')).searchParams.get('sessionid');
+      const row = () => mongoValue(directory, `(() => {
+        const r = db.sessions.findOne({_id:${JSON.stringify(sessionId)}},
+          {userId:1,identityId:1,rustRecipientLogin:1,rustOwnerLogin:1,hashedToken:1,rustShellLeaseExpires:1});
+        return r && {...r, expires:Number(r.rustShellLeaseExpires)};
+      })()`);
+      const initial = await row();
+      assert.equal(initial.userId, recipient);
+      assert.equal(initial.identityId, identity);
+      assert.match(initial.rustRecipientLogin, /^[0-9a-f]{64}$/);
+      assert.equal(initial.rustOwnerLogin, undefined);
+      assert.equal(initial.hashedToken, undefined);
+      await expect.poll(async () => (await row())?.expires, {timeout:20000})
+        .toBeGreaterThan(initial.expires);
+    } finally {
+      process.kill(meteor,'SIGCONT');
+    }
+    await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
+    await page.getByRole('button',{name:'Who has access',exact:true}).click();
+    await expect(page.getByRole('table',{name:'Current access'})).toBeVisible();
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(grant)}},{$set:{revoked:true}})`);
+    await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(sessionId)}})`), {timeout:20000}).toBe(0);
+  } finally {
+    await context.close();
+    await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(grant)}})`);
+  }
+}
+
 async function coldOwnerOpen(directory, page, grainId, testReferral) {
   await page.goto(origin + '/grain/' + grainId);
   const iframe = page.locator('.frame-stage iframe');
@@ -1769,6 +1823,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     await coldOwnerOpen(directory, page, grainId, testReferral);
     console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
+    await recipientListOpen(directory, browser, grainId);
+    console.log('Verified native recipient open and renewal with Meteor paused, app access, and revocation');
     if (testReferral || process.env.RUST_RECOVERY_CASE === 'cold-owner-open') return;
     const cookie=()=>context.cookies().then(cookies=>cookies.find(c=>c.name==='__Host-sandstorm-rust-session')?.value);
     const login=await cookie();assert.ok(login);
