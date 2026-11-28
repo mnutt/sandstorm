@@ -425,7 +425,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let origin = origin.clone();
                         connections.spawn_local(async move {
                             if let Some(repo) = shared_repo { transport::serve_shared(socket,repo,storage_usage,session,origin).await; }
-                            else { transport::serve(socket, fixture_socket, session).await; }
+                            else { transport::serve(socket, fixture_socket, session, storage_usage).await; }
                         });
                     }
                     Some(_) = connections.join_next(), if !connections.is_empty() => {}

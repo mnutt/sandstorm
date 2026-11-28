@@ -499,12 +499,27 @@ impl Repository {
         if renewed.matched_count == 0 {
             return Err(Error::SharedLinkUnavailable);
         }
+        self.record_session_activity(&link.grain_id, visitor.as_deref(), now)
+            .await;
+        Ok(if refresh_storage {
+            SharedRenewal::RefreshStorage(link.owner)
+        } else {
+            SharedRenewal::Renewed
+        })
+    }
+
+    pub(super) async fn record_session_activity(
+        &self,
+        grain_id: &str,
+        visitor: Option<&str>,
+        now: DateTime,
+    ) {
         // Activity accounting is best effort in the gateway as well. A delayed
         // heartbeat must not move the grain's last-used time backwards.
         if let Err(error) = self
             .db
             .collection::<Document>("grains")
-            .update_one(doc! {"_id":&link.grain_id}, doc! {"$max":{"lastUsed":now}})
+            .update_one(doc! {"_id":grain_id}, doc! {"$max":{"lastUsed":now}})
             .await
             .map_err(storage_error("shared_links.activity"))
         {
@@ -514,12 +529,12 @@ impl Repository {
             let activity = async {
                 self.db
                     .collection::<Document>("users")
-                    .update_one(doc! {"_id":&visitor}, doc! {"$max":{"lastActive":now}})
+                    .update_one(doc! {"_id":visitor}, doc! {"$max":{"lastActive":now}})
                     .await?;
                 self.db
                     .collection::<Document>("apiTokens")
                     .update_many(
-                        doc! {"grainId":&link.grain_id,"owner.user.accountId":visitor},
+                        doc! {"grainId":grain_id,"owner.user.accountId":visitor},
                         doc! {"$max":{"lastUsed":now}},
                     )
                     .await?;
@@ -530,11 +545,6 @@ impl Repository {
                 eprintln!("Rust shell shared visitor activity update failed: {error:?}");
             }
         }
-        Ok(if refresh_storage {
-            SharedRenewal::RefreshStorage(link.owner)
-        } else {
-            SharedRenewal::Renewed
-        })
     }
 
     pub async fn record_storage_usage(&self, owner: &str, bytes: u64) -> Result<(), Error> {
@@ -651,7 +661,15 @@ impl Repository {
             row.insert("userId", &account.account_id);
             row.insert(
                 "identityId",
-                self.shared_identity(tx, &link, account).await?,
+                self.grain_identity(
+                    tx,
+                    &link.grain_id,
+                    &link.owner,
+                    link.owner_identity.as_deref(),
+                    link.private,
+                    account,
+                )
+                .await?,
             );
             row.insert("rustSharedLogin", super::hash(login));
         }
@@ -685,10 +703,34 @@ impl Repository {
         }))
     }
 
-    async fn shared_identity(
+    pub(super) async fn require_account_grain_access(
         &self,
         tx: &mut mongodb::ClientSession,
-        link: &SharedLink,
+        grain: &str,
+        account: &str,
+    ) -> Result<(), Error> {
+        match self
+            .check_permissions_held(
+                tx,
+                grain,
+                permissions::Principal::Account(account.to_owned()),
+                HashSet::new(),
+            )
+            .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(Error::SharedLinkUnavailable) => Err(Error::GrainUnavailable),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) async fn grain_identity(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        grain_id: &str,
+        owner: &str,
+        owner_identity: Option<&str>,
+        private: bool,
         account: &Account,
     ) -> Result<String, Error> {
         let identity = |value: Option<&str>| {
@@ -697,12 +739,12 @@ impl Repository {
                 .map(str::to_owned)
                 .ok_or(Error::GrainUnavailable)
         };
-        if account.account_id == link.owner {
-            return identity(link.owner_identity.as_deref());
+        if account.account_id == owner {
+            return identity(owner_identity);
         }
         let tokens = self.db.collection::<Document>("apiTokens");
         // Even a revoked grant records the identity the app already knows.
-        if let Some(row) = tokens.find_one(doc! {"grainId":&link.grain_id,"owner.user.accountId":&account.account_id,"owner.user.identityId":{"$exists":true}})
+        if let Some(row) = tokens.find_one(doc! {"grainId":grain_id,"owner.user.accountId":&account.account_id,"owner.user.identityId":{"$exists":true}})
             .projection(doc! {"owner.user.identityId":1}).session(&mut *tx).await.map_err(storage_error("shared_links.identity"))? {
             return identity(at(&row,"owner.user.identityId").and_then(Bson::as_str));
         }
@@ -712,7 +754,7 @@ impl Repository {
             let old = self
                 .db
                 .collection::<Document>("grains")
-                .find_one(doc! {"_id":&link.grain_id,"oldUsers.credentialIds":{"$in":credentials}})
+                .find_one(doc! {"_id":grain_id,"oldUsers.credentialIds":{"$in":credentials}})
                 .projection(doc! {"oldUsers.$":1})
                 .session(&mut *tx)
                 .await
@@ -726,7 +768,7 @@ impl Repository {
                         .and_then(|u| u.get_str("identityId").ok()),
                 )?;
                 let claimed = tokens
-                    .find_one(doc! {"grainId":&link.grain_id,"owner.user.identityId":&id})
+                    .find_one(doc! {"grainId":grain_id,"owner.user.identityId":&id})
                     .projection(doc! {"_id":1})
                     .session(&mut *tx)
                     .await
@@ -736,7 +778,7 @@ impl Repository {
                 }
             }
         }
-        if !link.private {
+        if !private {
             return identity(at(&account.user, "profile.identicon").and_then(Bson::as_str));
         }
         super::login::secret()

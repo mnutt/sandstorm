@@ -34,7 +34,7 @@ pub struct GrainScope {
     session: Session,
     key: String,
     active: RefCell<Option<String>>,
-    owner_grain: RefCell<Option<String>>,
+    native_grain: RefCell<Option<(String, bool)>>,
     auxiliary: tokio::sync::Mutex<Option<String>>,
     busy: Cell<bool>,
     ended: watch::Sender<bool>,
@@ -54,7 +54,7 @@ impl GrainScope {
             session,
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             active: RefCell::new(None),
-            owner_grain: RefCell::new(None),
+            native_grain: RefCell::new(None),
             auxiliary: Default::default(),
             busy: Cell::new(false),
             ended: watch::channel(false).0,
@@ -77,24 +77,24 @@ impl GrainScope {
                 "Close the current grain first".into(),
             ));
         }
-        let owner = match &self.session.repository {
-            Some(repo) => {
-                repo.issue_owner_session(&self.session.token, &grain_id, &self.session.origin)
-                    .await?
-            }
+        let native = match &self.session.repository {
+            Some(repo) => Some(
+                repo.issue_account_session(&self.session.token, &grain_id, &self.session.origin)
+                    .await?,
+            ),
             None => None,
         };
-        let view = if let Some(view) = owner {
+        let view = if let Some(view) = native {
             if *self.ended.borrow() {
                 self.session
                     .repository
                     .as_ref()
                     .unwrap()
-                    .discard_owner_session(&view.lease)
+                    .discard_account_session(&view.lease)
                     .await?;
                 return Err((axum::http::StatusCode::GONE, "Grain session closed".into()));
             }
-            self.owner_grain.replace(Some(grain_id));
+            self.native_grain.replace(Some((grain_id, view.owned)));
             view
         } else {
             let value = self
@@ -127,9 +127,9 @@ impl GrainScope {
             *self.active.borrow_mut() = None;
             self.ended.send_replace(true);
         }
-        if self.owner_grain.borrow().is_some() {
+        if self.native_grain.borrow().is_some() {
             let repo = self.session.repository.as_ref().unwrap();
-            repo.discard_owner_session(lease)
+            repo.discard_account_session(lease)
                 .await
                 .map_err(|e| capnp::Error::failed(e.to_string()))?;
             if self.auxiliary.lock().await.take().is_none() {
@@ -150,7 +150,7 @@ impl GrainScope {
     pub async fn close_all(&self) {
         self.ended.send_replace(true);
         let active = self.active.borrow().clone();
-        if self.owner_grain.borrow().is_some() {
+        if self.session.repository.is_some() {
             if let Some(id) = active {
                 let _ = self.close(&id).await;
             }
@@ -163,17 +163,25 @@ impl GrainScope {
             .await;
         *self.active.borrow_mut() = None;
     }
-    async fn keep(&self) {
+    async fn keep(&self, storage: Option<&Rc<crate::storage_usage::StorageUsage>>) {
         let lease = self.active.borrow().clone();
         if let Some(lease) = lease {
-            let owner_grain = self.owner_grain.borrow().clone();
-            if let Some(grain) = owner_grain {
+            let native_grain = self.native_grain.borrow().clone();
+            if let Some((grain, owned)) = native_grain {
                 let repo = self.session.repository.as_ref().unwrap();
-                if repo
-                    .keep_owner_session(&self.session.token, &lease, &grain)
-                    .await
-                    .is_err()
-                {
+                let renewed = if owned {
+                    repo.keep_owner_session(&self.session.token, &lease, &grain)
+                        .await
+                } else {
+                    repo.keep_recipient_session(&self.session.token, &lease, &grain)
+                        .await
+                        .map(|owner| {
+                            if let (Some(storage), Some(owner)) = (storage, owner) {
+                                storage.refresh(owner);
+                            }
+                        })
+                };
+                if renewed.is_err() {
                     let _ = self.close(&lease).await;
                 } else if let Some(aux) = self.auxiliary.lock().await.as_ref() {
                     let _ = self
@@ -206,12 +214,20 @@ pub(crate) struct Lease {
     renaming: Cell<bool>,
 }
 impl Lease {
+    fn native_owner(&self) -> bool {
+        self.scope
+            .native_grain
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, owned)| *owned)
+    }
+
     pub(crate) async fn create_share(
         &self,
         label: &str,
         role: &str,
     ) -> Result<String, crate::application_error::Error> {
-        if self.scope.owner_grain.borrow().is_none() {
+        if !self.native_owner() {
             let value = self
                 .bridge_call("createShare", json!({"label":label,"role":role}))
                 .await?;
@@ -254,7 +270,7 @@ impl Lease {
                 "Grain session closed".into(),
             ));
         }
-        if self.scope.owner_grain.borrow().is_some() {
+        if self.native_owner() {
             return Ok(self
                 .scope
                 .session
@@ -282,7 +298,7 @@ impl Lease {
     pub(crate) async fn sharing_state(
         &self,
     ) -> Result<serde_json::Value, crate::application_error::Error> {
-        if self.scope.owner_grain.borrow().is_none() {
+        if !self.native_owner() {
             return self.bridge_call("getSharing", json!({})).await;
         }
         let closed = || self.closed.get() || *self.scope.ended.borrow();
@@ -321,7 +337,7 @@ impl Lease {
             ));
         }
         input["scope"] = json!(self.scope.key);
-        let lease = if self.scope.owner_grain.borrow().is_some() {
+        let lease = if self.scope.native_grain.borrow().is_some() {
             let mut auxiliary = self.scope.auxiliary.lock().await;
             if *self.scope.ended.borrow() {
                 return Err((axum::http::StatusCode::GONE, "Grain session closed".into()));
@@ -333,7 +349,7 @@ impl Lease {
                     .call(
                         "openGrain",
                         json!({"scope":self.scope.key,
-                    "grainId":self.grain_id,"ownerSession":self.lease}),
+                    "grainId":self.grain_id,"accountSession":self.lease}),
                     )
                     .await?;
                 *auxiliary = Some(
@@ -372,7 +388,7 @@ impl grain_session::Server for Lease {
         _: grain_session::WhenReadyParams,
         mut results: grain_session::WhenReadyResults,
     ) -> capnp::Result<()> {
-        if self.scope.owner_grain.borrow().is_some() {
+        if self.scope.native_grain.borrow().is_some() {
             let repo = self.scope.session.repository.clone().unwrap();
             let id = self.lease.clone();
             let mut ended = self.scope.ended.subscribe();
@@ -573,10 +589,25 @@ impl Scope {
         })?;
         {
             let mut grains = self.grains.borrow_mut();
-            grains.retain(|grain| grain.busy.get() || grain.active.borrow().is_some());
+            grains.retain(|grain| !*grain.ended.borrow());
             grains.push(grain.clone());
         }
-        grain.open(grain_id).await
+        // A cancelled RPC can still commit the Mongo write. Let open finish
+        // so close_all or the returned lease can release the gateway row.
+        tokio::task::spawn_local(async move {
+            let result = grain.open(grain_id).await;
+            if result.is_err() {
+                grain.ended.send_replace(true);
+            }
+            result
+        })
+        .await
+        .map_err(|_| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Grain open stopped".into(),
+            )
+        })?
     }
     pub async fn close_all(&self) {
         let grains = std::mem::take(&mut *self.grains.borrow_mut());
@@ -584,12 +615,12 @@ impl Scope {
             grain.close_all().await;
         }
     }
-    pub async fn maintain(&self) {
+    pub async fn maintain(&self, storage: Option<&Rc<crate::storage_usage::StorageUsage>>) {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
             let grains = self.grains.borrow().clone();
             // A slow lease must not delay every other renewal.
-            futures::future::join_all(grains.iter().map(|grain| grain.keep())).await;
+            futures::future::join_all(grains.iter().map(|grain| grain.keep(storage))).await;
         }
     }
 }

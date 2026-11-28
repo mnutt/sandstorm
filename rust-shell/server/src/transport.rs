@@ -39,6 +39,7 @@ pub async fn serve(
     socket: WebSocket,
     fixture_socket: Option<PathBuf>,
     session: Option<crate::session::Session>,
+    storage: Option<Rc<crate::storage_usage::StorageUsage>>,
 ) {
     let initial = if let Some(session) = &session {
         match session.snapshot().await {
@@ -56,7 +57,7 @@ pub async fn serve(
     let bootstrap: crate::shell_capnp::shell::Client = capnp_rpc::new_client(service.clone());
     let maintain = async {
         if let Some(scope) = &service.grain {
-            scope.maintain().await;
+            scope.maintain(storage.as_ref()).await;
         } else {
             std::future::pending::<()>().await;
         }

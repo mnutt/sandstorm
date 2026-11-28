@@ -240,16 +240,15 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     let issued = repo
-        .issue_owner_session(&cookie, "owned", &session.origin)
+        .issue_account_session(&cookie, "owned", &session.origin)
         .await
-        .unwrap()
         .unwrap();
     let reopened = futures::future::join_all(
-        (0..4).map(|_| repo.issue_owner_session(&cookie, "owned", &session.origin)),
+        (0..4).map(|_| repo.issue_account_session(&cookie, "owned", &session.origin)),
     )
     .await;
     for result in reopened {
-        repo.discard_owner_session(&result.unwrap().unwrap().lease)
+        repo.discard_account_session(&result.unwrap().lease)
             .await
             .unwrap();
     }
@@ -1153,13 +1152,78 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .delete_one(doc! {"_id":"free"})
         .await
         .unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":"share1"},
+            doc! {"$set":{"accountId":"bob","owner.user.identityId":"ef".repeat(32)}},
+        )
+        .await
+        .unwrap();
+    collection("grains")
+        .update_one(doc! {"_id":"shared"}, doc! {"$set":{"private":true}})
+        .await
+        .unwrap();
+    let recipient = repo
+        .issue_account_session(&cookie, "shared", &session.origin)
+        .await
+        .unwrap();
+    assert!(!recipient.owned);
+    assert!(!recipient.lease.starts_with("ro-"));
+    assert_eq!(recipient.title, "Personal title");
+    assert_eq!(recipient.owner_title, "New owner title");
+    assert!(repo.owner_sharing_state(&recipient.lease).await.is_err());
+    repo.keep_recipient_session(&cookie, &recipient.lease, "shared")
+        .await
+        .unwrap();
+    let other_cookie = "93".repeat(32);
+    let links = collection("rustShellLinkedSessions");
+    let mut other_link = links
+        .find_one(doc! {"_id":hash(&cookie)})
+        .await
+        .unwrap()
+        .unwrap();
+    other_link.insert("_id", hash(&other_cookie));
+    links.insert_one(other_link).await.unwrap();
     assert!(repo
-        .issue_owner_session(&cookie, "shared", &session.origin)
+        .keep_recipient_session(&other_cookie, &recipient.lease, "shared")
+        .await
+        .is_err());
+    let other_view = repo
+        .issue_account_session(&other_cookie, "shared", &session.origin)
+        .await
+        .unwrap();
+    repo.revoke(&other_cookie).await.unwrap();
+    assert!(sessions
+        .find_one(doc! {"_id":other_view.lease})
         .await
         .unwrap()
         .is_none());
+    assert!(sessions
+        .find_one(doc! {"_id":&recipient.lease})
+        .await
+        .unwrap()
+        .is_some());
+    tokens
+        .update_one(doc! {"_id":"share1"}, doc! {"$set":{"revoked":true}})
+        .await
+        .unwrap();
+    assert!(repo
+        .keep_recipient_session(&cookie, &recipient.lease, "shared")
+        .await
+        .is_err());
+    assert!(repo
+        .issue_account_session(&cookie, "shared", &session.origin)
+        .await
+        .is_err());
+    tokens
+        .update_one(doc! {"_id":"share1"}, doc! {"$unset":{"revoked":1}})
+        .await
+        .unwrap();
+    repo.discard_account_session(&recipient.lease)
+        .await
+        .unwrap();
     assert!(matches!(
-        repo.issue_owner_session(&cookie, "trash", &session.origin)
+        repo.issue_account_session(&cookie, "trash", &session.origin)
             .await,
         Err(Error::GrainUnavailable)
     ));
