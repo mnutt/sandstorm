@@ -790,6 +790,23 @@ describe("permissions", function() {
     await checkPermissions(null);
   });
 
+  it("enforces stored permission overrides in token-based requirements", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const grant = await SandstormPermissions.createNewApiToken(globalDb, { accountId: owner.id },
+        grain.id, "limited", { roleId: 1, addPermissions: [false, true],
+          removePermissions: [true] }, { webkey: { forSharing: true } });
+    for (const [permissions, expected] of [[[true], null], [[false, true], [true, true, true]]]) {
+      const link = await owner.shareToWebkey(grain, { allAccess: null }, [
+        { permissionsHeld: { grainId: grain.id, tokenId: grant.id, permissions } },
+      ]);
+      const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      chai.assert.deepEqual((await SandstormPermissions.grainPermissionsAsync(globalDb, vertex,
+          grain.viewInfo)).permissions, expected);
+    }
+  });
+
   it("tokenValid requirements", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);

@@ -95,8 +95,8 @@ class PermissionSet {
 
     if (roleAssignment) {
       // Add or remove specific permissions. This is uncommon.
-      result.add(new PermissionSet(roleAssignment.addPermissionSet));
-      result.remove(new PermissionSet(roleAssignment.removePermissionSet));
+      result.add(new PermissionSet(roleAssignment.addPermissions));
+      result.remove(new PermissionSet(roleAssignment.removePermissions));
     }
 
     return result;
