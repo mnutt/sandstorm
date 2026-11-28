@@ -267,7 +267,52 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     repo.owner_loaded(&issued.lease).await.unwrap();
-    repo.owner_session_response(&issued.lease).await.unwrap();
+    repo.session_response(&issued.lease, None).await.unwrap();
+    let sessions = collection("sessions");
+    // Meteor writes numeric millisecond deadlines as doubles.
+    let guest_id = "shared-readiness-session";
+    sessions.insert_one(doc! {"_id":guest_id,"rustShellSession":true,"hashedToken":"guest-hash",
+        "hasLoaded":false,"rustShellLeaseExpires":(DateTime::now().timestamp_millis()+45000) as f64})
+        .await.unwrap();
+    assert!(repo
+        .session_response(guest_id, Some("different-hash"))
+        .await
+        .is_err());
+    repo.discard_shared_session(guest_id, "different-hash")
+        .await
+        .unwrap();
+    let (response, _) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            repo.session_response(guest_id, Some("guest-hash"))
+        ),
+        async {
+            sessions
+                .update_one(doc! {"_id":guest_id}, doc! {"$set":{"hasLoaded":true}})
+                .await
+                .unwrap();
+        }
+    );
+    response.unwrap().unwrap();
+    sessions
+        .update_one(
+            doc! {"_id":guest_id},
+            doc! {"$set":{"rustShellLeaseExpires":0}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .session_response(guest_id, Some("guest-hash"))
+        .await
+        .is_err());
+    repo.discard_shared_session(guest_id, "guest-hash")
+        .await
+        .unwrap();
+    assert!(sessions
+        .find_one(doc! {"_id":guest_id})
+        .await
+        .unwrap()
+        .is_none());
     let issued = issued.lease;
     let row = collection("sessions")
         .find_one(doc! {"_id":&issued})

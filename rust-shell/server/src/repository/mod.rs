@@ -160,7 +160,7 @@ pub(super) fn unavailable() -> Error {
 pub(super) fn denied() -> Error {
     Error::Unauthorized
 }
-fn token_hash(value: &str) -> String {
+pub(crate) fn token_hash(value: &str) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine};
     STANDARD.encode(Sha256::digest(value.as_bytes()))
 }
