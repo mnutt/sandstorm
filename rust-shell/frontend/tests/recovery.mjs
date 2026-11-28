@@ -1547,6 +1547,40 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     await expect.poll(() => guestFrame.evaluate(async () => (await fetch('/', {cache:'no-store'})).status),
       {timeout:30000}).toBe(200);
     assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(viewerId)},rustNativeExpiresAt:{$gt:new Date()}})`), 1);
+    // Pause Rust's lease heartbeat so only the gateway can invalidate this active session.
+    const adminGate = randomBytes(32).toString('base64url');
+    const gateHash = createHash('sha256').update(adminGate).digest('base64');
+    const adminId = 'recovery-gate-admin';
+    await mongo(directory, `db.users.insertOne({_id:${JSON.stringify(adminId)},isAdmin:true});
+      const source=db.sessions.findOne({_id:${JSON.stringify(viewerId)}}).hashedToken;
+      const grant=db.apiTokens.findOne({_id:source});
+      db.apiTokens.insertOne({...grant,_id:${JSON.stringify(gateHash)},parentToken:source,
+        requirements:[{userIsAdmin:${JSON.stringify(adminId)}}]})`);
+    const gated = await guest.newPage();
+    try {
+      await gated.goto(new URL('/shared/' + adminGate, shareUrl).href);
+      await expect(gated.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+      const frame = gated.frames().find(f => f.url().startsWith('https://ui-'));
+      const getStatus = () => frame.evaluate(() => new Promise((resolve, reject) => {
+        const req = new XMLHttpRequest();
+        req.open('GET', '/');
+        req.setRequestHeader('Cache-Control', 'no-cache');
+        req.onload = () => resolve(req.status);
+        req.onerror = () => reject(new Error('No HTTP response from the shared grain'));
+        req.send();
+      }));
+      assert.equal(await getStatus(), 200);
+      const rust = await isolatedProcess(directory, 'rust');
+      process.kill(rust, 'SIGSTOP');
+      try {
+        await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:false}})`);
+        await expect.poll(getStatus, {timeout:10000}).toBeGreaterThanOrEqual(400);
+      } finally { process.kill(rust, 'SIGCONT'); }
+    } finally {
+      await gated.close();
+      await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(gateHash)}});
+        db.users.deleteOne({_id:${JSON.stringify(adminId)}})`);
+    }
     process.kill(meteor, 'SIGSTOP');
     try {
       await sibling.close();
