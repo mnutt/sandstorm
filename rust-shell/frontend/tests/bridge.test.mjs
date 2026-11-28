@@ -584,3 +584,27 @@ test('a restart completed during login revocation is reported as uncertain and i
   await assert.rejects(bridge.handle('manageGrain',{token,grainId:'grain',operation:'restart'}), {status:500});
   assert.equal(restarts,1);
 });
+
+test('native shared renewals honor linked and source login expiration', async () => {
+  let now = 1000;
+  let sourceExpires = 9000;
+  const bridge = createRustShellBridge({
+    now: () => now,
+    authorize: async () => ({ expires: sourceExpires }),
+    shared: { keepNative: async (_scope, _id, _account, _login, expires) => expires },
+  });
+  const scope = 'b'.repeat(64);
+  const code = await bridge.issue('alice', 'login', scope);
+  const { token } = await bridge.handle('exchange', { code, state:scope });
+  const keep = revealIdentity => bridge.handle('keepSharedGrain', {
+    scope, nativeSession:'c'.repeat(64), accountToken:token, revealIdentity,
+  });
+  sourceExpires = 10000;
+  assert.equal(await keep(true), 9000);
+  sourceExpires = 8000;
+  now = 7999;
+  assert.equal(await keep(true), 8000);
+  now = 8000;
+  await assert.rejects(keep(true), {status:401});
+  assert.equal(await keep(false), now + 45000);
+});

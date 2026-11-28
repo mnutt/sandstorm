@@ -42,7 +42,7 @@ export function createRustShellBridge({ authorize, nativeAuth, logoutDestination
   const leases = createGrainLeases({ ...grains, validate: session, now });
   const sharedLeases = createSharedLeases({ ...shared, now, account: async token => {
     const value = await session(token);
-    return {id:value.record.accountId, name:value.account.name, pictureUrl:value.account.pictureUrl || ""};
+    return {id:value.record.accountId, expires:Math.min(value.record.expires, value.account.expires), name:value.account.name, pictureUrl:value.account.pictureUrl || ""};
   } });
   return {
     sweepGrains: () => Promise.all([leases.sweep(), sharedLeases.sweep()]),

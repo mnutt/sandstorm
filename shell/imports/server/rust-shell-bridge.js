@@ -85,7 +85,7 @@ export const rustShellBridge = createRustShellBridge({
           mainHref:new URL("/shared/"+encodeURIComponent(webkey),process.env.ROOT_URL).href}};
     },
     waitForResponse: (handle, signal) => waitForGrainResponse(globalDb, handle, signal),
-    keepNative: (scope, id, accountId, login) => keepNativeSharedSession(globalDb, scope, id, accountId, login),
+    keepNative: (scope, id, accountId, login, expires) => keepNativeSharedSession(globalDb, scope, id, accountId, login, expires),
     keep: handle => keepRustSharedGrainSession(globalDb,handle),
     close: handle => closeRustSharedGrainSession(globalDb, handle),
   },

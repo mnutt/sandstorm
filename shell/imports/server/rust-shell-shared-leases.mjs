@@ -70,7 +70,9 @@ export function createSharedLeases({ inspect, open, keep, keepNative, close, wai
         }
         const user = input.revealIdentity && await identity(input.accountToken);
         if (input.revealIdentity && !user) throw fail(401, 'Your sign-in has ended.');
-        return keepNative(input.scope, input.nativeSession, user?.id, input.revealIdentity ? input.accountToken : undefined);
+        const expires = user ? Math.min(now() + 45000, user.expires) : now() + 45000;
+        if (!(expires > now())) throw fail(401, 'Your sign-in has ended.');
+        return keepNative(input.scope, input.nativeSession, user?.id, input.revealIdentity ? input.accountToken : undefined, expires);
       }
       const record = records.get(input.scope);
       if (!record?.handle) throw fail(410, 'Shared session unavailable.');
