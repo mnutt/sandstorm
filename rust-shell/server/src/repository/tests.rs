@@ -860,7 +860,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     let ancestor = doc! {"grainId":"permission-source","accountId":"carol","owner":{"webkey":null},
     "forSharing":true,"roleAssignment":{"allAccess":null}};
     let mut saved_root = ancestor.clone();
-    saved_root.insert("_id", "saved-root");
+    saved_root.extend(doc! {"_id":"saved-root","requirements":[{"userIsAdmin":"share-admin-a"}]});
     let mut saved_parent = ancestor;
     saved_parent.extend(doc! {"_id":"saved-parent","parentToken":"saved-root"});
     tokens
@@ -973,6 +973,25 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .update_one(
             rights_root.clone(),
             doc! {"$set":{"requirements":[{"userIsAdmin":"share-admin-a"}]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$push":{"requirements":{"userIsAdmin":"not-an-admin"}}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$set":{"requirements":[{"tokenValid":"dependency-root"}]}},
         )
         .await
         .unwrap();
