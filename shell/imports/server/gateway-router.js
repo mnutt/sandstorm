@@ -30,7 +30,7 @@ import { globalDb } from "/imports/db-deprecated";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
 import { responseCodes } from "/imports/server/web-session";
-import { makeHackSessionContext } from "/imports/server/hack-session";
+import { makeHackSessionContext, restorePowerboxClaim } from "/imports/server/hack-session";
 
 const GatewayRouter = Capnp.importSystem("sandstorm/backend.capnp").GatewayRouter;
 const ApiSession = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
@@ -303,6 +303,17 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
 }
 
 class GatewayRouterImpl {
+  restorePowerboxClaim(sessionId, token, permissions) {
+    return inMeteor(async () => {
+      const row = await globalDb.collections.sessions.findOneAsync({
+        _id: sessionId, rustShellSession: true, denied: { $exists: false },
+        rustShellLeaseExpires: { $gt: Date.now() },
+      });
+      if (!row) throw new Meteor.Error(403, "Grain session ended.");
+      return restorePowerboxClaim(globalDb, row, token, permissions);
+    });
+  }
+
   appSessionServices(sessionId) {
     return inMeteor(async () => {
       const row = await globalDb.collections.sessions.findOneAsync({
@@ -889,7 +900,7 @@ async function resolveSessionAccountUserId(userId) {
   return (account && account._id) || userId;
 }
 
-async function createSession(db, userId, sessionId, options) {
+async function createSession(db, userId, sessionId, options, nativeLogin) {
   let grainId = options.grainId;
   let token = options.token;
 
@@ -955,9 +966,15 @@ async function createSession(db, userId, sessionId, options) {
 
   if (options.powerboxRequest) {
     session.powerboxRequest = {
-      descriptors: parsePowerboxDescriptorList(options.powerboxRequest.descriptors),
+      descriptors: nativeLogin ? options.powerboxRequest.descriptors :
+          parsePowerboxDescriptorList(options.powerboxRequest.descriptors),
       requestingSession: options.powerboxRequest.requestingSession,
     };
+  }
+
+  if (nativeLogin) {
+    session[nativeLogin.field] = nativeLogin.hash;
+    session.rustNativeExpiresAt = new Date(session.rustShellLeaseExpires);
   }
 
   await globalDb.collections.sessions.insertAsync(session);
@@ -1022,9 +1039,24 @@ export async function createRustGrainSession(db, accountId, grainId, parentOrigi
       !await SandstormPermissions.mayOpenGrainAsync(db, { grain: { _id: grainId, accountId } })) {
     throw new Meteor.Error(403, "You do not have access to this grain.");
   }
-  return createSession(db, accountId, Crypto.randomBytes(32).toString("hex"), {
+  let sessionId = Crypto.randomBytes(32).toString("hex");
+  let nativeLogin;
+  if (powerboxRequest) {
+    const parent = await db.collections.sessions.findOneAsync({
+      _id: powerboxRequest.requestingSession, userId: accountId, rustShellSession: true,
+      denied: { $exists: false }, rustShellLeaseExpires: { $gt: Date.now() },
+    });
+    if (!parent) throw new Meteor.Error(403, "Requesting session ended.");
+    const login = parent.rustOwnerLogin || parent.rustRecipientLogin;
+    if (login) {
+      const owner = grain.userId === accountId;
+      sessionId = (owner ? "ro-" : "rr-") + sessionId;
+      nativeLogin = { field: owner ? "rustOwnerLogin" : "rustRecipientLogin", hash: login };
+    }
+  }
+  return createSession(db, accountId, sessionId, {
     grainId, revealIdentity: true, parentOrigin, rustShell: true, powerboxRequest,
-  });
+  }, nativeLogin);
 }
 
 export async function rustGrainPowerboxContext(db, accountId, sessionId) {
@@ -1059,6 +1091,7 @@ export async function keepRustGrainSession(db, handle) {
     throw new Meteor.Error(403, "Grain access has ended.");
   }
   await bumpSession(handle.sessionId);
+  const expires = Date.now() + 45000;
   await db.collections.sessions.updateAsync({ _id: handle.sessionId, userId: handle.accountId },
       { $set: { rustShellLeaseExpires: Date.now() + 45000 } });
 }

@@ -258,6 +258,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
+    check_powerbox_publication(&repo, &issued.lease, &launch).await;
     assert!(repo
         .app_launch(&issued.lease, "https://wrong.example.test")
         .await
@@ -6367,4 +6368,120 @@ async fn exercise_oauth_login(
     }
     repo.db.collection::<Document>("users").update_one(doc!{"_id":&root.account_id},doc!{"$set":{"loginCredentials":root.user.get_array("loginCredentials").unwrap().clone(),"nonloginCredentials":root.user.get_array("nonloginCredentials").cloned().unwrap_or_default()}}).await.unwrap();
     server.abort();
+}
+
+async fn check_powerbox_publication(repo: &Repository, session: &str, launch: &AppLaunch) {
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let sessions = repo.db.collection::<Document>("sessions");
+    let owner = doc! {"clientPowerboxOffer":{"sessionId":"staged"}};
+    let grant = launch.powerbox_requirement(&[true]);
+    let first = token_hash("first view");
+    for raw in ["first view", "duplicate view", "object"] {
+        let mut token =
+            doc! {"_id":token_hash(raw),"grainId":"owned","accountId":"alice","owner":&owner};
+        if raw == "object" {
+            token.insert("objectId", doc! {"appRef":"object"});
+        }
+        tokens.insert_one(token).await.unwrap();
+    }
+    for raw in ["first view", "duplicate view"] {
+        repo.publish_powerbox(
+            session,
+            "staged",
+            raw,
+            grant.clone(),
+            PowerboxDelivery::SaveView("Offered title"),
+        )
+        .await
+        .unwrap();
+        let row = sessions
+            .find_one(doc! {"_id":session})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            presentation::string(&row, "powerboxView.offer.uiView.tokenId"),
+            first
+        );
+    }
+    assert!(tokens
+        .find_one(doc! {"_id":token_hash("duplicate view")})
+        .await
+        .unwrap()
+        .is_none());
+    let view = tokens.find_one(doc! {"_id":&first}).await.unwrap().unwrap();
+    assert_eq!(
+        presentation::string(&view, "owner.user.title"),
+        "Offered title"
+    );
+    assert_eq!(presentation::string(&view, "owner.user.accountId"), "alice");
+    assert!(presentation::at(&view, "owner.user.denormalizedGrainMetadata").is_some());
+    assert_eq!(
+        view.get_array("requirements").unwrap(),
+        &[Bson::Document(grant.clone())]
+    );
+    assert!(repo
+        .publish_powerbox(
+            session,
+            "staged",
+            "object",
+            grant.clone(),
+            PowerboxDelivery::SaveView("Invalid")
+        )
+        .await
+        .is_err());
+
+    // A closed provider cannot leave either a transferred token or a result.
+    sessions
+        .update_one(
+            doc! {"_id":session},
+            doc! {"$set":{"rustPowerboxClosing":true,"powerboxRequest.requestingSession":"parent"}},
+        )
+        .await
+        .unwrap();
+    let fulfill = || PowerboxDelivery::Fulfill {
+        requester: "parent",
+        descriptor: "packed".into(),
+    };
+    assert!(repo
+        .publish_powerbox(session, "staged", "object", grant.clone(), fulfill())
+        .await
+        .is_err());
+    let object = tokens
+        .find_one(doc! {"_id":token_hash("object")})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(object.get_document("owner").unwrap(), &owner);
+    assert!(!object.contains_key("requirements"));
+    sessions
+        .update_one(
+            doc! {"_id":session},
+            doc! {"$unset":{"rustPowerboxClosing":""}},
+        )
+        .await
+        .unwrap();
+    repo.publish_powerbox(session, "staged", "object", grant, fulfill())
+        .await
+        .unwrap();
+    let object = tokens
+        .find_one(doc! {"_id":token_hash("object")})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        presentation::string(&object, "owner.clientPowerboxRequest.sessionId"),
+        "parent"
+    );
+    sessions
+        .update_one(
+            doc! {"_id":session},
+            doc! {"$unset":{"powerboxRequest":"","powerboxView":""}},
+        )
+        .await
+        .unwrap();
+    tokens
+        .delete_many(doc! {"_id":{"$in":[first,token_hash("object")]}})
+        .await
+        .unwrap();
 }

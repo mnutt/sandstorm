@@ -363,7 +363,14 @@ pub struct Environment {
     pub key: String,
     pub value: String,
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRequest {
+    pub requesting_session: String,
+    pub descriptors: Vec<String>,
+}
 pub struct AppLaunch {
+    pub request: Option<ProviderRequest>,
     pub grain: String,
     pub owner: String,
     pub(super) account: Option<String>,
@@ -388,9 +395,19 @@ fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
         })
         .collect()
 }
-struct Authority {
+impl AppLaunch {
+    pub fn powerbox_requirement(&self, permissions: &[bool]) -> Document {
+        let mut held = doc! {"grainId": &self.grain, "permissions": permissions.to_vec()};
+        match &self.principal {
+            Principal::Account(id) => held.insert("accountId", id),
+            Principal::Token(id) => held.insert("tokenId", id),
+        };
+        doc! {"permissionsHeld": held}
+    }
+}
+pub(super) struct Authority {
     row: Document,
-    account: Option<super::sessions::Account>,
+    pub(super) account: Option<super::sessions::Account>,
     grain: Document,
     principal: Principal,
     until: i64,
@@ -404,7 +421,7 @@ impl Authority {
     }
 }
 impl Repository {
-    async fn session_authority(
+    pub(super) async fn session_authority(
         &self,
         tx: &mut mongodb::ClientSession,
         id: &str,
@@ -508,8 +525,8 @@ impl Repository {
             .map_err(storage_error("gateway.grain"))?
             .ok_or(Error::GrainUnavailable)?;
         let until = account.as_ref().map_or(i64::MAX, |a| a.expires).min(
-            row.get_i64("rustShellLeaseExpires")
-                .map_err(|_| Error::GrainUnavailable)?,
+            super::presentation::millis(row.get("rustShellLeaseExpires"))
+                .ok_or(Error::GrainUnavailable)?,
         );
         Ok(Authority {
             row,
@@ -586,7 +603,14 @@ impl Repository {
             .get_document("manifest")
             .and_then(|m| m.get_document("continueCommand"))
             .map_err(|_| Error::Invalid("Package has no continue command."))?;
+        let request = row
+            .get("powerboxRequest")
+            .cloned()
+            .map(mongodb::bson::deserialize_from_bson)
+            .transpose()
+            .map_err(|_| Error::GrainUnavailable)?;
         Ok(AppLaunch {
+            request,
             grain: string(&grain, "_id"),
             owner: grain
                 .get_str("userId")

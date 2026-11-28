@@ -1911,6 +1911,23 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   }
 }
 
+async function hostedPowerbox(page, grainId) {
+  await page.goto(origin + '/grain/' + grainId);
+  const requester = page.frameLocator('.frame-stage iframe');
+  await requester.locator('#do-powerbox-request').click();
+  const chooser = page.getByRole('dialog', {name:'Connect an app'});
+  const title = await page.locator('.frame-stage iframe').getAttribute('title');
+  await chooser.getByRole('button', {name:title, exact:true}).click();
+  await chooser.getByRole('button', {name:'Choose from app'}).click();
+  const providerFrame = chooser.locator('iframe');
+  await expect(providerFrame).toHaveAttribute('src', /sessionid=ro-/);
+  const provider = chooser.frameLocator('iframe');
+  await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
+  await provider.locator('#do-fulfill').click();
+  await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
+  await expect(chooser).toHaveCount(0);
+}
+
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
   assert.ok(bundle && grainId && meteorToken);
@@ -1938,6 +1955,12 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
+    const recoveryCase = process.env.RUST_RECOVERY_CASE;
+    if (!recoveryCase || recoveryCase === 'powerbox') {
+      await hostedPowerbox(page, grainId);
+      console.log('Verified native hosted Powerbox provider, fulfillment and requester claim');
+      if (recoveryCase === 'powerbox') return;
+    }
     await coldOwnerOpen(directory, page, grainId, testReferral);
     console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
     await recipientListOpen(directory, browser, grainId, page);

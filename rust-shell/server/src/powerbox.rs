@@ -11,7 +11,7 @@ pub(crate) struct Request {
     path: Vec<String>,
     canceled: Cell<bool>,
 }
-fn nonce() -> capnp::Result<String> {
+pub(crate) fn nonce() -> capnp::Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes)
         .map_err(|_| capnp::Error::failed("Cannot create request".into()))?;

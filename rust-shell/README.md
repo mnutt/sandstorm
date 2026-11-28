@@ -808,15 +808,21 @@ grain ID, or session ID. Matching and issuance reuse the same exported functions
 as the legacy publication and methods. All matching supported candidates and roles
 are projected without a Rust-shell count or byte quota.
 
-Provider sessions use the normal gateway's `powerboxRequest` machinery and the
-Rust shell's parent origin. The trusted shell polls for fulfillment once a second
+For a native account lease the chooser binds the hosted provider to the same
+login, with a distinct session ID and its own grain permissions. Rust starts it
+with `UiView.newRequestSession` and the descriptors from the requesting app. The trusted shell polls for fulfillment once a second
 and posts the result only to the requesting iframe, preserving its rpcId. No
 provider `postMessage` can inject a result. The provider closes after completion,
 cancellation, expiry, disconnect, or parent-lease revocation. Undelivered tokens
-are removed. Native provider fulfillment is conditional on a live, unclosed
-session and can be published only once; a late or duplicate save removes its
-new token. Mutations are never replayed automatically. Public shared-grain
+are removed. Rust saves the offered capability to a temporary owner. A Mongo
+transaction attaches the permission requirement, transfers ownership, and
+publishes the offer or fulfillment together. Only one fulfillment can commit.
+Powerbox cleanup expires unpublished tokens. Claims use the platform core to
+restore a token sealed to the requester and attach its permission requirement. Mutations are never replayed automatically. Public shared-grain
 capabilities do not expose Powerbox authority.
+
+Run `make -C rust-shell RUST_RECOVERY_CASE=powerbox test-recovery` against a fast
+bundle to exercise the hosted provider and read its capability in the requesting app.
 
 Pasted API capability links are exchanged with the canonical restore/save path;
 the input URL is never fetched. Only local API hosts with matching token-specific
@@ -1607,7 +1613,7 @@ observer payloads.
 Rust serves the grain public ID, the grain owner's address, and the identified
 visitor's current profile and picture URL over the app RPC connection. Public
 IDs are assigned once per grain and shared across sessions. Calls to inherited
-interfaces such as Powerbox, mail delivery and identity persistence obtain the
+interfaces such as mail delivery and identity persistence obtain the
 Meteor session services on demand. Meteor also supplies the platform core.
 Owners and signed-in recipients manage their own direct
 grants in Rust. The native app router handles owner and recipient grain-list
