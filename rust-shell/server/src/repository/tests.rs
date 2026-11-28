@@ -370,7 +370,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     );
     assert!(record.get_bool("forSharing").unwrap());
     let link = doc! {"_id":token_hash(&secret)};
-    assert!(repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
+    assert!(repo.inspect_shared_link(&secret).await.unwrap().unwrap().1);
     let scope = "b".repeat(64);
     let guest_repo = Repository::connect(
         &format!("mongodb://127.0.0.1:{port}/meteor?replicaSet=test"),
@@ -386,7 +386,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
         .await
         .unwrap();
-    assert!(!repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
+    assert!(!repo.inspect_shared_link(&secret).await.unwrap().unwrap().1);
     assert!(matches!(
         guest_repo
             .issue_shared_session(&secret, &scope, &session.origin, None)
@@ -479,6 +479,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
+    exercise_recipient_link(&repo, &session.origin).await;
     let guest = guest_repo
         .issue_shared_session(&secret, &scope, &session.origin, None)
         .await
@@ -669,13 +670,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .update_one(link.clone(), doc! {"$set":{"expiresIfUnused":expires}})
         .await
         .unwrap();
-    assert!(repo.inspect_owner_link(&secret).await.unwrap().is_some());
+    assert!(repo.inspect_shared_link(&secret).await.unwrap().is_some());
     assert!(tokens
         .find_one(doc! {"_id":token_hash(&secret),"expiresIfUnused":expires})
         .await
         .unwrap()
         .is_some());
-    let preview = repo.inspect_owner_link(&secret).await.unwrap().unwrap();
+    let preview = repo.inspect_shared_link(&secret).await.unwrap().unwrap();
     let parent = doc! {"_id":"preview-parent", "grainId":"owned","accountId":"alice","forSharing":true,
     "owner":{"webkey":null}, "parentToken":"preview-root"};
     let mut root = parent.clone();
@@ -687,7 +688,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert_eq!(
-        repo.inspect_owner_link(&secret).await.unwrap(),
+        repo.inspect_shared_link(&secret).await.unwrap(),
         Some(preview)
     );
     let root = doc! {"_id":"preview-root"};
@@ -724,7 +725,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await
             .unwrap();
         assert!(matches!(
-            repo.inspect_owner_link(&secret).await,
+            repo.inspect_shared_link(&secret).await,
             Err(Error::SharedLinkUnavailable)
         ));
         assert!(matches!(
@@ -759,7 +760,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert!(matches!(
-        repo.inspect_owner_link(&secret).await,
+        repo.inspect_shared_link(&secret).await,
         Err(Error::SharedLinkUnavailable)
     ));
     tokens.insert_many([
@@ -1066,7 +1067,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     }
     grains.delete_one(required_grain).await.unwrap();
     assert!(matches!(
-        repo.inspect_owner_link(&secret).await,
+        repo.inspect_shared_link(&secret).await,
         Err(Error::SharedLinkUnavailable)
     ));
     tokens
@@ -1101,7 +1102,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
-    assert!(repo.inspect_owner_link(&secret).await.unwrap().is_none());
+    assert!(repo.inspect_shared_link(&secret).await.unwrap().is_none());
     assert_eq!(
         guest_repo
             .try_renew_shared_session(&gated.lease, &scope, &gated_hash, None)
@@ -1132,7 +1133,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
-    assert!(repo.inspect_owner_link(&secret).await.unwrap().is_none());
+    assert!(repo.inspect_shared_link(&secret).await.unwrap().is_none());
     tokens
         .update_one(root.clone(), doc! {"$unset":{"requirements":1}})
         .await
@@ -1147,7 +1148,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await
             .unwrap();
         assert!(matches!(
-            repo.inspect_owner_link(&secret).await,
+            repo.inspect_shared_link(&secret).await,
             Err(Error::SharedLinkUnavailable)
         ));
         tokens
@@ -1160,7 +1161,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert!(matches!(
-        repo.inspect_owner_link(&secret).await,
+        repo.inspect_shared_link(&secret).await,
         Err(Error::SharedLinkUnavailable)
     ));
     tokens
@@ -1177,7 +1178,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await
             .unwrap();
         assert!(matches!(
-            repo.inspect_owner_link(&secret).await,
+            repo.inspect_shared_link(&secret).await,
             Err(Error::SharedLinkUnavailable)
         ));
         tokens
@@ -1595,6 +1596,81 @@ fn dates_match_javascript_and_hashes_match_existing_tokens() {
         hash("abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+}
+
+async fn exercise_recipient_link(repo: &Repository, origin: &str) {
+    let users = repo.db.collection::<Document>("users");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let key = "recipient-issued-webkey";
+    let hash = token_hash(key);
+    users
+        .insert_one(doc! {"_id":"resharer","referredBy":"resharer-referrer"})
+        .await
+        .unwrap();
+    users
+        .insert_one(doc! {"_id":"resharer-referrer"})
+        .await
+        .unwrap();
+    tokens.insert_many([
+        doc! {"_id":&hash,"grainId":"owned","accountId":"resharer","forSharing":true,"owner":{"webkey":null},"roleAssignment":{"none":null}},
+        doc! {"_id":"resharer-grant","grainId":"owned","accountId":"alice","owner":{"user":{"accountId":"resharer","title":"Personal alias"}},"roleAssignment":{"none":null}},
+    ]).await.unwrap();
+    assert_eq!(
+        repo.inspect_shared_link(key).await.unwrap(),
+        Some(("Personal alias".into(), true))
+    );
+    assert!(users
+        .find_one(doc! {"_id":"resharer","referredBy":"resharer-referrer"})
+        .await
+        .unwrap()
+        .is_some());
+    let view = repo
+        .issue_shared_session(key, "reshare", origin, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.title, "Personal alias");
+    assert!(users
+        .find_one(doc! {"_id":"resharer-referrer","referredAccountIds":["resharer"]})
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        repo.try_renew_shared_session(&view.lease, "reshare", &hash, None)
+            .await
+            .unwrap(),
+        SharedRenewal::RefreshStorage("alice".into())
+    );
+    tokens
+        .update_one(
+            doc! {"_id":"resharer-grant"},
+            doc! {"$set":{"revoked":true}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.inspect_shared_link(key).await.unwrap().is_none());
+    assert!(repo
+        .issue_shared_session(key, "reshare-denied", origin, None)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        repo.try_renew_shared_session(&view.lease, "reshare", &hash, None)
+            .await
+            .unwrap(),
+        SharedRenewal::RequiresBridge
+    );
+    repo.discard_shared_session(&view.lease, &hash)
+        .await
+        .unwrap();
+    tokens
+        .delete_many(doc! {"_id":{"$in":[hash,"resharer-grant"]}})
+        .await
+        .unwrap();
+    users
+        .delete_many(doc! {"_id":{"$in":["resharer","resharer-referrer"]}})
+        .await
+        .unwrap();
 }
 
 async fn exercise_profiles(repo: &Repository, session: &crate::session::Session) {

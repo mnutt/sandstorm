@@ -18,7 +18,8 @@ pub enum SharedRenewal {
     RefreshStorage(String),
 }
 
-struct OwnerLink {
+struct SharedLink {
+    sharer: String,
     owner: String,
     grain_id: String,
     title: String,
@@ -200,13 +201,12 @@ impl Repository {
         Ok(true)
     }
 
-    /// Inspect bearer links derived exclusively from the grain owner. Other
-    /// grants need the full permission evaluator before revealing a title.
-    pub async fn inspect_owner_link(&self, webkey: &str) -> Result<Option<(String, bool)>, Error> {
-        self.inspect_owner_link_hash(&link_hash(webkey)?).await
+    /// Reveal a bearer link’s title only after proving the sharer has access.
+    pub async fn inspect_shared_link(&self, webkey: &str) -> Result<Option<(String, bool)>, Error> {
+        self.inspect_shared_link_hash(&link_hash(webkey)?).await
     }
 
-    pub async fn inspect_owner_link_hash(
+    pub async fn inspect_shared_link_hash(
         &self,
         hash: &str,
     ) -> Result<Option<(String, bool)>, Error> {
@@ -218,7 +218,7 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.snapshot"))?;
         Ok(self
-            .owner_link(&mut snapshot, hash)
+            .shared_link(&mut snapshot, hash)
             .await?
             .map(|link| (link.title, link.guests_allowed)))
     }
@@ -268,11 +268,11 @@ impl Repository {
         Ok(Some((grain_id, sharer)))
     }
 
-    async fn owner_link(
+    async fn shared_link(
         &self,
         snapshot: &mut mongodb::ClientSession,
         hash: &str,
-    ) -> Result<Option<OwnerLink>, Error> {
+    ) -> Result<Option<SharedLink>, Error> {
         let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
         let chain = self
@@ -313,7 +313,7 @@ impl Repository {
         let owner = grain
             .get_str("userId")
             .map_err(|_| Error::SharedLinkUnavailable)?;
-        if owner.is_empty() || sharer != owner {
+        if owner.is_empty() || sharer.is_empty() {
             return Ok(None);
         }
         if !self
@@ -321,6 +321,17 @@ impl Repository {
             .await?
         {
             return Ok(None);
+        }
+        if sharer != owner {
+            // Basic access is sufficient to open a webkey. The gateway computes
+            // the app permissions from the token, even for an identified visitor.
+            requirements
+                .permissions
+                .entry((
+                    grain_id.clone(),
+                    permissions::Principal::Account(sharer.clone()),
+                ))
+                .or_default();
         }
         for ((grain, principal), bits) in requirements.permissions {
             // Allocate the grant traversal only for links with permission requirements.
@@ -339,12 +350,32 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.guests"))?;
         let guests_allowed = !truth(setting.as_ref().and_then(|s| at(s, "value.disallowGuests")));
-        Ok(Some(OwnerLink {
+        let title = if sharer == owner {
+            grain.get_str("title").unwrap_or("Shared grain").to_owned()
+        } else {
+            let grant = self
+                .db
+                .collection::<Document>("apiTokens")
+                .find_one(doc! {"grainId":&grain_id,"owner.user.accountId":&sharer})
+                .sort(doc! {"lastUsed":-1})
+                .projection(doc! {"owner.user.title":1})
+                .session(snapshot)
+                .await
+                .map_err(storage_error("shared_links.sharer_title"))?;
+            grant
+                .as_ref()
+                .and_then(|row| at(row, "owner.user.title"))
+                .and_then(Bson::as_str)
+                .unwrap_or("shared grain")
+                .to_owned()
+        };
+        Ok(Some(SharedLink {
+            sharer,
             owner: owner.to_owned(),
             owner_identity: grain.get_str("identityId").ok().map(str::to_owned),
             private: truth(grain.get("private")),
             grain_id,
-            title: grain.get_str("title").unwrap_or("Shared grain").into(),
+            title,
             package_id: grain.get_str("packageId").unwrap_or_default().into(),
             guests_allowed,
         }))
@@ -364,7 +395,7 @@ impl Repository {
             .snapshot(true)
             .await
             .map_err(storage_error("shared_links.snapshot"))?;
-        let Some(link) = self.owner_link(&mut snapshot, hash).await? else {
+        let Some(link) = self.shared_link(&mut snapshot, hash).await? else {
             return Ok(SharedRenewal::RequiresBridge);
         };
         if login.is_none() && !link.guests_allowed {
@@ -529,7 +560,7 @@ impl Repository {
         parent_origin: &str,
         visitor: Option<(&Account, &str)>,
     ) -> Result<Option<crate::grain::View>, Error> {
-        let Some(link) = self.owner_link(tx, hash).await? else {
+        let Some(link) = self.shared_link(tx, hash).await? else {
             return Ok(None);
         };
         if visitor.is_none() && !link.guests_allowed {
@@ -574,7 +605,7 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.issue"))?;
         if self.referrals_enabled {
-            self.credit_sharing_referral(tx, &link.owner).await?;
+            self.credit_sharing_referral(tx, &link.sharer).await?;
         }
         let title = super::presentation::clipped(&link.title, 256, "Shared grain");
         Ok(Some(crate::grain::View {
@@ -598,7 +629,7 @@ impl Repository {
     async fn shared_identity(
         &self,
         tx: &mut mongodb::ClientSession,
-        link: &OwnerLink,
+        link: &SharedLink,
         account: &Account,
     ) -> Result<String, Error> {
         let identity = |value: Option<&str>| {

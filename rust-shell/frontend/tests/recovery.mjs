@@ -1442,6 +1442,33 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
           session.identityId === grain.identityId && typeof session.rustSharedLogin === 'string';
       })()`);
       assert.equal(restricted, true);
+      const reshareKey = randomBytes(32).toString('base64url');
+      const reshareId = digest(reshareKey);
+      await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(reshareId)},grainId:${JSON.stringify(grainId)},
+        accountId:'recovery-recipient',forSharing:true,owner:{webkey:null},roleAssignment:{none:null}})`);
+      try {
+        await preview.goto(new URL('/shared/' + reshareKey, shareUrl).href);
+        await preview.getByRole('button', {name:/Open as Alice/}).click();
+        const getSession = async () => {
+          const iframe = preview.locator('.shared-view:not([hidden]) iframe');
+          await expect(iframe).toBeAttached();
+          const id = new URL(await iframe.getAttribute('src')).searchParams.get('sessionid');
+          return mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(id)}},{hashedToken:1,sharersTitle:1,userId:1,rustNativeExpiresAt:1})`);
+        };
+        const identified = await getSession();
+        assert.equal(identified.hashedToken, reshareId);
+        assert.equal(identified.sharersTitle, 'Shared test app');
+        assert.ok(identified.userId && identified.rustNativeExpiresAt);
+        await preview.goto(derivedUrl);
+        await preview.goto(new URL('/shared/' + reshareKey, shareUrl).href);
+        await preview.getByRole('button', {name:'Open anonymously'}).click();
+        const anonymous = await getSession();
+        assert.equal(anonymous.hashedToken, reshareId);
+        assert.equal(anonymous.userId, undefined);
+        assert.ok(anonymous.rustNativeExpiresAt);
+      } finally {
+        await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(reshareId)}})`);
+      }
       shareUrl = derivedUrl;
     } finally {
       await preview.close();
@@ -1568,14 +1595,19 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         owner:{user:{accountId:${JSON.stringify(adminId)},title:'Shared test app'}},roleAssignment:{none:null},requirements:[{userIsAdmin:${JSON.stringify(adminId)}}]});
       db.apiTokens.insertOne({...grant,_id:${JSON.stringify(gateHash)},parentToken:source,
         requirements:[{userIsAdmin:${JSON.stringify(adminId)}},{permissionsHeld:{grainId:grant.grainId,accountId:${JSON.stringify(adminId)}}}]})`);
+    const recipientKey = randomBytes(32).toString('base64url');
+    const recipientHash = createHash('sha256').update(recipientKey).digest('base64');
+    await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(recipientHash)},grainId:${JSON.stringify(grainId)},
+      accountId:${JSON.stringify(adminId)},owner:{webkey:null},forSharing:true,roleAssignment:{none:null}})`);
     const gated = await guest.newPage();
     try {
       const gatedUrl = new URL('/shared/' + adminGate, shareUrl).href;
       const rust = await isolatedProcess(directory, 'rust');
-      const checkDenial = async revoke => {
-        await gated.goto(gatedUrl);
-        await expect(gated.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
-        const frame = gated.frames().find(f => f.url().startsWith('https://ui-'));
+      const checkDenial = async (revoke, url = gatedUrl) => {
+        await gated.goto(url);
+        const iframe = gated.locator('.shared-view:not([hidden]) iframe');
+        await expect(iframe.contentFrame().getByRole('heading', {name:'Test App'})).toBeVisible();
+        const frame = await (await iframe.elementHandle()).contentFrame();
         const getStatus = () => frame.evaluate(() => new Promise((resolve, reject) => {
           const req = new XMLHttpRequest();
           req.open('GET', '/');
@@ -1601,10 +1633,13 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(recipientGrant)}},{$unset:{revoked:1}})`);
       await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(sourceLink)}},{$set:{revoked:true}})`);
       await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(sourceLink)}},{$unset:{revoked:1}})`);
+      await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(recipientGrant)}},{$set:{revoked:true}})`,
+        new URL('/shared/' + recipientKey, shareUrl).href);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(recipientGrant)}},{$unset:{revoked:1}})`);
       await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(gateHash)}},{$set:{revoked:true}})`);
     } finally {
       await gated.close();
-      await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([gateHash,recipientGrant,sourceLink,dependency])}}});
+      await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([gateHash,recipientGrant,sourceLink,dependency,recipientHash])}}});
         db.users.deleteMany({_id:{$in:${JSON.stringify([adminId,sourceAdmin])}}})`);
     }
     process.kill(meteor, 'SIGSTOP');

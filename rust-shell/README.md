@@ -631,8 +631,8 @@ Paths and fragments are validated independently of the shell origin. Creating a
 link requires an explicit user action; the new webkey is shown only in the trusted
 shell, held in component memory until close, and never sent to the embedded app.
 Links point at the Rust shell's existing anonymous/identity-aware shared viewer. The viewer
-can show the identity choice for an owner sharing link or a webkey derived from it while
-Meteor is offline. Rust checks the parent chain, current grain owner, and guest
+can show the identity choice for owner-issued links and supported recipient-issued
+links while Meteor is offline. Rust checks the parent chain, sharer access, and guest
 policy in one Mongo snapshot. If a link or its ancestors require named accounts
 to be server admins, Rust checks every required account in that same snapshot
 on preview, open, and renewal. For `tokenValid` requirements on non-grain
@@ -654,8 +654,11 @@ in the same Mongo snapshot. A failed condition on one recipient grant leaves
 independent grants available. Nested `permissionsHeld` conditions on those
 grants, expiring grants, and dependencies on grain tokens use Meteor.
 Previewing preserves unused-link expiration.
-Recipient-issued links and other membrane requirements use Meteor’s permission evaluator.
-For anonymous opens of these owner-issued links, Rust checks the link chain and
+For a recipient-issued link, Rust proves the issuing account still has basic
+access, using the same account-grant evaluator. The session uses the sharer’s
+title and credits referrals to the sharer. Storage accounting still uses the
+grain owner. Further reshares that need a broader graph proof use Meteor.
+For anonymous opens of these links, Rust checks the link chain and
 guest policy and inserts a webkey-bound session in one Mongo transaction. The
 gateway independently checks the link before serving app content. Rust renews the anonymous lease and records grain activity after checking the
 link chain and guest policy again. Quota-enabled renewals query the C++ backend for the owner’s storage usage
@@ -1607,7 +1610,7 @@ its remaining assets and JavaScript finish loading. The iframe `load` event
 remains a fallback for browser/gateway error documents; the existing slow-load
 message and manual “Show app” control remain available.
 
-For owner-issued sharing links, Rust watches the gateway session in Mongo, matching
+For natively authorized sharing links, Rust watches the gateway session in Mongo, matching
 both the server-issued session ID and the link hash. It checks link authority and
 guest policy or the revealed login before and after the wait. Closing a shared
 tab removes its session row directly and releases the bridge scope. The gateway's
