@@ -582,9 +582,10 @@ a replacement session. Closing removes the UI session record, never the grain.
 
 A Rust crash clears the old iframe; reconnect does not replay the open operation.
 The URL remains available for an explicit reopen or browser reload.
-The user can explicitly reopen with the same linked Meteor login. Meteor restart
-preserves valid linked logins and removes marked experimental UI sessions. Their
-expiry is also recorded in Mongo. If Mongo is unavailable during cleanup, the
+The user can explicitly reopen with the same linked login. A Meteor restart
+removes bridge-issued leases. Rust-issued owner and shared leases survive that
+cleanup. Rust removes its leases at startup and records their deadlines in a
+MongoDB TTL index. If Mongo is unavailable during cleanup, the
 existing idle-session cleanup remains the fallback. Rolling back to a bundle
 without this bridge leaves its existing three-minute idle-session cleanup in
 charge; it does not stop the grain.

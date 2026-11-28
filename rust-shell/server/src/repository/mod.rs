@@ -229,7 +229,7 @@ impl Repository {
         for (name, field) in [
             ("rustShellSamlAttempts", "expires"),
             ("rustShellLoginGrants", "expires"),
-            ("sessions", "rustOwnerExpiresAt"),
+            ("sessions", "rustNativeExpiresAt"),
         ] {
             self.db
                 .collection::<Document>(name)

@@ -1387,7 +1387,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     throw error;
   })).toBe(false);
 
-  const meteor = await isolatedProcess(directory);
+  let meteor = await isolatedProcess(directory);
   let shareUrl;
   const editedLabel = 'Renamed access check';
   process.kill(meteor, 'SIGSTOP');
@@ -1532,6 +1532,17 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const siblingId = new URL(await siblingFrame.getAttribute('src')).searchParams.get('sessionid');
     const viewerId = new URL(await viewer.locator('.frame-stage iframe').getAttribute('src')).searchParams.get('sessionid');
     assert.ok(siblingId && viewerId && viewerId !== siblingId);
+    // Bridge startup removes its orphaned leases. The Rust viewer can still renew its own.
+    const orphan = randomBytes(32).toString('hex');
+    await mongo(directory, `db.sessions.insertOne({_id:${JSON.stringify(orphan)},grainId:${JSON.stringify(grainId)},
+      rustShellSession:true,timestamp:Date.now(),rustShellLeaseExpires:Date.now()+60000})`);
+    process.kill(meteor, 'SIGKILL');
+    await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(orphan)}})`),
+      {timeout:30000}).toBe(0);
+    meteor = await isolatedProcess(directory);
+    await expect.poll(() => guestFrame.evaluate(async () => (await fetch('/', {cache:'no-store'})).status),
+      {timeout:30000}).toBe(200);
+    assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(viewerId)},rustNativeExpiresAt:{$gt:new Date()}})`), 1);
     process.kill(meteor, 'SIGSTOP');
     try {
       await sibling.close();

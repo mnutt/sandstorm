@@ -222,7 +222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let repo = repository.clone().ok_or("TLS source requires Mongo")?;
         let listener = tokio::net::UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        repo.end_previous_owner_sessions().await?;
+        repo.end_previous_native_sessions().await?;
         Some((
             listener,
             repo,

@@ -1000,7 +1000,7 @@ export async function keepNativeSharedSession(db, scope, sessionId, accountId, l
   if (grain._id !== session.grainId || (!accountId && await db.getOrganizationDisallowGuestsAsync())) throw unavailable();
   const now = Date.now();
   const renewed = await db.collections.sessions.updateAsync({ ...selector, hashedToken: session.hashedToken,
-    grainId: grain._id, rustShellLeaseExpires: { $gt: now } }, { $set: { timestamp: now, rustShellLeaseExpires: now + 45000 } });
+    grainId: grain._id, rustShellLeaseExpires: { $gt: now } }, { $set: { timestamp: now, rustShellLeaseExpires: now + 45000, rustNativeExpiresAt: new Date(now + 45000) } });
   if (!renewed) throw unavailable();
   globalThis.globalBackend.updateLastActive(grain._id, accountId).catch(err => console.error("Guest grain activity update failed:", err));
   return {};
