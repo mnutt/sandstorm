@@ -43,10 +43,7 @@ fn link_hash(webkey: &str) -> Result<String, Error> {
 #[derive(Default)]
 struct LinkRequirements {
     admins: HashSet<String>,
-    token_bits: HashMap<(String, String), HashSet<usize>>,
-    // An owner holds every permission defined by the app. To check several
-    // masks for the same account and grain we only need the highest set bit.
-    owner_widths: HashMap<(String, String), usize>,
+    permissions: HashMap<(String, permissions::Principal), HashSet<usize>>,
 }
 
 impl LinkRequirements {
@@ -93,23 +90,19 @@ impl LinkRequirements {
                 }
             }
         }
-        match (held.get("accountId"), held.get("tokenId")) {
+        let principal = match (held.get("accountId"), held.get("tokenId")) {
             (Some(Bson::String(id)), None) if !id.is_empty() => {
-                let width = bits.last().map_or(0, |bit| bit + 1);
-                let needed = self
-                    .owner_widths
-                    .entry((grain.to_owned(), id.clone()))
-                    .or_default();
-                *needed = (*needed).max(width);
+                permissions::Principal::Account(id.clone())
             }
             (None, Some(Bson::String(id))) if !id.is_empty() => {
-                self.token_bits
-                    .entry((grain.to_owned(), id.clone()))
-                    .or_default()
-                    .extend(bits);
+                permissions::Principal::Token(id.clone())
             }
             _ => return None,
-        }
+        };
+        self.permissions
+            .entry((grain.to_owned(), principal))
+            .or_default()
+            .extend(bits);
         Some(())
     }
 }
@@ -308,26 +301,12 @@ impl Repository {
         {
             return Ok(None);
         }
-        for ((grain, token), bits) in requirements.token_bits {
+        for ((grain, principal), bits) in requirements.permissions {
             if !self
-                .check_link_permissions(snapshot, &grain, &token, &bits)
+                .check_permissions_held(snapshot, &grain, principal, bits)
                 .await?
             {
                 return Ok(None);
-            }
-        }
-        for ((grain_id, account), width) in requirements.owner_widths {
-            let grain = self.db.collection::<Document>("grains")
-                .find_one(doc! {"_id":grain_id, "trashed":{"$exists":false},"suspended":{"$ne":true}})
-                .projection(doc! {"userId":1,"width":{"$cond":[{"$isArray":"$cachedViewInfo.permissions"},{"$size":"$cachedViewInfo.permissions"},0]}})
-                .session(&mut *snapshot).await.map_err(storage_error("shared_links.permissions_held"))?
-                .ok_or(Error::SharedLinkUnavailable)?;
-            if grain.get_str("userId").ok() != Some(account.as_str()) {
-                // A recipient may hold the permissions through one or more grants.
-                return Ok(None);
-            }
-            if width > grain.get_i32("width").map_err(|_| Error::Unavailable)? as usize {
-                return Err(Error::SharedLinkUnavailable);
             }
         }
         if !requirements.admins.is_empty() {

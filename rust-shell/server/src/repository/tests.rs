@@ -788,6 +788,48 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    let account_rights =
+        doc! {"grainId":"permission-source","accountId":"bob","permissions":[true,true]};
+    tokens
+        .update_one(
+            doc! {"_id":"dependency-root"},
+            doc! {"$push":{"requirements":{"permissionsHeld":account_rights}}},
+        )
+        .await
+        .unwrap();
+    let direct = doc! {"grainId":"permission-source","accountId":"carol","owner":{"user":{"accountId":"bob"}}};
+    let mut read = direct.clone();
+    read.extend(doc! {"_id":"direct-read","roleAssignment":{"allAccess":null,"removePermissions":[false,true]}});
+    let mut write = direct;
+    write.extend(
+        doc! {"_id":"direct-write","roleAssignment":{"none":null,"addPermissions":[false,true]}},
+    );
+    tokens.insert_many([read, write]).await.unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [
+        doc! {"revoked":true},
+        doc! {"trashed":now},
+        doc! {"suspended":true},
+        doc! {"parentToken":"other"},
+        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
+        doc! {"owner.user.accountId":"charlie"},
+        doc! {"accountId":"other-sharer"},
+    ] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"direct-write"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        tokens
+            .replace_one(doc! {"_id":"direct-write"}, previous)
+            .await
+            .unwrap();
+    }
+    tokens
+        .delete_many(doc! {"_id":{"$in":["direct-read","direct-write"]}})
+        .await
+        .unwrap();
     grains
         .update_one(required_grain.clone(), doc! {"$set":{"userId":"bob"}})
         .await

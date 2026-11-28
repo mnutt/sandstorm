@@ -1,23 +1,29 @@
-//! Permission checks for a bearer token with an unconditional, owner-issued grant chain.
+//! Permission proofs rooted in the grain owner’s unconditional grants.
 use super::{at, storage_error, Bson, Document, Error, HashSet, Repository};
 use mongodb::{bson::doc, ClientSession};
 
+#[derive(Eq, Hash, PartialEq)]
+pub(super) enum Principal {
+    Account(String),
+    Token(String),
+}
+
 impl Repository {
-    pub(super) async fn check_link_permissions(
+    pub(super) async fn check_permissions_held(
         &self,
         snapshot: &mut ClientSession,
         grain_id: &str,
-        token: &str,
-        bits: &HashSet<usize>,
+        principal: Principal,
+        bits: HashSet<usize>,
     ) -> Result<bool, Error> {
         let grain = self
             .db
             .collection::<Document>("grains")
             .find_one(doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$ne":true}})
-            .projection(doc! {"userId":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
+            .projection(doc! {"userId":1,"private":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
             .session(&mut *snapshot)
             .await
-            .map_err(storage_error("shared_links.token_permissions"))?
+            .map_err(storage_error("shared_links.permissions_held"))?
             .ok_or(Error::SharedLinkUnavailable)?;
         let owner = grain
             .get_str("userId")
@@ -30,11 +36,30 @@ impl Repository {
             .map(Vec::as_slice)
             .unwrap_or_default();
 
+        let within_width = bits.iter().all(|&bit| bit < width);
+        let token = match principal {
+            Principal::Token(token) => token,
+            Principal::Account(account) if account == owner => {
+                return if within_width {
+                    Ok(true)
+                } else {
+                    Err(Error::SharedLinkUnavailable)
+                };
+            }
+            Principal::Account(account) => {
+                if !within_width || grain.get_bool("private").ok() != Some(true) {
+                    return Ok(false);
+                }
+                return self
+                    .direct_grants_cover(snapshot, grain_id, owner, &account, roles, bits)
+                    .await;
+            }
+        };
         // Defer conditional grants to the graph evaluator. A condition can refer
         // back to the original link, so it cannot be treated as an independent proof.
-        let mut granted = bits.iter().all(|&bit| bit < width);
+        let mut granted = within_width;
         let chain = self
-            .read_link_chain(snapshot, token, |grant| {
+            .read_link_chain(snapshot, &token, |grant| {
                 if !matches!(grant.get("requirements"), None | Some(Bson::Array(_)))
                     || grant.get_array("requirements").is_ok_and(|r| !r.is_empty())
                     || ["expires", "expiresIfUnused"]
@@ -43,10 +68,10 @@ impl Repository {
                 {
                     return Ok(false);
                 }
-                let Some(allowed) = grant_covers(grant, roles, bits) else {
+                let Some(allowed) = granted_bits(grant, roles, &bits) else {
                     return Ok(false);
                 };
-                granted &= allowed;
+                granted &= allowed.len() == bits.len();
                 Ok(true)
             })
             .await?;
@@ -64,6 +89,55 @@ impl Repository {
         }
         Ok(true)
     }
+    async fn direct_grants_cover(
+        &self,
+        snapshot: &mut ClientSession,
+        grain_id: &str,
+        owner: &str,
+        account: &str,
+        roles: &[Bson],
+        mut bits: HashSet<usize>,
+    ) -> Result<bool, Error> {
+        // Independent direct grants to one recipient combine by union.
+        // Other paths can still prove the requirement if these grants fall short.
+        let mut grants = self
+            .db
+            .collection::<Document>("apiTokens")
+            .find(doc! {
+                "grainId":grain_id,"accountId":owner,"owner.user.accountId":account,
+                "parentToken":{"$exists":false},"objectId":{"$exists":false},
+                "frontendRef":{"$exists":false},"trashed":{"$exists":false},
+                "suspended":{"$ne":true},"revoked":{"$ne":true},
+                "expires":null,"expiresIfUnused":null,
+                "$or":[{"requirements":{"$exists":false}},{"requirements":{"$size":0}}],
+            })
+            .projection(
+                doc! {"roleAssignment":1,"grainId":1,"accountId":1,"owner.user.accountId":1},
+            )
+            .session(&mut *snapshot)
+            .await
+            .map_err(storage_error("shared_links.recipient_grants"))?;
+        while let Some(row) = grants
+            .next(&mut *snapshot)
+            .await
+            .transpose()
+            .map_err(storage_error("shared_links.recipient_grants"))?
+        {
+            if row.get_str("grainId").ok() != Some(grain_id)
+                || row.get_str("accountId").ok() != Some(owner)
+                || at(&row, "owner.user.accountId").and_then(Bson::as_str) != Some(account)
+            {
+                continue;
+            }
+            if let Some(allowed) = granted_bits(&row, roles, &bits) {
+                bits.retain(|bit| !allowed.contains(bit));
+                if bits.is_empty() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn mask_bit(mask: Option<&Bson>, bit: usize) -> Option<bool> {
@@ -73,7 +147,7 @@ fn mask_bit(mask: Option<&Bson>, bit: usize) -> Option<bool> {
     }
 }
 
-fn grant_covers(grant: &Document, roles: &[Bson], bits: &HashSet<usize>) -> Option<bool> {
+fn granted_bits(grant: &Document, roles: &[Bson], bits: &HashSet<usize>) -> Option<HashSet<usize>> {
     let assignment = grant.get("roleAssignment");
     let empty = Document::new();
     let role = match assignment {
@@ -107,13 +181,14 @@ fn grant_covers(grant: &Document, roles: &[Bson], bits: &HashSet<usize>) -> Opti
             }
         }
     }
+    let mut granted = HashSet::new();
     for &bit in bits {
         let allowed = all || mask_bit(base, bit)? || mask_bit(role.get("addPermissions"), bit)?;
-        if !allowed || mask_bit(role.get("removePermissions"), bit)? {
-            return Some(false);
+        if allowed && !mask_bit(role.get("removePermissions"), bit)? {
+            granted.insert(bit);
         }
     }
-    Some(true)
+    Some(granted)
 }
 
 #[cfg(test)]
@@ -128,12 +203,18 @@ mod tests {
         ];
         let read = HashSet::from([0]);
         let write = HashSet::from([1]);
-        assert_eq!(grant_covers(&doc! {}, &roles, &read), Some(true));
-        assert_eq!(grant_covers(&doc! {}, &roles, &write), Some(false));
+        assert_eq!(granted_bits(&doc! {}, &roles, &read), Some(read.clone()));
+        assert_eq!(granted_bits(&doc! {}, &roles, &write), Some(HashSet::new()));
         let modified = doc! {"roleAssignment":{"none":null,
         "addPermissions":[false,true],"removePermissions":[false,true]}};
-        assert_eq!(grant_covers(&modified, &roles, &read), Some(true));
-        assert_eq!(grant_covers(&modified, &roles, &write), Some(false));
-        assert_eq!(grant_covers(&doc! {}, &[], &HashSet::new()), Some(true));
+        assert_eq!(granted_bits(&modified, &roles, &read), Some(read.clone()));
+        assert_eq!(
+            granted_bits(&modified, &roles, &write),
+            Some(HashSet::new())
+        );
+        assert_eq!(
+            granted_bits(&doc! {}, &[], &HashSet::new()),
+            Some(HashSet::new())
+        );
     }
 }
