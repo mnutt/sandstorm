@@ -364,6 +364,10 @@ class GatewayRouterImpl {
         observer.whenRevoked(() => Meteor.clearTimeout(task));
       });
 
+      if (session.rustGuestScope && !(session.rustShellLeaseExpires > Date.now())) {
+        throw new Meteor.Error(403, "Shared session ended.");
+      }
+
       await awaitRateLimit("UI", sessionId, session.userId);
 
       // If the session has no identityId, then it's an incognito session. It may still have a
@@ -951,6 +955,10 @@ async function createSession(db, userId, sessionId, options) {
 // visitor reveals an identity. Never substitute their broader account access.
 async function rustSharedContext(db, webkey) {
   const hashed = Crypto.createHash("sha256").update(webkey).digest("base64");
+  return rustSharedContextByHash(db, hashed);
+}
+
+async function rustSharedContextByHash(db, hashed) {
   const token = await db.collections.apiTokens.findOneAsync(hashed);
   // Inspection and lease checks must not consume an unused link. The gateway
   // marks it used only when the visitor actually opens the app.
@@ -980,6 +988,23 @@ export async function createRustSharedGrainSession(db, webkey, accountId, parent
 export async function closeRustSharedGrainSession(db, handle) {
   await db.collections.sessions.removeAsync({ _id: handle.sessionId, rustShellSession: true });
 }
+// Rust issues anonymous gateway sessions for simple owner-rooted webkeys.
+export async function keepRustGuestSession(db, scope, sessionId) {
+  const unavailable = () => new Meteor.Error(403, "Shared session ended.");
+  const selector = { _id: sessionId, rustGuestScope: scope, rustShellSession: true,
+    userId: { $exists: false }, identityId: { $exists: false }, denied: { $exists: false } };
+  const session = await db.collections.sessions.findOneAsync({ ...selector, rustShellLeaseExpires: { $gt: Date.now() } });
+  if (!session || typeof session.hashedToken !== "string") throw unavailable();
+  const { grain } = await rustSharedContextByHash(db, session.hashedToken);
+  if (grain._id !== session.grainId || await db.getOrganizationDisallowGuestsAsync()) throw unavailable();
+  const now = Date.now();
+  const renewed = await db.collections.sessions.updateAsync({ ...selector, hashedToken: session.hashedToken,
+    grainId: grain._id, rustShellLeaseExpires: { $gt: now } }, { $set: { timestamp: now, rustShellLeaseExpires: now + 45000 } });
+  if (!renewed) throw unavailable();
+  globalThis.globalBackend.updateLastActive(grain._id).catch(err => console.error("Guest grain activity update failed:", err));
+  return {};
+}
+
 export async function keepRustSharedGrainSession(db, handle) {
   const row = await db.collections.sessions.findOneAsync({_id:handle.sessionId,rustShellSession:true});
   if (!row || row.denied || row.hashedToken !== handle.hashedToken) throw new Meteor.Error(403,"Shared session ended.");

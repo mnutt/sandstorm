@@ -371,14 +371,57 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert!(record.get_bool("forSharing").unwrap());
     let link = doc! {"_id":token_hash(&secret)};
     assert!(repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
+    let scope = "b".repeat(64);
+    assert!(repo
+        .issue_guest_session(&secret, &scope, &session.origin)
+        .await
+        .unwrap()
+        .is_none());
+    let guest_repo = Repository::connect(
+        &format!("mongodb://127.0.0.1:{port}/meteor?replicaSet=test"),
+        "https://example.test",
+        "*.example.test",
+        false,
+        false,
+    )
+    .await
+    .unwrap();
     let settings = collection("settings");
     settings
         .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
         .await
         .unwrap();
     assert!(!repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
+    assert!(matches!(
+        guest_repo
+            .issue_guest_session(&secret, &scope, &session.origin)
+            .await,
+        Err(Error::GuestAccessDisabled)
+    ));
+    assert!(sessions
+        .find_one(doc! {"rustGuestScope":&scope})
+        .await
+        .unwrap()
+        .is_none());
     settings
         .delete_one(doc! {"_id":"organizationSettings"})
+        .await
+        .unwrap();
+    let guest = guest_repo
+        .issue_guest_session(&secret, &scope, &session.origin)
+        .await
+        .unwrap()
+        .unwrap();
+    let row = sessions
+        .find_one(doc! {"_id":&guest.lease,"rustGuestScope":&scope})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("hashedToken").unwrap(), token_hash(&secret));
+    assert_eq!(row.get_str("parentOrigin").unwrap(), session.origin);
+    assert!(!row.contains_key("userId") && !row.contains_key("identityId"));
+    guest_repo
+        .discard_shared_session(&guest.lease, &token_hash(&secret))
         .await
         .unwrap();
     let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 60000);

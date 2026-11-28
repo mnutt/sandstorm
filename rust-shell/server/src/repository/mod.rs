@@ -105,6 +105,7 @@ pub enum Error {
     GrainOwnerRequired,
     GrantNotEditable,
     SharedLinkUnavailable,
+    GuestAccessDisabled,
     GrainNotTrashed,
     BackupOwnerRequired,
     BackupUnavailable,
@@ -133,6 +134,7 @@ impl std::fmt::Display for Error {
             }
             Self::BackupUnavailable => "Backup is no longer available.",
             Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
+            Self::GuestAccessDisabled => "This server requires you to sign in and reveal your identity.",
             Self::SharedLinkUnavailable => "This sharing link is no longer available.",
             Self::GrantNotEditable => "This grant cannot be changed by this account.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",

@@ -419,9 +419,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     result = &mut server => { result?; break; }
                     Some((socket, session, shared_bridge)) = receiver.recv() => {
                         let fixture_socket = fixture_socket.clone();
+                        let origin = origin.clone();
                         let repository = repository.clone();
                         connections.spawn_local(async move {
-                            if let Some(bridge) = shared_bridge { transport::serve_shared(socket,bridge,repository,session).await; }
+                            if let Some(bridge) = shared_bridge { transport::serve_shared(socket,bridge,repository,session,origin).await; }
                             else { transport::serve(socket, fixture_socket, session).await; }
                         });
                     }
