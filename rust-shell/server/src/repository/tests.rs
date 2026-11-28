@@ -325,13 +325,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
     );
     assert!(record.get_bool("forSharing").unwrap());
     let link = doc! {"_id":token_hash(&secret)};
-    assert!(repo.inspect_direct_link(&secret).await.unwrap().unwrap().1);
+    assert!(repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
     let settings = collection("settings");
     settings
         .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
         .await
         .unwrap();
-    assert!(!repo.inspect_direct_link(&secret).await.unwrap().unwrap().1);
+    assert!(!repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
     settings
         .delete_one(doc! {"_id":"organizationSettings"})
         .await
@@ -341,29 +341,70 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .update_one(link.clone(), doc! {"$set":{"expiresIfUnused":expires}})
         .await
         .unwrap();
-    assert!(repo.inspect_direct_link(&secret).await.unwrap().is_some());
+    assert!(repo.inspect_owner_link(&secret).await.unwrap().is_some());
     assert!(tokens
         .find_one(doc! {"_id":token_hash(&secret),"expiresIfUnused":expires})
         .await
         .unwrap()
         .is_some());
+    let preview = repo.inspect_owner_link(&secret).await.unwrap().unwrap();
+    let parent = doc! {"_id":"preview-parent", "grainId":"owned","accountId":"alice","forSharing":true,
+    "owner":{"webkey":null}, "parentToken":"preview-root"};
+    let mut root = parent.clone();
+    root.insert("_id", "preview-root");
+    root.remove("parentToken");
+    tokens.insert_many([parent, root]).await.unwrap();
+    tokens
+        .update_one(link.clone(), doc! {"$set":{"parentToken":"preview-parent"}})
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.inspect_owner_link(&secret).await.unwrap(),
+        Some(preview)
+    );
+    let root = doc! {"_id":"preview-root"};
+    tokens
+        .update_one(
+            root.clone(),
+            doc! {"$set":{"requirements":[{"tokenValid":"other"}]}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.inspect_owner_link(&secret).await.unwrap().is_none());
+    tokens
+        .update_one(root.clone(), doc! {"$unset":{"requirements":1}})
+        .await
+        .unwrap();
     for (field, value) in [
-        ("parentToken", Bson::from("parent")),
-        (
-            "requirements",
-            Bson::Array(vec![Bson::Document(doc! {"tokenValid":"other"})]),
-        ),
+        ("parentToken", Bson::from("preview-parent")),
+        ("revoked", Bson::Boolean(true)),
+        ("grainId", Bson::from("different-grain")),
     ] {
         tokens
-            .update_one(link.clone(), doc! {"$set":{(field):value}})
+            .update_one(root.clone(), doc! {"$set":{(field):value}})
             .await
             .unwrap();
-        assert!(repo.inspect_direct_link(&secret).await.unwrap().is_none());
+        assert!(matches!(
+            repo.inspect_owner_link(&secret).await,
+            Err(Error::SharedLinkUnavailable)
+        ));
         tokens
-            .update_one(link.clone(), doc! {"$unset":{(field):1}})
+            .update_one(root.clone(), doc! {"$unset":{(field):1}})
             .await
             .unwrap();
     }
+    tokens
+        .delete_many(doc! {"_id":{"$in":["preview-root","preview-parent"]}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.inspect_owner_link(&secret).await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(link.clone(), doc! {"$unset":{"parentToken":1}})
+        .await
+        .unwrap();
     for (field, value) in [
         ("expiresIfUnused", Bson::DateTime(DateTime::from_millis(1))),
         ("revoked", Bson::Boolean(true)),
@@ -374,7 +415,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await
             .unwrap();
         assert!(matches!(
-            repo.inspect_direct_link(&secret).await,
+            repo.inspect_owner_link(&secret).await,
             Err(Error::SharedLinkUnavailable)
         ));
         tokens

@@ -74,7 +74,7 @@ impl SharedShell {
         webkey: &str,
     ) -> Result<LinkInfo, crate::application_error::Error> {
         if let Some(repo) = &self.repository {
-            if let Some((title, guests_allowed)) = repo.inspect_direct_link(webkey).await? {
+            if let Some((title, guests_allowed)) = repo.inspect_owner_link(webkey).await? {
                 let account = match &self.account {
                     Some(session) => match session.info().await {
                         Ok(info) => Some(info.account),
