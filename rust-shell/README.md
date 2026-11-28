@@ -1572,7 +1572,14 @@ its remaining assets and JavaScript finish loading. The iframe `load` event
 remains a fallback for browser/gateway error documents; the existing slow-load
 message and manual “Show app” control remain available.
 
-For shared and recipient sessions, the private bridge observes only the session named by an authorized lease.
+For owner-issued sharing links, Rust watches the gateway session in Mongo, matching
+both the server-issued session ID and the link hash. It checks link authority and
+guest policy or the revealed login before and after the wait. Closing a shared
+tab removes its session row directly and releases the bridge scope. The gateway's
+existing permission observer handles invalidation of the app connection.
+
+For other sharing graphs and recipient account sessions, the private bridge
+observes the session named by the authorized lease.
 It revalidates account or shared-link authority before and after each observation,
 renews a bounded long poll when necessary, and stops the Mongo observer on
 completion, disconnect, or lease close. Pending readiness RPCs do not retain the

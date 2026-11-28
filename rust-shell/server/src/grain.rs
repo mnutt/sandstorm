@@ -380,7 +380,7 @@ impl grain_session::Server for Lease {
             let result = tokio::select! {
                 biased;
                 _ = ended.wait_for(|closed|*closed) => Err(crate::repository::Error::GrainUnavailable),
-                result = repo.owner_session_response(&id) => result,
+                result = repo.session_response(&id, None) => result,
             };
             return match result {
                 Ok(()) => {

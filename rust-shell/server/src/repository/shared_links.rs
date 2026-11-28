@@ -38,6 +38,13 @@ impl Repository {
         {
             return Err(Error::SharedLinkUnavailable);
         }
+        self.inspect_owner_link_hash(&token_hash(webkey)).await
+    }
+
+    pub async fn inspect_owner_link_hash(
+        &self,
+        hash: &str,
+    ) -> Result<Option<(String, bool)>, Error> {
         let mut snapshot = self
             .db
             .client()
@@ -46,7 +53,7 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.snapshot"))?;
         let mut seen = HashSet::new();
-        let mut id = token_hash(webkey);
+        let mut id = hash.to_owned();
         let mut token = self.sharing_token(&mut snapshot, &id).await?;
         let grain_id = token
             .get_str("grainId")

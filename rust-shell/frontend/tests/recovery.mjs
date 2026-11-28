@@ -1478,8 +1478,18 @@ async function coldOwnerOpen(directory, page, grainId) {
     const sharing = page.getByRole('dialog', {name:'Sharing'});
     const row = sharing.getByRole('row').filter({hasText:editedLabel});
     await expect(row).toBeVisible();
+    const sibling = await guest.newPage();
+    await sibling.goto(shareUrl);
+    const siblingFrame = sibling.locator('.frame-stage iframe');
+    await expect(sibling.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+    const siblingId = new URL(await siblingFrame.getAttribute('src')).searchParams.get('sessionid');
+    const viewerId = new URL(await viewer.locator('.frame-stage iframe').getAttribute('src')).searchParams.get('sessionid');
+    assert.ok(siblingId && viewerId && viewerId !== siblingId);
     process.kill(meteor, 'SIGSTOP');
     try {
+      await sibling.close();
+      await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(siblingId)}})`)).toBe(0);
+      assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(viewerId)}})`), 1);
       await row.getByRole('button', {name:'Revoke'}).click();
       await sharing.getByRole('button', {name:'Confirm revoke'}).click();
       await expect(row).toHaveCount(0);

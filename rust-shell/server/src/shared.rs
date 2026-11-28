@@ -5,7 +5,11 @@ use crate::{
     shell_capnp::{shared_session, shared_shell},
 };
 use serde_json::{json, Value};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+    time::Duration,
+};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,11 +28,40 @@ pub struct SharedShell {
     account: Option<Session>,
     key: String,
     busy: Rc<Cell<bool>>,
+    session_row: Rc<OnceCell<SharedRow>>,
     active: Rc<Cell<bool>>,
     opened: Rc<Cell<bool>>,
     closed: Rc<Cell<bool>>,
     signed_in: Rc<Cell<bool>>,
     ended: tokio::sync::watch::Sender<bool>,
+}
+#[derive(Clone)]
+struct SharedRow {
+    id: String,
+    webkey_hash: String,
+    reveal_identity: bool,
+}
+impl SharedRow {
+    // Complex sharing graphs still need the bridge's validated readiness wait.
+    async fn can_observe(
+        &self,
+        repo: &crate::repository::Repository,
+        account: Option<&Session>,
+    ) -> Result<bool, crate::application_error::Error> {
+        let Some((_, guests_allowed)) = repo.inspect_owner_link_hash(&self.webkey_hash).await?
+        else {
+            return Ok(false);
+        };
+        if self.reveal_identity {
+            account
+                .ok_or(crate::repository::Error::Unauthorized)?
+                .info()
+                .await?;
+        } else if !guests_allowed {
+            return Err(crate::repository::Error::SharedLinkUnavailable.into());
+        }
+        Ok(true)
+    }
 }
 struct Busy<'a>(&'a Cell<bool>);
 impl Drop for Busy<'_> {
@@ -51,6 +84,7 @@ impl SharedShell {
             account,
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             busy: Rc::new(Cell::new(false)),
+            session_row: Default::default(),
             active: Rc::new(Cell::new(false)),
             opened: Rc::new(Cell::new(false)),
             closed: Rc::new(Cell::new(false)),
@@ -112,6 +146,20 @@ impl SharedShell {
         // Repeated close/drop and never-opened public connections need no bridge IO.
         if self.closed.replace(true) || !self.opened.get() {
             return;
+        }
+        if let (Some(repo), Some(row)) = (&self.repository, self.session_row.get()) {
+            match repo.discard_shared_session(&row.id, &row.webkey_hash).await {
+                Ok(()) => {
+                    // The gateway session is gone. Release Meteor's in-memory
+                    // scope too; its lease sweeper covers a lost notification.
+                    let shell = self.clone();
+                    tokio::task::spawn_local(async move {
+                        let _ = shell.call("closeSharedGrain", json!({})).await;
+                    });
+                    return;
+                }
+                Err(error) => eprintln!("Rust shell shared session cleanup: {error}"),
+            }
         }
         let _ = self.call("closeSharedGrain", json!({})).await;
     }
@@ -207,6 +255,17 @@ impl shared_shell::Server for SharedShell {
                 return Err(capnp::Error::failed("Invalid shared session".into()));
             }
         };
+        if self.repository.is_some() {
+            if view.lease.is_empty() {
+                self.close().await;
+                return Err(capnp::Error::failed("Missing shared session ID".into()));
+            }
+            let _ = self.session_row.set(SharedRow {
+                id: view.lease.clone(),
+                webkey_hash: crate::repository::token_hash(webkey),
+                reveal_identity: input.get_reveal_identity(),
+            });
+        }
         self.active.set(true);
         let mut out = results.get().init_result().init_value();
         out.set_session(capnp_rpc::new_client(SharedLease(self.clone())));
@@ -231,8 +290,32 @@ impl shared_session::Server for SharedLease {
         let bridge = self.0.bridge.clone();
         let input = json!({"scope":self.0.key});
         let ended = self.0.ended.subscribe();
+        let native = self
+            .0
+            .repository
+            .clone()
+            .zip(self.0.session_row.get().cloned());
+        let account = self.0.account.clone();
         drop(self);
-        match crate::readiness::wait(&bridge, "waitSharedGrainResponse", input, ended).await {
+        let wait = async {
+            if let Some((repo, row)) = native {
+                if row.can_observe(&repo, account.as_ref()).await? {
+                    repo.session_response(&row.id, Some(&row.webkey_hash))
+                        .await?;
+                    if row.can_observe(&repo, account.as_ref()).await? {
+                        return Ok(());
+                    }
+                }
+            }
+            crate::readiness::wait(&bridge, "waitSharedGrainResponse", input, ended.clone()).await
+        };
+        let mut closed = ended.clone();
+        let result = tokio::select! {
+            biased;
+            _ = closed.wait_for(|closed| *closed) => Err(crate::repository::Error::GrainUnavailable.into()),
+            result = wait => result,
+        };
+        match result {
             Ok(()) => {
                 results.get().init_result().init_value();
                 Ok(())

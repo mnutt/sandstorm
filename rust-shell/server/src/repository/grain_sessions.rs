@@ -143,7 +143,13 @@ impl Repository {
         Ok(())
     }
 
-    pub async fn owner_session_response(&self, id: &str) -> Result<(), Error> {
+    pub async fn session_response(&self, id: &str, webkey_hash: Option<&str>) -> Result<(), Error> {
+        let mut query = doc! {"_id":id, "rustShellSession":true};
+        if let Some(hash) = webkey_hash {
+            query.insert("hashedToken", hash);
+        } else {
+            query.insert("rustOwnerLogin", doc! {"$exists":true});
+        }
         let mut changes = self.grain_session_changes.subscribe();
         loop {
             if !changes.borrow_and_update().ready {
@@ -152,16 +158,34 @@ impl Repository {
             let row = self
                 .db
                 .collection::<Document>("sessions")
-                .find_one(doc! {"_id":id,"rustShellSession":true})
-                .projection(doc! {"denied":1,"hasLoaded":1})
+                .find_one(query.clone())
+                .projection(doc! {"denied":1,"hasLoaded":1,"rustShellLeaseExpires":1})
                 .await
                 .map_err(storage_error("grain_sessions.response"))?
                 .ok_or(Error::GrainUnavailable)?;
+            let until = super::presentation::millis(row.get("rustShellLeaseExpires"))
+                .ok_or(Error::GrainUnavailable)?;
+            let remaining = until.saturating_sub(DateTime::now().timestamp_millis());
+            if remaining <= 0 {
+                return Err(Error::GrainUnavailable);
+            }
             if truth(row.get("hasLoaded")) || truth(row.get("denied")) {
                 return Ok(());
             }
-            changes.changed().await.map_err(|_| Error::Unavailable)?;
+            tokio::select! {
+                changed = changes.changed() => changed.map_err(|_| Error::Unavailable)?,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => {},
+            }
         }
+    }
+
+    pub async fn discard_shared_session(&self, id: &str, webkey_hash: &str) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("sessions")
+            .delete_one(doc! {"_id":id,"rustShellSession":true,"hashedToken":webkey_hash})
+            .await
+            .map_err(storage_error("grain_sessions.discard_shared"))?;
+        Ok(())
     }
 
     pub async fn end_previous_owner_sessions(&self) -> Result<(), Error> {
