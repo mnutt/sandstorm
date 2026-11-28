@@ -1471,6 +1471,8 @@ async function coldOwnerOpen(directory, page, grainId) {
     const viewer = await guest.newPage();
     // Issuance and identity choice are native. The gateway opens the
     // application after Meteor resumes and independently authorizes the webkey.
+    const previousQuota = await mongoValue(directory, "db.settings.findOne({_id:'quotaEnabled'})");
+    await mongo(directory, "db.settings.updateOne({_id:'quotaEnabled'},{$set:{value:true}},{upsert:true})");
     process.kill(meteor, 'SIGSTOP');
     try {
       await viewer.goto(shareUrl);
@@ -1487,6 +1489,11 @@ async function coldOwnerOpen(directory, page, grainId) {
         {timeout:20000, intervals:[1000]}).toBeGreaterThan(row.expires);
     } finally {
       process.kill(meteor, 'SIGCONT');
+      if (previousQuota) {
+        await mongo(directory, `db.settings.replaceOne({_id:'quotaEnabled'},${JSON.stringify(previousQuota)})`);
+      } else {
+        await mongo(directory, "db.settings.deleteOne({_id:'quotaEnabled'})");
+      }
     }
     await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
 

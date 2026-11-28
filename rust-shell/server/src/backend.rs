@@ -163,6 +163,25 @@ impl Connection {
             result = &mut self.rpc => Err(Error::Uncertain {operation, source:result.err()}),
         }
     }
+    pub async fn user_storage_usage(mut self, owner: &str) -> Result<Option<u64>, Error> {
+        let mut request = self.client.get_user_storage_usage_request();
+        request.get().set_user_id(owner);
+        let response = match self.run("read storage usage", request.send().promise).await {
+            Ok(response) => response,
+            Err(Error::Uncertain {
+                source: Some(error),
+                ..
+            }) if error.kind == capnp::ErrorKind::Unimplemented => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(
+            response
+                .get()
+                .map_err(rpc_error("read storage usage"))?
+                .get_size(),
+        ))
+    }
+
     pub async fn shutdown_grain(mut self, owner: &str, grain: &str) -> Result<(), Error> {
         let mut request = self.client.shutdown_grain_request();
         request.get().set_owner_id(owner);
@@ -334,6 +353,21 @@ mod tests {
         disconnect: bool,
     }
     impl backend::Server for Service {
+        async fn get_user_storage_usage(
+            self: Rc<Self>,
+            params: backend::GetUserStorageUsageParams,
+            mut results: backend::GetUserStorageUsageResults,
+        ) -> capnp::Result<()> {
+            match params.get()?.get_user_id()?.to_str()? {
+                "alice" => results.get().set_size(9_000_000_000),
+                _ => {
+                    return Err(capnp::Error::unimplemented(
+                        "Storage usage unavailable".into(),
+                    ))
+                }
+            }
+            Ok(())
+        }
         async fn shutdown_grain(
             self: Rc<Self>,
             params: backend::ShutdownGrainParams,
@@ -350,28 +384,51 @@ mod tests {
         }
     }
 
+    fn serve(service: Service) -> (UnixStream, tokio::task::JoinHandle<capnp::Result<()>>) {
+        let (client, server) = UnixStream::pair().unwrap();
+        let service: backend::Client = capnp_rpc::new_client(service);
+        let (read, write) = server.into_split();
+        let network = twoparty::VatNetwork::new(
+            read.compat(),
+            write.compat_write(),
+            rpc_twoparty_capnp::Side::Server,
+            crate::transport::options(),
+        );
+        (
+            client,
+            tokio::task::spawn_local(RpcSystem::new(Box::new(network), Some(service.client))),
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn storage_usage_preserves_large_sizes_and_recognizes_unsupported_backends() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for (owner, expected) in [("alice", Some(9_000_000_000)), ("unsupported", None)] {
+                    let (client, server) = serve(Service {
+                        calls: Rc::default(),
+                        disconnect: false,
+                    });
+                    assert_eq!(
+                        Connection::new(client)
+                            .user_storage_usage(owner)
+                            .await
+                            .unwrap(),
+                        expected
+                    );
+                    server.abort();
+                }
+            })
+            .await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn shutdown_requires_acknowledgment_and_never_retries() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 for disconnect in [false, true] {
-                    let (client, server) = UnixStream::pair().unwrap();
                     let calls = Rc::new(Cell::new(0));
-                    let service: backend::Client = capnp_rpc::new_client(Service {
-                        calls: calls.clone(),
-                        disconnect,
-                    });
-                    let (read, write) = server.into_split();
-                    let network = twoparty::VatNetwork::new(
-                        read.compat(),
-                        write.compat_write(),
-                        rpc_twoparty_capnp::Side::Server,
-                        crate::transport::options(),
-                    );
-                    let server = tokio::task::spawn_local(RpcSystem::new(
-                        Box::new(network),
-                        Some(service.client),
-                    ));
+                    let (client, server) = serve(Service { calls: calls.clone(), disconnect });
                     let result = tokio::time::timeout(std::time::Duration::from_secs(5),
                         Connection::new(client).shutdown_grain("alice", "grain"))
                         .await.unwrap_or_else(|error| panic!("backend response: {error}; disconnect={disconnect}; calls={}; server finished={}",calls.get(),server.is_finished()));

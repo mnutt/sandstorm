@@ -19,6 +19,7 @@ mod grain_management;
 mod grain_policy;
 mod grain_sessions;
 mod shared_links;
+pub use shared_links::GuestRenewal;
 mod sharing;
 pub use grain_sessions::OwnerLaunch;
 pub use sharing::GrantChange;
