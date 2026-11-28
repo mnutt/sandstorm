@@ -108,8 +108,8 @@ fn grant_covers(grant: &Document, roles: &[Bson], bits: &HashSet<usize>) -> Opti
         }
     }
     for &bit in bits {
-        let allowed = all || mask_bit(base, bit)? || mask_bit(role.get("addPermissionSet"), bit)?;
-        if !allowed || mask_bit(role.get("removePermissionSet"), bit)? {
+        let allowed = all || mask_bit(base, bit)? || mask_bit(role.get("addPermissions"), bit)?;
+        if !allowed || mask_bit(role.get("removePermissions"), bit)? {
             return Some(false);
         }
     }
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(grant_covers(&doc! {}, &roles, &read), Some(true));
         assert_eq!(grant_covers(&doc! {}, &roles, &write), Some(false));
         let modified = doc! {"roleAssignment":{"none":null,
-        "addPermissionSet":[false,true],"removePermissionSet":[false,true]}};
+        "addPermissions":[false,true],"removePermissions":[false,true]}};
         assert_eq!(grant_covers(&modified, &roles, &read), Some(true));
         assert_eq!(grant_covers(&modified, &roles, &write), Some(false));
         assert_eq!(grant_covers(&doc! {}, &[], &HashSet::new()), Some(true));

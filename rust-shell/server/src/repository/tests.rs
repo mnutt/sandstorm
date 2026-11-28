@@ -822,7 +822,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     tokens
         .update_one(
             rights_root.clone(),
-            doc! {"$set":{"roleAssignment.addPermissionSet":[false,true]}},
+            doc! {"$set":{"roleAssignment.addPermissions":[false,true]}},
         )
         .await
         .unwrap();
@@ -830,7 +830,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     tokens
         .update_one(
             doc! {"_id":"rights-child"},
-            doc! {"$set":{"roleAssignment.removePermissionSet":[false,true]}},
+            doc! {"$set":{"roleAssignment.removePermissions":[false,true]}},
         )
         .await
         .unwrap();
