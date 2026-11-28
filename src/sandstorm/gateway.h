@@ -83,7 +83,7 @@ public:
                  Tables& tables, kj::StringPtr baseUrl, kj::StringPtr wildcardHost,
                  kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP);
 
-  void connectOwnerRouter(TlsKeySource::Client source);
+  void connectAccountRouter(TlsKeySource::Client source);
   void setRustOAuthService(kj::HttpService& service) { rustOAuth = service; }
 
   kj::Promise<void> cleanupLoop();
@@ -98,7 +98,7 @@ private:
   kj::Own<kj::HttpService> shellHttp;
   kj::Maybe<kj::HttpService&> rustOAuth;
   GatewayRouter::Client router;
-  GatewayRouter::Client ownerRouter = nullptr;
+  GatewayRouter::Client accountRouter = nullptr;
   Tables& tables;
 
   kj::Url baseUrl;
@@ -171,7 +171,7 @@ private:
   kj::Promise<void> sendError(
       uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message);
 
-  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers, bool& nativeOwner);
+  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers, bool& nativeAccount);
 
   kj::Maybe<kj::String> getAuthToken(
       const kj::HttpHeaders& headers, kj::StringPtr& path, bool isDedicatedHost);

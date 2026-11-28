@@ -7,14 +7,14 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
-    async fn owner_router(
+    async fn account_router(
         self: Rc<Self>,
-        params: tls_key_source::OwnerRouterParams,
-        mut results: tls_key_source::OwnerRouterResults,
+        params: tls_key_source::AccountRouterParams,
+        mut results: tls_key_source::AccountRouterResults,
     ) -> capnp::Result<()> {
         results
             .get()
-            .set_router(capnp_rpc::new_client(crate::owner_router::Router {
+            .set_router(capnp_rpc::new_client(crate::account_router::Router {
                 repo: self.0.clone(),
                 backend: self.1.clone(),
                 legacy: params.get()?.get_legacy()?,

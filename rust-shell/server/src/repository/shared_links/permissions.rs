@@ -23,6 +23,8 @@ struct PermissionRequirement {
 
 struct ProofAttempt<'a> {
     repo: &'a Repository,
+    until: &'a mut i64,
+    covered: Option<&'a mut HashSet<usize>>,
     proven: &'a HashSet<PermissionRequirement>,
     missing: HashSet<PermissionRequirement>,
 }
@@ -34,6 +36,20 @@ impl Repository {
         grain_id: &str,
         principal: Principal,
         bits: HashSet<usize>,
+    ) -> Result<bool, Error> {
+        let mut until = i64::MAX;
+        self.prove_permissions(snapshot, grain_id, principal, bits, &mut until, None)
+            .await
+    }
+
+    pub(super) async fn prove_permissions(
+        &self,
+        snapshot: &mut ClientSession,
+        grain_id: &str,
+        principal: Principal,
+        bits: HashSet<usize>,
+        until: &mut i64,
+        mut covered: Option<&mut HashSet<usize>>,
     ) -> Result<bool, Error> {
         let root = PermissionRequirement {
             grain: grain_id.to_owned(),
@@ -53,6 +69,12 @@ impl Repository {
             }
             let mut attempt = ProofAttempt {
                 repo: self,
+                until,
+                covered: if request == root {
+                    covered.as_deref_mut()
+                } else {
+                    None
+                },
                 proven: &proven,
                 missing: HashSet::new(),
             };
@@ -146,7 +168,13 @@ impl ProofAttempt<'_> {
         match grain.get("private") {
             // Legacy public grains grant every account the default role.
             None | Some(Bson::Boolean(false)) => {
-                Ok(granted_bits(None, roles, &bits).is_some_and(|allowed| allowed == bits))
+                let Some(allowed) = granted_bits(None, roles, &bits) else {
+                    return Ok(false);
+                };
+                if let Some(covered) = &mut self.covered {
+                    covered.extend(&allowed);
+                }
+                Ok(allowed == bits)
             }
             Some(Bson::Boolean(true)) => {
                 // Only private non-owner proofs need a Mongo cursor and a graph walk.
@@ -226,6 +254,9 @@ impl ProofAttempt<'_> {
         {
             return Ok(None);
         }
+        if let Some(expiry) = requirements.earliest_expiry {
+            *self.until = (*self.until).min(expiry);
+        }
         self.repo
             .check_link_admins(snapshot, requirements.admins)
             .await?;
@@ -303,6 +334,9 @@ impl ProofAttempt<'_> {
                     .await
                 {
                     Ok(Some((issuer, allowed))) if issuer == owner => {
+                        if let Some(covered) = &mut self.covered {
+                            covered.extend(&allowed);
+                        }
                         bits.retain(|bit| !allowed.contains(bit));
                         if bits.is_empty() {
                             return Ok(true);

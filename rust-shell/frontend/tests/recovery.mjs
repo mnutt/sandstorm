@@ -1382,14 +1382,19 @@ async function recipientListOpen(directory, browser, grainId, alice) {
         title:'Recipient list test',denormalizedGrainMetadata:{appId:grain.appId,appTitle:{defaultText:'Test App'}}}}})`);
     const page = await context.newPage();
     const meteor = await isolatedProcess(directory);
-    let sessionId, shareUrl;
+    let sessionId, shareUrl, appOrigin;
     process.kill(meteor,'SIGSTOP');
     try {
       await page.goto(origin + '/grains');
       await page.getByRole('link',{name:'Recipient list test',exact:true}).click();
       const iframe = page.locator('.frame-stage iframe');
       await expect(iframe).toBeAttached();
-      sessionId = new URL(await iframe.getAttribute('src')).searchParams.get('sessionid');
+      const init = new URL(await iframe.getAttribute('src'));
+      sessionId = init.searchParams.get('sessionid');
+      assert.match(sessionId, /^rr-/);
+      appOrigin = init.origin;
+      await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
+      assert.equal(await (await context.request.get(appOrigin + '/editing-permission')).text(),'editor');
       const row = () => mongoValue(directory, `(() => {
         const r = db.sessions.findOne({_id:${JSON.stringify(sessionId)}},
           {userId:1,identityId:1,rustRecipientLogin:1,rustOwnerLogin:1,hashedToken:1,rustShellLeaseExpires:1});
@@ -1449,15 +1454,28 @@ async function recipientListOpen(directory, browser, grainId, alice) {
     await alice.getByRole('button',{name:'Who has access',exact:true}).click();
     const access = alice.getByRole('dialog',{name:'Sharing'});
     const upstream = access.getByRole('row').filter({hasText:'Access for Bob'});
-    await upstream.getByRole('button',{name:'Edit'}).click();
-    await access.getByLabel('Edit permissions').selectOption('none');
-    await access.getByRole('button',{name:'Save changes'}).click();
-    await expect(upstream.getByText('App default',{exact:true})).toBeVisible();
+    // Exercise the already-open native app cookie, independently of shell lease renewal.
+    const bobPermission = async () => {
+      const response = await context.request.get(appOrigin + '/editing-permission');
+      return response.ok() ? response.text() : 'denied';
+    };
+    process.kill(meteor,'SIGSTOP');
+    try {
+      await upstream.getByRole('button',{name:'Edit'}).click();
+      await access.getByLabel('Edit permissions').selectOption('none');
+      await access.getByRole('button',{name:'Save changes'}).click();
+      await expect(upstream.getByText('App default',{exact:true})).toBeVisible();
+      await expect.poll(bobPermission,{timeout:15000}).toBe('viewer');
+    } finally { process.kill(meteor,'SIGCONT'); }
     await viewer.goto('about:blank');
     assert.equal(await openAsCarol(),'viewer');
-    await upstream.getByRole('button',{name:'Revoke'}).click();
-    await access.getByRole('button',{name:'Confirm revoke'}).click();
-    await expect(upstream).toHaveCount(0);
+    process.kill(meteor,'SIGSTOP');
+    try {
+      await upstream.getByRole('button',{name:'Revoke'}).click();
+      await access.getByRole('button',{name:'Confirm revoke'}).click();
+      await expect(upstream).toHaveCount(0);
+      await expect.poll(bobPermission,{timeout:15000}).toBe('denied');
+    } finally { process.kill(meteor,'SIGCONT'); }
     await access.getByRole('button',{name:'Done'}).click();
     await viewer.reload();
     await expect(viewer.locator('.shared-message [role=alert]')).toBeVisible();
