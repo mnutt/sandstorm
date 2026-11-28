@@ -989,7 +989,7 @@ export async function closeRustSharedGrainSession(db, handle) {
   await db.collections.sessions.removeAsync({ _id: handle.sessionId, rustShellSession: true });
 }
 // Rust binds identity-revealing sessions to the login used for issuance.
-export async function keepNativeSharedSession(db, scope, sessionId, accountId, login) {
+export async function keepNativeSharedSession(db, scope, sessionId, accountId, login, expires) {
   const unavailable = () => new Meteor.Error(403, "Shared session ended.");
   const selector = { _id: sessionId, rustSharedScope: scope, rustShellSession: true,
     userId: accountId || { $exists: false }, identityId: accountId ? { $type: "string" } : { $exists: false },
@@ -999,8 +999,9 @@ export async function keepNativeSharedSession(db, scope, sessionId, accountId, l
   const { grain } = await rustSharedContextByHash(db, session.hashedToken);
   if (grain._id !== session.grainId || (!accountId && await db.getOrganizationDisallowGuestsAsync())) throw unavailable();
   const now = Date.now();
+  if (!(expires > now)) throw unavailable();
   const renewed = await db.collections.sessions.updateAsync({ ...selector, hashedToken: session.hashedToken,
-    grainId: grain._id, rustShellLeaseExpires: { $gt: now } }, { $set: { timestamp: now, rustShellLeaseExpires: now + 45000, rustNativeExpiresAt: new Date(now + 45000) } });
+    grainId: grain._id, rustShellLeaseExpires: { $gt: now } }, { $set: { timestamp: now, rustShellLeaseExpires: expires, rustNativeExpiresAt: new Date(expires) } });
   if (!renewed) throw unavailable();
   globalThis.globalBackend.updateLastActive(grain._id, accountId).catch(err => console.error("Guest grain activity update failed:", err));
   return {};
