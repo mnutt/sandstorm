@@ -40,6 +40,22 @@ const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
 const ROOT_URL = Url.parse(process.env.ROOT_URL);
 const HOSTNAME = ROOT_URL.hostname;
 
+// Restore only a token sealed for this session. The core validates its owner,
+// ancestors and stored requirements, and carries the new requirement into saves.
+export function restorePowerboxClaim(db, session, token, permissions) {
+  const held = { grainId: session.grainId, permissions: permissions || [] };
+  if (session.hashedToken) {
+    held.tokenId = session.hashedToken;
+  } else if (session.identityId && session.userId) {
+    held.accountId = session.userId;
+  } else {
+    throw new Error("Powerbox claims require a session with an identity or sharing token.");
+  }
+  return globalThis.restoreInternal(db, token,
+      { clientPowerboxRequest: Match.ObjectIncluding({ sessionId: session._id }) },
+      [{ permissionsHeld: held }]);
+}
+
 class SessionContextImpl {
   constructor(grainId, sessionId, accountId, tabId) {
     this.grainId = grainId;
@@ -57,55 +73,7 @@ class SessionContextImpl {
         throw new Error("no such session");
       }
 
-      let token = await fetchApiToken(globalDb, sturdyRef,
-          { "owner.clientPowerboxRequest.sessionId": this.sessionId });
-
-      if (!token) {
-        // Meteor 3 reconnection timing can rotate UI sessions between offer and claim.
-        // Allow claim when the token targets the same requesting grain.
-        token = await fetchApiToken(globalDb, sturdyRef, {
-          "owner.clientPowerboxRequest.grainId": this.grainId,
-        });
-      }
-
-      if (!token) {
-        throw new Error("no such token");
-      }
-
-      // Honor `requiredPermissions`.
-      const requirements = [];
-      if (session.hashedToken) {
-        // Session is authorized by token. Note that it's important to check this before accountId
-        // e.g. in the case of standalone domains.
-        requirements.push({
-          permissionsHeld: {
-            permissions: requiredPermissions || [],
-            tokenId: session.hashedToken,
-            grainId: this.grainId,
-          },
-        });
-      } else if (session.identityId) {
-        // Session is authorized by identity. (We check session.identityId rather than
-        // session.userId because session.userId is set even for incognito sessions.)
-        requirements.push({
-          permissionsHeld: {
-            permissions: requiredPermissions || [],
-            accountId: session.userId,
-            grainId: this.grainId,
-          },
-        });
-      } else {
-        // This can only happen with old-style sharing which has been deprecated for years. If
-        // we wanted to support this, I suppose we could do so as long as requiredPermissions is
-        // all-false? But probably this will never come up.
-        throw new Error("Cannot accept powerbox request from anonymous session that " +
-                        "doesn't have a token.");
-      }
-
-      return await globalThis.restoreInternal(
-          globalDb, sturdyRef,
-          { clientPowerboxRequest: Match.ObjectIncluding({ sessionId: this.sessionId }) },
-          requirements, token);
+      return restorePowerboxClaim(globalDb, session, sturdyRef, requiredPermissions);
     });
   }
 

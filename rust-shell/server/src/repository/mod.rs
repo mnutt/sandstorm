@@ -15,6 +15,8 @@ mod restores;
 use crate::domain::BackupInfo;
 pub use assets::ImageKind;
 mod app_services;
+mod powerbox;
+pub use powerbox::PowerboxDelivery;
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;

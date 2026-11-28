@@ -136,40 +136,77 @@ impl gateway_router::Server for Router {
             mask,
             legacy: self.legacy.clone(),
         });
-        let mut request = view.new_session_request();
-        let mut p = request.get();
-        p.set_context(services.context());
-        p.set_session_type(web_session::Client::TYPE_ID);
-        p.reborrow()
-            .get_session_params()
-            .set_as::<web_session::params::Owned>(web)?;
-        p.set_tab_id(&launch.tab);
-        let mut user = p.init_user_info();
-        if let (Some(profile), Some(identity)) = (&launch.profile, &launch.identity) {
-            user.reborrow()
-                .init_display_name()
-                .set_default_text(&profile.name);
-            user.set_preferred_handle(&profile.handle);
-            user.set_picture_url(&profile.picture_url);
-            user.set_pronouns(crate::app_services::pronouns(&profile.pronoun));
-            user.set_identity_id(identity);
-            user.set_identity(services.identity());
-        } else {
-            user.reborrow()
-                .init_display_name()
-                .set_default_text("Anonymous User");
-            user.set_preferred_handle("anonymous");
-        }
-        let mut permissions = user.reborrow().init_permissions(n);
-        let mut blob = vec![0; n.div_ceil(8) as usize];
-        for (i, &allowed) in services.mask.iter().enumerate() {
-            permissions.set(i as u32, allowed);
-            if allowed {
-                blob[i / 8] |= 1 << (i % 8);
+        let fill_user =
+            |mut user: crate::sandstorm_capnp::identity_capnp::user_info::Builder<'_>| {
+                if let (Some(profile), Some(identity)) = (&launch.profile, &launch.identity) {
+                    user.reborrow()
+                        .init_display_name()
+                        .set_default_text(&profile.name);
+                    user.set_preferred_handle(&profile.handle);
+                    user.set_picture_url(&profile.picture_url);
+                    user.set_pronouns(crate::app_services::pronouns(&profile.pronoun));
+                    user.set_identity_id(identity);
+                    user.set_identity(services.identity());
+                } else {
+                    user.reborrow()
+                        .init_display_name()
+                        .set_default_text("Anonymous User");
+                    user.set_preferred_handle("anonymous");
+                }
+                let mut permissions = user.reborrow().init_permissions(n);
+                let mut blob = vec![0; n.div_ceil(8) as usize];
+                for (i, &allowed) in services.mask.iter().enumerate() {
+                    permissions.set(i as u32, allowed);
+                    if allowed {
+                        blob[i / 8] |= 1 << (i % 8);
+                    }
+                }
+                user.set_deprecated_permissions_blob(&blob);
+            };
+        let raw = if let Some(provider) = &launch.request {
+            use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor;
+            use base64::{
+                engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+                Engine,
+            };
+            let mut call = view.new_request_session_request();
+            let mut p = call.get();
+            p.set_context(services.context());
+            fill_user(p.reborrow().init_user_info());
+            p.set_session_type(web_session::Client::TYPE_ID);
+            p.reborrow()
+                .get_session_params()
+                .set_as::<web_session::params::Owned>(web)?;
+            p.set_tab_id(&launch.tab);
+            let mut list = p.init_request_info(provider.descriptors.len() as u32);
+            for (i, packed) in provider.descriptors.iter().enumerate() {
+                let packed = packed.trim_end_matches('=');
+                let bytes = URL_SAFE_NO_PAD
+                    .decode(packed)
+                    .or_else(|_| STANDARD_NO_PAD.decode(packed))
+                    .map_err(|_| public_error("Invalid Powerbox descriptor"))?;
+                let message = capnp::serialize_packed::read_message(
+                    bytes.as_slice(),
+                    crate::transport::options(),
+                )?;
+                list.set_with_caveats(
+                    i as u32,
+                    message.get_root::<powerbox_descriptor::Reader>()?,
+                )?;
             }
-        }
-        user.set_deprecated_permissions_blob(&blob);
-        let raw = request.send().promise.await?.get()?.get_session()?;
+            call.send().promise.await?.get()?.get_session()?
+        } else {
+            let mut call = view.new_session_request();
+            let mut p = call.get();
+            p.set_context(services.context());
+            fill_user(p.reborrow().init_user_info());
+            p.set_session_type(web_session::Client::TYPE_ID);
+            p.reborrow()
+                .get_session_params()
+                .set_as::<web_session::params::Owned>(web)?;
+            p.set_tab_id(&launch.tab);
+            call.send().promise.await?.get()?.get_session()?
+        };
         let persistent = system_persistent::Client { client: raw.client };
         let mut wrap = persistent.add_requirements_request();
         wrap.get()

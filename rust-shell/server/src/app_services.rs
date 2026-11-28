@@ -18,6 +18,8 @@ use capnp::{
 };
 use std::{ops::Deref, rc::Rc, sync::Arc};
 
+mod powerbox;
+
 pub struct Services {
     pub repo: Arc<Repository>,
     pub launch: Rc<AppLaunch>,
@@ -97,8 +99,11 @@ impl Server for Dispatch {
         results: Results<any_pointer::Owned>,
     ) -> DispatchCallResult {
         // HackSessionContext ordinals 0 and 2 are getPublicId and getUserAddress.
-        let native = interface == self.interface
-            && (interface == identity::Client::TYPE_ID || matches!(method, 0 | 2));
+        let native = (self.interface == hack_session_context::Client::TYPE_ID
+            && interface == session_context::Client::TYPE_ID
+            && matches!(method, 2 | 4 | 7))
+            || interface == self.interface
+                && (interface == identity::Client::TYPE_ID || matches!(method, 0 | 2));
         let promise = if native {
             self.native
                 .hook
@@ -133,7 +138,6 @@ impl FromServer<Endpoint> for identity::Client {
 fn error(e: impl std::fmt::Display) -> capnp::Error {
     capnp::Error::failed(e.to_string())
 }
-impl session_context::Server for Services {}
 impl email_send_port::Server for Services {}
 impl hack_session_context::Server for Services {
     async fn get_public_id(

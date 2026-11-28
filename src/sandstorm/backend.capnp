@@ -144,6 +144,12 @@ interface GatewayRouter {
   # Legacy platform services for a native app session. These capabilities
   # can be pipelined into newSession without waiting for a Meteor round trip.
 
+  restorePowerboxClaim @10 (sessionCookie :Text, requestToken :Text,
+                            requiredPermissions :import "identity.capnp".PermissionSet)
+      -> (cap :Capability);
+  # Restore a token sealed to this requesting session and attach its permission
+  # dependency to the returned capability. Used by the private app router.
+
   openApiSession @1 (apiToken :Text, params :ApiSession.Params) -> (session :ApiSession);
   # Given a token from an `Authorization` header, find the ApiSession to handle requests.
   #
