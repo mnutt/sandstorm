@@ -389,15 +389,80 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert!(!repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
     assert!(matches!(
         guest_repo
-            .issue_guest_session(&secret, &scope, &session.origin)
+            .issue_shared_session(&secret, &scope, &session.origin, None)
             .await,
         Err(Error::GuestAccessDisabled)
     ));
     assert!(sessions
-        .find_one(doc! {"rustGuestScope":&scope})
+        .find_one(doc! {"rustSharedScope":&scope})
         .await
         .unwrap()
         .is_none());
+    let visitor_login = "f".repeat(64);
+    let visitor_identity = "cd".repeat(32);
+    collection("users")
+        .insert_one(doc! {
+            "_id":"revealed-visitor","type":"account","loginCredentials":[],
+            "services":{"resume":{"loginTokens":[{"hashedToken":"visitor-source","when":now}]}}
+        })
+        .await
+        .unwrap();
+    collection("rustShellLinkedSessions")
+        .insert_one(doc! {
+            "_id":hash(&visitor_login),"accountId":"revealed-visitor","loginHash":"visitor-source",
+            "expires":now.timestamp_millis()+3_600_000
+        })
+        .await
+        .unwrap();
+    tokens
+        .insert_one(doc! {
+            "_id":"old-visitor-token","grainId":"owned","revoked":true,
+            "owner":{"user":{"accountId":"revealed-visitor","identityId":&visitor_identity}}
+        })
+        .await
+        .unwrap();
+    let revealed = guest_repo
+        .issue_shared_session(&secret, &scope, &session.origin, Some(&visitor_login))
+        .await
+        .unwrap()
+        .unwrap();
+    let row = sessions
+        .find_one(doc! {"_id":&revealed.lease})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("userId").unwrap(), "revealed-visitor");
+    assert_eq!(row.get_str("identityId").unwrap(), visitor_identity);
+    assert_eq!(row.get_str("hashedToken").unwrap(), token_hash(&secret));
+    assert_eq!(
+        row.get_str("rustSharedLogin").unwrap(),
+        hash(&visitor_login)
+    );
+    assert!(matches!(
+        guest_repo
+            .try_renew_shared_session(&revealed.lease, &scope, &token_hash(&secret), Some(&cookie))
+            .await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    guest_repo
+        .try_renew_shared_session(
+            &revealed.lease,
+            &scope,
+            &token_hash(&secret),
+            Some(&visitor_login),
+        )
+        .await
+        .unwrap();
+    guest_repo.revoke(&visitor_login).await.unwrap();
+    assert!(sessions
+        .find_one(doc! {"_id":&revealed.lease})
+        .await
+        .unwrap()
+        .is_none());
+    tokens
+        .delete_one(doc! {"_id":"old-visitor-token"})
+        .await
+        .unwrap();
     settings
         .delete_one(doc! {"_id":"organizationSettings"})
         .await
@@ -415,7 +480,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     let guest = guest_repo
-        .issue_guest_session(&secret, &scope, &session.origin)
+        .issue_shared_session(&secret, &scope, &session.origin, None)
         .await
         .unwrap()
         .unwrap();
@@ -429,7 +494,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert!(matches!(
-        repo.issue_guest_session(&secret, &scope, &session.origin)
+        repo.issue_shared_session(&secret, &scope, &session.origin, None)
             .await,
         Err(Error::GuestAccessDisabled)
     ));
@@ -451,12 +516,12 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert!(matches!(
-        repo.issue_guest_session(&secret, "rollback-scope", &session.origin)
+        repo.issue_shared_session(&secret, "rollback-scope", &session.origin, None)
             .await,
         Err(Error::Storage(_))
     ));
     assert!(sessions
-        .find_one(doc! {"rustGuestScope":"rollback-scope"})
+        .find_one(doc! {"rustSharedScope":"rollback-scope"})
         .await
         .unwrap()
         .is_none());
@@ -473,7 +538,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     for result in futures::future::join_all(
-        (0..4).map(|_| repo.issue_guest_session(&secret, &scope, &session.origin)),
+        (0..4).map(|_| repo.issue_shared_session(&secret, &scope, &session.origin, None)),
     )
     .await
     {
@@ -500,7 +565,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     let row = sessions
-        .find_one(doc! {"_id":&guest.lease,"rustGuestScope":&scope})
+        .find_one(doc! {"_id":&guest.lease,"rustSharedScope":&scope})
         .await
         .unwrap()
         .unwrap();
@@ -508,14 +573,14 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert_eq!(row.get_str("parentOrigin").unwrap(), session.origin);
     assert!(!row.contains_key("userId") && !row.contains_key("identityId"));
     let guest_hash = token_hash(&secret);
-    let renew = || guest_repo.try_renew_guest_session(&guest.lease, &scope, &guest_hash);
+    let renew = || guest_repo.try_renew_shared_session(&guest.lease, &scope, &guest_hash, None);
     assert!(matches!(
         guest_repo
-            .try_renew_guest_session(&guest.lease, "wrong-scope", &guest_hash)
+            .try_renew_shared_session(&guest.lease, "wrong-scope", &guest_hash, None)
             .await,
         Err(Error::SharedLinkUnavailable)
     ));
-    assert_eq!(renew().await.unwrap(), GuestRenewal::Renewed);
+    assert_eq!(renew().await.unwrap(), SharedRenewal::Renewed);
     let renewed = sessions
         .find_one(doc! {"_id":&guest.lease})
         .await
@@ -537,7 +602,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(
         renew().await.unwrap(),
-        GuestRenewal::RefreshStorage("alice".into())
+        SharedRenewal::RefreshStorage("alice".into())
     );
     guest_repo
         .record_storage_usage("alice", 9_000_000_000)

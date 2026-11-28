@@ -641,10 +641,14 @@ link chain and guest policy again. Quota-enabled renewals query the C++ backend 
 in the background. Concurrent refreshes for the same owner share one query.
 The single-machine backend reports storage measurement as unimplemented, so
 Rust preserves the stored value and skips further queries until restart.
-On referral-enabled installations, the same transaction that issues an anonymous
+On referral-enabled installations, the same transaction that issues a shared
 session completes the sharer’s pending referral and credits the referring
-account once. Previews and denied opens leave the referral pending. Meteor still
-handles identity-revealing opens and graphs that require its permission evaluator.
+account once. Previews and denied opens leave the referral pending.
+
+When a visitor chooses **Open as**, Rust validates the linked login and assigns
+the grain-specific identity in the issuance transaction. The session retains
+the webkey hash, including when the visitor owns the grain. Meteor handles
+opens that require its full permission evaluator and gateway app authorization.
 
 `GrainSession.sharing()` returns a grain-scoped `Sharing` capability. On an owner
 session, Rust serves `read`, `create`, `edit`, and `revoke` directly from MongoDB.

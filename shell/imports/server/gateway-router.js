@@ -364,7 +364,7 @@ class GatewayRouterImpl {
         observer.whenRevoked(() => Meteor.clearTimeout(task));
       });
 
-      if (session.rustGuestScope && !(session.rustShellLeaseExpires > Date.now())) {
+      if (session.rustSharedScope && !(session.rustShellLeaseExpires > Date.now())) {
         throw new Meteor.Error(403, "Shared session ended.");
       }
 
@@ -988,20 +988,21 @@ export async function createRustSharedGrainSession(db, webkey, accountId, parent
 export async function closeRustSharedGrainSession(db, handle) {
   await db.collections.sessions.removeAsync({ _id: handle.sessionId, rustShellSession: true });
 }
-// Rust issues anonymous gateway sessions for simple owner-rooted webkeys.
-export async function keepRustGuestSession(db, scope, sessionId) {
+// Rust binds identity-revealing sessions to the login used for issuance.
+export async function keepNativeSharedSession(db, scope, sessionId, accountId, login) {
   const unavailable = () => new Meteor.Error(403, "Shared session ended.");
-  const selector = { _id: sessionId, rustGuestScope: scope, rustShellSession: true,
-    userId: { $exists: false }, identityId: { $exists: false }, denied: { $exists: false } };
+  const selector = { _id: sessionId, rustSharedScope: scope, rustShellSession: true,
+    userId: accountId || { $exists: false }, identityId: accountId ? { $type: "string" } : { $exists: false },
+    rustSharedLogin: accountId ? Crypto.createHash("sha256").update(login).digest("hex") : { $exists: false }, denied: { $exists: false } };
   const session = await db.collections.sessions.findOneAsync({ ...selector, rustShellLeaseExpires: { $gt: Date.now() } });
   if (!session || typeof session.hashedToken !== "string") throw unavailable();
   const { grain } = await rustSharedContextByHash(db, session.hashedToken);
-  if (grain._id !== session.grainId || await db.getOrganizationDisallowGuestsAsync()) throw unavailable();
+  if (grain._id !== session.grainId || (!accountId && await db.getOrganizationDisallowGuestsAsync())) throw unavailable();
   const now = Date.now();
   const renewed = await db.collections.sessions.updateAsync({ ...selector, hashedToken: session.hashedToken,
     grainId: grain._id, rustShellLeaseExpires: { $gt: now } }, { $set: { timestamp: now, rustShellLeaseExpires: now + 45000 } });
   if (!renewed) throw unavailable();
-  globalThis.globalBackend.updateLastActive(grain._id).catch(err => console.error("Guest grain activity update failed:", err));
+  globalThis.globalBackend.updateLastActive(grain._id, accountId).catch(err => console.error("Guest grain activity update failed:", err));
   return {};
 }
 

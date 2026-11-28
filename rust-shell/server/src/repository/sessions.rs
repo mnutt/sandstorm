@@ -147,6 +147,13 @@ impl Repository {
             .delete_one(doc! {"_id":hash(token)})
             .await
             .map_err(storage_error("sessions.revoke"))?;
+        // Issuance writes the linked login in the same transaction as the row.
+        // Once the login is removed, no new rows can be committed for it.
+        self.db
+            .collection::<Document>("sessions")
+            .delete_many(doc! {"rustSharedLogin":hash(token)})
+            .await
+            .map_err(storage_error("sessions.close_shared"))?;
         Ok(())
     }
 }
