@@ -640,7 +640,9 @@ tokens, Rust follows parent tokens and nested requirements in that snapshot.
 Missing, revoked, suspended, or circular dependencies invalidate the link.
 For account-based `permissionsHeld` requirements, Rust can prove access from
 ownership of the referenced grain. Every requested permission must exist in
-that grain’s cached view info. For token-based checks, Rust can follow an
+that grain’s cached view info. On legacy public grains, Rust also recognizes
+the default role for non-owner accounts, including on grains that predate the
+`private` field. For token-based checks, Rust can follow an
 unconditional chain of owner-issued webkeys. Each grant must allow every
 requested bit after applying its role and permission overrides. On private
 grains, direct grants and saved owner-issued links can jointly satisfy an

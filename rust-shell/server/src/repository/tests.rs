@@ -788,6 +788,37 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    for visibility in [
+        doc! {"$set":{"private":false}},
+        doc! {"$unset":{"private":1}},
+    ] {
+        grains
+            .update_one(required_grain.clone(), visibility)
+            .await
+            .unwrap();
+        for (write, expected) in [
+            (true, SharedRenewal::Renewed),
+            (false, SharedRenewal::RequiresBridge),
+        ] {
+            grains
+                .update_one(
+                    required_grain.clone(),
+                    doc! {"$set":{"cachedViewInfo.roles":[
+                        {"permissions":[true,true]}, {"default":true,"permissions":[false,write]}
+                    ]}},
+                )
+                .await
+                .unwrap();
+            assert_eq!(renew_gated().await.unwrap(), expected);
+        }
+    }
+    grains
+        .update_one(
+            required_grain.clone(),
+            doc! {"$set":{"private":true},"$unset":{"cachedViewInfo.roles":1}},
+        )
+        .await
+        .unwrap();
     let account_rights =
         doc! {"grainId":"permission-source","accountId":"bob","permissions":[true,true]};
     tokens
