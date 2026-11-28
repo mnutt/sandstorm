@@ -642,8 +642,10 @@ For account-based `permissionsHeld` requirements, Rust can prove access from
 ownership of the referenced grain. Every requested permission must exist in
 that grain’s cached view info. For token-based checks, Rust can follow an
 unconditional chain of owner-issued webkeys. Each grant must allow every
-requested bit after applying its role and permission overrides. Recipient grants
-and conditional token proofs use Meteor.
+requested bit after applying its role and permission overrides. On private grains, direct
+unconditional grants from the owner to a recipient can jointly satisfy an account requirement. Rust combines the permissions from
+those grants in the same snapshot. If they are insufficient, Meteor checks the
+remaining grant paths. Conditional token proofs also use Meteor.
 Previewing preserves unused-link expiration.
 Recipient-issued links and other membrane requirements use Meteor’s permission evaluator.
 For anonymous opens of these owner-issued links, Rust checks the link chain and

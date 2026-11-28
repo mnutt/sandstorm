@@ -1416,7 +1416,9 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const parentId = digest(new URL(shareUrl).pathname.split('/')[2]);
     const dependency = parentId + '-dependency';
     await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
-      db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{permissionsHeld:{grainId:parent.grainId,tokenId:parent._id}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
+      db.apiTokens.insertOne({_id:parent._id+'-recipient',grainId:parent.grainId,accountId:parent.accountId,
+        owner:{user:{accountId:'recovery-recipient',title:'Shared test app'}},roleAssignment:{none:null}});
+      db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:parent._id}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
     const derivedUrl = new URL('/shared/' + childKey, shareUrl).href;
     const preview = await page.context().newPage();
     try {
@@ -1551,11 +1553,14 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const adminGate = randomBytes(32).toString('base64url');
     const gateHash = createHash('sha256').update(adminGate).digest('base64');
     const adminId = 'recovery-gate-admin';
+    const directGrant = gateHash + '-direct';
     await mongo(directory, `db.users.insertOne({_id:${JSON.stringify(adminId)},isAdmin:true});
       const source=db.sessions.findOne({_id:${JSON.stringify(viewerId)}}).hashedToken;
       const grant=db.apiTokens.findOne({_id:source});
+      db.apiTokens.insertOne({_id:${JSON.stringify(directGrant)},grainId:grant.grainId,accountId:grant.accountId,
+        owner:{user:{accountId:${JSON.stringify(adminId)},title:'Shared test app'}},roleAssignment:{none:null}});
       db.apiTokens.insertOne({...grant,_id:${JSON.stringify(gateHash)},parentToken:source,
-        requirements:[{userIsAdmin:${JSON.stringify(adminId)}}]})`);
+        requirements:[{userIsAdmin:${JSON.stringify(adminId)}},{permissionsHeld:{grainId:grant.grainId,accountId:${JSON.stringify(adminId)}}}]})`);
     const gated = await guest.newPage();
     try {
       const gatedUrl = new URL('/shared/' + adminGate, shareUrl).href;
@@ -1581,10 +1586,12 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       };
       await checkDenial(`db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:false}})`);
       await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:true}})`);
+      await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(directGrant)}},{$set:{revoked:true}})`);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(directGrant)}},{$unset:{revoked:1}})`);
       await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(gateHash)}},{$set:{revoked:true}})`);
     } finally {
       await gated.close();
-      await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(gateHash)}});
+      await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([gateHash,directGrant])}}});
         db.users.deleteOne({_id:${JSON.stringify(adminId)}})`);
     }
     process.kill(meteor, 'SIGSTOP');
