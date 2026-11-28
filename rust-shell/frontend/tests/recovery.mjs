@@ -1415,7 +1415,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const digest = value => createHash('sha256').update(value).digest('base64');
     const parentId = digest(new URL(shareUrl).pathname.split('/')[2]);
     await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
-      db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, petname:'Derived sharing link'});`);
+      db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{userIsAdmin:parent.accountId}], petname:'Derived sharing link'});`);
     const derivedUrl = new URL('/shared/' + childKey, shareUrl).href;
     const preview = await page.context().newPage();
     try {

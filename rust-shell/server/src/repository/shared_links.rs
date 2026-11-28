@@ -87,6 +87,7 @@ impl Repository {
         hash: &str,
     ) -> Result<Option<OwnerLink>, Error> {
         let mut seen = HashSet::new();
+        let mut required_admins = HashSet::new();
         let mut id = hash.to_owned();
         let mut token = self.sharing_token(snapshot, &id).await?;
         let grain_id = token
@@ -116,10 +117,26 @@ impl Repository {
             }
             if !token.get_bool("forSharing").unwrap_or(false)
                 || token.get_document("owner").ok() != Some(&doc! {"webkey":Bson::Null})
-                || token.contains_key("requirements")
                 || token.get_str("accountId").ok() != Some(sharer.as_str())
             {
                 return Ok(None);
+            }
+            if let Some(requirements) = token.get("requirements") {
+                let Some(requirements) = requirements.as_array() else {
+                    return Ok(None);
+                };
+                for requirement in requirements {
+                    let Some(requirement) = requirement.as_document() else {
+                        return Ok(None);
+                    };
+                    let Ok(account) = requirement.get_str("userIsAdmin") else {
+                        return Ok(None);
+                    };
+                    if requirement.len() != 1 || account.is_empty() {
+                        return Ok(None);
+                    }
+                    required_admins.insert(account.to_owned());
+                }
             }
             match token.get("parentToken") {
                 None => break,
@@ -147,6 +164,21 @@ impl Repository {
             .map_err(|_| Error::SharedLinkUnavailable)?;
         if owner.is_empty() || sharer != owner {
             return Ok(None);
+        }
+        if !required_admins.is_empty() {
+            let required = required_admins.len() as u64;
+            let admins = self
+                .db
+                .collection::<Document>("users")
+                .count_documents(
+                    doc! {"_id":{"$in":Vec::from_iter(required_admins)}, "isAdmin":true},
+                )
+                .session(&mut *snapshot)
+                .await
+                .map_err(storage_error("shared_links.admin_requirements"))?;
+            if admins != required {
+                return Err(Error::SharedLinkUnavailable);
+            }
         }
         let setting = self
             .db

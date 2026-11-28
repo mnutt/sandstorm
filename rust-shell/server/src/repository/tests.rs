@@ -691,6 +691,93 @@ async fn native_reads_and_session_revocation_without_meteor() {
         Some(preview)
     );
     let root = doc! {"_id":"preview-root"};
+    for admin in ["share-admin-a", "share-admin-b"] {
+        users
+            .insert_one(doc! {"_id":admin,"isAdmin":true})
+            .await
+            .unwrap();
+    }
+    tokens
+        .update_one(
+            root.clone(),
+            doc! {"$set":{"requirements":[{"userIsAdmin":"share-admin-a"}]}},
+        )
+        .await
+        .unwrap();
+    let requirements = vec![
+        doc! {"userIsAdmin":"share-admin-b"},
+        doc! {"userIsAdmin":"share-admin-a"},
+    ];
+    tokens
+        .update_one(link.clone(), doc! {"$set":{"requirements":requirements}})
+        .await
+        .unwrap();
+    let gated = guest_repo
+        .issue_shared_session(&secret, &scope, &session.origin, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let gated_hash = token_hash(&secret);
+    for admin in ["share-admin-a", "share-admin-b"] {
+        users
+            .update_one(doc! {"_id":admin}, doc! {"$set":{"isAdmin":false}})
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.inspect_owner_link(&secret).await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        assert!(matches!(
+            guest_repo
+                .issue_shared_session(&secret, &scope, &session.origin, None)
+                .await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        assert!(matches!(
+            guest_repo
+                .try_renew_shared_session(&gated.lease, &scope, &gated_hash, None)
+                .await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        users
+            .update_one(doc! {"_id":admin}, doc! {"$set":{"isAdmin":true}})
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        guest_repo
+            .try_renew_shared_session(&gated.lease, &scope, &gated_hash, None)
+            .await
+            .unwrap(),
+        SharedRenewal::Renewed
+    );
+    tokens
+        .update_one(
+            link.clone(),
+            doc! {"$push":{"requirements":{"tokenValid":"another-token"}}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.inspect_owner_link(&secret).await.unwrap().is_none());
+    assert_eq!(
+        guest_repo
+            .try_renew_shared_session(&gated.lease, &scope, &gated_hash, None)
+            .await
+            .unwrap(),
+        SharedRenewal::RequiresBridge
+    );
+    guest_repo
+        .discard_shared_session(&gated.lease, &gated_hash)
+        .await
+        .unwrap();
+    users
+        .delete_many(doc! {"_id":{"$in":["share-admin-a","share-admin-b"]}})
+        .await
+        .unwrap();
+    tokens
+        .update_one(link.clone(), doc! {"$unset":{"requirements":1}})
+        .await
+        .unwrap();
     tokens
         .update_one(
             root.clone(),
