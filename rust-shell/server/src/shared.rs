@@ -52,7 +52,7 @@ impl SharedRow {
         repo: &crate::repository::Repository,
         account: Option<&Session>,
     ) -> Result<bool, crate::application_error::Error> {
-        let Some((_, guests_allowed)) = repo.inspect_owner_link_hash(&self.webkey_hash).await?
+        let Some((_, guests_allowed)) = repo.inspect_shared_link_hash(&self.webkey_hash).await?
         else {
             return Ok(false);
         };
@@ -117,7 +117,7 @@ impl SharedShell {
         webkey: &str,
     ) -> Result<LinkInfo, crate::application_error::Error> {
         if let Some(repo) = &self.repository {
-            if let Some((title, guests_allowed)) = repo.inspect_owner_link(webkey).await? {
+            if let Some((title, guests_allowed)) = repo.inspect_shared_link(webkey).await? {
                 let account = match &self.account {
                     Some(session) => match session.info().await {
                         Ok(info) => Some(info.account),
