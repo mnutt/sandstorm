@@ -38,6 +38,29 @@ fn link_hash(webkey: &str) -> Result<String, Error> {
     Ok(token_hash(webkey))
 }
 
+// Unknown requirement shapes are evaluated by the full permission graph.
+fn token_dependencies(token: &Document, admins: &mut HashSet<String>) -> Option<Vec<String>> {
+    let mut dependencies = Vec::new();
+    if let Some(requirements) = token.get("requirements") {
+        for requirement in requirements.as_array()? {
+            let requirement = requirement.as_document()?;
+            let (kind, value) = requirement.iter().next()?;
+            let id = value.as_str()?.to_owned();
+            if requirement.len() != 1 || id.is_empty() {
+                return None;
+            }
+            match kind.as_str() {
+                "userIsAdmin" => {
+                    admins.insert(id);
+                }
+                "tokenValid" => dependencies.push(id),
+                _ => return None,
+            }
+        }
+    }
+    Some(dependencies)
+}
+
 impl Repository {
     async fn sharing_token(
         &self,
@@ -56,6 +79,58 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.token"))?
             .ok_or(Error::SharedLinkUnavailable)
+    }
+
+    async fn check_token_dependencies(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        dependencies: Vec<String>,
+        admins: &mut HashSet<String>,
+    ) -> Result<bool, Error> {
+        enum Step {
+            Visit(String),
+            Finish(String),
+        }
+        let mut pending: Vec<_> = dependencies.into_iter().map(Step::Visit).collect();
+        let mut visiting = HashSet::new();
+        let mut proven = HashSet::new();
+        while let Some(step) = pending.pop() {
+            let id = match step {
+                Step::Finish(id) => {
+                    visiting.remove(&id);
+                    proven.insert(id);
+                    continue;
+                }
+                Step::Visit(id) => id,
+            };
+            if proven.contains(&id) {
+                continue;
+            }
+            if !visiting.insert(id.clone()) {
+                return Err(Error::SharedLinkUnavailable);
+            }
+            let token = self.sharing_token(snapshot, &id).await?;
+            if truth(token.get("revoked")) || truth(token.get("suspended")) {
+                return Err(Error::SharedLinkUnavailable);
+            }
+            // Grain tokens can also be vertices in the UiView permission graph.
+            if token.contains_key("grainId") || token.contains_key("objectId") {
+                return Ok(false);
+            }
+            let Some(children) = token_dependencies(&token, admins) else {
+                return Ok(false);
+            };
+            pending.push(Step::Finish(id));
+            pending.extend(children.into_iter().map(Step::Visit));
+            match token.get("parentToken") {
+                None => (),
+                Some(Bson::String(parent)) if !parent.is_empty() => {
+                    pending.push(Step::Visit(parent.clone()))
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// Inspect bearer links derived exclusively from the grain owner. Other
@@ -88,6 +163,7 @@ impl Repository {
     ) -> Result<Option<OwnerLink>, Error> {
         let mut seen = HashSet::new();
         let mut required_admins = HashSet::new();
+        let mut dependencies = Vec::new();
         let mut id = hash.to_owned();
         let mut token = self.sharing_token(snapshot, &id).await?;
         let grain_id = token
@@ -121,23 +197,10 @@ impl Repository {
             {
                 return Ok(None);
             }
-            if let Some(requirements) = token.get("requirements") {
-                let Some(requirements) = requirements.as_array() else {
-                    return Ok(None);
-                };
-                for requirement in requirements {
-                    let Some(requirement) = requirement.as_document() else {
-                        return Ok(None);
-                    };
-                    let Ok(account) = requirement.get_str("userIsAdmin") else {
-                        return Ok(None);
-                    };
-                    if requirement.len() != 1 || account.is_empty() {
-                        return Ok(None);
-                    }
-                    required_admins.insert(account.to_owned());
-                }
-            }
+            let Some(required_tokens) = token_dependencies(&token, &mut required_admins) else {
+                return Ok(None);
+            };
+            dependencies.extend(required_tokens);
             match token.get("parentToken") {
                 None => break,
                 Some(Bson::String(parent)) if !parent.is_empty() => id = parent.clone(),
@@ -163,6 +226,12 @@ impl Repository {
             .get_str("userId")
             .map_err(|_| Error::SharedLinkUnavailable)?;
         if owner.is_empty() || sharer != owner {
+            return Ok(None);
+        }
+        if !self
+            .check_token_dependencies(snapshot, dependencies, &mut required_admins)
+            .await?
+        {
             return Ok(None);
         }
         if !required_admins.is_empty() {

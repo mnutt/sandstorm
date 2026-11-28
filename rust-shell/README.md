@@ -635,7 +635,10 @@ can show the identity choice for an owner sharing link or a webkey derived from 
 Meteor is offline. Rust checks the parent chain, current grain owner, and guest
 policy in one Mongo snapshot. If a link or its ancestors require named accounts
 to be server admins, Rust checks every required account in that same snapshot
-on preview, open, and renewal. Previewing preserves unused-link expiration.
+on preview, open, and renewal. For `tokenValid` requirements on non-grain
+tokens, Rust follows parent tokens and nested requirements in that snapshot.
+Missing, revoked, suspended, or circular dependencies invalidate the link.
+Previewing preserves unused-link expiration.
 Recipient-issued links and other membrane requirements use Meteor’s permission evaluator.
 For anonymous opens of these owner-issued links, Rust checks the link chain and
 guest policy and inserts a webkey-bound session in one Mongo transaction. The
