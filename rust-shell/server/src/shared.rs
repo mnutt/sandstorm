@@ -31,13 +31,19 @@ pub struct SharedShell {
     origin: String,
     busy: Rc<Cell<bool>>,
     session_row: Rc<OnceCell<SharedRow>>,
-    active: Rc<Cell<bool>>,
-    opened: Rc<Cell<bool>>,
+    phase: Rc<Cell<Phase>>,
     bridge_opened: Rc<Cell<bool>>,
-    closed: Rc<Cell<bool>>,
     signed_in: Rc<Cell<bool>>,
     ended: tokio::sync::watch::Sender<bool>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Fresh,
+    Opening,
+    Active,
+    Closed,
+}
+
 #[derive(Clone)]
 struct SharedRow {
     id: String,
@@ -93,10 +99,8 @@ impl SharedShell {
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             busy: Rc::new(Cell::new(false)),
             session_row: Default::default(),
-            active: Rc::new(Cell::new(false)),
-            opened: Rc::new(Cell::new(false)),
+            phase: Rc::new(Cell::new(Phase::Fresh)),
             bridge_opened: Rc::new(Cell::new(false)),
-            closed: Rc::new(Cell::new(false)),
             signed_in: Rc::new(Cell::new(false)),
             ended: tokio::sync::watch::channel(false).0,
         })
@@ -198,11 +202,13 @@ impl SharedShell {
 
     pub async fn close(&self) {
         self.ended.send_replace(true);
-        self.active.set(false);
-        // Repeated close/drop and never-opened public connections need no bridge IO.
-        if self.closed.replace(true) || !self.opened.get() {
-            return;
+        if self.phase.replace(Phase::Closed) == Phase::Active {
+            self.release_session().await;
         }
+        // An opening task releases its own session once it knows the result.
+    }
+
+    async fn release_session(&self) {
         if let (Some(repo), Some(row)) = (&self.repository, self.session_row.get()) {
             match repo.discard_shared_session(&row.id, &row.webkey_hash).await {
                 Ok(()) => {
@@ -224,6 +230,45 @@ impl SharedShell {
             let _ = self.call("closeSharedGrain", json!({})).await;
         }
     }
+    async fn finish_open(
+        self: Rc<Self>,
+        webkey: String,
+        reveal: bool,
+    ) -> Result<(View, SharedLease), crate::application_error::Error> {
+        let opened = self
+            .open_view(&webkey, reveal)
+            .await
+            .and_then(|(view, native)| {
+                if self.repository.is_some() {
+                    if view.lease.is_empty() {
+                        return Err((
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            "Missing shared session ID".into(),
+                        ));
+                    }
+                    let _ = self.session_row.set(SharedRow {
+                        id: view.lease.clone(),
+                        webkey_hash: crate::repository::token_hash(&webkey),
+                        reveal_identity: reveal,
+                        native_session: native,
+                    });
+                }
+                Ok(view)
+            });
+        let error = match opened {
+            Ok(view) if self.phase.get() == Phase::Opening => {
+                self.phase.set(Phase::Active);
+                return Ok((view, SharedLease(self)));
+            }
+            Ok(_) => crate::repository::Error::GrainUnavailable.into(),
+            Err(error) => error,
+        };
+        self.phase.set(Phase::Closed);
+        self.ended.send_replace(true);
+        self.release_session().await;
+        Err(error)
+    }
+
     async fn renew(&self) -> Result<(), crate::application_error::Error> {
         let input = match (self.repository.as_ref(), self.session_row.get()) {
             (Some(repo), Some(row)) if row.native_session => {
@@ -258,12 +303,12 @@ impl SharedShell {
         let started = std::time::Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            if !self.active.get()
+            if self.phase.get() != Phase::Active
                 && started.elapsed().as_secs() >= if self.signed_in.get() { 120 } else { 30 }
             {
                 return;
             }
-            if self.active.get() && self.renew().await.is_err() {
+            if self.phase.get() == Phase::Active && self.renew().await.is_err() {
                 return;
             }
         }
@@ -316,7 +361,7 @@ impl shared_shell::Server for SharedShell {
             );
         }
         let _busy = Busy(&self.busy);
-        if self.closed.get() || self.opened.replace(true) {
+        if self.phase.get() != Phase::Fresh {
             return crate::workflow::failure(
                 (
                     axum::http::StatusCode::CONFLICT,
@@ -327,29 +372,24 @@ impl shared_shell::Server for SharedShell {
         }
         let input = params.get()?;
         let webkey = input.get_webkey()?.to_str()?;
-        let (view, native_session) = match self.open_view(webkey, input.get_reveal_identity()).await
+        self.phase.set(Phase::Opening);
+        // The session write can commit after the RPC is cancelled. Let it finish
+        // and give the task result a lease whose Drop handles an abandoned reply.
+        let opening = tokio::task::spawn_local(
+            self.clone()
+                .finish_open(webkey.to_owned(), input.get_reveal_identity()),
+        );
+        let (view, lease) = match opening
+            .await
+            .map_err(|_| capnp::Error::failed("Shared session task stopped".into()))?
         {
             Ok(opened) => opened,
             Err(error) => {
-                self.close().await;
-                return crate::workflow::failure(error, results.get().init_result().init_failure());
+                return crate::workflow::failure(error, results.get().init_result().init_failure())
             }
         };
-        if self.repository.is_some() {
-            if view.lease.is_empty() {
-                self.close().await;
-                return Err(capnp::Error::failed("Missing shared session ID".into()));
-            }
-            let _ = self.session_row.set(SharedRow {
-                id: view.lease.clone(),
-                webkey_hash: crate::repository::token_hash(webkey),
-                reveal_identity: input.get_reveal_identity(),
-                native_session,
-            });
-        }
-        self.active.set(true);
         let mut out = results.get().init_result().init_value();
-        out.set_session(capnp_rpc::new_client(SharedLease(self.clone())));
+        out.set_session(capnp_rpc::new_client(lease));
         let mut out = out.init_view();
         out.set_grain_id(&view.grain_id);
         out.set_origin(&view.origin);
@@ -414,8 +454,11 @@ impl shared_session::Server for SharedLease {
         _: shared_session::CloseParams,
         _: shared_session::CloseResults,
     ) -> capnp::Result<()> {
-        self.0.close().await;
-        Ok(())
+        // Explicit close must finish even if its caller disconnects mid-write.
+        let shell = self.0.clone();
+        tokio::task::spawn_local(async move { shell.close().await })
+            .await
+            .map_err(|_| capnp::Error::failed("Shared session cleanup stopped".into()))
     }
 }
 impl Drop for SharedLease {
@@ -424,5 +467,57 @@ impl Drop for SharedLease {
         tokio::task::spawn_local(async move {
             shell.close().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::post, Json, Router};
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn disconnect_during_shared_open_releases_the_completed_session() {
+        tokio::task::LocalSet::new().run_until(async {
+            let path = std::env::temp_dir().join(format!("rust-shared-open-{}.sock", std::process::id()));
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let entered = Arc::new(Notify::new());
+            let resume = Arc::new(Notify::new());
+            let closed = Arc::new(Notify::new());
+            let open = {
+                let entered = entered.clone();
+                let resume = resume.clone();
+                move || async move {
+                    entered.notify_one();
+                    resume.notified().await;
+                    Json(json!({"lease":"session", "grainId":"grain", "origin":"https://grain.test", "url":"/"}))
+                }
+            };
+            let close = {
+                let closed = closed.clone();
+                move || async move {
+                    closed.notify_one();
+                    Json(json!({}))
+                }
+            };
+            let app = Router::new().route("/openSharedGrain", post(open)).route("/closeSharedGrain", post(close));
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let shell = SharedShell::new(Bridge::new(path.clone()).unwrap(), None, None, None, "https://shell.test".into()).unwrap();
+            let client: shared_shell::Client = capnp_rpc::new_client(shell.clone());
+            let mut req = client.open_request();
+            req.get().set_webkey("key");
+            let response = tokio::task::spawn_local(req.send().promise);
+            let timeout = Duration::from_secs(3);
+            tokio::time::timeout(timeout, entered.notified()).await.unwrap();
+            shell.close().await;
+            resume.notify_one();
+            let response = tokio::time::timeout(timeout, response).await.unwrap().unwrap().unwrap();
+            assert!(response.get().unwrap().get_result().unwrap().has_failure());
+            tokio::time::timeout(timeout, closed.notified()).await.unwrap();
+            assert!(shell.phase.get() == Phase::Closed);
+            server.abort();
+            std::fs::remove_file(path).unwrap();
+        }).await;
     }
 }
