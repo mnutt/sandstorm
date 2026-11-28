@@ -4,6 +4,7 @@ use super::{
     hash,
     login::secret,
     presentation::{at, clipped, shared_title, string, truth},
+    shared_links::Principal,
     storage_error, Error, Repository,
 };
 use mongodb::bson::{doc, DateTime, Document};
@@ -362,17 +363,18 @@ pub struct Environment {
     pub key: String,
     pub value: String,
 }
-pub struct AccountLaunch {
+pub struct AppLaunch {
     pub grain: String,
     pub owner: String,
-    pub account: String,
+    account: Option<String>,
+    principal: Principal,
     pub package: String,
     pub dev: bool,
     pub mount_proc: bool,
     pub command: Command,
-    pub identity: Vec<u8>,
+    pub identity: Option<Vec<u8>>,
     pub tab: Vec<u8>,
-    pub profile: crate::read_model::Profile,
+    pub profile: Option<crate::read_model::Profile>,
     pub parent: String,
     pub expires: i64,
 }
@@ -386,25 +388,71 @@ fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
         })
         .collect()
 }
+struct Authority {
+    row: Document,
+    account: Option<super::sessions::Account>,
+    grain: Document,
+    principal: Principal,
+    until: i64,
+}
+impl Authority {
+    fn identity(&self) -> Result<Option<Vec<u8>>, Error> {
+        self.account
+            .as_ref()
+            .map(|_| unhex(&string(&self.row, "identityId"), 32))
+            .transpose()
+    }
+}
 impl Repository {
     async fn session_authority(
         &self,
         tx: &mut mongodb::ClientSession,
         id: &str,
-    ) -> Result<(Document, super::sessions::Account, Document, i64), Error> {
+    ) -> Result<Authority, Error> {
+        let now = DateTime::now().timestamp_millis();
+        let shared = id.starts_with("rs-");
         let owner = id.starts_with("ro-");
-        let field = if owner {
+        let field = if shared {
+            "rustSharedLogin"
+        } else if owner {
             "rustOwnerLogin"
         } else if id.starts_with("rr-") {
             "rustRecipientLogin"
         } else {
             return Err(Error::GrainUnavailable);
         };
-        let now = DateTime::now().timestamp_millis();
-        let row = self.db.collection::<Document>("sessions").find_one(doc! {"_id":id,"rustShellSession":true,"rustShellLeaseExpires":{"$gt":now},"hashedToken":{"$exists":false},"denied":{"$exists":false}})
-            .session(&mut *tx).await.map_err(storage_error("gateway.session"))?.ok_or(Error::GrainUnavailable)?;
-        let actor = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
-        let link = self
+        let mut selector = doc! {"_id":id,"rustShellSession":true,"rustShellLeaseExpires":{"$gt":now},"denied":{"$exists":false}};
+        if shared {
+            selector.insert("rustSharedScope", doc! {"$type":"string"});
+            selector.insert("hashedToken", doc! {"$type":"string"});
+        } else {
+            selector.insert("hashedToken", doc! {"$exists":false});
+        }
+        let row = self
+            .db
+            .collection::<Document>("sessions")
+            .find_one(selector)
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("gateway.session"))?
+            .ok_or(Error::GrainUnavailable)?;
+        let account = if shared && !row.contains_key("userId") {
+            if row.contains_key("identityId") || row.contains_key(field) {
+                return Err(Error::GrainUnavailable);
+            }
+            if self
+                .policy_setting(tx, "organizationSettings")
+                .await?
+                .as_ref()
+                .and_then(|s| s.as_document())
+                .is_some_and(|s| truth(s.get("disallowGuests")))
+            {
+                return Err(Error::GuestAccessDisabled);
+            }
+            None
+        } else {
+            let actor = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
+            let link = self
             .db
             .collection::<Document>("rustShellLinkedSessions")
             .find_one(
@@ -414,31 +462,43 @@ impl Repository {
             .await
             .map_err(storage_error("gateway.login"))?
             .ok_or(Error::Unauthorized)?;
-        let user = self
-            .db
-            .collection::<Document>("users")
-            .find_one(doc! {"_id":actor,"suspended":{"$exists":false}})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("gateway.account"))?
-            .ok_or(Error::Unauthorized)?;
-        let account = self.account_from_documents(&link, user)?;
+            let user = self
+                .db
+                .collection::<Document>("users")
+                .find_one(doc! {"_id":actor,"suspended":{"$exists":false}})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("gateway.account"))?
+                .ok_or(Error::Unauthorized)?;
+            Some(self.account_from_documents(&link, user)?)
+        };
         let grain_id = row
             .get_str("grainId")
             .map_err(|_| Error::GrainUnavailable)?;
         let mut filter =
             doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$exists":false}};
-        if owner {
-            filter.insert("userId", actor);
-            filter.insert(
-                "identityId",
-                row.get_str("identityId")
+        let principal = if shared {
+            self.bearer_principal(
+                tx,
+                row.get_str("hashedToken")
                     .map_err(|_| Error::GrainUnavailable)?,
-            );
+            )
+            .await?
         } else {
-            filter.insert("userId", doc! {"$ne":actor});
-            self.recipient_grain_entry(tx, grain_id, actor).await?;
-        }
+            let actor = &account.as_ref().ok_or(Error::Unauthorized)?.account_id;
+            if owner {
+                filter.insert("userId", actor);
+                filter.insert(
+                    "identityId",
+                    row.get_str("identityId")
+                        .map_err(|_| Error::GrainUnavailable)?,
+                );
+            } else {
+                filter.insert("userId", doc! {"$ne":actor});
+                self.recipient_grain_entry(tx, grain_id, actor).await?;
+            }
+            Principal::Account(actor.clone())
+        };
         let grain = self
             .db
             .collection::<Document>("grains")
@@ -447,11 +507,17 @@ impl Repository {
             .await
             .map_err(storage_error("gateway.grain"))?
             .ok_or(Error::GrainUnavailable)?;
-        let until = account.expires.min(
+        let until = account.as_ref().map_or(i64::MAX, |a| a.expires).min(
             row.get_i64("rustShellLeaseExpires")
                 .map_err(|_| Error::GrainUnavailable)?,
         );
-        Ok((row, account, grain, until))
+        Ok(Authority {
+            row,
+            account,
+            grain,
+            principal,
+            until,
+        })
     }
     async fn gateway_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
         self.db
@@ -461,14 +527,22 @@ impl Repository {
             .await
             .map_err(storage_error("gateway.snapshot"))
     }
-    pub async fn account_launch(&self, id: &str, base: &str) -> Result<AccountLaunch, Error> {
+    pub async fn app_launch(&self, id: &str, base: &str) -> Result<AppLaunch, Error> {
         let mut tx = self.gateway_snapshot().await?;
-        let (row, account, grain, mut expires) = self.session_authority(&mut tx, id).await?;
-        if id.starts_with("rr-") {
-            Box::pin(self.recipient_permissions(
+        let authority = self.session_authority(&mut tx, id).await?;
+        let identity = authority.identity()?;
+        let Authority {
+            row,
+            account,
+            grain,
+            principal,
+            until: mut expires,
+        } = authority;
+        if !id.starts_with("ro-") {
+            Box::pin(self.effective_permissions(
                 &mut tx,
                 &string(&grain, "_id"),
-                &account.account_id,
+                principal.clone(),
                 0,
                 &mut expires,
             ))
@@ -482,6 +556,17 @@ impl Repository {
         );
         if base != origin {
             return Err(Error::GrainUnavailable);
+        }
+        if let Principal::Token(hash) = &principal {
+            // Inspecting or renewing a link must not consume its first-use deadline.
+            self.db
+                .collection::<Document>("apiTokens")
+                .update_one(
+                    doc! {"_id":hash,"expiresIfUnused":{"$gt":DateTime::now()}},
+                    doc! {"$set":{"expiresIfUnused":mongodb::bson::Bson::Null}},
+                )
+                .await
+                .map_err(storage_error("gateway.use_webkey"))?;
         }
         let dev = self
             .find("devPackages", doc! {"appId":string(&grain,"appId")})
@@ -501,24 +586,25 @@ impl Repository {
             .get_document("manifest")
             .and_then(|m| m.get_document("continueCommand"))
             .map_err(|_| Error::Invalid("Package has no continue command."))?;
-        Ok(AccountLaunch {
+        Ok(AppLaunch {
             grain: string(&grain, "_id"),
             owner: grain
                 .get_str("userId")
                 .map_err(|_| Error::GrainUnavailable)?
                 .to_owned(),
-            account: account.account_id,
+            account: account.as_ref().map(|a| a.account_id.clone()),
+            principal,
             package: string(&pkg, "_id"),
             dev: is_dev,
             mount_proc: is_dev && truth(pkg.get("mountProc")),
             command: mongodb::bson::deserialize_from_document(command.clone())
                 .map_err(|_| Error::Invalid("Invalid continue command."))?,
-            identity: unhex(&string(&row, "identityId"), 32)?,
+            identity,
             tab: unhex(&string(&row, "tabId"), 16)?,
-            profile: crate::read_model::Profile {
+            profile: account.map(|account| crate::read_model::Profile {
                 picture_url: self.canonical_picture(&account.user),
                 ..self.profile_projection(&account.user)
-            },
+            }),
             parent: string(&row, "parentOrigin"),
             expires,
         })
@@ -526,7 +612,7 @@ impl Repository {
     pub async fn gateway_permissions(
         &self,
         id: &str,
-        launch: &AccountLaunch,
+        launch: &AppLaunch,
         info: &Document,
         width: usize,
     ) -> Result<(Vec<bool>, i64), Error> {
@@ -534,11 +620,20 @@ impl Repository {
         if !self.grain_session_changes.borrow().ready {
             return Err(Error::Unavailable);
         }
-        let (row, account, grain, mut until) = self.session_authority(&mut tx, id).await?;
+        let authority = self.session_authority(&mut tx, id).await?;
+        let identity = authority.identity()?;
+        let Authority {
+            grain,
+            account,
+            principal,
+            mut until,
+            ..
+        } = authority;
         if string(&grain, "_id") != launch.grain
             || string(&grain, "userId") != launch.owner
-            || account.account_id != launch.account
-            || unhex(&string(&row, "identityId"), 32)? != launch.identity
+            || account.as_ref().map(|a| &a.account_id) != launch.account.as_ref()
+            || principal != launch.principal
+            || identity != launch.identity
         {
             return Err(Error::GrainUnavailable);
         }
@@ -550,10 +645,10 @@ impl Repository {
                     return Err(Error::GrainUnavailable);
                 }
             }
-            Box::pin(self.recipient_permissions(
+            Box::pin(self.effective_permissions(
                 &mut tx,
                 &launch.grain,
-                &launch.account,
+                principal,
                 width,
                 &mut until,
             ))
@@ -564,10 +659,10 @@ impl Repository {
         }
         Ok((mask, until))
     }
-    pub async fn account_revoked(
+    pub async fn app_revoked(
         &self,
         id: &str,
-        launch: &AccountLaunch,
+        launch: &AppLaunch,
         info: &Document,
         mask: &[bool],
         mut until: i64,
@@ -605,7 +700,7 @@ impl Repository {
             }
         }
     }
-    pub async fn account_loaded(&self, id: &str) -> Result<(), Error> {
+    pub async fn app_loaded(&self, id: &str) -> Result<(), Error> {
         self.db
             .collection::<Document>("sessions")
             .update_one(doc! {"_id":id}, doc! {"$set":{"hasLoaded":true}})

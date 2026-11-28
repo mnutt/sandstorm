@@ -6,8 +6,8 @@ using Router = import "backend.capnp".GatewayRouter;
 interface TlsKeySource {
   # Private gateway bootstrap, available only on the mode-0600 Unix socket.
   # Never expose this capability through the browser shell.
-  accountRouter @1 (legacy :Router) -> (router :Router);
-  # The returned capability implements openUiSession for native account tickets.
+  appRouter @1 (legacy :Router) -> (router :Router);
+  # The returned capability implements openUiSession for native app tickets.
 
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.

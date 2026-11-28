@@ -343,7 +343,7 @@ kj::Promise<void> GatewayService::requestHelper(
         // Restart reloads the init URL with the existing lease. The old
         // WebSession can still be cached after its supervisor has exited.
         auto cookie = parsed.query[0].value.asPtr();
-        if (cookie.startsWith("ro-") || cookie.startsWith("rr-")) {
+        if (cookie.startsWith("ro-") || cookie.startsWith("rr-") || cookie.startsWith("rs-")) {
           auto cached = uiHosts.find(cookie);
           if (cached != uiHosts.end() && cached->second.host == host) uiHosts.erase(cached);
         }
@@ -381,10 +381,10 @@ kj::Promise<void> GatewayService::requestHelper(
       }
 
       auto headersCopy = kj::heap(headers.cloneShallow());
-      bool nativeAccount = false;
-      KJ_IF_MAYBE(bridge, getUiBridge(*headersCopy, nativeAccount)) {
+      bool nativeSession = false;
+      KJ_IF_MAYBE(bridge, getUiBridge(*headersCopy, nativeSession)) {
         auto promise = bridge->get()->request(method, url, *headersCopy, requestBody, response);
-        if (nativeAccount) {
+        if (nativeSession) {
           promise = promise.catch_([this, &response](kj::Exception&& e) -> kj::Promise<void> {
             if (response.hasStarted()) return kj::mv(e);
             if (e.getType() == kj::Exception::Type::DISCONNECTED) {
@@ -463,13 +463,13 @@ kj::String WildcardMatcher::makeHost(kj::StringPtr hostId) {
   return kj::str(prefix, hostId, suffix);
 }
 
-void GatewayService::connectAccountRouter(TlsKeySource::Client source) {
-  auto req = source.accountRouterRequest();
+void GatewayService::connectAppRouter(TlsKeySource::Client source) {
+  auto req = source.appRouterRequest();
   req.setLegacy(router);
-  accountRouter = req.send().getRouter();
+  appRouter = req.send().getRouter();
 }
 
-kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders& headers, bool& nativeAccount) {
+kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders& headers, bool& nativeSession) {
   kj::Vector<kj::String> forwardedCookies;
   kj::String sessionId;
 
@@ -489,7 +489,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
     return nullptr;
   }
 
-  nativeAccount = sessionId.startsWith("ro-") || sessionId.startsWith("rr-");
+  nativeSession = sessionId.startsWith("ro-") || sessionId.startsWith("rr-") || sessionId.startsWith("rs-");
   if (forwardedCookies.empty()) {
     headers.unset(tables.hCookie);
   } else {
@@ -530,7 +530,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
     //   ClientHook-based library to Cap'n Proto implementing the CapRedirector pattern more
     //   efficiently.
     capnp::Capability::Client sessionRedirector = kj::heap<CapRedirector>(
-        [this,generation,router = nativeAccount ? accountRouter : this->router,KJ_MVCAP(ownParams),KJ_MVCAP(sessionId),KJ_MVCAP(basePath),
+        [this,generation,router = nativeSession ? appRouter : this->router,KJ_MVCAP(ownParams),KJ_MVCAP(sessionId),KJ_MVCAP(basePath),
          loadingFulfiller = kj::mv(loadingPaf.fulfiller)]() mutable
         -> capnp::Capability::Client {
       auto req = router.openUiSessionRequest();
@@ -1091,7 +1091,7 @@ kj::Promise<void> GatewayTlsManager::subscribeKeys(kj::NetworkAddress& source, k
   return source.connect().then([this, &gateway](kj::Own<kj::AsyncIoStream> stream) {
     auto client = kj::heap<capnp::TwoPartyClient>(*stream);
     auto keys = client->bootstrap().castAs<TlsKeySource>();
-    gateway.connectAccountRouter(kj::cp(keys));
+    gateway.connectAppRouter(kj::cp(keys));
     return watchKeys(kj::mv(keys), kj::str(""))
         .attach(kj::mv(stream), kj::mv(client));
   }).catch_([this, &source, &timer, &gateway](kj::Exception&&) {

@@ -61,6 +61,7 @@ impl Repository {
                         collection,
                         None | Some(
                             "sessions"
+                                | "settings"
                                 | "apiTokens"
                                 | "users"
                                 | "grains"

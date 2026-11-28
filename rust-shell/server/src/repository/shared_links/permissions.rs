@@ -4,7 +4,7 @@ use mongodb::{bson::doc, ClientSession};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
-pub(super) enum Principal {
+pub(in crate::repository) enum Principal {
     Account(String),
     Token(String),
 }
@@ -139,6 +139,7 @@ impl ProofAttempt<'_> {
             .unwrap_or_default();
 
         let within_width = bits.iter().all(|&bit| bit < width);
+        let requested_count = bits.len();
         let (account, bits) = match principal {
             Principal::Account(account) => (account, bits),
             Principal::Token(token) => {
@@ -149,15 +150,19 @@ impl ProofAttempt<'_> {
                 else {
                     return Ok(false);
                 };
-                if !within_width || allowed.len() != required {
+                if !within_width || (self.covered.is_none() && allowed.len() != required) {
                     return Err(Error::SharedLinkUnavailable);
                 }
                 (issuer, allowed)
             }
         };
+        let complete = requested_count == bits.len();
         if account == owner {
             return if within_width {
-                Ok(true)
+                if let Some(covered) = &mut self.covered {
+                    covered.extend(&bits);
+                }
+                Ok(complete)
             } else {
                 Err(Error::SharedLinkUnavailable)
             };
@@ -174,14 +179,15 @@ impl ProofAttempt<'_> {
                 if let Some(covered) = &mut self.covered {
                     covered.extend(&allowed);
                 }
-                Ok(allowed == bits)
+                Ok(complete && allowed == bits)
             }
             Some(Bson::Boolean(true)) => {
                 // Only private non-owner proofs need a Mongo cursor and a graph walk.
-                Box::pin(
+                let covered = Box::pin(
                     self.recipient_grants_cover(snapshot, grain_id, owner, account, roles, bits),
                 )
-                .await
+                .await?;
+                Ok(complete && covered)
             }
             _ => Ok(false),
         }

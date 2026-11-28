@@ -282,9 +282,9 @@ fn read_backup_info(
 }
 
 impl Connection {
-    pub(crate) fn account_view(
+    pub(crate) fn app_view(
         self,
-        launch: &crate::repository::AccountLaunch,
+        launch: &crate::repository::AppLaunch,
         revoked: impl std::future::Future<Output = ()> + 'static,
     ) -> capnp::Result<crate::sandstorm_capnp::grain_capnp::ui_view::Client> {
         let mut start = self.client.start_grain_request();

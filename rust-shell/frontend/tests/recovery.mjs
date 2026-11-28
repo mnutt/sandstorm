@@ -1551,7 +1551,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       db.apiTokens.insertOne({_id:parent._id+'-recipient',grainId:parent.grainId,parentToken:parent._id,
         owner:{user:{accountId:'recovery-recipient',title:'Shared test app'}},roleAssignment:{none:null},
         expires:new Date(Date.now()+600000),requirements:[{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}}]});
-      db.apiTokens.insertOne({grainId:parent.grainId,accountId:parent.accountId,roleAssignment:parent.roleAssignment, _id:${JSON.stringify(digest(childKey))}, parentToken:saved, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:saved}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
+      db.apiTokens.insertOne({grainId:parent.grainId,accountId:parent.accountId,roleAssignment:{allAccess:null}, _id:${JSON.stringify(digest(childKey))}, parentToken:saved, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:saved}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
     const derivedUrl = new URL('/shared/' + childKey, shareUrl).href;
     const preview = await page.context().newPage();
     try {
@@ -1572,8 +1572,11 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await mongo(directory, `const parent = db.apiTokens.findOne({_id:${JSON.stringify(parentId)}});
         db.apiTokens.insertOne({_id:${JSON.stringify(dependency)},grainId:parent.grainId,
           owner:{grain:{grainId:parent.grainId}},objectId:{wakeLockNotification:1}})`);
+      const firstUse = {_id:digest(childKey)};
+      await mongo(directory, `db.apiTokens.updateOne(${JSON.stringify(firstUse)},{$set:{expiresIfUnused:new Date(Date.now()+60000)}})`);
       await preview.reload();
       await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
+      assert.equal(await mongoValue(directory,`db.apiTokens.findOne(${JSON.stringify(firstUse)}).expiresIfUnused instanceof Date`),true);
       await preview.getByRole('button', {name:/Open as Alice/}).click();
       const revealed = preview.locator('.frame-stage iframe');
       await expect(revealed).toBeAttached();
@@ -1585,6 +1588,12 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
           session.identityId === grain.identityId && typeof session.rustSharedLogin === 'string';
       })()`);
       assert.equal(restricted, true);
+      assert.match(revealedId, /^rs-/);
+      const revealedOrigin = new URL(await revealed.getAttribute('src')).origin;
+      await expect(preview.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible();
+      assert.equal(await mongoValue(directory,`db.apiTokens.findOne(${JSON.stringify(firstUse)}).expiresIfUnused === null`),true);
+      assert.match(await (await preview.request.get(revealedOrigin + '/visitor')).text(), /^Alice.*\/id\/cap$/);
+      assert.equal(await (await preview.request.get(revealedOrigin + '/editing-permission')).text(),'viewer');
       const reshareKey = randomBytes(32).toString('base64url');
       const reshareId = digest(reshareKey);
       await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(reshareId + '-grant')},grainId:${JSON.stringify(grainId)},
@@ -1660,8 +1669,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   const guest = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   try {
     const viewer = await guest.newPage();
-    // Issuance and identity choice are native. The gateway opens the
-    // application after Meteor resumes and independently authorizes the webkey.
+    // Exercise the derived link with the parent role changed since identity reveal.
     const referrer = 'guest-referral-fixture';
     const owner = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
     if (testReferral) {
@@ -1688,7 +1696,11 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       const iframe = viewer.locator('.frame-stage iframe');
       await expect(iframe).toBeAttached();
       const guestSessionId = new URL(await iframe.getAttribute('src')).searchParams.get('sessionid');
-      assert.ok(guestSessionId);
+      assert.match(guestSessionId, /^rs-/);
+      const guestOrigin = new URL(await iframe.getAttribute('src')).origin;
+      await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible();
+      assert.equal(await (await viewer.request.get(guestOrigin + '/visitor')).text(),'Anonymous User');
+      assert.equal(await (await viewer.request.get(guestOrigin + '/editing-permission')).text(),'editor');
       const row = await mongoValue(directory, `(() => {const row = db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}},{rustShellLeaseExpires:1,userId:1,identityId:1,hashedToken:1,rustSharedScope:1}); return {...row, expires:Number(row.rustShellLeaseExpires)};})()`);
       assert.equal(row.userId, undefined);
       assert.equal(row.identityId, undefined);
@@ -1711,6 +1723,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
 
     let guestFrame = viewer.frames().find(f => f !== viewer.mainFrame() && f.url().startsWith('https://ui-'));
+    assert.equal(await guestFrame.evaluate(async () => (await doGet('/publicId')).status), 200);
     // Preserve the app-selected path when switching away and restoring the shared tab.
     await guestFrame.evaluate(() => parent.postMessage({setPath:'/#document'}, '*'));
     await expect.poll(() => new URL(viewer.url()).hash).toBe('#document');
@@ -1747,7 +1760,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     await expect.poll(() => guestFrame.evaluate(async () => (await fetch('/', {cache:'no-store'})).status),
       {timeout:30000}).toBe(200);
     assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(viewerId)},rustNativeExpiresAt:{$gt:new Date()}})`), 1);
-    // Pause Rust's lease heartbeat so only the gateway can invalidate this active session.
+    // Verify the app connection is cut while the browser lease is still present.
     const adminGate = randomBytes(32).toString('base64url');
     const gateHash = createHash('sha256').update(adminGate).digest('base64');
     const adminId = 'recovery-gate-admin';
@@ -1788,27 +1801,21 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const gated = await guest.newPage();
     try {
       const gatedUrl = new URL('/shared/' + adminGate, shareUrl).href;
-      const rust = await isolatedProcess(directory, 'rust');
       const checkDenial = async (revoke, url = gatedUrl, expectStillOpen = false) => {
         await gated.goto(url);
         const iframe = gated.locator('.shared-view:not([hidden]) iframe');
         await expect(iframe.contentFrame().getByRole('heading', {name:'Test App'})).toBeVisible();
-        const frame = await (await iframe.elementHandle()).contentFrame();
-        const getStatus = () => frame.evaluate(() => new Promise((resolve, reject) => {
-          const req = new XMLHttpRequest();
-          req.open('GET', '/');
-          req.setRequestHeader('Cache-Control', 'no-cache');
-          req.onload = () => resolve(req.status);
-          req.onerror = () => reject(new Error('No HTTP response from the shared grain'));
-          req.send();
-        }));
+        const init = new URL(await iframe.getAttribute('src'));
+        const id = init.searchParams.get('sessionid');
+        const getStatus = async () => (await guest.request.get(init.origin + '/')).status();
         assert.equal(await getStatus(), 200);
-        process.kill(rust, 'SIGSTOP');
+        process.kill(meteor, 'SIGSTOP');
         try {
           await mongo(directory, revoke);
           if (expectStillOpen) assert.equal(await getStatus(), 200);
-          await expect.poll(getStatus, {timeout:10000}).toBe(403);
-        } finally { process.kill(rust, 'SIGCONT'); }
+          await expect.poll(getStatus, {timeout:8000}).toBeGreaterThanOrEqual(400);
+          assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(id)},rustShellLeaseExpires:{$gt:Date.now()}})`),1);
+        } finally { process.kill(meteor, 'SIGCONT'); }
       };
       await checkDenial(`db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:false}})`);
       await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:true}})`);
@@ -1843,9 +1850,14 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await sibling.close();
       await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(siblingId)}})`)).toBe(0);
       assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(viewerId)}})`), 1);
+      await row.getByRole('button', {name:'Edit'}).click();
+      await sharing.getByLabel('Edit permissions').selectOption('none');
+      await sharing.getByRole('button',{name:'Save changes'}).click();
+      await expect.poll(async () => (await guest.request.get(appOrigin + '/editing-permission')).text()).toBe('viewer');
       await row.getByRole('button', {name:'Revoke'}).click();
       await sharing.getByRole('button', {name:'Confirm revoke'}).click();
       await expect(row).toHaveCount(0);
+      await expect.poll(async () => (await guest.request.get(appOrigin + '/')).status()).toBeGreaterThanOrEqual(400);
       await expect(sharing.getByRole('table', {name:'Current access'})).toBeVisible();
     } finally {
       process.kill(meteor, 'SIGCONT');

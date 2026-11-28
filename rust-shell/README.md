@@ -1588,10 +1588,10 @@ observer payloads.
    In a Mongo transaction Rust checks the linked login, grain ownership, trash,
    suspension, and quota. It creates a session bound to the grain’s existing
    owner identity and returns a `GrainSession` capability and a wildcard iframe
-   URL. The `ro-` cookie prefix selects the native account router.
+   URL. The `ro-` cookie prefix selects the native app router.
 2. The iframe visits `/_sandstorm-init` on the app host. The C++ gateway sets
    the HTTP-only app cookie and redirects to the requested path. It obtains
-   the account router over its private Unix RPC connection to the Rust shell.
+   the app router over its private Unix RPC connection to the Rust shell.
    When the app request arrives, Rust rechecks authority and the iframe origin.
 3. Rust calls the C++ backend’s `startGrain()` with the package’s continue
    command. The backend starts or reuses the supervisor. Rust gets the main
@@ -1609,8 +1609,10 @@ context capabilities used by app APIs. Cap’n Proto pipelining lets the app
 serve requests while those capabilities are unresolved. An app that calls
 one during startup can still wait for Meteor. The Rust shell obtains a Meteor
 bridge lease on demand for Powerbox. Owners and signed-in recipients manage their own direct
-grants in Rust. The native account router handles owner and recipient grain-list
-sessions. Shared-link app sessions still use the legacy gateway router.
+grants in Rust. The native app router handles owner and recipient grain-list
+sessions. Shared-link app sessions use the same native router with an `rs-` cookie. Rust proves
+the permissions of the presented webkey for both anonymous and identified visitors.
+Anonymous sessions omit the identity capability and grain identity ID.
 
 Run `RUST_RECOVERY_CASE=cold-owner-open make -C rust-shell test-recovery` after
 `make fast` to exercise this path in a disposable install. The test closes the
@@ -1630,12 +1632,12 @@ message and manual “Show app” control remain available.
 For natively authorized sharing links, Rust watches the gateway session in Mongo, matching
 both the server-issued session ID and the link hash. It checks link authority and
 guest policy or the revealed login before and after the wait. Closing a shared
-tab removes its session row directly. The gateway's
-existing permission observer handles invalidation of the app connection.
+tab removes its session row directly. A change to the token chain, guest policy, or revealed login triggers a fresh
+Rust permission check on open app connections.
 
 For a signed-in recipient opening from the grain list, Rust proves account access
 in the transaction that issues the gateway session. Renewal checks the account
-grant again. The `rr-` cookie selects the native account router. Rust starts the
+grant again. The `rr-` cookie selects the native app router. Rust starts the
 grain under its owner's account and supplies the recipient’s identity and effective
 permissions to the app. Mongo changes trigger a fresh permission proof. A changed
 mask, lost authority, observation failure, or expired proof disconnects the backend
