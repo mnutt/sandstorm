@@ -4,8 +4,8 @@ use crate::{
     backend::Backend,
     repository::Repository,
     sandstorm_capnp::{
-        backend_capnp::gateway_router, identity_capnp::profile::Pronouns,
-        supervisor_capnp::system_persistent, util_capnp::handle, web_session_capnp::web_session,
+        backend_capnp::gateway_router, supervisor_capnp::system_persistent, util_capnp::handle,
+        web_session_capnp::web_session,
     },
 };
 use capnp::traits::HasTypeId;
@@ -126,14 +126,19 @@ impl gateway_router::Server for Router {
             .await
             .map_err(public_error)?;
         bound
-            .send((info, mask.clone(), until))
+            .send((info.clone(), mask.clone(), until))
             .map_err(|_| public_error("Grain session ended"))?;
-        let mut services = self.legacy.app_session_services_request();
-        services.get().set_session_cookie(&id);
-        let services = services.send().pipeline;
+        let services = Rc::new(crate::app_services::Services {
+            repo: self.repo.clone(),
+            launch: launch.clone(),
+            id: id.clone(),
+            info,
+            mask,
+            legacy: self.legacy.clone(),
+        });
         let mut request = view.new_session_request();
         let mut p = request.get();
-        p.set_context(services.get_context());
+        p.set_context(services.context());
         p.set_session_type(web_session::Client::TYPE_ID);
         p.reborrow()
             .get_session_params()
@@ -146,14 +151,9 @@ impl gateway_router::Server for Router {
                 .set_default_text(&profile.name);
             user.set_preferred_handle(&profile.handle);
             user.set_picture_url(&profile.picture_url);
-            user.set_pronouns(match profile.pronoun.as_str() {
-                "female" => Pronouns::Female,
-                "male" => Pronouns::Male,
-                "robot" => Pronouns::Robot,
-                _ => Pronouns::Neutral,
-            });
+            user.set_pronouns(crate::app_services::pronouns(&profile.pronoun));
             user.set_identity_id(identity);
-            user.set_identity(services.get_identity());
+            user.set_identity(services.identity());
         } else {
             user.reborrow()
                 .init_display_name()
@@ -162,7 +162,7 @@ impl gateway_router::Server for Router {
         }
         let mut permissions = user.reborrow().init_permissions(n);
         let mut blob = vec![0; n.div_ceil(8) as usize];
-        for (i, &allowed) in mask.iter().enumerate() {
+        for (i, &allowed) in services.mask.iter().enumerate() {
             permissions.set(i as u32, allowed);
             if allowed {
                 blob[i / 8] |= 1 << (i % 8);

@@ -2,6 +2,8 @@ fn main() {
     // Keep canonical backend types separate from the browser-shell protocol.
     let schemas = [
         "backend",
+        "hack-session",
+        "email",
         "tls",
         "supervisor",
         "grain",

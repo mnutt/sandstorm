@@ -14,6 +14,7 @@ mod restores;
 
 use crate::domain::BackupInfo;
 pub use assets::ImageKind;
+mod app_services;
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;
@@ -259,6 +260,22 @@ impl Repository {
                 .await
                 .map_err(storage_error("indexes.session_lookup"))?;
         }
+        self.db
+            .collection::<Document>("grains")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"publicId":1})
+                    .options(
+                        IndexOptions::builder()
+                            .name("unique_grain_public_id".to_owned())
+                            .unique(true)
+                            .partial_filter_expression(doc! {"publicId":{"$type":"string"}})
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await
+            .map_err(storage_error("indexes.grain_public_id"))?;
         let indexes = [
             ("rust_backup_expiry", doc! {"expires":1}),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),
