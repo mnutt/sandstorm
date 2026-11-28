@@ -72,7 +72,7 @@ use tower_http::{
 type Connection = (
     axum::extract::ws::WebSocket,
     Option<crate::session::Session>,
-    Option<bridge::Bridge>,
+    Option<std::sync::Arc<repository::Repository>>,
 );
 
 enum Listener {
@@ -148,14 +148,14 @@ async fn upgrade_shared(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(bridge) = state.auth.bridge.clone() else {
+    let Some(repo) = state.auth.repository.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let account = auth::session(&state.auth, &headers);
     ws.max_message_size(transport::MAX_MESSAGE)
         .max_frame_size(transport::MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            let _ = state.sockets.send((socket, account, Some(bridge))).await;
+            let _ = state.sockets.send((socket, account, Some(repo))).await;
         })
 }
 
@@ -419,13 +419,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tokio::select! {
                     result = &mut tls_server => { result?; break; }
                     result = &mut server => { result?; break; }
-                    Some((socket, session, shared_bridge)) = receiver.recv() => {
+                    Some((socket, session, shared_repo)) = receiver.recv() => {
                         let fixture_socket = fixture_socket.clone();
                         let storage_usage = storage_usage.clone();
                         let origin = origin.clone();
-                        let repository = repository.clone();
                         connections.spawn_local(async move {
-                            if let Some(bridge) = shared_bridge { transport::serve_shared(socket,bridge,repository,storage_usage,session,origin).await; }
+                            if let Some(repo) = shared_repo { transport::serve_shared(socket,repo,storage_usage,session,origin).await; }
                             else { transport::serve(socket, fixture_socket, session).await; }
                         });
                     }

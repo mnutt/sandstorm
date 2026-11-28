@@ -15,7 +15,7 @@ import { check } from "meteor/check";
 import Http from "node:http";
 import Fs from "node:fs/promises";
 import { computeTitleFromTokenOwnerUser } from "/imports/shared/grain-title";
-import { inspectRustSharedGrain, createRustSharedGrainSession, keepNativeSharedSession, keepRustSharedGrainSession, closeRustSharedGrainSession, createRustTemplateToken, rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
+import { createRustTemplateToken, rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
 import { grainMenu, rustGrainTitles } from "/imports/server/rust-shell-grains";
 import { rustAppActions, createRustGrain } from "/imports/server/rust-shell-apps";
 import { globalDb } from "/imports/db-deprecated";
@@ -72,23 +72,6 @@ export const rustShellBridge = createRustShellBridge({
   listApps: rustAppActions,
   createGrain: createRustGrain,
   sessionStore: rustShellSessionStore,
-  shared: {
-    inspect: webkey => inspectRustSharedGrain(globalDb,webkey),
-    async open(webkey, accountId) {
-      const origin = Meteor.settings.public.rustShellOrigin;
-      if (!origin) throw new Meteor.Error(503,"Rust shell is not enabled.");
-      const session = await createRustSharedGrainSession(globalDb,webkey,accountId,origin);
-      const frameOrigin = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("ui-" + session.hostId);
-      return {handle:{sessionId:session._id,hashedToken:session.hashedToken,accountId:accountId || undefined},
-        view:{lease:session._id, grainId:session.grainId, iconSrc:session.iconSrc, title:text(session.sharersTitle,256), ownerTitle:text(session.sharersTitle,256),
-          origin:frameOrigin,url:frameOrigin+"/_sandstorm-init?sessionid="+session._id+"&path=%2F",
-          mainHref:new URL("/shared/"+encodeURIComponent(webkey),process.env.ROOT_URL).href}};
-    },
-    waitForResponse: (handle, signal) => waitForGrainResponse(globalDb, handle, signal),
-    keepNative: (scope, id, accountId, login, expires) => keepNativeSharedSession(globalDb, scope, id, accountId, login, expires),
-    keep: handle => keepRustSharedGrainSession(globalDb,handle),
-    close: handle => closeRustSharedGrainSession(globalDb, handle),
-  },
   grains: {
     powerbox: rustPowerbox(globalDb),
     async open(accountId, grainId, ownerSession, loginToken) {

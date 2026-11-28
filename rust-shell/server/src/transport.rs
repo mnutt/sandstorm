@@ -70,14 +70,12 @@ pub async fn serve(
 
 pub async fn serve_shared(
     socket: WebSocket,
-    bridge: crate::bridge::Bridge,
-    repository: Option<std::sync::Arc<crate::repository::Repository>>,
+    repository: std::sync::Arc<crate::repository::Repository>,
     storage_usage: Option<Rc<crate::storage_usage::StorageUsage>>,
     account: Option<crate::session::Session>,
     origin: String,
 ) {
-    let Ok(service) =
-        crate::shared::SharedShell::new(bridge, repository, storage_usage, account, origin)
+    let Ok(service) = crate::shared::SharedShell::new(repository, storage_usage, account, origin)
     else {
         return;
     };

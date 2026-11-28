@@ -371,6 +371,17 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert!(record.get_bool("forSharing").unwrap());
     let link = doc! {"_id":token_hash(&secret)};
     assert!(repo.inspect_shared_link(&secret).await.unwrap().unwrap().1);
+    let late_id = Box::pin(crate::shared::check_disconnect_during_open(
+        repo.clone(),
+        &secret,
+        &session.origin,
+    ))
+    .await;
+    assert!(sessions
+        .find_one(doc! {"_id":late_id})
+        .await
+        .unwrap()
+        .is_none());
     let scope = "b".repeat(64);
     let guest_repo = Repository::connect(
         &format!("mongodb://127.0.0.1:{port}/meteor?replicaSet=test"),
@@ -694,17 +705,23 @@ async fn native_reads_and_session_revocation_without_meteor() {
         Some(preview.clone())
     );
     let root = doc! {"_id":"preview-root"};
-    tokens
-        .update_one(
-            root.clone(),
-            doc! {"$set":{"owner":{"grain":{"grainId":"holder"}}}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        repo.inspect_shared_link(&secret).await.unwrap(),
-        Some(preview)
-    );
+    for owner in [
+        doc! {"grain":{"grainId":"holder"}},
+        doc! {"frontend":null},
+        doc! {"internet":{}},
+        doc! {"clientPowerboxRequest":{"grainId":"holder"}},
+        doc! {"clientPowerboxRequest":{"sessionId":"request"}},
+        doc! {"clientPowerboxOffer":{"sessionId":"offer"}},
+    ] {
+        tokens
+            .update_one(root.clone(), doc! {"$set":{"owner":owner}})
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.inspect_shared_link(&secret).await.unwrap().as_ref(),
+            Some(&preview)
+        );
+    }
     for owner in [
         doc! {"user":{"accountId":"alice"}},
         doc! {"grain":{"grainId":""}},
@@ -724,6 +741,11 @@ async fn native_reads_and_session_revocation_without_meteor() {
     for owner in [
         doc! {"user":{"accountId":"alice"}},
         doc! {"grain":{"grainId":"holder"}},
+        doc! {"frontend":null},
+        doc! {"internet":{}},
+        doc! {"clientPowerboxRequest":{"grainId":"holder"}},
+        doc! {"clientPowerboxRequest":{"sessionId":"request"}},
+        doc! {"clientPowerboxOffer":{"sessionId":"offer"}},
     ] {
         let previous = tokens
             .find_one_and_update(link.clone(), doc! {"$set":{"owner":owner}})
@@ -863,14 +885,9 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
-    assert!(repo.inspect_shared_link(&secret).await.unwrap().is_none());
-    assert_eq!(
-        guest_repo
-            .try_renew_shared_session(&gated.lease, &scope, &gated_hash, None)
-            .await
-            .unwrap(),
-        SharedRenewal::RequiresBridge
-    );
+    // Validity is independent of the token's capability type and issuer.
+    assert!(repo.inspect_shared_link(&secret).await.unwrap().is_some());
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
     tokens.update_one(doc! {"_id":"nested-token"}, doc! {"$set":{"accountId":"alice","owner":{"webkey":null},"forSharing":true,"parentToken":"valid-grain-root"}}).await.unwrap();
     tokens.insert_one(doc! {"_id":"valid-grain-root","accountId":"alice","grainId":"owned","owner":{"webkey":null},"forSharing":true}).await.unwrap();
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
@@ -1431,7 +1448,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         .update_one(required_grain.clone(), doc! {"$set":{"userId":"carol"}})
         .await
         .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
     for visibility in [
         doc! {"$set":{"private":false}},
         doc! {"$unset":{"private":1}},
@@ -1442,7 +1459,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .unwrap();
         for (write, expected) in [
             (true, SharedRenewal::Renewed),
-            (false, SharedRenewal::RequiresBridge),
+            (false, SharedRenewal::Denied),
         ] {
             grains
                 .update_one(
@@ -1506,7 +1523,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
         tokens
             .replace_one(doc! {"_id":"direct-write"}, previous)
             .await
@@ -1526,7 +1543,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
         tokens
             .replace_one(doc! {"_id":"grant-parent"}, previous)
             .await
@@ -1555,7 +1572,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         )
         .await
         .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
     tokens
         .update_one(
             doc! {"_id":"direct-read"},
@@ -1607,7 +1624,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
         tokens
             .replace_one(doc! {"_id":"upstream"}, previous)
             .await
@@ -1637,7 +1654,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
     tokens
         .update_one(
             doc! {"_id":"direct-write"},
-            doc! {"$set":{"parentToken":"saved-parent"}},
+            doc! {"$set":{"parentToken":"saved-parent"},"$unset":{"accountId":1}},
         )
         .await
         .unwrap();
@@ -1656,7 +1673,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
         tokens
             .replace_one(doc! {"_id":"saved-root"}, previous)
             .await
@@ -1726,7 +1743,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
         )
         .await
         .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Denied);
     tokens
         .update_one(
             doc! {"_id":"rights-issuer-grant"},
@@ -1887,7 +1904,7 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
         repo.try_renew_shared_session(&view.lease, "reshare", &hash, None)
             .await
             .unwrap(),
-        SharedRenewal::RequiresBridge
+        SharedRenewal::Denied
     );
     repo.discard_shared_session(&view.lease, &hash)
         .await
