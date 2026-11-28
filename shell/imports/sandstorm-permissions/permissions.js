@@ -512,6 +512,7 @@ class Context {
     this.unmetRequirements = new RequirementSet();
     this.setToTrueStack = [];
     this.variables = {};
+    this.userIsAdminVariables = {};
     this.activeTokens = {};
   }
 
@@ -763,6 +764,18 @@ class Context {
     return this.userIsAdminVariables[accountId];
   }
 
+  resolveAdminRequirement(accountId) {
+    if (!this.adminUsers[accountId]) return false;
+    const variable = this.getUserIsAdminVariable(accountId);
+    if (variable.value) return false;
+
+    variable.value = true;
+    variable.requirementDependents.forEach(tokenId => {
+      this.activeTokens[tokenId].decrementRequirements(this);
+    });
+    return variable.requirementDependents.length > 0;
+  }
+
   getPermissions(grainId, vertexId) {
     // Looks up the permissions that have already been proven for the `vertexId` on `grainId`.
 
@@ -927,16 +940,7 @@ class Context {
           });
         }
 
-        if (this.adminUsers[accountId]) {
-          const variable = this.getUserIsAdminVariable(accountId);
-          variable.value = true;
-
-          // Might have some requirement dependents. Cannot have any direct depependents.
-          variable.requirementDependents.forEach((tokenId) => {
-            result = true;
-            this.activeTokens[tokenId].decrementRequirements(this);
-          });
-        }
+        if (this.resolveAdminRequirement(accountId)) result = true;
       } else {
         throw new Error("unknown kind of requirement: " + JSON.stringify(req));
       }
@@ -1004,15 +1008,7 @@ class Context {
           });
         }
 
-        if (this.adminUsers[accountId]) {
-          const variable = this.getUserIsAdminVariable(accountId);
-          variable.value = true;
-
-          variable.requirementDependents.forEach((tokenId) => {
-            result = true;
-            this.activeTokens[tokenId].decrementRequirements(this);
-          });
-        }
+        if (this.resolveAdminRequirement(accountId)) result = true;
       } else {
         throw new Error("unknown kind of requirement: " + JSON.stringify(req));
       }

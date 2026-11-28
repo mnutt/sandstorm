@@ -753,6 +753,27 @@ describe("permissions", function() {
     chai.assert.deepEqual(childWebkey.grainPermissions(), [true, true, true]);
   });
 
+  it("checks both admin and token validity in each permission proof", async function () {
+    const admin = await Account.create(globalDb, true);
+    const grain = await Grain.create(globalDb, admin, commonViewInfo);
+    const dependency = Crypto.randomBytes(20).toString("base64");
+    const link = await admin.shareToWebkey(grain, { roleId: 1 },
+        [{ userIsAdmin: admin.id }, { tokenValid: dependency }]);
+    const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+
+    const checkPermissions = async expected => {
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo);
+      chai.assert.deepEqual(result.permissions, expected);
+    };
+
+    await checkPermissions(null);
+    await globalDb.collections.apiTokens.insertAsync({ _id: dependency });
+    await checkPermissions([true, false, false]);
+    await globalDb.collections.apiTokens.updateAsync(dependency, { $set: { revoked: true } });
+    await checkPermissions(null);
+  });
+
   it("tokenValid requirements", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);
