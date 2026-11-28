@@ -8,6 +8,11 @@ pub(super) enum Principal {
     Token(String),
 }
 
+enum Grant<'a> {
+    Webkey(&'a str),
+    Recipient(&'a Document),
+}
+
 impl Repository {
     pub(super) async fn check_permissions_held(
         &self,
@@ -68,7 +73,14 @@ impl Repository {
         };
         let required_count = bits.len();
         let Some(allowed) = self
-            .link_permission_bits(snapshot, grain_id, owner, &token, roles, bits)
+            .grant_permission_bits(
+                snapshot,
+                grain_id,
+                owner,
+                Grant::Webkey(&token),
+                roles,
+                bits,
+            )
             .await?
         else {
             return Ok(false);
@@ -81,43 +93,67 @@ impl Repository {
 
     // Intersect the role on every ancestor. Even an empty requested mask needs
     // an intact path to the owner to prove basic access.
-    async fn link_permission_bits(
+    async fn grant_permission_bits(
         &self,
         snapshot: &mut ClientSession,
         grain_id: &str,
         owner: &str,
-        token: &str,
+        grant: Grant<'_>,
         roles: &[Bson],
         mut bits: HashSet<usize>,
     ) -> Result<Option<HashSet<usize>>, Error> {
         let mut requirements = LinkRequirements::default();
-        let chain = self
-            .read_link_chain(snapshot, token, |grant| {
-                let Some(dependencies) = requirements.token_dependencies(grant) else {
-                    return Ok(false);
-                };
-                if !dependencies.is_empty()
-                    || !requirements.permissions.is_empty()
-                    || ["expires", "expiresIfUnused"]
-                        .iter()
-                        .any(|k| !matches!(grant.get(*k), None | Some(Bson::Null)))
-                {
-                    return Ok(false);
-                }
-                let Some(allowed) = granted_bits(grant.get("roleAssignment"), roles, &bits) else {
-                    return Ok(false);
-                };
-                bits = allowed;
-                Ok(true)
-            })
-            .await?;
-        let Some((source_grain, sharer)) = chain else {
-            return Ok(None);
+        let mut dependencies = Vec::new();
+        let mut accept = |row: &Document| {
+            let Some(tokens) = requirements.token_dependencies(row) else {
+                return Ok(false);
+            };
+            if !requirements.permissions.is_empty()
+                || ["expires", "expiresIfUnused"]
+                    .iter()
+                    .any(|key| !matches!(row.get(*key), None | Some(Bson::Null)))
+            {
+                return Ok(false);
+            }
+            let Some(allowed) = granted_bits(row.get("roleAssignment"), roles, &bits) else {
+                return Ok(false);
+            };
+            dependencies.extend(tokens);
+            bits = allowed;
+            Ok(true)
         };
-        if source_grain != grain_id {
-            return Err(Error::SharedLinkUnavailable);
+        let parent = match grant {
+            Grant::Webkey(id) => Some(id),
+            Grant::Recipient(row) => {
+                if !accept(row)? {
+                    return Ok(None);
+                }
+                match row.get("parentToken") {
+                    None => None,
+                    Some(Bson::String(id)) if !id.is_empty() => Some(id.as_str()),
+                    _ => return Ok(None),
+                }
+            }
+        };
+        if let Some(id) = parent {
+            let Some((source_grain, sharer)) = self.read_link_chain(snapshot, id, accept).await?
+            else {
+                return Ok(None);
+            };
+            if source_grain != grain_id {
+                return Err(Error::SharedLinkUnavailable);
+            }
+            if sharer != owner {
+                return Ok(None);
+            }
         }
-        if sharer != owner {
+        // Dependencies may introduce more admin checks. A nested permissionsHeld
+        // condition needs the full graph evaluator to resolve interdependent grants.
+        if !self
+            .check_token_dependencies(snapshot, dependencies, &mut requirements)
+            .await?
+            || !requirements.permissions.is_empty()
+        {
             return Ok(None);
         }
         self.check_link_admins(snapshot, requirements.admins)
@@ -145,10 +181,9 @@ impl Repository {
                 "frontendRef":{"$exists":false},"trashed":{"$exists":false},
                 "suspended":{"$ne":true},"revoked":{"$ne":true},
                 "expires":null,"expiresIfUnused":null,
-                "$or":[{"requirements":{"$exists":false}},{"requirements":{"$size":0}}],
             })
             .projection(
-                doc! {"parentToken":1,"roleAssignment":1,"grainId":1,"accountId":1,"owner.user.accountId":1},
+                doc! {"requirements":1,"parentToken":1,"roleAssignment":1,"grainId":1,"accountId":1,"owner.user.accountId":1},
             )
             .session(&mut *snapshot)
             .await
@@ -165,26 +200,22 @@ impl Repository {
             {
                 continue;
             }
-            let Some(mut allowed) = granted_bits(row.get("roleAssignment"), roles, &bits) else {
-                continue;
-            };
-            match row.get("parentToken") {
-                None => (),
-                Some(Bson::String(parent)) if !parent.is_empty() => {
-                    match self
-                        .link_permission_bits(snapshot, grain_id, owner, parent, roles, allowed)
-                        .await
-                    {
-                        Ok(Some(inherited)) => allowed = inherited,
-                        // A broken or unsupported path contributes no permissions.
-                        // Keep looking: the account may have independent grants.
-                        Ok(None) | Err(Error::SharedLinkUnavailable) => continue,
-                        Err(error) => return Err(error),
-                    }
-                }
-                _ => continue,
+            match self
+                .grant_permission_bits(
+                    snapshot,
+                    grain_id,
+                    owner,
+                    Grant::Recipient(&row),
+                    roles,
+                    bits.clone(),
+                )
+                .await
+            {
+                Ok(Some(allowed)) => bits.retain(|bit| !allowed.contains(bit)),
+                // Another grant may still prove these permissions.
+                Ok(None) | Err(Error::SharedLinkUnavailable) => continue,
+                Err(error) => return Err(error),
             }
-            bits.retain(|bit| !allowed.contains(bit));
             if bits.is_empty() {
                 return Ok(true);
             }

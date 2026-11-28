@@ -644,14 +644,15 @@ that grain’s cached view info. On legacy public grains, Rust also recognizes
 the default role for non-owner accounts, including on grains that predate the
 `private` field. For token-based checks, Rust can follow a chain of owner-issued
 webkeys. Each grant must allow every requested bit after applying its role and
-permission overrides. Rust verifies any admin membership requirements on the
-chain in the same snapshot. On private
-grains, direct grants and saved owner-issued links can jointly satisfy an
-account requirement. A saved link contributes only the permissions allowed by
-the recipient grant and every ancestor. Rust combines those permissions in the
-same snapshot, including admin checks on a saved link’s ancestors. Meteor
-checks the remaining grant paths if these permissions are insufficient or a
-chain has other conditions.
+permission overrides. On private grains, direct grants and saved owner-issued
+links can jointly satisfy an account requirement. A saved link contributes only
+the permissions allowed by the recipient grant and every ancestor.
+
+For all three paths, Rust checks admin membership and follows non-grain
+`tokenValid` dependencies, including their parents and nested dependencies,
+in the same Mongo snapshot. A failed condition on one recipient grant leaves
+independent grants available. Nested `permissionsHeld` conditions on those
+grants, expiring grants, and dependencies on grain tokens use Meteor.
 Previewing preserves unused-link expiration.
 Recipient-issued links and other membrane requirements use Meteor’s permission evaluator.
 For anonymous opens of these owner-issued links, Rust checks the link chain and
