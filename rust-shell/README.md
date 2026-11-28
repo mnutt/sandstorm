@@ -648,14 +648,15 @@ permission overrides. On private grains, direct grants and saved owner-issued
 links can jointly satisfy an account requirement. A saved link contributes only
 the permissions allowed by the recipient grant and every ancestor.
 
-For all three paths, Rust checks admin membership and follows non-grain
-`tokenValid` dependencies, including their parents and nested dependencies,
+For all three paths, Rust checks admin membership and follows
+`tokenValid` dependencies on non-grain tokens and non-expiring grain grants, including their parents and nested dependencies,
 in the same Mongo snapshot. A failed condition on one recipient grant leaves
 independent grants available. Nested `permissionsHeld` conditions can reference accounts
 or webkeys on other grains. Rust checks each prerequisite in the same snapshot
 and counts a conditional grant only once its prerequisites have an independent
-proof. Circular requirements alone confer no access. Expiring grants and
-`tokenValid` dependencies on grain tokens still use Meteor.
+proof. Circular requirements alone confer no access. Token validity and grain
+permissions are checked independently when the same token serves both roles.
+Expiring permission grants and object-capability dependencies still use Meteor.
 Previewing preserves unused-link expiration.
 For a recipient-issued link, Rust proves the issuing account still has basic
 access, using the same account-grant evaluator. The session uses the sharer’s
