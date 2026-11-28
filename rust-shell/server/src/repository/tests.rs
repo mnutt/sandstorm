@@ -792,6 +792,90 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .update_one(required_grain.clone(), doc! {"$set":{"userId":"bob"}})
         .await
         .unwrap();
+    tokens.insert_many([
+        doc! {"_id":"rights-root","grainId":"permission-source","accountId":"bob","owner":{"webkey":null},"forSharing":true,
+              "roleAssignment":{"roleId":0}},
+        doc! {"_id":"rights-child","parentToken":"rights-root","grainId":"permission-source","accountId":"bob","owner":{"webkey":null},"forSharing":true,
+              "roleAssignment":{"allAccess":null}},
+    ]).await.unwrap();
+    grains
+        .update_one(
+            required_grain.clone(),
+            doc! {"$set":{"cachedViewInfo.roles":[{"default":true,"permissions":[true,false]}]}},
+        )
+        .await
+        .unwrap();
+    let held =
+        doc! {"grainId":"permission-source","tokenId":"rights-child","permissions":[false,true]};
+    tokens
+        .update_one(
+            doc! {"_id":"nested-token"},
+            doc! {"$push":{"requirements":{"permissionsHeld":held}}},
+        )
+        .await
+        .unwrap();
+    let rights_root = doc! {"_id":"rights-root"};
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$set":{"roleAssignment.addPermissionSet":[false,true]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            doc! {"_id":"rights-child"},
+            doc! {"$set":{"roleAssignment.removePermissionSet":[false,true]}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            doc! {"_id":"nested-token"},
+            doc! {"$set":{"requirements.1.permissionsHeld.permissions":[]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$set":{"requirements":[{"userIsAdmin":"share-admin-a"}]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    tokens
+        .update_one(
+            rights_root,
+            doc! {"$unset":{"requirements":1},"$set":{"revoked":true}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            doc! {"_id":"nested-token"},
+            doc! {"$pull":{"requirements":{"permissionsHeld":{"$exists":true}}}},
+        )
+        .await
+        .unwrap();
+    tokens
+        .delete_many(doc! {"_id":{"$in":["rights-child","rights-root"]}})
+        .await
+        .unwrap();
     for change in [
         doc! {"suspended":true},
         doc! {"trashed":now},

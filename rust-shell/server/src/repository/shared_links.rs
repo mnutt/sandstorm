@@ -1,5 +1,7 @@
 //! Shared-link inspection is read-only. Opening a session independently checks
 //! the webkey and proves its permissions in the gateway.
+mod permissions;
+
 use super::{
     account_settings::credential_ids,
     presentation::{at, truth},
@@ -41,6 +43,7 @@ fn link_hash(webkey: &str) -> Result<String, Error> {
 #[derive(Default)]
 struct LinkRequirements {
     admins: HashSet<String>,
+    token_bits: HashMap<(String, String), HashSet<usize>>,
     // An owner holds every permission defined by the app. To check several
     // masks for the same account and grain we only need the highest set bit.
     owner_widths: HashMap<(String, String), usize>,
@@ -64,7 +67,7 @@ impl LinkRequirements {
                     "tokenValid" => {
                         dependencies.push(value.as_str().filter(|id| !id.is_empty())?.to_owned())
                     }
-                    "permissionsHeld" => self.record_owner_requirement(value.as_document()?)?,
+                    "permissionsHeld" => self.record_permissions_held(value.as_document()?)?,
                     _ => return None,
                 }
             }
@@ -72,31 +75,41 @@ impl LinkRequirements {
         Some(dependencies)
     }
 
-    fn record_owner_requirement(&mut self, held: &Document) -> Option<()> {
-        if held
-            .keys()
-            .any(|k| !matches!(k.as_str(), "grainId" | "accountId" | "permissions"))
-        {
+    fn record_permissions_held(&mut self, held: &Document) -> Option<()> {
+        if held.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "grainId" | "accountId" | "tokenId" | "permissions"
+            )
+        }) {
             return None;
         }
-        let grain = held.get_str("grainId").ok()?;
-        let account = held.get_str("accountId").ok()?;
-        if grain.is_empty() || account.is_empty() {
-            return None;
-        }
-        let mut width = 0;
+        let grain = held.get_str("grainId").ok().filter(|id| !id.is_empty())?;
+        let mut bits = Vec::new();
         if let Some(mask) = held.get("permissions") {
             for (index, bit) in mask.as_array()?.iter().enumerate() {
                 if bit.as_bool()? {
-                    width = index + 1;
+                    bits.push(index);
                 }
             }
         }
-        let needed = self
-            .owner_widths
-            .entry((grain.to_owned(), account.to_owned()))
-            .or_default();
-        *needed = (*needed).max(width);
+        match (held.get("accountId"), held.get("tokenId")) {
+            (Some(Bson::String(id)), None) if !id.is_empty() => {
+                let width = bits.last().map_or(0, |bit| bit + 1);
+                let needed = self
+                    .owner_widths
+                    .entry((grain.to_owned(), id.clone()))
+                    .or_default();
+                *needed = (*needed).max(width);
+            }
+            (None, Some(Bson::String(id))) if !id.is_empty() => {
+                self.token_bits
+                    .entry((grain.to_owned(), id.clone()))
+                    .or_default()
+                    .extend(bits);
+            }
+            _ => return None,
+        }
         Some(())
     }
 }
@@ -113,7 +126,7 @@ impl Repository {
             .projection(doc! {
                 "grainId":1, "accountId":1, "owner":1, "forSharing":1, "revoked":1,
                 "trashed":1, "suspended":1, "objectId":1, "frontendRef":1, "parentToken":1,
-                "requirements":1, "expires":1, "expiresIfUnused":1
+                "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
             })
             .session(snapshot)
             .await
@@ -196,14 +209,13 @@ impl Repository {
             .map(|link| (link.title, link.guests_allowed)))
     }
 
-    async fn owner_link(
+    async fn read_link_chain(
         &self,
         snapshot: &mut mongodb::ClientSession,
         hash: &str,
-    ) -> Result<Option<OwnerLink>, Error> {
+        mut accept: impl FnMut(&Document) -> Result<bool, Error>,
+    ) -> Result<Option<(String, String)>, Error> {
         let mut seen = HashSet::new();
-        let mut requirements = LinkRequirements::default();
-        let mut dependencies = Vec::new();
         let mut id = hash.to_owned();
         let mut token = self.sharing_token(snapshot, &id).await?;
         let grain_id = token
@@ -215,19 +227,11 @@ impl Repository {
             if !seen.insert(id) || token.get_str("grainId").ok() != Some(grain_id.as_str()) {
                 return Err(Error::SharedLinkUnavailable);
             }
-            let now = DateTime::now();
-            let unexpired = |key| match token.get(key) {
-                None | Some(Bson::Null) => true,
-                Some(Bson::DateTime(expiry)) => *expiry > now,
-                _ => false,
-            };
             if truth(token.get("revoked"))
                 || truth(token.get("suspended"))
                 || token.contains_key("trashed")
                 || token.contains_key("objectId")
                 || truth(token.get("frontendRef"))
-                || !unexpired("expires")
-                || !unexpired("expiresIfUnused")
             {
                 return Err(Error::SharedLinkUnavailable);
             }
@@ -237,10 +241,9 @@ impl Repository {
             {
                 return Ok(None);
             }
-            let Some(required_tokens) = requirements.token_dependencies(&token) else {
+            if !accept(&token)? {
                 return Ok(None);
-            };
-            dependencies.extend(required_tokens);
+            }
             match token.get("parentToken") {
                 None => break,
                 Some(Bson::String(parent)) if !parent.is_empty() => id = parent.clone(),
@@ -248,6 +251,37 @@ impl Repository {
             }
             token = self.sharing_token(snapshot, &id).await?;
         }
+        Ok(Some((grain_id, sharer)))
+    }
+
+    async fn owner_link(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        hash: &str,
+    ) -> Result<Option<OwnerLink>, Error> {
+        let mut requirements = LinkRequirements::default();
+        let mut dependencies = Vec::new();
+        let chain = self
+            .read_link_chain(snapshot, hash, |token| {
+                let now = DateTime::now();
+                let unexpired = |key| match token.get(key) {
+                    None | Some(Bson::Null) => true,
+                    Some(Bson::DateTime(expiry)) => *expiry > now,
+                    _ => false,
+                };
+                if !unexpired("expires") || !unexpired("expiresIfUnused") {
+                    return Err(Error::SharedLinkUnavailable);
+                }
+                let Some(tokens) = requirements.token_dependencies(token) else {
+                    return Ok(false);
+                };
+                dependencies.extend(tokens);
+                Ok(true)
+            })
+            .await?;
+        let Some((grain_id, sharer)) = chain else {
+            return Ok(None);
+        };
         let grain = self
             .db
             .collection::<Document>("grains")
@@ -273,6 +307,14 @@ impl Repository {
             .await?
         {
             return Ok(None);
+        }
+        for ((grain, token), bits) in requirements.token_bits {
+            if !self
+                .check_link_permissions(snapshot, &grain, &token, &bits)
+                .await?
+            {
+                return Ok(None);
+            }
         }
         for ((grain_id, account), width) in requirements.owner_widths {
             let grain = self.db.collection::<Document>("grains")
