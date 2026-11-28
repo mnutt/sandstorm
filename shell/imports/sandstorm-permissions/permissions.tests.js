@@ -407,6 +407,22 @@ describe("permissions", function() {
     chai.assert.isOk(webkey.mayOpenGrain());
   });
 
+  it("requires grain access when permissionsHeld omits the permission mask", async function () {
+    const owner = await Account.create(globalDb, false);
+    const visitor = await Account.create(globalDb, false);
+    const shared = await Grain.create(globalDb, owner, commonViewInfo);
+    const source = await Grain.create(globalDb, owner, commonViewInfo);
+    const link = await owner.shareToWebkey(shared, { roleId: 1 }, [
+      { permissionsHeld: { grainId: source.id, accountId: visitor.id } },
+    ]);
+    const vertex = { token: { _id: link.hashedToken, grainId: shared.id } };
+    chai.assert.isNull(link.grainPermissions());
+    await owner.shareToAccount(source, visitor, { roleId: 3 }); // Access with zero app permissions.
+    chai.assert.deepEqual(link.grainPermissions(), [true, false, false]);
+    const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, shared.viewInfo);
+    chai.assert.deepEqual(result.permissions, [true, false, false]);
+  });
+
   it("membrane requirements sequence", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);

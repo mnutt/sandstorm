@@ -1130,7 +1130,7 @@ class Context {
               if (requirement.permissionsHeld) {
                 const held = requirement.permissionsHeld;
                 const reqVertexId = held.accountId ? "i:" + held.accountId : "t:" + held.tokenId;
-                forEachPermission(requirement.permissionsHeld.permissions, (permissionId) => {
+                forEachPermission(held.permissions || [], (permissionId) => {
                   pushVertex(requirement.permissionsHeld.grainId, reqVertexId, permissionId);
                 });
               } else if (requirement.tokenValid) {
