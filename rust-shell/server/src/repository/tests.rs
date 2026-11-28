@@ -822,8 +822,26 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .unwrap(),
         SharedRenewal::RequiresBridge
     );
+    tokens.update_one(doc! {"_id":"nested-token"}, doc! {"$set":{"accountId":"alice","owner":{"webkey":null},"forSharing":true,"parentToken":"valid-grain-root"}}).await.unwrap();
+    tokens.insert_one(doc! {"_id":"valid-grain-root","accountId":"alice","grainId":"owned","owner":{"webkey":null},"forSharing":true}).await.unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [doc! {"revoked":true}, doc! {"parentToken":"nested-token"}] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"valid-grain-root"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            renew_gated().await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        tokens
+            .replace_one(doc! {"_id":"valid-grain-root"}, previous)
+            .await
+            .unwrap();
+    }
     tokens
-        .delete_many(doc! {"_id":{"$in":["another-token","nested-token","dependency-root"]}})
+        .delete_many(doc! {"_id":{"$in":["another-token","nested-token","dependency-root","valid-grain-root"]}})
         .await
         .unwrap();
     guest_repo

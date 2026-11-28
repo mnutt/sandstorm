@@ -807,6 +807,27 @@ describe("permissions", function() {
     }
   });
 
+  it("proves a grain token’s validity separately from its permissions", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const parent = await owner.shareToWebkey(grain, { roleId: 1 });
+    const child = await parent.shareToWebkey({ allAccess: null });
+    const checkBoth = async (permissions, expected) => {
+      const link = await owner.shareToWebkey(grain, { allAccess: null }, [
+        { tokenValid: child.hashedToken },
+        { permissionsHeld: { grainId: grain.id, tokenId: child.hashedToken, permissions } },
+      ]);
+      const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo);
+      chai.assert.deepEqual(result.permissions, expected);
+    };
+    await checkBoth([true], [true, true, true]);
+    await checkBoth([false, true], null);
+    await globalDb.collections.apiTokens.updateAsync(parent.hashedToken, { $set: { revoked: true } });
+    await checkBoth([true], null);
+  });
+
   it("tokenValid requirements", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);

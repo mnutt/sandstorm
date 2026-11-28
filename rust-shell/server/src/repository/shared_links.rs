@@ -181,8 +181,19 @@ impl Repository {
             if truth(token.get("revoked")) || truth(token.get("suspended")) {
                 return Err(Error::SharedLinkUnavailable);
             }
-            // Grain tokens can also be vertices in the UiView permission graph.
-            if token.contains_key("grainId") || token.contains_key("objectId") {
+            // A validity requirement checks this token and its parents. Using
+            // the same token as a permission grant is a separate proof.
+            if token.contains_key("objectId") {
+                return Ok(false);
+            }
+            if token.contains_key("grainId")
+                && (token.get_str("grainId").map_or(true, str::is_empty)
+                    || token.get_str("accountId").map_or(true, str::is_empty)
+                    || token.contains_key("trashed")
+                    || ["expires", "expiresIfUnused"]
+                        .iter()
+                        .any(|k| !matches!(token.get(*k), None | Some(Bson::Null))))
+            {
                 return Ok(false);
             }
             let Some(children) = requirements.token_dependencies(&token) else {

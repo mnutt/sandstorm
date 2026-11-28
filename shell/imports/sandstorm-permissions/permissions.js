@@ -487,7 +487,7 @@ class Context {
     this.userIsAdminVariables = {};
     // Account ID -> Variable
 
-    this.activeTokens = {};      // TokenId -> ActiveToken
+    this.activeTokens = {};      // Separate grant and validity edges for the same token.
 
     this.setToTrueStack = [];
     // Variables enqueued to be set to true.
@@ -608,7 +608,7 @@ class Context {
     return edges.length > 0;
   }
 
-  registerInterestInRequirements(tokenId, requirements) {
+  registerInterestInRequirements(edgeKey, requirements) {
     // Add all requirements.
     let numUnmetRequirements = 0;
     if (requirements) {
@@ -626,7 +626,7 @@ class Context {
               // numUnmetRequirements to indicate how many notifications we need to get before we
               // know all requirements are satisfied.
               numUnmetRequirements += 1;
-              variable.requirementDependents.push(tokenId);
+              variable.requirementDependents.push(edgeKey);
             }
           });
         } else if (requirement.userIsAdmin) {
@@ -634,14 +634,14 @@ class Context {
           const variable = this.getUserIsAdminVariable(accountId);
           if (!variable.value) {
             numUnmetRequirements += 1;
-            variable.requirementDependents.push(tokenId);
+            variable.requirementDependents.push(edgeKey);
           }
         } else if (requirement.tokenValid) {
           const reqTokenId = requirement.tokenValid;
           const variable = this.getVariable("tokenValid", "t:" + reqTokenId, "canAccess");
           if (!variable.value) {
             numUnmetRequirements += 1;
-            variable.requirementDependents.push(tokenId);
+            variable.requirementDependents.push(edgeKey);
           }
         } else {
           throw new Error("unknown kind of requirement: " + JSON.stringify(requirement));
@@ -659,7 +659,8 @@ class Context {
     // onto `setToTrueStack`.
 
     check(tokenId, String);
-    if (tokenId in this.activeTokens) {
+    const key = "grant:" + tokenId;
+    if (key in this.activeTokens) {
       return false;
     }
 
@@ -671,7 +672,7 @@ class Context {
     const sharerId = token.parentToken ? "t:" + token.parentToken : "i:" + token.accountId;
     const recipientId = vertexIdOfTokenOwner(token);
 
-    const numUnmetRequirements = this.registerInterestInRequirements(tokenId, token.requirements);
+    const numUnmetRequirements = this.registerInterestInRequirements(key, token.requirements);
     const activeToken = new ActiveToken(tokenId, token.requirements, numUnmetRequirements,
                                         tokenPermissions.array, grainId, recipientId);
 
@@ -683,7 +684,7 @@ class Context {
         if (!sharerVariable.value) {
           // Not proven yet that the source has this permission, so add to its direct dependents so
           // that we get notified if that changes.
-          sharerVariable.directDependents.push(tokenId);
+          sharerVariable.directDependents.push(key);
         } else {
           // The source has already been proven.
           activeToken.setReceivesPermission(permissionId, this);
@@ -691,7 +692,7 @@ class Context {
       }
     });
 
-    this.activeTokens[tokenId] = activeToken;
+    this.activeTokens[key] = activeToken;
 
     return true;
   }
@@ -701,7 +702,8 @@ class Context {
     // Such tokens require some special handling to fit into our computation.
 
     check(tokenId, String);
-    if (tokenId in this.activeTokens) {
+    const key = "valid:" + tokenId;
+    if (key in this.activeTokens) {
       return false;
     }
 
@@ -710,7 +712,7 @@ class Context {
       return false;
     }
 
-    const numUnmetRequirements = this.registerInterestInRequirements(tokenId, token.requirements);
+    const numUnmetRequirements = this.registerInterestInRequirements(key, token.requirements);
     const activeToken = new ActiveToken(tokenId, token.requirements, numUnmetRequirements, [],
                                         "tokenValid", "t:" + tokenId);
 
@@ -726,11 +728,11 @@ class Context {
       } else {
         // Not proven yet that the source has this permission, so add to its direct dependents so
         // that we get notified if that changes.
-        sharerVariable.directDependents.push(tokenId);
+        sharerVariable.directDependents.push(key);
       }
     }
 
-    this.activeTokens[tokenId] = activeToken;
+    this.activeTokens[key] = activeToken;
 
     return true;
   }
@@ -771,8 +773,8 @@ class Context {
     if (variable.value) return false;
 
     variable.value = true;
-    variable.requirementDependents.forEach(tokenId => {
-      this.activeTokens[tokenId].decrementRequirements(this);
+    variable.requirementDependents.forEach(edgeKey => {
+      this.activeTokens[edgeKey].decrementRequirements(this);
     });
     return variable.requirementDependents.length > 0;
   }
@@ -830,18 +832,18 @@ class Context {
       // For each edge (token) whose source is this vertex, mark that the input permission is
       // fulfilled.
       variable.responsibleTokenId = current.responsibleTokenId;
-      variable.directDependents.forEach((tokenId) => {
+      variable.directDependents.forEach((edgeKey) => {
         // We know this permission must be met now. We also know that the permission was not met
         // for this token previously becaues a token has exactly one source vertex for each
         // permission, and we're processing that vertex now.
 
-        this.activeTokens[tokenId].setReceivesPermission(current.permissionId, this);
+        this.activeTokens[edgeKey].setReceivesPermission(current.permissionId, this);
       });
 
       // For each token that has a requirement on this vertex, mark that one of its requirements
       // has ben fulfilled.
-      variable.requirementDependents.forEach((tokenId) => {
-        this.activeTokens[tokenId].decrementRequirements(this);
+      variable.requirementDependents.forEach((edgeKey) => {
+        this.activeTokens[edgeKey].decrementRequirements(this);
       });
     }
 
@@ -905,7 +907,9 @@ class Context {
       } else if (req.tokenValid) {
         // Active the token and all of its transitive parents.
         let currentTokenId = req.tokenValid;
-        for(;;) {
+        const seen = new Set();
+        while (!seen.has(currentTokenId)) {
+          seen.add(currentTokenId);
           let currentToken = this.tokensById[currentTokenId];
           if (!currentToken && db) {
             currentToken = db.collections.apiTokens.find({
@@ -915,7 +919,7 @@ class Context {
             }, {
               limit: 1,
             }).fetch()[0];
-            this.tokensById[currentTokenId] = currentToken;
+            if (currentToken) this.addToken(currentToken);
           }
 
           if (!currentToken) {
@@ -974,7 +978,9 @@ class Context {
         }
       } else if (req.tokenValid) {
         let currentTokenId = req.tokenValid;
-        for (;;) {
+        const seen = new Set();
+        while (!seen.has(currentTokenId)) {
+          seen.add(currentTokenId);
           let currentToken = this.tokensById[currentTokenId];
           if (!currentToken && db) {
             currentToken = await db.collections.apiTokens.findOneAsync({
@@ -982,7 +988,7 @@ class Context {
               revoked: { $ne: true },
               suspended: { $ne: true },
             });
-            this.tokensById[currentTokenId] = currentToken;
+            if (currentToken) this.addToken(currentToken);
           }
 
           if (!currentToken) {
@@ -1118,8 +1124,8 @@ class Context {
       if (tokenId) {
         const token = this.tokensById[tokenId];
 
-        if (token.grainId && !token.objectId) {
-          let sharerId = token.parentToken ? "t:" + token.parentToken : "i:" + token.accountId;
+        if (current.grainId !== "tokenValid") {
+          const sharerId = token.parentToken ? "t:" + token.parentToken : "i:" + token.accountId;
           pushVertex(token.grainId, sharerId, current.permissionId);
         } else if (token.parentToken) {
           pushVertex("tokenValid", "t:" + token.parentToken, "canAccess");
