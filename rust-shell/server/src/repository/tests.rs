@@ -691,12 +691,24 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(
         repo.inspect_shared_link(&secret).await.unwrap(),
-        Some(preview)
+        Some(preview.clone())
     );
     let root = doc! {"_id":"preview-root"};
+    tokens
+        .update_one(
+            root.clone(),
+            doc! {"$set":{"owner":{"grain":{"grainId":"holder"}}}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.inspect_shared_link(&secret).await.unwrap(),
+        Some(preview)
+    );
     for owner in [
         doc! {"user":{"accountId":"alice"}},
-        doc! {"grain":{"grainId":"owned"}},
+        doc! {"grain":{"grainId":""}},
+        doc! {"grain":{"grainId":"holder"},"user":{"accountId":"alice"}},
         doc! {"webkey":null,"user":{"accountId":"alice"}},
     ] {
         tokens
@@ -709,24 +721,26 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .update_one(root.clone(), doc! {"$unset":{"owner":1}})
         .await
         .unwrap();
-    let previous = tokens
-        .find_one_and_update(
-            link.clone(),
-            doc! {"$set":{"owner":{"user":{"accountId":"alice"}}}},
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        repo.inspect_shared_link(&secret).await,
-        Err(Error::SharedLinkUnavailable)
-    ));
-    assert!(matches!(
-        repo.issue_shared_session(&secret, &scope, &session.origin, None)
-            .await,
-        Err(Error::SharedLinkUnavailable)
-    ));
-    tokens.replace_one(link.clone(), previous).await.unwrap();
+    for owner in [
+        doc! {"user":{"accountId":"alice"}},
+        doc! {"grain":{"grainId":"holder"}},
+    ] {
+        let previous = tokens
+            .find_one_and_update(link.clone(), doc! {"$set":{"owner":owner}})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            repo.inspect_shared_link(&secret).await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        assert!(matches!(
+            repo.issue_shared_session(&secret, &scope, &session.origin, None)
+                .await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        tokens.replace_one(link.clone(), previous).await.unwrap();
+    }
     for admin in ["share-admin-a", "share-admin-b"] {
         users
             .insert_one(doc! {"_id":admin,"isAdmin":true})
@@ -1615,7 +1629,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
     let mut saved_root = ancestor.clone();
     saved_root.extend(doc! {"_id":"saved-root","expiresIfUnused":future,"requirements":[{"tokenValid":"grant-parent"}]});
     let mut saved_parent = ancestor;
-    saved_parent.extend(doc! {"_id":"saved-parent","parentToken":"saved-root"});
+    saved_parent.extend(doc! {"_id":"saved-parent","parentToken":"saved-root","owner":{"grain":{"grainId":"holder"}}});
     tokens
         .insert_many([saved_parent, saved_root])
         .await

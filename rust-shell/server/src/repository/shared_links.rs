@@ -39,6 +39,18 @@ fn is_bearer_token(token: &Document) -> bool {
     }
 }
 
+// A grain-owned UiView receives permissions at its token vertex. Its owner
+// can save or delegate it, but only a bearer token may be presented by URL.
+fn is_token_vertex(token: &Document) -> bool {
+    is_bearer_token(token)
+        || token.get_document("owner").is_ok_and(|owner| {
+            owner.len() == 1
+                && at(owner, "grain.grainId")
+                    .and_then(Bson::as_str)
+                    .is_some_and(|id| !id.is_empty())
+        })
+}
+
 fn check_token_expiration(token: &Document) -> Result<(), Error> {
     let now = DateTime::now();
     for field in ["expires", "expiresIfUnused"] {
@@ -291,7 +303,7 @@ impl Repository {
             {
                 return Err(Error::SharedLinkUnavailable);
             }
-            if !is_bearer_token(&token) || token.get_str("accountId").ok() != Some(sharer.as_str())
+            if !is_token_vertex(&token) || token.get_str("accountId").ok() != Some(sharer.as_str())
             {
                 return Ok(None);
             }
