@@ -320,6 +320,7 @@ class GatewayRouterImpl {
   openUiSession(sessionId, params) {
     if (sessionId.startsWith("ro-")) throw new Meteor.Error(403, "Native grain session required.");
     const observer = new PermissionsObserver();
+    let parentOrigin = process.env.ROOT_URL;
     return inMeteor(async () => {
       // We need to know both when this session appears and when it disappears.
       const session = await new Promise((resolve, reject) => {
@@ -364,6 +365,7 @@ class GatewayRouterImpl {
         observer.whenRevoked(() => Meteor.clearTimeout(task));
       });
 
+      parentOrigin = session.parentOrigin || process.env.ROOT_URL;
       if (session.rustSharedScope && !(session.rustShellLeaseExpires > Date.now())) {
         throw new Meteor.Error(403, "Shared session ended.");
       }
@@ -434,12 +436,12 @@ class GatewayRouterImpl {
             hasLoaded = true;
           }
         },
-        parentOrigin: session.parentOrigin || process.env.ROOT_URL
+        parentOrigin,
       };
     }).catch(err => {
       observer.invalidate();
-      if ((err instanceof Meteor.Error) && (typeof err.error === "string")) {
-        let fields = { denied: err.error };
+      if (err instanceof Meteor.Error && (typeof err.error === "string" || err.error === 403)) {
+        const fields = { denied: err.error === 403 ? "access-denied" : err.error };
         if (err.missingPackageId) {
           fields.missingPackageId = err.missingPackageId;
         }
@@ -449,7 +451,7 @@ class GatewayRouterImpl {
         return {
           session: makeErrorSession(err),
           loadingIndicator: { close() {} },
-          parentOrigin: process.env.ROOT_URL,
+          parentOrigin,
         };
       } else {
         globalDb.collections.sessions.updateAsync(
