@@ -205,6 +205,23 @@ impl SharedShell {
             let _ = self.call("closeSharedGrain", json!({})).await;
         }
     }
+    async fn renew(&self) -> Result<(), crate::application_error::Error> {
+        let input = match (self.repository.as_ref(), self.session_row.get()) {
+            (Some(repo), Some(row)) if row.native_guest => {
+                if repo
+                    .try_renew_guest_session(&row.id, &self.key, &row.webkey_hash)
+                    .await?
+                {
+                    return Ok(());
+                }
+                json!({"guestSession":row.id})
+            }
+            _ => json!({}),
+        };
+        self.call("keepSharedGrain", input).await?;
+        Ok(())
+    }
+
     pub async fn maintain(&self) {
         let started = std::time::Instant::now();
         loop {
@@ -214,14 +231,8 @@ impl SharedShell {
             {
                 return;
             }
-            if self.active.get() {
-                let input = match self.session_row.get() {
-                    Some(row) if row.native_guest => json!({"guestSession":row.id}),
-                    _ => json!({}),
-                };
-                if self.call("keepSharedGrain", input).await.is_err() {
-                    return;
-                }
+            if self.active.get() && self.renew().await.is_err() {
+                return;
             }
         }
     }

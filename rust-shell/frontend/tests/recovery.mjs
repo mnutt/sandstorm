@@ -1472,26 +1472,24 @@ async function coldOwnerOpen(directory, page, grainId) {
     // Issuance and identity choice are native. The gateway opens the
     // application after Meteor resumes and independently authorizes the webkey.
     process.kill(meteor, 'SIGSTOP');
-    let guestSessionId;
-    let issuedTimestamp;
     try {
       await viewer.goto(shareUrl);
       const iframe = viewer.locator('.frame-stage iframe');
       await expect(iframe).toBeAttached();
-      guestSessionId = new URL(await iframe.getAttribute('src')).searchParams.get('sessionid');
+      const guestSessionId = new URL(await iframe.getAttribute('src')).searchParams.get('sessionid');
       assert.ok(guestSessionId);
-      const row = await mongoValue(directory, `(() => {const row = db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}},{timestamp:1,userId:1,identityId:1,hashedToken:1,rustGuestScope:1}); return {...row, timestamp:Number(row.timestamp)};})()`);
+      const row = await mongoValue(directory, `(() => {const row = db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}},{rustShellLeaseExpires:1,userId:1,identityId:1,hashedToken:1,rustGuestScope:1}); return {...row, expires:Number(row.rustShellLeaseExpires)};})()`);
       assert.equal(row.userId, undefined);
       assert.equal(row.identityId, undefined);
       assert.match(row.rustGuestScope, /^[0-9a-f]{64}$/);
       assert.equal(row.hashedToken, createHash('sha256').update(new URL(shareUrl).pathname.split('/')[2]).digest('base64'));
-      issuedTimestamp = row.timestamp;
+      await expect.poll(() => mongoValue(directory, `Number(db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}})?.rustShellLeaseExpires)`),
+        {timeout:20000, intervals:[1000]}).toBeGreaterThan(row.expires);
     } finally {
       process.kill(meteor, 'SIGCONT');
     }
     await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
-    await expect.poll(() => mongoValue(directory, `Number(db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}})?.timestamp)`),
-      {timeout:20000, intervals:[1000]}).toBeGreaterThan(issuedTimestamp);
+
     const guestFrame = viewer.frames().find(f => f !== viewer.mainFrame() && f.url().startsWith('https://ui-'));
     const appOrigin = new URL(guestFrame.url()).origin;
     await page.goto(origin + '/grain/' + grainId);
