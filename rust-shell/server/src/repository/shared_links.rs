@@ -216,9 +216,9 @@ impl Repository {
             None
         };
         let update = if visitor.is_some() {
-            doc! {"$max":{"timestamp":millis},"$set":{"rustShellLeaseExpires":expires}}
+            doc! {"$max":{"timestamp":millis},"$set":{"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}}
         } else {
-            doc! {"$max":{"timestamp":millis,"rustShellLeaseExpires":expires}}
+            doc! {"$max":{"timestamp":millis,"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}}
         };
         let renewed = self
             .db
@@ -370,13 +370,14 @@ impl Repository {
             .session(&mut *tx)
             .await
             .map_err(storage_error("shared_links.icon"))?;
+        let expires = visitor.map_or(now + 45000, |(account, _)| account.expires.min(now + 45000));
         let mut row = doc! {
             "_id":&id,"grainId":&link.grain_id,"hashedToken":hash,"sharersTitle":&link.title,
             "hostId":&host[..32],"tabId":&tab[..32],"timestamp":now,"hasLoaded":false,"parentOrigin":parent_origin,
-            "rustShellSession":true,"rustSharedScope":scope,"rustShellLeaseExpires":now+45000,
+            "rustShellSession":true,"rustSharedScope":scope,"rustShellLeaseExpires":expires,
+            "rustNativeExpiresAt":DateTime::from_millis(expires),
         };
         if let Some((account, login)) = visitor {
-            row.insert("rustShellLeaseExpires", account.expires.min(now + 45000));
             row.insert("userId", &account.account_id);
             row.insert(
                 "identityId",

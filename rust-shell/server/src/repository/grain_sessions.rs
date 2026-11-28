@@ -67,7 +67,7 @@ impl Repository {
                 "hostId":&host[..32], "tabId":&tab[..32], "parentOrigin":parent_origin,
                 "rustOwnerLogin":hash(token), "timestamp":now.timestamp_millis(), "hasLoaded":false, "rustShellSession":true,
                 "rustShellLeaseExpires": now.timestamp_millis() + 45_000,
-                "rustOwnerExpiresAt":DateTime::from_millis(now.timestamp_millis()+45_000),
+                "rustNativeExpiresAt":DateTime::from_millis(now.timestamp_millis()+45_000),
             }).session(&mut *tx).await.map_err(storage_error("grain_sessions.insert"))?;
             let package = self.db.collection::<Document>("packages")
                 .find_one(doc! {"_id": string(&grain,"packageId")})
@@ -120,7 +120,7 @@ impl Repository {
             .update_one(
                 doc! {"_id":id,"grainId":grain,"userId":account.account_id,"rustShellSession":true,
                 "denied":{"$exists":false},"rustShellLeaseExpires":{"$gt":now}},
-                doc! {"$set":{"timestamp":now,"rustShellLeaseExpires":now+45_000,"rustOwnerExpiresAt":DateTime::from_millis(now+45_000)}},
+                doc! {"$set":{"timestamp":now,"rustShellLeaseExpires":now+45_000,"rustNativeExpiresAt":DateTime::from_millis(now+45_000)}},
             )
             .await
             .map_err(storage_error("grain_sessions.renew"))?;
@@ -175,10 +175,10 @@ impl Repository {
         Ok(())
     }
 
-    pub async fn end_previous_owner_sessions(&self) -> Result<(), Error> {
+    pub async fn end_previous_native_sessions(&self) -> Result<(), Error> {
         self.db
             .collection::<Document>("sessions")
-            .delete_many(doc! {"rustOwnerLogin":{"$exists":true}})
+            .delete_many(doc! {"rustNativeExpiresAt":{"$exists":true}})
             .await
             .map_err(storage_error("grain_sessions.reset"))?;
         Ok(())

@@ -586,6 +586,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        renewed
+            .get_datetime("rustNativeExpiresAt")
+            .unwrap()
+            .timestamp_millis(),
+        renewed.get_i64("rustShellLeaseExpires").unwrap()
+    );
     let used = renewed.get_i64("timestamp").unwrap();
     assert_eq!(
         renewed.get_i64("rustShellLeaseExpires").unwrap(),
@@ -651,6 +658,11 @@ async fn native_reads_and_session_revocation_without_meteor() {
     guest_repo
         .discard_shared_session(&guest.lease, &token_hash(&secret))
         .await
+        .unwrap();
+    let stale_shared = repo
+        .issue_shared_session(&secret, &scope, &session.origin, None)
+        .await
+        .unwrap()
         .unwrap();
     let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 60000);
     tokens
@@ -844,7 +856,23 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .delete_one(doc! {"_id":"sharing-recipient"})
         .await
         .unwrap();
-    repo.discard_owner_session(&issued).await.unwrap();
+    // A new Rust process owns neither the previous owner nor shared capabilities.
+    sessions
+        .insert_one(doc! {"_id":"bridge-session","rustShellSession":true})
+        .await
+        .unwrap();
+    repo.end_previous_native_sessions().await.unwrap();
+    for id in [&issued, &stale_shared.lease] {
+        assert!(sessions.find_one(doc! {"_id":id}).await.unwrap().is_none());
+    }
+    assert_eq!(
+        sessions
+            .delete_one(doc! {"_id":"bridge-session"})
+            .await
+            .unwrap()
+            .deleted_count,
+        1
+    );
     assert!(matches!(
         repo.create_owner_share(&cookie, &issued, "closed", "all")
             .await,

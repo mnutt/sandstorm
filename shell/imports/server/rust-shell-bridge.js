@@ -276,11 +276,10 @@ Meteor.methods({
 Meteor.startup(async () => {
   const socket = process.env.RUST_SHELL_BRIDGE_SOCKET;
   if (!socket) return;
-  // Linked logins survive; process-owned UI leases do not. Reconnect never
-  // silently reopens a grain or replays a Powerbox operation.
+  // Only bridge-issued leases lose their in-memory handles on a Meteor restart.
   await linkedSessions.rawCollection().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   await rustShellBridge.pruneSessions();
-  await globalDb.collections.sessions.removeAsync({ rustShellSession: true, rustOwnerLogin: { $exists: false } });
+  await globalDb.collections.sessions.removeAsync({ rustShellSession: true, rustNativeExpiresAt: { $exists: false } });
   Meteor.setInterval(() => (async () => {
     await rustShellBridge.pruneSessions();
     await rustShellBridge.sweepGrains();
