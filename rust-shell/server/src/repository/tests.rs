@@ -770,6 +770,58 @@ async fn native_reads_and_session_revocation_without_meteor() {
     let renew_gated =
         || guest_repo.try_renew_shared_session(&gated.lease, &scope, &gated_hash, None);
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    let required_grain = doc! {"_id":"permission-source"};
+    let grains = collection("grains");
+    grains
+        .insert_one(
+            doc! {"_id":"permission-source","userId":"bob","private":true,
+            "cachedViewInfo":{"permissions":[{"name":"read"},{"name":"write"}]}},
+        )
+        .await
+        .unwrap();
+    tokens.update_one(doc! {"_id":"dependency-root"}, doc! {"$push":{"requirements":{
+        "permissionsHeld":{"grainId":"permission-source","accountId":"bob","permissions":[false,true,false]}
+    }}}).await.unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    grains
+        .update_one(required_grain.clone(), doc! {"$set":{"userId":"carol"}})
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    grains
+        .update_one(required_grain.clone(), doc! {"$set":{"userId":"bob"}})
+        .await
+        .unwrap();
+    for change in [
+        doc! {"suspended":true},
+        doc! {"trashed":now},
+        doc! {"cachedViewInfo.permissions":[{"name":"read"}]},
+    ] {
+        grains
+            .update_one(required_grain.clone(), doc! {"$set":&change})
+            .await
+            .unwrap();
+        assert!(matches!(
+            renew_gated().await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        grains
+            .update_one(required_grain.clone(), doc! {"$unset":change})
+            .await
+            .unwrap();
+    }
+    grains.delete_one(required_grain).await.unwrap();
+    assert!(matches!(
+        repo.inspect_owner_link(&secret).await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            doc! {"_id":"dependency-root"},
+            doc! {"$pull":{"requirements":{"permissionsHeld":{"$exists":true}}}},
+        )
+        .await
+        .unwrap();
     for change in [
         doc! {"revoked":true},
         doc! {"suspended":true},
