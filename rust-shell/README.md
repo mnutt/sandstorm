@@ -633,8 +633,10 @@ shell, held in component memory until close, and never sent to the embedded app.
 Links point at the Rust shell's existing anonymous/identity-aware shared viewer. The viewer
 can show the identity choice for an owner sharing link or a webkey derived from it while
 Meteor is offline. Rust checks the parent chain, current grain owner, and guest
-policy in one Mongo snapshot. Previewing a link preserves its unused-link expiration. Links issued through a recipient’s account
-and links with membrane requirements still use Meteor’s permission evaluator.
+policy in one Mongo snapshot. If a link or its ancestors require named accounts
+to be server admins, Rust checks every required account in that same snapshot
+on preview, open, and renewal. Previewing preserves unused-link expiration.
+Recipient-issued links and other membrane requirements use Meteor’s permission evaluator.
 For anonymous opens of these owner-issued links, Rust checks the link chain and
 guest policy and inserts a webkey-bound session in one Mongo transaction. The
 gateway independently checks the link before serving app content. Rust renews the anonymous lease and records grain activity after checking the
