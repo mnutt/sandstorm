@@ -638,6 +638,9 @@ to be server admins, Rust checks every required account in that same snapshot
 on preview, open, and renewal. For `tokenValid` requirements on non-grain
 tokens, Rust follows parent tokens and nested requirements in that snapshot.
 Missing, revoked, suspended, or circular dependencies invalidate the link.
+For account-based `permissionsHeld` requirements, Rust can prove access from
+ownership of the referenced grain. Every requested permission must exist in
+that grain’s cached view info. Recipient and token permission proofs use Meteor.
 Previewing preserves unused-link expiration.
 Recipient-issued links and other membrane requirements use Meteor’s permission evaluator.
 For anonymous opens of these owner-issued links, Rust checks the link chain and

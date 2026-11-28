@@ -7,7 +7,7 @@ use super::{
     storage_error, token_hash, Error, Repository,
 };
 use mongodb::bson::{doc, Bson, DateTime, Document};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, PartialEq)]
 pub enum SharedRenewal {
@@ -38,27 +38,67 @@ fn link_hash(webkey: &str) -> Result<String, Error> {
     Ok(token_hash(webkey))
 }
 
-// Unknown requirement shapes are evaluated by the full permission graph.
-fn token_dependencies(token: &Document, admins: &mut HashSet<String>) -> Option<Vec<String>> {
-    let mut dependencies = Vec::new();
-    if let Some(requirements) = token.get("requirements") {
-        for requirement in requirements.as_array()? {
-            let requirement = requirement.as_document()?;
-            let (kind, value) = requirement.iter().next()?;
-            let id = value.as_str()?.to_owned();
-            if requirement.len() != 1 || id.is_empty() {
-                return None;
-            }
-            match kind.as_str() {
-                "userIsAdmin" => {
-                    admins.insert(id);
+#[derive(Default)]
+struct LinkRequirements {
+    admins: HashSet<String>,
+    // An owner holds every permission defined by the app. To check several
+    // masks for the same account and grain we only need the highest set bit.
+    owner_widths: HashMap<(String, String), usize>,
+}
+
+impl LinkRequirements {
+    fn token_dependencies(&mut self, token: &Document) -> Option<Vec<String>> {
+        let mut dependencies = Vec::new();
+        if let Some(requirements) = token.get("requirements") {
+            for requirement in requirements.as_array()? {
+                let requirement = requirement.as_document()?;
+                if requirement.len() != 1 {
+                    return None;
                 }
-                "tokenValid" => dependencies.push(id),
-                _ => return None,
+                let (kind, value) = requirement.iter().next()?;
+                match kind.as_str() {
+                    "userIsAdmin" => {
+                        self.admins
+                            .insert(value.as_str().filter(|id| !id.is_empty())?.to_owned());
+                    }
+                    "tokenValid" => {
+                        dependencies.push(value.as_str().filter(|id| !id.is_empty())?.to_owned())
+                    }
+                    "permissionsHeld" => self.record_owner_requirement(value.as_document()?)?,
+                    _ => return None,
+                }
             }
         }
+        Some(dependencies)
     }
-    Some(dependencies)
+
+    fn record_owner_requirement(&mut self, held: &Document) -> Option<()> {
+        if held
+            .keys()
+            .any(|k| !matches!(k.as_str(), "grainId" | "accountId" | "permissions"))
+        {
+            return None;
+        }
+        let grain = held.get_str("grainId").ok()?;
+        let account = held.get_str("accountId").ok()?;
+        if grain.is_empty() || account.is_empty() {
+            return None;
+        }
+        let mut width = 0;
+        if let Some(mask) = held.get("permissions") {
+            for (index, bit) in mask.as_array()?.iter().enumerate() {
+                if bit.as_bool()? {
+                    width = index + 1;
+                }
+            }
+        }
+        let needed = self
+            .owner_widths
+            .entry((grain.to_owned(), account.to_owned()))
+            .or_default();
+        *needed = (*needed).max(width);
+        Some(())
+    }
 }
 
 impl Repository {
@@ -85,7 +125,7 @@ impl Repository {
         &self,
         snapshot: &mut mongodb::ClientSession,
         dependencies: Vec<String>,
-        admins: &mut HashSet<String>,
+        requirements: &mut LinkRequirements,
     ) -> Result<bool, Error> {
         enum Step {
             Visit(String),
@@ -117,7 +157,7 @@ impl Repository {
             if token.contains_key("grainId") || token.contains_key("objectId") {
                 return Ok(false);
             }
-            let Some(children) = token_dependencies(&token, admins) else {
+            let Some(children) = requirements.token_dependencies(&token) else {
                 return Ok(false);
             };
             pending.push(Step::Finish(id));
@@ -162,7 +202,7 @@ impl Repository {
         hash: &str,
     ) -> Result<Option<OwnerLink>, Error> {
         let mut seen = HashSet::new();
-        let mut required_admins = HashSet::new();
+        let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
         let mut id = hash.to_owned();
         let mut token = self.sharing_token(snapshot, &id).await?;
@@ -197,7 +237,7 @@ impl Repository {
             {
                 return Ok(None);
             }
-            let Some(required_tokens) = token_dependencies(&token, &mut required_admins) else {
+            let Some(required_tokens) = requirements.token_dependencies(&token) else {
                 return Ok(None);
             };
             dependencies.extend(required_tokens);
@@ -229,18 +269,32 @@ impl Repository {
             return Ok(None);
         }
         if !self
-            .check_token_dependencies(snapshot, dependencies, &mut required_admins)
+            .check_token_dependencies(snapshot, dependencies, &mut requirements)
             .await?
         {
             return Ok(None);
         }
-        if !required_admins.is_empty() {
-            let required = required_admins.len() as u64;
+        for ((grain_id, account), width) in requirements.owner_widths {
+            let grain = self.db.collection::<Document>("grains")
+                .find_one(doc! {"_id":grain_id, "trashed":{"$exists":false},"suspended":{"$ne":true}})
+                .projection(doc! {"userId":1,"width":{"$cond":[{"$isArray":"$cachedViewInfo.permissions"},{"$size":"$cachedViewInfo.permissions"},0]}})
+                .session(&mut *snapshot).await.map_err(storage_error("shared_links.permissions_held"))?
+                .ok_or(Error::SharedLinkUnavailable)?;
+            if grain.get_str("userId").ok() != Some(account.as_str()) {
+                // A recipient may hold the permissions through one or more grants.
+                return Ok(None);
+            }
+            if width > grain.get_i32("width").map_err(|_| Error::Unavailable)? as usize {
+                return Err(Error::SharedLinkUnavailable);
+            }
+        }
+        if !requirements.admins.is_empty() {
+            let required = requirements.admins.len() as u64;
             let admins = self
                 .db
                 .collection::<Document>("users")
                 .count_documents(
-                    doc! {"_id":{"$in":Vec::from_iter(required_admins)}, "isAdmin":true},
+                    doc! {"_id":{"$in":Vec::from_iter(requirements.admins)}, "isAdmin":true},
                 )
                 .session(&mut *snapshot)
                 .await
