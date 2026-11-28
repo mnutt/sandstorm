@@ -816,7 +816,7 @@ async function referralProgramLogSharingTokenUse(db, bobAccountId) {
 
   // Update Alice's Account.referredAccountIds.
   await Meteor.users.updateAsync({ _id: aliceAccountId }, {
-    $push: { referredAccountIds: bobAccountId },
+    $addToSet: { referredAccountIds: bobAccountId },
   });
 }
 

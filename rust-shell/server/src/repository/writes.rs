@@ -11,6 +11,26 @@ use mongodb::{
     ClientSession, Database,
 };
 
+/// Session issuance can collide with other tabs writing the same account.
+/// Only a definite Mongo abort can repeat the transaction body.
+pub(super) async fn retry_aborted<T, F: std::future::Future<Output = Result<T, Error>>>(
+    mut issue: impl FnMut() -> F,
+) -> Result<T, Error> {
+    use std::time::Duration;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut delay = Duration::from_millis(5);
+    loop {
+        let result = issue().await;
+        if !matches!(&result, Err(Error::Storage(e)) if e.kind == super::error::StorageFailureKind::TransactionAborted)
+            || tokio::time::Instant::now() >= deadline
+        {
+            return result;
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_millis(100));
+    }
+}
+
 impl Repository {
     pub(super) async fn begin_write(&self, token: &str) -> Result<AuthorizedTransaction, Error> {
         let mut transaction = self

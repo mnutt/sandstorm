@@ -16,23 +16,10 @@ impl Repository {
         grain_id: &str,
         parent_origin: &str,
     ) -> Result<Option<crate::grain::View>, Error> {
-        // Restoring several tabs opens their leases concurrently. They share the
-        // login write guard, so Mongo can abort one transaction on a conflict.
-        // Only retry definite aborts. No app or gateway RPC has been issued.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut delay = std::time::Duration::from_millis(5);
-        loop {
-            let result = self
-                .try_issue_owner_session(token, grain_id, parent_origin)
-                .await;
-            if !matches!(&result, Err(Error::Storage(e)) if e.kind == super::error::StorageFailureKind::TransactionAborted)
-                || tokio::time::Instant::now() >= deadline
-            {
-                return result;
-            }
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(std::time::Duration::from_millis(100));
-        }
+        super::writes::retry_aborted(|| {
+            self.try_issue_owner_session(token, grain_id, parent_origin)
+        })
+        .await
     }
 
     async fn try_issue_owner_session(
