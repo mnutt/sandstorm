@@ -479,7 +479,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         )
         .await
         .unwrap();
-    exercise_recipient_link(&repo, &session.origin).await;
+    Box::pin(exercise_recipient_link(&repo, &session.origin)).await;
     let guest = guest_repo
         .issue_shared_session(&secret, &scope, &session.origin, None)
         .await
@@ -771,301 +771,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
     let renew_gated =
         || guest_repo.try_renew_shared_session(&gated.lease, &scope, &gated_hash, None);
     assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    let required_grain = doc! {"_id":"permission-source"};
-    let grains = collection("grains");
-    grains
-        .insert_one(
-            doc! {"_id":"permission-source","userId":"bob","private":true,
-            "cachedViewInfo":{"permissions":[{"name":"read"},{"name":"write"}]}},
-        )
-        .await
-        .unwrap();
-    tokens.update_one(doc! {"_id":"dependency-root"}, doc! {"$push":{"requirements":{
-        "permissionsHeld":{"grainId":"permission-source","accountId":"bob","permissions":[false,true,false]}
-    }}}).await.unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    grains
-        .update_one(required_grain.clone(), doc! {"$set":{"userId":"carol"}})
-        .await
-        .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
-    for visibility in [
-        doc! {"$set":{"private":false}},
-        doc! {"$unset":{"private":1}},
-    ] {
-        grains
-            .update_one(required_grain.clone(), visibility)
-            .await
-            .unwrap();
-        for (write, expected) in [
-            (true, SharedRenewal::Renewed),
-            (false, SharedRenewal::RequiresBridge),
-        ] {
-            grains
-                .update_one(
-                    required_grain.clone(),
-                    doc! {"$set":{"cachedViewInfo.roles":[
-                        {"permissions":[true,true]}, {"default":true,"permissions":[false,write]}
-                    ]}},
-                )
-                .await
-                .unwrap();
-            assert_eq!(renew_gated().await.unwrap(), expected);
-        }
-    }
-    grains
-        .update_one(
-            required_grain.clone(),
-            doc! {"$set":{"private":true},"$unset":{"cachedViewInfo.roles":1}},
-        )
-        .await
-        .unwrap();
-    let account_rights =
-        doc! {"grainId":"permission-source","accountId":"bob","permissions":[true,true]};
-    tokens
-        .update_one(
-            doc! {"_id":"dependency-root"},
-            doc! {"$push":{"requirements":{"permissionsHeld":account_rights}}},
-        )
-        .await
-        .unwrap();
-    let direct = doc! {"grainId":"permission-source","accountId":"carol","owner":{"user":{"accountId":"bob"}}};
-    let mut read = direct.clone();
-    read.extend(doc! {
-        "_id":"direct-read","requirements":[{"userIsAdmin":"share-admin-b"}],
-        "roleAssignment":{"allAccess":null,"removePermissions":[false,true]}
-    });
-    let mut write = direct;
-    write.extend(doc! {
-        "_id":"direct-write","requirements":[{"tokenValid":"grant-dependency"}],
-        "roleAssignment":{"none":null,"addPermissions":[false,true]}
-    });
-    tokens.insert_many([read, write,
-        doc! {"_id":"grant-dependency","parentToken":"grant-parent","requirements":[{"tokenValid":"grant-parent"}]},
-        doc! {"_id":"grant-parent","requirements":[{"userIsAdmin":"share-admin-a"}]},
-    ]).await.unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    for change in [
-        doc! {"revoked":true},
-        doc! {"trashed":now},
-        doc! {"suspended":true},
-        doc! {"parentToken":"other"},
-        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
-        doc! {"owner.user.accountId":"charlie"},
-        doc! {"accountId":"other-sharer"},
-    ] {
-        let previous = tokens
-            .find_one_and_update(doc! {"_id":"direct-write"}, doc! {"$set":change})
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
-        tokens
-            .replace_one(doc! {"_id":"direct-write"}, previous)
-            .await
-            .unwrap();
-    }
-    for change in [
-        doc! {"revoked":true},
-        doc! {"suspended":true},
-        doc! {"parentToken":"grant-dependency"},
-        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
-        doc! {"parentToken":"missing"},
-        doc! {"requirements":[{"permissionsHeld":{"grainId":"permission-source","accountId":"bob"}}]},
-    ] {
-        let previous = tokens
-            .find_one_and_update(doc! {"_id":"grant-parent"}, doc! {"$set":change})
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
-        tokens
-            .replace_one(doc! {"_id":"grant-parent"}, previous)
-            .await
-            .unwrap();
-    }
-    let ancestor = doc! {"grainId":"permission-source","accountId":"carol","owner":{"webkey":null},
-    "forSharing":true,"roleAssignment":{"allAccess":null}};
-    let mut saved_root = ancestor.clone();
-    saved_root.extend(doc! {"_id":"saved-root","requirements":[{"tokenValid":"grant-parent"}]});
-    let mut saved_parent = ancestor;
-    saved_parent.extend(doc! {"_id":"saved-parent","parentToken":"saved-root"});
-    tokens
-        .insert_many([saved_parent, saved_root])
-        .await
-        .unwrap();
-    tokens
-        .update_one(
-            doc! {"_id":"direct-write"},
-            doc! {"$set":{"parentToken":"saved-parent"}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    for change in [
-        doc! {"roleAssignment.removePermissions":[false,true]},
-        doc! {"revoked":true},
-        doc! {"grainId":"other-grain"},
-        doc! {"accountId":"other-owner"},
-        doc! {"parentToken":"saved-parent"},
-        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
-    ] {
-        let previous = tokens
-            .find_one_and_update(doc! {"_id":"saved-root"}, doc! {"$set":change})
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
-        tokens
-            .replace_one(doc! {"_id":"saved-root"}, previous)
-            .await
-            .unwrap();
-    }
-    tokens
-        .delete_many(doc! {"_id":{"$in":["saved-root","saved-parent"]}})
-        .await
-        .unwrap();
-    // The dead path must not prevent another grant from proving the same rights.
-    tokens
-        .update_one(
-            doc! {"_id":"direct-read"},
-            doc! {"$unset":{"roleAssignment.removePermissions":1}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    tokens
-        .delete_many(doc! {"_id":{"$in":["direct-read","direct-write"]}})
-        .await
-        .unwrap();
-    grains
-        .update_one(required_grain.clone(), doc! {"$set":{"userId":"bob"}})
-        .await
-        .unwrap();
-    tokens.insert_many([
-        doc! {"_id":"rights-root","grainId":"permission-source","accountId":"bob","owner":{"webkey":null},"forSharing":true,"requirements":[{"tokenValid":"grant-dependency"}],
-              "roleAssignment":{"roleId":0}},
-        doc! {"_id":"rights-child","parentToken":"rights-root","grainId":"permission-source","accountId":"bob","owner":{"webkey":null},"forSharing":true,
-              "roleAssignment":{"allAccess":null}},
-    ]).await.unwrap();
-    grains
-        .update_one(
-            required_grain.clone(),
-            doc! {"$set":{"cachedViewInfo.roles":[{"default":true,"permissions":[true,false]}]}},
-        )
-        .await
-        .unwrap();
-    let held =
-        doc! {"grainId":"permission-source","tokenId":"rights-child","permissions":[false,true]};
-    tokens
-        .update_one(
-            doc! {"_id":"nested-token"},
-            doc! {"$push":{"requirements":{"permissionsHeld":held}}},
-        )
-        .await
-        .unwrap();
-    let rights_root = doc! {"_id":"rights-root"};
-    assert!(matches!(
-        renew_gated().await,
-        Err(Error::SharedLinkUnavailable)
-    ));
-    tokens
-        .update_one(
-            rights_root.clone(),
-            doc! {"$set":{"roleAssignment.addPermissions":[false,true]}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    tokens
-        .update_one(
-            doc! {"_id":"rights-child"},
-            doc! {"$set":{"roleAssignment.removePermissions":[false,true]}},
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        renew_gated().await,
-        Err(Error::SharedLinkUnavailable)
-    ));
-    tokens
-        .update_one(
-            doc! {"_id":"nested-token"},
-            doc! {"$set":{"requirements.1.permissionsHeld.permissions":[]}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    tokens
-        .update_one(
-            rights_root.clone(),
-            doc! {"$set":{"requirements":[{"userIsAdmin":"share-admin-a"}]}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
-    tokens
-        .update_one(
-            rights_root.clone(),
-            doc! {"$push":{"requirements":{"userIsAdmin":"not-an-admin"}}},
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        renew_gated().await,
-        Err(Error::SharedLinkUnavailable)
-    ));
-    tokens
-        .update_one(
-            rights_root.clone(),
-            doc! {"$set":{"requirements":[{"tokenValid":"dependency-root"}]}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
-    tokens
-        .update_one(
-            rights_root,
-            doc! {"$unset":{"requirements":1},"$set":{"revoked":true}},
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        renew_gated().await,
-        Err(Error::SharedLinkUnavailable)
-    ));
-    tokens
-        .update_one(
-            doc! {"_id":"nested-token"},
-            doc! {"$pull":{"requirements":{"permissionsHeld":{"$exists":true}}}},
-        )
-        .await
-        .unwrap();
-    tokens
-        .delete_many(
-            doc! {"_id":{"$in":["rights-child","rights-root","grant-dependency","grant-parent"]}},
-        )
-        .await
-        .unwrap();
-    for change in [
-        doc! {"suspended":true},
-        doc! {"trashed":now},
-        doc! {"cachedViewInfo.permissions":[{"name":"read"}]},
-    ] {
-        grains
-            .update_one(required_grain.clone(), doc! {"$set":&change})
-            .await
-            .unwrap();
-        assert!(matches!(
-            renew_gated().await,
-            Err(Error::SharedLinkUnavailable)
-        ));
-        grains
-            .update_one(required_grain.clone(), doc! {"$unset":change})
-            .await
-            .unwrap();
-    }
-    grains.delete_one(required_grain).await.unwrap();
+    Box::pin(exercise_permission_requirements(
+        &guest_repo,
+        &gated.lease,
+        &scope,
+        &gated_hash,
+    ))
+    .await;
     assert!(matches!(
         repo.inspect_shared_link(&secret).await,
         Err(Error::SharedLinkUnavailable)
@@ -1598,6 +1310,363 @@ fn dates_match_javascript_and_hashes_match_existing_tokens() {
     );
 }
 
+async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope: &str, hash: &str) {
+    let renew_gated = || Box::pin(repo.try_renew_shared_session(lease, scope, hash, None));
+    let required_grain = doc! {"_id":"permission-source"};
+    let grains = repo.db.collection::<Document>("grains");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let now = DateTime::now();
+    grains
+        .insert_one(
+            doc! {"_id":"permission-source","userId":"bob","private":true,
+            "cachedViewInfo":{"permissions":[{"name":"read"},{"name":"write"}]}},
+        )
+        .await
+        .unwrap();
+    tokens.update_one(doc! {"_id":"dependency-root"}, doc! {"$push":{"requirements":{
+        "permissionsHeld":{"grainId":"permission-source","accountId":"bob","permissions":[false,true,false]}
+    }}}).await.unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    grains
+        .update_one(required_grain.clone(), doc! {"$set":{"userId":"carol"}})
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    for visibility in [
+        doc! {"$set":{"private":false}},
+        doc! {"$unset":{"private":1}},
+    ] {
+        grains
+            .update_one(required_grain.clone(), visibility)
+            .await
+            .unwrap();
+        for (write, expected) in [
+            (true, SharedRenewal::Renewed),
+            (false, SharedRenewal::RequiresBridge),
+        ] {
+            grains
+                .update_one(
+                    required_grain.clone(),
+                    doc! {"$set":{"cachedViewInfo.roles":[
+                        {"permissions":[true,true]}, {"default":true,"permissions":[false,write]}
+                    ]}},
+                )
+                .await
+                .unwrap();
+            assert_eq!(renew_gated().await.unwrap(), expected);
+        }
+    }
+    grains
+        .update_one(
+            required_grain.clone(),
+            doc! {"$set":{"private":true},"$unset":{"cachedViewInfo.roles":1}},
+        )
+        .await
+        .unwrap();
+    let account_rights =
+        doc! {"grainId":"permission-source","accountId":"bob","permissions":[true,true]};
+    tokens
+        .update_one(
+            doc! {"_id":"dependency-root"},
+            doc! {"$push":{"requirements":{"permissionsHeld":account_rights}}},
+        )
+        .await
+        .unwrap();
+    let direct = doc! {"grainId":"permission-source","accountId":"carol","owner":{"user":{"accountId":"bob"}}};
+    let mut read = direct.clone();
+    read.extend(doc! {
+        "_id":"direct-read","requirements":[{"userIsAdmin":"share-admin-b"}],
+        "roleAssignment":{"allAccess":null,"removePermissions":[false,true]}
+    });
+    let mut write = direct;
+    write.extend(doc! {
+        "_id":"direct-write","requirements":[{"tokenValid":"grant-dependency"}],
+        "roleAssignment":{"none":null,"addPermissions":[false,true]}
+    });
+    tokens.insert_many([read, write,
+        doc! {"_id":"grant-dependency","parentToken":"grant-parent","requirements":[{"tokenValid":"grant-parent"}]},
+        doc! {"_id":"grant-parent","requirements":[{"userIsAdmin":"share-admin-a"}]},
+    ]).await.unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [
+        doc! {"revoked":true},
+        doc! {"trashed":now},
+        doc! {"suspended":true},
+        doc! {"parentToken":"other"},
+        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
+        doc! {"owner.user.accountId":"charlie"},
+        doc! {"accountId":"other-sharer"},
+    ] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"direct-write"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        tokens
+            .replace_one(doc! {"_id":"direct-write"}, previous)
+            .await
+            .unwrap();
+    }
+    for change in [
+        doc! {"revoked":true},
+        doc! {"suspended":true},
+        doc! {"parentToken":"grant-dependency"},
+        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
+        doc! {"parentToken":"missing"},
+        doc! {"requirements":[{"permissionsHeld":{"grainId":"permission-source","accountId":"bob"}}]},
+    ] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"grant-parent"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        tokens
+            .replace_one(doc! {"_id":"grant-parent"}, previous)
+            .await
+            .unwrap();
+    }
+    // Bob's read and write grants converge at the same intermediary. Each
+    // permission needs an owner-rooted path even when there is a cycle.
+    tokens
+        .update_many(
+            doc! {"_id":{"$in":["direct-read","direct-write"]}},
+            doc! {"$set":{"accountId":"intermediary"}},
+        )
+        .await
+        .unwrap();
+    tokens.insert_many([
+        doc! {"_id":"upstream","grainId":"permission-source","accountId":"carol","owner":{"user":{"accountId":"intermediary"}},"roleAssignment":{"allAccess":null}},
+        doc! {"_id":"back-edge","grainId":"permission-source","accountId":"bob","owner":{"user":{"accountId":"intermediary"}},"roleAssignment":{"allAccess":null}},
+    ]).await.unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [
+        doc! {"roleAssignment.removePermissions":[false,true]},
+        doc! {"revoked":true},
+    ] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"upstream"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        tokens
+            .replace_one(doc! {"_id":"upstream"}, previous)
+            .await
+            .unwrap();
+    }
+    tokens
+        .update_many(
+            doc! {"_id":{"$in":["direct-read","direct-write"]}},
+            doc! {"$set":{"accountId":"carol"}},
+        )
+        .await
+        .unwrap();
+    tokens
+        .delete_many(doc! {"_id":{"$in":["upstream","back-edge"]}})
+        .await
+        .unwrap();
+    let ancestor = doc! {"grainId":"permission-source","accountId":"carol","owner":{"webkey":null},
+    "forSharing":true,"roleAssignment":{"allAccess":null}};
+    let mut saved_root = ancestor.clone();
+    saved_root.extend(doc! {"_id":"saved-root","requirements":[{"tokenValid":"grant-parent"}]});
+    let mut saved_parent = ancestor;
+    saved_parent.extend(doc! {"_id":"saved-parent","parentToken":"saved-root"});
+    tokens
+        .insert_many([saved_parent, saved_root])
+        .await
+        .unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":"direct-write"},
+            doc! {"$set":{"parentToken":"saved-parent"}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [
+        doc! {"roleAssignment.removePermissions":[false,true]},
+        doc! {"revoked":true},
+        doc! {"grainId":"other-grain"},
+        doc! {"accountId":"other-owner"},
+        doc! {"parentToken":"saved-parent"},
+        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
+    ] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"saved-root"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        tokens
+            .replace_one(doc! {"_id":"saved-root"}, previous)
+            .await
+            .unwrap();
+    }
+    tokens
+        .delete_many(doc! {"_id":{"$in":["saved-root","saved-parent"]}})
+        .await
+        .unwrap();
+    // The dead path must not prevent another grant from proving the same rights.
+    tokens
+        .update_one(
+            doc! {"_id":"direct-read"},
+            doc! {"$unset":{"roleAssignment.removePermissions":1}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .delete_many(doc! {"_id":{"$in":["direct-read","direct-write"]}})
+        .await
+        .unwrap();
+    grains
+        .update_one(required_grain.clone(), doc! {"$set":{"userId":"bob"}})
+        .await
+        .unwrap();
+    tokens.insert_many([
+        doc! {"_id":"rights-issuer-grant","grainId":"permission-source","accountId":"bob","owner":{"user":{"accountId":"rights-issuer"}},"roleAssignment":{"allAccess":null}},
+        doc! {"_id":"rights-root","grainId":"permission-source","accountId":"rights-issuer","owner":{"webkey":null},"forSharing":true,"requirements":[{"tokenValid":"grant-dependency"}],
+              "roleAssignment":{"roleId":0}},
+        doc! {"_id":"rights-child","parentToken":"rights-root","grainId":"permission-source","accountId":"rights-issuer","owner":{"webkey":null},"forSharing":true,
+              "roleAssignment":{"allAccess":null}},
+    ]).await.unwrap();
+    grains
+        .update_one(
+            required_grain.clone(),
+            doc! {"$set":{"cachedViewInfo.roles":[{"default":true,"permissions":[true,false]}]}},
+        )
+        .await
+        .unwrap();
+    let held =
+        doc! {"grainId":"permission-source","tokenId":"rights-child","permissions":[false,true]};
+    tokens
+        .update_one(
+            doc! {"_id":"nested-token"},
+            doc! {"$push":{"requirements":{"permissionsHeld":held}}},
+        )
+        .await
+        .unwrap();
+    let rights_root = doc! {"_id":"rights-root"};
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$set":{"roleAssignment.addPermissions":[false,true]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            doc! {"_id":"rights-issuer-grant"},
+            doc! {"$set":{"roleAssignment.removePermissions":[false,true]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    tokens
+        .update_one(
+            doc! {"_id":"rights-issuer-grant"},
+            doc! {"$unset":{"roleAssignment.removePermissions":1}},
+        )
+        .await
+        .unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":"rights-child"},
+            doc! {"$set":{"roleAssignment.removePermissions":[false,true]}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            doc! {"_id":"nested-token"},
+            doc! {"$set":{"requirements.1.permissionsHeld.permissions":[]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$set":{"requirements":[{"userIsAdmin":"share-admin-a"}]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$push":{"requirements":{"userIsAdmin":"not-an-admin"}}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            rights_root.clone(),
+            doc! {"$set":{"requirements":[{"tokenValid":"dependency-root"}]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+    tokens
+        .update_one(
+            rights_root,
+            doc! {"$unset":{"requirements":1},"$set":{"revoked":true}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        renew_gated().await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(
+            doc! {"_id":"nested-token"},
+            doc! {"$pull":{"requirements":{"permissionsHeld":{"$exists":true}}}},
+        )
+        .await
+        .unwrap();
+    tokens
+        .delete_many(
+            doc! {"_id":{"$in":["rights-child","rights-root","rights-issuer-grant","grant-dependency","grant-parent"]}},
+        )
+        .await
+        .unwrap();
+    for change in [
+        doc! {"suspended":true},
+        doc! {"trashed":now},
+        doc! {"cachedViewInfo.permissions":[{"name":"read"}]},
+    ] {
+        grains
+            .update_one(required_grain.clone(), doc! {"$set":&change})
+            .await
+            .unwrap();
+        assert!(matches!(
+            renew_gated().await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        grains
+            .update_one(required_grain.clone(), doc! {"$unset":change})
+            .await
+            .unwrap();
+    }
+    grains.delete_one(required_grain).await.unwrap();
+}
+
 async fn exercise_recipient_link(repo: &Repository, origin: &str) {
     let users = repo.db.collection::<Document>("users");
     let tokens = repo.db.collection::<Document>("apiTokens");
@@ -1613,7 +1682,9 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
         .unwrap();
     tokens.insert_many([
         doc! {"_id":&hash,"grainId":"owned","accountId":"resharer","forSharing":true,"owner":{"webkey":null},"roleAssignment":{"none":null}},
-        doc! {"_id":"resharer-grant","grainId":"owned","accountId":"alice","owner":{"user":{"accountId":"resharer","title":"Personal alias"}},"roleAssignment":{"none":null}},
+        doc! {"_id":"intermediate-grant","grainId":"owned","accountId":"alice","owner":{"user":{"accountId":"intermediate"}},"roleAssignment":{"none":null}},
+        doc! {"_id":"circular-grant","grainId":"owned","accountId":"resharer","owner":{"user":{"accountId":"intermediate"}},"roleAssignment":{"allAccess":null}},
+        doc! {"_id":"resharer-grant","grainId":"owned","accountId":"intermediate","owner":{"user":{"accountId":"resharer","title":"Personal alias"}},"roleAssignment":{"none":null}},
     ]).await.unwrap();
     assert_eq!(
         repo.inspect_shared_link(key).await.unwrap(),
@@ -1643,7 +1714,7 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
     );
     tokens
         .update_one(
-            doc! {"_id":"resharer-grant"},
+            doc! {"_id":"intermediate-grant"},
             doc! {"$set":{"revoked":true}},
         )
         .await
@@ -1664,7 +1735,9 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
         .await
         .unwrap();
     tokens
-        .delete_many(doc! {"_id":{"$in":[hash,"resharer-grant"]}})
+        .delete_many(
+            doc! {"_id":{"$in":[hash,"resharer-grant","intermediate-grant","circular-grant"]}},
+        )
         .await
         .unwrap();
     users
