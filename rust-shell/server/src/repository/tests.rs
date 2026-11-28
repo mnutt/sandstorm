@@ -826,6 +826,56 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await
             .unwrap();
     }
+    let ancestor = doc! {"grainId":"permission-source","accountId":"carol","owner":{"webkey":null},
+    "forSharing":true,"roleAssignment":{"allAccess":null}};
+    let mut saved_root = ancestor.clone();
+    saved_root.insert("_id", "saved-root");
+    let mut saved_parent = ancestor;
+    saved_parent.extend(doc! {"_id":"saved-parent","parentToken":"saved-root"});
+    tokens
+        .insert_many([saved_parent, saved_root])
+        .await
+        .unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":"direct-write"},
+            doc! {"$set":{"parentToken":"saved-parent"}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
+    for change in [
+        doc! {"roleAssignment.removePermissions":[false,true]},
+        doc! {"revoked":true},
+        doc! {"grainId":"other-grain"},
+        doc! {"accountId":"other-owner"},
+        doc! {"parentToken":"saved-parent"},
+        doc! {"requirements":[{"userIsAdmin":"nobody"}]},
+    ] {
+        let previous = tokens
+            .find_one_and_update(doc! {"_id":"saved-root"}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renew_gated().await.unwrap(), SharedRenewal::RequiresBridge);
+        tokens
+            .replace_one(doc! {"_id":"saved-root"}, previous)
+            .await
+            .unwrap();
+    }
+    tokens
+        .delete_many(doc! {"_id":{"$in":["saved-root","saved-parent"]}})
+        .await
+        .unwrap();
+    // The dead path must not prevent another grant from proving the same rights.
+    tokens
+        .update_one(
+            doc! {"_id":"direct-read"},
+            doc! {"$unset":{"roleAssignment.removePermissions":1}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(renew_gated().await.unwrap(), SharedRenewal::Renewed);
     tokens
         .delete_many(doc! {"_id":{"$in":["direct-read","direct-write"]}})
         .await
