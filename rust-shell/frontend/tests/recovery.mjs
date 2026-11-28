@@ -1558,24 +1558,30 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         requirements:[{userIsAdmin:${JSON.stringify(adminId)}}]})`);
     const gated = await guest.newPage();
     try {
-      await gated.goto(new URL('/shared/' + adminGate, shareUrl).href);
-      await expect(gated.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
-      const frame = gated.frames().find(f => f.url().startsWith('https://ui-'));
-      const getStatus = () => frame.evaluate(() => new Promise((resolve, reject) => {
-        const req = new XMLHttpRequest();
-        req.open('GET', '/');
-        req.setRequestHeader('Cache-Control', 'no-cache');
-        req.onload = () => resolve(req.status);
-        req.onerror = () => reject(new Error('No HTTP response from the shared grain'));
-        req.send();
-      }));
-      assert.equal(await getStatus(), 200);
+      const gatedUrl = new URL('/shared/' + adminGate, shareUrl).href;
       const rust = await isolatedProcess(directory, 'rust');
-      process.kill(rust, 'SIGSTOP');
-      try {
-        await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:false}})`);
-        await expect.poll(getStatus, {timeout:10000}).toBeGreaterThanOrEqual(400);
-      } finally { process.kill(rust, 'SIGCONT'); }
+      const checkDenial = async revoke => {
+        await gated.goto(gatedUrl);
+        await expect(gated.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+        const frame = gated.frames().find(f => f.url().startsWith('https://ui-'));
+        const getStatus = () => frame.evaluate(() => new Promise((resolve, reject) => {
+          const req = new XMLHttpRequest();
+          req.open('GET', '/');
+          req.setRequestHeader('Cache-Control', 'no-cache');
+          req.onload = () => resolve(req.status);
+          req.onerror = () => reject(new Error('No HTTP response from the shared grain'));
+          req.send();
+        }));
+        assert.equal(await getStatus(), 200);
+        process.kill(rust, 'SIGSTOP');
+        try {
+          await mongo(directory, revoke);
+          await expect.poll(getStatus, {timeout:10000}).toBe(403);
+        } finally { process.kill(rust, 'SIGCONT'); }
+      };
+      await checkDenial(`db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:false}})`);
+      await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:true}})`);
+      await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(gateHash)}},{$set:{revoked:true}})`);
     } finally {
       await gated.close();
       await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(gateHash)}});
