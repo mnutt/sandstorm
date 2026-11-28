@@ -372,11 +372,6 @@ async fn native_reads_and_session_revocation_without_meteor() {
     let link = doc! {"_id":token_hash(&secret)};
     assert!(repo.inspect_owner_link(&secret).await.unwrap().unwrap().1);
     let scope = "b".repeat(64);
-    assert!(repo
-        .issue_guest_session(&secret, &scope, &session.origin)
-        .await
-        .unwrap()
-        .is_none());
     let guest_repo = Repository::connect(
         &format!("mongodb://127.0.0.1:{port}/meteor?replicaSet=test"),
         "https://example.test",
@@ -407,10 +402,102 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .delete_one(doc! {"_id":"organizationSettings"})
         .await
         .unwrap();
+    let users = collection("users");
+    users
+        .insert_one(doc! {"_id":"sharing-referrer"})
+        .await
+        .unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$set":{"referredBy":"sharing-referrer"}},
+        )
+        .await
+        .unwrap();
     let guest = guest_repo
         .issue_guest_session(&secret, &scope, &session.origin)
         .await
         .unwrap()
+        .unwrap();
+    assert!(users
+        .find_one(doc! {"_id":"alice","referredBy":"sharing-referrer"})
+        .await
+        .unwrap()
+        .is_some());
+    settings
+        .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.issue_guest_session(&secret, &scope, &session.origin)
+            .await,
+        Err(Error::GuestAccessDisabled)
+    ));
+    assert!(users
+        .find_one(doc! {"_id":"alice","referredBy":"sharing-referrer"})
+        .await
+        .unwrap()
+        .is_some());
+    settings
+        .delete_one(doc! {"_id":"organizationSettings"})
+        .await
+        .unwrap();
+    // A failed credit write must leave both the pending referral and session count intact.
+    users
+        .update_one(
+            doc! {"_id":"sharing-referrer"},
+            doc! {"$set":{"referredAccountIds":"invalid"}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.issue_guest_session(&secret, "rollback-scope", &session.origin)
+            .await,
+        Err(Error::Storage(_))
+    ));
+    assert!(sessions
+        .find_one(doc! {"rustGuestScope":"rollback-scope"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(users
+        .find_one(doc! {"_id":"alice","referredBy":"sharing-referrer"})
+        .await
+        .unwrap()
+        .is_some());
+    users
+        .update_one(
+            doc! {"_id":"sharing-referrer"},
+            doc! {"$unset":{"referredAccountIds":1}},
+        )
+        .await
+        .unwrap();
+    for result in futures::future::join_all(
+        (0..4).map(|_| repo.issue_guest_session(&secret, &scope, &session.origin)),
+    )
+    .await
+    {
+        let view = result.unwrap().unwrap();
+        repo.discard_shared_session(&view.lease, &token_hash(&secret))
+            .await
+            .unwrap();
+    }
+    assert!(users.find_one(doc! {"_id":"alice","referredBy":{"$exists":false},"referredByComplete":"sharing-referrer","referredCompleteDate":{"$type":"date"}}).await.unwrap().is_some());
+    assert!(users
+        .find_one(doc! {"_id":"sharing-referrer","referredAccountIds":["alice"]})
+        .await
+        .unwrap()
+        .is_some());
+    users
+        .delete_one(doc! {"_id":"sharing-referrer"})
+        .await
+        .unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$unset":{"referredByComplete":1,"referredCompleteDate":1}},
+        )
+        .await
         .unwrap();
     let row = sessions
         .find_one(doc! {"_id":&guest.lease,"rustGuestScope":&scope})

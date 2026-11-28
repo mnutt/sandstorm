@@ -232,10 +232,16 @@ impl Repository {
         scope: &str,
         parent_origin: &str,
     ) -> Result<Option<crate::grain::View>, Error> {
-        // Referral-enabled installations record sharing credit during the bridge open.
-        if self.referrals_enabled {
-            return Ok(None);
-        }
+        super::writes::retry_aborted(|| self.try_issue_guest_session(webkey, scope, parent_origin))
+            .await
+    }
+
+    async fn try_issue_guest_session(
+        &self,
+        webkey: &str,
+        scope: &str,
+        parent_origin: &str,
+    ) -> Result<Option<crate::grain::View>, Error> {
         let hash = link_hash(webkey)?;
         let mut tx = self
             .db
@@ -275,6 +281,9 @@ impl Repository {
             "hostId":&host[..32],"tabId":&tab[..32],"timestamp":now,"hasLoaded":false,"parentOrigin":parent_origin,
             "rustShellSession":true,"rustGuestScope":scope,"rustShellLeaseExpires":now+45000,
         }).session(&mut tx).await.map_err(storage_error("shared_links.issue"))?;
+        if self.referrals_enabled {
+            self.credit_sharing_referral(&mut tx, &link.owner).await?;
+        }
         super::writes::commit_once_more_if_unknown(&mut tx).await?;
         let title = super::presentation::clipped(&link.title, 256, "Shared grain");
         Ok(Some(crate::grain::View {
@@ -293,5 +302,34 @@ impl Repository {
             owned: false,
             backup_warning: String::new(),
         }))
+    }
+
+    async fn credit_sharing_referral(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        sharer: &str,
+    ) -> Result<(), Error> {
+        let users = self.db.collection::<Document>("users");
+        // Return the previous document so the referrer comes from the exact
+        // pending referral that this transaction completed.
+        let pending = users.find_one_and_update(
+            doc! {"_id":sharer, "referredBy":{"$type":"string","$ne":""}, "referredByComplete":{"$exists":false}},
+            doc! {"$rename":{"referredBy":"referredByComplete"}, "$currentDate":{"referredCompleteDate":true}},
+        ).projection(doc! {"referredBy":1}).session(&mut *tx)
+            .await.map_err(storage_error("shared_links.complete_referral"))?;
+        if let Some(pending) = pending {
+            let referrer = pending
+                .get_str("referredBy")
+                .map_err(|_| Error::Unavailable)?;
+            users
+                .update_one(
+                    doc! {"_id":referrer},
+                    doc! {"$addToSet":{"referredAccountIds":sharer}},
+                )
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("shared_links.credit_referrer"))?;
+        }
+        Ok(())
     }
 }

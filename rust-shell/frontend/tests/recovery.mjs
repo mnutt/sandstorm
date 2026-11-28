@@ -1363,7 +1363,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
 
 // Open a fresh browser lease only after the old supervisor has exited. The
 // init redirect alone succeeds even when no process can serve the grain.
-async function coldOwnerOpen(directory, page, grainId) {
+async function coldOwnerOpen(directory, page, grainId, testReferral) {
   await page.goto(origin + '/grain/' + grainId);
   const iframe = page.locator('.frame-stage iframe');
   await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
@@ -1471,6 +1471,12 @@ async function coldOwnerOpen(directory, page, grainId) {
     const viewer = await guest.newPage();
     // Issuance and identity choice are native. The gateway opens the
     // application after Meteor resumes and independently authorizes the webkey.
+    const referrer = 'guest-referral-fixture';
+    const owner = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+    if (testReferral) {
+      await mongo(directory, `db.users.insertOne({_id:${JSON.stringify(referrer)}});
+        db.users.updateOne({_id:${JSON.stringify(owner)}},{$set:{referredBy:${JSON.stringify(referrer)}}});`);
+    }
     const previousQuota = await mongoValue(directory, "db.settings.findOne({_id:'quotaEnabled'})");
     await mongo(directory, "db.settings.updateOne({_id:'quotaEnabled'},{$set:{value:true}},{upsert:true})");
     process.kill(meteor, 'SIGSTOP');
@@ -1485,6 +1491,10 @@ async function coldOwnerOpen(directory, page, grainId) {
       assert.equal(row.identityId, undefined);
       assert.match(row.rustGuestScope, /^[0-9a-f]{64}$/);
       assert.equal(row.hashedToken, createHash('sha256').update(new URL(shareUrl).pathname.split('/')[2]).digest('base64'));
+      if (testReferral) {
+        assert.deepEqual(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(referrer)}}).referredAccountIds`), [owner]);
+        assert.equal(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(owner)}}).referredByComplete`), referrer);
+      }
       await expect.poll(() => mongoValue(directory, `Number(db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}})?.rustShellLeaseExpires)`),
         {timeout:20000, intervals:[1000]}).toBeGreaterThan(row.expires);
     } finally {
@@ -1539,6 +1549,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   await mongo(directory, `db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});`);
   const control = (...args) => exec(join(directory,'sandstorm'),args,{timeout:120000});
   await appendFile(join(directory,'sandstorm.conf'),`\nHTTPS_PORT=9443\nBASE_URL=${mainOrigin}\nWILDCARD_HOST=*.local.sandstorm.io:9443\nRUST_SHELL_PORT=9444\nRUST_SHELL_BIND_IP=127.0.0.1\n`);
+  const testReferral = process.env.RUST_RECOVERY_CASE === 'guest-referral';
+  if (testReferral) await appendFile(join(directory,'sandstorm.conf'), 'STRIPE_PUBLIC_KEY=pk_test_enabled\n');
   await control('restart');
   const pin=createHash('sha256').update(new X509Certificate(keys.certChain).publicKey.export({type:'spki',format:'der'})).digest('base64');
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',headless:true,args:['--no-sandbox',`--ignore-certificate-errors-spki-list=${pin}`,
@@ -1557,9 +1569,9 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
-    await coldOwnerOpen(directory, page, grainId);
+    await coldOwnerOpen(directory, page, grainId, testReferral);
     console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
-    if (process.env.RUST_RECOVERY_CASE === 'cold-owner-open') return;
+    if (testReferral || process.env.RUST_RECOVERY_CASE === 'cold-owner-open') return;
     const cookie=()=>context.cookies().then(cookies=>cookies.find(c=>c.name==='__Host-sandstorm-rust-session')?.value);
     const login=await cookie();assert.ok(login);
     await page.goto(origin+'/grain/'+grainId);
