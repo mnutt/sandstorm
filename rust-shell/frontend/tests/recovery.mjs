@@ -1444,8 +1444,10 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       assert.equal(restricted, true);
       const reshareKey = randomBytes(32).toString('base64url');
       const reshareId = digest(reshareKey);
-      await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(reshareId)},grainId:${JSON.stringify(grainId)},
-        accountId:'recovery-recipient',forSharing:true,owner:{webkey:null},roleAssignment:{none:null}})`);
+      await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(reshareId + '-grant')},grainId:${JSON.stringify(grainId)},
+        accountId:'recovery-recipient',owner:{user:{accountId:'recovery-second-recipient',title:'Second recipient title'}},roleAssignment:{none:null}});
+        db.apiTokens.insertOne({_id:${JSON.stringify(reshareId)},grainId:${JSON.stringify(grainId)},
+        accountId:'recovery-second-recipient',forSharing:true,owner:{webkey:null},roleAssignment:{none:null}})`);
       try {
         await preview.goto(new URL('/shared/' + reshareKey, shareUrl).href);
         await preview.getByRole('button', {name:/Open as Alice/}).click();
@@ -1457,7 +1459,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         };
         const identified = await getSession();
         assert.equal(identified.hashedToken, reshareId);
-        assert.equal(identified.sharersTitle, 'Shared test app');
+        assert.equal(identified.sharersTitle, 'Second recipient title');
         assert.ok(identified.userId && identified.rustNativeExpiresAt);
         await preview.goto(derivedUrl);
         await preview.goto(new URL('/shared/' + reshareKey, shareUrl).href);
@@ -1467,7 +1469,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         assert.equal(anonymous.userId, undefined);
         assert.ok(anonymous.rustNativeExpiresAt);
       } finally {
-        await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(reshareId)}})`);
+        await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([reshareId,reshareId + '-grant'])}}})`);
       }
       shareUrl = derivedUrl;
     } finally {
@@ -1597,8 +1599,12 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         requirements:[{userIsAdmin:${JSON.stringify(adminId)}},{permissionsHeld:{grainId:grant.grainId,accountId:${JSON.stringify(adminId)}}}]})`);
     const recipientKey = randomBytes(32).toString('base64url');
     const recipientHash = createHash('sha256').update(recipientKey).digest('base64');
-    await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(recipientHash)},grainId:${JSON.stringify(grainId)},
-      accountId:${JSON.stringify(adminId)},owner:{webkey:null},forSharing:true,roleAssignment:{none:null}})`);
+    const secondRecipient = recipientHash + '-recipient';
+    const intermediateGrant = recipientHash + '-grant';
+    await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(intermediateGrant)},grainId:${JSON.stringify(grainId)},
+      accountId:${JSON.stringify(adminId)},owner:{user:{accountId:${JSON.stringify(secondRecipient)},title:'Reshared app'}},roleAssignment:{allAccess:null}});
+      db.apiTokens.insertOne({_id:${JSON.stringify(recipientHash)},grainId:${JSON.stringify(grainId)},
+      accountId:${JSON.stringify(secondRecipient)},owner:{webkey:null},forSharing:true,roleAssignment:{none:null}})`);
     const gated = await guest.newPage();
     try {
       const gatedUrl = new URL('/shared/' + adminGate, shareUrl).href;
@@ -1639,7 +1645,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await checkDenial(`db.apiTokens.updateOne({_id:${JSON.stringify(gateHash)}},{$set:{revoked:true}})`);
     } finally {
       await gated.close();
-      await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([gateHash,recipientGrant,sourceLink,dependency,recipientHash])}}});
+      await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([gateHash,recipientGrant,sourceLink,dependency,recipientHash,intermediateGrant])}}});
         db.users.deleteMany({_id:{$in:${JSON.stringify([adminId,sourceAdmin])}}})`);
     }
     process.kill(meteor, 'SIGSTOP');

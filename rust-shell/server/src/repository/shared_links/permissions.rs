@@ -1,6 +1,7 @@
 //! Permission proofs rooted in the grain owner’s sharing grants.
 use super::{at, storage_error, Bson, Document, Error, HashSet, LinkRequirements, Repository};
 use mongodb::{bson::doc, ClientSession};
+use std::collections::HashMap;
 
 #[derive(Eq, Hash, PartialEq)]
 pub(super) enum Principal {
@@ -42,53 +43,46 @@ impl Repository {
             .unwrap_or_default();
 
         let within_width = bits.iter().all(|&bit| bit < width);
-        let token = match principal {
-            Principal::Token(token) => token,
-            Principal::Account(account) if account == owner => {
-                return if within_width {
-                    Ok(true)
-                } else {
-                    Err(Error::SharedLinkUnavailable)
-                };
-            }
-            Principal::Account(account) => {
-                if !within_width {
+        let (account, bits) = match principal {
+            Principal::Account(account) => (account, bits),
+            Principal::Token(token) => {
+                let required = bits.len();
+                let Some((issuer, allowed)) = self
+                    .grant_permission_bits(snapshot, grain_id, Grant::Webkey(&token), roles, bits)
+                    .await?
+                else {
                     return Ok(false);
+                };
+                if !within_width || allowed.len() != required {
+                    return Err(Error::SharedLinkUnavailable);
                 }
-                match grain.get("private") {
-                    // Legacy grains may predate the private flag. Every account
-                    // receives the default role on these grains.
-                    None | Some(Bson::Boolean(false)) => {
-                        return Ok(
-                            granted_bits(None, roles, &bits).is_some_and(|allowed| allowed == bits)
-                        );
-                    }
-                    Some(Bson::Boolean(true)) => (),
-                    _ => return Ok(false),
-                }
-                return self
-                    .recipient_grants_cover(snapshot, grain_id, owner, &account, roles, bits)
-                    .await;
+                (issuer, allowed)
             }
         };
-        let required_count = bits.len();
-        let Some(allowed) = self
-            .grant_permission_bits(
-                snapshot,
-                grain_id,
-                owner,
-                Grant::Webkey(&token),
-                roles,
-                bits,
-            )
-            .await?
-        else {
-            return Ok(false);
-        };
-        if !within_width || allowed.len() != required_count {
-            return Err(Error::SharedLinkUnavailable);
+        if account == owner {
+            return if within_width {
+                Ok(true)
+            } else {
+                Err(Error::SharedLinkUnavailable)
+            };
         }
-        Ok(true)
+        if !within_width {
+            return Ok(false);
+        }
+        match grain.get("private") {
+            // Legacy public grains grant every account the default role.
+            None | Some(Bson::Boolean(false)) => {
+                Ok(granted_bits(None, roles, &bits).is_some_and(|allowed| allowed == bits))
+            }
+            Some(Bson::Boolean(true)) => {
+                // Only private non-owner proofs need a Mongo cursor and a graph walk.
+                Box::pin(
+                    self.recipient_grants_cover(snapshot, grain_id, owner, account, roles, bits),
+                )
+                .await
+            }
+            _ => Ok(false),
+        }
     }
 
     // Intersect the role on every ancestor. Even an empty requested mask needs
@@ -97,11 +91,10 @@ impl Repository {
         &self,
         snapshot: &mut ClientSession,
         grain_id: &str,
-        owner: &str,
         grant: Grant<'_>,
         roles: &[Bson],
         mut bits: HashSet<usize>,
-    ) -> Result<Option<HashSet<usize>>, Error> {
+    ) -> Result<Option<(String, HashSet<usize>)>, Error> {
         let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
         let mut accept = |row: &Document| {
@@ -122,20 +115,24 @@ impl Repository {
             bits = allowed;
             Ok(true)
         };
-        let parent = match grant {
-            Grant::Webkey(id) => Some(id),
+        let (parent, recipient_issuer) = match grant {
+            Grant::Webkey(id) => (Some(id), None),
             Grant::Recipient(row) => {
                 if !accept(row)? {
                     return Ok(None);
                 }
-                match row.get("parentToken") {
+                let Ok(issuer) = row.get_str("accountId") else {
+                    return Ok(None);
+                };
+                let parent = match row.get("parentToken") {
                     None => None,
                     Some(Bson::String(id)) if !id.is_empty() => Some(id.as_str()),
                     _ => return Ok(None),
-                }
+                };
+                (parent, Some(issuer))
             }
         };
-        if let Some(id) = parent {
+        let issuer = if let Some(id) = parent {
             let Some((source_grain, sharer)) = self.read_link_chain(snapshot, id, accept).await?
             else {
                 return Ok(None);
@@ -143,9 +140,15 @@ impl Repository {
             if source_grain != grain_id {
                 return Err(Error::SharedLinkUnavailable);
             }
-            if sharer != owner {
+            if recipient_issuer.is_some_and(|issuer| issuer != sharer) {
                 return Ok(None);
             }
+            sharer
+        } else {
+            recipient_issuer.unwrap_or_default().to_owned()
+        };
+        if issuer.is_empty() {
+            return Ok(None);
         }
         // Dependencies may introduce more admin checks. A nested permissionsHeld
         // condition needs the full graph evaluator to resolve interdependent grants.
@@ -158,7 +161,7 @@ impl Repository {
         }
         self.check_link_admins(snapshot, requirements.admins)
             .await?;
-        Ok(Some(bits))
+        Ok(Some((issuer, bits)))
     }
 
     async fn recipient_grants_cover(
@@ -166,17 +169,27 @@ impl Repository {
         snapshot: &mut ClientSession,
         grain_id: &str,
         owner: &str,
-        account: &str,
+        account: String,
         roles: &[Bson],
         mut bits: HashSet<usize>,
     ) -> Result<bool, Error> {
-        // Independent grants to one recipient combine by union.
-        // Other paths can still prove the requirement if these grants fall short.
-        let mut grants = self
+        // Walk backwards from the recipient. Each (account, permission) needs
+        // expanding only once. Basic access also needs a path for an empty mask.
+        let basic_access = bits.is_empty();
+        let mut pending = vec![(account, bits.clone())];
+        let mut visited = HashMap::<String, HashSet<usize>>::new();
+        while let Some((account, mut needed)) = pending.pop() {
+            let first_visit = !visited.contains_key(&account);
+            let expanded = visited.entry(account.clone()).or_default();
+            needed.retain(|bit| bits.contains(bit) && expanded.insert(*bit));
+            if needed.is_empty() && !(basic_access && first_visit) {
+                continue;
+            }
+            let mut grants = self
             .db
             .collection::<Document>("apiTokens")
             .find(doc! {
-                "grainId":grain_id,"accountId":owner,"owner.user.accountId":account,
+                "grainId":grain_id,"owner.user.accountId":&account,
                 "objectId":{"$exists":false},
                 "frontendRef":{"$exists":false},"trashed":{"$exists":false},
                 "suspended":{"$ne":true},"revoked":{"$ne":true},
@@ -188,36 +201,43 @@ impl Repository {
             .session(&mut *snapshot)
             .await
             .map_err(storage_error("shared_links.recipient_grants"))?;
-        while let Some(row) = grants
-            .next(&mut *snapshot)
-            .await
-            .transpose()
-            .map_err(storage_error("shared_links.recipient_grants"))?
-        {
-            if row.get_str("grainId").ok() != Some(grain_id)
-                || row.get_str("accountId").ok() != Some(owner)
-                || at(&row, "owner.user.accountId").and_then(Bson::as_str) != Some(account)
-            {
-                continue;
-            }
-            match self
-                .grant_permission_bits(
-                    snapshot,
-                    grain_id,
-                    owner,
-                    Grant::Recipient(&row),
-                    roles,
-                    bits.clone(),
-                )
+            while let Some(row) = grants
+                .next(&mut *snapshot)
                 .await
+                .transpose()
+                .map_err(storage_error("shared_links.recipient_grants"))?
             {
-                Ok(Some(allowed)) => bits.retain(|bit| !allowed.contains(bit)),
-                // Another grant may still prove these permissions.
-                Ok(None) | Err(Error::SharedLinkUnavailable) => continue,
-                Err(error) => return Err(error),
-            }
-            if bits.is_empty() {
-                return Ok(true);
+                if row.get_str("grainId").ok() != Some(grain_id)
+                    || at(&row, "owner.user.accountId").and_then(Bson::as_str)
+                        != Some(account.as_str())
+                {
+                    continue;
+                }
+                match self
+                    .grant_permission_bits(
+                        snapshot,
+                        grain_id,
+                        Grant::Recipient(&row),
+                        roles,
+                        needed.clone(),
+                    )
+                    .await
+                {
+                    Ok(Some((issuer, allowed))) if issuer == owner => {
+                        bits.retain(|bit| !allowed.contains(bit));
+                        if bits.is_empty() {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(Some((issuer, allowed))) => {
+                        if basic_access || !allowed.is_empty() {
+                            pending.push((issuer, allowed));
+                        }
+                    }
+                    // Another grant may still prove these permissions.
+                    Ok(None) | Err(Error::SharedLinkUnavailable) => continue,
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(false)

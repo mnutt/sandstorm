@@ -642,8 +642,8 @@ For account-based `permissionsHeld` requirements, Rust can prove access from
 ownership of the referenced grain. Every requested permission must exist in
 that grain’s cached view info. On legacy public grains, Rust also recognizes
 the default role for non-owner accounts, including on grains that predate the
-`private` field. For token-based checks, Rust can follow a chain of owner-issued
-webkeys. Each grant must allow every requested bit after applying its role and
+`private` field. For token-based checks, Rust follows the webkey chain and proves
+the issuer holds the requested permissions. Each grant must allow every requested bit after applying its role and
 permission overrides. On private grains, direct grants and saved owner-issued
 links can jointly satisfy an account requirement. A saved link contributes only
 the permissions allowed by the recipient grant and every ancestor.
@@ -657,7 +657,9 @@ Previewing preserves unused-link expiration.
 For a recipient-issued link, Rust proves the issuing account still has basic
 access, using the same account-grant evaluator. The session uses the sharer’s
 title and credits referrals to the sharer. Storage accounting still uses the
-grain owner. Further reshares that need a broader graph proof use Meteor.
+grain owner. For multi-hop reshares on private grains, Rust follows recipient grants back
+to the grain owner. It intersects permissions at each hop and combines rights
+from independent paths. A cycle alone cannot establish even basic access.
 For anonymous opens of these links, Rust checks the link chain and
 guest policy and inserts a webkey-bound session in one Mongo transaction. The
 gateway independently checks the link before serving app content. Rust renews the anonymous lease and records grain activity after checking the
