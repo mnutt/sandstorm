@@ -1604,11 +1604,12 @@ observer payloads.
    tab deletes the lease. A Mongo change stream and the lease expiry govern
    revocation, including disconnecting the dedicated backend RPC connection.
 
-Meteor still supplies the grain’s platform core and the identity and session
-context capabilities used by app APIs. Cap’n Proto pipelining lets the app
-serve requests while those capabilities are unresolved. An app that calls
-one during startup can still wait for Meteor. The Rust shell obtains a Meteor
-bridge lease on demand for Powerbox. Owners and signed-in recipients manage their own direct
+Rust serves the grain public ID, the grain owner's address, and the identified
+visitor's current profile and picture URL over the app RPC connection. Public
+IDs are assigned once per grain and shared across sessions. Calls to inherited
+interfaces such as Powerbox, mail delivery and identity persistence obtain the
+Meteor session services on demand. Meteor also supplies the platform core.
+Owners and signed-in recipients manage their own direct
 grants in Rust. The native app router handles owner and recipient grain-list
 sessions. Shared-link app sessions use the same native router with an `rs-` cookie. Rust proves
 the permissions of the presented webkey for both anonymous and identified visitors.

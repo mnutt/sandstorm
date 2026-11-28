@@ -56,24 +56,51 @@ fn verified_emails(credential: &Document, ldap_field: &str) -> Vec<String> {
         one("services.saml.email")
     }
 }
+pub(super) fn account_emails(
+    credentials: &[Document],
+    primary: &str,
+    ldap_field: &str,
+) -> Vec<AccountEmail> {
+    let mut emails: Vec<AccountEmail> = Vec::new();
+    let mut unverified = Vec::new();
+    for credential in credentials {
+        for email in verified_emails(credential, ldap_field) {
+            if !emails.iter().any(|row| row.email == email) {
+                emails.push(AccountEmail {
+                    primary: email == primary,
+                    email,
+                    verified: true,
+                });
+            }
+        }
+        let email = string(credential, "unverifiedEmail");
+        if !email.is_empty() {
+            unverified.push(email);
+        }
+    }
+    for email in unverified {
+        if !emails.iter().any(|row| row.email == email) {
+            emails.push(AccountEmail {
+                email,
+                verified: false,
+                primary: false,
+            });
+        }
+    }
+    if !emails.iter().any(|row| row.primary) {
+        if let Some(first) = emails.first_mut() {
+            first.primary = true;
+        }
+    }
+    emails
+}
 impl Repository {
-    pub(super) async fn account_settings_projection(
+    pub(super) async fn ordered_credentials(
         &self,
         user: &Document,
         tx: &mut ClientSession,
-    ) -> Result<AccountSettings, Error> {
-        let settings = self.authentication_settings(tx, false).await?;
-        let options = &settings.options;
-        let mut result = AccountSettings {
-            email_enabled: options.email,
-            github_enabled: options.github,
-            google_enabled: options.google,
-            oidc_enabled: options.oidc,
-            saml_enabled: options.saml,
-            ..Default::default()
-        };
-        let login = credential_ids(user, "loginCredentials");
-        let mut ids = login.clone();
+    ) -> Result<Vec<Document>, Error> {
+        let mut ids = credential_ids(user, "loginCredentials");
         ids.extend(credential_ids(user, "nonloginCredentials"));
         let mut cursor = self
             .db
@@ -91,24 +118,32 @@ impl Repository {
         {
             credentials.insert(string(&credential, "_id"), credential);
         }
-        let mut unverified = Vec::new();
-        for id in ids {
-            let Some(credential) = credentials.remove(&id) else {
-                continue;
-            };
-            for email in verified_emails(&credential, &settings.ldap_email_field) {
-                if !result.emails.iter().any(|row| row.email == email) {
-                    result.emails.push(AccountEmail {
-                        primary: email == string(user, "primaryEmail"),
-                        email,
-                        verified: true,
-                    });
-                }
-            }
-            let email = string(&credential, "unverifiedEmail");
-            if !email.is_empty() {
-                unverified.push(email);
-            }
+        Ok(ids.iter().filter_map(|id| credentials.remove(id)).collect())
+    }
+    pub(super) async fn account_settings_projection(
+        &self,
+        user: &Document,
+        tx: &mut ClientSession,
+    ) -> Result<AccountSettings, Error> {
+        let settings = self.authentication_settings(tx, false).await?;
+        let options = &settings.options;
+        let mut result = AccountSettings {
+            email_enabled: options.email,
+            github_enabled: options.github,
+            google_enabled: options.google,
+            oidc_enabled: options.oidc,
+            saml_enabled: options.saml,
+            ..Default::default()
+        };
+        let login = credential_ids(user, "loginCredentials");
+        let credentials = self.ordered_credentials(user, tx).await?;
+        result.emails = account_emails(
+            &credentials,
+            &string(user, "primaryEmail"),
+            &settings.ldap_email_field,
+        );
+        for credential in credentials {
+            let id = string(&credential, "_id");
             let services = credential
                 .get_document("services")
                 .map_err(|_| Error::Invalid("Credential service is unavailable."))?;
@@ -136,20 +171,6 @@ impl Repository {
                 id,
                 service: service.clone(),
             });
-        }
-        for email in unverified {
-            if !result.emails.iter().any(|row| row.email == email) {
-                result.emails.push(AccountEmail {
-                    email,
-                    verified: false,
-                    primary: false,
-                });
-            }
-        }
-        if !result.emails.iter().any(|row| row.primary) {
-            if let Some(first) = result.emails.first_mut() {
-                first.primary = true;
-            }
         }
         Ok(result)
     }

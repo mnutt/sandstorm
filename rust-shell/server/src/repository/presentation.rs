@@ -88,7 +88,7 @@ pub(super) fn regex_literal(value: &str) -> String {
 }
 
 impl Repository {
-    pub(super) fn canonical_picture(&self, user: &Document) -> String {
+    pub(super) fn canonical_picture(&self, user: &Document, size: u16) -> String {
         let picture = string(user, "profile.picture");
         if !picture.is_empty() {
             return format!("{}/{}", self.static_prefix, encode(&picture));
@@ -98,7 +98,7 @@ impl Repository {
             String::new()
         } else {
             format!(
-                "{}/identicon/{}?s=256",
+                "{}/identicon/{}?s={size}",
                 self.static_prefix,
                 encode(&identicon.chars().take(32).collect::<String>())
             )

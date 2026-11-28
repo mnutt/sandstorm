@@ -366,7 +366,7 @@ pub struct Environment {
 pub struct AppLaunch {
     pub grain: String,
     pub owner: String,
-    account: Option<String>,
+    pub(super) account: Option<String>,
     principal: Principal,
     pub package: String,
     pub dev: bool,
@@ -602,7 +602,7 @@ impl Repository {
             identity,
             tab: unhex(&string(&row, "tabId"), 16)?,
             profile: account.map(|account| crate::read_model::Profile {
-                picture_url: self.canonical_picture(&account.user),
+                picture_url: self.canonical_picture(&account.user, 256),
                 ..self.profile_projection(&account.user)
             }),
             parent: string(&row, "parentOrigin"),

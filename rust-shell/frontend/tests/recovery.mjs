@@ -1395,6 +1395,32 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       appOrigin = init.origin;
       await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
       assert.equal(await (await context.request.get(appOrigin + '/editing-permission')).text(),'editor');
+      const appText = async path => {
+        const response = await context.request.get(appOrigin + path);
+        assert.equal(response.status(), 200);
+        return response.text();
+      };
+      const owner = await mongoValue(directory,`db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{'profile.name':1,primaryEmail:1})`);
+      const credential = randomBytes(32).toString('hex');
+      const address = 'owner@example.test';
+      try {
+        await mongo(directory,`db.users.insertOne({_id:${JSON.stringify(credential)},type:'credential',services:{email:{email:${JSON.stringify(address)}}}});
+          db.users.updateOne({_id:${JSON.stringify(owner._id)}},{$push:{nonloginCredentials:{id:${JSON.stringify(credential)}}},$set:{primaryEmail:${JSON.stringify(address)}}})`);
+        assert.equal(await appText('/owner-address'),owner.profile.name + '\n' + address);
+      } finally {
+        const restorePrimary = owner.primaryEmail === undefined ? {$unset:{primaryEmail:1}} : {$set:{primaryEmail:owner.primaryEmail}};
+        await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(owner._id)}},${JSON.stringify({...restorePrimary,$pull:{nonloginCredentials:{id:credential}}})});
+          db.users.deleteOne({_id:${JSON.stringify(credential)}})`);
+      }
+      const [visitorName,picture] = (await appText('/identity-profile')).split('\n');
+      assert.match(visitorName,/Bob/);
+      assert.equal(new URL(picture).searchParams.get('s'),'24');
+      try {
+        await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(recipient)}},{$set:{'profile.name':'Updated Bob'}})`);
+        assert.equal((await appText('/identity-profile')).split('\n')[0],'Updated Bob');
+      } finally {
+        await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(recipient)}},{$set:{'profile.name':${JSON.stringify(visitorName)}}})`);
+      }
       const row = () => mongoValue(directory, `(() => {
         const r = db.sessions.findOne({_id:${JSON.stringify(sessionId)}},
           {userId:1,identityId:1,rustRecipientLogin:1,rustOwnerLogin:1,hashedToken:1,rustShellLeaseExpires:1});
@@ -1436,6 +1462,10 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       process.kill(meteor,'SIGCONT');
     }
     await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
+    // getIdentityId unwraps a persistent identity through the platform core.
+    const persisted = await context.request.get(appOrigin + '/identity-id');
+    assert.equal(persisted.status(),200,persisted.ok() ? '' : await persisted.text());
+    assert.equal((await persisted.body()).toString('hex'),identity);
     await carol.request.get(origin + '/auth/options');
     const login = await carol.request.post(origin + '/auth/native',{
       headers:{Origin:origin}, data:{operation:'dev',data:{name:'Carol'}},
@@ -1493,9 +1523,6 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   await page.goto(origin + '/grain/' + grainId);
   const iframe = page.locator('.frame-stage iframe');
   await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
-  const iframeSrc = await iframe.getAttribute('src');
-  const warmFrame = page.frames().find(frame => frame.url().startsWith(new URL(iframeSrc).origin + '/'));
-  assert.equal(await warmFrame.evaluate(async () => (await doGet('/publicId')).status), 200);
   const title = await iframe.getAttribute('title');
   const close = page.getByRole('button', {name:'Close ' + title, exact:true});
   const closeTab = async () => {
@@ -1529,6 +1556,11 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
     assert.ok(frame);
     assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
+    const publicUrls = await frame.evaluate(() => Promise.all(Array.from({length:4},async () => (await doGet('/publicId')).responseText)));
+    assert.equal(new Set(publicUrls).size,1);
+    const publicId = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).publicId`);
+    assert.match(publicId,/^[a-z0-9]{20}$/);
+    assert.equal(publicUrls[0],mainOrigin.replace('local.sandstorm.io',publicId + '.local.sandstorm.io'));
     await page.getByRole('button', {name:'Share', exact:true}).click();
     const sharing = page.getByRole('dialog', {name:'Sharing'});
     const linkLabel = 'Cold-open access check';
@@ -1804,7 +1836,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       const checkDenial = async (revoke, url = gatedUrl, expectStillOpen = false) => {
         await gated.goto(url);
         const iframe = gated.locator('.shared-view:not([hidden]) iframe');
-        await expect(iframe.contentFrame().getByRole('heading', {name:'Test App'})).toBeVisible();
+        await expect(iframe.contentFrame().getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
         const init = new URL(await iframe.getAttribute('src'));
         const id = init.searchParams.get('sessionid');
         const getStatus = async () => (await guest.request.get(init.origin + '/')).status();
@@ -1816,6 +1848,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
           await expect.poll(getStatus, {timeout:8000}).toBeGreaterThanOrEqual(400);
           assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(id)},rustShellLeaseExpires:{$gt:Date.now()}})`),1);
         } finally { process.kill(meteor, 'SIGCONT'); }
+        await gated.goto('about:blank');
       };
       await checkDenial(`db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:false}})`);
       await mongo(directory, `db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:true}})`);

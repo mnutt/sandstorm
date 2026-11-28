@@ -26,7 +26,7 @@ fn image_type(content: &[u8]) -> Result<&'static str, Error> {
 
 impl Repository {
     pub(super) fn profile_projection(&self, user: &Document) -> Profile {
-        let canonical_picture = self.canonical_picture(user);
+        let canonical_picture = self.canonical_picture(user, 256);
         let version = hash(
             &serde_json::json!([
                 at(user, "profile.name").and_then(Bson::as_str),

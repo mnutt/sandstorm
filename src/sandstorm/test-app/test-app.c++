@@ -137,13 +137,14 @@ public:
   WebSessionImpl(sandstorm::UserInfo::Reader userInfo,
                  sandstorm::SessionContext::Client context,
                  sandstorm::WebSession::Params::Reader params,
-                 kj::Promise<sandstorm::SandstormApi<>::Client>& api,
+                 sandstorm::SandstormApi<>::Client& api,
                  capnp::TwoPartyVatNetwork::Connection& conn,
                  bool isPowerboxRequest = false)
       : isPowerboxRequest(isPowerboxRequest),
         canEdit(userInfo.getPermissions().size() > 0 && userInfo.getPermissions()[0]),
         visitor(kj::str(userInfo.getDisplayName().getDefaultText(),
             userInfo.hasIdentityId() ? "/id" : "", userInfo.hasIdentity() ? "/cap" : "")),
+        identity(userInfo.getIdentity()),
         sessionContext(kj::mv(context)),
         api(api),
         conn(conn) {}
@@ -192,6 +193,39 @@ public:
       });
 
       return kj::READY_NOW;
+    } else if (path == "owner-address") {
+      return sessionContext.castAs<sandstorm::HackSessionContext>().getUserAddressRequest().send()
+          .then([context](auto result) mutable {
+        auto text = kj::str(result.getName(), "\n", result.getAddress());
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(text.asBytes());
+      });
+    } else if (path == "identity-profile") {
+      return identity.getProfileRequest().send().then([context](auto result) mutable {
+        auto profile = result.getProfile();
+        auto name = kj::str(profile.getDisplayName().getDefaultText());
+        return profile.getPicture().getUrlRequest().send().then(
+            [context, name = kj::mv(name)](auto asset) mutable {
+          auto text = kj::str(name, "\n", asset.getProtocol() == sandstorm::StaticAsset::Protocol::HTTPS
+              ? "https://" : "http://", asset.getHostPath());
+          auto content = context.getResults().initContent();
+          content.setMimeType("text/plain");
+          content.getBody().setBytes(text.asBytes());
+        });
+      });
+    } else if (path == "identity-id") {
+      auto request = api.getIdentityIdRequest();
+      request.setIdentity(identity);
+      return request.send().then([context](auto result) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("application/octet-stream");
+        content.getBody().setBytes(result.getId());
+      }, [context](kj::Exception&& error) mutable {
+        auto content = context.getResults().initServerError();
+        KJ_LOG(ERROR, error);
+        content.setDescriptionHtml("Could not resolve test identity");
+      });
     } else if (path == "publicId" || path == "publicId/") {
       return sessionContext.castAs<sandstorm::HackSessionContext>()
         .getPublicIdRequest()
@@ -255,29 +289,27 @@ public:
       auto period = headerMap["x-sandstorm-app-test-schedule-period"];
       auto cancel = headerMap["x-sandstorm-app-test-schedule-should-cancel"] == "true";
       auto refStr = headerMap["x-sandstorm-app-test-schedule-refstr"];
-      return api.then([oneShot, period, cancel, refStr](auto api) -> auto {
-        auto req = api.scheduleRequest();
-        req.initName().setDefaultText(refStr);
-        req.setCallback(kj::heap(ScheduledJobCallbackImpl(kj::heapString(refStr), cancel)));
-        auto sched = req.getSchedule();
-        if(oneShot) {
-          struct timeval tv;
-          KJ_SYSCALL(gettimeofday(&tv, nullptr));
-          // Add 30 seconds to make sure we don't specify something that's in the past by
-          // the time sandstorm sees it:
-          uint64_t when = tv.tv_sec + 30;
-          when *= 1e9; // Convert to nanosecods.
+      auto req = api.scheduleRequest();
+      req.initName().setDefaultText(refStr);
+      req.setCallback(kj::heap(ScheduledJobCallbackImpl(kj::heapString(refStr), cancel)));
+      auto sched = req.getSchedule();
+      if(oneShot) {
+        struct timeval tv;
+        KJ_SYSCALL(gettimeofday(&tv, nullptr));
+        // Add 30 seconds to make sure we don't specify something that's in the past by
+        // the time sandstorm sees it:
+        uint64_t when = tv.tv_sec + 30;
+        when *= 1e9; // Convert to nanosecods.
 
-          auto os = sched.initOneShot();
-          os.setWhen(when);
-          os.setSlack(MINIMUM_SCHEDULING_SLACK);
-        } else if(period == "hourly") {
-          sched.setPeriodic(SchedulingPeriod::HOURLY);
-        } else {
-          KJ_UNIMPLEMENTED("Only hourly jobs are supported by the test app");
-        }
-        return req.send();
-      }).ignoreResult();
+        auto os = sched.initOneShot();
+        os.setWhen(when);
+        os.setSlack(MINIMUM_SCHEDULING_SLACK);
+      } else if(period == "hourly") {
+        sched.setPeriodic(SchedulingPeriod::HOURLY);
+      } else {
+        KJ_UNIMPLEMENTED("Only hourly jobs are supported by the test app");
+      }
+      return req.send().ignoreResult();
     } else {
       KJ_FAIL_REQUIRE("unknown post path", path);
     }
@@ -287,8 +319,9 @@ private:
   bool isPowerboxRequest;
   bool canEdit;
   kj::String visitor;
+  sandstorm::Identity::Client identity;
   sandstorm::SessionContext::Client sessionContext;
-  kj::Promise<sandstorm::SandstormApi<>::Client>& api;
+  sandstorm::SandstormApi<>::Client& api;
   capnp::TwoPartyVatNetwork::Connection& conn;
 };
 
@@ -370,7 +403,7 @@ public:
     return kj::READY_NOW;
   }
 private:
-  kj::Promise<sandstorm::SandstormApi<>::Client> api;
+  sandstorm::SandstormApi<>::Client api;
   capnp::TwoPartyVatNetwork::Connection& conn;
 };
 
