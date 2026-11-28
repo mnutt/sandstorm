@@ -677,11 +677,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap()
         .is_some());
     let preview = repo.inspect_shared_link(&secret).await.unwrap().unwrap();
-    let parent = doc! {"_id":"preview-parent", "grainId":"owned","accountId":"alice","forSharing":true,
+    let parent = doc! {"_id":"preview-parent", "grainId":"owned","accountId":"alice","forSharing":false,
     "owner":{"webkey":null}, "parentToken":"preview-root"};
     let mut root = parent.clone();
     root.insert("_id", "preview-root");
     root.remove("parentToken");
+    root.remove("owner");
+    root.remove("forSharing");
     tokens.insert_many([parent, root]).await.unwrap();
     tokens
         .update_one(link.clone(), doc! {"$set":{"parentToken":"preview-parent"}})
@@ -692,6 +694,39 @@ async fn native_reads_and_session_revocation_without_meteor() {
         Some(preview)
     );
     let root = doc! {"_id":"preview-root"};
+    for owner in [
+        doc! {"user":{"accountId":"alice"}},
+        doc! {"grain":{"grainId":"owned"}},
+        doc! {"webkey":null,"user":{"accountId":"alice"}},
+    ] {
+        tokens
+            .update_one(root.clone(), doc! {"$set":{"owner":owner}})
+            .await
+            .unwrap();
+        assert!(repo.inspect_shared_link(&secret).await.unwrap().is_none());
+    }
+    tokens
+        .update_one(root.clone(), doc! {"$unset":{"owner":1}})
+        .await
+        .unwrap();
+    let previous = tokens
+        .find_one_and_update(
+            link.clone(),
+            doc! {"$set":{"owner":{"user":{"accountId":"alice"}}}},
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        repo.inspect_shared_link(&secret).await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    assert!(matches!(
+        repo.issue_shared_session(&secret, &scope, &session.origin, None)
+            .await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens.replace_one(link.clone(), previous).await.unwrap();
     for admin in ["share-admin-a", "share-admin-b"] {
         users
             .insert_one(doc! {"_id":admin,"isAdmin":true})

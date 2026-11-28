@@ -1419,7 +1419,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       db.apiTokens.insertOne({_id:parent._id+'-recipient',grainId:parent.grainId,accountId:parent.accountId,parentToken:parent._id,
         owner:{user:{accountId:'recovery-recipient',title:'Shared test app'}},roleAssignment:{none:null},
         expires:new Date(Date.now()+600000),requirements:[{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}}]});
-      db.apiTokens.insertOne({...parent, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:parent._id}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
+      db.apiTokens.insertOne({grainId:parent.grainId,accountId:parent.accountId,roleAssignment:parent.roleAssignment, _id:${JSON.stringify(digest(childKey))}, parentToken:parent._id, requirements:[{permissionsHeld:{grainId:parent.grainId,accountId:'recovery-recipient'}},{permissionsHeld:{grainId:parent.grainId,tokenId:parent._id}},{permissionsHeld:{grainId:parent.grainId,accountId:parent.accountId}},{userIsAdmin:parent.accountId},{tokenValid:${JSON.stringify(dependency)}}], petname:'Derived sharing link'});`);
     const derivedUrl = new URL('/shared/' + childKey, shareUrl).href;
     const preview = await page.context().newPage();
     try {
@@ -1449,7 +1449,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(reshareId + '-grant')},grainId:${JSON.stringify(grainId)},
         accountId:'recovery-recipient',owner:{user:{accountId:'recovery-second-recipient',title:'Second recipient title'}},roleAssignment:{none:null}});
         db.apiTokens.insertOne({_id:${JSON.stringify(reshareId)},grainId:${JSON.stringify(grainId)},
-        accountId:'recovery-second-recipient',forSharing:true,owner:{webkey:null},roleAssignment:{none:null}})`);
+        accountId:'recovery-second-recipient',forSharing:false,owner:{webkey:null},roleAssignment:{none:null}})`);
       try {
         await preview.goto(new URL('/shared/' + reshareKey, shareUrl).href);
         await preview.getByRole('button', {name:/Open as Alice/}).click();
@@ -1462,7 +1462,8 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         const identified = await getSession();
         assert.equal(identified.hashedToken, reshareId);
         assert.equal(identified.sharersTitle, 'Second recipient title');
-        assert.ok(identified.userId && identified.rustNativeExpiresAt);
+        assert.equal(identified.userId, await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`));
+        assert.ok(identified.rustNativeExpiresAt);
         await preview.goto(derivedUrl);
         await preview.goto(new URL('/shared/' + reshareKey, shareUrl).href);
         await preview.getByRole('button', {name:'Open anonymously'}).click();

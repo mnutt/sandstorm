@@ -201,8 +201,11 @@ impl ProofAttempt<'_> {
             }
         };
         let issuer = if let Some(id) = parent {
-            let Some((source_grain, sharer)) =
-                self.repo.read_link_chain(snapshot, id, accept).await?
+            let token = self.repo.sharing_token(snapshot, id).await?;
+            let Some((source_grain, sharer)) = self
+                .repo
+                .read_link_chain(snapshot, id, token, accept)
+                .await?
             else {
                 return Ok(None);
             };
