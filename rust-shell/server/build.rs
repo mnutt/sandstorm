@@ -4,6 +4,7 @@ fn main() {
         "backend",
         "hack-session",
         "email",
+        "email-impl",
         "tls",
         "supervisor",
         "grain",

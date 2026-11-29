@@ -2021,6 +2021,7 @@ async function hostedPowerbox(directory, page, grainId) {
   // Exercise each host with Meteor paused: the supervisor, Rust's Identity
   // implementation, and a promised capability backed by a Meteor driver.
   const objectSource = randomBytes(32).toString('base64url');
+  const proofSource = randomBytes(32).toString('base64url');
   const verifierSource = randomBytes(32).toString('base64url');
   const identitySource = randomBytes(32).toString('base64url');
   const idOf = token => createHash('sha256').update(token).digest('base64');
@@ -2029,6 +2030,7 @@ async function hostedPowerbox(directory, page, grainId) {
     const saved = db.apiTokens.findOne({grainId:grain._id,"objectId.appRef":{$exists:true}});
     db.users.insertOne({_id:"powerbox-contact",type:"account",profile:{name:"Powerbox Contact",handle:"contact",pronoun:"neutral",identicon:"ab".repeat(16)}});
     db.apiTokens.insertMany([
+      {_id:${JSON.stringify(idOf(proofSource))},frontendRef:{verifiedEmail:{address:"proof@example.test",tabId:"746162",verifierId:"dmVyaWZpZXI="}},owner:{webkey:null}},
       {_id:${JSON.stringify(idOf(verifierSource))},frontendRef:{emailVerifier:{id:"dmVyaWZpZXI="}},owner:{webkey:null}},
       {_id:${JSON.stringify(idOf(objectSource))},grainId:grain._id,objectId:saved.objectId,owner:{webkey:null}},
       {_id:${JSON.stringify(idOf(identitySource))},frontendRef:{identity:"powerbox-contact"},owner:{webkey:null}}
@@ -2062,9 +2064,15 @@ async function hostedPowerbox(directory, page, grainId) {
       await chooser.getByRole('button',{name:'Connect using link'}).click();
       await expect(requester.locator('body')).toHaveAttribute('data-grant-ready','yes');
       assert.equal(await readGrant(), endpoint === '/accept-verifier' ? 'claimed' : expected);
-      if (endpoint === '/accept-verifier' || endpoint === '/accept-identity' || checkObjectSave) {
+      if (endpoint === '/accept-verifier' || endpoint === '/accept-email-proof' || endpoint === '/accept-identity' || checkObjectSave) {
         const leaf = await button.evaluate(() => window.pendingGrant);
         await mongo(directory, `if (db.apiTokens.deleteOne({_id:${JSON.stringify(idOf(leaf))}}).deletedCount !== 1) throw new Error("Missing claimed grant")`);
+      }
+      if (endpoint === '/accept-email-proof') {
+        const saved = await readGrant('/save-email-proof');
+        const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(saved))}})`);
+        assert.equal(row.parentToken, idOf(source));
+        assert.equal(row.owner.grain.grainId, grainId);
       }
       if (checkObjectSave) savedObject = await readGrant('/save-claimed-object');
       if (endpoint === '/accept-identity') {
@@ -2100,6 +2108,11 @@ async function hostedPowerbox(directory, page, grainId) {
   const sourceGrain = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}},{appId:1,userId:1})`);
   await checkGrant(identitySource, '/accept-identity', 'Powerbox Contact');
   await checkGrant(verifierSource, '/accept-verifier', 'verifier');
+  await checkGrant(proofSource, '/accept-email-proof', 'claimed');
+  assert.equal(await identityCall('/verify-email-proof', 'tab'), 'proof@example.test');
+  assert.ok((await postIdentity('/verify-email-proof', 'other')).status() >= 400);
+  await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(proofSource))}},{$set:{revoked:true}})`);
+  assert.ok((await postIdentity('/verify-email-proof', 'tab')).status() >= 400);
 
   // Forget the provider tab so its iframe cannot wake the provider during the cold claim.
   await page.evaluate(() => sessionStorage.clear());
