@@ -41,25 +41,6 @@ fn api_token(link: &str, wildcard: &str) -> Result<String, Error> {
     Ok(token.to_owned())
 }
 
-// Match persistent.js so claimRequest can decrypt the source token, including
-// keys for further ancestors and credentials encrypted inside a frontendRef.
-fn parent_key(child: &str, source: &str) -> Result<Bson, Error> {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use chacha20::{cipher::StreamCipher, ChaCha20Legacy, KeyIvInit};
-    let key: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(child)
-        .ok()
-        .and_then(|v| v.try_into().ok())
-        .ok_or(Error::Unavailable)?;
-    let mut bytes = source.as_bytes().to_vec();
-    bytes.resize(bytes.len().max(32), 0);
-    ChaCha20Legacy::new(&key.into(), &Default::default()).apply_keystream(&mut bytes);
-    Ok(Bson::Binary(mongodb::bson::Binary {
-        subtype: mongodb::bson::spec::BinarySubtype::Generic,
-        bytes,
-    }))
-}
-
 impl Repository {
     pub(super) async fn consume_powerbox_first_uses(
         &self,
@@ -110,7 +91,7 @@ impl Repository {
                     grant.extend(doc! {"grainId":grain,"accountId":account,"roleAssignment":{"allAccess":Bson::Null}});
                 } else {
                     Box::pin(self.authorize_object_webkey(tx,row,&mut first_uses)).await?;
-                    grant.insert("parentTokenKey",parent_key(child,&source)?);
+                    grant.insert("parentTokenKey",http::encrypt(child,&source)?);
                 }
                 self.consume_powerbox_first_uses(tx,first_uses).await?;
                 let tokens = self.db.collection::<Document>("apiTokens");

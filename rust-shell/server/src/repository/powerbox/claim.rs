@@ -18,6 +18,7 @@ pub(crate) enum Claim {
     View {
         template: Document,
     },
+    Http(HttpGrant),
     Platform {
         snapshot: Vec<u8>,
     },
@@ -32,7 +33,7 @@ impl Repository {
         requirement: &Document,
     ) -> Result<Claim, Error> {
         let hash = token_hash(secret);
-        writes::retry_aborted(|| self.try_claim(session, grain, &hash, requirement)).await
+        writes::retry_aborted(|| self.try_claim(session, grain, &hash, secret, requirement)).await
     }
 
     async fn try_claim(
@@ -40,6 +41,7 @@ impl Repository {
         session: &str,
         grain: &str,
         hash: &str,
+        secret: &str,
         requirement: &Document,
     ) -> Result<Claim, Error> {
         let mut tx = self
@@ -152,6 +154,13 @@ impl Repository {
                 provider,
                 template: leaf,
             }
+        } else if let Some(http) = at(&root, "frontendRef.http") {
+            Claim::Http(HttpGrant::open(
+                secret,
+                &parents,
+                http.as_document().ok_or(Error::GrainUnavailable)?.clone(),
+                leaf,
+            )?)
         } else if let Some(account) = at(&root, "frontendRef.identity") {
             let account = account.as_str().ok_or(Error::GrainUnavailable)?.to_owned();
             // The parent hash preserves the entire revocation chain. Identity roots

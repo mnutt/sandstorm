@@ -832,7 +832,11 @@ Powerbox cleanup expires unpublished tokens. Rust validates the requester seal a
 attaches the session permission requirement at claim time. Grain-held UiViews
 serve metadata and save new grants in Rust. Metadata reads and saves recheck
 the source grant and its ancestors. The gateway evaluates saved permissions
-when a human opens the grain. Mutations are never replayed automatically. Public shared-grain
+when a human opens the grain. Rust also serves outbound HTTP claims, including
+bearer, basic and refresh-token credentials. Each app request checks the grant
+and resolves its host against the server's IP policy. The HTTP client pins the
+approved address and returns redirects to the app. Saving a grant encrypts its
+credential or parent key with the newly issued sturdy ref. Mutations are never replayed automatically. Public shared-grain
 capabilities do not expose Powerbox authority.
 
 Run `make -C rust-shell RUST_RECOVERY_CASE=powerbox test-recovery` against a fast

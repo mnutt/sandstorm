@@ -18,6 +18,11 @@ pub(crate) struct IdentityGrant {
 }
 
 impl Repository {
+    pub(crate) async fn check_powerbox_grant(&self, template: &Document) -> Result<(), Error> {
+        let mut snapshot = self.gateway_snapshot().await?;
+        self.check_grant_conditions(&mut snapshot, template).await
+    }
+
     pub(crate) async fn save_claimed_object(
         &self,
         template: &Document,
@@ -68,6 +73,7 @@ impl Repository {
             return Err(Error::Invalid("Invalid owner for this capability."));
         }
         let secret = super::new_sturdy_ref()?;
+        super::powerbox::seal_http_template(&mut token, &secret)?;
         token.extend(doc!{"_id":super::token_hash(&secret),"owner":owner,"created":mongodb::bson::DateTime::now()});
         if source == GrantSource::Powerbox {
             super::writes::retry_aborted(|| self.insert_checked_grant(&token)).await?;

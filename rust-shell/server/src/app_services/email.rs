@@ -57,7 +57,7 @@ impl email_verifier::Server for EmailGrant<Verifier> {
         self.services.authorize().await?;
         self.services
             .repo
-            .check_verifier(&self.template)
+            .check_powerbox_grant(&self.template)
             .await
             .map_err(error)?;
         let id = STANDARD
@@ -74,7 +74,7 @@ impl email_verifier::Server for EmailGrant<Verifier> {
         self.services.authorize().await?;
         self.services
             .repo
-            .check_verifier(&self.template)
+            .check_powerbox_grant(&self.template)
             .await
             .map_err(error)?;
         let params = params.get()?;

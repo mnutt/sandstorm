@@ -1,5 +1,8 @@
 //! Publish a saved app capability to exactly one Powerbox destination.
 mod claim;
+mod http;
+pub(super) use http::seal_http_template;
+pub(crate) use http::{HttpAuth, HttpGrant};
 mod email;
 mod email_choices;
 pub(crate) use email_choices::{EmailChoices, EmailQuery};
