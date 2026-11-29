@@ -38,6 +38,7 @@
 
 #include <sandstorm/util.h>
 #include <sandstorm/grain.capnp.h>
+#include <sandstorm/email.capnp.h>
 #include <sandstorm/web-session.capnp.h>
 #include <sandstorm/hack-session.capnp.h>
 #include <sandstorm/test-app/test-app.capnp.h>
@@ -260,11 +261,25 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "accept" || path == "accept-identity") {
+    } else if (path == "read-verifier") {
+      return verifier.getIdRequest().send().then([context](auto response) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(response.getId());
+      });
+    } else if (path == "accept" || path == "accept-identity" || path == "accept-verifier") {
       // Accept capability from powerbox request. Call read() and return the text.
       auto req = sessionContext.claimRequestRequest();
       req.setRequestToken(
           kj::str(context.getParams().getContent().getContent().asChars()));
+      if (path == "accept-verifier") {
+        return req.send().then([this, context](auto response) mutable {
+          verifier = response.getCap().template castAs<EmailVerifier>();
+          auto content = context.getResults().initContent();
+          content.setMimeType("text/plain");
+          content.getBody().setBytes(kj::StringPtr("claimed").asBytes());
+        });
+      }
       if (path == "accept-identity") {
         return req.send().getCap().castAs<Identity>().getProfileRequest().send()
             .then([context](auto response) mutable {
@@ -329,6 +344,7 @@ private:
   kj::String visitor;
   sandstorm::Identity::Client identity;
   sandstorm::SessionContext::Client sessionContext;
+  EmailVerifier::Client verifier = nullptr;
   sandstorm::SandstormApi<>::Client& api;
   capnp::TwoPartyVatNetwork::Connection& conn;
 };

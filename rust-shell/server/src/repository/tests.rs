@@ -6394,6 +6394,28 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     ]).await.unwrap();
     let redeem = || repo.redeem_powerbox_webkey(login, &chain, link, child_key);
     Box::pin(redeem()).await.unwrap();
+    let requirement =
+        doc! {"permissionsHeld":{"grainId":"owned","accountId":"alice","permissions":[]}};
+    let claim = || repo.claim_powerbox(lease, "owned", child_key, &requirement);
+    let Claim::Platform { snapshot, .. } = Box::pin(claim()).await.unwrap() else {
+        panic!("expected restricted grain view");
+    };
+    let snapshot: Document = mongodb::bson::deserialize_from_slice(&snapshot).unwrap();
+    assert_eq!(
+        snapshot.get_document("target").unwrap(),
+        &doc! {"grainId":"owned"}
+    );
+    let template = snapshot.get_document("template").unwrap();
+    assert_eq!(template.get_str("parentToken").unwrap(), parent);
+    assert_eq!(
+        template.get_document("roleAssignment").unwrap(),
+        &doc! {"allAccess":null}
+    );
+    assert_eq!(
+        template.get_array("requirements").unwrap(),
+        &[Bson::Document(requirement.clone())]
+    );
+    assert!(!template.contains_key("owner"));
     let row = tokens.find_one(doc! {"_id":&child}).await.unwrap().unwrap();
     assert_eq!(row.get_str("parentToken").unwrap(), parent);
     assert_eq!(
@@ -6440,6 +6462,45 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         .unwrap()
         .get_binary_generic("parentTokenKey")
         .is_ok());
+    for reference in [
+        doc! {"identity":"bob"},
+        doc! {"http":{"url":"https://example.test"}},
+        doc! {"ipNetwork":true},
+        doc! {"ipInterface":true},
+        doc! {"emailVerifier":{"services":[]}},
+        doc! {"verifiedEmail":{"address":"bob@example.test"}},
+        doc! {"notificationHandle":"notice"},
+        doc! {"stripePayment":"payment"},
+        doc! {"stripePaymentSource":"source"},
+        doc! {"stripePaymentAcceptor":"acceptor"},
+    ] {
+        tokens
+            .update_one(
+                doc! {"_id":&parent},
+                doc! {"$set":{"frontendRef":&reference}},
+            )
+            .await
+            .unwrap();
+        let Claim::Platform { snapshot, identity } = Box::pin(claim()).await.unwrap() else {
+            panic!("expected service driver");
+        };
+        assert_eq!(identity.as_deref(), reference.get_str("identity").ok());
+        let snapshot: Document = mongodb::bson::deserialize_from_slice(&snapshot).unwrap();
+        assert_eq!(
+            snapshot.get_document("target").unwrap(),
+            &doc! {"frontendRef":reference}
+        );
+        let links = snapshot.get_array("parents").unwrap();
+        assert_eq!(links.len(), 1);
+        let link = links[0].as_document().unwrap();
+        assert_eq!(link.get_str("id").unwrap(), parent);
+        assert!(link.get_binary_generic("key").is_ok());
+    }
+    tokens
+        .update_one(doc! {"_id":&parent}, doc! {"$set":{"revoked":true}})
+        .await
+        .unwrap();
+    assert!(Box::pin(claim()).await.is_err());
     repo.discard_powerbox_grant(lease, child_key).await.unwrap();
     assert_eq!(
         tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
@@ -6492,19 +6553,26 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         .await
         .unwrap();
     Box::pin(redeem()).await.unwrap();
-    assert!(Box::pin(repo.claim_app_ref("other", "owned", child_key))
-        .await
-        .is_err());
-    assert!(Box::pin(repo.claim_app_ref(lease, "other", child_key))
-        .await
-        .is_err());
-    assert_eq!(
-        Box::pin(repo.claim_app_ref(lease, "owned", child_key))
+    assert!(
+        Box::pin(repo.claim_powerbox("other", "owned", child_key, &doc! {}))
             .await
-            .unwrap()
-            .map(|o| o.bytes),
-        Some(bytes)
+            .is_err()
     );
+    assert!(
+        Box::pin(repo.claim_powerbox(lease, "other", child_key, &doc! {}))
+            .await
+            .is_err()
+    );
+    let Claim::Supervisor {
+        bytes: restored,
+        provider: None,
+    } = Box::pin(repo.claim_powerbox(lease, "owned", child_key, &doc! {}))
+        .await
+        .unwrap()
+    else {
+        panic!("expected local app object")
+    };
+    assert_eq!(restored, bytes);
     tokens
         .update_one(
             doc! {"_id":&root},
@@ -6512,16 +6580,22 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(Box::pin(repo.claim_app_ref(lease, "owned", child_key))
-        .await
-        .is_err());
+    assert!(
+        Box::pin(repo.claim_powerbox(lease, "owned", child_key, &doc! {}))
+            .await
+            .is_err()
+    );
     let grains = repo.db.collection::<Document>("grains");
     grains.insert_one(doc! {"_id":"another-grain","userId":"bob","appId":"app","packageId":"pkg","private":true}).await.unwrap();
-    let claim = Box::pin(repo.claim_app_ref(lease, "owned", child_key))
+    let Claim::Supervisor {
+        provider: Some(provider),
+        ..
+    } = Box::pin(repo.claim_powerbox(lease, "owned", child_key, &doc! {}))
         .await
         .unwrap()
-        .unwrap();
-    let provider = claim.provider.unwrap();
+    else {
+        panic!("expected remote supervisor")
+    };
     assert_eq!(provider.grain, "another-grain");
     assert_eq!(provider.owner, "bob");
     assert_eq!(provider.command.argv, ["/app"]);
@@ -6532,9 +6606,11 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(Box::pin(repo.claim_app_ref(lease, "owned", child_key))
-        .await
-        .is_err());
+    assert!(
+        Box::pin(repo.claim_powerbox(lease, "owned", child_key, &doc! {}))
+            .await
+            .is_err()
+    );
     grains
         .delete_one(doc! {"_id":"another-grain"})
         .await
@@ -6546,9 +6622,11 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(Box::pin(repo.claim_app_ref(lease, "owned", child_key))
-        .await
-        .is_err());
+    assert!(
+        Box::pin(repo.claim_powerbox(lease, "owned", child_key, &doc! {}))
+            .await
+            .is_err()
+    );
     repo.discard_powerbox_grant(lease, child_key).await.unwrap();
     tokens
         .delete_many(doc! {"_id":{"$in":[parent,root]}})

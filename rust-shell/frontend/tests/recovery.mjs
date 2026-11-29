@@ -1998,24 +1998,27 @@ async function hostedPowerbox(directory, page, grainId) {
   await provider.locator('#do-fulfill').click();
   await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
   await expect(chooser).toHaveCount(0);
-  // Publish test webkeys for the real app object just saved and the requesting
-  // account's Identity. The local object can also be claimed with Meteor stopped.
+  // Exercise each host with Meteor paused: the supervisor, Rust's Identity
+  // implementation, and a promised capability backed by a Meteor driver.
   const objectSource = randomBytes(32).toString('base64url');
+  const verifierSource = randomBytes(32).toString('base64url');
   const identitySource = randomBytes(32).toString('base64url');
   const idOf = token => createHash('sha256').update(token).digest('base64');
   await mongo(directory, `
     const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
     const saved = db.apiTokens.findOne({grainId:grain._id,"objectId.appRef":{$exists:true}});
+    db.users.insertOne({_id:"powerbox-contact",type:"account",profile:{name:"Powerbox Contact",handle:"contact"}});
     db.apiTokens.insertMany([
+      {_id:${JSON.stringify(idOf(verifierSource))},frontendRef:{emailVerifier:{id:"dmVyaWZpZXI="}},owner:{webkey:null}},
       {_id:${JSON.stringify(idOf(objectSource))},grainId:grain._id,objectId:saved.objectId,owner:{webkey:null}},
-      {_id:${JSON.stringify(idOf(identitySource))},frontendRef:{identity:grain.userId},owner:{webkey:null}}
+      {_id:${JSON.stringify(idOf(identitySource))},frontendRef:{identity:"powerbox-contact"},owner:{webkey:null}}
     ]);
   `);
   await page.reload();
   const button = requester.locator('#do-powerbox-request');
   await expect(button).toBeVisible();
   async function checkGrant(source, endpoint, expected) {
-    const readGrant = () => button.evaluate(async (_, path) => {
+    const readGrant = (path = endpoint) => button.evaluate(async (_, path) => {
       delete document.body.dataset.grantReady;
       const token = await window.pendingGrant;
       return new Promise((resolve, reject) => {
@@ -2026,7 +2029,7 @@ async function hostedPowerbox(directory, page, grainId) {
         xhr.ontimeout = xhr.onerror = () => reject(new Error('Claim did not complete'));
         xhr.send(token);
       });
-    },endpoint);
+    },path);
     process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
@@ -2037,17 +2040,24 @@ async function hostedPowerbox(directory, page, grainId) {
       await chooser.getByLabel('API capability link').fill('https://api.local.sandstorm.io:9443/#' + source);
       await chooser.getByRole('button',{name:'Connect using link'}).click();
       await expect(requester.locator('body')).toHaveAttribute('data-grant-ready','yes');
-      if (endpoint === '/accept') assert.equal(await readGrant(),expected);
+      if (endpoint === '/accept-verifier') {
+        assert.equal(await readGrant(), 'claimed');
+        const leaf = await button.evaluate(() => window.pendingGrant);
+        await mongo(directory, `if (db.apiTokens.deleteOne({_id:${JSON.stringify(idOf(leaf))}}).deletedCount !== 1) throw new Error("Missing claimed grant")`);
+      } else {
+        assert.equal(await readGrant(), expected);
+      }
     } finally {
       process.kill(meteor, 'SIGCONT');
     }
-    if (endpoint === '/accept-identity') assert.equal(await readGrant(),expected);
+    if (endpoint === '/accept-verifier') assert.equal(await readGrant('/read-verifier'), expected);
   }
 
   const expectedText = 'Hosted Powerbox capability round trip';
   await checkGrant(objectSource, '/accept', expectedText);
   const sourceGrain = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}},{appId:1,userId:1})`);
-  await checkGrant(identitySource, '/accept-identity', await mongoValue(directory,`db.users.findOne({_id:${JSON.stringify(sourceGrain.userId)}}).profile.name`));
+  await checkGrant(identitySource, '/accept-identity', 'Powerbox Contact');
+  await checkGrant(verifierSource, '/accept-verifier', 'verifier');
 
   // Forget the provider tab so its iframe cannot wake the provider during the cold claim.
   await page.evaluate(() => sessionStorage.clear());

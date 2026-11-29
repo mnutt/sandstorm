@@ -1,5 +1,5 @@
 use super::{error, Services};
-use crate::repository::PowerboxDelivery;
+use crate::repository::{Claim, PowerboxDelivery};
 use crate::sandstorm_capnp::{
     grain_capnp::{session_context, ui_view},
     persistent_capnp::persistent,
@@ -139,70 +139,69 @@ impl session_context::Server for Services {
         let bits: Vec<_> = required.iter().collect();
         self.require_powerbox_permissions(&bits).await?;
         let token = p.get_request_token()?.to_str()?;
-        if let Some(object) = self
+        let claim = self
             .repo
-            .claim_app_ref(&self.id, &self.launch.start.grain, token)
+            .claim_powerbox(
+                &self.id,
+                &self.launch.start.grain,
+                token,
+                &self.launch.powerbox_requirement(&bits),
+            )
             .await
-            .map_err(error)?
-        {
-            let mut input = object.bytes.as_slice();
-            let message = capnp::serialize::read_message(&mut input, crate::transport::options())?;
-            if !input.is_empty() {
-                return Err(error("Invalid stored app reference"));
+            .map_err(error)?;
+        let capability = match claim {
+            Claim::Platform { snapshot, identity } => {
+                let mut request = self.legacy.materialize_powerbox_driver_request();
+                request.get().set_request_token(token);
+                request.get().set_snapshot(&snapshot);
+                let remote = capnp::capability::Client {
+                    hook: request.send().pipeline.get_cap().as_cap(),
+                };
+                match identity {
+                    Some(account) => self.claimed_identity(account, remote).client,
+                    None => remote,
+                }
             }
-            let supervisor = match &object.provider {
-                Some(provider) => self.backend.supervisor(provider)?,
-                None => self.supervisor.clone(),
-            };
-            let mut restore = supervisor.restore_request();
-            restore
-                .get()
-                .init_ref()
-                .init_app_ref()
-                .set_as::<any_pointer::Owned>(message.get_root::<any_pointer::Reader>()?)?;
-            restore.get().set_parent_token(token.as_bytes());
-            let restored = restore.send().promise.await?;
-            let cap = restored.get()?.get_cap().get_as_capability::<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client>()?;
-            let mut wrap = cap.add_requirements_request();
-            self.launch.write_powerbox_requirement(
-                &bits,
+            Claim::Supervisor { bytes, provider } => {
+                let supervisor = match &provider {
+                    Some(provider) => self.backend.supervisor(provider)?,
+                    None => self.supervisor.clone(),
+                };
+                let mut restore = supervisor.restore_request();
+                let mut input = bytes.as_slice();
+                let message =
+                    capnp::serialize::read_message(&mut input, crate::transport::options())?;
+                if !input.is_empty() {
+                    return Err(error("Invalid stored app reference"));
+                }
+                restore
+                    .get()
+                    .init_ref()
+                    .init_app_ref()
+                    .set_as::<any_pointer::Owned>(message.get_root::<any_pointer::Reader>()?)?;
+                restore.get().set_parent_token(token.as_bytes());
+                let restored = restore.send().promise.await?;
+                let cap = restored.get()?.get_cap().get_as_capability::<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client>()?;
+                let mut wrap = cap.add_requirements_request();
+                self.launch.write_powerbox_requirement(
+                    &bits,
+                    wrap.get()
+                        .init_requirements(1)
+                        .get(0)
+                        .init_permissions_held(),
+                );
+                let observer = self
+                    .observer
+                    .upgrade()
+                    .ok_or_else(|| error("Grain session ended"))?;
                 wrap.get()
-                    .init_requirements(1)
-                    .get(0)
-                    .init_permissions_held(),
-            );
-            let observer = self
-                .observer
-                .upgrade()
-                .ok_or_else(|| error("Grain session ended"))?;
-            wrap.get()
-                .set_observer(capnp_rpc::new_client_from_rc(observer));
-            let wrapped = wrap.send().promise.await?;
-            self.require_powerbox_permissions(&bits).await?;
-            results
-                .get()
-                .get_cap()
-                .set_as_capability(wrapped.get()?.get_cap()?.client.hook);
-            return Ok(());
-        }
-        let mut restore = self.legacy.restore_powerbox_claim_request();
-        restore.get().set_session_cookie(&self.id);
-        restore.get().set_request_token(p.get_request_token()?);
-        // An absent list reads as an empty void list. Build the typed bit
-        // list explicitly when crossing back into the C++ RPC runtime.
-        let mut mask = restore.get().init_required_permissions(bits.len() as u32);
-        for (index, bit) in bits.iter().enumerate() {
-            mask.set(index as u32, *bit);
-        }
-        let restored = restore.send().promise.await?;
+                    .set_observer(capnp_rpc::new_client_from_rc(observer));
+                let wrapped = wrap.send().promise.await?;
+                wrapped.get()?.get_cap()?.client
+            }
+        };
         self.require_powerbox_permissions(&bits).await?;
-        results.get().get_cap().set_as_capability(
-            restored
-                .get()?
-                .get_cap()
-                .get_as_capability::<capnp::capability::Client>()?
-                .hook,
-        );
+        results.get().get_cap().set_as_capability(capability.hook);
         Ok(())
     }
 }

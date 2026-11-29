@@ -184,7 +184,7 @@ impl Repository {
             .find_one(doc! {"_id":id})
             .projection(doc! {
                 "grainId":1, "accountId":1, "owner":1, "revoked":1,
-                "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "frontendRef":1, "parentToken":1,
+                "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
                 "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
             })
             .session(snapshot)
@@ -339,13 +339,24 @@ impl Repository {
         snapshot: &mut mongodb::ClientSession,
         hash: &str,
         presented: Document,
+        first_use: impl FnMut(&str),
+    ) -> Result<Option<(Document, String, Option<String>)>, Error> {
+        if !is_bearer_token(&presented) {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        self.authorized_view_chain(snapshot, hash, presented, first_use)
+            .await
+    }
+
+    pub(super) async fn authorized_view_chain(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        hash: &str,
+        presented: Document,
         mut first_use: impl FnMut(&str),
     ) -> Result<Option<(Document, String, Option<String>)>, Error> {
         let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
-        if !is_bearer_token(&presented) {
-            return Err(Error::SharedLinkUnavailable);
-        }
         let attributed = presented.get_str("accountId").ok().map(str::to_owned);
         let chain = self
             .read_link_chain(snapshot, hash, presented, |token| {
@@ -437,7 +448,7 @@ impl Repository {
         if !is_bearer_token(&row) {
             return Err(Error::SharedLinkUnavailable);
         }
-        self.authorized_object_root(tx, row, first_uses)
+        self.authorized_object_root(tx, row, first_uses, |_| {})
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
         Ok(())
@@ -450,6 +461,7 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         mut row: Document,
         first_uses: &mut Vec<String>,
+        mut parent: impl FnMut(&Document),
     ) -> Result<Option<Document>, Error> {
         let mut seen = HashSet::new();
         let mut requirements = LinkRequirements::default();
@@ -480,8 +492,9 @@ impl Repository {
             let object = row.get_str("objectType").ok();
             let service = row.get("frontendRef");
             match row.get("parentToken") {
-                Some(Bson::String(parent)) if object == Some("missing") && service.is_none() => {
-                    row = self.sharing_token(tx, parent).await?;
+                Some(Bson::String(id)) if object == Some("missing") && service.is_none() => {
+                    parent(&row);
+                    row = self.sharing_token(tx, id).await?;
                 }
                 None if object == Some("object")
                     && row.get_str("appRefType").ok() == Some("binData")
