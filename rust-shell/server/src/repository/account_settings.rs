@@ -17,7 +17,7 @@ pub(super) fn credential_ids(user: &Document, field: &str) -> Vec<String> {
         .filter_map(|v| v.as_document()?.get_str("id").ok().map(str::to_owned))
         .collect()
 }
-fn verified_emails(credential: &Document, ldap_field: &str) -> Vec<String> {
+pub(super) fn verified_emails(credential: &Document, ldap_field: &str) -> Vec<String> {
     let one = |path| {
         at(credential, path)
             .and_then(Bson::as_str)

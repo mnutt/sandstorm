@@ -64,40 +64,77 @@ impl Repository {
     ) -> Result<AccountSettings, Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
-        let outcome=async {
-            // Serialize against disabling email login while this code is checked.
-            if self.db.collection::<Document>("settings").update_one(doc!{"_id":"emailToken","value":true},doc!{"$inc":{"rustShellRevision":1}})
-                .session(&mut *tx).await.map_err(storage_error("email.enabled"))?.matched_count==0 {
-                return Err(Error::Invalid("Email login is disabled."));
-            }
-            let code=code.trim();
-            if email.is_empty() || code.is_empty() {return Err(Error::InvalidEmailCode);}
-            let digest=hash(code);
-            let cutoff=DateTime::from_millis(DateTime::now().timestamp_millis()-60*60*1000);
-            let credential=self.db.collection::<Document>("users").find_one_and_update(doc!{
+        let outcome = self
+            .link_verified_email(tx, account, email, code, allow_login)
+            .await;
+        write.finish(outcome).await
+    }
+
+    pub(super) async fn link_verified_email(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        account: &super::sessions::Account,
+        email: &str,
+        code: &str,
+        allow_login: bool,
+    ) -> Result<AccountSettings, Error> {
+        // Serialize against disabling email login while this code is checked.
+        if self
+            .db
+            .collection::<Document>("settings")
+            .update_one(
+                doc! {"_id":"emailToken","value":true},
+                doc! {"$inc":{"rustShellRevision":1}},
+            )
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("email.enabled"))?
+            .matched_count
+            == 0
+        {
+            return Err(Error::Invalid("Email login is disabled."));
+        }
+        let code = code.trim();
+        if email.is_empty() || code.is_empty() {
+            return Err(Error::InvalidEmailCode);
+        }
+        let digest = hash(code);
+        let cutoff = DateTime::from_millis(DateTime::now().timestamp_millis() - 60 * 60 * 1000);
+        let credential=self.db.collection::<Document>("users").find_one_and_update(doc!{
                 "services.email.email":email,
                 "services.email.tokens":{"$elemMatch":{"algorithm":"sha-256","digest":&digest,"createdAt":{"$gt":cutoff}}},
             },doc!{"$pull":{"services.email.tokens":{"algorithm":"sha-256","digest":&digest}}})
                 .return_document(ReturnDocument::After).session(&mut *tx).await.map_err(storage_error("email.consume_code"))?
                 .ok_or(Error::InvalidEmailCode)?;
-            let id=string(&credential,"_id");
-            let fallback=email_handle(email);
-            let default=|field:&str,fallback:&str| {
-                let value=string(&credential,field);
-                if value.is_empty() {fallback.to_owned()} else {value}
-            };
-            let picture=string(&credential,"profile.picture");
-            let verified=VerifiedCredential {
-                account_id:account.account_id.clone(),id:id.clone(),allow_login,
-                profile:CredentialProfile {
-                    name:default("profile.name",&fallback),handle:default("profile.handle",&fallback),
-                    pronoun:default("profile.pronoun","neutral"),identicon:id,
-                    picture:if picture.is_empty() {None} else {Some(picture)},
+        let id = string(&credential, "_id");
+        let fallback = email_handle(email);
+        let default = |field: &str, fallback: &str| {
+            let value = string(&credential, field);
+            if value.is_empty() {
+                fallback.to_owned()
+            } else {
+                value
+            }
+        };
+        let picture = string(&credential, "profile.picture");
+        let verified = VerifiedCredential {
+            account_id: account.account_id.clone(),
+            id: id.clone(),
+            allow_login,
+            profile: CredentialProfile {
+                name: default("profile.name", &fallback),
+                handle: default("profile.handle", &fallback),
+                pronoun: default("profile.pronoun", "neutral"),
+                identicon: id,
+                picture: if picture.is_empty() {
+                    None
+                } else {
+                    Some(picture)
                 },
-            };
-            self.link_credential_in_transaction(account,&verified,tx).await
-        }.await;
-        write.finish(outcome).await
+            },
+        };
+        self.link_credential_in_transaction(account, &verified, tx)
+            .await
     }
 }
 #[cfg(test)]

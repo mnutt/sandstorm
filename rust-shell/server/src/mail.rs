@@ -14,7 +14,7 @@ const FAILURE: &str = "Could not send the email. Ask the server administrator to
 fn failure() -> Error {
     (StatusCode::FAILED_DEPENDENCY, FAILURE.into())
 }
-fn code() -> Result<String, Error> {
+pub(crate) fn code() -> Result<String, Error> {
     const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
     let mut result = String::new();
     while result.len() < 12 {
@@ -36,7 +36,7 @@ fn code() -> Result<String, Error> {
     }
     Ok(result)
 }
-fn valid_email(email: &str) -> bool {
+pub(crate) fn valid_email(email: &str) -> bool {
     let Some((local, domain)) = email.split_once('@') else {
         return false;
     };
@@ -132,6 +132,15 @@ fn message(
          Alternatively, enter this one-time verification code in the window \
          where you requested it:\n\n{code}\n"
     );
+    build_message(config, to, &hostname, body)
+}
+
+fn build_message(
+    config: &MailSettings,
+    to: &str,
+    hostname: &str,
+    body: String,
+) -> Result<Message, Error> {
     Message::builder()
         .from(Mailbox::new(
             Some(config.server_title.clone()),
@@ -206,24 +215,48 @@ async fn send_issued(
     origin: &str,
     allow_login: bool,
 ) -> Result<(), Error> {
-    let result = async {
-        let config = configuration(
-            issued.settings.clone(),
-            std::env::var("MAIL_URL").ok().as_deref(),
-        )?;
-        let message = message(
-            &config,
+    deliver_issued(repo, &issued, |config| {
+        message(
+            config,
             email,
             code,
             issued.account_key.as_deref(),
             origin,
             allow_login,
+        )
+    })
+    .await
+}
+
+pub(crate) async fn send_powerbox_code(
+    repo: &crate::repository::Repository,
+    issued: crate::domain::VerificationEmail,
+    email: &str,
+    code: &str,
+    origin: &str,
+) -> Result<(), Error> {
+    deliver_issued(repo,&issued,|config| {
+        let url = reqwest::Url::parse(origin).map_err(|_| failure())?;
+        let host = url.host_str().ok_or_else(failure)?;
+        build_message(config,email,host,format!("To share this email address with the app on {host}, enter this code in the connection dialog:\n\n{code}\n"))
+    }).await
+}
+async fn deliver_issued(
+    repo: &crate::repository::Repository,
+    issued: &crate::domain::VerificationEmail,
+    build: impl FnOnce(&MailSettings) -> Result<Message, Error>,
+) -> Result<(), Error> {
+    let result = async {
+        let config = configuration(
+            issued.settings.clone(),
+            std::env::var("MAIL_URL").ok().as_deref(),
         )?;
+        let message = build(&config)?;
         deliver(&config, message).await
     }
     .await;
     if let Err(error) = result {
-        repo.discard_verification_email(&issued).await?;
+        repo.discard_verification_email(issued).await?;
         return Err(error);
     }
     Ok(())

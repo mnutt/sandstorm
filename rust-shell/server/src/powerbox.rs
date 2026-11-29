@@ -35,8 +35,21 @@ impl RequestSlot {
     }
 }
 enum GrantChoice {
-    Candidate { target: String, role: String },
+    Candidate {
+        target: String,
+        role: String,
+    },
     Webkey(String),
+    Email {
+        query: crate::repository::EmailQuery,
+        address: String,
+        code: Option<String>,
+    },
+}
+struct EmailChallenge {
+    address: String,
+    nonce: String,
+    digest: String,
 }
 struct HostedProvider {
     grain_id: String,
@@ -55,6 +68,10 @@ pub(crate) struct Request {
     selection_reserved: Cell<bool>,
     expires: tokio::time::Instant,
     canceled: Rc<Cell<bool>>,
+    email_query: Option<crate::repository::EmailQuery>,
+    email_addresses: HashMap<String, String>,
+    can_add_email: bool,
+    sent_email: RefCell<Option<EmailChallenge>>,
     views: HashMap<String, String>,
     parent: Option<Weak<Request>>,
     child: RequestSlot,
@@ -102,6 +119,10 @@ impl Request {
             pending_grant: Default::default(),
             selection_reserved: Cell::new(false),
             canceled: Default::default(),
+            email_query: None,
+            email_addresses: Default::default(),
+            can_add_email: false,
+            sent_email: Default::default(),
             views: Default::default(),
             parent: parent.as_ref().map(Rc::downgrade),
             child: Default::default(),
@@ -133,6 +154,18 @@ impl Request {
         let rows = state["candidates"]
             .as_array_mut()
             .ok_or((StatusCode::BAD_GATEWAY, "Invalid Powerbox choices".into()))?;
+        if let Some((query, choices)) = matches.email {
+            request.email_query = Some(query);
+            for (i, address) in choices.addresses.into_iter().enumerate() {
+                let key = format!("email-{i}");
+                rows.push(json!({"key":key,"title":address}));
+                request.email_addresses.insert(key, address);
+            }
+            if choices.add {
+                request.can_add_email = choices.enabled;
+                rows.push(json!({"key":"email-new","title":"Verify a new email address","emailInput":true,"disabledReason":if choices.enabled {""} else {"An administrator must enable email sign-in before email verification can be used."}}));
+            }
+        }
         for (index, (id, mut card)) in matches.cards.into_iter().enumerate() {
             let key = format!("grain-{index}");
             if card["uiView"] == true {
@@ -198,21 +231,83 @@ impl Request {
                     )
                 })?;
         }
-        if matches!(text(&data, "mode"), "view" | "webkey")
-            && self.grain.session().repository.is_some()
-        {
-            let choice = if data["mode"] == "view" {
-                let target = self
+        let key = text(&data, "key");
+        let mode = text(&data, "mode");
+        let session = self.grain.session();
+        let native_choice = match (mode, &session.repository) {
+            ("view", Some(_)) => Some(GrantChoice::Candidate {
+                target: self
                     .views
-                    .get(text(&data, "key"))
-                    .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?;
-                GrantChoice::Candidate {
-                    target: target.clone(),
-                    role: text(&data, "role").to_owned(),
+                    .get(key)
+                    .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?
+                    .clone(),
+                role: text(&data, "role").into(),
+            }),
+            ("webkey", Some(_)) => Some(GrantChoice::Webkey(text(&data, "url").into())),
+            ("direct", _) if self.email_addresses.contains_key(key) => Some(GrantChoice::Email {
+                query: self.email_query.clone().expect("native email query"),
+                address: self.email_addresses[key].clone(),
+                code: None,
+            }),
+            ("sendEmail", Some(repo)) if key == "email-new" && self.can_add_email => {
+                let address = text(&data, "email");
+                if self.sent_email.borrow().is_some() || !crate::mail::valid_email(address) {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        "Invalid email verification request.".into(),
+                    ));
                 }
-            } else {
-                GrantChoice::Webkey(text(&data, "url").to_owned())
-            };
+                let code = crate::mail::code()?;
+                // Only this request can turn the emailed code into a redeemable credential token.
+                let nonce = nonce().map_err(|_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Cannot create verification request.".into(),
+                    )
+                })?;
+                let bound_code = format!("{nonce}:{code}");
+                let issued = repo
+                    .prepare_powerbox_email(
+                        &session.token,
+                        &self.requesters,
+                        self.email_query.as_ref().expect("native email query"),
+                        address,
+                        &bound_code,
+                    )
+                    .await?;
+                let digest = issued.digest.clone();
+                crate::mail::send_powerbox_code(repo, issued, address, &code, &session.origin)
+                    .await?;
+                self.check_live()?;
+                self.sent_email.replace(Some(EmailChallenge {
+                    address: address.into(),
+                    nonce,
+                    digest,
+                }));
+                self.selection_reserved.set(false);
+                return Ok(json!({"status":"email","address":address}));
+            }
+            ("verifyEmail", _) if key == "email-new" && self.can_add_email => {
+                let sent = self.sent_email.borrow();
+                let challenge = sent.as_ref().ok_or((
+                    StatusCode::BAD_REQUEST,
+                    "Send a verification code first.".into(),
+                ))?;
+                let code = text(&data, "code").trim();
+                let bound_code = format!("{}:{code}", challenge.nonce);
+                if crate::repository::hash(&bound_code) != challenge.digest {
+                    self.selection_reserved.set(false);
+                    return Err((StatusCode::BAD_REQUEST, "Invalid verification code.".into()));
+                }
+                Some(GrantChoice::Email {
+                    query: self.email_query.clone().expect("native email query"),
+                    address: challenge.address.clone(),
+                    code: Some(bound_code),
+                })
+            }
+            _ => None,
+        };
+        if let Some(choice) = native_choice {
             let request = self.clone();
             return tokio::task::spawn_local(async move { request.issue_grant(choice).await })
                 .await
@@ -253,6 +348,21 @@ impl Request {
             GrantChoice::Candidate { target, role } => {
                 repo.issue_powerbox_view(&session.token, &self.requesters, &target, &role, &token)
                     .await?
+            }
+            GrantChoice::Email {
+                query,
+                address,
+                code,
+            } => {
+                repo.issue_email_proof(
+                    &session.token,
+                    &self.requesters,
+                    &query,
+                    &address,
+                    code.as_deref(),
+                    &token,
+                )
+                .await?
             }
             GrantChoice::Webkey(link) => {
                 repo.redeem_powerbox_webkey(&session.token, &self.requesters, &link, &token)
@@ -489,7 +599,10 @@ impl powerbox_request::Server for Request {
         data[field] = json!(value);
         match Request::select(&self, data).await {
             Ok(value)
-                if matches!(mode, "view" | "webkey")
+                if value["status"] == "complete"
+                    && (matches!(mode, "view" | "webkey")
+                        || self.email_addresses.contains_key(key)
+                        || key == "email-new")
                     && self.grain.session().repository.is_some() =>
             {
                 let mut pending = self.pending_grant.lock().await;
