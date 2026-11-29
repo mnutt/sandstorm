@@ -264,6 +264,20 @@ async function matchingHostedGrains(db, userId, queryDescriptor) {
     }))).map(grain => grain._id);
 }
 
+// Rust combines options across tags and clauses. The registry only discovers
+// driver-specific choices and retains their private configuration for selection.
+export async function queryServiceTags(db, registry, userId, descriptors) {
+  const clauses = await Promise.all(descriptors.map(async (packed, clause) => {
+    const descriptor = Capnp.parse(Powerbox.PowerboxDescriptor, Buffer.from(packed, "base64"), { packed: true });
+    const tags = await Promise.all((descriptor.tags || []).map(async (tag, index) => {
+      const options = await registry.query(db, userId, tag);
+      return options.map(option => ({ ...option, match: { clause, tag: index, id: option._id } }));
+    }));
+    return tags.flat();
+  }));
+  return clauses.flat();
+}
+
 export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList, servicesOnly = false) {
   check(descriptorList, [String]);
 

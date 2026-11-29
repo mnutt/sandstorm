@@ -2028,7 +2028,7 @@ async function hostedPowerbox(directory, page, grainId) {
   await mongo(directory, `
     const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
     const saved = db.apiTokens.findOne({grainId:grain._id,"objectId.appRef":{$exists:true}});
-    db.users.insertOne({_id:"powerbox-contact",type:"account",profile:{name:"Powerbox Contact",handle:"contact",pronoun:"neutral",identicon:"ab".repeat(16)}});
+    db.users.insertOne({_id:"powerbox-contact",type:"account",loginCredentials:[],profile:{name:"Powerbox Contact",handle:"contact",pronoun:"neutral",identicon:"ab".repeat(16)}});
     db.apiTokens.insertMany([
       {_id:${JSON.stringify(idOf(proofSource))},frontendRef:{verifiedEmail:{address:"proof@example.test",tabId:"746162",verifierId:"dmVyaWZpZXI="}},owner:{webkey:null}},
       {_id:${JSON.stringify(idOf(unrestrictedVerifier))},frontendRef:{emailVerifier:{id:"YW55"}},owner:{webkey:null}},
@@ -2144,10 +2144,33 @@ async function hostedPowerbox(directory, page, grainId) {
   try {
     await mongo(directory, `db.settings.deleteMany({_id:{$in:["emailToken","smtpConfig"]}});db.settings.insertMany([
       {_id:"emailToken",value:true},{_id:"smtpConfig",value:{hostname:"127.0.0.1",port:${smtp.port},returnAddress:"sandstorm@example.test"}}])`);
+    async function openQuery(query) {
+      await button.evaluate((_,query) => {
+        window.pendingGrant = sendRpc('powerboxRequest',{query}).then(result => result.token);
+      },query);
+    }
+    const selectedToken=async()=>{
+      await expect(chooser).toHaveCount(0);
+      return button.evaluate(()=>window.pendingGrant);
+    };
+    await mongo(directory,`db.contacts.insertOne({ownerId:${JSON.stringify(sourceGrain.userId)},accountId:"powerbox-contact"})`);
+    await openQuery(['EAZQAQEAABEBF1EEAQH_GN1RqXqYhMAAAAA']);
+    await chooser.getByRole('button',{name:/Powerbox Contact/}).click();
+    await chooser.getByRole('button',{name:'Share with person'}).click();
+    const contactToken=await selectedToken();
+    assert.equal(await identityCall('/accept-identity',contactToken),'Powerbox Contact');
+    assert.equal(await mongoValue(directory,`db.apiTokens.countDocuments({grainId:${JSON.stringify(grainId)},"owner.user.accountId":"powerbox-contact","roleAssignment.allAccess":{$exists:true}})`),1);
+
+    await openQuery(['EAZQAQEAABEBF1EEAQH__6kbncr3WNQAAAA']);
+    await chooser.getByRole('button',{name:/Verify email addresses email$/}).click();
+    await chooser.getByRole('button',{name:'Allow connection'}).click();
+    const verifierToken=await selectedToken();
+    assert.equal(await identityCall('/accept-verifier',verifierToken),'claimed');
+    const verifierId=(await (await postIdentity('/read-verifier','')).body()).toString('base64');
+    const compound=(await (await postIdentity('/email-query','')).body()).toString('base64url');
+    const excluded=(await (await postIdentity('/exclude-email',address)).body()).toString('base64url');
     for (const fresh of [true, false]) {
-      await button.evaluate(() => {
-        window.pendingGrant = sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH_WvpNRgLxi_gAAAA']}).then(result => result.token);
-      });
+      await openQuery([compound,compound]);
       await chooser.getByRole('button',{name:fresh ? 'Verify a new email address' : address,exact:true}).click();
       if (fresh) {
         await chooser.getByLabel('Email address').fill(address);
@@ -2169,9 +2192,14 @@ async function hostedPowerbox(directory, page, grainId) {
       const token = await button.evaluate(() => window.pendingGrant);
       assert.equal(await identityCall('/accept-email-proof', token), 'claimed');
       const proof = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(token))}})`);
+      assert.equal(proof.frontendRef.verifiedEmail.verifierId,verifierId);
       const tab = await mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(proof.owner.clientPowerboxRequest.sessionId)}}).tabId`);
       assert.equal(await identityCall('/verify-email-proof', Buffer.from(tab,'hex')),address);
     }
+    await openQuery([excluded, compound]);
+    await expect(chooser.getByRole('button',{name:'Verify a new email address'})).toBeVisible();
+    await expect(chooser.getByRole('button',{name:address,exact:true})).toHaveCount(0);
+    await chooser.getByRole('button',{name:'Cancel request'}).click();
     await mongo(directory, `const user=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
       const c=db.users.findOne({"services.email.email":${JSON.stringify(address)}});
       if (!user.nonloginCredentials.some(x=>x.id===c._id)||user.loginCredentials.some(x=>x.id===c._id)||c.services.email.tokens.length) throw new Error("Incorrect Powerbox credential link");`);

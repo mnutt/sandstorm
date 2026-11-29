@@ -102,7 +102,7 @@ impl Repository {
                 owner,
                 grain.get_str("identityId").ok(),
                 truth(grain.get("private")),
-                account,
+                &account.user,
             )
             .await?;
         let now = DateTime::now();

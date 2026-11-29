@@ -6,15 +6,15 @@ use base64::{
     Engine,
 };
 use capnp::traits::HasTypeId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Default)]
-pub(crate) struct EmailQuery {
+pub(super) struct EmailFilter {
     verifier: Option<Vec<u8>>,
     address: String,
     domain: String,
 }
-impl EmailQuery {
+impl EmailFilter {
     pub(super) fn from_tag(tag: &crate::powerbox::descriptor::Tag) -> Result<Option<Self>, Error> {
         if tag.id != verified_email::Client::TYPE_ID.to_string() {
             return Ok(None);
@@ -64,6 +64,62 @@ impl EmailQuery {
     }
 }
 
+// Tags in one clause must describe the same proof and therefore the same verifier.
+impl EmailFilter {
+    fn intersect(mut self, other: Self) -> Option<Self> {
+        if self.verifier.is_some() && other.verifier.is_some() && self.verifier != other.verifier {
+            return None;
+        }
+        self.verifier = self.verifier.or(other.verifier);
+        if !other.address.is_empty() {
+            if !self.address.is_empty() && self.address != other.address {
+                return None;
+            }
+            self.address = other.address;
+        }
+        if !other.domain.is_empty() {
+            if !self.domain.is_empty() && !self.domain.eq_ignore_ascii_case(&other.domain) {
+                return None;
+            }
+            self.domain = other.domain;
+        }
+        (self.address.is_empty() || self.matches(&self.address)).then_some(self)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct EmailQuery(Vec<(super::Quality, EmailFilter)>);
+impl EmailQuery {
+    pub(super) fn parse(
+        clauses: &[crate::powerbox::descriptor::Clause],
+    ) -> Result<Option<Self>, Error> {
+        let mut rules = Vec::new();
+        for clause in clauses
+            .iter()
+            .filter(|c| c.only(verified_email::Client::TYPE_ID))
+        {
+            let mut merged = Some(EmailFilter::default());
+            for tag in &clause.tags {
+                let filter = EmailFilter::from_tag(tag)?.expect("verified email tag");
+                merged = merged.and_then(|m| m.intersect(filter));
+            }
+            if let Some(filter) = merged {
+                rules.push((clause.quality, filter));
+            }
+        }
+        rules.sort_by_key(|(quality, filter)| {
+            (
+                *quality != super::Quality::Preferred,
+                filter.verifier.is_none(),
+            )
+        });
+        Ok(rules
+            .iter()
+            .any(|(q, _)| *q != super::Quality::Unacceptable)
+            .then_some(Self(rules)))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct EmailChoices {
     pub addresses: BTreeSet<String>,
@@ -71,47 +127,47 @@ pub(crate) struct EmailChoices {
     pub enabled: bool,
 }
 
+// Read credentials, settings, and verifier restrictions once per snapshot. Compound
+// queries can then match any number of clauses without additional Mongo reads.
+struct EmailSources {
+    enabled: bool,
+    addresses: Vec<(String, String)>,
+    verifiers: BTreeMap<String, Option<BTreeSet<String>>>,
+}
+impl EmailSources {
+    fn choices(&self, filter: &EmailFilter) -> EmailChoices {
+        let services = match &filter.verifier {
+            None => None,
+            Some(id) => match self.verifiers.get(&STANDARD.encode(id)) {
+                Some(value) => value.as_ref(),
+                None => return EmailChoices::default(),
+            },
+        };
+        let allowed = |name: &str| services.is_none_or(|s| s.contains(name));
+        EmailChoices {
+            enabled: self.enabled,
+            add: allowed("email"),
+            addresses: self
+                .addresses
+                .iter()
+                .filter(|(service, address)| allowed(service) && filter.matches(address))
+                .map(|(_, a)| a.clone())
+                .collect(),
+        }
+    }
+}
 impl Repository {
-    pub(super) async fn email_choices(
+    async fn email_sources(
         &self,
         tx: &mut ClientSession,
         account: &Account,
         query: &EmailQuery,
-    ) -> Result<EmailChoices, Error> {
-        let services = if let Some(id) = &query.verifier {
-            let Some(row) = self
-                .db
-                .collection::<Document>("apiTokens")
-                .find_one(doc! {"frontendRef.emailVerifier.id":STANDARD.encode(id)})
-                .projection(doc! {"frontendRef.emailVerifier.services":1})
-                .session(&mut *tx)
-                .await
-                .map_err(storage_error("powerbox.email_verifier"))?
-            else {
-                return Ok(EmailChoices::default());
-            };
-            match at(&row, "frontendRef.emailVerifier.services") {
-                None | Some(Bson::Null) => None,
-                Some(Bson::Array(names)) => Some(
-                    names
-                        .iter()
-                        .map(|name| {
-                            name.as_str()
-                                .map(str::to_owned)
-                                .ok_or(Error::GrainUnavailable)
-                        })
-                        .collect::<Result<BTreeSet<_>, _>>()?,
-                ),
-                _ => return Err(Error::GrainUnavailable),
-            }
-        } else {
-            None
-        };
+    ) -> Result<EmailSources, Error> {
         let settings = self.authentication_settings(tx, false).await?;
-        let mut result = EmailChoices {
-            add: services.as_ref().is_none_or(|s| s.contains("email")),
+        let mut sources = EmailSources {
             enabled: settings.options.email,
-            ..Default::default()
+            addresses: Vec::new(),
+            verifiers: BTreeMap::new(),
         };
         for credential in self.ordered_credentials(&account.user, tx).await? {
             let Ok(fields) = credential.get_document("services") else {
@@ -119,19 +175,114 @@ impl Repository {
             };
             let mut names = fields.keys().filter(|k| k.as_str() != "resume");
             let Some(name) = names.next() else { continue };
-            if names.next().is_some() || services.as_ref().is_some_and(|s| !s.contains(name)) {
+            if names.next().is_some() {
                 continue;
             }
-            result.addresses.extend(
-                super::super::account_settings::verified_emails(
-                    &credential,
-                    &settings.ldap_email_field,
-                )
-                .into_iter()
-                .filter(|email| query.matches(email)),
-            );
+            for address in super::super::account_settings::verified_emails(
+                &credential,
+                &settings.ldap_email_field,
+            ) {
+                sources.addresses.push((name.clone(), address));
+            }
         }
-        Ok(result)
+        let ids: BTreeSet<_> = query
+            .0
+            .iter()
+            .filter_map(|(_, f)| f.verifier.as_ref().map(|id| STANDARD.encode(id)))
+            .collect();
+        if !ids.is_empty() {
+            let mut rows = self
+                .db
+                .collection::<Document>("apiTokens")
+                .find(doc! {"frontendRef.emailVerifier.id":{"$in":Vec::from_iter(ids)}})
+                .projection(doc! {"frontendRef.emailVerifier":1})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("powerbox.email_verifiers"))?;
+            while let Some(row) = rows
+                .next(&mut *tx)
+                .await
+                .transpose()
+                .map_err(storage_error("powerbox.email_verifiers"))?
+            {
+                let id = string(&row, "frontendRef.emailVerifier.id");
+                let services = match at(&row, "frontendRef.emailVerifier.services") {
+                    None | Some(Bson::Null) => None,
+                    Some(Bson::Array(names)) => Some(
+                        names
+                            .iter()
+                            .map(|v| v.as_str().map(str::to_owned).ok_or(Error::GrainUnavailable))
+                            .collect::<Result<BTreeSet<_>, _>>()?,
+                    ),
+                    _ => return Err(Error::GrainUnavailable),
+                };
+                if sources
+                    .verifiers
+                    .insert(id, services.clone())
+                    .is_some_and(|prior| prior != services)
+                {
+                    return Err(Error::GrainUnavailable);
+                }
+            }
+        }
+        Ok(sources)
+    }
+
+    pub(super) async fn email_choices(
+        &self,
+        tx: &mut ClientSession,
+        account: &Account,
+        query: &EmailQuery,
+    ) -> Result<EmailChoices, Error> {
+        let sources = self.email_sources(tx, account, query).await?;
+        let mut choices = EmailChoices::default();
+        let mut excluded = BTreeSet::new();
+        let mut exclude_new = false;
+        for (quality, filter) in &query.0 {
+            let found = sources.choices(filter);
+            if *quality == super::Quality::Unacceptable {
+                excluded.extend(found.addresses);
+                exclude_new |= found.add && filter.domain.is_empty() && filter.address.is_empty();
+            } else {
+                choices.addresses.extend(found.addresses);
+                choices.add |= found.add;
+                choices.enabled |= found.enabled;
+            }
+        }
+        choices.addresses.retain(|a| !excluded.contains(a));
+        choices.add &= !exclude_new;
+        Ok(choices)
+    }
+
+    async fn select_email_filter<'a>(
+        &self,
+        tx: &mut ClientSession,
+        account: &Account,
+        query: &'a EmailQuery,
+        address: &str,
+        new: bool,
+    ) -> Result<&'a EmailFilter, Error> {
+        let sources = self.email_sources(tx, account, query).await?;
+        let mut selected = None;
+        for (quality, filter) in &query.0 {
+            if !filter.matches(address) {
+                continue;
+            }
+            let choices = sources.choices(filter);
+            if if new {
+                choices.add && choices.enabled
+            } else {
+                choices.addresses.contains(address)
+            } {
+                if *quality == super::Quality::Unacceptable {
+                    return Err(Error::GrainUnavailable);
+                }
+                selected.get_or_insert(filter);
+            }
+        }
+        selected.ok_or(Error::Invalid(
+            "This address is unavailable for the request.",
+        ))
     }
 
     pub(crate) async fn prepare_powerbox_email(
@@ -147,10 +298,8 @@ impl Repository {
         let outcome = async {
             self.powerbox_request_owner(tx, login, chain, &account.account_id)
                 .await?;
-            let choices = self.email_choices(tx, account, query).await?;
-            if !choices.add || !choices.enabled || !query.matches(address) {
-                return Err(Error::Invalid("Address is unavailable for this request."));
-            }
+            self.select_email_filter(tx, account, query, address, true)
+                .await?;
             self.issue_email_code(
                 tx,
                 address,
@@ -176,15 +325,8 @@ impl Repository {
             let (tx, account) = write.parts();
             let outcome = async {
                 let owner = self.powerbox_request_owner(tx, login, chain, &account.account_id).await?;
-                let choices = self.email_choices(tx, account, query).await?;
-                if let Some(code) = code {
-                    if !choices.add || !choices.enabled || !query.matches(address) {
-                        return Err(Error::GrainUnavailable);
-                    }
-                    self.link_verified_email(tx, account, address, code, false).await?;
-                } else if !choices.addresses.contains(address) {
-                    return Err(Error::Invalid("This verified address is no longer available."));
-                }
+                let filter=self.select_email_filter(tx,account,query,address,code.is_some()).await?;
+                if let Some(code)=code {self.link_verified_email(tx,account,address,code,false).await?;}
                 let session = chain.last().ok_or(Error::GrainUnavailable)?;
                 let tab = self.db.collection::<Document>("sessions")
                     .find_one(doc! { "_id": session })
@@ -192,7 +334,7 @@ impl Repository {
                     .session(&mut *tx).await.map_err(storage_error("powerbox.email_tab"))?
                     .ok_or(Error::GrainUnavailable)?;
                 let mut proof = doc! { "address": address, "tabId": tab.get_str("tabId").map_err(|_| Error::GrainUnavailable)? };
-                if let Some(id) = &query.verifier {
+                if let Some(id) = &filter.verifier {
                     proof.insert("verifierId", STANDARD.encode(id));
                 }
                 let grant = doc! {
@@ -201,7 +343,7 @@ impl Repository {
                 };
                 self.db.collection::<Document>("apiTokens").insert_one(grant)
                     .session(tx).await.map_err(storage_error("powerbox.issue_email_proof"))?;
-                query.descriptor()
+                filter.descriptor()
             }.await;
             write.finish(outcome).await
         }).await

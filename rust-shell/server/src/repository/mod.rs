@@ -18,7 +18,7 @@ mod app_services;
 pub(crate) use app_services::IdentityGrant;
 mod powerbox;
 pub use powerbox::PowerboxDelivery;
-pub(crate) use powerbox::{Claim, EmailQuery};
+pub(crate) use powerbox::{Claim, EmailQuery, ServiceChoice};
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;

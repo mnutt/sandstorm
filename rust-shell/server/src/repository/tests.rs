@@ -6482,6 +6482,93 @@ async fn check_powerbox_email_choices(repo: &Repository, login: &str, lease: &st
         .unwrap();
 }
 
+async fn check_identity_choices(repo: &Repository, login: &str, lease: &str) {
+    use crate::sandstorm_capnp::{identity_capnp::identity, powerbox_capnp::powerbox_descriptor};
+    use capnp::traits::HasTypeId;
+    let mut msg = capnp::message::Builder::new_default();
+    let mut tag = msg
+        .init_root::<powerbox_descriptor::Builder>()
+        .init_tags(1)
+        .get(0);
+    tag.set_id(identity::Client::TYPE_ID);
+    tag.init_value()
+        .init_as::<identity::powerbox_tag::Builder>()
+        .init_permissions(1)
+        .set(0, true);
+    let mut packed = Vec::new();
+    capnp::serialize_packed::write_message(&mut packed, &msg).unwrap();
+    let descriptors = [base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        packed,
+    )];
+    let chain = [lease.to_owned()];
+    let users = repo.db.collection::<Document>("users");
+    let contacts = repo.db.collection::<Document>("contacts");
+    let grains = repo.db.collection::<Document>("grains");
+    let old = grains
+        .find_one(doc! {"_id":"owned"})
+        .await
+        .unwrap()
+        .unwrap()
+        .remove("cachedViewInfo");
+    let info = doc! {"permissions":[{"name":"edit"}],"roles":[{"title":{"defaultText":"Viewer"},"permissions":[false]},{"title":{"defaultText":"Editor"},"permissions":[true]}]};
+    grains
+        .update_one(doc! {"_id":"owned"}, doc! {"$set":{"cachedViewInfo":info}})
+        .await
+        .unwrap();
+    users
+        .insert_one(
+            doc! {"_id":"identity-choice","loginCredentials":[],"profile":{"name":"Contact"}},
+        )
+        .await
+        .unwrap();
+    let contact = doc! {"ownerId":"alice","accountId":"identity-choice"};
+    contacts.insert_one(contact.clone()).await.unwrap();
+    let choices = repo
+        .powerbox_grains(login, &chain, &descriptors)
+        .await
+        .unwrap();
+    assert!(choices.registry_query.is_empty());
+    let (choice, card) = choices
+        .services
+        .into_iter()
+        .find(|(_, c)| c["title"] == "Contact")
+        .unwrap();
+    let roles = card["roles"].as_array().unwrap();
+    assert_eq!(
+        roles
+            .iter()
+            .map(|r| r["key"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["1", "all"]
+    );
+    let issue = |role| repo.issue_service(login, &chain, &choice, role, "identity-choice-token");
+    assert!(Box::pin(issue("0")).await.is_err());
+    grains
+        .update_one(
+            doc! {"_id":"owned"},
+            doc! {"$set":{"cachedViewInfo.roles.1.obsolete":true}},
+        )
+        .await
+        .unwrap();
+    assert!(Box::pin(issue("1")).await.is_err());
+    contacts.delete_one(contact).await.unwrap();
+    assert!(Box::pin(issue("all")).await.is_err());
+    assert_eq!(repo.db.collection::<Document>("apiTokens").count_documents(doc!{"$or":[{"_id":token_hash("identity-choice-token")},{"owner.user.accountId":"identity-choice"}]}).await.unwrap(),0);
+    let restore = old.map_or_else(
+        || doc! {"$unset":{"cachedViewInfo":1}},
+        |v| doc! {"$set":{"cachedViewInfo":v}},
+    );
+    grains
+        .update_one(doc! {"_id":"owned"}, restore)
+        .await
+        .unwrap();
+    users
+        .delete_one(doc! {"_id":"identity-choice"})
+        .await
+        .unwrap();
+}
+
 async fn check_email_proof_seal(repo: &Repository) {
     let tokens = repo.db.collection::<Document>("apiTokens");
     let token = "staged-email-proof";
@@ -6502,6 +6589,7 @@ async fn check_email_proof_seal(repo: &Repository) {
 
 async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     Box::pin(check_email_proof_seal(repo)).await;
+    Box::pin(check_identity_choices(repo, login, lease)).await;
     Box::pin(check_powerbox_email_choices(repo, login, lease)).await;
     let chain = [lease.to_owned()];
     let tokens = repo.db.collection::<Document>("apiTokens");
