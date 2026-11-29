@@ -258,6 +258,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
+    Box::pin(check_webkey_view(&repo, &cookie, &issued.lease)).await;
     Box::pin(check_direct_view(&repo, &cookie, &issued.lease)).await;
     Box::pin(check_provider_leases(
         &repo,
@@ -6376,6 +6377,71 @@ async fn exercise_oauth_login(
     }
     repo.db.collection::<Document>("users").update_one(doc!{"_id":&root.account_id},doc!{"$set":{"loginCredentials":root.user.get_array("loginCredentials").unwrap().clone(),"nonloginCredentials":root.user.get_array("nonloginCredentials").cloned().unwrap_or_default()}}).await.unwrap();
     server.abort();
+}
+
+async fn check_webkey_view(repo: &Repository, login: &str, lease: &str) {
+    let chain = [lease.to_owned()];
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let root = token_hash("powerbox-webkey-root");
+    let parent = token_hash("powerbox-webkey-parent");
+    let child = token_hash("powerbox-webkey-child");
+    let link = "https://api.example.test/#powerbox-webkey-parent";
+    let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000);
+    tokens.insert_many([
+        doc! {"_id":&root,"accountId":"alice","grainId":"owned","roleAssignment":{"none":null},"expiresIfUnused":expires},
+        doc! {"_id":&parent,"accountId":"alice","grainId":"owned","parentToken":&root,"expiresIfUnused":expires,"owner":{"webkey":null}},
+    ]).await.unwrap();
+    let redeem = || repo.redeem_view_webkey(login, &chain, link, "powerbox-webkey-child");
+    assert!(Box::pin(redeem()).await.unwrap());
+    let row = tokens.find_one(doc! {"_id":&child}).await.unwrap().unwrap();
+    assert_eq!(row.get_str("parentToken").unwrap(), parent);
+    assert_eq!(
+        row.get_document("owner").unwrap(),
+        &doc! {"clientPowerboxRequest":{"grainId":"owned","sessionId":lease}}
+    );
+    assert_eq!(
+        tokens
+            .count_documents(
+                doc! {"_id":{"$in":[&parent,&root]},"expiresIfUnused":{"$exists":true}}
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    repo.discard_powerbox_view(lease, "powerbox-webkey-child")
+        .await
+        .unwrap();
+    tokens
+        .update_one(doc! {"_id":&root}, doc! {"$set":{"revoked":true}})
+        .await
+        .unwrap();
+    assert!(Box::pin(redeem()).await.is_err());
+    tokens
+        .update_one(doc! {"_id":&root}, doc! {"$unset":{"revoked":""}})
+        .await
+        .unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":&parent},
+            doc! {"$set":{"owner":{"grain":{"grainId":"owned"}}}},
+        )
+        .await
+        .unwrap();
+    assert!(Box::pin(redeem()).await.is_err());
+    assert_eq!(
+        tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
+        0
+    );
+    tokens.replace_one(doc! {"_id":&parent},doc! {"_id":&parent,"owner":{"webkey":null},"frontendRef":{"http":{"url":"https://example.test"}}}).await.unwrap();
+    assert!(!Box::pin(redeem()).await.unwrap());
+    assert_eq!(
+        tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
+        0
+    );
+    tokens
+        .delete_many(doc! {"_id":{"$in":[parent,root]}})
+        .await
+        .unwrap();
 }
 
 async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {

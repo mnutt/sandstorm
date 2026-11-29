@@ -1949,19 +1949,31 @@ async function hostedPowerbox(directory, page, grainId) {
   await expect(requester.locator('#do-powerbox-request')).toBeVisible();
   process.kill(meteor, 'SIGSTOP');
   try {
-    await requester.locator('#do-powerbox-request').evaluate(() => {
-      function receive(event) {
-        if (event.source === window.parent && event.data?.rpcId === 'direct-view') {
-          document.body.dataset.viewReceived = String(!!event.data.token);
-          window.removeEventListener('message', receive);
+    const source = randomBytes(32).toString('base64url');
+    const hash = createHash('sha256').update(source).digest('base64');
+    await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(hash)},grainId:${JSON.stringify(grainId)},accountId:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId,owner:{webkey:null},roleAssignment:{none:null}})`);
+    for (const mode of ['direct-view', 'webkey']) {
+      await requester.locator('#do-powerbox-request').evaluate((_, rpcId) => {
+        function receive(event) {
+          if (event.source === window.parent && event.data?.rpcId === rpcId && event.data.token) {
+            document.body.dataset.viewReceived = rpcId;
+            window.removeEventListener('message', receive);
+          }
         }
+        window.addEventListener('message', receive);
+        window.parent.postMessage({powerboxRequest:{rpcId,query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']}}, '*');
+      }, mode);
+      if (mode === 'direct-view') {
+        await chooser.getByRole('button', {name:await page.locator('.frame-stage iframe').getAttribute('title'), exact:true}).click();
+        await chooser.getByRole('button', {name:'Connect grain'}).click();
+      } else {
+        await chooser.getByRole('button', {name:'Paste capability link'}).click();
+        await chooser.getByLabel('API capability link').fill('https://api.local.sandstorm.io:9443/#' + source);
+        await chooser.getByRole('button', {name:'Connect using link'}).click();
       }
-      window.addEventListener('message', receive);
-      window.parent.postMessage({powerboxRequest:{rpcId:'direct-view',query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']}}, '*');
-    });
-    await chooser.getByRole('button', {name:await page.locator('.frame-stage iframe').getAttribute('title'), exact:true}).click();
-    await chooser.getByRole('button', {name:'Connect grain'}).click();
-    await expect(requester.locator('body')).toHaveAttribute('data-view-received','true');
+      await expect(requester.locator('body')).toHaveAttribute('data-view-received',mode);
+    }
+    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({parentToken:${JSON.stringify(hash)},"owner.clientPowerboxRequest.grainId":${JSON.stringify(grainId)}})`), 1);
   } finally {
     process.kill(meteor, 'SIGCONT');
   }
