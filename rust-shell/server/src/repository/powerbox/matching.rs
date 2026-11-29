@@ -53,6 +53,7 @@ fn registry_clause(tags: &[Tag]) -> bool {
 
 pub(crate) struct GrainMatches {
     pub(crate) cards: Vec<(String, Value)>,
+    pub(crate) email: Option<(super::EmailQuery, super::EmailChoices)>,
     pub(crate) registry_query: Vec<String>,
 }
 impl Repository {
@@ -73,13 +74,41 @@ impl Repository {
         let views = clauses
             .iter()
             .any(|tags| !tags.is_empty() && tags.iter().all(|t| t.id == view_id));
+        // Keep overlapping email clauses together for the registry's union/intersection logic.
+        let email_id = email_capnp::verified_email::Client::TYPE_ID.to_string();
+        let mut email_clauses = clauses
+            .iter()
+            .enumerate()
+            .filter(|(_, tags)| tags.iter().any(|t| t.id == email_id));
+        let native_email = match (email_clauses.next(), email_clauses.next()) {
+            (Some((i, tags)), None) if tags.len() == 1 => {
+                let msg = crate::powerbox::descriptor::decode_descriptor(&descriptors[i])
+                    .map_err(|_| Error::Invalid("Invalid Powerbox descriptor."))?;
+                let quality = msg.get_root::<crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::Reader>().ok().and_then(|d| d.get_quality().ok());
+                use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::MatchQuality;
+                if matches!(
+                    quality,
+                    Some(MatchQuality::Acceptable | MatchQuality::Preferred)
+                ) {
+                    super::EmailQuery::from_tag(&tags[0])?.map(|q| (i, q))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let mut result = GrainMatches {
+            email: None,
             cards: Vec::new(),
             registry_query: descriptors
                 .iter()
                 .zip(&clauses)
-                .filter(|(_, tags)| registry_clause(tags))
-                .map(|(d, _)| d.clone())
+                .enumerate()
+                .filter(|(i, (_, tags))| {
+                    native_email.as_ref().is_none_or(|(index, _)| index != i)
+                        && registry_clause(tags)
+                })
+                .map(|(_, (d, _))| d.clone())
                 .collect(),
         };
         let mut tx = self
@@ -92,6 +121,10 @@ impl Repository {
         for lease in requesters {
             Box::pin(self.sharing_context(&mut tx, login, lease, &account.account_id, doc! {}))
                 .await?;
+        }
+        if let Some((_, query)) = native_email {
+            let choices = self.email_choices(&mut tx, &account, &query).await?;
+            result.email = Some((query, choices));
         }
         if ids.is_empty() {
             return Ok(result);

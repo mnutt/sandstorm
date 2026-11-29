@@ -2137,6 +2137,50 @@ async function hostedPowerbox(directory, page, grainId) {
     process.kill(meteor, 'SIGCONT');
   }
 
+  const smtp = await smtpFixture({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))});
+  const savedMail = await mongoValue(directory,'db.settings.find({_id:{$in:["emailToken","smtpConfig"]}}).toArray()');
+  const address = 'powerbox-choice@example.test';
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    await mongo(directory, `db.settings.deleteMany({_id:{$in:["emailToken","smtpConfig"]}});db.settings.insertMany([
+      {_id:"emailToken",value:true},{_id:"smtpConfig",value:{hostname:"127.0.0.1",port:${smtp.port},returnAddress:"sandstorm@example.test"}}])`);
+    for (const fresh of [true, false]) {
+      await button.evaluate(() => {
+        window.pendingGrant = sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH_WvpNRgLxi_gAAAA']}).then(result => result.token);
+      });
+      await chooser.getByRole('button',{name:fresh ? 'Verify a new email address' : address,exact:true}).click();
+      if (fresh) {
+        await chooser.getByLabel('Email address').fill(address);
+        await chooser.getByRole('button',{name:'Send verification code'}).click();
+        const input = chooser.getByLabel('Verification code for '+address);
+        await expect(input).toBeVisible();
+        assert.equal(smtp.messages.length, 1);
+        const body = textBody(smtp.messages[0].raw);
+        const code = body.trim().split(/\s+/).at(-1);
+        assert.match(code, /^[a-zA-Z0-9]{12}$/);
+        const loginDigest = createHash('sha256').update(code).digest('hex');
+        assert.equal(await mongoValue(directory,`db.users.countDocuments({"services.email.email":${JSON.stringify(address)},"services.email.tokens.digest":${JSON.stringify(loginDigest)}})`),0);
+        await input.fill(code);
+        await chooser.getByRole('button',{name:'Verify and connect'}).click();
+      } else {
+        await chooser.getByRole('button',{name:'Allow connection'}).click();
+      }
+      await expect(chooser).toHaveCount(0);
+      const token = await button.evaluate(() => window.pendingGrant);
+      assert.equal(await identityCall('/accept-email-proof', token), 'claimed');
+      const proof = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(token))}})`);
+      const tab = await mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(proof.owner.clientPowerboxRequest.sessionId)}}).tabId`);
+      assert.equal(await identityCall('/verify-email-proof', Buffer.from(tab,'hex')),address);
+    }
+    await mongo(directory, `const user=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
+      const c=db.users.findOne({"services.email.email":${JSON.stringify(address)}});
+      if (!user.nonloginCredentials.some(x=>x.id===c._id)||user.loginCredentials.some(x=>x.id===c._id)||c.services.email.tokens.length) throw new Error("Incorrect Powerbox credential link");`);
+  } finally {
+    process.kill(meteor,'SIGCONT');
+    await smtp.close();
+    await mongo(directory,`db.settings.deleteMany({_id:{$in:["emailToken","smtpConfig"]}}); if (${savedMail.length}) db.settings.insertMany(${JSON.stringify(savedMail)});`);
+  }
+
   // Forget the provider tab so its iframe cannot wake the provider during the cold claim.
   await page.evaluate(() => sessionStorage.clear());
   await page.goto(origin + '/apps/' + sourceGrain.appId);

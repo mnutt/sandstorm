@@ -1,6 +1,8 @@
 //! Publish a saved app capability to exactly one Powerbox destination.
 mod claim;
 mod email;
+mod email_choices;
+pub(crate) use email_choices::{EmailChoices, EmailQuery};
 mod matching;
 mod provider;
 mod view;

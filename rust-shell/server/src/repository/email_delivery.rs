@@ -54,7 +54,7 @@ impl Repository {
         }
     }
 
-    async fn issue_email_code(
+    pub(super) async fn issue_email_code(
         &self,
         tx: &mut mongodb::ClientSession,
         email: &str,

@@ -6390,6 +6390,98 @@ async fn exercise_oauth_login(
     server.abort();
 }
 
+async fn check_powerbox_email_choices(repo: &Repository, login: &str, lease: &str) {
+    use crate::sandstorm_capnp::{
+        email_capnp::verified_email, powerbox_capnp::powerbox_descriptor,
+    };
+    use capnp::traits::HasTypeId;
+    let mut msg = capnp::message::Builder::new_default();
+    let mut tag = msg
+        .init_root::<powerbox_descriptor::Builder>()
+        .init_tags(1)
+        .get(0);
+    tag.set_id(verified_email::Client::TYPE_ID);
+    let mut filter = tag
+        .init_value()
+        .init_as::<verified_email::powerbox_tag::Builder>();
+    filter.set_verifier_id(b"restricted");
+    filter.set_domain("example.test");
+    let mut packed = Vec::new();
+    capnp::serialize_packed::write_message(&mut packed, &msg).unwrap();
+    let descriptors = [base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        packed,
+    )];
+    let chain = [lease.to_owned()];
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let users = repo.db.collection::<Document>("users");
+    tokens.insert_one(doc!{"_id":"email-choice-verifier","frontendRef":{"emailVerifier":{"id":"cmVzdHJpY3RlZA==","services":["github"]}}}).await.unwrap();
+    users.insert_one(doc!{"_id":"choice-github","services":{"github":{"emails":[
+        {"email":"one@example.test","verified":true},{"email":"unverified@example.test","verified":false},{"email":"two@elsewhere.test","verified":true}
+    ]}}}).await.unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$addToSet":{"nonloginCredentials":{"id":"choice-github"}}},
+        )
+        .await
+        .unwrap();
+    let choices = repo
+        .powerbox_grains(login, &chain, &descriptors)
+        .await
+        .unwrap();
+    assert!(choices.registry_query.is_empty());
+    let (query, choices) = choices.email.unwrap();
+    assert!(!choices.add);
+    assert_eq!(
+        choices.addresses.into_iter().collect::<Vec<_>>(),
+        ["one@example.test"]
+    );
+    let issue = || {
+        repo.issue_email_proof(
+            login,
+            &chain,
+            &query,
+            "one@example.test",
+            None,
+            "email-choice-proof",
+        )
+    };
+    let returned = Box::pin(issue()).await.unwrap();
+    let descriptor = crate::powerbox::descriptor::decode_descriptor(&returned).unwrap();
+    let tags = descriptor
+        .get_root::<powerbox_descriptor::Reader>()
+        .unwrap()
+        .get_tags()
+        .unwrap();
+    let tag = tags
+        .get(0)
+        .get_value()
+        .get_as::<verified_email::powerbox_tag::Reader>()
+        .unwrap();
+    assert_eq!(tag.get_verifier_id().unwrap(), b"restricted");
+    assert!(!tag.has_address() && !tag.has_domain());
+    repo.discard_powerbox_grant(lease, "email-choice-proof")
+        .await
+        .unwrap();
+    users
+        .update_one(
+            doc! {"_id":"alice"},
+            doc! {"$pull":{"nonloginCredentials":{"id":"choice-github"}}},
+        )
+        .await
+        .unwrap();
+    assert!(Box::pin(issue()).await.is_err());
+    users
+        .delete_one(doc! {"_id":"choice-github"})
+        .await
+        .unwrap();
+    tokens
+        .delete_one(doc! {"_id":"email-choice-verifier"})
+        .await
+        .unwrap();
+}
+
 async fn check_email_proof_seal(repo: &Repository) {
     let tokens = repo.db.collection::<Document>("apiTokens");
     let token = "staged-email-proof";
@@ -6410,6 +6502,7 @@ async fn check_email_proof_seal(repo: &Repository) {
 
 async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     Box::pin(check_email_proof_seal(repo)).await;
+    Box::pin(check_powerbox_email_choices(repo, login, lease)).await;
     let chain = [lease.to_owned()];
     let tokens = repo.db.collection::<Document>("apiTokens");
     let root = token_hash("powerbox-webkey-root");
