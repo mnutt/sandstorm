@@ -1946,20 +1946,25 @@ async function hostedPowerbox(directory, page, grainId) {
     process.kill(meteor, 'SIGCONT');
   }
   await page.reload();
-  // A UiView chooser is also native. Selecting a role delegates only the grant.
-  await requester.locator('#do-powerbox-request').evaluate(() => {
-    function receive(event) {
-      if (event.source === window.parent && event.data?.rpcId === 'direct-view') {
-        document.body.dataset.viewReceived = String(!!event.data.token);
-        window.removeEventListener('message', receive);
+  await expect(requester.locator('#do-powerbox-request')).toBeVisible();
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    await requester.locator('#do-powerbox-request').evaluate(() => {
+      function receive(event) {
+        if (event.source === window.parent && event.data?.rpcId === 'direct-view') {
+          document.body.dataset.viewReceived = String(!!event.data.token);
+          window.removeEventListener('message', receive);
+        }
       }
-    }
-    window.addEventListener('message', receive);
-    window.parent.postMessage({powerboxRequest:{rpcId:'direct-view',query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']}}, '*');
-  });
-  await chooser.getByRole('button', {name:await page.locator('.frame-stage iframe').getAttribute('title'), exact:true}).click();
-  await chooser.getByRole('button', {name:'Connect grain'}).click();
-  await expect(requester.locator('body')).toHaveAttribute('data-view-received','true');
+      window.addEventListener('message', receive);
+      window.parent.postMessage({powerboxRequest:{rpcId:'direct-view',query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']}}, '*');
+    });
+    await chooser.getByRole('button', {name:await page.locator('.frame-stage iframe').getAttribute('title'), exact:true}).click();
+    await chooser.getByRole('button', {name:'Connect grain'}).click();
+    await expect(requester.locator('body')).toHaveAttribute('data-view-received','true');
+  } finally {
+    process.kill(meteor, 'SIGCONT');
+  }
   await chooseCandidate();
   const parentLease = await openProvider();
   const provider = chooser.frameLocator('iframe');

@@ -258,6 +258,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
+    Box::pin(check_direct_view(&repo, &cookie, &issued.lease)).await;
     Box::pin(check_provider_leases(
         &repo,
         &cookie,
@@ -6375,6 +6376,117 @@ async fn exercise_oauth_login(
     }
     repo.db.collection::<Document>("users").update_one(doc!{"_id":&root.account_id},doc!{"$set":{"loginCredentials":root.user.get_array("loginCredentials").unwrap().clone(),"nonloginCredentials":root.user.get_array("nonloginCredentials").cloned().unwrap_or_default()}}).await.unwrap();
     server.abort();
+}
+
+async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
+    let grains = repo.db.collection::<Document>("grains");
+    grains
+        .insert_one(
+            doc! {"_id":"view-target","userId":"alice","title":"Target title",
+            "cachedViewInfo":{"roles":[{},{"obsolete":true}]}},
+        )
+        .await
+        .unwrap();
+    let chain = [lease.to_owned()];
+    let secret = "direct-view-test";
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let filter = doc! {"_id":token_hash(secret)};
+    for (target, role) in [
+        ("view-target", "1"),
+        ("view-target", "00"),
+        ("view-target", "none"),
+        ("private", "all"),
+        ("trash", "all"),
+    ] {
+        assert!(
+            Box::pin(repo.issue_powerbox_view(login, &chain, target, role, secret))
+                .await
+                .is_err()
+        );
+    }
+    assert!(Box::pin(repo.issue_powerbox_view(
+        login,
+        &["missing".into(), lease.into()],
+        "view-target",
+        "all",
+        secret
+    ))
+    .await
+    .is_err());
+    assert_eq!(tokens.count_documents(filter.clone()).await.unwrap(), 0);
+    let encoded = Box::pin(repo.issue_powerbox_view(login, &chain, "view-target", "0", secret))
+        .await
+        .unwrap();
+    use crate::sandstorm_capnp::{grain_capnp::ui_view, powerbox_capnp::powerbox_descriptor};
+    use capnp::traits::HasTypeId;
+    let message = crate::powerbox::descriptor::decode_descriptor(&encoded).unwrap();
+    let tags = message
+        .get_root::<powerbox_descriptor::Reader>()
+        .unwrap()
+        .get_tags()
+        .unwrap();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags.get(0).get_id(), ui_view::Client::TYPE_ID);
+    assert_eq!(
+        tags.get(0)
+            .get_value()
+            .get_as::<ui_view::powerbox_tag::Reader>()
+            .unwrap()
+            .get_title()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "Target title"
+    );
+    repo.discard_powerbox_view("wrong-session", secret)
+        .await
+        .unwrap();
+    let grant = tokens.find_one(filter.clone()).await.unwrap().unwrap();
+    assert_eq!(grant.get_str("accountId").unwrap(), "alice");
+    assert_eq!(grant.get_str("grainId").unwrap(), "view-target");
+    assert_eq!(
+        grant.get_document("roleAssignment").unwrap(),
+        &doc! {"roleId":0i64}
+    );
+    assert_eq!(
+        grant.get_document("owner").unwrap(),
+        &doc! {"clientPowerboxRequest":{"grainId":"owned","sessionId":lease}}
+    );
+    repo.discard_powerbox_view(lease, secret).await.unwrap();
+    assert_eq!(tokens.count_documents(filter).await.unwrap(), 0);
+    let choices = Box::pin(repo.powerbox_grains(
+        login,
+        &chain,
+        &["EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA".into()],
+    ))
+    .await
+    .unwrap();
+    assert!(choices.cards.iter().any(|(id, _)| id == "view-target"));
+    grains
+        .update_one(
+            doc! {"_id":"view-target"},
+            doc! {"$set":{"cachedViewInfo.roles.0.obsolete":true}},
+        )
+        .await
+        .unwrap();
+    assert!(
+        Box::pin(repo.issue_powerbox_view(login, &chain, "view-target", "0", secret))
+            .await
+            .is_err()
+    );
+    grains
+        .update_one(
+            doc! {"_id":"view-target"},
+            doc! {"$set":{"userId":"bob","private":true}},
+        )
+        .await
+        .unwrap();
+    assert!(
+        Box::pin(repo.issue_powerbox_view(login, &chain, "view-target", "all", secret))
+            .await
+            .is_err()
+    );
+    grains.delete_one(doc! {"_id":"view-target"}).await.unwrap();
 }
 
 async fn check_provider_leases(

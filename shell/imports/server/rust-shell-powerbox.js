@@ -99,8 +99,7 @@ export function rustPowerbox(db) {
         request.result = {token};
         return {status:"complete",token};
       }
-      const option = request.servicesOnly && input.mode === "view" && typeof input.viewGrain === "string"
-          ? {grainId:input.viewGrain,uiView:true} : request.options.get(input.key);
+      const option = request.options.get(input.key);
       if (!option) fail("Unknown Powerbox option.");
       await validate(request.parent);
       await beforeWrite();
