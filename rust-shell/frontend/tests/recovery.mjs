@@ -2014,10 +2014,7 @@ async function hostedPowerbox(directory, page, grainId) {
   await page.reload();
   const button = requester.locator('#do-powerbox-request');
   await expect(button).toBeVisible();
-  for (const [source,endpoint,expected] of [
-    [objectSource, '/accept', 'Hosted Powerbox capability round trip'],
-    [identitySource, '/accept-identity', await mongoValue(directory,`db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId}).profile.name`)]
-  ]) {
+  async function checkGrant(source, endpoint, expected) {
     const readGrant = () => button.evaluate(async (_, path) => {
       delete document.body.dataset.grantReady;
       const token = await window.pendingGrant;
@@ -2046,6 +2043,33 @@ async function hostedPowerbox(directory, page, grainId) {
     }
     if (endpoint === '/accept-identity') assert.equal(await readGrant(),expected);
   }
+
+  const expectedText = 'Hosted Powerbox capability round trip';
+  await checkGrant(objectSource, '/accept', expectedText);
+  const sourceGrain = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}},{appId:1,userId:1})`);
+  await checkGrant(identitySource, '/accept-identity', await mongoValue(directory,`db.users.findOne({_id:${JSON.stringify(sourceGrain.userId)}}).profile.name`));
+
+  // Forget the provider tab so its iframe cannot wake the provider during the cold claim.
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto(origin + '/apps/' + sourceGrain.appId);
+  await page.getByRole('button',{name:'New grain',exact:true}).click();
+  await page.getByLabel('Grain title').fill('Powerbox requester');
+  await page.getByRole('button',{name:'Create grain',exact:true}).click();
+  await page.waitForURL(/\/grain\/[^/]+$/);
+  const secondId = new URL(page.url()).pathname.split('/')[2];
+  assert.notEqual(secondId,grainId);
+  await expect(button).toBeVisible();
+  await checkGrant(objectSource, '/accept', expectedText);
+
+  const oldPid = await isolatedProcess(directory,'grain',grainId);
+  await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
+  await page.evaluate(async id => (await import('/grain-management-probe.js')).restart(id),grainId);
+  await expect.poll(async () => {
+    try { await stat(`/proc/${oldPid}`); return false; } catch { return true; }
+  }).toBe(true);
+  await checkGrant(objectSource, '/accept', expectedText);
+  assert.notEqual(await isolatedProcess(directory,'grain',grainId),oldPid);
+  await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },secondId);
 
 }
 

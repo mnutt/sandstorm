@@ -27,6 +27,7 @@ pub struct Services {
     pub info: mongodb::bson::Document,
     pub mask: Vec<bool>,
     pub legacy: gateway_router::Client,
+    pub backend: crate::backend::SessionBackend,
     pub supervisor: crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
     pub observer: std::rc::Weak<crate::app_router::Observer>,
 }

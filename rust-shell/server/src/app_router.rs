@@ -71,7 +71,7 @@ impl gateway_router::Server for Router {
         let subject = launch.clone();
         let (bound, binding) =
             tokio::sync::oneshot::channel::<(mongodb::bson::Document, Vec<bool>, i64)>();
-        let supervisor = connection.app_supervisor(&launch, async move {
+        let backend = connection.bind_session(async move {
             let observe = async {
                 let remaining = subject
                     .expires
@@ -91,7 +91,8 @@ impl gateway_router::Server for Router {
                 }
             };
             tokio::select! { _ = observe => {}, _ = released => {} }
-        })?;
+        });
+        let supervisor = backend.supervisor(&launch.start)?;
         let view = supervisor
             .get_main_view_request()
             .send()
@@ -106,7 +107,7 @@ impl gateway_router::Server for Router {
                 };
                 let info = Repository::session_view_info(value)?;
                 self.repo
-                    .cache_view_info(&launch.grain, &info)
+                    .cache_view_info(&launch.start.grain, &info)
                     .await
                     .map_err(public_error)?;
                 (info, n)
@@ -140,6 +141,7 @@ impl gateway_router::Server for Router {
             info,
             mask,
             legacy: self.legacy.clone(),
+            backend,
             supervisor,
             observer: Rc::downgrade(&observer),
         });

@@ -139,18 +139,22 @@ impl session_context::Server for Services {
         let bits: Vec<_> = required.iter().collect();
         self.require_powerbox_permissions(&bits).await?;
         let token = p.get_request_token()?.to_str()?;
-        if let Some(bytes) = self
+        if let Some(object) = self
             .repo
-            .claim_local_app_ref(&self.id, &self.launch.grain, token)
+            .claim_app_ref(&self.id, &self.launch.start.grain, token)
             .await
             .map_err(error)?
         {
-            let mut input = bytes.as_slice();
+            let mut input = object.bytes.as_slice();
             let message = capnp::serialize::read_message(&mut input, crate::transport::options())?;
             if !input.is_empty() {
                 return Err(error("Invalid stored app reference"));
             }
-            let mut restore = self.supervisor.restore_request();
+            let supervisor = match &object.provider {
+                Some(provider) => self.backend.supervisor(provider)?,
+                None => self.supervisor.clone(),
+            };
+            let mut restore = supervisor.restore_request();
             restore
                 .get()
                 .init_ref()
