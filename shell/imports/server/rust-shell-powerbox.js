@@ -180,8 +180,9 @@ export function rustPowerbox(db) {
           !['begin','select','poll','cancel'].includes(input.nestedOperation)) fail('Invalid provider request.');
       if (input.nestedOperation === 'cancel') {
         if (request.nested?.id === input.nestedRequest) {
-          const child = request.nested; request.nested = null;
+          const child = request.nested; child.closed = true;
           if (child.handle) await api.close(child.handle);
+          if (request.nested === child) request.nested = null;
         }
         return {};
       }
@@ -194,7 +195,7 @@ export function rustPowerbox(db) {
       if (!child || child.id !== input.nestedRequest) fail('Provider request ended.');
       const checkLive = async () => {
         await beforeWrite();
-        if (request.closed || request.nested !== child) fail('Provider request ended.');
+        if (request.closed || child.closed || request.nested !== child) fail('Provider request ended.');
         await keepRustGrainSession(db,request.provider);
       };
       try {
@@ -211,8 +212,9 @@ export function rustPowerbox(db) {
         if (result.status === 'complete') child.handle.delivered=true;
         return result;
       } catch (error) {
-        if (request.nested === child) request.nested=null;
+        child.closed = true;
         if (child.handle) await api.close(child.handle);
+        if (request.nested === child) request.nested=null;
         throw error;
       }
     },
@@ -225,15 +227,19 @@ export function rustPowerbox(db) {
     },
     async close(request) {
       request.closed=true;
-      const child=request.nested; request.nested=null;
+      const child=request.nested;
       if (child?.handle) await api.close(child.handle);
+      request.nested=null;
       if (request.oauth) await cancelOAuth(request.oauth.provider,request.oauth.binding,request.oauth.request);
       // Undelivered provider results must not survive cancellation. The requesting
       // session owns delivered tokens, which the existing gateway redeems/cleans up.
       if (request.provider) await db.collections.sessions.updateAsync({_id:request.provider.sessionId}, {$set:{rustPowerboxClosing:true}});
-      const result = request.result || await providerResult(request);
+      if (request.provider && !request.result) {
+        const result = await providerResult(request);
+        request.result ??= result;
+      }
       if (request.provider) await closeRustGrainSession(db, request.provider);
-      if (!request.delivered) await removeResult(result);
+      if (!request.delivered) await removeResult(request.result);
     },
   };
   return api;

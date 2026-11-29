@@ -131,13 +131,15 @@ fn role_assignment(grain: &Document, role: &str) -> Result<Document, Error> {
 }
 
 impl Repository {
-    pub(super) async fn sharing_grain(
+    pub(super) async fn sharing_context(
         &self,
         tx: &mut mongodb::ClientSession,
         login: &str,
         lease: &str,
         account: &str,
-    ) -> Result<Document, Error> {
+        mut session_fields: Document,
+    ) -> Result<(Document, Document), Error> {
+        session_fields.extend(doc! {"grainId":1,"identityId":1});
         let owner_session = lease.starts_with("ro-");
         let login_field = if owner_session {
             "rustOwnerLogin"
@@ -148,7 +150,7 @@ impl Repository {
             "_id":lease, (login_field):super::hash(login), "userId":account, "rustShellSession":true,
             "rustShellLeaseExpires":{"$gt":mongodb::bson::DateTime::now().timestamp_millis()},
             "hashedToken":{"$exists":false}, "denied":{"$exists":false}, "rustPowerboxClosing":{"$ne":true},
-        }).projection(doc! {"grainId":1,"identityId":1}).session(&mut *tx)
+        }).projection(session_fields).session(&mut *tx)
             .await.map_err(storage_error("sharing.lease"))?.ok_or(Error::GrainUnavailable)?;
         let id = session
             .get_str("grainId")
@@ -178,7 +180,7 @@ impl Repository {
         if !owner_session && !truth(grain.get("private")) {
             self.recipient_grain_entry(tx, id, account).await?;
         }
-        Ok(grain)
+        Ok((grain, session))
     }
 
     pub(super) async fn lock_sharing_grain(
@@ -188,7 +190,7 @@ impl Repository {
         lease: &str,
         account: &str,
     ) -> Result<Document, Error> {
-        let grain = Box::pin(self.sharing_grain(tx, login, lease, account)).await?;
+        let (grain, _) = Box::pin(self.sharing_context(tx, login, lease, account, doc! {})).await?;
         let id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
         // Conflicting lease closure, grain transfer, and native sharing writes must serialize.
         for (collection, key) in [("sessions", lease), ("grains", id)] {
@@ -275,8 +277,9 @@ impl Repository {
             .snapshot(true)
             .await
             .map_err(storage_error("sharing.snapshot"))?;
-        let grain =
-            Box::pin(self.sharing_grain(&mut tx, login, lease, &account.account_id)).await?;
+        let (grain, _) =
+            Box::pin(self.sharing_context(&mut tx, login, lease, &account.account_id, doc! {}))
+                .await?;
         Ok((tx, account.account_id, grain))
     }
 

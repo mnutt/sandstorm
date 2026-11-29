@@ -268,3 +268,30 @@ test('revocation after rename preserves an uncertain outcome', async () => {
   await assert.rejects(f.call('renameGrain',{lease:view.lease,title:'Committed title'}),{status:500});
   assert.equal(writes,1);
 });
+
+test('Powerbox keeps failed cleanup retryable and shares an in-flight close', async () => {
+  let attempts = 0;
+  let release;
+  const f = await fixture({powerbox:{
+    open: async () => ({handle:{}, view:{status:'choices'}}),
+    close: async () => {
+      if (++attempts === 1) throw new Error('cleanup failed');
+      await new Promise(resolve => { release = resolve; });
+    },
+  }});
+  const {lease} = await f.call('openGrain', {grainId:'allowed'});
+  const call = operation => f.call('powerbox', {lease, request:'b'.repeat(64), operation});
+  await call('begin');
+  await assert.rejects(call('cancel'));
+  await assert.rejects(call('select'), {status:410});
+  const first = call('cancel');
+  while (!release) await new Promise(resolve => setTimeout(resolve, 0));
+  let finished = false;
+  const second = call('cancel').then(() => { finished = true; });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(finished, false);
+  release();
+  await Promise.all([first, second]);
+  await call('cancel');
+  assert.equal(attempts, 2);
+});

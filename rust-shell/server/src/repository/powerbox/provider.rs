@@ -27,7 +27,9 @@ impl Repository {
             .snapshot(true)
             .await
             .map_err(storage_error("powerbox.poll_snapshot"))?;
-        let now = DateTime::now().timestamp_millis();
+        let renew_before = account
+            .expires
+            .min(DateTime::now().timestamp_millis() + 30_000);
         let mut renew = false;
         let mut fulfilled = false;
         for (index, id) in chain
@@ -36,23 +38,29 @@ impl Repository {
             .chain([provider])
             .enumerate()
         {
-            Box::pin(self.sharing_grain(&mut snapshot, login, id, &account.account_id)).await?;
+            let fields = doc! {"powerboxRequest.requestingSession":1,"rustShellLeaseExpires":1,"rustNativeExpiresAt":1,"powerboxView.fulfill.token":1};
+            let (_, row) = Box::pin(self.sharing_context(
+                &mut snapshot,
+                login,
+                id,
+                &account.account_id,
+                fields,
+            ))
+            .await?;
             if index == 0 {
                 continue;
             }
-            let row = sessions
-                .find_one(doc! {"_id":id,"powerboxRequest.requestingSession":&chain[index-1]})
-                .projection(doc! {"rustShellLeaseExpires":1,"rustNativeExpiresAt":1,"powerboxView.fulfill":1})
-                .session(&mut snapshot)
-                .await
-                .map_err(storage_error("powerbox.provider"))?
-                .ok_or(Error::GrainUnavailable)?;
-            renew |= row.get_i64("rustShellLeaseExpires").unwrap_or_default() < now + 30_000
+            if at(&row, "powerboxRequest.requestingSession").and_then(Bson::as_str)
+                != Some(chain[index - 1].as_str())
+            {
+                return Err(Error::GrainUnavailable);
+            }
+            renew |= row.get_i64("rustShellLeaseExpires").unwrap_or_default() < renew_before
                 || row
                     .get_datetime("rustNativeExpiresAt")
                     .map(|t| t.timestamp_millis())
                     .unwrap_or_default()
-                    < now + 30_000;
+                    < renew_before;
             if id == provider {
                 fulfilled = at(&row, "powerboxView.fulfill").is_some();
             }
