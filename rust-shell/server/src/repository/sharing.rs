@@ -9,7 +9,7 @@ use mongodb::bson::{doc, Bson, Document};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-fn localized(value: Option<&Bson>, fallback: &str) -> String {
+pub(super) fn localized(value: Option<&Bson>, fallback: &str) -> String {
     value
         .and_then(|v| {
             v.as_str()
@@ -147,7 +147,7 @@ impl Repository {
         let session = self.db.collection::<Document>("sessions").find_one(doc! {
             "_id":lease, (login_field):super::hash(login), "userId":account, "rustShellSession":true,
             "rustShellLeaseExpires":{"$gt":mongodb::bson::DateTime::now().timestamp_millis()},
-            "hashedToken":{"$exists":false}, "denied":{"$exists":false},
+            "hashedToken":{"$exists":false}, "denied":{"$exists":false}, "rustPowerboxClosing":{"$ne":true},
         }).projection(doc! {"grainId":1,"identityId":1}).session(&mut *tx)
             .await.map_err(storage_error("sharing.lease"))?.ok_or(Error::GrainUnavailable)?;
         let id = session
@@ -181,7 +181,7 @@ impl Repository {
         Ok(grain)
     }
 
-    async fn lock_sharing_grain(
+    pub(super) async fn lock_sharing_grain(
         &self,
         tx: &mut mongodb::ClientSession,
         login: &str,

@@ -801,15 +801,17 @@ provider mismatch, and cancellation with synthetic OAuth responses.
 
 `GrainSession.powerbox` exposes only begin/select/poll/cancel operations. Each
 request is bound to its account, grain lease, and random request ID, expires in
-five minutes, and serializes operations. Meteor holds the candidate records and
-provider session; the browser receives only bounded display metadata and option
-keys. Clients cannot supply a frontendRef object, provider grain ID, receiving
-grain ID, or session ID. Matching and issuance reuse the same exported functions
-as the legacy publication and methods. All matching supported candidates and roles
-are projected without a Rust-shell count or byte quota.
+five minutes, and serializes operations. Rust discovers account-visible grains in Mongo and matches the app's
+descriptor tags against each grain's advertised requests. Meteor queries the
+frontend-reference registry for service-specific choices and combines them with
+the grain matches. The browser chooses a key on its request capability.
 
-For a native account lease the chooser binds the hosted provider to the same
-login, with a distinct session ID and its own grain permissions. Rust starts it
+For a hosted choice Rust issues a provider lease in a transaction that checks
+both the requesting session and access to the selected grain. The chooser
+attaches the lease to its selected candidate before handing the browser the
+iframe URL. A direct UiView choice creates a grant without opening an iframe or
+allocating a provider lease. Each hosted provider has its own session ID and
+grain permissions under the same login. Rust starts it
 with `UiView.newRequestSession` and the descriptors from the requesting app. The trusted shell polls for fulfillment once a second
 and posts the result only to the requesting iframe, preserving its rpcId. No
 provider `postMessage` can inject a result. The provider closes after completion,

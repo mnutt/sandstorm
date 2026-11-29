@@ -165,10 +165,6 @@ impl gateway_router::Server for Router {
             };
         let raw = if let Some(provider) = &launch.request {
             use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor;
-            use base64::{
-                engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
-                Engine,
-            };
             let mut call = view.new_request_session_request();
             let mut p = call.get();
             p.set_context(services.context());
@@ -180,15 +176,7 @@ impl gateway_router::Server for Router {
             p.set_tab_id(&launch.tab);
             let mut list = p.init_request_info(provider.descriptors.len() as u32);
             for (i, packed) in provider.descriptors.iter().enumerate() {
-                let packed = packed.trim_end_matches('=');
-                let bytes = URL_SAFE_NO_PAD
-                    .decode(packed)
-                    .or_else(|_| STANDARD_NO_PAD.decode(packed))
-                    .map_err(|_| public_error("Invalid Powerbox descriptor"))?;
-                let message = capnp::serialize_packed::read_message(
-                    bytes.as_slice(),
-                    crate::transport::options(),
-                )?;
+                let message = crate::powerbox::descriptor::decode_descriptor(packed)?;
                 list.set_with_caveats(
                     i as u32,
                     message.get_root::<powerbox_descriptor::Reader>()?,

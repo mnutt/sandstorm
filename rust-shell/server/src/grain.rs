@@ -214,6 +214,10 @@ pub(crate) struct Lease {
     renaming: Cell<bool>,
 }
 impl Lease {
+    pub(crate) fn session(&self) -> &Session {
+        &self.scope.session
+    }
+
     pub(crate) async fn create_share(
         &self,
         label: &str,

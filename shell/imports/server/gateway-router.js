@@ -900,7 +900,7 @@ async function resolveSessionAccountUserId(userId) {
   return (account && account._id) || userId;
 }
 
-async function createSession(db, userId, sessionId, options, nativeLogin) {
+async function createSession(db, userId, sessionId, options) {
   let grainId = options.grainId;
   let token = options.token;
 
@@ -966,15 +966,9 @@ async function createSession(db, userId, sessionId, options, nativeLogin) {
 
   if (options.powerboxRequest) {
     session.powerboxRequest = {
-      descriptors: nativeLogin ? options.powerboxRequest.descriptors :
-          parsePowerboxDescriptorList(options.powerboxRequest.descriptors),
+      descriptors: parsePowerboxDescriptorList(options.powerboxRequest.descriptors),
       requestingSession: options.powerboxRequest.requestingSession,
     };
-  }
-
-  if (nativeLogin) {
-    session[nativeLogin.field] = nativeLogin.hash;
-    session.rustNativeExpiresAt = new Date(session.rustShellLeaseExpires);
   }
 
   await globalDb.collections.sessions.insertAsync(session);
@@ -1027,7 +1021,7 @@ export async function keepRustSharedGrainSession(db, handle) {
 
 // Narrow entry point for the experimental shell. The gateway still performs
 // the full permission check and attaches its existing revocation observer.
-export async function createRustGrainSession(db, accountId, grainId, parentOrigin, powerboxRequest) {
+export async function rustPowerboxGrain(db, accountId, grainId) {
   const savedShares = await db.collections.apiTokens.find({grainId,"owner.user.accountId":accountId,
     objectId:{$exists:false}}, {fields:{trashed:1}}).fetchAsync();
   if (savedShares.length && savedShares.every(token=>token.trashed)) {
@@ -1039,24 +1033,14 @@ export async function createRustGrainSession(db, accountId, grainId, parentOrigi
       !await SandstormPermissions.mayOpenGrainAsync(db, { grain: { _id: grainId, accountId } })) {
     throw new Meteor.Error(403, "You do not have access to this grain.");
   }
-  let sessionId = Crypto.randomBytes(32).toString("hex");
-  let nativeLogin;
-  if (powerboxRequest) {
-    const parent = await db.collections.sessions.findOneAsync({
-      _id: powerboxRequest.requestingSession, userId: accountId, rustShellSession: true,
-      denied: { $exists: false }, rustShellLeaseExpires: { $gt: Date.now() },
-    });
-    if (!parent) throw new Meteor.Error(403, "Requesting session ended.");
-    const login = parent.rustOwnerLogin || parent.rustRecipientLogin;
-    if (login) {
-      const owner = grain.userId === accountId;
-      sessionId = (owner ? "ro-" : "rr-") + sessionId;
-      nativeLogin = { field: owner ? "rustOwnerLogin" : "rustRecipientLogin", hash: login };
-    }
-  }
-  return createSession(db, accountId, sessionId, {
+  return grain;
+}
+
+export async function createRustGrainSession(db, accountId, grainId, parentOrigin, powerboxRequest) {
+  await rustPowerboxGrain(db, accountId, grainId);
+  return createSession(db, accountId, Crypto.randomBytes(32).toString("hex"), {
     grainId, revealIdentity: true, parentOrigin, rustShell: true, powerboxRequest,
-  }, nativeLogin);
+  });
 }
 
 export async function rustGrainPowerboxContext(db, accountId, sessionId) {

@@ -1,4 +1,5 @@
 //! Publish a saved app capability to exactly one Powerbox destination.
+mod matching;
 use super::{
     presentation::{at, string, truth},
     sessions::Account,
