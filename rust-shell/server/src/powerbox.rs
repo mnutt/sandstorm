@@ -34,6 +34,10 @@ impl RequestSlot {
         Ok(())
     }
 }
+enum ViewChoice {
+    Candidate { target: String, role: String },
+    Webkey(String),
+}
 struct HostedProvider {
     grain_id: String,
     session: String,
@@ -194,39 +198,34 @@ impl Request {
                     )
                 })?;
         }
-        if data["mode"] == "view" && self.grain.session().repository.is_some() {
-            let id = self
-                .views
-                .get(text(&data, "key"))
-                .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?;
-            let id = id.clone();
-            let role = text(&data, "role").to_owned();
+        if matches!(text(&data, "mode"), "view" | "webkey")
+            && self.grain.session().repository.is_some()
+        {
+            let choice = if data["mode"] == "view" {
+                let target = self
+                    .views
+                    .get(text(&data, "key"))
+                    .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?;
+                ViewChoice::Candidate {
+                    target: target.clone(),
+                    role: text(&data, "role").to_owned(),
+                }
+            } else {
+                ViewChoice::Webkey(text(&data, "url").to_owned())
+            };
             let request = self.clone();
-            return tokio::task::spawn_local(async move {
-                let mut pending = request.pending_view.lock().await;
-                request.check_live()?;
-                let session = request.grain.session();
-                let repo = session.repository.as_ref().expect("native view repository");
-                let token = nonce().map_err(|_| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Cannot create grant".into(),
-                    )
-                })?;
-                *pending = Some(token.clone());
-                let descriptor = repo
-                    .issue_powerbox_view(&session.token, &request.requesters, &id, &role, &token)
-                    .await?;
-                request.check_live()?;
-                Ok(json!({"status":"complete","token":token,"descriptor":descriptor}))
-            })
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Grain selection stopped.".into(),
-                )
-            })?;
+            if let Some(result) =
+                tokio::task::spawn_local(async move { request.issue_view(choice).await })
+                    .await
+                    .map_err(|_| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Grain selection stopped.".into(),
+                        )
+                    })??
+            {
+                return Ok(result);
+            }
         }
         self.registry_state().await?;
         let selected = self.call("select", data).await?;
@@ -234,6 +233,44 @@ impl Request {
             self.selection_reserved.set(false);
         }
         Ok(selected)
+    }
+
+    async fn issue_view(
+        &self,
+        choice: ViewChoice,
+    ) -> Result<Option<Value>, crate::application_error::Error> {
+        let mut pending = self.pending_view.lock().await;
+        self.check_live()?;
+        let session = self.grain.session();
+        let repo = session.repository.as_ref().expect("native view repository");
+        let token = nonce().map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Cannot create grant".into(),
+            )
+        })?;
+        *pending = Some(token.clone());
+        let descriptor = match choice {
+            ViewChoice::Candidate { target, role } => {
+                repo.issue_powerbox_view(&session.token, &self.requesters, &target, &role, &token)
+                    .await?
+            }
+            ViewChoice::Webkey(link) => {
+                if !repo
+                    .redeem_view_webkey(&session.token, &self.requesters, &link, &token)
+                    .await?
+                {
+                    *pending = None;
+                    self.check_live()?;
+                    return Ok(None);
+                }
+                String::new()
+            }
+        };
+        self.check_live()?;
+        Ok(Some(
+            json!({"status":"complete","token":token,"descriptor":descriptor}),
+        ))
     }
 
     async fn open_hosted(
@@ -460,7 +497,10 @@ impl powerbox_request::Server for Request {
         let mut data = json!({"key":key,"mode":mode});
         data[field] = json!(value);
         match Request::select(&self, data).await {
-            Ok(value) if mode == "view" && self.grain.session().repository.is_some() => {
+            Ok(value)
+                if matches!(mode, "view" | "webkey")
+                    && self.grain.session().repository.is_some() =>
+            {
                 let mut pending = self.pending_view.lock().await;
                 if let Err(error) = self.check_live() {
                     return crate::workflow::failure(

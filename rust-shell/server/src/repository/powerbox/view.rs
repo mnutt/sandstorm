@@ -39,6 +39,23 @@ fn assignment(grain: &Document, key: &str) -> Result<Document, Error> {
 }
 
 impl Repository {
+    pub(super) async fn powerbox_request_owner(
+        &self,
+        tx: &mut ClientSession,
+        login: &str,
+        chain: &[String],
+        account: &str,
+    ) -> Result<Document, Error> {
+        let (session, ancestors) = chain.split_last().ok_or(Error::GrainUnavailable)?;
+        for lease in ancestors {
+            Box::pin(self.lock_sharing_grain(tx, login, lease, account)).await?;
+        }
+        let grain = Box::pin(self.lock_sharing_grain(tx, login, session, account)).await?;
+        Ok(
+            doc! {"clientPowerboxRequest":{"grainId":grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?,"sessionId":session}},
+        )
+    }
+
     pub(crate) async fn issue_powerbox_view(
         &self,
         login: &str,
@@ -47,21 +64,13 @@ impl Repository {
         role: &str,
         token: &str,
     ) -> Result<String, Error> {
-        let (session, ancestors) = chain.split_last().ok_or(Error::GrainUnavailable)?;
         writes::retry_aborted(|| async {
             let mut write = self.begin_write(login).await?;
             let (tx, account) = write.parts();
             let outcome = async {
-                for lease in ancestors {
-                    Box::pin(self.lock_sharing_grain(tx, login, lease, &account.account_id))
-                        .await?;
-                }
-                let requesting_grain =
-                    Box::pin(self.lock_sharing_grain(tx, login, session, &account.account_id))
-                        .await?;
-                let requester = requesting_grain
-                    .get_str("_id")
-                    .map_err(|_| Error::GrainUnavailable)?;
+                let owner = self
+                    .powerbox_request_owner(tx, login, chain, &account.account_id)
+                    .await?;
                 let grain = self
                     .db
                     .collection::<Document>("grains")
@@ -102,7 +111,7 @@ impl Repository {
                     "_id":token_hash(token),"grainId":target,"accountId":&account.account_id,
                     "roleAssignment":assignment(&grain, role)?,"petname":"selected via Powerbox",
                     "created":DateTime::now(),"expires":Bson::Null,
-                    "owner":{"clientPowerboxRequest":{"grainId":requester,"sessionId":session}},
+                    "owner":owner,
                 }).session(&mut *tx).await.map_err(storage_error("powerbox.create_view"))?;
                 Ok(descriptor)
             }

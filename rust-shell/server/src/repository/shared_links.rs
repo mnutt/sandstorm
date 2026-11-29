@@ -174,7 +174,7 @@ impl LinkRequirements {
 }
 
 impl Repository {
-    async fn sharing_token(
+    pub(super) async fn sharing_token(
         &self,
         snapshot: &mut mongodb::ClientSession,
         id: &str,
@@ -334,14 +334,15 @@ impl Repository {
         }
     }
 
-    async fn shared_link(
+    pub(super) async fn authorize_bearer_view(
         &self,
         snapshot: &mut mongodb::ClientSession,
         hash: &str,
-    ) -> Result<Option<SharedLink>, Error> {
+        presented: Document,
+        mut first_use: impl FnMut(&str),
+    ) -> Result<Option<(Document, String, Option<String>)>, Error> {
         let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
-        let presented = self.sharing_token(snapshot, hash).await?;
         if !is_bearer_token(&presented) {
             return Err(Error::SharedLinkUnavailable);
         }
@@ -349,6 +350,13 @@ impl Repository {
         let chain = self
             .read_link_chain(snapshot, hash, presented, |token| {
                 check_token_expiration(token)?;
+                if token.get_datetime("expiresIfUnused").is_ok() {
+                    first_use(
+                        token
+                            .get_str("_id")
+                            .map_err(|_| Error::SharedLinkUnavailable)?,
+                    );
+                }
                 let Some(tokens) = requirements.token_dependencies(token) else {
                     return Ok(false);
                 };
@@ -404,6 +412,27 @@ impl Repository {
         }
         self.check_link_admins(snapshot, requirements.admins)
             .await?;
+        Ok(Some((
+            grain,
+            grain_id,
+            attributed.filter(|id| id == &sharer),
+        )))
+    }
+
+    async fn shared_link(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        hash: &str,
+    ) -> Result<Option<SharedLink>, Error> {
+        let token = self.sharing_token(snapshot, hash).await?;
+        let Some((grain, grain_id, sharer)) =
+            Box::pin(self.authorize_bearer_view(snapshot, hash, token, |_| {})).await?
+        else {
+            return Ok(None);
+        };
+        let owner = grain
+            .get_str("userId")
+            .map_err(|_| Error::SharedLinkUnavailable)?;
         let setting = self
             .db
             .collection::<Document>("settings")
@@ -413,7 +442,6 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.guests"))?;
         let guests_allowed = !truth(setting.as_ref().and_then(|s| at(s, "value.disallowGuests")));
-        let sharer = attributed.filter(|id| id == &sharer);
         let title = if sharer.as_deref() == Some(owner) {
             grain.get_str("title").unwrap_or("Shared grain").to_owned()
         } else if let Some(sharer) = &sharer {
