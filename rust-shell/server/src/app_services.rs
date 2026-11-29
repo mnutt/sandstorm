@@ -1,5 +1,5 @@
-//! App-facing capabilities bound to one gateway session. Inherited interfaces
-//! (including identity persistence) keep their original RPC dispatch and authority.
+//! App-facing capabilities bound to one gateway session. Session identities
+//! implement PersistentIdentity locally. Claimed identities retain their driver for persistence.
 use crate::{
     repository::{AppLaunch, Repository},
     sandstorm_capnp::{
@@ -8,6 +8,9 @@ use crate::{
         grain_capnp::session_context,
         hack_session_capnp::hack_session_context,
         identity_capnp::{identity, profile::Pronouns},
+        identity_impl_capnp::persistent_identity,
+        persistent_capnp::persistent,
+        supervisor_capnp::{api_token_owner, system_persistent},
         util_capnp::static_asset,
     },
 };
@@ -43,7 +46,7 @@ impl Services {
         }
         Ok(())
     }
-    async fn inherited(&self, interface: u64) -> capnp::Result<Client> {
+    async fn inherited_context(&self) -> capnp::Result<Client> {
         let obtain = || {
             let mut request = self.legacy.app_session_services_request();
             request.get().set_session_cookie(&self.id);
@@ -55,12 +58,7 @@ impl Services {
             Err(e) if e.kind == capnp::ErrorKind::Disconnected => obtain().await?,
             result => result?,
         };
-        let result = response.get()?;
-        if interface == identity::Client::TYPE_ID {
-            Ok(result.get_identity()?.client)
-        } else {
-            Ok(result.get_context()?.client)
-        }
+        Ok(response.get()?.get_context()?.client)
     }
     pub fn context(self: &Rc<Self>) -> session_context::Client {
         let native: hack_session_context::Client = capnp_rpc::new_client_from_rc(self.clone());
@@ -71,12 +69,10 @@ impl Services {
         })
     }
     pub fn identity(self: &Rc<Self>) -> identity::Client {
-        let native: identity::Client = capnp_rpc::new_client_from_rc(self.clone());
-        capnp_rpc::new_client(Endpoint {
-            native: native.client,
-            interface: identity::Client::TYPE_ID,
-            inherited: Inherited::Session(self.clone()),
-        })
+        let native: persistent_identity::Client = capnp_rpc::new_client_from_rc(self.clone());
+        identity::Client {
+            client: native.client,
+        }
     }
     fn claimed_identity(self: &Rc<Self>, account: String, driver: Client) -> identity::Client {
         let native: identity::Client = capnp_rpc::new_client(ClaimedIdentity {
@@ -129,7 +125,7 @@ impl Server for Dispatch {
         } else {
             capnp::capability::Promise::from_future(async move {
                 let target = match &self.inherited {
-                    Inherited::Session(s) => s.inherited(self.interface).await?,
+                    Inherited::Session(s) => s.inherited_context().await?,
                     Inherited::Driver(c) => c.clone(),
                 };
                 target
@@ -208,6 +204,29 @@ pub fn pronouns(pronoun: &str) -> Pronouns {
         "male" => Pronouns::Male,
         "robot" => Pronouns::Robot,
         _ => Pronouns::Neutral,
+    }
+}
+impl persistent_identity::Server for Services {}
+impl system_persistent::Server for Services {}
+impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for Services {
+    async fn save(
+        self: Rc<Self>,
+        params: Params<persistent::save_params::Owned<capnp::data::Owned, api_token_owner::Owned>>,
+        mut results: Results<
+            persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
+        >,
+    ) -> capnp::Result<()> {
+        self.authorize().await?;
+        let params = params.get()?;
+        if !params.has_seal_for() {
+            return Err(error("An identity save requires an owner"));
+        }
+        let token = self
+            .repo
+            .save_session_identity(&self.launch, params.get_seal_for()?)
+            .await
+            .map_err(error)?;
+        results.get().set_sturdy_ref(token.as_bytes())
     }
 }
 impl identity::Server for Services {

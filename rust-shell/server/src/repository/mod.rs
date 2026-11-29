@@ -167,6 +167,12 @@ pub(super) fn unavailable() -> Error {
 pub(super) fn denied() -> Error {
     Error::Unauthorized
 }
+pub(crate) fn new_sturdy_ref() -> Result<String, Error> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
 pub(crate) fn token_hash(value: &str) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine};
     STANDARD.encode(Sha256::digest(value.as_bytes()))

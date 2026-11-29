@@ -261,6 +261,24 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
+    } else if (path == "save-session-identity") {
+      auto req = api.saveRequest();
+      req.setCap(identity);
+      req.initLabel().setDefaultText("Session visitor");
+      return req.send().then([context](auto result) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(result.getToken());
+      });
+    } else if (path == "restore-session-identity") {
+      auto req = api.restoreRequest();
+      req.setToken(params.getContent().getContent());
+      return req.send().getCap().castAs<Identity>().getProfileRequest().send()
+          .then([context](auto response) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(response.getProfile().getDisplayName().getDefaultText().asBytes());
+      });
     } else if (path == "read-verifier") {
       return verifier.getIdRequest().send().then([context](auto response) mutable {
         auto content = context.getResults().initContent();
