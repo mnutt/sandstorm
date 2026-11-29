@@ -6502,6 +6502,14 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             assert!(!grant.template.contains_key("parentTokenKey"));
             continue;
         }
+        if reference.contains_key("verifiedEmail") {
+            let Claim::VerifiedEmail { template } = claim else {
+                panic!("expected native email proof")
+            };
+            assert_eq!(template.get_str("parentToken").unwrap(), parent);
+            assert!(!template.contains_key("parentTokenKey"));
+            continue;
+        }
         let Claim::Platform { snapshot } = claim else {
             panic!("expected service driver")
         };

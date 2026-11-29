@@ -261,9 +261,11 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof") {
       auto req = api.saveRequest();
-      if (path == "save-claimed-object") {
+      if (path == "save-email-proof") {
+        req.setCap(emailProof);
+      } else if (path == "save-claimed-object") {
         req.setCap(claimedObject);
       } else {
         req.setCap(path == "save-session-identity" ? identity : claimedIdentity);
@@ -294,20 +296,34 @@ public:
         content.setMimeType("text/plain");
         content.getBody().setBytes(response.getProfile().getDisplayName().getDefaultText().asBytes());
       });
+    } else if (path == "verify-email-proof") {
+      auto req = verifier.verifyEmailRequest();
+      req.setTabId(params.getContent().getContent());
+      req.setVerification(emailProof);
+      return req.send().then([context](auto response) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(response.getAddress().asBytes());
+      });
     } else if (path == "read-verifier") {
       return verifier.getIdRequest().send().then([context](auto response) mutable {
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");
         content.getBody().setBytes(response.getId());
       });
-    } else if (path == "accept" || path == "accept-identity" || path == "accept-verifier") {
+    } else if (path == "accept" || path == "accept-identity" || path == "accept-verifier" || path == "accept-email-proof") {
       // Accept capability from powerbox request. Call read() and return the text.
       auto req = sessionContext.claimRequestRequest();
       req.setRequestToken(
           kj::str(context.getParams().getContent().getContent().asChars()));
-      if (path == "accept-verifier") {
-        return req.send().then([this, context](auto response) mutable {
-          verifier = response.getCap().template castAs<EmailVerifier>();
+      if (path == "accept-verifier" || path == "accept-email-proof") {
+        bool isProof = path == "accept-email-proof";
+        return req.send().then([this, context, isProof](auto response) mutable {
+          if (isProof) {
+            emailProof = response.getCap().template castAs<VerifiedEmail>();
+          } else {
+            verifier = response.getCap().template castAs<EmailVerifier>();
+          }
           auto content = context.getResults().initContent();
           content.setMimeType("text/plain");
           content.getBody().setBytes(kj::StringPtr("claimed").asBytes());
@@ -381,6 +397,7 @@ private:
   TestPowerboxCap::Client claimedObject = nullptr;
   sandstorm::Identity::Client claimedIdentity = nullptr;
   sandstorm::SessionContext::Client sessionContext;
+  VerifiedEmail::Client emailProof = nullptr;
   EmailVerifier::Client verifier = nullptr;
   sandstorm::SandstormApi<>::Client& api;
   capnp::TwoPartyVatNetwork::Connection& conn;

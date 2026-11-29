@@ -7,6 +7,9 @@ pub(crate) enum Claim {
         provider: Option<crate::repository::GrainStart>,
     },
     Identity(crate::repository::IdentityGrant),
+    VerifiedEmail {
+        template: Document,
+    },
     Platform {
         snapshot: Vec<u8>,
     },
@@ -147,6 +150,10 @@ impl Repository {
                 template: leaf,
                 source: crate::repository::app_services::GrantSource::Powerbox,
             })
+        } else if at(&root, "frontendRef.verifiedEmail").is_some() {
+            // The proof carries no encrypted fields. The parent hash preserves its provenance.
+            leaf.remove("parentTokenKey");
+            Claim::VerifiedEmail { template: leaf }
         } else {
             let target = match root.get_document("frontendRef") {
                 Ok(reference) => doc! {"frontendRef":reference},
