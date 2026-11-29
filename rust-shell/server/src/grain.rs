@@ -440,7 +440,15 @@ impl grain_session::Server for Lease {
         mut results: grain_session::BeginPowerboxResults,
     ) -> capnp::Result<()> {
         let query = crate::powerbox::query(params.get()?.get_query()?)?;
-        match crate::powerbox::Request::open(self, Vec::new(), query).await {
+        match crate::powerbox::Request::open(
+            self.clone(),
+            Vec::new(),
+            vec![self.lease.clone()],
+            tokio::time::Instant::now() + Duration::from_secs(300),
+            query,
+        )
+        .await
+        {
             Ok((request, value)) => {
                 crate::powerbox::write(&value, results.get().init_result().init_value())?;
                 results.get().set_request(capnp_rpc::new_client(request));

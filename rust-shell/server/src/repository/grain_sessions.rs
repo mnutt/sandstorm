@@ -388,12 +388,7 @@ impl Repository {
     }
 
     pub async fn discard_account_session(&self, id: &str) -> Result<(), Error> {
-        self.db
-            .collection::<Document>("sessions")
-            .delete_one(doc! {"_id":id, "rustShellSession":true,"$or":[{"rustOwnerLogin":{"$exists":true}},{"rustRecipientLogin":{"$exists":true}}]})
-            .await
-            .map_err(storage_error("grain_sessions.discard"))?;
-        Ok(())
+        self.close_session_tree(doc! {"_id":id, "rustShellSession":true,"$or":[{"rustOwnerLogin":{"$exists":true}},{"rustRecipientLogin":{"$exists":true}}]}).await
     }
 }
 

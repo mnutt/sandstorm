@@ -250,6 +250,7 @@ impl Repository {
             ("rustShellSamlAttempts", "samlSubject"),
             ("sessions", "rustSharedLogin"),
             ("sessions", "rustRecipientLogin"),
+            ("sessions", "powerboxRequest.requestingSession"),
         ] {
             self.db
                 .collection::<Document>(collection)

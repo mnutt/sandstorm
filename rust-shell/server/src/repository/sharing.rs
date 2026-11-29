@@ -131,7 +131,7 @@ fn role_assignment(grain: &Document, role: &str) -> Result<Document, Error> {
 }
 
 impl Repository {
-    async fn sharing_grain(
+    pub(super) async fn sharing_grain(
         &self,
         tx: &mut mongodb::ClientSession,
         login: &str,

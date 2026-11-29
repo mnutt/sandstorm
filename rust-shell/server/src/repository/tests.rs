@@ -258,7 +258,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
-    check_provider_leases(&repo, &cookie, &session.origin, &issued).await;
+    Box::pin(check_provider_leases(
+        &repo,
+        &cookie,
+        &session.origin,
+        &issued,
+    ))
+    .await;
     check_powerbox_publication(&repo, &issued.lease, &launch).await;
     assert!(repo
         .app_launch(&issued.lease, "https://wrong.example.test")
@@ -6416,8 +6422,86 @@ async fn check_provider_leases(
     assert_eq!(request.requesting_session, parent.lease);
     assert_eq!(request.descriptors, descriptors);
     let nested = open(&provider.lease, "owned").await.unwrap();
-    repo.discard_account_session(&nested.lease).await.unwrap();
-    repo.discard_account_session(&provider.lease).await.unwrap();
+    let sessions = repo.db.collection::<Document>("sessions");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let root = std::slice::from_ref(&parent.lease);
+    let chain = [parent.lease.clone(), provider.lease.clone()];
+    assert!(repo
+        .poll_provider(login, root, &nested.lease)
+        .await
+        .is_err());
+    sessions
+        .update_one(
+            doc! {"_id":&provider.lease},
+            doc! {"$set":{"rustShellLeaseExpires":DateTime::now().timestamp_millis()+20000}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.poll_provider(login, &chain, &nested.lease)
+            .await
+            .unwrap(),
+        None
+    );
+    let row = sessions
+        .find_one(doc! {"_id":&provider.lease})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        row.get_i64("rustShellLeaseExpires").unwrap() > DateTime::now().timestamp_millis() + 30000
+    );
+
+    for (id, requester, token) in [
+        (&nested.lease, &provider.lease, "cancel-result"),
+        (&provider.lease, &parent.lease, "deliver-result"),
+    ] {
+        tokens.insert_one(doc! {"_id":super::token_hash(token),"owner":{"clientPowerboxRequest":{"sessionId":requester}}}).await.unwrap();
+        sessions
+            .update_one(
+                doc! {"_id":id},
+                doc! {"$set":{"powerboxView.fulfill":{"token":token,"descriptor":"descriptor"}}},
+            )
+            .await
+            .unwrap();
+    }
+    repo.close_provider(&parent.lease, &nested.lease)
+        .await
+        .unwrap();
+    assert!(sessions
+        .find_one(doc! {"_id":&nested.lease})
+        .await
+        .unwrap()
+        .is_some());
+    let (a, b) = tokio::join!(
+        Box::pin(repo.poll_provider(login, root, &provider.lease)),
+        Box::pin(repo.poll_provider(login, root, &provider.lease))
+    );
+    assert!(tokens
+        .find_one(doc! {"_id":super::token_hash("cancel-result")})
+        .await
+        .unwrap()
+        .is_none());
+    let delivered = [a, b]
+        .into_iter()
+        .filter_map(Result::ok)
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        delivered,
+        [("deliver-result".to_string(), "descriptor".to_string())]
+    );
+    repo.close_provider(&parent.lease, &provider.lease)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokens
+            .delete_one(doc! {"_id":super::token_hash("deliver-result")})
+            .await
+            .unwrap()
+            .deleted_count,
+        1
+    );
 }
 
 async fn check_powerbox_publication(repo: &Repository, session: &str, launch: &AppLaunch) {

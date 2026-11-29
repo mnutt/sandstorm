@@ -16,7 +16,11 @@ use super::records::GrainDeletionRecord;
 use crate::domain::PendingGrainDeletion;
 
 impl Repository {
-    async fn remove_tokens(&self, query: Document, tx: &mut ClientSession) -> Result<(), Error> {
+    pub(super) async fn remove_tokens(
+        &self,
+        query: Document,
+        tx: &mut ClientSession,
+    ) -> Result<(), Error> {
         let tokens = self.db.collection::<Document>("apiTokens");
         let records = tokens
             .find(query.clone())

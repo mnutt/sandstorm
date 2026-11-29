@@ -812,8 +812,12 @@ attaches the lease to its selected candidate before handing the browser the
 iframe URL. A direct UiView choice creates a grant without opening an iframe or
 allocating a provider lease. Each hosted provider has its own session ID and
 grain permissions under the same login. Rust starts it
-with `UiView.newRequestSession` and the descriptors from the requesting app. The trusted shell polls for fulfillment once a second
-and posts the result only to the requesting iframe, preserving its rpcId. No
+with `UiView.newRequestSession` and the descriptors from the requesting app. The trusted shell polls Rust once a second. Waiting polls use a Mongo snapshot;
+Rust renews the provider chain when its lease needs extending. Delivery consumes
+the provider session in a transaction, so concurrent polls can return its token
+only once. Cancellation closes nested providers and revokes any waiting tokens
+in the same transaction. The browser posts the result only to the requesting
+iframe, preserving its rpcId. No
 provider `postMessage` can inject a result. The provider closes after completion,
 cancellation, expiry, disconnect, or parent-lease revocation. Undelivered tokens
 are removed. Rust saves the offered capability to a temporary owner. A Mongo
