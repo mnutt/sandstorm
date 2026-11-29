@@ -2034,17 +2034,22 @@ if(isTesting) {
         return true;
       }
       const call = extra => rustShellBridge.handle("powerbox",{...extra,token:record.token,scope:record.scope,lease:record.lease,request:record.request,operation:action});
-      const result = await call(input);
-      if (action === "begin") record.descriptors = input.query;
-      if (result.status === "openProvider") {
+      if (action === "select" && input.mode === "hosted") {
+        const candidate = record.candidates.find(item => item.key === input.key && item.hostedObject);
+        if (!candidate) throw new Error("Unknown test provider");
         // This bridge-only fixture runs under the main shell. The native
         // allocator and browser RPC are covered by the packaged recovery case.
-        const provider = await createRustGrainSession(globalDb, this.userId, result.grainId,
-          process.env.ROOT_URL, {requestingSession:result.requester,descriptors:record.descriptors});
+        const provider = await createRustGrainSession(globalDb, this.userId, candidate.matchedGrain,
+          process.env.ROOT_URL, {requestingSession:record.requesterId,descriptors:record.descriptors});
         record.providerId = provider._id;
-        await call({mode:"attachHosted",sessionId:provider._id});
+        await call({mode:"attachHosted",key:input.key,sessionId:provider._id});
         const origin = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("ui-" + provider.hostId);
         return {status:"provider",origin,url:origin+"/_sandstorm-init?sessionid="+provider._id+"&path=%2F"};
+      }
+      const result = await call(input);
+      if (action === "begin") {
+        record.descriptors = input.query;
+        record.candidates = result.candidates;
       }
       return result;
     },
