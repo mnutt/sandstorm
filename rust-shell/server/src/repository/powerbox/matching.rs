@@ -6,7 +6,7 @@ use super::super::{
 };
 use crate::powerbox::descriptor::{query_clause, value_matches, Tag};
 use crate::sandstorm_capnp::grain_capnp::ui_view;
-use crate::sandstorm_capnp::{api_session_capnp, ip_capnp, payments_capnp};
+use crate::sandstorm_capnp::{ip_capnp, payments_capnp};
 use capnp::traits::HasTypeId;
 use mongodb::bson::{doc, Bson, Document};
 use serde_json::{json, Value};
@@ -34,7 +34,6 @@ fn descriptor_matches(query: &[Tag], descriptor: &Document) -> bool {
 // optional payments module. A registry card must satisfy every tag in a clause.
 fn registry_clause(tags: &[Tag]) -> bool {
     const TYPES: &[u64] = &[
-        api_session_capnp::api_session::Client::TYPE_ID,
         ip_capnp::ip_network::Client::TYPE_ID,
         ip_capnp::ip_interface::Client::TYPE_ID,
         payments_capnp::payment_source::Client::TYPE_ID,
@@ -58,6 +57,7 @@ pub(super) fn accepted(qualities: impl Iterator<Item = super::Quality>) -> bool 
 }
 
 pub(crate) struct GrainMatches {
+    pub(crate) http: Vec<(super::HttpChoice, Value)>,
     pub(crate) services: Vec<(super::ServiceChoice, Value)>,
     pub(crate) cards: Vec<(String, Value)>,
     pub(crate) email: Option<(super::EmailQuery, super::EmailChoices)>,
@@ -88,6 +88,7 @@ impl Repository {
                 .map(|c| c.quality),
         );
         let mut result = GrainMatches {
+            http: Vec::new(),
             services: Vec::new(),
             email: None,
             cards: Vec::new(),
@@ -112,6 +113,7 @@ impl Repository {
         result.services = self
             .service_choices(&mut tx, login, requesters, &account, &clauses)
             .await?;
+        result.http = self.http_choices(&mut tx, &clauses).await?;
         if let Some(query) = super::EmailQuery::parse(&clauses)? {
             let choices = self.email_choices(&mut tx, &account, &query).await?;
             result.email = Some((query, choices));

@@ -16,6 +16,10 @@ use serde_json::{json, Value};
 #[derive(Clone)]
 pub(crate) enum ServiceChoice {
     Verifier(Option<String>),
+    Http {
+        url: String,
+        credential: Option<crate::oauth::HttpCredential>,
+    },
     Identity {
         target: String,
         rules: std::sync::Arc<IdentityRules>,
@@ -392,6 +396,17 @@ impl Repository {
             .await?;
         let tokens = self.db.collection::<Document>("apiTokens");
         let (reference, requirements, descriptor) = match choice {
+            ServiceChoice::Http { url, credential } => {
+                let http = super::http_choices::reference(url, credential.as_ref(), token)?;
+                (
+                    doc! {"http":http},
+                    vec![],
+                    descriptor(
+                        crate::sandstorm_capnp::api_session_capnp::api_session::Client::TYPE_ID,
+                        None,
+                    )?,
+                )
+            }
             ServiceChoice::Verifier(service) => {
                 if !self.verifier_services(tx).await?.contains(service) {
                     return Err(Error::GrainUnavailable);

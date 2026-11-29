@@ -47,25 +47,8 @@ pub async fn exchange(
         id_token: Option<String>,
         scope: Option<String>,
     }
-    let token: Token = client
-        .post(token_url)
-        .header("Accept", "application/json")
-        .form(&[
-            ("client_id", config.client_id.as_str()),
-            ("client_secret", config.secret.as_str()),
-            ("code", code),
-            ("redirect_uri", callback),
-            ("grant_type", "authorization_code"),
-            ("code_verifier", verifier),
-        ])
-        .send()
-        .await
-        .map_err(|_| unavailable())?
-        .error_for_status()
-        .map_err(|_| unavailable())?
-        .json()
-        .await
-        .map_err(|_| unavailable())?;
+    let token: Token =
+        crate::oauth::exchange_code(client, token_url, config, callback, verifier, code).await?;
     if token.access_token.is_empty()
         || !token.token_type.eq_ignore_ascii_case("bearer")
         || token.expires_in <= 0

@@ -1911,6 +1911,42 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   }
 }
 
+async function checkHttpConsent(directory,page,button,chooser) {
+  const context=page.context();
+  const pattern='https://github.com/login/oauth/authorize?**';
+  // Intercept the provider popup. No external HTTP request or provider account is needed.
+  const intercept=route=>route.fulfill({status:200,contentType:'text/html',body:'Test consent page'});
+  await context.route(pattern,intercept);
+  try {
+    await mongo(directory,`db.settings.find({_id:'github'}).forEach(r=>db.rustHttpConsentSettings.insertOne(r));
+      db.meteor_accounts_loginServiceConfiguration.find({service:'github'}).forEach(r=>db.rustHttpConsentConfigs.insertOne(r));
+      db.settings.updateOne({_id:'github'},{$set:{value:true}},{upsert:true});
+      db.meteor_accounts_loginServiceConfiguration.updateOne({service:'github'},{$set:{clientId:'powerbox-test',secret:'test-only'}},{upsert:true});`);
+    // ApiSession.PowerboxTag targeting GitHub with the read:user scope.
+    await button.evaluate(() => {
+      sendRpc('powerboxRequest',{query:['EBBQAQEAABEBF1EEAQH_x80lxnnjecgAQAMRCboREQ8AAP9odHRwczovLwFhcGkuZ2l0aD91Yi5jb21BBAERAVL_cmVhZDp1c2UAAXI=']}).catch(()=>{});
+    });
+    await chooser.getByRole('button',{name:/Connect to GitHub.*read:user/}).click();
+    const [navigation] = await Promise.all([
+      context.waitForEvent('request',{predicate:r=>r.url().startsWith('https://github.com/login/oauth/authorize?'),timeout:10000}),
+      chooser.getByRole('button',{name:'Authorize GitHub'}).click(),
+    ]);
+    const params=new URL(navigation.url()).searchParams;
+    assert.equal(params.get('scope'),'read:user');
+    assert.equal(params.get('code_challenge_method'),'S256');
+    assert.equal(params.get('redirect_uri'),mainOrigin+'/_oauth/github');
+    const denied=await page.request.get(params.get('redirect_uri')+'?'+new URLSearchParams({state:params.get('state'),error:'access_denied'}),{maxRedirects:0});
+    assert.equal(denied.status(),303);
+    await expect(chooser.getByRole('alert')).toBeVisible();
+    await chooser.getByRole('button',{name:'Cancel request'}).click();
+  } finally {
+    await context.unroute(pattern,intercept);
+    await mongo(directory,`db.settings.deleteOne({_id:'github'});db.meteor_accounts_loginServiceConfiguration.deleteMany({service:'github'});
+      db.rustHttpConsentSettings.find().forEach(r=>db.settings.insertOne(r));db.rustHttpConsentSettings.drop();
+      db.rustHttpConsentConfigs.find().forEach(r=>db.meteor_accounts_loginServiceConfiguration.insertOne(r));db.rustHttpConsentConfigs.drop();`);
+  }
+}
+
 async function hostedPowerbox(directory, page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
@@ -2183,6 +2219,35 @@ async function hostedPowerbox(directory, page, grainId) {
     assert.ok((await postIdentity('/held-http', '')).status() >= 400);
     assert.ok((await postIdentity('/save-http', '')).status() >= 400);
     assert.equal(received.length, 7);
+    process.kill(meteor, 'SIGSTOP');
+    try {
+      await button.evaluate(() => {
+        window.newHttpGrant = sendRpc('powerboxRequest', {query:['EAZQAQEAABEBF1EEAQH_x80lxnnjecgAAAA']});
+      });
+      await chooser.getByRole('button', {name:'Connect to a URL'}).click();
+      await chooser.getByLabel('URL', {exact:true}).fill(`http://127.0.0.1:${http.address().port}/api#${bearer}`);
+      await chooser.getByRole('button', {name:'Allow connection'}).click();
+      const grant = await button.evaluate(() => window.newHttpGrant);
+      assert.ok(grant.descriptor);
+      const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(grant.token))}},{"owner":1,"frontendRef.http.url":1,authType:{$type:"$frontendRef.http.auth.bearer"}})`);
+      assert.equal(row.owner.clientPowerboxRequest.grainId, grainId);
+      assert.equal(row.frontendRef.http.url, `http://127.0.0.1:${http.address().port}/api`);
+      assert.equal(row.authType, 'binData');
+      assert.equal(await identityCall('/accept-http', grant.token), 'authenticated echo');
+      // ApiSession.PowerboxTag with canonicalUrl=https://example.test/api.
+      await button.evaluate(() => {
+        window.newHttpGrant = sendRpc('powerboxRequest', {query:['EA1QAQEAABEBF1EEAQH_x80lxnnjecgAQAMRCcoAAf9odHRwczovLwJleGFtcGxlLnRlc3QvYXBpAAA=']});
+      });
+      await chooser.getByRole('button',{name:'https://example.test/api',exact:true}).click();
+      await chooser.getByRole('button',{name:'Allow connection'}).click();
+      const fixed = await button.evaluate(() => window.newHttpGrant);
+      const reference = await mongoValue(directory,`db.apiTokens.findOne({_id:${JSON.stringify(idOf(fixed.token))}}).frontendRef.http`);
+      assert.deepEqual(reference,{url:'https://example.test/api',auth:{none:null}});
+      await checkHttpConsent(directory,page,button,chooser);
+
+    } finally {
+      process.kill(meteor, 'SIGCONT');
+    }
   } finally {
     http.closeAllConnections();
     await new Promise(resolve => http.close(resolve));

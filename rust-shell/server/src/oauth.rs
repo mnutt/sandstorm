@@ -24,6 +24,15 @@ impl Provider {
             Self::Oidc => "oidc",
         }
     }
+    pub(crate) fn http_api(url: &reqwest::Url) -> Option<Self> {
+        match url.origin().ascii_serialization().as_str() {
+            "https://api.github.com" => Some(Self::Github),
+            "https://apidata.googleusercontent.com" | "https://www.googleapis.com" => {
+                Some(Self::Google)
+            }
+            _ => None,
+        }
+    }
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "github" => Some(Self::Github),
@@ -54,10 +63,19 @@ impl Config {
             .to_vec()
     }
 }
+#[derive(Clone)]
+pub(crate) enum HttpCredential {
+    Bearer(String),
+    Refresh(String),
+}
+enum Outcome {
+    Identity(Box<Verified>),
+    Http(HttpCredential),
+}
 enum Progress {
     Pending,
     Exchanging,
-    Ready(Box<Verified>),
+    Ready(Outcome),
     Failed,
 }
 struct Attempt {
@@ -68,6 +86,7 @@ struct Attempt {
     callback: String,
     config: Vec<u8>,
     progress: Progress,
+    http: bool,
 }
 #[derive(Clone)]
 pub struct Service {
@@ -173,6 +192,25 @@ impl Service {
             .expires = Instant::now() - Duration::from_secs(1);
     }
     pub async fn start(&self, repo: &Repository, binding: &str) -> Result<Authorization, Error> {
+        self.begin(repo, binding, None).await
+    }
+    pub(crate) async fn start_http(
+        &self,
+        repo: &Repository,
+        binding: &str,
+        scopes: &[String],
+    ) -> Result<Authorization, Error> {
+        if self.provider == Provider::Oidc {
+            return Err(invalid());
+        }
+        self.begin(repo, binding, Some(scopes)).await
+    }
+    async fn begin(
+        &self,
+        repo: &Repository,
+        binding: &str,
+        http_scopes: Option<&[String]>,
+    ) -> Result<Authorization, Error> {
         let config = repo.oauth_configuration(self.provider).await?;
         let request = format!("rust_{}_{}", self.provider.name(), random()?);
         let verifier = random()?;
@@ -182,7 +220,16 @@ impl Service {
         } else {
             String::new()
         };
-        let mut parameters = config.parameters.clone();
+        let mut parameters = if http_scopes.is_some() {
+            Default::default()
+        } else {
+            config.parameters.clone()
+        };
+        let requested = http_scopes.map(|scopes| scopes.join(" "));
+        if requested.is_some() && self.provider == Provider::Google {
+            parameters.insert("access_type".into(), "offline".into());
+            parameters.insert("prompt".into(), "consent".into());
+        }
         let oidc = config.oidc.as_ref();
         let oidc_scopes = oidc
             .map(|config| config.scopes.join(" "))
@@ -199,11 +246,11 @@ impl Service {
             ("redirect_uri", self.callback.as_str()),
             (
                 "scope",
-                match self.provider {
+                requested.as_deref().unwrap_or(match self.provider {
                     Provider::Github => "user:email",
                     Provider::Google => "email profile",
                     Provider::Oidc => &oidc_scopes,
-                },
+                }),
             ),
             ("state", request.as_str()),
             ("code_challenge", challenge.as_str()),
@@ -231,6 +278,7 @@ impl Service {
                 callback: self.callback.clone(),
                 config: config.fingerprint(),
                 progress: Progress::Pending,
+                http: http_scopes.is_some(),
             },
         );
         let attempts = Arc::downgrade(&self.attempts);
@@ -253,7 +301,7 @@ impl Service {
         state: &str,
         code: Option<&str>,
     ) -> Result<(), Error> {
-        let (verifier, nonce, callback, fingerprint, expires) = {
+        let (verifier, nonce, callback, fingerprint, expires, http) = {
             let mut attempts = self.attempts.lock().unwrap();
             let attempt = attempts
                 .get_mut(state)
@@ -266,6 +314,7 @@ impl Service {
                 attempt.callback.clone(),
                 attempt.config.clone(),
                 attempt.expires,
+                attempt.http,
             )
         };
         let exchange = async {
@@ -274,7 +323,34 @@ impl Service {
             if config.fingerprint() != fingerprint {
                 return Err(invalid());
             }
-            match self.provider {
+            if http {
+                #[derive(Deserialize)]
+                struct Token {
+                    token_type: String,
+                    access_token: String,
+                    refresh_token: Option<String>,
+                }
+                let token: Token = exchange_code(
+                    &self.client,
+                    &self.token,
+                    &config,
+                    &callback,
+                    &verifier,
+                    code,
+                )
+                .await?;
+                if !token.token_type.eq_ignore_ascii_case("bearer") || token.access_token.is_empty()
+                {
+                    return Err(unavailable());
+                }
+                return Ok(Outcome::Http(
+                    match token.refresh_token.filter(|s| !s.is_empty()) {
+                        Some(value) => HttpCredential::Refresh(value),
+                        None => HttpCredential::Bearer(token.access_token),
+                    },
+                ));
+            }
+            let identity = match self.provider {
                 Provider::Github => crate::github::exchange(
                     &self.client,
                     &self.token,
@@ -302,7 +378,8 @@ impl Service {
                         .await
                         .map(Verified::Oidc)
                 }
-            }
+            }?;
+            Ok(Outcome::Identity(Box::new(identity)))
         };
         let result = tokio::time::timeout_at(tokio::time::Instant::from_std(expires), exchange)
             .await
@@ -313,7 +390,7 @@ impl Service {
             .filter(|a| a.expires > Instant::now())
             .ok_or_else(invalid)?;
         attempt.progress = match result {
-            Ok(identity) => Progress::Ready(Box::new(identity)),
+            Ok(identity) => Progress::Ready(identity),
             Err(_) => Progress::Failed,
         };
         Ok(())
@@ -324,6 +401,31 @@ impl Service {
         binding: &str,
         request: &str,
     ) -> Result<Completion, Error> {
+        match self.take(repo, binding, request, false).await? {
+            None => Ok(Completion::Pending),
+            Some(Outcome::Identity(id)) => Ok(Completion::Verified(id)),
+            _ => Err(invalid()),
+        }
+    }
+    pub(crate) async fn finish_http(
+        &self,
+        repo: &Repository,
+        binding: &str,
+        request: &str,
+    ) -> Result<Option<HttpCredential>, Error> {
+        match self.take(repo, binding, request, true).await? {
+            None => Ok(None),
+            Some(Outcome::Http(credential)) => Ok(Some(credential)),
+            _ => Err(invalid()),
+        }
+    }
+    async fn take(
+        &self,
+        repo: &Repository,
+        binding: &str,
+        request: &str,
+        http: bool,
+    ) -> Result<Option<Outcome>, Error> {
         let config = match repo.oauth_configuration(self.provider).await {
             Ok(config) => config,
             Err(error) => {
@@ -334,16 +436,16 @@ impl Service {
         let mut attempts = self.attempts.lock().unwrap();
         let attempt = attempts
             .get(request)
-            .filter(|a| a.binding == binding && a.expires > Instant::now())
+            .filter(|a| a.http == http && a.binding == binding && a.expires > Instant::now())
             .ok_or_else(invalid)?;
         if attempt.config != config.fingerprint() {
             attempts.remove(request);
             return Err(invalid());
         }
         match attempt.progress {
-            Progress::Pending | Progress::Exchanging => Ok(Completion::Pending),
+            Progress::Pending | Progress::Exchanging => Ok(None),
             _ => match attempts.remove(request).unwrap().progress {
-                Progress::Ready(identity) => Ok(Completion::Verified(identity)),
+                Progress::Ready(outcome) => Ok(Some(outcome)),
                 _ => Err(unavailable()),
             },
         }
@@ -354,4 +456,33 @@ impl Service {
             attempts.remove(request);
         }
     }
+}
+
+pub(super) async fn exchange_code<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    token_url: &str,
+    config: &Config,
+    callback: &str,
+    verifier: &str,
+    code: &str,
+) -> Result<T, Error> {
+    client
+        .post(token_url)
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", config.client_id.as_str()),
+            ("client_secret", config.secret.as_str()),
+            ("code", code),
+            ("redirect_uri", callback),
+            ("grant_type", "authorization_code"),
+            ("code_verifier", verifier),
+        ])
+        .send()
+        .await
+        .map_err(|_| unavailable())?
+        .error_for_status()
+        .map_err(|_| unavailable())?
+        .json()
+        .await
+        .map_err(|_| unavailable())
 }
