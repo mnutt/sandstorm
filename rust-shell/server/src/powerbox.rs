@@ -47,6 +47,7 @@ pub(crate) struct Request {
     requesters: Vec<String>,
     hosted: HashMap<String, String>,
     provider: Rc<tokio::sync::Mutex<Option<Rc<HostedProvider>>>>,
+    pending_view: Rc<tokio::sync::Mutex<Option<String>>>,
     selection_reserved: Cell<bool>,
     expires: tokio::time::Instant,
     canceled: Rc<Cell<bool>>,
@@ -94,6 +95,7 @@ impl Request {
             requesters,
             hosted: Default::default(),
             provider: Default::default(),
+            pending_view: Default::default(),
             selection_reserved: Cell::new(false),
             canceled: Default::default(),
             views: Default::default(),
@@ -164,7 +166,7 @@ impl Request {
 
     async fn select(
         self: &Rc<Self>,
-        mut data: Value,
+        data: Value,
     ) -> Result<Value, crate::application_error::Error> {
         self.check_live()?;
         if self.selection_reserved.replace(true) {
@@ -197,7 +199,34 @@ impl Request {
                 .views
                 .get(text(&data, "key"))
                 .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?;
-            data["viewGrain"] = json!(id);
+            let id = id.clone();
+            let role = text(&data, "role").to_owned();
+            let request = self.clone();
+            return tokio::task::spawn_local(async move {
+                let mut pending = request.pending_view.lock().await;
+                request.check_live()?;
+                let session = request.grain.session();
+                let repo = session.repository.as_ref().expect("native view repository");
+                let token = nonce().map_err(|_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Cannot create grant".into(),
+                    )
+                })?;
+                *pending = Some(token.clone());
+                let descriptor = repo
+                    .issue_powerbox_view(&session.token, &request.requesters, &id, &role, &token)
+                    .await?;
+                request.check_live()?;
+                Ok(json!({"status":"complete","token":token,"descriptor":descriptor}))
+            })
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Grain selection stopped.".into(),
+                )
+            })?;
         }
         self.registry_state().await?;
         let selected = self.call("select", data).await?;
@@ -274,9 +303,17 @@ impl Request {
         let path = self.path.clone();
         let registry_started = self.registry_started.get();
         let provider = self.provider.clone();
+        let pending_view = self.pending_view.clone();
         let requester = self.requesters.last().expect("requester lease").clone();
         async move {
             // Wait for any in-flight issuance before acknowledging cancellation.
+            if let Some(repo) = &grain.session().repository {
+                let mut pending = pending_view.lock().await;
+                if let Some(token) = pending.as_ref() {
+                    repo.discard_powerbox_view(&requester, token).await?;
+                    *pending = None;
+                }
+            }
             let lease = provider.lock().await.clone();
             if let (Some(repo), Some(lease)) = (&grain.session().repository, lease) {
                 repo.close_provider(&requester, &lease.session).await?;
@@ -423,6 +460,18 @@ impl powerbox_request::Server for Request {
         let mut data = json!({"key":key,"mode":mode});
         data[field] = json!(value);
         match Request::select(&self, data).await {
+            Ok(value) if mode == "view" && self.grain.session().repository.is_some() => {
+                let mut pending = self.pending_view.lock().await;
+                if let Err(error) = self.check_live() {
+                    return crate::workflow::failure(
+                        error,
+                        results.get().init_result().init_failure(),
+                    );
+                }
+                write(&value, results.get().init_result().init_value())?;
+                *pending = None;
+                Ok(())
+            }
             Ok(value) => write(&value, results.get().init_result().init_value()),
             Err(error) => {
                 crate::workflow::failure(error, results.get().init_result().init_failure())

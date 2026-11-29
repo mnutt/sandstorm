@@ -1,6 +1,7 @@
 //! Publish a saved app capability to exactly one Powerbox destination.
 mod matching;
 mod provider;
+mod view;
 use super::{
     presentation::{at, string, truth},
     sessions::Account,
@@ -11,6 +12,14 @@ use mongodb::{
     options::ReturnDocument,
     ClientSession,
 };
+
+fn visible_view_grants(account: &str) -> Document {
+    doc! {
+        "owner.user.accountId":account, "objectId":{"$exists":false},
+        "frontendRef":{"$exists":false}, "trashed":{"$exists":false},
+        "revoked":{"$ne":true}, "suspended":{"$ne":true},
+    }
+}
 
 pub enum PowerboxDelivery<'a> {
     Offer,

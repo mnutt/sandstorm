@@ -96,15 +96,10 @@ impl Repository {
         if ids.is_empty() {
             return Ok(result);
         }
-        let share_filter = doc! {
-            "owner.user.accountId": &account.account_id, "objectId":{"$exists":false},
-            "frontendRef":{"$exists":false}, "trashed":{"$exists":false},
-            "revoked":{"$ne":true}, "suspended":{"$ne":true},
-        };
         let shares = self
             .db
             .collection::<Document>("apiTokens")
-            .distinct("grainId", share_filter)
+            .distinct("grainId", super::visible_view_grants(&account.account_id))
             .session(&mut tx)
             .await
             .map_err(storage_error("powerbox.shared_grains"))?;
