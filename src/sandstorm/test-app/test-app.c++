@@ -331,6 +331,35 @@ public:
         content.setMimeType("application/octet-stream");
         content.getBody().setBytes(buffer.getArray());
       });
+    } else if (path == "http-head" || path == "http-redirect") {
+      bool head = path == "http-head";
+      auto req = claimedHttp.getRequest();
+      req.setPath(head ? "metadata" : "redirect");
+      req.setIgnoreBody(head);
+      return req.send().then([context, head](auto result) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        if (head) {
+          KJ_REQUIRE(result.getContent().getBody().getBytes().size() == 0);
+          content.getBody().setBytes(result.getContent().getETag().getValue().asBytes());
+        } else {
+          content.getBody().setBytes(result.getRedirect().getLocation().asBytes());
+        }
+      });
+    } else if (path == "http-post-gzip" || path == "http-put-gzip") {
+      auto sendEncoded = [&](auto req) {
+        req.setPath("encoded");
+        auto body = req.initContent();
+        body.setMimeType("application/json");
+        body.setEncoding("gzip");
+        body.setContent(params.getContent().getContent());
+        return req.send().then([context](auto result) mutable {
+          auto content = context.getResults().initContent();
+          content.getBody().setBytes(result.getContent().getBody().getBytes());
+        });
+      };
+      if (path == "http-post-gzip") return sendEncoded(claimedHttp.postRequest());
+      return sendEncoded(claimedHttp.putRequest());
     } else if (path == "accept-http" || path == "held-http" || path == "restore-http") {
       if (path == "accept-http") {
         auto req = sessionContext.claimRequestRequest();

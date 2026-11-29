@@ -2121,16 +2121,35 @@ async function hostedPowerbox(directory, page, grainId) {
   const bearer = randomBytes(24).toString('hex');
   const cipher = createCipheriv('chacha20', Buffer.from(httpSource, 'base64url'), Buffer.alloc(16));
   const encrypted = Buffer.concat([cipher.update(bearer), cipher.final()]).toString('base64');
-  let received = 0;
+  const received = [];
+  const sockets = new Set();
+  const compressed = gzipSync('{"powerbox":true}');
   const http = createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const ok = req.method === 'POST' && req.url === '/api/echo'
-      && req.headers.authorization === 'Bearer ' + bearer && Buffer.concat(chunks).toString() === 'Powerbox HTTP';
-    ++received;
-    res.writeHead(ok ? 200 : 400, {'Content-Type':'text/plain'});
-    res.end(ok ? 'authenticated echo' : 'unexpected request');
+    sockets.add(req.socket);
+    received.push([req.method, req.url]);
+    if (req.headers.authorization !== 'Bearer ' + bearer) {
+      res.writeHead(403).end();
+    } else if (req.method === 'HEAD' && req.url === '/api/metadata') {
+      res.writeHead(200, {ETag:'"metadata"'}).end();
+    } else if (req.method === 'GET' && req.url === '/api/redirect') {
+      // A redirect must complete at the RPC boundary even if its HTTP body stays open.
+      res.writeHead(307, {Location:'/next'});
+      res.flushHeaders();
+    } else {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      if (req.url === '/api/encoded' && req.headers['content-encoding'] === 'gzip'
+          && req.headers['content-type'] === 'application/json' && bytes.equals(compressed)) {
+        res.end('encoded ' + req.method);
+      } else if (req.url === '/api/echo' && req.method === 'POST' && bytes.toString() === 'Powerbox HTTP') {
+        res.end('authenticated echo');
+      } else {
+        res.writeHead(400).end();
+      }
+    }
   });
+  http.keepAliveTimeout = 60000;
   await new Promise(resolve => http.listen(0,'127.0.0.1',resolve));
   try {
     await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},[{$set:{originalPowerboxPolicy:'$value',value:'127.0.0.2/32'}}],{upsert:true});
@@ -2140,21 +2159,32 @@ async function hostedPowerbox(directory, page, grainId) {
     process.kill(meteor, 'SIGSTOP');
     let saved;
     try {
+      assert.equal(await identityCall('/http-post-gzip', compressed), 'encoded POST');
+      assert.equal(await identityCall('/http-put-gzip', compressed), 'encoded PUT');
+      assert.equal(await identityCall('/http-head', ''), 'metadata');
+      assert.deepEqual(received, [
+        ['POST','/api/echo'], ['POST','/api/encoded'], ['PUT','/api/encoded'],
+        ['HEAD','/api/metadata'],
+      ]);
+      assert.equal(sockets.size, 1);
       saved = await identityCall('/save-http', '');
       await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:'127.0.0.0/8'}})`);
       assert.ok((await postIdentity('/held-http', '')).status() >= 400);
-      assert.equal(received, 1);
+      assert.equal(received.length, 4);
+      await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:'127.0.0.2/32'}})`);
+      assert.equal(await identityCall('/http-redirect', ''), '/next');
+      assert.deepEqual(received.slice(4), [['GET','/api/redirect']]);
     } finally {
       process.kill(meteor, 'SIGCONT');
     }
-    await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:'127.0.0.2/32'}})`);
     assert.equal(await identityCall('/restore-http', saved), 'authenticated echo');
     await checkGrant(httpSource, '/accept-http', 'authenticated echo');
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(httpSource))}},{$set:{revoked:true}})`);
     assert.ok((await postIdentity('/held-http', '')).status() >= 400);
     assert.ok((await postIdentity('/save-http', '')).status() >= 400);
-    assert.equal(received, 3);
+    assert.equal(received.length, 7);
   } finally {
+    http.closeAllConnections();
     await new Promise(resolve => http.close(resolve));
     await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},[{$set:{value:'$originalPowerboxPolicy'}},{$unset:'originalPowerboxPolicy'}])`);
   }

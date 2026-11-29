@@ -1,7 +1,7 @@
 //! A persistent outbound ApiSession confined to its selected URL and grant.
 use super::{error, Services};
 use crate::{
-    outbound_http::{pinned_client, Route},
+    outbound_http::{server_client, SessionTransport},
     repository::{HttpAuth, HttpGrant},
     sandstorm_capnp::{
         api_session_capnp::api_session,
@@ -16,20 +16,61 @@ use reqwest::{
     header::{self, HeaderMap},
     Method, Url,
 };
-use std::{rc::Rc, time::Duration};
-use tokio::sync::OnceCell;
+use std::{future::Future, rc::Rc, time::Duration};
+use tokio::{sync::Mutex, time::Instant};
+
+#[derive(serde::Deserialize)]
+struct Token {
+    access_token: String,
+    expires_in: Option<u64>,
+}
+
+#[derive(Default)]
+struct TokenCache(Mutex<Option<(Instant, String)>>);
+impl TokenCache {
+    async fn get(
+        &self,
+        refresh: impl Future<Output = capnp::Result<Token>>,
+    ) -> capnp::Result<String> {
+        // Hold the lock through the exchange so concurrent callers share the renewal.
+        let mut cache = self.0.lock().await;
+        let now = Instant::now();
+        if let Some((expiry, value)) = cache.as_ref() {
+            if now < *expiry {
+                return Ok(value.clone());
+            }
+        }
+        let token = refresh.await?;
+        if token.access_token.is_empty() {
+            return Err(error("Invalid OAuth response"));
+        }
+        *cache = token
+            .expires_in
+            .and_then(|s| now.checked_add(Duration::from_secs(s)))
+            .map(|expiry| (expiry, token.access_token.clone()));
+        Ok(token.access_token)
+    }
+}
+
+struct Body<'a> {
+    mime: &'a str,
+    encoding: &'a str,
+    bytes: &'a [u8],
+}
 
 pub(super) struct HttpSession {
     services: Rc<Services>,
     grant: HttpGrant,
-    access_token: OnceCell<String>,
+    access_token: TokenCache,
+    transport: SessionTransport,
 }
 impl HttpSession {
     pub(super) fn new(services: Rc<Services>, grant: HttpGrant) -> Self {
         Self {
             services,
             grant,
-            access_token: OnceCell::new(),
+            access_token: TokenCache::default(),
+            transport: SessionTransport::default(),
         }
     }
     async fn authorize(&self) -> capnp::Result<()> {
@@ -41,7 +82,7 @@ impl HttpSession {
             .map_err(error)
     }
 
-    async fn refresh(&self, base: &Url, refresh: &str) -> capnp::Result<String> {
+    async fn refresh(&self, base: &Url, refresh: &str) -> capnp::Result<Token> {
         let (provider, endpoint) = match base.origin().ascii_serialization().as_str() {
             "https://api.github.com" => ("github", "https://github.com/login/oauth/access_token"),
             "https://apidata.googleusercontent.com" | "https://www.googleapis.com" => {
@@ -56,52 +97,28 @@ impl HttpSession {
             .await
             .map_err(error)?;
         let endpoint = Url::parse(endpoint).map_err(error)?;
-        let client = pinned_client(&self.services.repo, &endpoint, Route::Server)
+        let client = server_client(&self.services.repo, &endpoint)
             .await
             .map_err(error)?;
         self.authorize().await?;
-        #[derive(serde::Deserialize)]
-        struct Token {
-            access_token: String,
-        }
-        let response = client
-            .post(endpoint)
-            .timeout(Duration::from_secs(30))
-            .header(header::ACCEPT, "application/json")
-            .form(&[
-                ("client_id", id.as_str()),
-                ("client_secret", secret.as_str()),
-                ("refresh_token", refresh),
-                ("grant_type", "refresh_token"),
-            ])
-            .send()
-            .await
-            .map_err(|_| error("OAuth refresh failed"))?;
-        if !response.status().is_success() {
-            return Err(error("OAuth refresh failed"));
-        }
-        let token = response
-            .json::<Token>()
-            .await
-            .map_err(|_| error("Invalid OAuth response"))?;
-        if token.access_token.is_empty() {
-            return Err(error("Invalid OAuth response"));
-        }
-        Ok(token.access_token)
+        exchange_token(client.post(endpoint), &id, &secret, refresh).await
     }
     async fn request(
         &self,
         method: Method,
         path: &str,
         context: web::context::Reader<'_>,
-        body: Option<(&str, &[u8])>,
+        body: Option<Body<'_>>,
         out: web::response::Builder<'_>,
     ) -> capnp::Result<()> {
         self.authorize().await?;
         let url = request_url(&self.grant.url, path)?;
-        let client = pinned_client(&self.services.repo, &url, Route::AppSession)
+        let client = self
+            .transport
+            .client(&self.services.repo, &url)
             .await
             .map_err(error)?;
+        let head = method == Method::HEAD;
         let mut request = client
             .request(method, url.clone())
             .header(header::USER_AGENT, "sandstorm app")
@@ -110,17 +127,18 @@ impl HttpSession {
             HttpAuth::None => request,
             HttpAuth::Basic(user, password) => request.basic_auth(user, Some(password)),
             HttpAuth::Bearer(value) => request.bearer_auth(value),
-            HttpAuth::Refresh(refresh) => request.bearer_auth(
-                self.access_token
-                    .get_or_try_init(|| self.refresh(&url, refresh))
-                    .await?,
-            ),
-        };
-        if let Some((mime, bytes)) = body {
-            if !mime.is_empty() {
-                request = request.header(header::CONTENT_TYPE, mime);
+            HttpAuth::Refresh(refresh) => {
+                request.bearer_auth(self.access_token.get(self.refresh(&url, refresh)).await?)
             }
-            request = request.body(bytes.to_vec());
+        };
+        if let Some(body) = body {
+            if !body.mime.is_empty() {
+                request = request.header(header::CONTENT_TYPE, body.mime);
+            }
+            if !body.encoding.is_empty() {
+                request = request.header(header::CONTENT_ENCODING, body.encoding);
+            }
+            request = request.body(body.bytes.to_vec());
         }
         self.authorize().await?;
         let response = request
@@ -129,13 +147,46 @@ impl HttpSession {
             .map_err(|_| error("Outbound HTTP request failed"))?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| error("Incomplete HTTP response"))?;
+        let bytes = if head || matches!(status, 204 | 205 | 301 | 302 | 303 | 304 | 307 | 308 | 412)
+        {
+            drop(response);
+            Default::default()
+        } else {
+            response
+                .bytes()
+                .await
+                .map_err(|_| error("Incomplete HTTP response"))?
+        };
         self.authorize().await?;
         write_response(out, status, &headers, &bytes)
     }
+}
+
+async fn exchange_token(
+    request: reqwest::RequestBuilder,
+    id: &str,
+    secret: &str,
+    refresh: &str,
+) -> capnp::Result<Token> {
+    let response = request
+        .timeout(Duration::from_secs(30))
+        .header(header::ACCEPT, "application/json")
+        .form(&[
+            ("client_id", id),
+            ("client_secret", secret),
+            ("refresh_token", refresh),
+            ("grant_type", "refresh_token"),
+        ])
+        .send()
+        .await
+        .map_err(|_| error("OAuth refresh failed"))?;
+    if !response.status().is_success() {
+        return Err(error("OAuth refresh failed"));
+    }
+    response
+        .json::<Token>()
+        .await
+        .map_err(|_| error("Invalid OAuth response"))
 }
 
 fn request_url(base: &str, path: &str) -> capnp::Result<Url> {
@@ -272,7 +323,7 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for HttpSess
         let secret = self
             .services
             .repo
-            .save_powerbox_grant(self.grant.template.clone(), p.get_seal_for()?)
+            .save_http_grant(&self.grant, p.get_seal_for()?)
             .await
             .map_err(error)?;
         results.get().set_sturdy_ref(secret.as_bytes())
@@ -286,7 +337,11 @@ impl web::Server for HttpSession {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         self.request(
-            Method::GET,
+            if p.get_ignore_body() {
+                Method::HEAD
+            } else {
+                Method::GET
+            },
             p.get_path()?.to_str()?,
             p.get_context()?,
             None,
@@ -300,14 +355,16 @@ impl web::Server for HttpSession {
         mut results: web::PostResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
+        let content = p.get_content()?;
         self.request(
             Method::POST,
             p.get_path()?.to_str()?,
             p.get_context()?,
-            Some((
-                p.get_content()?.get_mime_type()?.to_str()?,
-                p.get_content()?.get_content()?,
-            )),
+            Some(Body {
+                mime: content.get_mime_type()?.to_str()?,
+                encoding: content.get_encoding()?.to_str()?,
+                bytes: content.get_content()?,
+            }),
             results.get(),
         )
         .await
@@ -318,14 +375,16 @@ impl web::Server for HttpSession {
         mut results: web::PutResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
+        let content = p.get_content()?;
         self.request(
             Method::PUT,
             p.get_path()?.to_str()?,
             p.get_context()?,
-            Some((
-                p.get_content()?.get_mime_type()?.to_str()?,
-                p.get_content()?.get_content()?,
-            )),
+            Some(Body {
+                mime: content.get_mime_type()?.to_str()?,
+                encoding: content.get_encoding()?.to_str()?,
+                bytes: content.get_content()?,
+            }),
             results.get(),
         )
         .await
@@ -491,6 +550,57 @@ fn write_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn expired_oauth_token_is_renewed_once_for_concurrent_requests() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let exchanges = Arc::new(AtomicUsize::new(0));
+        let count = exchanges.clone();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let app=Router::new().route("/token",post(move || async move {
+            let n=count.fetch_add(1,Ordering::SeqCst)+1;
+            Json(serde_json::json!({"access_token":format!("token-{n}"),"expires_in":if n==1 {0} else {3600}}))
+        })).route("/api",post(move |headers:HeaderMap| async move {
+            observed.lock().unwrap().push(headers[header::AUTHORIZATION].to_str().unwrap().to_owned());
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cache = TokenCache::default();
+        let call = || async {
+            let exchange = exchange_token(
+                client.post(format!("{origin}/token")),
+                "client",
+                "secret",
+                "refresh",
+            );
+            let token = cache.get(exchange).await.unwrap();
+            client
+                .post(format!("{origin}/api"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        call().await;
+        tokio::join!(call(), call());
+        assert_eq!(exchanges.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["Bearer token-1", "Bearer token-2", "Bearer token-2"]
+        );
+        server.abort();
+    }
 
     #[test]
     fn maps_redirects_and_conditional_responses() {
