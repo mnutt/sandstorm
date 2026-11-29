@@ -20,6 +20,7 @@ import Crypto from "crypto";
 import Dns from "dns";
 
 import { Meteor } from "meteor/meteor";
+import { MongoInternals } from "meteor/mongo";
 import { Match, check } from "meteor/check";
 import { omit } from "/imports/shared/collection-utils";
 import { Random } from "meteor/random";
@@ -30,7 +31,7 @@ import { globalDb } from "/imports/db-deprecated";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
 import { responseCodes } from "/imports/server/web-session";
-import { makeHackSessionContext, restorePowerboxClaim } from "/imports/server/hack-session";
+import { makeHackSessionContext } from "/imports/server/hack-session";
 
 const GatewayRouter = Capnp.importSystem("sandstorm/backend.capnp").GatewayRouter;
 const ApiSession = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
@@ -303,14 +304,15 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
 }
 
 class GatewayRouterImpl {
-  restorePowerboxClaim(sessionId, token, permissions) {
-    return inMeteor(async () => {
-      const row = await globalDb.collections.sessions.findOneAsync({
-        _id: sessionId, rustShellSession: true, denied: { $exists: false },
-        rustShellLeaseExpires: { $gt: Date.now() },
-      });
-      if (!row) throw new Meteor.Error(403, "Grain session ended.");
-      return restorePowerboxClaim(globalDb, row, token, permissions);
+  constructor(materializeDriver) {
+    this.materializeDriver = materializeDriver;
+  }
+
+  materializePowerboxDriver(token, snapshot) {
+    return inMeteor(() => {
+      const { BSON } = MongoInternals.NpmModules.mongodb.module;
+      return this.materializeDriver(globalDb, token,
+          BSON.deserialize(Buffer.from(snapshot), { promoteBuffers: true }));
     });
   }
 
@@ -690,8 +692,8 @@ class GatewayRouterImpl {
   }
 }
 
-export function makeGatewayRouter() {
-  return new Capnp.Capability(new GatewayRouterImpl, GatewayRouter);
+export function makeGatewayRouter(materializeDriver) {
+  return new Capnp.Capability(new GatewayRouterImpl(materializeDriver), GatewayRouter);
 }
 
 function makeErrorSession(err) {

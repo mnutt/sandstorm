@@ -23,7 +23,7 @@ import { inMeteor } from "/imports/server/async-helpers";
 import { globalFrontendRefRegistry } from "/imports/server/frontend-ref";
 import { StaticAssetImpl, IdenticonStaticAssetImpl } from "/imports/server/static-asset";
 import { PersistentImpl, hashSturdyRef, generateSturdyRef, checkRequirements,
-         fetchApiToken, insertApiToken } from "/imports/server/persistent";
+         decryptApiToken, fetchApiToken, insertApiToken } from "/imports/server/persistent";
 import { SandstormBackend } from "/imports/server/backend";
 import { hashAppIdForIdenticon } from "/imports/sandstorm-identicons/helpers";
 import { globalDb } from "/imports/db-deprecated";
@@ -290,6 +290,32 @@ const makePersistentUiView = async function (db, saveTemplate, grainId) {
   return new Capnp.Capability(new PersistentUiViewImpl(db, saveTemplate, grainId),
                               PersistentUiView);
 };
+
+// Called only by the trusted app router after it validates the grant in Mongo.
+async function materializePowerboxDriver(db, leafKey, { target, parents, template }) {
+  decryptApiToken(leafKey, template);
+  if (!target.frontendRef) {
+    return { cap: await makePersistentUiView(db, template, target.grainId) };
+  }
+
+  let key = leafKey;
+  for (const parent of parents) {
+    if (!key || !parent.key) {
+      key = undefined;
+      break;
+    }
+    key = decryptApiToken(key, { parentTokenKey: parent.key }).parentTokenKey;
+    if (hashSturdyRef(key) !== parent.id) throw new Error("Invalid Powerbox parent key");
+  }
+  if (key) {
+    decryptApiToken(key, target);
+  } else if (target.frontendRef.http?.auth && Object.keys(target.frontendRef.http.auth)
+      .some(field => ["bearer", "basic", "refresh"].includes(field))) {
+    throw new Error("Missing Powerbox parent key");
+  }
+
+  return { cap: globalFrontendRefRegistry.restore(db, template, target.frontendRef) };
+}
 
 globalFrontendRefRegistry.register({
   frontendRefField: "notificationHandle",
@@ -695,7 +721,7 @@ class SandstormCoreFactoryImpl {
 
   getGatewayRouter() {
     return startupCompleted.then(() => {
-      return { router: makeGatewayRouter() };
+      return { router: makeGatewayRouter(materializePowerboxDriver) };
     });
   }
 

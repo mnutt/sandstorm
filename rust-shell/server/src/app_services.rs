@@ -67,7 +67,7 @@ impl Services {
         capnp_rpc::new_client(Endpoint {
             native: native.client,
             interface: hack_session_context::Client::TYPE_ID,
-            services: self.clone(),
+            inherited: Inherited::Session(self.clone()),
         })
     }
     pub fn identity(self: &Rc<Self>) -> identity::Client {
@@ -75,7 +75,18 @@ impl Services {
         capnp_rpc::new_client(Endpoint {
             native: native.client,
             interface: identity::Client::TYPE_ID,
+            inherited: Inherited::Session(self.clone()),
+        })
+    }
+    fn claimed_identity(self: &Rc<Self>, account: String, driver: Client) -> identity::Client {
+        let native: identity::Client = capnp_rpc::new_client(ClaimedIdentity {
+            account,
             services: self.clone(),
+        });
+        capnp_rpc::new_client(Endpoint {
+            native: native.client,
+            interface: identity::Client::TYPE_ID,
+            inherited: Inherited::Driver(driver),
         })
     }
 }
@@ -83,7 +94,11 @@ impl Services {
 struct Endpoint {
     native: Client,
     interface: u64,
-    services: Rc<Services>,
+    inherited: Inherited,
+}
+enum Inherited {
+    Session(Rc<Services>),
+    Driver(Client),
 }
 #[derive(Clone)]
 struct Dispatch(Rc<Endpoint>);
@@ -113,7 +128,10 @@ impl Server for Dispatch {
                 .call(interface, method, params.hook, results.hook)
         } else {
             capnp::capability::Promise::from_future(async move {
-                let target = self.services.inherited(self.interface).await?;
+                let target = match &self.inherited {
+                    Inherited::Session(s) => s.inherited(self.interface).await?,
+                    Inherited::Driver(c) => c.clone(),
+                };
                 target
                     .hook
                     .call(interface, method, params.hook, results.hook)
@@ -205,16 +223,45 @@ impl identity::Server for Services {
             .await
             .map_err(error)?;
         self.authorize().await?;
-        let mut out = results.get().init_profile();
-        out.reborrow()
-            .init_display_name()
-            .set_default_text(&profile.name);
-        out.set_preferred_handle(&profile.handle);
-        out.set_pronouns(pronouns(&profile.pronoun));
-        if !profile.picture_url.is_empty() {
-            out.set_picture(capnp_rpc::new_client(Picture(profile.picture_url)));
-        }
+        write_profile(profile, results.get().init_profile());
         Ok(())
+    }
+}
+
+struct ClaimedIdentity {
+    account: String,
+    services: Rc<Services>,
+}
+impl identity::Server for ClaimedIdentity {
+    async fn get_profile(
+        self: Rc<Self>,
+        _: identity::GetProfileParams,
+        mut results: identity::GetProfileResults,
+    ) -> capnp::Result<()> {
+        self.services.authorize().await?;
+        let profile = self
+            .services
+            .repo
+            .identity_profile(&self.account)
+            .await
+            .map_err(error)?;
+        self.services.authorize().await?;
+        write_profile(profile, results.get().init_profile());
+        Ok(())
+    }
+}
+
+fn write_profile(
+    profile: crate::read_model::Profile,
+    mut out: crate::sandstorm_capnp::identity_capnp::profile::Builder<'_>,
+) {
+    out.reborrow()
+        .init_display_name()
+        .set_default_text(&profile.name);
+    out.set_preferred_handle(&profile.handle);
+    out.set_pronouns(pronouns(&profile.pronoun));
+    if !profile.picture_url.is_empty() {
+        out.set_picture(capnp_rpc::new_client(Picture(profile.picture_url)));
     }
 }
 struct Picture(String);

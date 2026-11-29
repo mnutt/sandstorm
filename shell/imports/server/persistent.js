@@ -137,9 +137,7 @@ function cryptApiToken(key, entry, cryptIn, cryptOut) {
   }
 }
 
-async function fetchApiToken(db, key, moreQuery) {
-  // Reads an ApiToken from the database and decrypts its encrypted fields.
-
+export function decryptApiToken(key, entry) {
   function bufferToString(buf) {
     // un-pad short secrets
     let size = buf.length;
@@ -150,14 +148,15 @@ async function fetchApiToken(db, key, moreQuery) {
     return buf.slice(0, size).toString("utf8");
   }
 
+  cryptApiToken(key, entry, x => x, bufferToString);
+  return entry;
+}
+
+async function fetchApiToken(db, key, moreQuery) {
   const query = { _id: hashSturdyRef(key) };
   Object.assign(query, moreQuery || {});
   const entry = await db.collections.apiTokens.findOneAsync(query);
-  if (entry) {
-    cryptApiToken(key, entry, x => x, bufferToString);
-  }
-
-  return entry;
+  return entry && decryptApiToken(key, entry);
 }
 
 async function insertApiToken(db, entry, key) {

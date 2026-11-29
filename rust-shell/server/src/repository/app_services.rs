@@ -11,6 +11,12 @@ impl Repository {
         launch: &AppLaunch,
     ) -> Result<crate::read_model::Profile, Error> {
         let account = launch.account.as_ref().ok_or(Error::Unauthorized)?;
+        self.identity_profile(account).await
+    }
+    pub async fn identity_profile(
+        &self,
+        account: &str,
+    ) -> Result<crate::read_model::Profile, Error> {
         let user = self
             .find("users", doc! {"_id":account})
             .await?
