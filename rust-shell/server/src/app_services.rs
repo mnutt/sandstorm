@@ -1,7 +1,6 @@
-//! App-facing capabilities bound to one gateway session. Session identities
-//! implement PersistentIdentity locally. Claimed identities retain their driver for persistence.
+//! App-facing capabilities bound to one gateway session.
 use crate::{
-    repository::{AppLaunch, Repository},
+    repository::{AppLaunch, IdentityGrant, Repository},
     sandstorm_capnp::{
         backend_capnp::gateway_router,
         email_capnp::email_send_port,
@@ -64,37 +63,27 @@ impl Services {
         let native: hack_session_context::Client = capnp_rpc::new_client_from_rc(self.clone());
         capnp_rpc::new_client(Endpoint {
             native: native.client,
-            interface: hack_session_context::Client::TYPE_ID,
-            inherited: Inherited::Session(self.clone()),
+            services: self.clone(),
         })
     }
-    pub fn identity(self: &Rc<Self>) -> identity::Client {
-        let native: persistent_identity::Client = capnp_rpc::new_client_from_rc(self.clone());
+    pub fn identity(self: &Rc<Self>, grant: IdentityGrant) -> identity::Client {
+        let native: persistent_identity::Client = capnp_rpc::new_client(Identity {
+            services: self.clone(),
+            grant,
+        });
         identity::Client {
             client: native.client,
         }
     }
-    fn claimed_identity(self: &Rc<Self>, account: String, driver: Client) -> identity::Client {
-        let native: identity::Client = capnp_rpc::new_client(ClaimedIdentity {
-            account,
-            services: self.clone(),
-        });
-        capnp_rpc::new_client(Endpoint {
-            native: native.client,
-            interface: identity::Client::TYPE_ID,
-            inherited: Inherited::Driver(driver),
-        })
-    }
 }
 
+struct Identity {
+    services: Rc<Services>,
+    grant: IdentityGrant,
+}
 struct Endpoint {
     native: Client,
-    interface: u64,
-    inherited: Inherited,
-}
-enum Inherited {
-    Session(Rc<Services>),
-    Driver(Client),
+    services: Rc<Services>,
 }
 #[derive(Clone)]
 struct Dispatch(Rc<Endpoint>);
@@ -113,21 +102,15 @@ impl Server for Dispatch {
         results: Results<any_pointer::Owned>,
     ) -> DispatchCallResult {
         // HackSessionContext ordinals 0 and 2 are getPublicId and getUserAddress.
-        let native = (self.interface == hack_session_context::Client::TYPE_ID
-            && interface == session_context::Client::TYPE_ID
-            && matches!(method, 2 | 4 | 7))
-            || interface == self.interface
-                && (interface == identity::Client::TYPE_ID || matches!(method, 0 | 2));
+        let native = interface == session_context::Client::TYPE_ID && matches!(method, 2 | 4 | 7)
+            || interface == hack_session_context::Client::TYPE_ID && matches!(method, 0 | 2);
         let promise = if native {
             self.native
                 .hook
                 .call(interface, method, params.hook, results.hook)
         } else {
             capnp::capability::Promise::from_future(async move {
-                let target = match &self.inherited {
-                    Inherited::Session(s) => s.inherited_context().await?,
-                    Inherited::Driver(c) => c.clone(),
-                };
+                let target = self.services.inherited_context().await?;
                 target
                     .hook
                     .call(interface, method, params.hook, results.hook)
@@ -141,12 +124,6 @@ impl Server for Dispatch {
     }
 }
 impl FromServer<Endpoint> for session_context::Client {
-    type Dispatch = Dispatch;
-    fn from_server(server: Rc<Endpoint>) -> Dispatch {
-        Dispatch(server)
-    }
-}
-impl FromServer<Endpoint> for identity::Client {
     type Dispatch = Dispatch;
     fn from_server(server: Rc<Endpoint>) -> Dispatch {
         Dispatch(server)
@@ -206,9 +183,9 @@ pub fn pronouns(pronoun: &str) -> Pronouns {
         _ => Pronouns::Neutral,
     }
 }
-impl persistent_identity::Server for Services {}
-impl system_persistent::Server for Services {}
-impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for Services {
+impl persistent_identity::Server for Identity {}
+impl system_persistent::Server for Identity {}
+impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for Identity {
     async fn save(
         self: Rc<Self>,
         params: Params<persistent::save_params::Owned<capnp::data::Owned, api_token_owner::Owned>>,
@@ -216,42 +193,21 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for Services
             persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
         >,
     ) -> capnp::Result<()> {
-        self.authorize().await?;
+        self.services.authorize().await?;
         let params = params.get()?;
         if !params.has_seal_for() {
             return Err(error("An identity save requires an owner"));
         }
         let token = self
+            .services
             .repo
-            .save_session_identity(&self.launch, params.get_seal_for()?)
+            .save_identity(&self.grant, params.get_seal_for()?)
             .await
             .map_err(error)?;
         results.get().set_sturdy_ref(token.as_bytes())
     }
 }
-impl identity::Server for Services {
-    async fn get_profile(
-        self: Rc<Self>,
-        _: identity::GetProfileParams,
-        mut results: identity::GetProfileResults,
-    ) -> capnp::Result<()> {
-        self.authorize().await?;
-        let profile = self
-            .repo
-            .visitor_profile(&self.launch)
-            .await
-            .map_err(error)?;
-        self.authorize().await?;
-        write_profile(profile, results.get().init_profile());
-        Ok(())
-    }
-}
-
-struct ClaimedIdentity {
-    account: String,
-    services: Rc<Services>,
-}
-impl identity::Server for ClaimedIdentity {
+impl identity::Server for Identity {
     async fn get_profile(
         self: Rc<Self>,
         _: identity::GetProfileParams,
@@ -261,7 +217,7 @@ impl identity::Server for ClaimedIdentity {
         let profile = self
             .services
             .repo
-            .identity_profile(&self.account)
+            .identity_profile(&self.grant.account)
             .await
             .map_err(error)?;
         self.services.authorize().await?;

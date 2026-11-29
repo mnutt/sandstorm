@@ -448,7 +448,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert_eq!(
-        launch.session_identity_template().unwrap(),
+        launch.session_identity().unwrap().template,
         doc! {
             "frontendRef":{"identity":"revealed-visitor"},
             "requirements":[{"permissionsHeld":{"accountId":"revealed-visitor","grainId":"owned"}},
@@ -6492,10 +6492,19 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             )
             .await
             .unwrap();
-        let Claim::Platform { snapshot, identity } = Box::pin(claim()).await.unwrap() else {
-            panic!("expected service driver");
+        let claim = Box::pin(claim()).await.unwrap();
+        if let Ok(account) = reference.get_str("identity") {
+            let Claim::Identity(grant) = claim else {
+                panic!("expected native identity")
+            };
+            assert_eq!(grant.account, account);
+            assert_eq!(grant.template.get_str("parentToken").unwrap(), parent);
+            assert!(!grant.template.contains_key("parentTokenKey"));
+            continue;
+        }
+        let Claim::Platform { snapshot } = claim else {
+            panic!("expected service driver")
         };
-        assert_eq!(identity.as_deref(), reference.get_str("identity").ok());
         let snapshot: Document = mongodb::bson::deserialize_from_slice(&snapshot).unwrap();
         assert_eq!(
             snapshot.get_document("target").unwrap(),
@@ -6517,6 +6526,26 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
         0
     );
+    // A directly issued Identity has no parent. Its durable copy still carries
+    // the issuer's conditions, absolute expiration and the requester's condition.
+    let issuer = doc! {"permissionsHeld":{"grainId":"owned","accountId":"alice"}};
+    tokens
+        .insert_one(
+            doc! {"_id":&child,"owner":{"clientPowerboxRequest":{"sessionId":lease}},
+            "frontendRef":{"identity":"bob"},"expires":expires,"expiresIfUnused":expires,
+            "requirements":[&issuer]},
+        )
+        .await
+        .unwrap();
+    let Claim::Identity(grant) = Box::pin(claim()).await.unwrap() else {
+        panic!("expected identity")
+    };
+    assert_eq!(
+        grant.template,
+        doc! {"frontendRef":{"identity":"bob"},"expires":expires,
+        "requirements":[issuer,&requirement]}
+    );
+    repo.discard_powerbox_grant(lease, child_key).await.unwrap();
     // Conditions on any ancestor must still hold at exchange. A failed exchange
     // cannot consume the first-use deadline or leave a child behind.
     tokens

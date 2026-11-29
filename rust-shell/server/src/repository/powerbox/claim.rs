@@ -5,9 +5,9 @@ pub(crate) enum Claim {
         bytes: Vec<u8>,
         provider: Option<crate::repository::GrainStart>,
     },
+    Identity(crate::repository::IdentityGrant),
     Platform {
         snapshot: Vec<u8>,
-        identity: Option<String>,
     },
 }
 
@@ -131,20 +131,28 @@ impl Repository {
                 .get_array_mut("requirements")
                 .map_err(|_| Error::GrainUnavailable)?;
             requirements.push(requirement.clone().into());
-            let identity = at(&root, "frontendRef.identity")
-                .and_then(Bson::as_str)
-                .map(str::to_owned);
-            let target = match root.get_document("frontendRef") {
-                Ok(reference) => doc! {"frontendRef":reference},
-                Err(_) => {
-                    doc! {"grainId":root.get_str("grainId").map_err(|_| Error::GrainUnavailable)?}
-                }
-            };
-            let snapshot = mongodb::bson::serialize_to_vec(
-                &doc! {"template":leaf,"target":target,"parents":parents},
-            )
-            .map_err(|_| Error::Unavailable)?;
-            Claim::Platform { snapshot, identity }
+            if let Some(account) = at(&root, "frontendRef.identity") {
+                let account = account.as_str().ok_or(Error::GrainUnavailable)?.to_owned();
+                // The parent hash preserves the entire revocation chain. Identity roots
+                // contain no encrypted payload, so saved copies need no parent secret.
+                leaf.remove("parentTokenKey");
+                Claim::Identity(crate::repository::IdentityGrant {
+                    account,
+                    template: leaf,
+                })
+            } else {
+                let target = match root.get_document("frontendRef") {
+                    Ok(reference) => doc! {"frontendRef":reference},
+                    Err(_) => {
+                        doc! {"grainId":root.get_str("grainId").map_err(|_| Error::GrainUnavailable)?}
+                    }
+                };
+                let snapshot = mongodb::bson::serialize_to_vec(
+                    &doc! {"template":leaf,"target":target,"parents":parents},
+                )
+                .map_err(|_| Error::Unavailable)?;
+                Claim::Platform { snapshot }
+            }
         };
         self.consume_powerbox_first_uses(&mut tx, first_uses)
             .await?;

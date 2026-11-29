@@ -147,7 +147,9 @@ impl gateway_router::Server for Router {
         });
         let fill_user =
             |mut user: crate::sandstorm_capnp::identity_capnp::user_info::Builder<'_>| {
-                if let (Some(profile), Some(identity)) = (&launch.profile, &launch.identity) {
+                if let (Some(profile), Some(identity), Some(grant)) =
+                    (&launch.profile, &launch.identity, launch.session_identity())
+                {
                     user.reborrow()
                         .init_display_name()
                         .set_default_text(&profile.name);
@@ -155,7 +157,7 @@ impl gateway_router::Server for Router {
                     user.set_picture_url(&profile.picture_url);
                     user.set_pronouns(crate::app_services::pronouns(&profile.pronoun));
                     user.set_identity_id(identity);
-                    user.set_identity(services.identity());
+                    user.set_identity(services.identity(grant));
                 } else {
                     user.reborrow()
                         .init_display_name()

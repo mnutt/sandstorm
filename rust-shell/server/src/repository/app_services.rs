@@ -5,10 +5,15 @@ use super::{
 };
 use mongodb::bson::{doc, Document};
 
+pub(crate) struct IdentityGrant {
+    pub account: String,
+    pub(super) template: Document,
+}
+
 impl Repository {
-    pub(crate) async fn save_session_identity(
+    pub(crate) async fn save_identity(
         &self,
-        launch: &AppLaunch,
+        grant: &IdentityGrant,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
     ) -> Result<String, Error> {
         use capnp::dynamic_value::Reader;
@@ -20,7 +25,7 @@ impl Repository {
         if owner.len() != 1 || owner.contains_key("user") {
             return Err(Error::Invalid("Invalid owner for a saved identity."));
         }
-        let mut token = launch.session_identity_template()?;
+        let mut token = grant.template.clone();
         let secret = super::new_sturdy_ref()?;
         token.extend(doc!{"_id":super::token_hash(&secret),"owner":owner,"created":mongodb::bson::DateTime::now()});
         self.db
@@ -31,13 +36,6 @@ impl Repository {
         Ok(secret)
     }
 
-    pub async fn visitor_profile(
-        &self,
-        launch: &AppLaunch,
-    ) -> Result<crate::read_model::Profile, Error> {
-        let account = launch.account.as_ref().ok_or(Error::Unauthorized)?;
-        self.identity_profile(account).await
-    }
     pub async fn identity_profile(
         &self,
         account: &str,

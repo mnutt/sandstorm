@@ -150,16 +150,13 @@ impl session_context::Server for Services {
             .await
             .map_err(error)?;
         let capability = match claim {
-            Claim::Platform { snapshot, identity } => {
+            Claim::Identity(grant) => self.identity(grant).client,
+            Claim::Platform { snapshot } => {
                 let mut request = self.legacy.materialize_powerbox_driver_request();
                 request.get().set_request_token(token);
                 request.get().set_snapshot(&snapshot);
-                let remote = capnp::capability::Client {
+                capnp::capability::Client {
                     hook: request.send().pipeline.get_cap().as_cap(),
-                };
-                match identity {
-                    Some(account) => self.claimed_identity(account, remote).client,
-                    None => remote,
                 }
             }
             Claim::Supervisor { bytes, provider } => {
