@@ -1,5 +1,6 @@
 //! Publish a saved app capability to exactly one Powerbox destination.
 mod claim;
+mod email;
 mod matching;
 mod provider;
 mod view;

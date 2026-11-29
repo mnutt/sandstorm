@@ -1,5 +1,11 @@
-use super::{error, Services};
+use super::{
+    email::{EmailGrant, Verifier},
+    error, Services,
+};
 use crate::repository::{Claim, PowerboxDelivery};
+use crate::sandstorm_capnp::email_impl_capnp::{
+    persistent_email_verifier, persistent_verified_email,
+};
 use crate::sandstorm_capnp::{
     grain_capnp::{session_context, ui_view},
     persistent_capnp::persistent,
@@ -9,45 +15,6 @@ use crate::sandstorm_capnp::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use capnp::{any_pointer, primitive_list, traits::HasTypeId};
 use std::rc::Rc;
-
-use crate::sandstorm_capnp::{
-    email_capnp::verified_email, email_impl_capnp::persistent_verified_email,
-    supervisor_capnp::system_persistent,
-};
-
-struct VerifiedEmail {
-    services: Rc<Services>,
-    template: mongodb::bson::Document,
-}
-
-// VerifiedEmail is an opaque proof. Only an EmailVerifier may disclose the address.
-impl verified_email::Server for VerifiedEmail {}
-impl persistent_verified_email::Server for VerifiedEmail {}
-impl system_persistent::Server for VerifiedEmail {}
-impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for VerifiedEmail {
-    async fn save(
-        self: Rc<Self>,
-        params: capnp::capability::Params<
-            persistent::save_params::Owned<capnp::data::Owned, api_token_owner::Owned>,
-        >,
-        mut results: capnp::capability::Results<
-            persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
-        >,
-    ) -> capnp::Result<()> {
-        self.services.authorize().await?;
-        let params = params.get()?;
-        if !params.has_seal_for() {
-            return Err(error("A saved capability requires an owner"));
-        }
-        let token = self
-            .services
-            .repo
-            .save_powerbox_grant(self.template.clone(), params.get_seal_for()?)
-            .await
-            .map_err(error)?;
-        results.get().set_sturdy_ref(token.as_bytes())
-    }
-}
 
 struct ClaimPersistence {
     repo: std::sync::Arc<crate::repository::Repository>,
@@ -219,12 +186,25 @@ impl session_context::Server for Services {
         let capability = match claim {
             Claim::Identity(grant) => self.identity(grant).client,
             Claim::VerifiedEmail { template } => {
-                let proof: persistent_verified_email::Client =
-                    capnp_rpc::new_client(VerifiedEmail {
+                let proof: persistent_verified_email::Client = capnp_rpc::new_client(EmailGrant {
+                    kind: (),
+                    services: self.clone(),
+                    template,
+                });
+                proof.client
+            }
+            Claim::EmailVerifier {
+                template,
+                id,
+                restricted,
+            } => {
+                let verifier: persistent_email_verifier::Client =
+                    capnp_rpc::new_client(EmailGrant {
                         services: self.clone(),
                         template,
+                        kind: Verifier { id, restricted },
                     });
-                proof.client
+                verifier.client
             }
             Claim::Platform { snapshot } => {
                 let mut request = self.legacy.materialize_powerbox_driver_request();

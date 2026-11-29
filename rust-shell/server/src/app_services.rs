@@ -20,6 +20,7 @@ use capnp::{
 };
 use std::{ops::Deref, rc::Rc, sync::Arc};
 
+mod email;
 mod powerbox;
 
 pub struct Services {
