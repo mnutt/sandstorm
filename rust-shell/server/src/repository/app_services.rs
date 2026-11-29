@@ -54,14 +54,20 @@ impl Repository {
         template: Document,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
     ) -> Result<String, Error> {
-        self.save_grant(template, owner, GrantSource::Powerbox)
-            .await
+        self.save_grant(
+            template,
+            owner,
+            GrantSource::Powerbox,
+            super::new_sturdy_ref()?,
+        )
+        .await
     }
-    async fn save_grant(
+    pub(super) async fn save_grant(
         &self,
         mut token: Document,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
         source: GrantSource,
+        secret: String,
     ) -> Result<String, Error> {
         use capnp::dynamic_value::Reader;
         let Reader::Struct(value) = owner.into() else {
@@ -72,8 +78,6 @@ impl Repository {
         if owner.len() != 1 || owner.contains_key("user") {
             return Err(Error::Invalid("Invalid owner for this capability."));
         }
-        let secret = super::new_sturdy_ref()?;
-        super::powerbox::seal_http_template(&mut token, &secret)?;
         token.extend(doc!{"_id":super::token_hash(&secret),"owner":owner,"created":mongodb::bson::DateTime::now()});
         if source == GrantSource::Powerbox {
             super::writes::retry_aborted(|| self.insert_checked_grant(&token)).await?;
@@ -113,8 +117,13 @@ impl Repository {
         grant: &IdentityGrant,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
     ) -> Result<String, Error> {
-        self.save_grant(grant.template.clone(), owner, grant.source)
-            .await
+        self.save_grant(
+            grant.template.clone(),
+            owner,
+            grant.source,
+            super::new_sturdy_ref()?,
+        )
+        .await
     }
     pub async fn identity_profile(
         &self,

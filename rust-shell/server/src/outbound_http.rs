@@ -59,67 +59,95 @@ fn validate(url: &Url) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) enum Route {
-    // App capabilities always apply the server's address policy directly.
-    AppSession,
-    // Package downloads and OAuth exchanges may use the configured HTTP proxy.
-    Server,
+fn builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
 }
 
-pub(crate) async fn pinned_client(
+async fn approved_address<'a>(
     repo: &Repository,
-    url: &Url,
-    route: Route,
-) -> Result<Client, String> {
+    url: &'a Url,
+) -> Result<(&'a str, SocketAddr), String> {
+    let host = url
+        .host_str()
+        .ok_or("Invalid HTTP host.")?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let port = url.port_or_known_default().ok_or("Invalid HTTP port.")?;
+    let addresses = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| "Could not resolve HTTP host.")?;
+    let blacklist = repo
+        .ip_blacklist()
+        .await
+        .map_err(|_| "Could not read network policy.")?;
+    let address = addresses
+        .into_iter()
+        .find(|address| {
+            !SPECIAL.iter().any(|cidr| contains(cidr, address.ip()))
+                && !blacklist.lines().any(|cidr| contains(cidr, address.ip()))
+        })
+        .ok_or("HTTP host is blocked by the server's network policy.")?;
+    Ok((host, address))
+}
+
+// Server downloads and OAuth exchanges may delegate address policy to a configured proxy.
+pub(crate) async fn server_client(repo: &Repository, url: &Url) -> Result<Client, String> {
     validate(url)?;
-    let mut builder = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy();
     let env = if url.scheme() == "https" {
         ["HTTPS_PROXY", "https_proxy"]
     } else {
         ["HTTP_PROXY", "http_proxy"]
     };
-    let proxy = match route {
-        Route::AppSession => {
-            builder = builder.read_timeout(std::time::Duration::from_secs(15));
-            None
-        }
-        Route::Server => env
-            .into_iter()
-            .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty())),
-    };
-    if let Some(proxy) = proxy {
-        // As in the legacy downloader, a configured proxy owns address policy.
-        builder = builder.proxy(
-            reqwest::Proxy::all(proxy).map_err(|_| "Invalid download proxy configuration.")?,
-        );
+    let builder = if let Some(proxy) = env
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))
+    {
+        builder()
+            .proxy(reqwest::Proxy::all(proxy).map_err(|_| "Invalid download proxy configuration.")?)
     } else {
-        let host = url
-            .host_str()
-            .ok_or("Invalid HTTP host.")?
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        let port = url.port_or_known_default().ok_or("Invalid HTTP port.")?;
-        let addresses = tokio::net::lookup_host((host, port))
-            .await
-            .map_err(|_| "Could not resolve HTTP host.")?;
-        let blacklist = repo
-            .ip_blacklist()
-            .await
-            .map_err(|_| "Could not read network policy.")?;
-        let safe = addresses
-            .into_iter()
-            .find(|address| {
-                !SPECIAL.iter().any(|cidr| contains(cidr, address.ip()))
-                    && !blacklist.lines().any(|cidr| contains(cidr, address.ip()))
-            })
-            .ok_or("HTTP host is blocked by the server's network policy.")?;
-        builder = builder.resolve(host, SocketAddr::new(safe.ip(), port));
-    }
+        let (host, address) = approved_address(repo, url).await?;
+        builder().resolve(host, address)
+    };
     builder
         .build()
         .map_err(|_| "Could not configure outbound HTTP.".into())
+}
+
+#[derive(Default)]
+pub(crate) struct SessionTransport {
+    pinned: std::cell::RefCell<Option<PinnedClient>>,
+}
+struct PinnedClient {
+    origin: String,
+    address: SocketAddr,
+    client: Client,
+}
+impl SessionTransport {
+    pub(crate) async fn client(&self, repo: &Repository, url: &Url) -> Result<Client, String> {
+        validate(url)?;
+        let (host, address) = approved_address(repo, url).await?;
+        let origin = url.origin().ascii_serialization();
+        let mut pinned = self.pinned.borrow_mut();
+        if let Some(previous) = pinned.as_ref() {
+            if previous.origin == origin && previous.address == address {
+                return Ok(previous.client.clone());
+            }
+        }
+        let client = builder()
+            .resolve(host, address)
+            .retry(reqwest::retry::never())
+            .read_timeout(std::time::Duration::from_secs(15))
+            .build()
+            .map_err(|_| "Could not configure outbound HTTP.")?;
+        *pinned = Some(PinnedClient {
+            origin,
+            address,
+            client: client.clone(),
+        });
+        Ok(client)
+    }
 }
 #[cfg(test)]
 mod tests {

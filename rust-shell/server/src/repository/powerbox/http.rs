@@ -152,10 +152,7 @@ impl HttpGrant {
 }
 
 // Re-encrypt the in-memory template under its new sturdy ref before insertion.
-pub(in crate::repository) fn seal_http_template(
-    template: &mut Document,
-    secret: &str,
-) -> Result<(), Error> {
+fn seal_http_template(template: &mut Document, secret: &str) -> Result<(), Error> {
     if let Some(parent) = template.get_mut("parentTokenKey") {
         *parent = encrypt(secret, parent.as_str().ok_or(Error::GrainUnavailable)?)?;
     } else if let Ok(http) = template
@@ -172,6 +169,23 @@ pub(in crate::repository) fn seal_http_template(
 }
 
 impl Repository {
+    pub(crate) async fn save_http_grant(
+        &self,
+        grant: &HttpGrant,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        let secret = crate::repository::new_sturdy_ref()?;
+        let mut template = grant.template.clone();
+        seal_http_template(&mut template, &secret)?;
+        self.save_grant(
+            template,
+            owner,
+            crate::repository::app_services::GrantSource::Powerbox,
+            secret,
+        )
+        .await
+    }
+
     pub(crate) async fn http_oauth_client(
         &self,
         provider: &str,

@@ -1,12 +1,9 @@
-use crate::{
-    outbound_http::{pinned_client, Route},
-    repository::Repository,
-};
+use crate::{outbound_http::server_client, repository::Repository};
 use reqwest::{Response, Url};
 pub async fn download(repo: &Repository, url: &str) -> Result<Response, String> {
     let mut url = Url::parse(url).map_err(|_| "Invalid package URL.")?;
     for redirects in 0..=5 {
-        let response = pinned_client(repo, &url, Route::Server)
+        let response = server_client(repo, &url)
             .await?
             .get(url.clone())
             .send()
