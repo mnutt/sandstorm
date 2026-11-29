@@ -3369,6 +3369,7 @@ dependencies = [
  "miniz_oxide",
  "mongodb",
  "openidconnect",
+ "percent-encoding",
  "quick-xml",
  "reqwest",
  "roxmltree",

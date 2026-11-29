@@ -6345,6 +6345,45 @@ async fn exercise_oauth_login(
         .await
         .is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let auth = oauth
+        .start_http(repo, "powerbox:one", &["read-api".into()])
+        .await
+        .unwrap();
+    let params: std::collections::HashMap<_, _> = reqwest::Url::parse(&auth.url)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    assert_eq!(params["scope"], "read-api");
+    if provider == Provider::Google {
+        assert_eq!(params["access_type"], "offline");
+        assert_eq!(params["prompt"], "consent");
+    }
+    *challenge.lock().unwrap() = params["code_challenge"].clone();
+    assert!(oauth
+        .finish_http(repo, "powerbox:one", &auth.request)
+        .await
+        .unwrap()
+        .is_none());
+    oauth
+        .callback(repo, &auth.request, Some("test-code"))
+        .await
+        .unwrap();
+    assert!(oauth
+        .finish(repo, "powerbox:one", &auth.request)
+        .await
+        .is_err());
+    assert!(oauth
+        .finish_http(repo, "powerbox:sibling", &auth.request)
+        .await
+        .is_err());
+    assert!(
+        matches!(oauth.finish_http(repo,"powerbox:one",&auth.request).await.unwrap(),Some(crate::oauth::HttpCredential::Refresh(value)) if value=="keep-refresh-token")
+    );
+    assert!(oauth
+        .finish_http(repo, "powerbox:one", &auth.request)
+        .await
+        .is_err());
     settings
         .update_one(doc! {"_id":provider.name()}, doc! {"$set":{"value":false}})
         .await

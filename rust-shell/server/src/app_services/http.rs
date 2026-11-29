@@ -83,11 +83,10 @@ impl HttpSession {
     }
 
     async fn refresh(&self, base: &Url, refresh: &str) -> capnp::Result<Token> {
-        let (provider, endpoint) = match base.origin().ascii_serialization().as_str() {
-            "https://api.github.com" => ("github", "https://github.com/login/oauth/access_token"),
-            "https://apidata.googleusercontent.com" | "https://www.googleapis.com" => {
-                ("google", "https://www.googleapis.com/oauth2/v4/token")
-            }
+        use crate::oauth::Provider;
+        let (provider, endpoint) = match Provider::http_api(base) {
+            Some(Provider::Github) => ("github", "https://github.com/login/oauth/access_token"),
+            Some(Provider::Google) => ("google", "https://www.googleapis.com/oauth2/v4/token"),
             _ => return Err(error("Unsupported OAuth service for this URL")),
         };
         let (id, secret) = self

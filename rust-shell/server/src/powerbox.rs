@@ -52,6 +52,17 @@ struct EmailChallenge {
     nonce: String,
     digest: String,
 }
+struct PendingOAuth {
+    key: String,
+    service: crate::oauth::Service,
+    binding: String,
+    request: String,
+}
+impl Drop for PendingOAuth {
+    fn drop(&mut self) {
+        self.service.cancel(&self.binding, &self.request);
+    }
+}
 struct HostedProvider {
     grain_id: String,
     session: String,
@@ -77,6 +88,8 @@ pub(crate) struct Request {
     views: HashMap<String, String>,
     parent: Option<Weak<Request>>,
     child: RequestSlot,
+    http: HashMap<String, crate::repository::HttpChoice>,
+    oauth: RefCell<Option<PendingOAuth>>,
     registry_query: Vec<String>,
     registry: tokio::sync::OnceCell<Value>,
     registry_started: Cell<bool>,
@@ -191,6 +204,8 @@ impl Request {
             views: Default::default(),
             parent: parent.as_ref().map(Rc::downgrade),
             child: Default::default(),
+            http: Default::default(),
+            oauth: Default::default(),
             registry_query: Vec::new(),
             registry: Default::default(),
             registry_started: Default::default(),
@@ -224,6 +239,12 @@ impl Request {
             card["key"] = json!(key);
             rows.push(card);
             request.services.insert(key, choice);
+        }
+        for (i, (choice, mut card)) in matches.http.into_iter().enumerate() {
+            let key = format!("http-{i}");
+            card["key"] = json!(key);
+            rows.push(card);
+            request.http.insert(key, choice);
         }
         if let Some((query, choices)) = matches.email {
             request.email_query = Some(query);
@@ -280,6 +301,17 @@ impl Request {
         data: Value,
     ) -> Result<Value, crate::application_error::Error> {
         self.check_live()?;
+        if self
+            .oauth
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| data["mode"] != "oauthFinish" || text(&data, "key") != p.key)
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                "Finish or cancel the current authorization.".into(),
+            ));
+        }
         if self.selection_reserved.replace(true) {
             return Err((
                 StatusCode::CONFLICT,
@@ -309,6 +341,72 @@ impl Request {
         let mode = text(&data, "mode");
         let session = self.grain.session();
         let native_choice = match (mode, &session.repository) {
+            (_, Some(repo)) if self.http.contains_key(key) => {
+                use crate::repository::{HttpChoice, ServiceChoice};
+                let (url, credential) = match (&self.http[key], mode) {
+                    (HttpChoice::Custom, "url") => (text(&data, "url"), None),
+                    (HttpChoice::Direct(url), "direct") => (url.as_str(), None),
+                    (
+                        HttpChoice::OAuth {
+                            provider, scopes, ..
+                        },
+                        "oauthStart",
+                    ) => {
+                        let service = match provider {
+                            crate::oauth::Provider::Github => &session.github,
+                            crate::oauth::Provider::Google => &session.google,
+                            _ => unreachable!(),
+                        };
+                        let binding = format!(
+                            "powerbox:{}",
+                            self.path.last().expect("Powerbox request ID")
+                        );
+                        let started = service.start_http(repo, &binding, scopes).await?;
+                        let pending = PendingOAuth {
+                            key: key.into(),
+                            service: service.clone(),
+                            binding,
+                            request: started.request.clone(),
+                        };
+                        self.check_live()?;
+                        self.oauth.replace(Some(pending));
+                        self.selection_reserved.set(false);
+                        return Ok(
+                            json!({"status":"oauth","request":started.request,"url":started.url}),
+                        );
+                    }
+                    (HttpChoice::OAuth { url, .. }, "oauthFinish") => {
+                        let pending = self.oauth.take().ok_or((
+                            StatusCode::BAD_REQUEST,
+                            "Start authorization first.".into(),
+                        ))?;
+                        let credential = pending
+                            .service
+                            .finish_http(repo, &pending.binding, &pending.request)
+                            .await?;
+                        self.check_live()?;
+                        let Some(credential) = credential else {
+                            self.oauth.replace(Some(pending));
+                            self.selection_reserved.set(false);
+                            return Ok(json!({"status":"waiting"}));
+                        };
+                        (url.as_str(), Some(credential))
+                    }
+                    _ => {
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            "Invalid HTTP service selection.".into(),
+                        ))
+                    }
+                };
+                Some(GrantChoice::Service(
+                    ServiceChoice::Http {
+                        url: url.into(),
+                        credential,
+                    },
+                    String::new(),
+                ))
+            }
             ("identity" | "direct", _) if self.services.contains_key(key) => {
                 let choice = self.services[key].clone();
                 if matches!(choice, crate::repository::ServiceChoice::Identity { .. })
@@ -400,6 +498,9 @@ impl Request {
                         "Capability selection stopped.".into(),
                     )
                 })?;
+        }
+        if session.repository.is_some() && self.registry_query.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "Unknown Powerbox option.".into()));
         }
         let state = self.registry_state().await?;
         if session.repository.is_some()
@@ -531,6 +632,7 @@ impl Request {
     fn cleanup(
         &self,
     ) -> impl Future<Output = Result<(), crate::application_error::Error>> + 'static {
+        self.oauth.take();
         let grain = self.grain.clone();
         let path = self.path.clone();
         let registry_started = self.registry_started.get();
@@ -696,6 +798,7 @@ impl powerbox_request::Server for Request {
                 if value["status"] == "complete"
                     && (matches!(mode, "view" | "webkey")
                         || self.services.contains_key(key)
+                        || self.http.contains_key(key)
                         || self.email_addresses.contains_key(key)
                         || key == "email-new")
                     && self.grain.session().repository.is_some() =>

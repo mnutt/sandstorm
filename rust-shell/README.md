@@ -832,7 +832,11 @@ Powerbox cleanup expires unpublished tokens. Rust validates the requester seal a
 attaches the session permission requirement at claim time. Grain-held UiViews
 serve metadata and save new grants in Rust. Metadata reads and saves recheck
 the source grant and its ancestors. The gateway evaluates saved permissions
-when a human opens the grain. Rust also serves outbound HTTP claims, including
+when a human opens the grain. The native HTTP chooser can issue a grant for a
+suggested or user-entered URL. GitHub and Google cards bind the requested API
+scopes and the OAuth attempt to the selected option. The callback exchanges the
+code server-side and stores the credential encrypted under the grant's sturdy
+ref. Rust also serves outbound HTTP claims, including
 bearer, basic and refresh-token credentials. Each app request checks the grant
 and resolves its host against the server's IP policy. The HTTP client pins the
 approved address and returns redirects to the app. Saving a grant encrypts its

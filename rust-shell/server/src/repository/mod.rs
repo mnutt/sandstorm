@@ -19,7 +19,7 @@ pub(crate) use app_services::IdentityGrant;
 mod powerbox;
 pub use powerbox::PowerboxDelivery;
 pub(crate) use powerbox::{Claim, EmailQuery, ServiceChoice};
-pub(crate) use powerbox::{HttpAuth, HttpGrant};
+pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant};
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;
