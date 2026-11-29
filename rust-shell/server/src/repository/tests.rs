@@ -6390,7 +6390,26 @@ async fn exercise_oauth_login(
     server.abort();
 }
 
+async fn check_email_proof_seal(repo: &Repository) {
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let token = "staged-email-proof";
+    let hash = token_hash(token);
+    let proof = doc! {"_id":&hash,"owner":{"clientPowerboxOffer":{"sessionId":"current-stage"}},
+    "frontendRef":{"verifiedEmail":{"tabId":"01","address":"alice@example.test"}}};
+    tokens.insert_one(proof).await.unwrap();
+    let verifier = doc! {};
+    let verify = |stage| repo.verify_email_proof(&verifier, stage, token, "01", None);
+    assert!(Box::pin(verify("another-stage")).await.is_err());
+    assert_eq!(
+        Box::pin(verify("current-stage")).await.unwrap(),
+        "alice@example.test"
+    );
+    assert!(Box::pin(verify("current-stage")).await.is_err());
+    assert_eq!(tokens.count_documents(doc! {"_id":hash}).await.unwrap(), 0);
+}
+
 async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
+    Box::pin(check_email_proof_seal(repo)).await;
     let chain = [lease.to_owned()];
     let tokens = repo.db.collection::<Document>("apiTokens");
     let root = token_hash("powerbox-webkey-root");
@@ -6478,7 +6497,7 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         doc! {"http":{"url":"https://example.test"}},
         doc! {"ipNetwork":true},
         doc! {"ipInterface":true},
-        doc! {"emailVerifier":{"services":[]}},
+        doc! {"emailVerifier":{"id":"dmVyaWZpZXI=","services":[]}},
         doc! {"verifiedEmail":{"address":"bob@example.test"}},
         doc! {"notificationHandle":"notice"},
         doc! {"stripePayment":"payment"},
@@ -6500,6 +6519,20 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             assert_eq!(grant.account, account);
             assert_eq!(grant.template.get_str("parentToken").unwrap(), parent);
             assert!(!grant.template.contains_key("parentTokenKey"));
+            continue;
+        }
+        if reference.contains_key("emailVerifier") {
+            let Claim::EmailVerifier {
+                template,
+                id,
+                restricted,
+            } = claim
+            else {
+                panic!("expected native email verifier")
+            };
+            assert_eq!(id, "dmVyaWZpZXI=");
+            assert!(restricted);
+            assert_eq!(template.get_str("parentToken").unwrap(), parent);
             continue;
         }
         if reference.contains_key("verifiedEmail") {

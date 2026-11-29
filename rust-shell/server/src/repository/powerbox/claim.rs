@@ -7,6 +7,11 @@ pub(crate) enum Claim {
         provider: Option<crate::repository::GrainStart>,
     },
     Identity(crate::repository::IdentityGrant),
+    EmailVerifier {
+        template: Document,
+        id: String,
+        restricted: bool,
+    },
     VerifiedEmail {
         template: Document,
     },
@@ -150,6 +155,23 @@ impl Repository {
                 template: leaf,
                 source: crate::repository::app_services::GrantSource::Powerbox,
             })
+        } else if let Some(verifier) = at(&root, "frontendRef.emailVerifier") {
+            let verifier = verifier.as_document().ok_or(Error::GrainUnavailable)?;
+            let id = verifier
+                .get_str("id")
+                .map_err(|_| Error::GrainUnavailable)?
+                .to_owned();
+            let restricted = match verifier.get("services") {
+                None | Some(Bson::Null) => false,
+                Some(Bson::Array(_)) => true,
+                _ => return Err(Error::GrainUnavailable),
+            };
+            leaf.remove("parentTokenKey");
+            Claim::EmailVerifier {
+                template: leaf,
+                id,
+                restricted,
+            }
         } else if at(&root, "frontendRef.verifiedEmail").is_some() {
             // The proof carries no encrypted fields. The parent hash preserves its provenance.
             leaf.remove("parentTokenKey");
