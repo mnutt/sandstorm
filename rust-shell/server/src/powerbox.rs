@@ -5,12 +5,18 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 pub(crate) struct Request {
     grain: Rc<Lease>,
     path: Vec<String>,
     descriptors: Vec<String>,
+    requesters: Vec<String>,
+    provider: RefCell<Option<String>>,
+    expires: tokio::time::Instant,
     canceled: Cell<bool>,
 }
 pub(crate) fn nonce() -> capnp::Result<String> {
@@ -30,6 +36,8 @@ impl Request {
     pub(crate) async fn open(
         grain: Rc<Lease>,
         mut path: Vec<String>,
+        requesters: Vec<String>,
+        expires: tokio::time::Instant,
         query: Vec<String>,
     ) -> Result<(Self, Value), crate::application_error::Error> {
         path.push(nonce().map_err(|_| {
@@ -42,6 +50,9 @@ impl Request {
             grain,
             path,
             descriptors: query,
+            expires,
+            requesters,
+            provider: Default::default(),
             canceled: Cell::new(false),
         };
         let mut input = json!({"query":request.descriptors});
@@ -82,12 +93,16 @@ impl Request {
             StatusCode::SERVICE_UNAVAILABLE,
             "Provider storage unavailable".into(),
         ))?;
+        let requester = self.requesters.last().expect("requester lease");
+        if selected["requester"] != requester.as_str() {
+            return Err((StatusCode::CONFLICT, "Requesting session changed".into()));
+        }
         let view = repo
             .issue_provider_session(
                 &session.token,
                 text(&selected, "grainId"),
                 &session.origin,
-                text(&selected, "requester"),
+                requester,
                 &self.descriptors,
             )
             .await?;
@@ -98,11 +113,14 @@ impl Request {
             )
             .await;
         match attached {
-            Ok(value) if value["status"] == "attached" => Ok(
-                json!({"status":"provider","origin":view.origin,"title":view.title,"url":view.url}),
-            ),
+            Ok(value) if value["status"] == "attached" && !self.canceled.get() => {
+                self.provider.replace(Some(view.lease));
+                Ok(
+                    json!({"status":"provider","origin":view.origin,"title":view.title,"url":view.url}),
+                )
+            }
             other => {
-                repo.discard_account_session(&view.lease).await?;
+                repo.close_provider(requester, &view.lease).await?;
                 Err(other.err().unwrap_or((
                     StatusCode::BAD_GATEWAY,
                     "Provider session was not attached".into(),
@@ -111,12 +129,50 @@ impl Request {
         }
     }
 
+    async fn poll_hosted(&self) -> Result<Value, crate::application_error::Error> {
+        let session = self.grain.session();
+        let Some(repo) = &session.repository else {
+            return self.call("poll", json!({})).await;
+        };
+        let provider = self
+            .provider
+            .borrow()
+            .clone()
+            .ok_or((StatusCode::CONFLICT, "No provider is open".into()))?;
+        if self.canceled.get() || tokio::time::Instant::now() >= self.expires {
+            return Err((StatusCode::CONFLICT, "Connection request closed".into()));
+        }
+        Ok(
+            match repo
+                .poll_provider(&session.token, &self.requesters, &provider)
+                .await?
+            {
+                Some((token, descriptor)) => {
+                    json!({"status":"complete","token":token,"descriptor":descriptor})
+                }
+                None => json!({"status":"waiting"}),
+            },
+        )
+    }
+
+    async fn close(&self) -> Result<(), crate::application_error::Error> {
+        let provider = self.provider.borrow().clone();
+        if let (Some(repo), Some(id)) = (&self.grain.session().repository, provider) {
+            repo.close_provider(self.requesters.last().expect("requester lease"), &id)
+                .await?;
+        }
+        self.call("cancel", json!({})).await?;
+        Ok(())
+    }
+
     async fn call(
         &self,
         operation: &str,
         mut data: Value,
     ) -> Result<Value, crate::application_error::Error> {
-        if self.canceled.get() && operation != "cancel" {
+        if (self.canceled.get() || tokio::time::Instant::now() >= self.expires)
+            && operation != "cancel"
+        {
             return Err((StatusCode::CONFLICT, "Connection request closed".into()));
         }
         let mut operation = operation.to_owned();
@@ -231,7 +287,7 @@ impl powerbox_request::Server for Request {
         _: powerbox_request::PollParams,
         mut results: powerbox_request::PollResults,
     ) -> capnp::Result<()> {
-        match self.call("poll", json!({})).await {
+        match self.poll_hosted().await {
             Ok(value) => write(&value, results.get().init_result().init_value()),
             Err(error) => {
                 crate::workflow::failure(error, results.get().init_result().init_failure())
@@ -244,7 +300,7 @@ impl powerbox_request::Server for Request {
         _: powerbox_request::CancelResults,
     ) -> capnp::Result<()> {
         if !self.canceled.replace(true) {
-            self.call("cancel", json!({}))
+            self.close()
                 .await
                 .map_err(|(_, message)| capnp::Error::failed(message))?;
         }
@@ -255,15 +311,26 @@ impl powerbox_request::Server for Request {
         params: powerbox_request::NestedParams,
         mut results: powerbox_request::NestedResults,
     ) -> capnp::Result<()> {
-        if self.canceled.get() {
+        if self.canceled.get() || tokio::time::Instant::now() >= self.expires {
             return crate::workflow::failure(
                 (StatusCode::CONFLICT, "Connection request closed".into()),
+                results.get().init_result().init_failure(),
+            );
+        }
+        let mut requesters = self.requesters.clone();
+        if let Some(provider) = self.provider.borrow().as_ref() {
+            requesters.push(provider.clone());
+        } else if self.grain.session().repository.is_some() {
+            return crate::workflow::failure(
+                (StatusCode::CONFLICT, "No provider is open".into()),
                 results.get().init_result().init_failure(),
             );
         }
         let opened = Self::open(
             self.grain.clone(),
             self.path.clone(),
+            requesters,
+            self.expires,
             query(params.get()?.get_query()?)?,
         )
         .await;
@@ -286,10 +353,13 @@ impl Drop for Request {
                 grain: self.grain.clone(),
                 path: self.path.clone(),
                 descriptors: Vec::new(),
+                requesters: self.requesters.clone(),
+                expires: self.expires,
+                provider: RefCell::new(self.provider.take()),
                 canceled: Cell::new(true),
             };
             tokio::task::spawn_local(async move {
-                let _ = cleanup.call("cancel", json!({})).await;
+                let _ = cleanup.close().await;
             });
         }
     }

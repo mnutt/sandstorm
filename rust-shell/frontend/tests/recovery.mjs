@@ -1911,7 +1911,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   }
 }
 
-async function hostedPowerbox(page, grainId) {
+async function hostedPowerbox(directory, page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
   const chooser = page.getByRole('dialog', {name:'Connect an app'});
@@ -1922,12 +1922,26 @@ async function hostedPowerbox(page, grainId) {
   // A canceled request can render its own result in the sample app. Reopen
   // its page before checking the result of the next request.
   await page.reload();
-  await requester.locator('#do-powerbox-request').click();
-  const title = await page.locator('.frame-stage iframe').getAttribute('title');
-  await chooser.getByRole('button', {name:title, exact:true}).click();
-  await chooser.getByRole('button', {name:'Choose from app'}).click();
-  const providerFrame = chooser.locator('iframe');
-  await expect(providerFrame).toHaveAttribute('src', /sessionid=ro-/);
+  async function openProvider() {
+    await requester.locator('#do-powerbox-request').click();
+    const title = await page.locator('.frame-stage iframe').getAttribute('title');
+    await chooser.getByRole('button', {name:title, exact:true}).click();
+    await chooser.getByRole('button', {name:'Choose from app'}).click();
+    const frame = chooser.locator('iframe');
+    await expect(frame).toHaveAttribute('src', /sessionid=ro-/);
+    return new URL(await frame.getAttribute('src')).searchParams.get('sessionid');
+  }
+  const lease = await openProvider();
+  const meteor = await isolatedProcess(directory);
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    await chooser.getByRole('button', {name:'Cancel request'}).click();
+    await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(lease)}})`)).toBe(0);
+  } finally {
+    process.kill(meteor, 'SIGCONT');
+  }
+  await page.reload();
+  await openProvider();
   const provider = chooser.frameLocator('iframe');
   await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
   await provider.locator('#do-fulfill').click();
@@ -1964,7 +1978,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
     if (!recoveryCase || recoveryCase === 'powerbox') {
-      await hostedPowerbox(page, grainId);
+      await hostedPowerbox(directory, page, grainId);
       console.log('Verified native hosted Powerbox provider, fulfillment and requester claim');
       if (recoveryCase === 'powerbox') return;
     }
