@@ -138,6 +138,49 @@ impl session_context::Server for Services {
         let required = p.get_required_permissions()?;
         let bits: Vec<_> = required.iter().collect();
         self.require_powerbox_permissions(&bits).await?;
+        let token = p.get_request_token()?.to_str()?;
+        if let Some(bytes) = self
+            .repo
+            .claim_local_app_ref(&self.id, &self.launch.grain, token)
+            .await
+            .map_err(error)?
+        {
+            let mut input = bytes.as_slice();
+            let message = capnp::serialize::read_message(&mut input, crate::transport::options())?;
+            if !input.is_empty() {
+                return Err(error("Invalid stored app reference"));
+            }
+            let mut restore = self.supervisor.restore_request();
+            restore
+                .get()
+                .init_ref()
+                .init_app_ref()
+                .set_as::<any_pointer::Owned>(message.get_root::<any_pointer::Reader>()?)?;
+            restore.get().set_parent_token(token.as_bytes());
+            let restored = restore.send().promise.await?;
+            let cap = restored.get()?.get_cap().get_as_capability::<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client>()?;
+            let mut wrap = cap.add_requirements_request();
+            self.launch.write_powerbox_requirement(
+                &bits,
+                wrap.get()
+                    .init_requirements(1)
+                    .get(0)
+                    .init_permissions_held(),
+            );
+            let observer = self
+                .observer
+                .upgrade()
+                .ok_or_else(|| error("Grain session ended"))?;
+            wrap.get()
+                .set_observer(capnp_rpc::new_client_from_rc(observer));
+            let wrapped = wrap.send().promise.await?;
+            self.require_powerbox_permissions(&bits).await?;
+            results
+                .get()
+                .get_cap()
+                .set_as_capability(wrapped.get()?.get_cap()?.client.hook);
+            return Ok(());
+        }
         let mut restore = self.legacy.restore_powerbox_claim_request();
         restore.get().set_session_cookie(&self.id);
         restore.get().set_request_token(p.get_request_token()?);

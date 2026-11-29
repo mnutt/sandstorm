@@ -61,6 +61,31 @@ fn parent_key(child: &str, source: &str) -> Result<Bson, Error> {
 }
 
 impl Repository {
+    pub(super) async fn consume_powerbox_first_uses(
+        &self,
+        tx: &mut ClientSession,
+        ids: Vec<String>,
+    ) -> Result<(), Error> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let count = ids.len() as u64;
+        let changed = self
+            .db
+            .collection::<Document>("apiTokens")
+            .update_many(
+                doc! {"_id":{"$in":ids},"expiresIfUnused":{"$gt":DateTime::now()}},
+                doc! {"$unset":{"expiresIfUnused":""}},
+            )
+            .session(tx)
+            .await
+            .map_err(storage_error("powerbox.use_link"))?;
+        if changed.matched_count != count {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn redeem_powerbox_webkey(
         &self,
         login: &str,
@@ -87,13 +112,8 @@ impl Repository {
                     Box::pin(self.authorize_object_webkey(tx,row,&mut first_uses)).await?;
                     grant.insert("parentTokenKey",parent_key(child,&source)?);
                 }
+                self.consume_powerbox_first_uses(tx,first_uses).await?;
                 let tokens = self.db.collection::<Document>("apiTokens");
-                if !first_uses.is_empty() {
-                    let count = first_uses.len() as u64;
-                    let changed = tokens.update_many(doc! {"_id":{"$in":first_uses},"expiresIfUnused":{"$gt":DateTime::now()}},
-                        doc! {"$unset":{"expiresIfUnused":""}}).session(&mut *tx).await.map_err(storage_error("powerbox.use_link"))?;
-                    if changed.matched_count != count { return Err(Error::SharedLinkUnavailable); }
-                }
                 tokens.insert_one(grant).session(&mut *tx).await.map_err(storage_error("powerbox.delegate_webkey"))?;
                 Ok(())
             }.await;

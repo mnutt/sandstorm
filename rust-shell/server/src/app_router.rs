@@ -29,7 +29,7 @@ impl Drop for FirstResponse {
     }
 }
 
-struct Observer {
+pub(crate) struct Observer {
     handles: RefCell<Vec<handle::Client>>,
     // Releasing the WebSession releases its observer and the backend RPC driver.
     _live: tokio::sync::oneshot::Sender<()>,
@@ -71,7 +71,7 @@ impl gateway_router::Server for Router {
         let subject = launch.clone();
         let (bound, binding) =
             tokio::sync::oneshot::channel::<(mongodb::bson::Document, Vec<bool>, i64)>();
-        let view = connection.app_view(&launch, async move {
+        let supervisor = connection.app_supervisor(&launch, async move {
             let observe = async {
                 let remaining = subject
                     .expires
@@ -92,6 +92,11 @@ impl gateway_router::Server for Router {
             };
             tokio::select! { _ = observe => {}, _ = released => {} }
         })?;
+        let view = supervisor
+            .get_main_view_request()
+            .send()
+            .pipeline
+            .get_view();
         let (info, n) = match view.get_view_info_request().send().promise.await {
             Ok(response) => {
                 let info = response.get()?;
@@ -135,6 +140,8 @@ impl gateway_router::Server for Router {
             info,
             mask,
             legacy: self.legacy.clone(),
+            supervisor,
+            observer: Rc::downgrade(&observer),
         });
         let fill_user =
             |mut user: crate::sandstorm_capnp::identity_capnp::user_info::Builder<'_>| {

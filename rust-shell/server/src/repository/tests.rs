@@ -6479,6 +6479,61 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
         0
     );
+    let bytes = vec![1, 2, 3, 4];
+    let app_ref = mongodb::bson::Binary {
+        subtype: mongodb::bson::spec::BinarySubtype::Generic,
+        bytes: bytes.clone(),
+    };
+    tokens
+        .replace_one(
+            doc! {"_id":&root},
+            doc! {"_id":&root,"grainId":"owned","objectId":{"appRef":app_ref}},
+        )
+        .await
+        .unwrap();
+    Box::pin(redeem()).await.unwrap();
+    assert!(
+        Box::pin(repo.claim_local_app_ref("other", "owned", child_key))
+            .await
+            .is_err()
+    );
+    assert!(
+        Box::pin(repo.claim_local_app_ref(lease, "other", child_key))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        Box::pin(repo.claim_local_app_ref(lease, "owned", child_key))
+            .await
+            .unwrap(),
+        Some(bytes)
+    );
+    tokens
+        .update_one(
+            doc! {"_id":&root},
+            doc! {"$set":{"grainId":"another-grain"}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        Box::pin(repo.claim_local_app_ref(lease, "owned", child_key))
+            .await
+            .unwrap(),
+        None
+    );
+    tokens
+        .update_one(
+            doc! {"_id":&root},
+            doc! {"$set":{"grainId":"owned","revoked":true}},
+        )
+        .await
+        .unwrap();
+    assert!(
+        Box::pin(repo.claim_local_app_ref(lease, "owned", child_key))
+            .await
+            .is_err()
+    );
+    repo.discard_powerbox_grant(lease, child_key).await.unwrap();
     tokens
         .delete_many(doc! {"_id":{"$in":[parent,root]}})
         .await

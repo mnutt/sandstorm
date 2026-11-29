@@ -27,6 +27,8 @@ pub struct Services {
     pub info: mongodb::bson::Document,
     pub mask: Vec<bool>,
     pub legacy: gateway_router::Client,
+    pub supervisor: crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
+    pub observer: std::rc::Weak<crate::app_router::Observer>,
 }
 impl Services {
     async fn authorize(&self) -> capnp::Result<()> {

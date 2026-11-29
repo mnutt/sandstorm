@@ -33,6 +33,70 @@ pub enum PowerboxDelivery<'a> {
 }
 
 impl Repository {
+    /// Resolve a token sealed to this session. Only return an appRef addressed to
+    /// the supervisor already serving the caller. Other roots use the platform restorer.
+    pub(crate) async fn claim_local_app_ref(
+        &self,
+        session: &str,
+        grain: &str,
+        secret: &str,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let hash = token_hash(secret);
+        writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("powerbox.claim_session"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("powerbox.claim_begin"))?;
+            let row = self.sharing_token(&mut tx, &hash).await?;
+            let seal = row
+                .get_document("owner")
+                .ok()
+                .filter(|owner| owner.len() == 1)
+                .and_then(|owner| owner.get_document("clientPowerboxRequest").ok())
+                .ok_or(Error::GrainUnavailable)?;
+            if seal.get_str("sessionId").ok() != Some(session)
+                || seal
+                    .get("grainId")
+                    .is_some_and(|id| id.as_str() != Some(grain))
+            {
+                return Err(Error::GrainUnavailable);
+            }
+            let mut first_uses = Vec::new();
+            let root = Box::pin(self.authorized_object_root(&mut tx, row, &mut first_uses)).await?;
+            let Some(root) = root.filter(|r| {
+                r.get_str("grainId").ok() == Some(grain)
+                    && r.get_str("appRefType").ok() == Some("binData")
+            }) else {
+                return Ok(None);
+            };
+            let row = self
+                .db
+                .collection::<Document>("apiTokens")
+                .find_one(doc! {"_id":root.get_str("_id").map_err(|_| Error::GrainUnavailable)?})
+                .projection(doc! {"objectId.appRef":1})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("powerbox.app_ref"))?
+                .ok_or(Error::GrainUnavailable)?;
+            let bytes = row
+                .get_document("objectId")
+                .ok()
+                .and_then(|o| o.get_binary_generic("appRef").ok())
+                .ok_or(Error::GrainUnavailable)?
+                .to_vec();
+            self.consume_powerbox_first_uses(&mut tx, first_uses)
+                .await?;
+            writes::commit_once_more_if_unknown(&mut tx).await?;
+            Ok(Some(bytes))
+        })
+        .await
+    }
+
     /// The saved capability starts with a unique temporary owner. If the RPC
     /// disconnects or publication fails, regular Powerbox token cleanup reaps it.
     pub async fn publish_powerbox(

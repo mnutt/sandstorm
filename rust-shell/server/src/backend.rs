@@ -282,11 +282,11 @@ fn read_backup_info(
 }
 
 impl Connection {
-    pub(crate) fn app_view(
+    pub(crate) fn app_supervisor(
         self,
         launch: &crate::repository::AppLaunch,
         revoked: impl std::future::Future<Output = ()> + 'static,
-    ) -> capnp::Result<crate::sandstorm_capnp::grain_capnp::ui_view::Client> {
+    ) -> capnp::Result<crate::sandstorm_capnp::supervisor_capnp::supervisor::Client> {
         let mut start = self.client.start_grain_request();
         let mut params = start.get();
         params.set_owner_id(&launch.owner);
@@ -322,14 +322,7 @@ impl Connection {
             entry.set_key(&pair.key);
             entry.set_value(&pair.value)
         }
-        let view = start
-            .send()
-            .pipeline
-            .get_supervisor()
-            .get_main_view_request()
-            .send()
-            .pipeline
-            .get_view();
+        let supervisor = start.send().pipeline.get_supervisor();
         // This connection belongs to just this web session. Ending it also
         // cuts off already-pipelined requests and outstanding app capabilities.
         let disconnect = self.rpc.get_disconnector();
@@ -339,7 +332,7 @@ impl Connection {
                 _ = async { revoked.await; let _ = disconnect.await; } => {},
             }
         });
-        Ok(view)
+        Ok(supervisor)
     }
 }
 
