@@ -444,6 +444,17 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap()
         .unwrap();
+    let launch = Box::pin(guest_repo.app_launch(&revealed.lease, &revealed.origin))
+        .await
+        .unwrap();
+    assert_eq!(
+        launch.session_identity_template().unwrap(),
+        doc! {
+            "frontendRef":{"identity":"revealed-visitor"},
+            "requirements":[{"permissionsHeld":{"accountId":"revealed-visitor","grainId":"owned"}},
+                            {"permissionsHeld":{"tokenId":token_hash(&secret),"grainId":"owned"}}]
+        }
+    );
     let row = sessions
         .find_one(doc! {"_id":&revealed.lease})
         .await

@@ -242,15 +242,12 @@ impl Request {
             .repository
             .as_ref()
             .expect("native grant repository");
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key).map_err(|_| {
+        let token = crate::repository::new_sturdy_ref().map_err(|_| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Cannot create grant".into(),
             )
         })?;
-        let token = URL_SAFE_NO_PAD.encode(key);
         *pending = Some(token.clone());
         let descriptor = match choice {
             GrantChoice::Candidate { target, role } => {

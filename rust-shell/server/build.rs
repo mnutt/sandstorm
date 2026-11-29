@@ -10,6 +10,7 @@ fn main() {
         "package",
         "activity",
         "identity",
+        "identity-impl",
         "powerbox",
         "payments",
         "ip",

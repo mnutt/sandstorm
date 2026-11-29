@@ -1935,8 +1935,23 @@ async function hostedPowerbox(directory, page, grainId) {
   }
   await expect(requester.locator('#do-powerbox-request-multi-descriptor')).toBeVisible();
   const meteor = await isolatedProcess(directory);
+  const appOrigin = new URL(await page.locator('.frame-stage iframe').getAttribute('src')).origin;
+  const identityCall = async (path, data) => {
+    const response = await page.request.post(appOrigin + path, {data, timeout:10000});
+    assert.equal(response.status(), 200);
+    return response.text();
+  };
+  let savedIdentity;
   process.kill(meteor, 'SIGSTOP');
   try {
+    savedIdentity = await identityCall('/save-session-identity', '');
+    const tokenId = createHash('sha256').update(savedIdentity).digest('base64');
+    const token = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(tokenId)}})`);
+    assert.equal(token.owner.grain.grainId, grainId);
+    assert.equal(token.owner.grain.saveLabel.defaultText, 'Session visitor');
+    const account = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+    assert.equal(token.frontendRef.identity, account);
+    assert.deepEqual(token.requirements, [{permissionsHeld:{accountId:account, grainId}}]);
     await chooseCandidate('#do-powerbox-request-multi-descriptor');
     await expect(chooser.getByRole('button', {name:'Connect grain'})).toBeVisible();
     const lease = await openProvider();
@@ -1945,6 +1960,8 @@ async function hostedPowerbox(directory, page, grainId) {
   } finally {
     process.kill(meteor, 'SIGCONT');
   }
+  const name = await mongoValue(directory, `db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId}).profile.name`);
+  assert.equal(await identityCall('/restore-session-identity', savedIdentity), name);
   await page.reload();
   await expect(requester.locator('#do-powerbox-request')).toBeVisible();
   process.kill(meteor, 'SIGSTOP');

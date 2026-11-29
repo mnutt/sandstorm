@@ -6,6 +6,31 @@ use super::{
 use mongodb::bson::{doc, Document};
 
 impl Repository {
+    pub(crate) async fn save_session_identity(
+        &self,
+        launch: &AppLaunch,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        use capnp::dynamic_value::Reader;
+        let Reader::Struct(value) = owner.into() else {
+            unreachable!()
+        };
+        let owner = super::package_manifest::structure(value)
+            .map_err(|_| Error::Invalid("Invalid identity owner."))?;
+        if owner.len() != 1 || owner.contains_key("user") {
+            return Err(Error::Invalid("Invalid owner for a saved identity."));
+        }
+        let mut token = launch.session_identity_template()?;
+        let secret = super::new_sturdy_ref()?;
+        token.extend(doc!{"_id":super::token_hash(&secret),"owner":owner,"created":mongodb::bson::DateTime::now()});
+        self.db
+            .collection::<Document>("apiTokens")
+            .insert_one(token)
+            .await
+            .map_err(storage_error("context.save_identity"))?;
+        Ok(secret)
+    }
+
     pub async fn visitor_profile(
         &self,
         launch: &AppLaunch,
