@@ -32,15 +32,19 @@ pub enum PowerboxDelivery<'a> {
     },
 }
 
+pub(crate) struct ClaimedAppRef {
+    pub bytes: Vec<u8>,
+    pub provider: Option<super::GrainStart>,
+}
 impl Repository {
-    /// Resolve a token sealed to this session. Only return an appRef addressed to
-    /// the supervisor already serving the caller. Other roots use the platform restorer.
-    pub(crate) async fn claim_local_app_ref(
+    /// The session seal identifies the requester. The authorized root independently
+    /// identifies the provider, whose launch command comes from its installed package.
+    pub(crate) async fn claim_app_ref(
         &self,
         session: &str,
         grain: &str,
         secret: &str,
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<ClaimedAppRef>, Error> {
         let hash = token_hash(secret);
         writes::retry_aborted(|| async {
             let mut tx = self
@@ -68,11 +72,28 @@ impl Repository {
             }
             let mut first_uses = Vec::new();
             let root = Box::pin(self.authorized_object_root(&mut tx, row, &mut first_uses)).await?;
-            let Some(root) = root.filter(|r| {
-                r.get_str("grainId").ok() == Some(grain)
-                    && r.get_str("appRefType").ok() == Some("binData")
-            }) else {
+            let Some(root) = root.filter(|r| r.get_str("appRefType").ok() == Some("binData"))
+            else {
                 return Ok(None);
+            };
+            let source = root
+                .get_str("grainId")
+                .map_err(|_| Error::GrainUnavailable)?;
+            let provider = if source == grain {
+                None
+            } else {
+                let row = self
+                    .db
+                    .collection::<Document>("grains")
+                    .find_one(
+                        doc! {"_id":source,"trashed":{"$exists":false},"suspended":{"$ne":true}},
+                    )
+                    .projection(doc! {"appId":1,"packageId":1,"userId":1})
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("powerbox.provider_grain"))?
+                    .ok_or(Error::GrainUnavailable)?;
+                Some(self.grain_start(&mut tx, &row).await?)
             };
             let row = self
                 .db
@@ -92,7 +113,7 @@ impl Repository {
             self.consume_powerbox_first_uses(&mut tx, first_uses)
                 .await?;
             writes::commit_once_more_if_unknown(&mut tx).await?;
-            Ok(Some(bytes))
+            Ok(Some(ClaimedAppRef { bytes, provider }))
         })
         .await
     }

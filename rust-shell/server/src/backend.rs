@@ -281,13 +281,32 @@ fn read_backup_info(
     })
 }
 
+pub(crate) struct SessionBackend(backend::Client);
+
 impl Connection {
-    pub(crate) fn app_supervisor(
+    pub(crate) fn bind_session(
         self,
-        launch: &crate::repository::AppLaunch,
         revoked: impl std::future::Future<Output = ()> + 'static,
+    ) -> SessionBackend {
+        let backend = SessionBackend(self.client);
+        // This connection belongs to just this web session. Ending it also
+        // cuts off already-pipelined requests and outstanding app capabilities.
+        let disconnect = self.rpc.get_disconnector();
+        tokio::task::spawn_local(async move {
+            tokio::select! {
+                _ = self.rpc => {},
+                _ = async { revoked.await; let _ = disconnect.await; } => {},
+            }
+        });
+        backend
+    }
+}
+impl SessionBackend {
+    pub(crate) fn supervisor(
+        &self,
+        launch: &crate::repository::GrainStart,
     ) -> capnp::Result<crate::sandstorm_capnp::supervisor_capnp::supervisor::Client> {
-        let mut start = self.client.start_grain_request();
+        let mut start = self.0.start_grain_request();
         let mut params = start.get();
         params.set_owner_id(&launch.owner);
         params.set_grain_id(&launch.grain);
@@ -322,17 +341,7 @@ impl Connection {
             entry.set_key(&pair.key);
             entry.set_value(&pair.value)
         }
-        let supervisor = start.send().pipeline.get_supervisor();
-        // This connection belongs to just this web session. Ending it also
-        // cuts off already-pipelined requests and outstanding app capabilities.
-        let disconnect = self.rpc.get_disconnector();
-        tokio::task::spawn_local(async move {
-            tokio::select! {
-                _ = self.rpc => {},
-                _ = async { revoked.await; let _ = disconnect.await; } => {},
-            }
-        });
-        Ok(supervisor)
+        Ok(start.send().pipeline.get_supervisor())
     }
 }
 

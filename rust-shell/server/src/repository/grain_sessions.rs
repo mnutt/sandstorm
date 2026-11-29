@@ -418,16 +418,19 @@ pub struct ProviderRequest {
     pub requesting_session: String,
     pub descriptors: Vec<String>,
 }
-pub struct AppLaunch {
-    pub request: Option<ProviderRequest>,
+pub struct GrainStart {
     pub grain: String,
     pub owner: String,
-    pub(super) account: Option<String>,
-    principal: Principal,
     pub package: String,
     pub dev: bool,
     pub mount_proc: bool,
     pub command: Command,
+}
+pub struct AppLaunch {
+    pub start: GrainStart,
+    pub request: Option<ProviderRequest>,
+    pub(super) account: Option<String>,
+    principal: Principal,
     pub identity: Option<Vec<u8>>,
     pub tab: Vec<u8>,
     pub profile: Option<crate::read_model::Profile>,
@@ -450,7 +453,7 @@ impl AppLaunch {
         bits: &[bool],
         mut out: crate::sandstorm_capnp::supervisor_capnp::membrane_requirement::permissions_held::Builder<'_>,
     ) {
-        out.set_grain_id(&self.grain);
+        out.set_grain_id(&self.start.grain);
         match &self.principal {
             Principal::Account(id) => out.set_account_id(id),
             Principal::Token(id) => out.set_token_id(id),
@@ -462,7 +465,7 @@ impl AppLaunch {
     }
 
     pub fn powerbox_requirement(&self, permissions: &[bool]) -> Document {
-        let mut held = doc! {"grainId": &self.grain, "permissions": permissions.to_vec()};
+        let mut held = doc! {"grainId": &self.start.grain, "permissions": permissions.to_vec()};
         match &self.principal {
             Principal::Account(id) => held.insert("accountId", id),
             Principal::Token(id) => held.insert("tokenId", id),
@@ -609,6 +612,54 @@ impl Repository {
             .await
             .map_err(storage_error("gateway.snapshot"))
     }
+    pub(super) async fn grain_start(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        grain: &Document,
+    ) -> Result<GrainStart, Error> {
+        let fields = doc! {"manifest.continueCommand":1,"mountProc":1};
+        let dev = self
+            .db
+            .collection::<Document>("devPackages")
+            .find_one(doc! {"appId":string(grain,"appId")})
+            .projection(fields.clone())
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("gateway.dev_package"))?;
+        let is_dev = dev.is_some();
+        let pkg = match dev {
+            Some(pkg) => pkg,
+            None => {
+                let package = grain
+                    .get_str("packageId")
+                    .map_err(|_| Error::GrainUnavailable)?;
+                self.db
+                    .collection::<Document>("packages")
+                    .find_one(doc! {"_id":package,"status":"ready"})
+                    .projection(fields)
+                    .session(tx)
+                    .await
+                    .map_err(storage_error("gateway.package"))?
+                    .ok_or(Error::Invalid("Grain package is unavailable."))?
+            }
+        };
+        let command = pkg
+            .get_document("manifest")
+            .and_then(|m| m.get_document("continueCommand"))
+            .map_err(|_| Error::Invalid("Package has no continue command."))?;
+        Ok(GrainStart {
+            grain: string(grain, "_id"),
+            owner: grain
+                .get_str("userId")
+                .map_err(|_| Error::GrainUnavailable)?
+                .to_owned(),
+            package: string(&pkg, "_id"),
+            dev: is_dev,
+            mount_proc: is_dev && truth(pkg.get("mountProc")),
+            command: mongodb::bson::deserialize_from_document(command.clone())
+                .map_err(|_| Error::Invalid("Invalid continue command."))?,
+        })
+    }
     pub async fn app_launch(&self, id: &str, base: &str) -> Result<AppLaunch, Error> {
         let mut tx = self.gateway_snapshot().await?;
         let authority = self.session_authority(&mut tx, id).await?;
@@ -650,24 +701,7 @@ impl Repository {
                 .await
                 .map_err(storage_error("gateway.use_webkey"))?;
         }
-        let dev = self
-            .find("devPackages", doc! {"appId":string(&grain,"appId")})
-            .await?;
-        let is_dev = dev.is_some();
-        let pkg = match dev {
-            Some(pkg) => pkg,
-            None => self
-                .find(
-                    "packages",
-                    doc! {"_id":string(&grain,"packageId"),"status":"ready"},
-                )
-                .await?
-                .ok_or(Error::Invalid("Grain package is unavailable."))?,
-        };
-        let command = pkg
-            .get_document("manifest")
-            .and_then(|m| m.get_document("continueCommand"))
-            .map_err(|_| Error::Invalid("Package has no continue command."))?;
+        let start = self.grain_start(&mut tx, &grain).await?;
         let request = row
             .get("powerboxRequest")
             .cloned()
@@ -676,18 +710,9 @@ impl Repository {
             .map_err(|_| Error::GrainUnavailable)?;
         Ok(AppLaunch {
             request,
-            grain: string(&grain, "_id"),
-            owner: grain
-                .get_str("userId")
-                .map_err(|_| Error::GrainUnavailable)?
-                .to_owned(),
+            start,
             account: account.as_ref().map(|a| a.account_id.clone()),
             principal,
-            package: string(&pkg, "_id"),
-            dev: is_dev,
-            mount_proc: is_dev && truth(pkg.get("mountProc")),
-            command: mongodb::bson::deserialize_from_document(command.clone())
-                .map_err(|_| Error::Invalid("Invalid continue command."))?,
             identity,
             tab: unhex(&string(&row, "tabId"), 16)?,
             profile: account.map(|account| crate::read_model::Profile {
@@ -718,8 +743,8 @@ impl Repository {
             mut until,
             ..
         } = authority;
-        if string(&grain, "_id") != launch.grain
-            || string(&grain, "userId") != launch.owner
+        if string(&grain, "_id") != launch.start.grain
+            || string(&grain, "userId") != launch.start.owner
             || account.as_ref().map(|a| &a.account_id) != launch.account.as_ref()
             || principal != launch.principal
             || identity != launch.identity
@@ -736,7 +761,7 @@ impl Repository {
             }
             Box::pin(self.effective_permissions(
                 &mut tx,
-                &launch.grain,
+                &launch.start.grain,
                 principal,
                 width,
                 &mut until,

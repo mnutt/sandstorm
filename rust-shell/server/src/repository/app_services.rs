@@ -33,7 +33,7 @@ impl Repository {
         let user = self
             .db
             .collection::<Document>("users")
-            .find_one(doc! {"_id":&launch.owner})
+            .find_one(doc! {"_id":&launch.start.owner})
             .session(&mut tx)
             .await
             .map_err(storage_error("context.owner"))?
@@ -58,7 +58,7 @@ impl Repository {
         launch: &AppLaunch,
     ) -> Result<(String, String, String, bool), Error> {
         let grains = self.db.collection::<Document>("grains");
-        let filter = doc! {"_id":&launch.grain,"userId":&launch.owner,"trashed":{"$exists":false},"suspended":{"$ne":true}};
+        let filter = doc! {"_id":&launch.start.grain,"userId":&launch.start.owner,"trashed":{"$exists":false},"suspended":{"$ne":true}};
         let id = loop {
             let grain = grains
                 .find_one(filter.clone())
@@ -94,7 +94,7 @@ impl Repository {
             }
         };
         let owner = self
-            .find("users", doc! {"_id":&launch.owner})
+            .find("users", doc! {"_id":&launch.start.owner})
             .await?
             .ok_or(Error::GrainUnavailable)?;
         let url = format!(
