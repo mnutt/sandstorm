@@ -206,6 +206,11 @@ impl session_context::Server for Services {
                     });
                 verifier.client
             }
+            Claim::View { template } => {
+                let view: crate::sandstorm_capnp::persistentuiview_capnp::persistent_ui_view::Client =
+                    capnp_rpc::new_client(super::view::View { services: self.clone(), template });
+                view.client
+            }
             Claim::Platform { snapshot } => {
                 let mut request = self.legacy.materialize_powerbox_driver_request();
                 request.get().set_request_token(token);

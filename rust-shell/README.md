@@ -828,8 +828,11 @@ cancellation, expiry, disconnect, or parent-lease revocation. Undelivered tokens
 are removed. Rust saves the offered capability to a temporary owner. A Mongo
 transaction attaches the permission requirement, transfers ownership, and
 publishes the offer or fulfillment together. Only one fulfillment can commit.
-Powerbox cleanup expires unpublished tokens. Claims use the platform core to
-restore a token sealed to the requester and attach its permission requirement. Mutations are never replayed automatically. Public shared-grain
+Powerbox cleanup expires unpublished tokens. Rust validates the requester seal and
+attaches the session permission requirement at claim time. Grain-held UiViews
+serve metadata and save new grants in Rust. Metadata reads and saves recheck
+the source grant and its ancestors. The gateway evaluates saved permissions
+when a human opens the grain. Mutations are never replayed automatically. Public shared-grain
 capabilities do not expose Powerbox authority.
 
 Run `make -C rust-shell RUST_RECOVERY_CASE=powerbox test-recovery` against a fast

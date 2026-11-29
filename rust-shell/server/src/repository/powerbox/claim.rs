@@ -15,6 +15,9 @@ pub(crate) enum Claim {
     VerifiedEmail {
         template: Document,
     },
+    View {
+        template: Document,
+    },
     Platform {
         snapshot: Vec<u8>,
     },
@@ -64,7 +67,8 @@ impl Repository {
         }
         let mut first_uses = Vec::new();
         let mut parents = Vec::new();
-        let root = if row.contains_key("accountId") {
+        let view = row.contains_key("accountId");
+        let root = if view {
             let (_, target, _) =
                 Box::pin(self.authorized_view_chain(&mut tx, hash, row, |id| {
                     first_uses.push(id.to_owned())
@@ -103,7 +107,10 @@ impl Repository {
             .get_array_mut("requirements")
             .map_err(|_| Error::GrainUnavailable)?;
         requirements.push(requirement.clone().into());
-        let claim = if root.get_str("appRefType").ok() == Some("binData") {
+        let claim = if view {
+            leaf.remove("parentTokenKey");
+            Claim::View { template: leaf }
+        } else if root.get_str("appRefType").ok() == Some("binData") {
             let source = root
                 .get_str("grainId")
                 .map_err(|_| Error::GrainUnavailable)?;
@@ -177,12 +184,10 @@ impl Repository {
             leaf.remove("parentTokenKey");
             Claim::VerifiedEmail { template: leaf }
         } else {
-            let target = match root.get_document("frontendRef") {
-                Ok(reference) => doc! {"frontendRef":reference},
-                Err(_) => {
-                    doc! {"grainId":root.get_str("grainId").map_err(|_| Error::GrainUnavailable)?}
-                }
-            };
+            let reference = root
+                .get_document("frontendRef")
+                .map_err(|_| Error::GrainUnavailable)?;
+            let target = doc! {"frontendRef":reference};
             let snapshot = mongodb::bson::serialize_to_vec(
                 &doc! {"template":leaf,"target":target,"parents":parents},
             )

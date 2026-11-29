@@ -207,17 +207,32 @@ impl Repository {
                 return Ok((None, string(&other, "_id")));
             }
         }
+        let owner = self.view_user_owner(tx, &grain, user_doc, title).await?;
+        Ok((Some(owner), string(staged, "_id")))
+    }
+
+    async fn view_user_owner(
+        &self,
+        tx: &mut ClientSession,
+        grain: &Document,
+        user_doc: &Document,
+        title: &str,
+    ) -> Result<Document, Error> {
+        let grain_id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
+        let account_id = user_doc
+            .get_str("_id")
+            .map_err(|_| Error::GrainUnavailable)?;
         let identity = self
             .grain_identity(
                 tx,
                 grain_id,
-                &string(&grain, "userId"),
+                &string(grain, "userId"),
                 grain.get_str("identityId").ok(),
                 truth(grain.get("private")),
                 user_doc,
             )
             .await?;
-        let package_id = string(&grain, "packageId");
+        let package_id = string(grain, "packageId");
         let mut metadata = doc! {"appTitle":{"defaultText":""}};
         for collection in ["packages", "devPackages"] {
             if let Some(pkg) = self
@@ -250,6 +265,6 @@ impl Repository {
         {
             user.insert("upstreamTitle", upstream);
         }
-        Ok((Some(doc! {"user":user}), string(staged, "_id")))
+        Ok(doc! {"user":user})
     }
 }

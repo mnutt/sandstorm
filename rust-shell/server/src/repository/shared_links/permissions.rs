@@ -370,7 +370,7 @@ fn mask_bit(mask: Option<&Bson>, bit: usize) -> Option<bool> {
     }
 }
 
-fn granted_bits(
+pub(in crate::repository) fn granted_bits(
     assignment: Option<&Bson>,
     roles: &[Bson],
     bits: &HashSet<usize>,

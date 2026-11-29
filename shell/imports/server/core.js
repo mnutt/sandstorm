@@ -294,9 +294,6 @@ const makePersistentUiView = async function (db, saveTemplate, grainId) {
 // Called only by the trusted app router after it validates the grant in Mongo.
 async function materializePowerboxDriver(db, leafKey, { target, parents, template }) {
   decryptApiToken(leafKey, template);
-  if (!target.frontendRef) {
-    return { cap: await makePersistentUiView(db, template, target.grainId) };
-  }
 
   let key = leafKey;
   for (const parent of parents) {
