@@ -628,6 +628,89 @@ impl Scope {
 mod tests {
     use super::*;
 
+    fn test_scope(path: std::path::PathBuf) -> Rc<GrainScope> {
+        GrainScope::new(Session {
+            github: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Github),
+            google: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Google),
+            oidc: crate::oauth::Service::new("https://main.test", crate::oauth::Provider::Oidc),
+            origin: "https://example.test".into(),
+            file_jobs: Default::default(),
+            backend: None,
+            repository: None,
+            bridge: Some(crate::bridge::Bridge::new(path).unwrap()),
+            token: "token".into(),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn failed_powerbox_cancel_can_be_retried() {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let path = std::env::temp_dir()
+                    .join(format!("rust-powerbox-close-{}.sock", std::process::id()));
+                let listener = tokio::net::UnixListener::bind(&path).unwrap();
+                let attempts = Arc::new(AtomicUsize::new(0));
+                let app = Router::new()
+                    .route(
+                        "/powerbox",
+                        post({
+                            let attempts = attempts.clone();
+                            move |Json(input): Json<serde_json::Value>| {
+                                let attempts = attempts.clone();
+                                async move {
+                                    if input["operation"] == "begin" {
+                                        return (
+                                            StatusCode::OK,
+                                            Json(json!({"status":"choices","candidates":[]})),
+                                        );
+                                    }
+                                    assert_eq!(input["operation"], "cancel");
+                                    let status = if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                                        StatusCode::SERVICE_UNAVAILABLE
+                                    } else {
+                                        StatusCode::OK
+                                    };
+                                    (status, Json(json!({})))
+                                }
+                            }
+                        }),
+                    )
+                    .route("/closeGrain", post(|| async { Json(json!({})) }));
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, app).await.unwrap();
+                });
+                let scope = test_scope(path.clone());
+                *scope.active.borrow_mut() = Some("lease".into());
+                let grain: grain_session::Client = capnp_rpc::new_client(Lease {
+                    grain_id: "grain".into(),
+                    scope,
+                    lease: "lease".into(),
+                    closed: Cell::new(false),
+                    renaming: Cell::new(false),
+                });
+                let response = grain.begin_powerbox_request().send().promise.await.unwrap();
+                let request = response.get().unwrap().get_request().unwrap();
+                assert!(request.cancel_request().send().promise.await.is_err());
+                let (first, second) = tokio::join!(
+                    request.cancel_request().send().promise,
+                    request.cancel_request().send().promise
+                );
+                first.unwrap();
+                second.unwrap();
+                assert_eq!(attempts.load(Ordering::SeqCst), 2);
+                server.abort();
+                std::fs::remove_file(path).unwrap();
+            })
+            .await;
+    }
+
     #[tokio::test]
     async fn pending_readiness_does_not_retain_grain_lease() {
         tokio::task::LocalSet::new()
@@ -653,27 +736,7 @@ mod tests {
                 let server = tokio::spawn(async move {
                     axum::serve(listener, app).await.unwrap();
                 });
-                let scope = GrainScope::new(Session {
-                    github: crate::oauth::Service::new(
-                        "https://main.test",
-                        crate::oauth::Provider::Github,
-                    ),
-                    google: crate::oauth::Service::new(
-                        "https://main.test",
-                        crate::oauth::Provider::Google,
-                    ),
-                    oidc: crate::oauth::Service::new(
-                        "https://main.test",
-                        crate::oauth::Provider::Oidc,
-                    ),
-                    origin: "https://example.test".into(),
-                    file_jobs: Default::default(),
-                    backend: None,
-                    repository: None,
-                    bridge: Some(crate::bridge::Bridge::new(path.clone()).unwrap()),
-                    token: "token".into(),
-                })
-                .unwrap();
+                let scope = test_scope(path.clone());
                 *scope.active.borrow_mut() = Some("lease".into());
                 let client: grain_session::Client = capnp_rpc::new_client(Lease {
                     grain_id: "grain".into(),

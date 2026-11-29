@@ -6452,6 +6452,49 @@ async fn check_provider_leases(
         row.get_i64("rustShellLeaseExpires").unwrap() > DateTime::now().timestamp_millis() + 30000
     );
 
+    // Renew up to the remaining login lifetime once. Further waiting polls
+    // cannot extend that deadline and must leave the write revision alone.
+    let links = repo.db.collection::<Document>("rustShellLinkedSessions");
+    let link = doc! {"_id":hash(login)};
+    let expires = DateTime::now().timestamp_millis() + 25_000;
+    let original = links
+        .find_one_and_update(link.clone(), doc! {"$set":{"expires":expires}})
+        .await
+        .unwrap()
+        .unwrap();
+    sessions
+        .update_one(
+            doc! {"_id":&nested.lease},
+            doc! {"$set":{"rustShellLeaseExpires":expires-5_000}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.poll_provider(login, &chain, &nested.lease)
+            .await
+            .unwrap(),
+        None
+    );
+    let renewed = links.find_one(link.clone()).await.unwrap().unwrap();
+    assert_ne!(renewed.get("writeRevision"), original.get("writeRevision"));
+    for _ in 0..2 {
+        assert_eq!(
+            repo.poll_provider(login, &chain, &nested.lease)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    let unchanged = links
+        .find_one_and_update(
+            link,
+            doc! {"$set":{"expires":original.get("expires").unwrap()}},
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.get("writeRevision"), renewed.get("writeRevision"));
+
     for (id, requester, token) in [
         (&nested.lease, &provider.lease, "cancel-result"),
         (&provider.lease, &parent.lease, "deliver-result"),

@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
+    future::Future,
     rc::Rc,
 };
 
@@ -18,6 +19,7 @@ pub(crate) struct Request {
     provider: RefCell<Option<String>>,
     expires: tokio::time::Instant,
     canceled: Cell<bool>,
+    cleaned: tokio::sync::OnceCell<()>,
 }
 pub(crate) fn nonce() -> capnp::Result<String> {
     let mut bytes = [0; 32];
@@ -54,6 +56,7 @@ impl Request {
             requesters,
             provider: Default::default(),
             canceled: Cell::new(false),
+            cleaned: Default::default(),
         };
         let mut input = json!({"query":request.descriptors});
         let session = request.grain.session();
@@ -155,39 +158,57 @@ impl Request {
         )
     }
 
-    async fn close(&self) -> Result<(), crate::application_error::Error> {
-        let provider = self.provider.borrow().clone();
-        if let (Some(repo), Some(id)) = (&self.grain.session().repository, provider) {
-            repo.close_provider(self.requesters.last().expect("requester lease"), &id)
-                .await?;
+    // Own the cleanup inputs so Drop can finish the same operation after the
+    // request capability (or a pending cancellation RPC) is released.
+    fn cleanup(
+        &self,
+    ) -> impl Future<Output = Result<(), crate::application_error::Error>> + 'static {
+        let grain = self.grain.clone();
+        let path = self.path.clone();
+        let provider = self
+            .provider
+            .borrow()
+            .clone()
+            .map(|id| (self.requesters.last().expect("requester lease").clone(), id));
+        async move {
+            if let (Some(repo), Some((parent, id))) = (&grain.session().repository, provider) {
+                repo.close_provider(&parent, &id).await?;
+            }
+            bridge_call(&grain, &path, "cancel", json!({})).await?;
+            Ok(())
         }
-        self.call("cancel", json!({})).await?;
-        Ok(())
     }
 
     async fn call(
         &self,
         operation: &str,
-        mut data: Value,
+        data: Value,
     ) -> Result<Value, crate::application_error::Error> {
-        if (self.canceled.get() || tokio::time::Instant::now() >= self.expires)
-            && operation != "cancel"
-        {
+        if self.canceled.get() || tokio::time::Instant::now() >= self.expires {
             return Err((StatusCode::CONFLICT, "Connection request closed".into()));
         }
-        let mut operation = operation.to_owned();
-        for id in self.path.iter().skip(1).rev() {
-            data = json!({"mode":"nested","nestedRequest":id,"nestedOperation":operation,"nestedInput":data});
-            operation = "select".to_owned();
-        }
-        data["request"] = json!(self.path[0]);
-        data["operation"] = json!(operation);
-        let mut value = self.grain.bridge_call("powerbox", data).await?;
-        for _ in self.path.iter().skip(1) {
-            value = value["view"].take();
-        }
-        Ok(value)
+        bridge_call(&self.grain, &self.path, operation, data).await
     }
+}
+
+async fn bridge_call(
+    grain: &Lease,
+    path: &[String],
+    operation: &str,
+    mut data: Value,
+) -> Result<Value, crate::application_error::Error> {
+    let mut operation = operation.to_owned();
+    for id in path.iter().skip(1).rev() {
+        data = json!({"mode":"nested","nestedRequest":id,"nestedOperation":operation,"nestedInput":data});
+        operation = "select".to_owned();
+    }
+    data["request"] = json!(path[0]);
+    data["operation"] = json!(operation);
+    let mut value = grain.bridge_call("powerbox", data).await?;
+    for _ in path.iter().skip(1) {
+        value = value["view"].take();
+    }
+    Ok(value)
 }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
@@ -299,11 +320,11 @@ impl powerbox_request::Server for Request {
         _: powerbox_request::CancelParams,
         _: powerbox_request::CancelResults,
     ) -> capnp::Result<()> {
-        if !self.canceled.replace(true) {
-            self.close()
-                .await
-                .map_err(|(_, message)| capnp::Error::failed(message))?;
-        }
+        self.canceled.set(true);
+        self.cleaned
+            .get_or_try_init(|| self.cleanup())
+            .await
+            .map_err(|(_, message)| capnp::Error::failed(message))?;
         Ok(())
     }
     async fn nested(
@@ -348,18 +369,10 @@ impl powerbox_request::Server for Request {
 }
 impl Drop for Request {
     fn drop(&mut self) {
-        if !self.canceled.replace(true) {
-            let cleanup = Self {
-                grain: self.grain.clone(),
-                path: self.path.clone(),
-                descriptors: Vec::new(),
-                requesters: self.requesters.clone(),
-                expires: self.expires,
-                provider: RefCell::new(self.provider.take()),
-                canceled: Cell::new(true),
-            };
+        if !self.cleaned.initialized() {
+            let cleanup = self.cleanup();
             tokio::task::spawn_local(async move {
-                let _ = cleanup.close().await;
+                let _ = cleanup.await;
             });
         }
     }

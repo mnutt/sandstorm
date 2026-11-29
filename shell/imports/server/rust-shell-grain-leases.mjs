@@ -7,12 +7,14 @@ const failure = (status, message) => Object.assign(new Error(message), { status 
 // UI-session lifetime only. Closing a lease never shuts down the grain.
 export function createGrainLeases({ open, keep, close, waitForResponse, template, rename, powerbox, sharing, createShare, updateShare, revokeTemplate, validate, now = Date.now }) {
   const leases = new Map();
-  const closePowerbox = async record => {
-    const request = record.powerbox;
+  const closePowerbox = async (record, request = record.powerbox) => {
     if (!request) return;
     request.closed = true;
-    record.powerbox = null;
-    if (request.handle) await powerbox.close(request.handle);
+    if (request.handle) {
+      request.closing ??= powerbox.close(request.handle).finally(() => { request.closing = null; });
+      await request.closing;
+    }
+    if (record.powerbox === request) record.powerbox = null;
   };
   const dispose = async (record) => {
     record.closed = true;
@@ -130,9 +132,10 @@ export function createGrainLeases({ open, keep, close, waitForResponse, template
         }
         return result;
       } catch (error) {
-        request.closed = true;
-        if (record.powerbox === request) record.powerbox = null;
-        if (request.handle) await powerbox.close(request.handle);
+        // A selection may have produced a result while cancellation was in flight.
+        // Finish that cleanup before disposing anything the late operation created.
+        if (request.closing) await request.closing;
+        await closePowerbox(record, request);
         throw error;
       } finally { request.busy = false; }
     },
