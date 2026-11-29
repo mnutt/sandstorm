@@ -431,12 +431,26 @@ impl Repository {
     pub(super) async fn authorize_object_webkey(
         &self,
         tx: &mut mongodb::ClientSession,
-        mut row: Document,
+        row: Document,
         first_uses: &mut Vec<String>,
     ) -> Result<(), Error> {
         if !is_bearer_token(&row) {
             return Err(Error::SharedLinkUnavailable);
         }
+        self.authorized_object_root(tx, row, first_uses)
+            .await?
+            .ok_or(Error::SharedLinkUnavailable)?;
+        Ok(())
+    }
+
+    // A supported object or service root has no accountId. Other capability
+    // implementations can be dispatched to their own restorer by the caller.
+    pub(super) async fn authorized_object_root(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        mut row: Document,
+        first_uses: &mut Vec<String>,
+    ) -> Result<Option<Document>, Error> {
         let mut seen = HashSet::new();
         let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
@@ -444,11 +458,13 @@ impl Repository {
             let id = row
                 .get_str("_id")
                 .map_err(|_| Error::SharedLinkUnavailable)?;
+            if row.contains_key("accountId") {
+                return Ok(None);
+            }
             if !seen.insert(id.to_owned())
                 || truth(row.get("revoked"))
                 || truth(row.get("suspended"))
                 || row.contains_key("trashed")
-                || row.contains_key("accountId")
             {
                 return Err(Error::SharedLinkUnavailable);
             }
@@ -481,6 +497,7 @@ impl Repository {
                 {
                     break
                 }
+                None => return Ok(None),
                 _ => return Err(Error::SharedLinkUnavailable),
             }
         }
@@ -491,7 +508,7 @@ impl Repository {
             return Err(Error::SharedLinkUnavailable);
         }
         if self.link_conditions_hold(tx, requirements).await? {
-            Ok(())
+            Ok(Some(row))
         } else {
             Err(Error::SharedLinkUnavailable)
         }

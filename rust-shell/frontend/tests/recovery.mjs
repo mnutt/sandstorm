@@ -1999,7 +1999,7 @@ async function hostedPowerbox(directory, page, grainId) {
   await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
   await expect(chooser).toHaveCount(0);
   // Publish test webkeys for the real app object just saved and the requesting
-  // account's Identity. Exchange each while Meteor is stopped, then invoke it.
+  // account's Identity. The local object can also be claimed with Meteor stopped.
   const objectSource = randomBytes(32).toString('base64url');
   const identitySource = randomBytes(32).toString('base64url');
   const idOf = token => createHash('sha256').update(token).digest('base64');
@@ -2018,6 +2018,18 @@ async function hostedPowerbox(directory, page, grainId) {
     [objectSource, '/accept', 'Hosted Powerbox capability round trip'],
     [identitySource, '/accept-identity', await mongoValue(directory,`db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId}).profile.name`)]
   ]) {
+    const readGrant = () => button.evaluate(async (_, path) => {
+      delete document.body.dataset.grantReady;
+      const token = await window.pendingGrant;
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', path);
+        xhr.timeout = 10000;
+        xhr.onload = () => xhr.status === 200 ? resolve(xhr.responseText) : reject(new Error('Claim failed: ' + xhr.status));
+        xhr.ontimeout = xhr.onerror = () => reject(new Error('Claim did not complete'));
+        xhr.send(token);
+      });
+    },endpoint);
     process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
@@ -2028,14 +2040,11 @@ async function hostedPowerbox(directory, page, grainId) {
       await chooser.getByLabel('API capability link').fill('https://api.local.sandstorm.io:9443/#' + source);
       await chooser.getByRole('button',{name:'Connect using link'}).click();
       await expect(requester.locator('body')).toHaveAttribute('data-grant-ready','yes');
+      if (endpoint === '/accept') assert.equal(await readGrant(),expected);
     } finally {
       process.kill(meteor, 'SIGCONT');
     }
-    assert.equal(await button.evaluate(async (_, path) => {
-      delete document.body.dataset.grantReady;
-      const response = await doPost(path, await window.pendingGrant);
-      return response.responseText;
-    },endpoint),expected);
+    if (endpoint === '/accept-identity') assert.equal(await readGrant(),expected);
   }
 
 }

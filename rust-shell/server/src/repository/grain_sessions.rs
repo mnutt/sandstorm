@@ -445,6 +445,22 @@ fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
         .collect()
 }
 impl AppLaunch {
+    pub(crate) fn write_powerbox_requirement(
+        &self,
+        bits: &[bool],
+        mut out: crate::sandstorm_capnp::supervisor_capnp::membrane_requirement::permissions_held::Builder<'_>,
+    ) {
+        out.set_grain_id(&self.grain);
+        match &self.principal {
+            Principal::Account(id) => out.set_account_id(id),
+            Principal::Token(id) => out.set_token_id(id),
+        }
+        let mut permissions = out.init_permissions(bits.len() as u32);
+        for (i, bit) in bits.iter().enumerate() {
+            permissions.set(i as u32, *bit);
+        }
+    }
+
     pub fn powerbox_requirement(&self, permissions: &[bool]) -> Document {
         let mut held = doc! {"grainId": &self.grain, "permissions": permissions.to_vec()};
         match &self.principal {
