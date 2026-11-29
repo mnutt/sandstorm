@@ -6,7 +6,7 @@ use super::super::{
 };
 use crate::powerbox::descriptor::{query_clause, value_matches, Tag};
 use crate::sandstorm_capnp::grain_capnp::ui_view;
-use crate::sandstorm_capnp::{ip_capnp, payments_capnp};
+use crate::sandstorm_capnp::payments_capnp;
 use capnp::traits::HasTypeId;
 use mongodb::bson::{doc, Bson, Document};
 use serde_json::{json, Value};
@@ -34,8 +34,6 @@ fn descriptor_matches(query: &[Tag], descriptor: &Document) -> bool {
 // optional payments module. A registry card must satisfy every tag in a clause.
 fn registry_clause(tags: &[Tag]) -> bool {
     const TYPES: &[u64] = &[
-        ip_capnp::ip_network::Client::TYPE_ID,
-        ip_capnp::ip_interface::Client::TYPE_ID,
         payments_capnp::payment_source::Client::TYPE_ID,
         payments_capnp::payment_acceptor::Client::TYPE_ID,
     ];

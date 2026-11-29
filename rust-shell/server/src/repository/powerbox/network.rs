@@ -1,0 +1,144 @@
+//! Administrator-only IP service cards. Discovery and issuance share the same choices.
+use super::*;
+use crate::powerbox::descriptor::Clause;
+use crate::sandstorm_capnp::ip_capnp::{ip_interface, ip_network};
+use capnp::traits::HasTypeId;
+use serde_json::{json, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NetworkChoice {
+    Interface,
+    Plain,
+    Tls,
+}
+
+impl NetworkChoice {
+    pub(crate) fn reference(self) -> Document {
+        match self {
+            Self::Interface => doc! {"ipInterface":true},
+            Self::Plain => doc! {"ipNetwork":{"encryption":{"none":Bson::Null}}},
+            Self::Tls => doc! {"ipNetwork":{"encryption":{"tls":Bson::Null}}},
+        }
+    }
+
+    pub(crate) fn descriptor(self) -> Result<String, Error> {
+        if self == Self::Interface {
+            return services::descriptor(ip_interface::Client::TYPE_ID, |_| {});
+        }
+        services::descriptor(ip_network::Client::TYPE_ID, |value| {
+            let mut mode = value
+                .init_as::<ip_network::powerbox_tag::Builder>()
+                .init_encryption();
+            match self {
+                Self::Tls => mode.set_tls(()),
+                _ => mode.set_none(()),
+            }
+        })
+    }
+
+    fn card(self) -> (ServiceChoice, Value) {
+        let title = match self {
+            Self::Interface => "Accept incoming network connections",
+            Self::Plain => "Connect to the network",
+            Self::Tls => "Connect to the network using TLS",
+        };
+        (ServiceChoice::Network(self), json!({"title":title}))
+    }
+}
+
+fn encryption(bytes: &[u8]) -> capnp::Result<Option<NetworkChoice>> {
+    use ip_network::powerbox_tag::encryption::Which;
+    let msg = capnp::serialize::read_message(bytes, crate::transport::options())?;
+    let tag = msg.get_root::<ip_network::powerbox_tag::Reader>()?;
+    if !tag.has_encryption() {
+        return Ok(None);
+    }
+    Ok(Some(match tag.get_encryption()?.which()? {
+        Which::None(()) => NetworkChoice::Plain,
+        Which::Tls(()) => NetworkChoice::Tls,
+    }))
+}
+
+pub(super) fn choices(clauses: &[Clause]) -> Result<Vec<(ServiceChoice, Value)>, Error> {
+    let mut result = Vec::new();
+    if matching::accepted(
+        clauses
+            .iter()
+            .filter(|c| c.only(ip_interface::Client::TYPE_ID))
+            .map(|c| c.quality),
+    ) {
+        result.push(NetworkChoice::Interface.card());
+    }
+    let mut plain = Vec::new();
+    let mut tls = Vec::new();
+    for clause in clauses
+        .iter()
+        .filter(|c| c.only(ip_network::Client::TYPE_ID))
+    {
+        let mut allows_plain = true;
+        let mut allows_tls = true;
+        for value in clause.tags.iter().filter_map(|t| t.value.as_deref()) {
+            match encryption(value).map_err(|_| Error::Invalid("Invalid IP network encryption."))? {
+                Some(NetworkChoice::Tls) => allows_plain = false,
+                Some(_) => allows_tls = false,
+                None => (),
+            }
+        }
+        if allows_plain {
+            plain.push(clause.quality);
+        }
+        // An unconstrained request offers the legacy default. An unconstrained
+        // exclusion, however, rules out both network modes.
+        if allows_tls && (!allows_plain || clause.quality == Quality::Unacceptable) {
+            tls.push(clause.quality);
+        }
+    }
+    if matching::accepted(plain.into_iter()) {
+        result.push(NetworkChoice::Plain.card());
+    }
+    if matching::accepted(tls.into_iter()) {
+        result.push(NetworkChoice::Tls.card());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::powerbox::descriptor::{query_clause, Tag};
+
+    #[test]
+    fn network_filters_apply_to_each_encryption_mode() {
+        let clause = |mode: NetworkChoice| query_clause(&mode.descriptor().unwrap()).unwrap();
+        let wildcard = || Clause {
+            quality: Quality::Acceptable,
+            tags: vec![Tag {
+                id: ip_network::Client::TYPE_ID.to_string(),
+                value: None,
+            }],
+        };
+        let offered = |clauses: &[Clause]| {
+            choices(clauses)
+                .unwrap()
+                .into_iter()
+                .map(|(choice, _)| match choice {
+                    ServiceChoice::Network(mode) => mode,
+                    _ => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&[wildcard()]), [NetworkChoice::Plain]);
+        let mut deny_plain = clause(NetworkChoice::Plain);
+        deny_plain.quality = Quality::Unacceptable;
+        assert_eq!(
+            offered(&[wildcard(), clause(NetworkChoice::Tls), deny_plain]),
+            [NetworkChoice::Tls]
+        );
+        let mut deny_all = wildcard();
+        deny_all.quality = Quality::Unacceptable;
+        assert!(offered(&[clause(NetworkChoice::Tls), deny_all]).is_empty());
+        let mut conflicting = clause(NetworkChoice::Tls);
+        conflicting.tags.extend(clause(NetworkChoice::Plain).tags);
+        assert!(offered(&[conflicting]).is_empty());
+    }
+}

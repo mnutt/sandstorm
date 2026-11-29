@@ -803,12 +803,12 @@ provider mismatch, and cancellation with synthetic OAuth responses.
 request is bound to its account, grain lease, and random request ID, expires in
 five minutes, and serializes operations. Rust discovers account-visible grains in Mongo and matches the app's
 descriptor tags against each grain's advertised requests. Rust builds one card
-per matching grain, combining UiView and hosted choices. For a clause that can
-match a built-in service, it queries the Meteor frontend-reference registry and
-includes those choices in the same list. The service interface IDs live in
-`registry_clause` in `repository/powerbox/matching.rs`. A new frontend-reference
-query handler also needs its interface ID there. The browser chooses a key on
-its request capability.
+per matching grain, combining UiView and hosted choices. The browser chooses a key on
+its request capability. Rust offers IP network and interface cards only to
+administrators. It rechecks administrator status when issuing the grant and
+records the granting account in a persistent `userIsAdmin` requirement.
+Outbound grants carry the selected plain or TLS mode. The optional payment
+interfaces still use the Meteor frontend-reference registry.
 
 For a hosted choice Rust issues a provider lease in a transaction that checks
 access to the selected grain and every requesting session in the chain. Once
