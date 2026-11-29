@@ -118,6 +118,7 @@ impl GrainScope {
             lease: view.lease.clone(),
             grain_id: view.grain_id.clone(),
             closed: Cell::new(false),
+            powerbox_slot: Default::default(),
             renaming: Cell::new(false),
         });
         Ok((view, client))
@@ -207,6 +208,7 @@ impl GrainScope {
     }
 }
 pub(crate) struct Lease {
+    pub(crate) powerbox_slot: crate::powerbox::RequestSlot,
     grain_id: String,
     scope: Rc<GrainScope>,
     lease: String,
@@ -442,7 +444,7 @@ impl grain_session::Server for Lease {
         let query = crate::powerbox::query(params.get()?.get_query()?)?;
         match crate::powerbox::Request::open(
             self.clone(),
-            Vec::new(),
+            None,
             vec![self.lease.clone()],
             tokio::time::Instant::now() + Duration::from_secs(300),
             query,
@@ -693,6 +695,7 @@ mod tests {
                     scope,
                     lease: "lease".into(),
                     closed: Cell::new(false),
+                    powerbox_slot: Default::default(),
                     renaming: Cell::new(false),
                 });
                 let response = grain.begin_powerbox_request().send().promise.await.unwrap();
@@ -743,6 +746,7 @@ mod tests {
                     scope: scope.clone(),
                     lease: "lease".into(),
                     closed: Cell::new(false),
+                    powerbox_slot: Default::default(),
                     renaming: Cell::new(false),
                 });
                 let ready = tokio::task::spawn_local(client.when_ready_request().send().promise);
@@ -796,6 +800,7 @@ mod tests {
                     scope: scope.clone(),
                     lease: "lease".into(),
                     closed: Cell::new(false),
+                    powerbox_slot: Default::default(),
                     renaming: Cell::new(false),
                 });
                 let terminal =

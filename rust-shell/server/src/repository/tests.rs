@@ -6396,11 +6396,14 @@ async fn check_provider_leases(
         )
         .await
         .unwrap();
-    let matches = repo.powerbox_grains(login, &descriptors).await.unwrap();
-    assert_eq!(
-        serde_json::to_value(matches).unwrap()["hosted"],
-        serde_json::json!([["owned"]])
-    );
+    let matches = repo
+        .powerbox_grains(login, std::slice::from_ref(&parent.lease), &descriptors)
+        .await
+        .unwrap();
+    assert!(matches.registry_query.is_empty());
+    assert_eq!(matches.cards.len(), 1);
+    assert_eq!(matches.cards[0].0, "owned");
+    assert_eq!(matches.cards[0].1["hostedObject"], true);
     grains
         .update_many(
             selected,

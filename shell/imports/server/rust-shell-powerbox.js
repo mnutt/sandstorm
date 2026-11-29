@@ -44,8 +44,8 @@ export function rustPowerbox(db) {
     async open(parent, input, beforeWrite) {
       check(input.query, [String]);
       await validate(parent);
-      const options = await queryPowerboxOptions(db, globalFrontendRefRegistry, parent.accountId, input.query, input.grainMatches);
-      const request = {parent, options:new Map(), provider:null, result:null, delivered:false,oauthBinding:'powerbox:'+parent.sessionId+':'+Crypto.randomBytes(32).toString('hex')};
+      const options = await queryPowerboxOptions(db, globalFrontendRefRegistry, parent.accountId, input.query, input.servicesOnly);
+      const request = {parent, servicesOnly:input.servicesOnly === true, options:new Map(), provider:null, result:null, delivered:false,oauthBinding:'powerbox:'+parent.sessionId+':'+Crypto.randomBytes(32).toString('hex')};
       const candidates = [];
       const session = await db.collections.sessions.findOneAsync(parent.sessionId);
       const requesterRoles = displayRoles(session?.viewInfo?.roles || []);
@@ -81,8 +81,8 @@ export function rustPowerbox(db) {
       if (request.provider || request.result) fail("This request already has a selection.");
       if (input.mode === "attachHosted") {
         const candidate = request.options.get(input.key);
-        const grainId = candidate?.grainId;
-        if (!grainId || !candidate.hostedObject || typeof input.sessionId !== "string") fail("Invalid hosted provider.");
+        const grainId = request.servicesOnly ? input.grainId : candidate?.hostedObject && candidate.grainId;
+        if (typeof grainId !== "string" || typeof input.sessionId !== "string") fail("Invalid hosted provider.");
         const row = await db.collections.sessions.findOneAsync({
           _id:input.sessionId, userId:request.parent.accountId, grainId, rustShellSession:true,
           "powerboxRequest.requestingSession":request.parent.sessionId,
@@ -99,7 +99,8 @@ export function rustPowerbox(db) {
         request.result = {token};
         return {status:"complete",token};
       }
-      const option = request.options.get(input.key);
+      const option = request.servicesOnly && input.mode === "view" && typeof input.viewGrain === "string"
+          ? {grainId:input.viewGrain,uiView:true} : request.options.get(input.key);
       if (!option) fail("Unknown Powerbox option.");
       await validate(request.parent);
       await beforeWrite();

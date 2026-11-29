@@ -1922,8 +1922,8 @@ async function hostedPowerbox(directory, page, grainId) {
   // A canceled request can render its own result in the sample app. Reopen
   // its page before checking the result of the next request.
   await page.reload();
-  async function chooseCandidate() {
-    await requester.locator('#do-powerbox-request').click();
+  async function chooseCandidate(selector = '#do-powerbox-request') {
+    await requester.locator(selector).click();
     const title = await page.locator('.frame-stage iframe').getAttribute('title');
     await chooser.getByRole('button', {name:title, exact:true}).click();
   }
@@ -1933,10 +1933,12 @@ async function hostedPowerbox(directory, page, grainId) {
     await expect(frame).toHaveAttribute('src', /sessionid=ro-/);
     return new URL(await frame.getAttribute('src')).searchParams.get('sessionid');
   }
-  await chooseCandidate();
+  await expect(requester.locator('#do-powerbox-request-multi-descriptor')).toBeVisible();
   const meteor = await isolatedProcess(directory);
   process.kill(meteor, 'SIGSTOP');
   try {
+    await chooseCandidate('#do-powerbox-request-multi-descriptor');
+    await expect(chooser.getByRole('button', {name:'Connect grain'})).toBeVisible();
     const lease = await openProvider();
     await chooser.getByRole('button', {name:'Cancel request'}).click();
     await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(lease)}})`)).toBe(0);
@@ -1944,14 +1946,29 @@ async function hostedPowerbox(directory, page, grainId) {
     process.kill(meteor, 'SIGCONT');
   }
   await page.reload();
+  // A UiView chooser is also native. Selecting a role delegates only the grant.
+  await requester.locator('#do-powerbox-request').evaluate(() => {
+    function receive(event) {
+      if (event.source === window.parent && event.data?.rpcId === 'direct-view') {
+        document.body.dataset.viewReceived = String(!!event.data.token);
+        window.removeEventListener('message', receive);
+      }
+    }
+    window.addEventListener('message', receive);
+    window.parent.postMessage({powerboxRequest:{rpcId:'direct-view',query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']}}, '*');
+  });
+  await chooser.getByRole('button', {name:await page.locator('.frame-stage iframe').getAttribute('title'), exact:true}).click();
+  await chooser.getByRole('button', {name:'Connect grain'}).click();
+  await expect(requester.locator('body')).toHaveAttribute('data-view-received','true');
   await chooseCandidate();
   const parentLease = await openProvider();
   const provider = chooser.frameLocator('iframe');
   const title = await page.locator('.frame-stage iframe').getAttribute('title');
   await provider.locator('#cap-text').evaluate(() => {
-    window.parent.postMessage({powerboxRequest:{rpcId:'nested-test',query:['EAlQAQEAABEBF1EEAQH_y9-dR8kYld8AUAEBAXsRASIHZm9v']}}, '*');
+    window.parent.postMessage({powerboxRequest:{rpcId:'nested-test',query:['EAlQAQEAABEBF1EEAQH_y9-dR8kYld8AUAEBAXsRASIHZm9v','EAZQAQEAABEBF1EEAQH_x80lxnnjecgAAAA']}}, '*');
   });
   const nested = page.getByRole('dialog').last();
+  await expect(nested.getByRole('button', {name:'Connect to a URL'})).toBeVisible();
   await nested.getByRole('button', {name:title, exact:true}).click();
   await nested.getByRole('button', {name:'Choose from app'}).click();
   const childFrame = nested.locator('iframe');

@@ -264,11 +264,11 @@ async function matchingHostedGrains(db, userId, queryDescriptor) {
     }))).map(grain => grain._id);
 }
 
-export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList, grainMatches) {
+export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList, servicesOnly = false) {
   check(descriptorList, [String]);
 
   if (descriptorList.length > 0) {
-    const descriptorMatches = await Promise.all(descriptorList.map(async (packedDescriptor, index) => {
+    const descriptorMatches = await Promise.all(descriptorList.map(async packedDescriptor => {
     // Decode the descriptor.
     // TODO(now): Also single-segment? Canonical?
 
@@ -285,8 +285,8 @@ export async function queryPowerboxOptions(db, frontendRefRegistry, userId, desc
     // Expand each tag into a match map.
       const tagMatches = await Promise.all(queryDescriptor.tags.map(async tag => {
         const result = {};
-        const options = grainMatches && tag.id === Grain.UiView.typeId
-            ? grainMatches.views.map(id => grainOption(id, "uiView"))
+        const options = servicesOnly && tag.id === Grain.UiView.typeId
+            ? []
             : await frontendRefRegistry.query(db, userId, tag);
         options.forEach(option => {
           result[option._id] = new PowerboxOption(option);
@@ -312,7 +312,7 @@ export async function queryPowerboxOptions(db, frontendRefRegistry, userId, desc
       return a;
     });
 
-      const hosted = grainMatches ? grainMatches.hosted[index] :
+      const hosted = servicesOnly ? [] :
           await matchingHostedGrains(db, userId, queryDescriptor);
       for (const id of hosted) {
         const option = grainOption(id, "hostedObject");
