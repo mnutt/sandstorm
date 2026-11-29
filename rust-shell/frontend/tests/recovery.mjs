@@ -2037,7 +2037,7 @@ async function hostedPowerbox(directory, page, grainId) {
   await page.reload();
   const button = requester.locator('#do-powerbox-request');
   await expect(button).toBeVisible();
-  async function checkGrant(source, endpoint, expected) {
+  async function checkGrant(source, endpoint, expected, checkObjectSave = false) {
     const readGrant = (path = endpoint) => button.evaluate(async (_, path) => {
       delete document.body.dataset.grantReady;
       const token = await window.pendingGrant;
@@ -2050,7 +2050,7 @@ async function hostedPowerbox(directory, page, grainId) {
         xhr.send(token);
       });
     },path);
-    let savedIdentity;
+    let savedIdentity, savedObject;
     process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
@@ -2062,10 +2062,11 @@ async function hostedPowerbox(directory, page, grainId) {
       await chooser.getByRole('button',{name:'Connect using link'}).click();
       await expect(requester.locator('body')).toHaveAttribute('data-grant-ready','yes');
       assert.equal(await readGrant(), endpoint === '/accept-verifier' ? 'claimed' : expected);
-      if (endpoint === '/accept-verifier' || endpoint === '/accept-identity') {
+      if (endpoint === '/accept-verifier' || endpoint === '/accept-identity' || checkObjectSave) {
         const leaf = await button.evaluate(() => window.pendingGrant);
         await mongo(directory, `if (db.apiTokens.deleteOne({_id:${JSON.stringify(idOf(leaf))}}).deletedCount !== 1) throw new Error("Missing claimed grant")`);
       }
+      if (checkObjectSave) savedObject = await readGrant('/save-claimed-object');
       if (endpoint === '/accept-identity') {
         savedIdentity = await identityCall('/save-claimed-identity', '');
         const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(savedIdentity))}})`);
@@ -2077,9 +2078,17 @@ async function hostedPowerbox(directory, page, grainId) {
     } finally {
       process.kill(meteor, 'SIGCONT');
     }
+    if (savedObject) {
+      assert.equal(await identityCall('/restore-claimed-object', savedObject), expected);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
+      assert.ok((await postIdentity('/restore-claimed-object', savedObject)).status() >= 400);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$unset:{revoked:1}})`);
+    }
     if (savedIdentity) {
       assert.equal(await identityCall('/restore-session-identity', savedIdentity), expected);
       await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
+      assert.ok((await postIdentity('/held-identity', '')).status() >= 400);
+      assert.ok((await postIdentity('/save-claimed-identity', '')).status() >= 400);
       const denied = await postIdentity('/restore-session-identity', savedIdentity);
       assert.ok(denied.status() >= 400);
     }
@@ -2087,7 +2096,7 @@ async function hostedPowerbox(directory, page, grainId) {
   }
 
   const expectedText = 'Hosted Powerbox capability round trip';
-  await checkGrant(objectSource, '/accept', expectedText);
+  await checkGrant(objectSource, '/accept', expectedText, true);
   const sourceGrain = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}},{appId:1,userId:1})`);
   await checkGrant(identitySource, '/accept-identity', 'Powerbox Contact');
   await checkGrant(verifierSource, '/accept-verifier', 'verifier');
@@ -2110,7 +2119,7 @@ async function hostedPowerbox(directory, page, grainId) {
   await expect.poll(async () => {
     try { await stat(`/proc/${oldPid}`); return false; } catch { return true; }
   }).toBe(true);
-  await checkGrant(objectSource, '/accept', expectedText);
+  await checkGrant(objectSource, '/accept', expectedText, true);
   assert.notEqual(await isolatedProcess(directory,'grain',grainId),oldPid);
   await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },secondId);
 

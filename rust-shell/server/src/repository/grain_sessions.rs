@@ -456,6 +456,7 @@ impl AppLaunch {
             requirements.push(doc! {"permissionsHeld":{"tokenId":id,"grainId":grain}});
         }
         Some(super::IdentityGrant {
+            source: super::app_services::GrantSource::Session,
             account: account.clone(),
             template: doc! {"frontendRef":{"identity":account},"requirements":requirements},
         })
@@ -616,7 +617,7 @@ impl Repository {
             until,
         })
     }
-    async fn gateway_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
+    pub(super) async fn gateway_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
         self.db
             .client()
             .start_session()
@@ -629,6 +630,10 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         grain: &Document,
     ) -> Result<GrainStart, Error> {
+        let owner = grain
+            .get_str("userId")
+            .map_err(|_| Error::GrainUnavailable)?;
+        self.check_start_quota(tx, owner).await?;
         let fields = doc! {"manifest.continueCommand":1,"mountProc":1};
         let dev = self
             .db
@@ -661,10 +666,7 @@ impl Repository {
             .map_err(|_| Error::Invalid("Package has no continue command."))?;
         Ok(GrainStart {
             grain: string(grain, "_id"),
-            owner: grain
-                .get_str("userId")
-                .map_err(|_| Error::GrainUnavailable)?
-                .to_owned(),
+            owner: owner.to_owned(),
             package: string(&pkg, "_id"),
             dev: is_dev,
             mount_proc: is_dev && truth(pkg.get("mountProc")),

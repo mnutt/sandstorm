@@ -261,19 +261,34 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object") {
       auto req = api.saveRequest();
-      req.setCap(path == "save-session-identity" ? identity : claimedIdentity);
+      if (path == "save-claimed-object") {
+        req.setCap(claimedObject);
+      } else {
+        req.setCap(path == "save-session-identity" ? identity : claimedIdentity);
+      }
       req.initLabel().setDefaultText("Session visitor");
       return req.send().then([context](auto result) mutable {
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");
         content.getBody().setBytes(result.getToken());
       });
-    } else if (path == "restore-session-identity") {
+    } else if (path == "restore-claimed-object") {
       auto req = api.restoreRequest();
       req.setToken(params.getContent().getContent());
-      return req.send().getCap().castAs<Identity>().getProfileRequest().send()
+      return req.send().getCap().castAs<TestPowerboxCap>().readRequest().send().then(
+          [context](auto response) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(response.getText().asBytes());
+      });
+    } else if (path == "restore-session-identity" || path == "held-identity") {
+      auto req = api.restoreRequest();
+      req.setToken(params.getContent().getContent());
+      auto cap = path == "held-identity" ? Identity::Client(claimedIdentity)
+          : req.send().getCap().castAs<Identity>();
+      return cap.getProfileRequest().send()
           .then([context](auto response) mutable {
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");
@@ -307,7 +322,8 @@ public:
           content.getBody().setBytes(response.getProfile().getDisplayName().getDefaultText().asBytes());
         });
       }
-      return req.send().getCap().castAs<TestPowerboxCap>().readRequest().send()
+      claimedObject = req.send().getCap().castAs<TestPowerboxCap>();
+      return claimedObject.readRequest().send()
           .then([context](auto response) mutable -> void {
         auto httpResponse = context.getResults().initContent();
         httpResponse.setMimeType("text/plain");
@@ -362,6 +378,7 @@ private:
   bool canEdit;
   kj::String visitor;
   sandstorm::Identity::Client identity;
+  TestPowerboxCap::Client claimedObject = nullptr;
   sandstorm::Identity::Client claimedIdentity = nullptr;
   sandstorm::SessionContext::Client sessionContext;
   EmailVerifier::Client verifier = nullptr;

@@ -55,7 +55,8 @@ interface Supervisor {
   # OBSOLETE: We used to pull the grain size from the supervisor. Now the supervisor pushes the
   #   size through SandstormCore.
 
-  restore @5 (ref :SupervisorObjectId, obsolete :List(MembraneRequirement), parentToken :Data)
+  restore @5 (ref :SupervisorObjectId, obsolete :List(MembraneRequirement), parentToken :Data,
+              claimPersistence :ClaimPersistence)
           -> (cap :Capability);
   # Wraps `MainView.restore()`. Can also restore capabilities hosted by the supervisor.
   #
@@ -66,7 +67,8 @@ interface Supervisor {
   #
   # `parentToken` is the API token restored to get this capability. The receiver will want to keep
   # this in memory in order to pass to `SandstormCore.makeChildToken()` later, if the live
-  # capability is saved again.
+  # capability is saved again. Powerbox restores instead supply claimPersistence,
+  # which retains the claim's save template after its temporary token expires.
 
   drop @6 (ref :SupervisorObjectId);
   # Wraps `MainView.drop()`. Can also drop capabilities hosted by the supervisor.
@@ -166,6 +168,11 @@ interface SandstormCore {
 
   schedule @10 Grain.ScheduledJob;
   # Same meaning as `Grain.SandstormApi.schedule()`.
+}
+
+interface ClaimPersistence {
+  # Save a claimed app object for the supplied owner with the membrane's accumulated conditions.
+  save @0 (owner :ApiTokenOwner, requirements :List(MembraneRequirement)) -> (token :Data);
 }
 
 struct MembraneRequirement {

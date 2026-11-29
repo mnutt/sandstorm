@@ -6606,6 +6606,7 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     let Claim::Supervisor {
         bytes: restored,
         provider: None,
+        ..
     } = Box::pin(repo.claim_powerbox(lease, "owned", child_key, &doc! {}))
         .await
         .unwrap()
@@ -6625,6 +6626,11 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             .await
             .is_err()
     );
+    let users = repo.db.collection::<Document>("users");
+    users
+        .insert_one(doc! {"_id":"bob","expires":DateTime::now()})
+        .await
+        .unwrap();
     let grains = repo.db.collection::<Document>("grains");
     grains.insert_one(doc! {"_id":"another-grain","userId":"bob","appId":"app","packageId":"pkg","private":true}).await.unwrap();
     let Claim::Supervisor {
@@ -6639,6 +6645,29 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     assert_eq!(provider.grain, "another-grain");
     assert_eq!(provider.owner, "bob");
     assert_eq!(provider.command.argv, ["/app"]);
+    users
+        .update_one(
+            doc! {"_id":"bob"},
+            doc! {"$set":{"storageUsage":240_000_000}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        Box::pin(claim()).await,
+        Err(Error::Invalid(
+            "The owner is over the quota for running grains."
+        ))
+    ));
+    users
+        .update_one(
+            doc! {"_id":"bob"},
+            doc! {"$set":{"storageUsage":239_999_999}},
+        )
+        .await
+        .unwrap();
+    assert!(Box::pin(claim()).await.is_ok());
+    users.delete_one(doc! {"_id":"bob"}).await.unwrap();
+
     grains
         .update_one(
             doc! {"_id":"another-grain"},

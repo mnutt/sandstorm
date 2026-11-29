@@ -83,6 +83,10 @@ impl Repository {
         if truth(account.user.get("isAdmin")) {
             return Ok(false);
         }
+        self.quotas_configured(tx).await
+    }
+
+    async fn quotas_configured(&self, tx: &mut ClientSession) -> Result<bool, Error> {
         Ok(
             self.referrals_enabled
                 || truth(self.policy_setting(tx, "quotaEnabled").await?.as_ref()),
@@ -124,6 +128,42 @@ impl Repository {
         account: &Account,
         resuming: bool,
     ) -> Result<(), Error> {
+        if !self.quota_enabled(tx, account).await? {
+            return Ok(());
+        }
+        self.check_enabled_quota(tx, &account.account_id, &account.user, resuming)
+            .await
+    }
+
+    pub(super) async fn check_start_quota(
+        &self,
+        tx: &mut ClientSession,
+        owner: &str,
+    ) -> Result<(), Error> {
+        if !self.quotas_configured(tx).await? {
+            return Ok(());
+        }
+        let user = self.db
+            .collection::<Document>("users")
+            .find_one(doc!{"_id":owner})
+            .projection(doc!{"isAdmin":1,"expires":1,"plan":1,"planBonus":1,"experiments":1,"storageUsage":1,"cachedStorageQuota":1,"referredAccountIds":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("grain_policy.owner_quota"))?
+            .ok_or(Error::GrainUnavailable)?;
+        if truth(user.get("isAdmin")) {
+            return Ok(());
+        }
+        self.check_enabled_quota(tx, owner, &user, true).await
+    }
+
+    async fn check_enabled_quota(
+        &self,
+        tx: &mut ClientSession,
+        owner: &str,
+        user: &Document,
+        resuming: bool,
+    ) -> Result<(), Error> {
         let exceeded = || {
             if resuming {
                 Error::Invalid("The owner is over the quota for running grains.")
@@ -131,21 +171,18 @@ impl Repository {
                 Error::RestoreQuotaExceeded
             }
         };
-        if !self.quota_enabled(tx, account).await? {
-            return Ok(());
-        }
         let quota = if truth(self.policy_setting(tx, "quotaLdapEnabled").await?.as_ref()) {
             Quota {
                 grains: f64::INFINITY,
-                storage: number_or_zero(account.user.get("cachedStorageQuota"))?,
+                storage: number_or_zero(user.get("cachedStorageQuota"))?,
             }
-        } else if truth(account.user.get("expires")) {
+        } else if truth(user.get("expires")) {
             Quota {
                 grains: 5.0,
                 storage: 200_000_000.0,
             }
         } else {
-            let plan_id = string(&account.user, "plan");
+            let plan_id = string(user, "plan");
             let plan_id = if plan_id.is_empty() { "free" } else { &plan_id };
             let plan = self
                 .db
@@ -155,13 +192,13 @@ impl Repository {
                 .await
                 .map_err(storage_error("grain_policy.check_restore_policy"))?
                 .ok_or_else(unavailable)?;
-            plan_quota(&account.user, &plan)?
+            plan_quota(user, &plan)?
         };
         if quota.grains < f64::INFINITY {
             let count = self
                 .db
                 .collection::<Document>("grains")
-                .count_documents(doc! {"userId":&account.account_id,"trashed":{"$exists":false}})
+                .count_documents(doc! {"userId":owner,"trashed":{"$exists":false}})
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("grain_policy.check_restore_policy"))?;
@@ -169,7 +206,7 @@ impl Repository {
                 return Err(exceeded());
             }
         }
-        let used = number_or_zero(account.user.get("storageUsage"))?;
+        let used = number_or_zero(user.get("storageUsage"))?;
         if used != 0.0 && used >= quota.storage * if resuming { 1.2 } else { 1.0 } {
             return Err(exceeded());
         }

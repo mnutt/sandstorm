@@ -31,7 +31,6 @@ pub struct Services {
     pub legacy: gateway_router::Client,
     pub backend: crate::backend::SessionBackend,
     pub supervisor: crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
-    pub observer: std::rc::Weak<crate::app_router::Observer>,
 }
 impl Services {
     async fn authorize(&self) -> capnp::Result<()> {
@@ -217,7 +216,7 @@ impl identity::Server for Identity {
         let profile = self
             .services
             .repo
-            .identity_profile(&self.grant.account)
+            .identity_profile(&self.grant)
             .await
             .map_err(error)?;
         self.services.authorize().await?;

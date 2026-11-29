@@ -1650,10 +1650,11 @@ class ChildTokenMembranePolicy final: public capnp::MembranePolicy, public kj::R
 public:
   ChildTokenMembranePolicy(kj::Own<RequirementsMembranePolicy> policy,
                            capnp::Data::Reader token,
-                           SandstormCore::Client sandstormCore)
+                           SandstormCore::Client sandstormCore,
+                           kj::Maybe<ClaimPersistence::Client> claimPersistence)
       : policy(kj::mv(policy)),
         token(kj::heapArray<const byte>(token)),
-        sandstormCore(kj::mv(sandstormCore)) {}
+        sandstormCore(kj::mv(sandstormCore)), claimPersistence(kj::mv(claimPersistence)) {}
 
   bool shouldResolveBeforeRedirecting() override {
     return true;
@@ -1666,22 +1667,26 @@ public:
 
     kj::Promise<void> save(SaveContext context) override {
       // Save by creating a child token.
-      auto owner = context.getParams().getSealFor();
+      auto save = [&](auto req) {
+        req.setOwner(context.getParams().getSealFor());
+        req.adoptRequirements(membrane->policy->collectRequirements(
+            capnp::Orphanage::getForMessageContaining(req.getOwner())));
+        return req.send().then([context](auto args) mutable {
+          context.getResults().setSturdyRef(args.getToken());
+        });
+      };
+      KJ_IF_MAYBE(claim, membrane->claimPersistence) {
+        return save(claim->saveRequest());
+      }
       auto req = membrane->sandstormCore.makeChildTokenRequest();
       req.setParent(membrane->token);
-      req.setOwner(owner);
-      req.adoptRequirements(membrane->policy->collectRequirements(
-          capnp::Orphanage::getForMessageContaining(
-              SandstormCore::MakeChildTokenParams::Builder(req))));
-      return req.send().then([context](auto args) mutable -> void {
-        context.getResults().setSturdyRef(args.getToken());
-      });
+      return save(kj::mv(req));
     }
 
     kj::Promise<void> addRequirements(AddRequirementsContext context) override {
-      auto child = kj::heap<ChildTokenMembranePolicy>(
+      auto child = kj::refcounted<ChildTokenMembranePolicy>(
           membrane->policy->addRequirements(context.getParams()),
-          membrane->token, membrane->sandstormCore);
+          membrane->token, membrane->sandstormCore, membrane->claimPersistence);
       context.releaseParams();
       auto results = context.getResults();
       results.setCap(capnp::membrane(cap, kj::mv(child)).castAs<SystemPersistent>());
@@ -1701,6 +1706,11 @@ public:
           kj::heap<SaveHandler>(kj::mv(target), kj::addRef(*this)));
     }
 
+    if (claimPersistence != nullptr) {
+      // Only saving this object uses its claim template. Calls to app methods
+      // (and all capabilities in their parameters and results) use the normal membrane.
+      return capnp::membrane(kj::mv(target), kj::addRef(*policy));
+    }
     return policy->inboundCall(interfaceId, methodId, kj::mv(target));
   }
   kj::Maybe<capnp::Capability::Client> outboundCall(
@@ -1714,6 +1724,8 @@ public:
     return policy->onRevoked();
   }
   MembranePolicy& rootPolicy() override {
+    // Keep a claimed reference sealed even when it returns to its provider grain.
+    if (claimPersistence != nullptr) return *this;
     return policy->rootPolicy();
   }
 
@@ -1722,26 +1734,20 @@ public:
     return policy->importExternal(kj::mv(external));
   }
   capnp::Capability::Client exportInternal(capnp::Capability::Client internal) override {
+    // membrane() also calls exportInternal when wrapping the initial capability
+    // and when its promise resolves. Preserve the save handler in both cases.
+    if (claimPersistence != nullptr) {
+      return MembranePolicy::exportInternal(kj::mv(internal));
+    }
     // Revert to regular policy.
     return policy->exportInternal(kj::mv(internal));
-  }
-
-  capnp::Capability::Client importInternal(capnp::Capability::Client internal,
-      capnp::MembranePolicy& exportPolicy, capnp::MembranePolicy& importPolicy) override {
-    // Only be called on root policy.
-    KJ_UNREACHABLE;
-  }
-
-  capnp::Capability::Client exportExternal(capnp::Capability::Client external,
-      capnp::MembranePolicy& importPolicy, capnp::MembranePolicy& exportPolicy) override {
-    // Only be called on root policy.
-    KJ_UNREACHABLE;
   }
 
 private:
   kj::Own<RequirementsMembranePolicy> policy;
   kj::Array<const byte> token;
   SandstormCore::Client sandstormCore;
+  kj::Maybe<ClaimPersistence::Client> claimPersistence;
 };
 
 class IncomingSaveHandler final: public SystemPersistent::Server {
@@ -2180,8 +2186,10 @@ public:
         req.setObjectId(objectId.getAppRef());
         auto cap = req.send().getCap();
 
+        kj::Maybe<ClaimPersistence::Client> persistence;
+        if (params.hasClaimPersistence()) persistence = params.getClaimPersistence();
         auto policy = kj::refcounted<ChildTokenMembranePolicy>(
-            kj::addRef(*rootMembranePolicy), params.getParentToken(), sandstormCore);
+            kj::addRef(*rootMembranePolicy), params.getParentToken(), sandstormCore, kj::mv(persistence));
 
         context.getResults().setCap(capnp::membrane(kj::mv(cap), kj::mv(policy)));
         return kj::READY_NOW;
