@@ -22,6 +22,7 @@ use std::{ops::Deref, rc::Rc, sync::Arc};
 
 mod email;
 mod powerbox;
+mod view;
 
 pub struct Services {
     pub repo: Arc<Repository>,

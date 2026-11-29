@@ -136,3 +136,189 @@ impl Repository {
         Ok(())
     }
 }
+
+impl Repository {
+    async fn check_claimed_view(
+        &self,
+        tx: &mut ClientSession,
+        template: &Document,
+    ) -> Result<Document, Error> {
+        // The requester leaf is disposable after claim. Validate the captured leaf
+        // and its live ancestors as a token vertex on every subsequent operation.
+        let mut leaf = template.clone();
+        leaf.insert("objectType", "missing");
+        leaf.insert("owner", doc! {"frontend":Bson::Null});
+        Box::pin(self.authorized_view_chain(tx, "", leaf, |_| {}))
+            .await?
+            .map(|(grain, _, _)| grain)
+            .ok_or(Error::GrainUnavailable)
+    }
+
+    pub(crate) async fn claimed_view_info(
+        &self,
+        template: &Document,
+    ) -> Result<(Document, String), Error> {
+        let mut tx = self.gateway_snapshot().await?;
+        let target = self.check_claimed_view(&mut tx, template).await?;
+        let grain = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(doc! {"_id":target.get("_id")})
+            .projection(doc! {"appId":1,"cachedViewInfo":1})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("powerbox.view_info"))?
+            .ok_or(Error::GrainUnavailable)?;
+        let mut info = grain
+            .get_document("cachedViewInfo")
+            .cloned()
+            .unwrap_or_default();
+        let width = info.get_array("permissions").map_or(0, Vec::len);
+        if width > 0 {
+            use super::super::shared_links::{granted_bits, Principal};
+            let source = if let Ok(parent) = template.get_str("parentToken") {
+                Principal::Token(parent.into())
+            } else {
+                Principal::Account(
+                    template
+                        .get_str("accountId")
+                        .map_err(|_| Error::GrainUnavailable)?
+                        .into(),
+                )
+            };
+            let mut until = i64::MAX;
+            let inherited = self
+                .effective_permissions(
+                    &mut tx,
+                    target.get_str("_id").map_err(|_| Error::GrainUnavailable)?,
+                    source,
+                    width,
+                    &mut until,
+                )
+                .await?;
+            let bits = inherited
+                .iter()
+                .enumerate()
+                .filter_map(|(i, bit)| bit.then_some(i))
+                .collect();
+            let roles = info
+                .get_array("roles")
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let allowed = granted_bits(template.get("roleAssignment"), roles, &bits)
+                .ok_or(Error::GrainUnavailable)?;
+            let cached = info.get_array("deniedPermissions").ok();
+            let denied: Vec<bool> = (0..width)
+                .map(|i| {
+                    !allowed.contains(&i)
+                        || cached.and_then(|v| v.get(i)).and_then(Bson::as_bool) == Some(true)
+                })
+                .collect();
+            info.insert("deniedPermissions", denied);
+        }
+        let mut package = Document::new();
+        for (collection, filter) in [
+            ("packages", doc! {"_id":target.get("packageId")}),
+            ("devPackages", doc! {"appId":grain.get("appId")}),
+        ] {
+            if let Some(row) = self
+                .db
+                .collection::<Document>(collection)
+                .find_one(filter)
+                .projection(doc! {"manifest.appTitle":1,"manifest.metadata.icons.grain.assetId":1})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("powerbox.view_package"))?
+            {
+                package = row;
+                break;
+            }
+        }
+        if !info.contains_key("appTitle") {
+            if let Some(title) = at(&package, "manifest.appTitle") {
+                info.insert("appTitle", title);
+            }
+        }
+        info.remove("grainIcon");
+        let icon =
+            match at(&package, "manifest.metadata.icons.grain.assetId").and_then(Bson::as_str) {
+                Some(asset) => format!(
+                    "{}/{}",
+                    self.static_prefix,
+                    super::super::presentation::encode(asset)
+                ),
+                None => format!(
+                    "{}/identicon/{}?s=24",
+                    self.static_prefix,
+                    super::super::presentation::app_icon_hash(&string(&grain, "appId"))
+                ),
+            };
+        Ok((info, icon))
+    }
+
+    pub(crate) async fn save_claimed_view(
+        &self,
+        template: &Document,
+        seal: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        let capnp::dynamic_value::Reader::Struct(value) = seal.into() else {
+            unreachable!()
+        };
+        let owner = super::super::package_manifest::structure(value)
+            .map_err(|_| Error::Invalid("Invalid capability owner."))?;
+        if owner.len() != 1 {
+            return Err(Error::Invalid("Invalid capability owner."));
+        }
+        let secret = super::super::new_sturdy_ref()?;
+        writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("powerbox.save_view"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("powerbox.save_view_begin"))?;
+            let grain = self.check_claimed_view(&mut tx, template).await?;
+            let owner = if let Ok(user) = owner.get_document("user") {
+                // Serialize identity assignment with other user-owned sharing writes.
+                self.db
+                    .collection::<Document>("grains")
+                    .update_one(
+                        doc! {"_id":grain.get("_id")},
+                        doc! {"$inc":{"rustSharingRevision":1}},
+                    )
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("powerbox.view_owner_lock"))?;
+                let account = user
+                    .get_str("accountId")
+                    .map_err(|_| Error::GrainUnavailable)?;
+                let user_doc = self
+                    .db
+                    .collection::<Document>("users")
+                    .find_one(doc! {"_id":account})
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("powerbox.view_owner"))?
+                    .ok_or(Error::GrainUnavailable)?;
+                self.view_user_owner(&mut tx, &grain, &user_doc, &string(user, "title"))
+                    .await?
+            } else {
+                owner.clone()
+            };
+            let mut token = template.clone();
+            token.extend(doc! {"_id":token_hash(&secret),"created":DateTime::now(),"owner":owner});
+            self.db
+                .collection::<Document>("apiTokens")
+                .insert_one(token)
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("powerbox.save_view_insert"))?;
+            writes::commit_once_more_if_unknown(&mut tx).await
+        })
+        .await?;
+        Ok(secret)
+    }
+}

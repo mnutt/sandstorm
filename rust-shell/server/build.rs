@@ -13,6 +13,7 @@ fn main() {
         "identity",
         "identity-impl",
         "powerbox",
+        "persistentuiview",
         "payments",
         "ip",
         "api-session",

@@ -162,18 +162,25 @@ impl Repository {
     }
 }
 
-fn identicon(app_id: &str, size: f64) -> String {
-    // Same mirrored 5x5 pattern and hue mapping as sandstorm-identicons.
+pub(super) fn app_icon_hash(app_id: &str) -> String {
     let alphabet = "0123456789acdefghjkmnpqrstuvwxyz";
-    let digits: Vec<usize> = (0..32)
+    (0..32)
         .map(|i| {
-            app_id
+            let digit = app_id
                 .as_bytes()
                 .get(i)
                 .and_then(|b| alphabet.find(*b as char))
                 .unwrap_or(0)
-                % 16
+                % 16;
+            char::from_digit(digit as u32, 16).unwrap()
         })
+        .collect()
+}
+
+fn identicon(app_id: &str, size: f64) -> String {
+    let digits: Vec<_> = app_icon_hash(app_id)
+        .chars()
+        .map(|c| c.to_digit(16).unwrap() as usize)
         .collect();
     render_identicon(&digits, size)
 }

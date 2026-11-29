@@ -262,9 +262,11 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view") {
       auto req = api.saveRequest();
-      if (path == "save-email-proof") {
+      if (path == "save-view") {
+        req.setCap(claimedView);
+      } else if (path == "save-email-proof") {
         req.setCap(emailProof);
       } else if (path == "save-claimed-object") {
         req.setCap(claimedObject);
@@ -326,6 +328,26 @@ public:
         auto content = context.getResults().initContent();
         content.setMimeType("application/octet-stream");
         content.getBody().setBytes(buffer.getArray());
+      });
+    } else if (path == "accept-view" || path == "held-view") {
+      if (path == "accept-view") {
+        auto req = sessionContext.claimRequestRequest();
+        req.setRequestToken(kj::str(params.getContent().getContent().asChars()));
+        claimedView = req.send().getCap().castAs<sandstorm::UiView>();
+      }
+      return claimedView.getViewInfoRequest().send().then([context](auto info) mutable {
+        KJ_REQUIRE(info.getPermissions()[0].getName() == "edit");
+        auto tag = info.getMatchRequests()[0].getTags()[0];
+        KJ_REQUIRE(tag.getId() == capnp::typeId<TestPowerboxCap>());
+        KJ_REQUIRE(tag.getValue().template getAs<TestPowerboxCap::PowerboxTag>().getS() == "foo");
+        KJ_REQUIRE(info.getAppTitle().getDefaultText() == "Sandstorm Test App");
+        bool denied = info.getDeniedPermissions()[0];
+        return info.getGrainIcon().getUrlRequest().send().then([context, denied](auto icon) mutable {
+          KJ_REQUIRE(icon.getHostPath().size() > 0);
+          auto content = context.getResults().initContent();
+          content.setMimeType("text/plain");
+          content.getBody().setBytes(kj::StringPtr(denied ? "restricted" : "full").asBytes());
+        });
       });
     } else if (path == "read-verifier") {
       return verifier.getIdRequest().send().then([context](auto response) mutable {
@@ -417,6 +439,7 @@ private:
   kj::String visitor;
   sandstorm::Identity::Client identity;
   TestPowerboxCap::Client claimedObject = nullptr;
+  sandstorm::UiView::Client claimedView = nullptr;
   sandstorm::Identity::Client claimedIdentity = nullptr;
   sandstorm::SessionContext::Client sessionContext;
   VerifiedEmail::Client emailProof = nullptr;

@@ -1976,6 +1976,7 @@ async function hostedPowerbox(directory, page, grainId) {
       await requester.locator('#do-powerbox-request').evaluate((_, rpcId) => {
         function receive(event) {
           if (event.source === window.parent && event.data?.rpcId === rpcId && event.data.token) {
+            window.claimedViewToken = event.data.token;
             document.body.dataset.viewReceived = rpcId;
             window.removeEventListener('message', receive);
           }
@@ -1992,6 +1993,18 @@ async function hostedPowerbox(directory, page, grainId) {
         await chooser.getByRole('button', {name:'Connect using link'}).click();
       }
       await expect(requester.locator('body')).toHaveAttribute('data-view-received',mode);
+      const token = await requester.locator('body').evaluate(() => window.claimedViewToken);
+      assert.equal(await identityCall('/accept-view', token), mode === 'webkey' ? 'restricted' : 'full');
+      const saved = await identityCall('/save-view', '');
+      const savedId = createHash('sha256').update(saved).digest('base64');
+      const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(savedId)}})`);
+      assert.equal(row.owner.grain.grainId, grainId);
+      if (mode === 'webkey') {
+        assert.equal(row.parentToken, hash);
+        await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(hash)}},{$set:{revoked:true}})`);
+        assert.ok((await postIdentity('/held-view', '')).status() >= 400);
+        assert.ok((await postIdentity('/save-view', '')).status() >= 400);
+      }
     }
     assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({parentToken:${JSON.stringify(hash)},"owner.clientPowerboxRequest.grainId":${JSON.stringify(grainId)}})`), 1);
   } finally {

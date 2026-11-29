@@ -6608,15 +6608,10 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     let requirement =
         doc! {"permissionsHeld":{"grainId":"owned","accountId":"alice","permissions":[]}};
     let claim = || repo.claim_powerbox(lease, "owned", child_key, &requirement);
-    let Claim::Platform { snapshot, .. } = Box::pin(claim()).await.unwrap() else {
-        panic!("expected restricted grain view");
+    let Claim::View { template } = Box::pin(claim()).await.unwrap() else {
+        panic!("expected native restricted grain view");
     };
-    let snapshot: Document = mongodb::bson::deserialize_from_slice(&snapshot).unwrap();
-    assert_eq!(
-        snapshot.get_document("target").unwrap(),
-        &doc! {"grainId":"owned"}
-    );
-    let template = snapshot.get_document("template").unwrap();
+    assert_eq!(template.get_str("grainId").unwrap(), "owned");
     assert_eq!(template.get_str("parentToken").unwrap(), parent);
     assert_eq!(
         template.get_document("roleAssignment").unwrap(),
@@ -6643,10 +6638,37 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         0
     );
     repo.discard_powerbox_grant(lease, child_key).await.unwrap();
+    let mut message = capnp::message::Builder::new_default();
+    let mut seal =
+        message.init_root::<crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Builder>();
+    let mut user = seal.reborrow().init_user();
+    user.set_account_id("alice");
+    user.set_title("My saved view");
+    user.set_identity_id("untrusted");
+    let saved = Box::pin(repo.save_claimed_view(&template, seal.reborrow_as_reader()))
+        .await
+        .unwrap();
+    let saved_id = token_hash(&saved);
+    let saved = tokens
+        .find_one(doc! {"_id":&saved_id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.get_str("parentToken").unwrap(), parent);
+    assert_eq!(
+        presentation::at(&saved, "owner.user.title").and_then(Bson::as_str),
+        Some("My saved view")
+    );
+    assert_eq!(
+        presentation::at(&saved, "owner.user.identityId").and_then(Bson::as_str),
+        Some("ab".repeat(32).as_str())
+    );
+    tokens.delete_one(doc! {"_id":saved_id}).await.unwrap();
     tokens
         .update_one(doc! {"_id":&root}, doc! {"$set":{"revoked":true}})
         .await
         .unwrap();
+    assert!(Box::pin(repo.claimed_view_info(&template)).await.is_err());
     assert!(Box::pin(redeem()).await.is_err());
     tokens
         .update_one(doc! {"_id":&root}, doc! {"$unset":{"revoked":""}})
