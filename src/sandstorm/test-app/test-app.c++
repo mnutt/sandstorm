@@ -260,11 +260,19 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "accept") {
+    } else if (path == "accept" || path == "accept-identity") {
       // Accept capability from powerbox request. Call read() and return the text.
       auto req = sessionContext.claimRequestRequest();
       req.setRequestToken(
           kj::str(context.getParams().getContent().getContent().asChars()));
+      if (path == "accept-identity") {
+        return req.send().getCap().castAs<Identity>().getProfileRequest().send()
+            .then([context](auto response) mutable {
+          auto content = context.getResults().initContent();
+          content.setMimeType("text/plain");
+          content.getBody().setBytes(response.getProfile().getDisplayName().getDefaultText().asBytes());
+        });
+      }
       return req.send().getCap().castAs<TestPowerboxCap>().readRequest().send()
           .then([context](auto response) mutable -> void {
         auto httpResponse = context.getResults().initContent();

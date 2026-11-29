@@ -34,7 +34,7 @@ impl RequestSlot {
         Ok(())
     }
 }
-enum ViewChoice {
+enum GrantChoice {
     Candidate { target: String, role: String },
     Webkey(String),
 }
@@ -51,7 +51,7 @@ pub(crate) struct Request {
     requesters: Vec<String>,
     hosted: HashMap<String, String>,
     provider: Rc<tokio::sync::Mutex<Option<Rc<HostedProvider>>>>,
-    pending_view: Rc<tokio::sync::Mutex<Option<String>>>,
+    pending_grant: Rc<tokio::sync::Mutex<Option<String>>>,
     selection_reserved: Cell<bool>,
     expires: tokio::time::Instant,
     canceled: Rc<Cell<bool>>,
@@ -99,7 +99,7 @@ impl Request {
             requesters,
             hosted: Default::default(),
             provider: Default::default(),
-            pending_view: Default::default(),
+            pending_grant: Default::default(),
             selection_reserved: Cell::new(false),
             canceled: Default::default(),
             views: Default::default(),
@@ -206,26 +206,22 @@ impl Request {
                     .views
                     .get(text(&data, "key"))
                     .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?;
-                ViewChoice::Candidate {
+                GrantChoice::Candidate {
                     target: target.clone(),
                     role: text(&data, "role").to_owned(),
                 }
             } else {
-                ViewChoice::Webkey(text(&data, "url").to_owned())
+                GrantChoice::Webkey(text(&data, "url").to_owned())
             };
             let request = self.clone();
-            if let Some(result) =
-                tokio::task::spawn_local(async move { request.issue_view(choice).await })
-                    .await
-                    .map_err(|_| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Grain selection stopped.".into(),
-                        )
-                    })??
-            {
-                return Ok(result);
-            }
+            return tokio::task::spawn_local(async move { request.issue_grant(choice).await })
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Capability selection stopped.".into(),
+                    )
+                })?;
         }
         self.registry_state().await?;
         let selected = self.call("select", data).await?;
@@ -235,42 +231,40 @@ impl Request {
         Ok(selected)
     }
 
-    async fn issue_view(
+    async fn issue_grant(
         &self,
-        choice: ViewChoice,
-    ) -> Result<Option<Value>, crate::application_error::Error> {
-        let mut pending = self.pending_view.lock().await;
+        choice: GrantChoice,
+    ) -> Result<Value, crate::application_error::Error> {
+        let mut pending = self.pending_grant.lock().await;
         self.check_live()?;
         let session = self.grain.session();
-        let repo = session.repository.as_ref().expect("native view repository");
-        let token = nonce().map_err(|_| {
+        let repo = session
+            .repository
+            .as_ref()
+            .expect("native grant repository");
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|_| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Cannot create grant".into(),
             )
         })?;
+        let token = URL_SAFE_NO_PAD.encode(key);
         *pending = Some(token.clone());
         let descriptor = match choice {
-            ViewChoice::Candidate { target, role } => {
+            GrantChoice::Candidate { target, role } => {
                 repo.issue_powerbox_view(&session.token, &self.requesters, &target, &role, &token)
                     .await?
             }
-            ViewChoice::Webkey(link) => {
-                if !repo
-                    .redeem_view_webkey(&session.token, &self.requesters, &link, &token)
-                    .await?
-                {
-                    *pending = None;
-                    self.check_live()?;
-                    return Ok(None);
-                }
+            GrantChoice::Webkey(link) => {
+                repo.redeem_powerbox_webkey(&session.token, &self.requesters, &link, &token)
+                    .await?;
                 String::new()
             }
         };
         self.check_live()?;
-        Ok(Some(
-            json!({"status":"complete","token":token,"descriptor":descriptor}),
-        ))
+        Ok(json!({"status":"complete","token":token,"descriptor":descriptor}))
     }
 
     async fn open_hosted(
@@ -340,14 +334,14 @@ impl Request {
         let path = self.path.clone();
         let registry_started = self.registry_started.get();
         let provider = self.provider.clone();
-        let pending_view = self.pending_view.clone();
+        let pending_grant = self.pending_grant.clone();
         let requester = self.requesters.last().expect("requester lease").clone();
         async move {
             // Wait for any in-flight issuance before acknowledging cancellation.
             if let Some(repo) = &grain.session().repository {
-                let mut pending = pending_view.lock().await;
+                let mut pending = pending_grant.lock().await;
                 if let Some(token) = pending.as_ref() {
-                    repo.discard_powerbox_view(&requester, token).await?;
+                    repo.discard_powerbox_grant(&requester, token).await?;
                     *pending = None;
                 }
             }
@@ -501,7 +495,7 @@ impl powerbox_request::Server for Request {
                 if matches!(mode, "view" | "webkey")
                     && self.grain.session().repository.is_some() =>
             {
-                let mut pending = self.pending_view.lock().await;
+                let mut pending = self.pending_grant.lock().await;
                 if let Err(error) = self.check_live() {
                     return crate::workflow::failure(
                         error,

@@ -121,7 +121,7 @@ impl Repository {
         .await
     }
 
-    pub(crate) async fn discard_powerbox_view(
+    pub(crate) async fn discard_powerbox_grant(
         &self,
         session: &str,
         token: &str,

@@ -1,5 +1,4 @@
-//! Delegate bearer UiViews by parent ID. Object and frontend capabilities
-//! still use the platform's restore/save implementation.
+//! Redeem a local bearer capability by creating a child sealed to the requester.
 use super::*;
 use reqwest::Url;
 
@@ -42,32 +41,52 @@ fn api_token(link: &str, wildcard: &str) -> Result<String, Error> {
     Ok(token.to_owned())
 }
 
+// Match persistent.js so claimRequest can decrypt the source token, including
+// keys for further ancestors and credentials encrypted inside a frontendRef.
+fn parent_key(child: &str, source: &str) -> Result<Bson, Error> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use chacha20::{cipher::StreamCipher, ChaCha20Legacy, KeyIvInit};
+    let key: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(child)
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .ok_or(Error::Unavailable)?;
+    let mut bytes = source.as_bytes().to_vec();
+    bytes.resize(bytes.len().max(32), 0);
+    ChaCha20Legacy::new(&key.into(), &Default::default()).apply_keystream(&mut bytes);
+    Ok(Bson::Binary(mongodb::bson::Binary {
+        subtype: mongodb::bson::spec::BinarySubtype::Generic,
+        bytes,
+    }))
+}
+
 impl Repository {
-    /// False selects the existing platform path exclusively for opaque capabilities.
-    pub(crate) async fn redeem_view_webkey(
+    pub(crate) async fn redeem_powerbox_webkey(
         &self,
         login: &str,
         chain: &[String],
         link: &str,
         child: &str,
-    ) -> Result<bool, Error> {
-        let parent = token_hash(&api_token(link, &self.wildcard)?);
+    ) -> Result<(), Error> {
+        let source = api_token(link, &self.wildcard)?;
+        let parent = token_hash(&source);
         writes::retry_aborted(|| async {
             let mut write = self.begin_write(login).await?;
             let (tx, account) = write.parts();
             let outcome = async {
                 let row = self.sharing_token(tx, &parent).await?;
-                if !row.contains_key("accountId")
-                    || row.get_str("objectType").ok() != Some("missing")
-                    || row.contains_key("frontendRef")
-                {
-                    return Ok(false);
-                }
                 let owner = self.powerbox_request_owner(tx, login, chain, &account.account_id).await?;
-                let account = row.get_str("accountId").map_err(|_| Error::SharedLinkUnavailable)?.to_owned();
+                let mut grant = doc! {"_id":token_hash(child),"parentToken":&parent,"created":DateTime::now(),"owner":owner};
                 let mut first_uses = Vec::new();
-                let (_,grain,_) = Box::pin(self.authorize_bearer_view(tx, &parent, row, |id| first_uses.push(id.to_owned())))
-                    .await?.ok_or(Error::SharedLinkUnavailable)?;
+                if row.contains_key("accountId") {
+                    let account = row.get_str("accountId").map_err(|_| Error::SharedLinkUnavailable)?.to_owned();
+                    let (_, grain, _) = Box::pin(self.authorize_bearer_view(tx, &parent, row, |id| first_uses.push(id.to_owned())))
+                        .await?.ok_or(Error::SharedLinkUnavailable)?;
+                    grant.extend(doc! {"grainId":grain,"accountId":account,"roleAssignment":{"allAccess":Bson::Null}});
+                } else {
+                    Box::pin(self.authorize_object_webkey(tx,row,&mut first_uses)).await?;
+                    grant.insert("parentTokenKey",parent_key(child,&source)?);
+                }
                 let tokens = self.db.collection::<Document>("apiTokens");
                 if !first_uses.is_empty() {
                     let count = first_uses.len() as u64;
@@ -75,17 +94,10 @@ impl Repository {
                         doc! {"$unset":{"expiresIfUnused":""}}).session(&mut *tx).await.map_err(storage_error("powerbox.use_link"))?;
                     if changed.matched_count != count { return Err(Error::SharedLinkUnavailable); }
                 }
-                // A UiView chain has no encrypted capability payload. Its parent
-                // ID is sufficient for restoration and keeps revocation transitive.
-                tokens.insert_one(doc! {"_id":token_hash(child),"grainId":grain,"accountId":account,
-                    "parentToken":&parent,"roleAssignment":{"allAccess":Bson::Null},"created":DateTime::now(),"owner":owner
-                }).session(&mut *tx).await.map_err(storage_error("powerbox.delegate_view"))?;
-                Ok(true)
+                tokens.insert_one(grant).session(&mut *tx).await.map_err(storage_error("powerbox.delegate_webkey"))?;
+                Ok(())
             }.await;
-            match outcome {
-                Ok(false) => write.abort(Ok(false)).await,
-                other => write.finish(other).await,
-            }
+            write.finish(outcome).await
         }).await
     }
 }
