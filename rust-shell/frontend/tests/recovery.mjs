@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {randomBytes, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
+import {randomBytes, createCipheriv, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
@@ -2115,6 +2115,48 @@ async function hostedPowerbox(directory, page, grainId) {
       const denied = await postIdentity('/restore-session-identity', savedIdentity);
       assert.ok(denied.status() >= 400);
     }
+  }
+
+  const httpSource = randomBytes(32).toString('base64url');
+  const bearer = randomBytes(24).toString('hex');
+  const cipher = createCipheriv('chacha20', Buffer.from(httpSource, 'base64url'), Buffer.alloc(16));
+  const encrypted = Buffer.concat([cipher.update(bearer), cipher.final()]).toString('base64');
+  let received = 0;
+  const http = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const ok = req.method === 'POST' && req.url === '/api/echo'
+      && req.headers.authorization === 'Bearer ' + bearer && Buffer.concat(chunks).toString() === 'Powerbox HTTP';
+    ++received;
+    res.writeHead(ok ? 200 : 400, {'Content-Type':'text/plain'});
+    res.end(ok ? 'authenticated echo' : 'unexpected request');
+  });
+  await new Promise(resolve => http.listen(0,'127.0.0.1',resolve));
+  try {
+    await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},[{$set:{originalPowerboxPolicy:'$value',value:'127.0.0.2/32'}}],{upsert:true});
+      db.apiTokens.insertOne({_id:${JSON.stringify(idOf(httpSource))},owner:{webkey:null},frontendRef:{http:{
+        url:'http://127.0.0.1:${http.address().port}/api',auth:{bearer:BinData(0,${JSON.stringify(encrypted)})}}}})`);
+    await checkGrant(httpSource, '/accept-http', 'authenticated echo');
+    process.kill(meteor, 'SIGSTOP');
+    let saved;
+    try {
+      saved = await identityCall('/save-http', '');
+      await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:'127.0.0.0/8'}})`);
+      assert.ok((await postIdentity('/held-http', '')).status() >= 400);
+      assert.equal(received, 1);
+    } finally {
+      process.kill(meteor, 'SIGCONT');
+    }
+    await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:'127.0.0.2/32'}})`);
+    assert.equal(await identityCall('/restore-http', saved), 'authenticated echo');
+    await checkGrant(httpSource, '/accept-http', 'authenticated echo');
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(httpSource))}},{$set:{revoked:true}})`);
+    assert.ok((await postIdentity('/held-http', '')).status() >= 400);
+    assert.ok((await postIdentity('/save-http', '')).status() >= 400);
+    assert.equal(received, 3);
+  } finally {
+    await new Promise(resolve => http.close(resolve));
+    await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},[{$set:{value:'$originalPowerboxPolicy'}},{$unset:'originalPowerboxPolicy'}])`);
   }
 
   const expectedText = 'Hosted Powerbox capability round trip';

@@ -6724,6 +6724,17 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             assert!(!grant.template.contains_key("parentTokenKey"));
             continue;
         }
+        if reference.contains_key("http") {
+            let Claim::Http(grant) = claim else {
+                panic!("expected native HTTP driver")
+            };
+            assert_eq!(grant.url, "https://example.test");
+            assert_eq!(
+                grant.template.get_str("parentTokenKey").unwrap(),
+                "powerbox-webkey-parent"
+            );
+            continue;
+        }
         if reference.contains_key("emailVerifier") {
             let Claim::EmailVerifier {
                 template,

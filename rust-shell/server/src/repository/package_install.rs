@@ -134,7 +134,7 @@ impl Repository {
             }
         }
     }
-    pub async fn package_ip_blacklist(&self) -> Result<String, Error> {
+    pub async fn ip_blacklist(&self) -> Result<String, Error> {
         Ok(self
             .find("settings", doc! {"_id":"ipBlacklist"})
             .await?

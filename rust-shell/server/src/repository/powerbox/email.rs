@@ -2,11 +2,6 @@
 use super::*;
 
 impl Repository {
-    pub(crate) async fn check_verifier(&self, template: &Document) -> Result<(), Error> {
-        let mut snapshot = self.gateway_snapshot().await?;
-        self.check_grant_conditions(&mut snapshot, template).await
-    }
-
     pub(crate) async fn verify_email_proof(
         &self,
         verifier: &Document,

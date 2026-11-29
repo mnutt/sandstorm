@@ -18,6 +18,7 @@ mod notification;
 mod oauth;
 mod observation;
 mod oidc;
+mod outbound_http;
 mod package_install;
 mod picture;
 mod powerbox;

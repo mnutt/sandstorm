@@ -21,6 +21,7 @@ use capnp::{
 use std::{ops::Deref, rc::Rc, sync::Arc};
 
 mod email;
+mod http;
 mod powerbox;
 mod view;
 

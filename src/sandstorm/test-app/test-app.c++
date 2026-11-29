@@ -262,9 +262,11 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view" || path == "save-http") {
       auto req = api.saveRequest();
-      if (path == "save-view") {
+      if (path == "save-http") {
+        req.setCap(claimedHttp);
+      } else if (path == "save-view") {
         req.setCap(claimedView);
       } else if (path == "save-email-proof") {
         req.setCap(emailProof);
@@ -328,6 +330,26 @@ public:
         auto content = context.getResults().initContent();
         content.setMimeType("application/octet-stream");
         content.getBody().setBytes(buffer.getArray());
+      });
+    } else if (path == "accept-http" || path == "held-http" || path == "restore-http") {
+      if (path == "accept-http") {
+        auto req = sessionContext.claimRequestRequest();
+        req.setRequestToken(kj::str(params.getContent().getContent().asChars()));
+        claimedHttp = req.send().getCap().castAs<WebSession>();
+      } else if (path == "restore-http") {
+        auto req = api.restoreRequest();
+        req.setToken(params.getContent().getContent());
+        claimedHttp = req.send().getCap().castAs<WebSession>();
+      }
+      auto req = claimedHttp.postRequest();
+      req.setPath("echo");
+      auto body = req.initContent();
+      body.setMimeType("text/plain");
+      body.setContent(kj::StringPtr("Powerbox HTTP").asBytes());
+      return req.send().then([context](auto result) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(result.getContent().getBody().getBytes());
       });
     } else if (path == "accept-view" || path == "held-view") {
       if (path == "accept-view") {
@@ -439,6 +461,7 @@ private:
   kj::String visitor;
   sandstorm::Identity::Client identity;
   TestPowerboxCap::Client claimedObject = nullptr;
+  sandstorm::WebSession::Client claimedHttp = nullptr;
   sandstorm::UiView::Client claimedView = nullptr;
   sandstorm::Identity::Client claimedIdentity = nullptr;
   sandstorm::SessionContext::Client sessionContext;

@@ -17,6 +17,7 @@ fn main() {
         "payments",
         "ip",
         "api-session",
+        "api-session-impl",
         "web-session",
         "util",
     ];
