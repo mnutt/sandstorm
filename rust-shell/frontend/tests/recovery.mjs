@@ -1935,10 +1935,13 @@ async function hostedPowerbox(directory, page, grainId) {
   }
   await expect(requester.locator('#do-powerbox-request-multi-descriptor')).toBeVisible();
   const meteor = await isolatedProcess(directory);
-  const appOrigin = new URL(await page.locator('.frame-stage iframe').getAttribute('src')).origin;
+  const postIdentity = async (path, data) => {
+    const appOrigin = new URL(await page.locator('.frame-stage iframe').getAttribute('src')).origin;
+    return page.request.post(appOrigin + path, {data, timeout:10000});
+  };
   const identityCall = async (path, data) => {
-    const response = await page.request.post(appOrigin + path, {data, timeout:10000});
-    assert.equal(response.status(), 200);
+    const response = await postIdentity(path, data);
+    assert.equal(response.status(), 200, response.ok() ? path : path + ": " + await response.text());
     return response.text();
   };
   let savedIdentity;
@@ -2024,7 +2027,7 @@ async function hostedPowerbox(directory, page, grainId) {
   await mongo(directory, `
     const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
     const saved = db.apiTokens.findOne({grainId:grain._id,"objectId.appRef":{$exists:true}});
-    db.users.insertOne({_id:"powerbox-contact",type:"account",profile:{name:"Powerbox Contact",handle:"contact"}});
+    db.users.insertOne({_id:"powerbox-contact",type:"account",profile:{name:"Powerbox Contact",handle:"contact",pronoun:"neutral",identicon:"ab".repeat(16)}});
     db.apiTokens.insertMany([
       {_id:${JSON.stringify(idOf(verifierSource))},frontendRef:{emailVerifier:{id:"dmVyaWZpZXI="}},owner:{webkey:null}},
       {_id:${JSON.stringify(idOf(objectSource))},grainId:grain._id,objectId:saved.objectId,owner:{webkey:null}},
@@ -2047,6 +2050,7 @@ async function hostedPowerbox(directory, page, grainId) {
         xhr.send(token);
       });
     },path);
+    let savedIdentity;
     process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
@@ -2057,15 +2061,27 @@ async function hostedPowerbox(directory, page, grainId) {
       await chooser.getByLabel('API capability link').fill('https://api.local.sandstorm.io:9443/#' + source);
       await chooser.getByRole('button',{name:'Connect using link'}).click();
       await expect(requester.locator('body')).toHaveAttribute('data-grant-ready','yes');
-      if (endpoint === '/accept-verifier') {
-        assert.equal(await readGrant(), 'claimed');
+      assert.equal(await readGrant(), endpoint === '/accept-verifier' ? 'claimed' : expected);
+      if (endpoint === '/accept-verifier' || endpoint === '/accept-identity') {
         const leaf = await button.evaluate(() => window.pendingGrant);
         await mongo(directory, `if (db.apiTokens.deleteOne({_id:${JSON.stringify(idOf(leaf))}}).deletedCount !== 1) throw new Error("Missing claimed grant")`);
-      } else {
-        assert.equal(await readGrant(), expected);
+      }
+      if (endpoint === '/accept-identity') {
+        savedIdentity = await identityCall('/save-claimed-identity', '');
+        const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(savedIdentity))}})`);
+        assert.equal(row.parentToken, idOf(source));
+        assert.equal(row.owner.grain.grainId, grainId);
+        const account = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+        assert.deepEqual(row.requirements, [{permissionsHeld:{accountId:account, grainId, permissions:[]}}]);
       }
     } finally {
       process.kill(meteor, 'SIGCONT');
+    }
+    if (savedIdentity) {
+      assert.equal(await identityCall('/restore-session-identity', savedIdentity), expected);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
+      const denied = await postIdentity('/restore-session-identity', savedIdentity);
+      assert.ok(denied.status() >= 400);
     }
     if (endpoint === '/accept-verifier') assert.equal(await readGrant('/read-verifier'), expected);
   }

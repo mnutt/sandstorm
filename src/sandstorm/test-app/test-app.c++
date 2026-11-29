@@ -261,9 +261,9 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity") {
       auto req = api.saveRequest();
-      req.setCap(identity);
+      req.setCap(path == "save-session-identity" ? identity : claimedIdentity);
       req.initLabel().setDefaultText("Session visitor");
       return req.send().then([context](auto result) mutable {
         auto content = context.getResults().initContent();
@@ -299,7 +299,8 @@ public:
         });
       }
       if (path == "accept-identity") {
-        return req.send().getCap().castAs<Identity>().getProfileRequest().send()
+        claimedIdentity = req.send().getCap().castAs<Identity>();
+        return claimedIdentity.getProfileRequest().send()
             .then([context](auto response) mutable {
           auto content = context.getResults().initContent();
           content.setMimeType("text/plain");
@@ -361,6 +362,7 @@ private:
   bool canEdit;
   kj::String visitor;
   sandstorm::Identity::Client identity;
+  sandstorm::Identity::Client claimedIdentity = nullptr;
   sandstorm::SessionContext::Client sessionContext;
   EmailVerifier::Client verifier = nullptr;
   sandstorm::SandstormApi<>::Client& api;

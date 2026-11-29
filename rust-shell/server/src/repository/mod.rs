@@ -15,6 +15,7 @@ mod restores;
 use crate::domain::BackupInfo;
 pub use assets::ImageKind;
 mod app_services;
+pub(crate) use app_services::IdentityGrant;
 mod powerbox;
 pub(crate) use powerbox::Claim;
 pub use powerbox::PowerboxDelivery;

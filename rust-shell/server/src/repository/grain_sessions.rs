@@ -448,14 +448,17 @@ fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
         .collect()
 }
 impl AppLaunch {
-    pub(super) fn session_identity_template(&self) -> Result<Document, Error> {
-        let account = self.account.as_ref().ok_or(Error::Unauthorized)?;
+    pub(crate) fn session_identity(&self) -> Option<super::IdentityGrant> {
+        let account = self.account.as_ref()?;
         let grain = &self.start.grain;
         let mut requirements = vec![doc! {"permissionsHeld":{"accountId":account,"grainId":grain}}];
         if let Principal::Token(id) = &self.principal {
             requirements.push(doc! {"permissionsHeld":{"tokenId":id,"grainId":grain}});
         }
-        Ok(doc! {"frontendRef":{"identity":account},"requirements":requirements})
+        Some(super::IdentityGrant {
+            account: account.clone(),
+            template: doc! {"frontendRef":{"identity":account},"requirements":requirements},
+        })
     }
     pub(crate) fn write_powerbox_requirement(
         &self,
