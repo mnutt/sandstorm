@@ -5,10 +5,37 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use std::{cell::Cell, collections::HashMap, future::Future, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    future::Future,
+    rc::{Rc, Weak},
+};
+use tokio::time::Instant;
 
+#[derive(Default)]
+pub(crate) struct RequestSlot(RefCell<Option<(Weak<Cell<bool>>, Instant)>>);
+impl RequestSlot {
+    fn reserve(
+        &self,
+        canceled: &Rc<Cell<bool>>,
+        expires: Instant,
+    ) -> Result<(), crate::application_error::Error> {
+        let mut slot = self.0.borrow_mut();
+        if slot.as_ref().is_some_and(|(previous, until)| {
+            *until > Instant::now() && previous.upgrade().is_some_and(|c| !c.get())
+        }) {
+            return Err((
+                StatusCode::CONFLICT,
+                "A Powerbox request is already open.".into(),
+            ));
+        }
+        *slot = Some((Rc::downgrade(canceled), expires));
+        Ok(())
+    }
+}
 struct HostedProvider {
-    key: String,
+    grain_id: String,
     session: String,
     attached: tokio::sync::OnceCell<()>,
 }
@@ -22,7 +49,13 @@ pub(crate) struct Request {
     provider: Rc<tokio::sync::Mutex<Option<Rc<HostedProvider>>>>,
     selection_reserved: Cell<bool>,
     expires: tokio::time::Instant,
-    canceled: Cell<bool>,
+    canceled: Rc<Cell<bool>>,
+    views: HashMap<String, String>,
+    parent: Option<Weak<Request>>,
+    child: RequestSlot,
+    registry_query: Vec<String>,
+    registry: tokio::sync::OnceCell<Value>,
+    registry_started: Cell<bool>,
     cleaned: tokio::sync::OnceCell<()>,
 }
 pub(crate) fn nonce() -> capnp::Result<String> {
@@ -41,11 +74,12 @@ pub(crate) fn query(input: capnp::text_list::Reader<'_>) -> capnp::Result<Vec<St
 impl Request {
     pub(crate) async fn open(
         grain: Rc<Lease>,
-        mut path: Vec<String>,
+        parent: Option<Rc<Request>>,
         requesters: Vec<String>,
         expires: tokio::time::Instant,
         query: Vec<String>,
     ) -> Result<(Self, Value), crate::application_error::Error> {
+        let mut path = parent.as_ref().map(|p| p.path.clone()).unwrap_or_default();
         path.push(nonce().map_err(|_| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -61,43 +95,76 @@ impl Request {
             hosted: Default::default(),
             provider: Default::default(),
             selection_reserved: Cell::new(false),
-            canceled: Cell::new(false),
+            canceled: Default::default(),
+            views: Default::default(),
+            parent: parent.as_ref().map(Rc::downgrade),
+            child: Default::default(),
+            registry_query: Vec::new(),
+            registry: Default::default(),
+            registry_started: Default::default(),
             cleaned: Default::default(),
         };
-        let mut input = json!({"query":request.descriptors});
+        let slot = parent
+            .as_ref()
+            .map_or(&request.grain.powerbox_slot, |p| &p.child);
+        slot.reserve(&request.canceled, expires)?;
+        request.check_live()?;
         let session = request.grain.session();
-        let mut cards = if let Some(repo) = &session.repository {
-            let matches = repo
-                .powerbox_grains(&session.token, &request.descriptors)
-                .await?;
-            input["grainMatches"] = json!(matches);
-            matches.cards
-        } else {
-            Default::default()
+        let Some(repo) = &session.repository else {
+            request.registry_query = request.descriptors.clone();
+            let state = request.registry_state().await?.clone();
+            return Ok((request, state));
         };
-        let mut value = request.call("begin", input).await?;
-        if let Some(candidates) = value["candidates"].as_array_mut() {
-            for candidate in candidates {
-                if let Some(id) = candidate.get("matchedGrain").and_then(Value::as_str) {
-                    let card = cards
-                        .remove(id)
-                        .ok_or((StatusCode::BAD_GATEWAY, "Unknown provider candidate".into()))?;
-                    if candidate["hostedObject"] == true {
-                        request
-                            .hosted
-                            .insert(text(candidate, "key").to_owned(), id.to_owned());
-                    }
-                    for field in ["title", "iconSrc", "roles"] {
-                        candidate[field] = card[field].clone();
-                    }
+        let matches = repo
+            .powerbox_grains(&session.token, &request.requesters, &request.descriptors)
+            .await?;
+        request.registry_query = matches.registry_query;
+        let mut state = if request.registry_query.is_empty() {
+            json!({"status":"choices","candidates":[]})
+        } else {
+            request.registry_state().await?.clone()
+        };
+        let rows = state["candidates"]
+            .as_array_mut()
+            .ok_or((StatusCode::BAD_GATEWAY, "Invalid Powerbox choices".into()))?;
+        for (index, (id, mut card)) in matches.cards.into_iter().enumerate() {
+            let key = format!("grain-{index}");
+            if card["uiView"] == true {
+                request.views.insert(key.clone(), id.clone());
+            }
+            if card["hostedObject"] == true {
+                request.hosted.insert(key.clone(), id);
+            }
+            card["key"] = json!(key);
+            rows.push(card);
+        }
+        request.check_live()?;
+        Ok((request, state))
+    }
+
+    async fn registry_state(&self) -> Result<&Value, crate::application_error::Error> {
+        self.registry.get_or_try_init(|| async {
+            if let Some(parent) = &self.parent {
+                let parent = parent.upgrade().ok_or_else(closed)?;
+                Box::pin(parent.registry_state()).await?;
+                let provider = parent.provider.lock().await.clone();
+                if let Some(provider) = provider {
+                    provider.attached.get_or_try_init(|| async {
+                        let state = parent.call("select", json!({"mode":"attachHosted","grainId":provider.grain_id,"sessionId":provider.session})).await?;
+                        if state["status"] != "attached" { return Err((StatusCode::BAD_GATEWAY,"Provider session was not attached".into())); }
+                        Ok(())
+                    }).await?;
                 }
             }
-        }
-        Ok((request, value))
+            self.check_live()?;
+            self.registry_started.set(true);
+            self.call("begin", json!({"query":self.registry_query,"servicesOnly":self.grain.session().repository.is_some()})).await
+        }).await
     }
+
     async fn select(
         self: &Rc<Self>,
-        data: Value,
+        mut data: Value,
     ) -> Result<Value, crate::application_error::Error> {
         self.check_live()?;
         if self.selection_reserved.replace(true) {
@@ -113,21 +180,26 @@ impl Request {
                 .get(key)
                 .ok_or((StatusCode::BAD_REQUEST, "Unknown hosted provider.".into()))?;
             let request = self.clone();
-            let key = key.to_owned();
             let grain_id = grain_id.clone();
             // Finish issuance even if the caller drops the RPC during the Mongo commit.
             // The request then owns the lease, or closes it if cancellation won.
-            return tokio::task::spawn_local(
-                async move { request.open_hosted(key, grain_id).await },
-            )
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Provider opening stopped.".into(),
-                )
-            })?;
+            return tokio::task::spawn_local(async move { request.open_hosted(grain_id).await })
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Provider opening stopped.".into(),
+                    )
+                })?;
         }
+        if data["mode"] == "view" && self.grain.session().repository.is_some() {
+            let id = self
+                .views
+                .get(text(&data, "key"))
+                .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?;
+            data["viewGrain"] = json!(id);
+        }
+        self.registry_state().await?;
         let selected = self.call("select", data).await?;
         if matches!(text(&selected, "status"), "waiting" | "oauth" | "email") {
             self.selection_reserved.set(false);
@@ -137,7 +209,6 @@ impl Request {
 
     async fn open_hosted(
         &self,
-        key: String,
         grain_id: String,
     ) -> Result<Value, crate::application_error::Error> {
         let mut provider = self.provider.lock().await;
@@ -158,7 +229,7 @@ impl Request {
             )
             .await?;
         *provider = Some(Rc::new(HostedProvider {
-            key,
+            grain_id,
             session: view.lease.clone(),
             attached: Default::default(),
         }));
@@ -180,9 +251,7 @@ impl Request {
             .await
             .clone()
             .ok_or((StatusCode::CONFLICT, "No provider is open".into()))?;
-        if self.canceled.get() || tokio::time::Instant::now() >= self.expires {
-            return Err((StatusCode::CONFLICT, "Connection request closed".into()));
-        }
+        self.check_live()?;
         Ok(
             match repo
                 .poll_provider(&session.token, &self.requesters, &provider.session)
@@ -203,6 +272,7 @@ impl Request {
     ) -> impl Future<Output = Result<(), crate::application_error::Error>> + 'static {
         let grain = self.grain.clone();
         let path = self.path.clone();
+        let registry_started = self.registry_started.get();
         let provider = self.provider.clone();
         let requester = self.requesters.last().expect("requester lease").clone();
         async move {
@@ -211,7 +281,9 @@ impl Request {
             if let (Some(repo), Some(lease)) = (&grain.session().repository, lease) {
                 repo.close_provider(&requester, &lease.session).await?;
             }
-            bridge_call(&grain, &path, "cancel", json!({})).await?;
+            if registry_started {
+                bridge_call(&grain, &path, "cancel", json!({})).await?;
+            }
             Ok(())
         }
     }
@@ -226,11 +298,23 @@ impl Request {
     }
 
     fn check_live(&self) -> Result<(), crate::application_error::Error> {
-        if self.canceled.get() || tokio::time::Instant::now() >= self.expires {
-            return Err((StatusCode::CONFLICT, "Connection request closed".into()));
+        if self.canceled.get() || Instant::now() >= self.expires {
+            return Err(closed());
+        }
+        let mut ancestor = self.parent.clone();
+        while let Some(weak) = ancestor {
+            let request = weak.upgrade().ok_or_else(closed)?;
+            if request.canceled.get() {
+                return Err(closed());
+            }
+            ancestor = request.parent.clone();
         }
         Ok(())
     }
+}
+
+fn closed() -> crate::application_error::Error {
+    (StatusCode::CONFLICT, "Connection request closed".into())
 }
 
 async fn bridge_call(
@@ -383,18 +467,6 @@ impl powerbox_request::Server for Request {
         let mut requesters = self.requesters.clone();
         let provider = self.provider.lock().await.clone();
         if let Some(provider) = provider {
-            // A nested service chooser needs a registry context for its requesting
-            // provider. Ordinary hosted selection and polling never attach one.
-            let attached = provider.attached.get_or_try_init(|| async {
-                let state = self.call("select", json!({"mode":"attachHosted","key":provider.key,"sessionId":provider.session})).await?;
-                if state["status"] != "attached" {
-                    return Err((StatusCode::BAD_GATEWAY,"Provider session was not attached".into()));
-                }
-                Ok(())
-            }).await;
-            if let Err(error) = attached {
-                return crate::workflow::failure(error, results.get().init_result().init_failure());
-            }
             requesters.push(provider.session.clone());
         } else if self.grain.session().repository.is_some() {
             return crate::workflow::failure(
@@ -404,7 +476,7 @@ impl powerbox_request::Server for Request {
         }
         let opened = Self::open(
             self.grain.clone(),
-            self.path.clone(),
+            Some(self.clone()),
             requesters,
             self.expires,
             query(params.get()?.get_query()?)?,

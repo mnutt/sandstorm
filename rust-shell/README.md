@@ -802,15 +802,19 @@ provider mismatch, and cancellation with synthetic OAuth responses.
 `GrainSession.powerbox` exposes only begin/select/poll/cancel operations. Each
 request is bound to its account, grain lease, and random request ID, expires in
 five minutes, and serializes operations. Rust discovers account-visible grains in Mongo and matches the app's
-descriptor tags against each grain's advertised requests. Meteor queries the
-frontend-reference registry for service-specific choices and combines them with
-the grain matches. The browser chooses a key on its request capability.
+descriptor tags against each grain's advertised requests. Rust builds one card
+per matching grain, combining UiView and hosted choices. For a clause that can
+match a built-in service, it queries the Meteor frontend-reference registry and
+includes those choices in the same list. The service interface IDs live in
+`registry_clause` in `repository/powerbox/matching.rs`. A new frontend-reference
+query handler also needs its interface ID there. The browser chooses a key on
+its request capability.
 
 For a hosted choice Rust issues a provider lease in a transaction that checks
 access to the selected grain and every requesting session in the chain. Once
 the choices are displayed, Rust resolves the selected key and returns the
-provider iframe URL directly. If the provider opens a nested chooser, Rust
-then binds that session to its candidate in the Meteor registry. A direct UiView choice creates a grant without opening an iframe or
+provider iframe URL directly. Nested grain choosers also open directly in Rust. A nested request
+that needs a registry operation attaches its provider session on demand. A direct UiView choice creates a grant without opening an iframe or
 allocating a provider lease. Each hosted provider has its own session ID and
 grain permissions under the same login. Rust starts it
 with `UiView.newRequestSession` and the descriptors from the requesting app. The trusted shell polls Rust once a second. Waiting polls use a Mongo snapshot;

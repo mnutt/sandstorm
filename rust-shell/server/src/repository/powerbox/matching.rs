@@ -6,11 +6,13 @@ use super::super::{
 };
 use crate::powerbox::descriptor::{query_tags, value_matches, Tag};
 use crate::sandstorm_capnp::grain_capnp::ui_view;
+use crate::sandstorm_capnp::{
+    api_session_capnp, email_capnp, identity_capnp, ip_capnp, payments_capnp,
+};
 use capnp::traits::HasTypeId;
 use mongodb::bson::{doc, Bson, Document};
-use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 fn descriptor_matches(query: &[Tag], descriptor: &Document) -> bool {
     let Ok(tags) = descriptor.get_array("tags") else {
@@ -30,17 +32,34 @@ fn descriptor_matches(query: &[Tag], descriptor: &Document) -> bool {
             })
         })
 }
-#[derive(Serialize)]
+// Frontend-reference query handlers registered by the shell, including the
+// optional payments module. A registry card must satisfy every tag in a clause.
+fn registry_clause(tags: &[Tag]) -> bool {
+    const TYPES: &[u64] = &[
+        api_session_capnp::api_session::Client::TYPE_ID,
+        identity_capnp::identity::Client::TYPE_ID,
+        email_capnp::email_verifier::Client::TYPE_ID,
+        email_capnp::verified_email::Client::TYPE_ID,
+        ip_capnp::ip_network::Client::TYPE_ID,
+        ip_capnp::ip_interface::Client::TYPE_ID,
+        payments_capnp::payment_source::Client::TYPE_ID,
+        payments_capnp::payment_acceptor::Client::TYPE_ID,
+    ];
+    !tags.is_empty()
+        && tags
+            .iter()
+            .all(|tag| tag.id.parse::<u64>().is_ok_and(|id| TYPES.contains(&id)))
+}
+
 pub(crate) struct GrainMatches {
-    views: Vec<String>,
-    hosted: Vec<Vec<String>>,
-    #[serde(skip)]
-    pub(crate) cards: HashMap<String, Value>,
+    pub(crate) cards: Vec<(String, Value)>,
+    pub(crate) registry_query: Vec<String>,
 }
 impl Repository {
     pub(crate) async fn powerbox_grains(
         &self,
         login: &str,
+        requesters: &[String],
         descriptors: &[String],
     ) -> Result<GrainMatches, Error> {
         let account = self.authorize(login).await?;
@@ -50,15 +69,19 @@ impl Repository {
             .collect::<capnp::Result<Vec<_>>>()
             .map_err(|_| Error::Invalid("Invalid Powerbox descriptor."))?;
         let ids: BTreeSet<_> = clauses.iter().flatten().map(|q| q.id.as_str()).collect();
-        let views = ids.contains(ui_view::Client::TYPE_ID.to_string().as_str());
+        let view_id = ui_view::Client::TYPE_ID.to_string();
+        let views = clauses
+            .iter()
+            .any(|tags| !tags.is_empty() && tags.iter().all(|t| t.id == view_id));
         let mut result = GrainMatches {
-            cards: HashMap::new(),
-            views: Vec::new(),
-            hosted: vec![Vec::new(); clauses.len()],
+            cards: Vec::new(),
+            registry_query: descriptors
+                .iter()
+                .zip(&clauses)
+                .filter(|(_, tags)| registry_clause(tags))
+                .map(|(d, _)| d.clone())
+                .collect(),
         };
-        if ids.is_empty() {
-            return Ok(result);
-        }
         let mut tx = self
             .db
             .client()
@@ -66,6 +89,13 @@ impl Repository {
             .snapshot(true)
             .await
             .map_err(storage_error("powerbox.snapshot"))?;
+        for lease in requesters {
+            Box::pin(self.sharing_context(&mut tx, login, lease, &account.account_id, doc! {}))
+                .await?;
+        }
+        if ids.is_empty() {
+            return Ok(result);
+        }
         let share_filter = doc! {
             "owner.user.accountId": &account.account_id, "objectId":{"$exists":false},
             "frontendRef":{"$exists":false}, "trashed":{"$exists":false},
@@ -106,29 +136,23 @@ impl Repository {
                 .get_document_mut("cachedViewInfo")
                 .ok()
                 .and_then(|info| info.remove("matchRequests"));
-            let hits = if let Some(Bson::Array(advertised)) = advertised {
+            let hosted = if let Some(Bson::Array(advertised)) = advertised {
                 let clauses = clauses.clone();
-                // App-defined struct-list matching can be quadratic. Keep that work
-                // off the single-threaded RPC executor and stream one grain at a time.
+                // App-defined struct-list matching can be quadratic.
                 tokio::task::spawn_blocking(move || {
-                    clauses
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, query)| {
-                            advertised
-                                .iter()
-                                .filter_map(Bson::as_document)
-                                .any(|d| descriptor_matches(query, d))
-                                .then_some(i)
-                        })
-                        .collect::<Vec<_>>()
+                    clauses.iter().any(|query| {
+                        advertised
+                            .iter()
+                            .filter_map(Bson::as_document)
+                            .any(|d| descriptor_matches(query, d))
+                    })
                 })
                 .await
                 .map_err(|_| Error::Unavailable)?
             } else {
-                Vec::new()
+                false
             };
-            if !views && hits.is_empty() {
+            if !views && !hosted {
                 continue;
             }
             let (title, _, icon) = match self
@@ -151,16 +175,7 @@ impl Repository {
                     )
                 })
                 .collect::<Vec<_>>();
-            result.cards.insert(
-                id.clone(),
-                json!({"title":title,"iconSrc":icon,"roles":roles}),
-            );
-            if views {
-                result.views.push(id.clone());
-            }
-            for index in hits {
-                result.hosted[index].push(id.clone());
-            }
+            result.cards.push((id,json!({"title":title,"iconSrc":icon,"roles":roles,"uiView":views,"hostedObject":hosted})));
         }
         Ok(result)
     }

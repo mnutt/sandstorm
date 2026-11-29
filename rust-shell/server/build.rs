@@ -11,6 +11,7 @@ fn main() {
         "activity",
         "identity",
         "powerbox",
+        "payments",
         "ip",
         "api-session",
         "web-session",
