@@ -266,6 +266,30 @@ impl Repository {
         Ok(true)
     }
 
+    pub(super) async fn check_grant_conditions(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        template: &Document,
+    ) -> Result<(), Error> {
+        check_token_expiration(template)?;
+        let mut requirements = LinkRequirements::default();
+        let mut deps = requirements
+            .token_dependencies(template)
+            .ok_or(Error::GrainUnavailable)?;
+        if let Some(parent) = template.get("parentToken") {
+            deps.push(parent.as_str().ok_or(Error::GrainUnavailable)?.to_owned());
+        }
+        if self
+            .check_token_dependencies(tx, deps, &mut requirements)
+            .await?
+            && self.link_conditions_hold(tx, requirements).await?
+        {
+            Ok(())
+        } else {
+            Err(Error::GrainUnavailable)
+        }
+    }
+
     /// Reveal a bearer link’s title only after proving the sharer has access.
     pub async fn inspect_shared_link(&self, webkey: &str) -> Result<Option<(String, bool)>, Error> {
         self.inspect_shared_link_hash(&link_hash(webkey)?).await

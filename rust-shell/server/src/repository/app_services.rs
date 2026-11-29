@@ -5,44 +5,120 @@ use super::{
 };
 use mongodb::bson::{doc, Document};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GrantSource {
+    Session,
+    Powerbox,
+}
+
 pub(crate) struct IdentityGrant {
+    pub(super) source: GrantSource,
     pub account: String,
     pub(super) template: Document,
 }
 
 impl Repository {
-    pub(crate) async fn save_identity(
+    pub(crate) async fn save_claimed_object(
         &self,
-        grant: &IdentityGrant,
+        template: &Document,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+        additional: capnp::struct_list::Reader<
+            '_,
+            crate::sandstorm_capnp::supervisor_capnp::membrane_requirement::Owned,
+        >,
+    ) -> Result<String, Error> {
+        let mut template = template.clone();
+        let requirements = template
+            .get_array_mut("requirements")
+            .map_err(|_| Error::GrainUnavailable)?;
+        for requirement in additional {
+            let capnp::dynamic_value::Reader::Struct(value) = requirement.into() else {
+                unreachable!()
+            };
+            let condition = super::package_manifest::structure(value)
+                .map_err(|_| Error::GrainUnavailable)?
+                .into();
+            if !requirements.contains(&condition) {
+                requirements.push(condition);
+            }
+        }
+        self.save_grant(template, owner, GrantSource::Powerbox)
+            .await
+    }
+    async fn save_grant(
+        &self,
+        mut token: Document,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+        source: GrantSource,
     ) -> Result<String, Error> {
         use capnp::dynamic_value::Reader;
         let Reader::Struct(value) = owner.into() else {
             unreachable!()
         };
         let owner = super::package_manifest::structure(value)
-            .map_err(|_| Error::Invalid("Invalid identity owner."))?;
+            .map_err(|_| Error::Invalid("Invalid capability owner."))?;
         if owner.len() != 1 || owner.contains_key("user") {
-            return Err(Error::Invalid("Invalid owner for a saved identity."));
+            return Err(Error::Invalid("Invalid owner for this capability."));
         }
-        let mut token = grant.template.clone();
         let secret = super::new_sturdy_ref()?;
         token.extend(doc!{"_id":super::token_hash(&secret),"owner":owner,"created":mongodb::bson::DateTime::now()});
-        self.db
-            .collection::<Document>("apiTokens")
-            .insert_one(token)
-            .await
-            .map_err(storage_error("context.save_identity"))?;
+        if source == GrantSource::Powerbox {
+            super::writes::retry_aborted(|| self.insert_checked_grant(&token)).await?;
+        } else {
+            // Session use was authorized by the gateway. Its saved-token conditions
+            // apply on restoration, including the account condition for shared visitors.
+            self.db
+                .collection::<Document>("apiTokens")
+                .insert_one(token)
+                .await
+                .map_err(storage_error("context.save_identity"))?;
+        }
         Ok(secret)
     }
 
+    async fn insert_checked_grant(&self, token: &Document) -> Result<(), Error> {
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("context.save_session"))?;
+        tx.start_transaction()
+            .await
+            .map_err(storage_error("context.save_begin"))?;
+        self.check_grant_conditions(&mut tx, token).await?;
+        self.db
+            .collection::<Document>("apiTokens")
+            .insert_one(token)
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("context.save_grant"))?;
+        super::writes::commit_once_more_if_unknown(&mut tx).await
+    }
+    pub(crate) async fn save_identity(
+        &self,
+        grant: &IdentityGrant,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        self.save_grant(grant.template.clone(), owner, grant.source)
+            .await
+    }
     pub async fn identity_profile(
         &self,
-        account: &str,
+        grant: &IdentityGrant,
     ) -> Result<crate::read_model::Profile, Error> {
+        let mut tx = self.gateway_snapshot().await?;
+        if grant.source == GrantSource::Powerbox {
+            self.check_grant_conditions(&mut tx, &grant.template)
+                .await?;
+        }
         let user = self
-            .find("users", doc! {"_id":account})
-            .await?
+            .db
+            .collection::<Document>("users")
+            .find_one(doc! {"_id":&grant.account})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("context.identity_profile"))?
             .ok_or(Error::Unauthorized)?;
         let mut profile = self.profile_projection(&user);
         profile.picture_url = self.canonical_picture(&user, 24);

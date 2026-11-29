@@ -29,10 +29,17 @@ impl Drop for FirstResponse {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Observer {
     handles: RefCell<Vec<handle::Client>>,
     // Releasing the WebSession releases its observer and the backend RPC driver.
-    _live: tokio::sync::oneshot::Sender<()>,
+    _live: Option<tokio::sync::oneshot::Sender<()>>,
+}
+impl Observer {
+    /// The supervisor holds this observer as long as it holds this claim's membrane.
+    pub fn for_claim() -> system_persistent::revocation_observer::Client {
+        capnp_rpc::new_client(Self::default())
+    }
 }
 impl system_persistent::revocation_observer::Server for Observer {
     async fn drop_when_revoked(
@@ -64,7 +71,7 @@ impl gateway_router::Server for Router {
         let (live, released) = tokio::sync::oneshot::channel();
         let observer = Rc::new(Observer {
             handles: Default::default(),
-            _live: live,
+            _live: Some(live),
         });
         let handles = Rc::downgrade(&observer);
         let launch = Rc::new(launch);
@@ -143,7 +150,6 @@ impl gateway_router::Server for Router {
             legacy: self.legacy.clone(),
             backend,
             supervisor,
-            observer: Rc::downgrade(&observer),
         });
         let fill_user =
             |mut user: crate::sandstorm_capnp::identity_capnp::user_info::Builder<'_>| {
@@ -222,4 +228,35 @@ impl gateway_router::Server for Router {
 }
 fn public_error(e: impl std::fmt::Display) -> capnp::Error {
     capnp::Error::failed(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Revoker;
+    impl handle::Server for Revoker {}
+
+    #[tokio::test]
+    async fn dropping_one_claim_releases_only_its_revoker() {
+        async fn register(
+            observer: &system_persistent::revocation_observer::Client,
+        ) -> std::rc::Weak<Revoker> {
+            let handle = Rc::new(Revoker);
+            let weak = Rc::downgrade(&handle);
+            let mut req = observer.drop_when_revoked_request();
+            req.get().set_handle(capnp_rpc::new_client_from_rc(handle));
+            req.send().promise.await.unwrap();
+            weak
+        }
+        let a = Observer::for_claim();
+        let b = Observer::for_claim();
+        let a_handle = register(&a).await;
+        let b_handle = register(&b).await;
+        drop(a);
+        assert!(a_handle.upgrade().is_none());
+        assert!(b_handle.upgrade().is_some());
+        drop(b);
+        assert!(b_handle.upgrade().is_none());
+    }
 }

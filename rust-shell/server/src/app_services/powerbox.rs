@@ -4,11 +4,39 @@ use crate::sandstorm_capnp::{
     grain_capnp::{session_context, ui_view},
     persistent_capnp::persistent,
     powerbox_capnp::powerbox_descriptor,
-    supervisor_capnp::api_token_owner,
+    supervisor_capnp::{api_token_owner, claim_persistence},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use capnp::{any_pointer, primitive_list, traits::HasTypeId};
 use std::rc::Rc;
+
+struct ClaimPersistence {
+    repo: std::sync::Arc<crate::repository::Repository>,
+    template: mongodb::bson::Document,
+}
+impl claim_persistence::Server for ClaimPersistence {
+    async fn save(
+        self: Rc<Self>,
+        params: claim_persistence::SaveParams,
+        mut results: claim_persistence::SaveResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        if !params.has_owner() {
+            return Err(error("A saved capability requires an owner"));
+        }
+        let token = self
+            .repo
+            .save_claimed_object(
+                &self.template,
+                params.get_owner()?,
+                params.get_requirements()?,
+            )
+            .await
+            .map_err(error)?;
+        results.get().set_token(token.as_bytes());
+        Ok(())
+    }
+}
 
 impl Services {
     async fn require_powerbox_permissions(&self, required: &[bool]) -> capnp::Result<()> {
@@ -159,7 +187,11 @@ impl session_context::Server for Services {
                     hook: request.send().pipeline.get_cap().as_cap(),
                 }
             }
-            Claim::Supervisor { bytes, provider } => {
+            Claim::Supervisor {
+                bytes,
+                provider,
+                template,
+            } => {
                 let supervisor = match &provider {
                     Some(provider) => self.backend.supervisor(provider)?,
                     None => self.supervisor.clone(),
@@ -176,7 +208,12 @@ impl session_context::Server for Services {
                     .init_ref()
                     .init_app_ref()
                     .set_as::<any_pointer::Owned>(message.get_root::<any_pointer::Reader>()?)?;
-                restore.get().set_parent_token(token.as_bytes());
+                restore
+                    .get()
+                    .set_claim_persistence(capnp_rpc::new_client(ClaimPersistence {
+                        repo: self.repo.clone(),
+                        template,
+                    }));
                 let restored = restore.send().promise.await?;
                 let cap = restored.get()?.get_cap().get_as_capability::<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client>()?;
                 let mut wrap = cap.add_requirements_request();
@@ -187,12 +224,10 @@ impl session_context::Server for Services {
                         .get(0)
                         .init_permissions_held(),
                 );
-                let observer = self
-                    .observer
-                    .upgrade()
-                    .ok_or_else(|| error("Grain session ended"))?;
+                // This observer lives with this membrane. Session revocation closes the
+                // shared backend connection, releasing every claim's revocation handle.
                 wrap.get()
-                    .set_observer(capnp_rpc::new_client_from_rc(observer));
+                    .set_observer(crate::app_router::Observer::for_claim());
                 let wrapped = wrap.send().promise.await?;
                 wrapped.get()?.get_cap()?.client
             }

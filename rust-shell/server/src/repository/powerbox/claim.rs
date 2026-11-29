@@ -3,6 +3,7 @@ use super::*;
 pub(crate) enum Claim {
     Supervisor {
         bytes: Vec<u8>,
+        template: Document,
         provider: Option<crate::repository::GrainStart>,
     },
     Identity(crate::repository::IdentityGrant),
@@ -76,6 +77,24 @@ impl Repository {
             .await?
             .ok_or(Error::GrainUnavailable)?
         };
+        let mut leaf = self
+            .db
+            .collection::<Document>("apiTokens")
+            .find_one(doc! {"_id":&hash})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("powerbox.claim_template"))?
+            .ok_or(Error::GrainUnavailable)?;
+        for field in ["_id", "owner", "created", "expiresIfUnused"] {
+            leaf.remove(field);
+        }
+        if !leaf.contains_key("requirements") {
+            leaf.insert("requirements", Bson::Array(vec![]));
+        }
+        let requirements = leaf
+            .get_array_mut("requirements")
+            .map_err(|_| Error::GrainUnavailable)?;
+        requirements.push(requirement.clone().into());
         let claim = if root.get_str("appRefType").ok() == Some("binData") {
             let source = root
                 .get_str("grainId")
@@ -111,48 +130,35 @@ impl Repository {
                 .and_then(|o| o.get_binary_generic("appRef").ok())
                 .ok_or(Error::GrainUnavailable)?
                 .to_vec();
-            Claim::Supervisor { bytes, provider }
+            // App object IDs, like Identity roots, have no encrypted payload.
+            leaf.remove("parentTokenKey");
+            Claim::Supervisor {
+                bytes,
+                provider,
+                template: leaf,
+            }
+        } else if let Some(account) = at(&root, "frontendRef.identity") {
+            let account = account.as_str().ok_or(Error::GrainUnavailable)?.to_owned();
+            // The parent hash preserves the entire revocation chain. Identity roots
+            // contain no encrypted payload, so saved copies need no parent secret.
+            leaf.remove("parentTokenKey");
+            Claim::Identity(crate::repository::IdentityGrant {
+                account,
+                template: leaf,
+                source: crate::repository::app_services::GrantSource::Powerbox,
+            })
         } else {
-            let mut leaf = self
-                .db
-                .collection::<Document>("apiTokens")
-                .find_one(doc! {"_id":&hash})
-                .session(&mut tx)
-                .await
-                .map_err(storage_error("powerbox.claim_template"))?
-                .ok_or(Error::GrainUnavailable)?;
-            for field in ["_id", "owner", "created", "expiresIfUnused"] {
-                leaf.remove(field);
-            }
-            if !leaf.contains_key("requirements") {
-                leaf.insert("requirements", Bson::Array(vec![]));
-            }
-            let requirements = leaf
-                .get_array_mut("requirements")
-                .map_err(|_| Error::GrainUnavailable)?;
-            requirements.push(requirement.clone().into());
-            if let Some(account) = at(&root, "frontendRef.identity") {
-                let account = account.as_str().ok_or(Error::GrainUnavailable)?.to_owned();
-                // The parent hash preserves the entire revocation chain. Identity roots
-                // contain no encrypted payload, so saved copies need no parent secret.
-                leaf.remove("parentTokenKey");
-                Claim::Identity(crate::repository::IdentityGrant {
-                    account,
-                    template: leaf,
-                })
-            } else {
-                let target = match root.get_document("frontendRef") {
-                    Ok(reference) => doc! {"frontendRef":reference},
-                    Err(_) => {
-                        doc! {"grainId":root.get_str("grainId").map_err(|_| Error::GrainUnavailable)?}
-                    }
-                };
-                let snapshot = mongodb::bson::serialize_to_vec(
-                    &doc! {"template":leaf,"target":target,"parents":parents},
-                )
-                .map_err(|_| Error::Unavailable)?;
-                Claim::Platform { snapshot }
-            }
+            let target = match root.get_document("frontendRef") {
+                Ok(reference) => doc! {"frontendRef":reference},
+                Err(_) => {
+                    doc! {"grainId":root.get_str("grainId").map_err(|_| Error::GrainUnavailable)?}
+                }
+            };
+            let snapshot = mongodb::bson::serialize_to_vec(
+                &doc! {"template":leaf,"target":target,"parents":parents},
+            )
+            .map_err(|_| Error::Unavailable)?;
+            Claim::Platform { snapshot }
         };
         self.consume_powerbox_first_uses(&mut tx, first_uses)
             .await?;
