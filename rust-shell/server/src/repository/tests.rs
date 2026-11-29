@@ -258,6 +258,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
+    check_provider_leases(&repo, &cookie, &session.origin, &issued).await;
     check_powerbox_publication(&repo, &issued.lease, &launch).await;
     assert!(repo
         .app_launch(&issued.lease, "https://wrong.example.test")
@@ -6368,6 +6369,55 @@ async fn exercise_oauth_login(
     }
     repo.db.collection::<Document>("users").update_one(doc!{"_id":&root.account_id},doc!{"$set":{"loginCredentials":root.user.get_array("loginCredentials").unwrap().clone(),"nonloginCredentials":root.user.get_array("nonloginCredentials").cloned().unwrap_or_default()}}).await.unwrap();
     server.abort();
+}
+
+async fn check_provider_leases(
+    repo: &Repository,
+    login: &str,
+    origin: &str,
+    parent: &crate::grain::View,
+) {
+    let descriptors = vec!["EAhQAQEAABEBF1EEAQH_y9-dR8kYld8AUAEBAXsAAA".to_owned()];
+    let grains = repo.db.collection::<Document>("grains");
+    let tag = crate::powerbox::descriptor::query_tags(&descriptors[0])
+        .unwrap()
+        .remove(0);
+    let selected = doc! {"_id":{"$in":["owned","private","trash"]}};
+    grains
+        .update_many(
+            selected.clone(),
+            doc! {"$set":{"cachedViewInfo.matchRequests":[{"tags":[{"id":tag.id}]}]}},
+        )
+        .await
+        .unwrap();
+    let matches = repo.powerbox_grains(login, &descriptors).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(matches).unwrap()["hosted"],
+        serde_json::json!([["owned"]])
+    );
+    grains
+        .update_many(
+            selected,
+            doc! {"$unset":{"cachedViewInfo.matchRequests":""}},
+        )
+        .await
+        .unwrap();
+    let open = |requester, grain| {
+        repo.issue_provider_session(login, grain, origin, requester, &descriptors)
+    };
+    assert!(open("rr-unknown", "owned").await.is_err());
+    assert!(open(&parent.lease, "trash").await.is_err());
+    let provider = open(&parent.lease, "owned").await.unwrap();
+    let launch = repo
+        .app_launch(&provider.lease, &provider.origin)
+        .await
+        .unwrap();
+    let request = launch.request.unwrap();
+    assert_eq!(request.requesting_session, parent.lease);
+    assert_eq!(request.descriptors, descriptors);
+    let nested = open(&provider.lease, "owned").await.unwrap();
+    repo.discard_account_session(&nested.lease).await.unwrap();
+    repo.discard_account_session(&provider.lease).await.unwrap();
 }
 
 async fn check_powerbox_publication(repo: &Repository, session: &str, launch: &AppLaunch) {

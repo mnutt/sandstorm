@@ -2033,8 +2033,19 @@ if(isTesting) {
         if (await globalDb.collections.sessions.findOneAsync(record.providerId)) throw new Error("Provider survived request close");
         return true;
       }
-      const result = await rustShellBridge.handle("powerbox",{...input,token:record.token,scope:record.scope,lease:record.lease,request:record.request,operation:action});
-      if (result.status === "provider") record.providerId = new URL(result.url).searchParams.get("sessionid");
+      const call = extra => rustShellBridge.handle("powerbox",{...extra,token:record.token,scope:record.scope,lease:record.lease,request:record.request,operation:action});
+      const result = await call(input);
+      if (action === "begin") record.descriptors = input.query;
+      if (result.status === "openProvider") {
+        // This bridge-only fixture runs under the main shell. The native
+        // allocator and browser RPC are covered by the packaged recovery case.
+        const provider = await createRustGrainSession(globalDb, this.userId, result.grainId,
+          process.env.ROOT_URL, {requestingSession:result.requester,descriptors:record.descriptors});
+        record.providerId = provider._id;
+        await call({mode:"attachHosted",sessionId:provider._id});
+        const origin = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("ui-" + provider.hostId);
+        return {status:"provider",origin,url:origin+"/_sandstorm-init?sessionid="+provider._id+"&path=%2F"};
+      }
       return result;
     },
 

@@ -1,3 +1,4 @@
+pub(crate) mod descriptor;
 use crate::{
     grain::Lease,
     shell_capnp::{self as api, powerbox_request, powerbox_selection},
@@ -9,6 +10,7 @@ use std::{cell::Cell, rc::Rc};
 pub(crate) struct Request {
     grain: Rc<Lease>,
     path: Vec<String>,
+    descriptors: Vec<String>,
     canceled: Cell<bool>,
 }
 pub(crate) fn nonce() -> capnp::Result<String> {
@@ -39,11 +41,76 @@ impl Request {
         let request = Self {
             grain,
             path,
+            descriptors: query,
             canceled: Cell::new(false),
         };
-        let value = request.call("begin", json!({"query":query})).await?;
+        let mut input = json!({"query":request.descriptors});
+        let session = request.grain.session();
+        let mut cards = if let Some(repo) = &session.repository {
+            let matches = repo
+                .powerbox_grains(&session.token, &request.descriptors)
+                .await?;
+            input["grainMatches"] = json!(matches);
+            matches.cards
+        } else {
+            Default::default()
+        };
+        let mut value = request.call("begin", input).await?;
+        if let Some(candidates) = value["candidates"].as_array_mut() {
+            for candidate in candidates {
+                if let Some(id) = candidate.get("matchedGrain").and_then(Value::as_str) {
+                    let card = cards
+                        .remove(id)
+                        .ok_or((StatusCode::BAD_GATEWAY, "Unknown provider candidate".into()))?;
+                    for field in ["title", "iconSrc", "roles"] {
+                        candidate[field] = card[field].clone();
+                    }
+                }
+            }
+        }
         Ok((request, value))
     }
+    async fn select(&self, data: Value) -> Result<Value, crate::application_error::Error> {
+        let selected = self.call("select", data).await?;
+        if selected["status"] != "openProvider" {
+            return Ok(selected);
+        }
+        // Only the private matcher chooses these IDs. The browser chooses a
+        // candidate key on this request capability.
+        let session = self.grain.session();
+        let repo = session.repository.as_ref().ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Provider storage unavailable".into(),
+        ))?;
+        let view = repo
+            .issue_provider_session(
+                &session.token,
+                text(&selected, "grainId"),
+                &session.origin,
+                text(&selected, "requester"),
+                &self.descriptors,
+            )
+            .await?;
+        let attached = self
+            .call(
+                "select",
+                json!({"mode":"attachHosted","sessionId":view.lease}),
+            )
+            .await;
+        match attached {
+            Ok(value) if value["status"] == "attached" => Ok(
+                json!({"status":"provider","origin":view.origin,"title":view.title,"url":view.url}),
+            ),
+            other => {
+                repo.discard_account_session(&view.lease).await?;
+                Err(other.err().unwrap_or((
+                    StatusCode::BAD_GATEWAY,
+                    "Provider session was not attached".into(),
+                )))
+            }
+        }
+    }
+
     async fn call(
         &self,
         operation: &str,
@@ -152,7 +219,7 @@ impl powerbox_request::Server for Request {
         };
         let mut data = json!({"key":key,"mode":mode});
         data[field] = json!(value);
-        match self.call("select", data).await {
+        match Request::select(&self, data).await {
             Ok(value) => write(&value, results.get().init_result().init_value()),
             Err(error) => {
                 crate::workflow::failure(error, results.get().init_result().init_failure())
@@ -218,6 +285,7 @@ impl Drop for Request {
             let cleanup = Self {
                 grain: self.grain.clone(),
                 path: self.path.clone(),
+                descriptors: Vec::new(),
                 canceled: Cell::new(true),
             };
             tokio::task::spawn_local(async move {

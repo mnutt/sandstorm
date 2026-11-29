@@ -155,6 +155,13 @@ class PowerboxOption {
   }
 }
 
+function grainOption(grainId, kind) {
+  return new PowerboxOption({
+    _id: "grain-" + grainId, grainId, [kind]: {},
+    cardTemplate: "grainPowerboxCard", configureTemplate: "uiViewPowerboxConfiguration",
+  });
+}
+
 function registerUiViewQueryHandler(frontendRefRegistry) {
   // TODO(cleanup): Maybe this belongs in a different file? But where?
 
@@ -171,15 +178,7 @@ function registerUiViewQueryHandler(frontendRefRegistry) {
       const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
       const ownedGrainIds = ownedGrains.map(grain => grain._id);
 
-      return unique(sharedGrainIds.concat(ownedGrainIds)).map(grainId => {
-        return new PowerboxOption({
-          _id: "grain-" + grainId,
-          grainId: grainId,
-          uiView: {},
-          cardTemplate: "grainPowerboxCard",
-          configureTemplate: "uiViewPowerboxConfiguration",
-        });
-      });
+      return unique(sharedGrainIds.concat(ownedGrainIds)).map(id => grainOption(id, "uiView"));
     },
   });
 }
@@ -242,11 +241,34 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
 
 globalThis.SandstormPowerbox = { registerUiViewQueryHandler };
 
-export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList) {
+async function matchingHostedGrains(db, userId, queryDescriptor) {
+  if (!userId) return [];
+  // Find all grains shared to this user.
+  const sharedGrainTokens = await db.userApiTokens(userId).fetchAsync();
+  const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
+
+  // Among all grains owned by the user or shared with the user, search for grains having
+  // any powerbox tag IDs matching the tag IDs in the query.
+  const grains = await db.collections.grains
+      .find({
+        $or: [{ userId: userId }, { _id: { $in: sharedGrainIds } }],
+        "cachedViewInfo.matchRequests.tags.id":
+            { $in: queryDescriptor.tags.map(tag => tag.id) },
+      }, { fields: { "cachedViewInfo.matchRequests": 1 } })
+      .fetchAsync();
+  return grains.filter(grain => grain.cachedViewInfo.matchRequests.some(descriptor =>
+    queryDescriptor.tags.every(tag => {
+      const candidate = descriptor.tags.findLast(item => item.id === tag.id);
+      return candidate && (!tag.value || !candidate.value ||
+          Capnp.matchPowerboxQuery(tag.value, candidate.value));
+    }))).map(grain => grain._id);
+}
+
+export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList, grainMatches) {
   check(descriptorList, [String]);
 
   if (descriptorList.length > 0) {
-    const descriptorMatches = await Promise.all(descriptorList.map(async packedDescriptor => {
+    const descriptorMatches = await Promise.all(descriptorList.map(async (packedDescriptor, index) => {
     // Decode the descriptor.
     // TODO(now): Also single-segment? Canonical?
 
@@ -263,7 +285,9 @@ export async function queryPowerboxOptions(db, frontendRefRegistry, userId, desc
     // Expand each tag into a match map.
       const tagMatches = await Promise.all(queryDescriptor.tags.map(async tag => {
         const result = {};
-        const options = await frontendRefRegistry.query(db, userId, tag);
+        const options = grainMatches && tag.id === Grain.UiView.typeId
+            ? grainMatches.views.map(id => grainOption(id, "uiView"))
+            : await frontendRefRegistry.query(db, userId, tag);
         options.forEach(option => {
           result[option._id] = new PowerboxOption(option);
         });
@@ -288,69 +312,13 @@ export async function queryPowerboxOptions(db, frontendRefRegistry, userId, desc
       return a;
     });
 
-    // Search among the user's grains for hosted objects that match.
-
-    if (userId) {
-      // Find all grains shared to this user.
-      const sharedGrainTokens = await db.userApiTokens(userId).fetchAsync();
-      const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
-
-      // Among all grains owned by the user or shared with the user, search for grains having
-      // any powerbox tag IDs matching the tag IDs in the query.
-      const grains = await db.collections.grains
-          .find({
-            $or: [{ userId: userId }, { _id: { $in: sharedGrainIds } }],
-            "cachedViewInfo.matchRequests.tags.id":
-                { $in: queryDescriptor.tags.map(tag => tag.id) },
-          }, { fields: { "cachedViewInfo.matchRequests": 1 } })
-          .fetchAsync();
-      grains.forEach((grain) => {
-        // Filter down to grains that actually have a matching descriptor.
-        let alreadyMatched = false;
-        grain.cachedViewInfo.matchRequests.forEach(grainDescriptor => {
-          if (alreadyMatched) return;
-
-          // Build map of descriptor tags by ID.
-          const grainTagsById = {};
-          grainDescriptor.tags.forEach(tag => {
-            grainTagsById[tag.id] = tag.value;
-          });
-
-          let allMatched = true;
-          queryDescriptor.tags.forEach(queryTag => {
-            if (!allMatched) return;
-
-            if (queryTag.id in grainTagsById) {
-              const value = grainTagsById[queryTag.id];
-              // Null values match everything, so only pay attention if non-null.
-              if (value && queryTag.value) {
-                if (!Capnp.matchPowerboxQuery(queryTag.value, value)) {
-                  allMatched = false;
-                }
-              }
-            } else {
-              allMatched = false;
-            }
-          });
-
-          if (allMatched) {
-            alreadyMatched = true;
-            const option = new PowerboxOption({
-              _id: "grain-" + grain._id,
-              grainId: grain._id,
-              hostedObject: {},
-              cardTemplate: "grainPowerboxCard",
-              configureTemplate: "uiViewPowerboxConfiguration",  // TODO(cleanup): rename
-            });
-            if (option._id in matches) {
-              matches[option._id].union(option);
-            } else {
-              matches[option._id] = option;
-            }
-          }
-        });
-      });
-    }
+      const hosted = grainMatches ? grainMatches.hosted[index] :
+          await matchingHostedGrains(db, userId, queryDescriptor);
+      for (const id of hosted) {
+        const option = grainOption(id, "hostedObject");
+        if (matches[option._id]) matches[option._id].union(option);
+        else matches[option._id] = option;
+      }
 
       return { descriptor: queryDescriptor, matches };
     }));

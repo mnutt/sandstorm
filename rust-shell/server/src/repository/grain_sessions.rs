@@ -17,7 +17,21 @@ impl Repository {
         parent_origin: &str,
     ) -> Result<crate::grain::View, Error> {
         super::writes::retry_aborted(|| {
-            self.try_issue_account_session(token, grain_id, parent_origin)
+            self.try_issue_account_session(token, grain_id, parent_origin, None)
+        })
+        .await
+    }
+
+    pub async fn issue_provider_session(
+        &self,
+        token: &str,
+        grain_id: &str,
+        origin: &str,
+        requester: &str,
+        descriptors: &[String],
+    ) -> Result<crate::grain::View, Error> {
+        super::writes::retry_aborted(|| {
+            self.try_issue_account_session(token, grain_id, origin, Some((requester, descriptors)))
         })
         .await
     }
@@ -27,13 +41,22 @@ impl Repository {
         token: &str,
         grain_id: &str,
         parent_origin: &str,
+        request: Option<(&str, &[String])>,
     ) -> Result<crate::grain::View, Error> {
         validate_id(grain_id)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
-        let outcome = self
-            .insert_account_session(tx, account, token, grain_id, parent_origin)
-            .await;
+        let outcome = async {
+            if let Some((requester, _)) = request {
+                // Serialize with requester closure and recheck the exact login
+                // and grain permissions, including requests nested in a provider.
+                self.lock_sharing_grain(tx, token, requester, &account.account_id)
+                    .await?;
+            }
+            self.insert_account_session(tx, account, token, grain_id, parent_origin, request)
+                .await
+        }
+        .await;
         write.finish(outcome).await
     }
 
@@ -44,6 +67,7 @@ impl Repository {
         token: &str,
         grain_id: &str,
         parent_origin: &str,
+        request: Option<(&str, &[String])>,
     ) -> Result<crate::grain::View, Error> {
         let grains = self.db.collection::<Document>("grains");
         let grain = grains
@@ -59,37 +83,12 @@ impl Repository {
             .get_str("userId")
             .map_err(|_| Error::GrainUnavailable)?;
         let owned = owner == account.account_id;
-        let (title, owner_title, icon_src) = if owned {
+        if owned {
             self.check_grain_quota(tx, account, true).await?;
-            let package = self
-                .db
-                .collection::<Document>("packages")
-                .find_one(doc! {"_id": string(&grain,"packageId")})
-                .projection(doc! {"manifest.metadata.icons":1, "appId":1})
-                .session(&mut *tx)
-                .await
-                .map_err(storage_error("grain_sessions.icon"))?;
-            let title = clipped(&string(&grain, "title"), 256, "Untitled grain");
-            (
-                title.clone(),
-                title,
-                self.package_icon(package.as_ref(), false),
-            )
-        } else {
-            let saved = self
-                .recipient_grain_entry(tx, grain_id, &account.account_id)
-                .await?;
-            self.require_account_grain_access(tx, grain_id, &account.account_id)
-                .await?;
-            let title = clipped(&shared_title(&saved), 256, "shared grain");
-            let upstream = clipped(&string(&saved, "upstreamTitle"), 256, &title);
-            let icon = saved
-                .get_document("denormalizedGrainMetadata")
-                .ok()
-                .map(|m| self.icon(&string(m, "appId"), m.get_document("icon").ok(), false))
-                .unwrap_or_default();
-            (title, upstream, icon)
-        };
+        }
+        let (title, owner_title, icon_src) = self
+            .account_grain_display(tx, &account.account_id, &grain)
+            .await?;
         let identity = self
             .grain_identity(
                 tx,
@@ -114,13 +113,25 @@ impl Repository {
         let expires = account.expires.min(now.timestamp_millis() + 45000);
         let host = hash(&id);
         let tab = hash(&format!("tab:{id}"));
-        self.db.collection::<Document>("sessions").insert_one(doc! {
-                "_id":&id, "grainId":grain_id, "userId":&account.account_id, "identityId":identity,
-                "hostId":&host[..32], "tabId":&tab[..32], "parentOrigin":parent_origin,
-                (login_field):hash(token), "timestamp":now.timestamp_millis(), "hasLoaded":false, "rustShellSession":true,
-                "rustShellLeaseExpires": expires,
-                "rustNativeExpiresAt":DateTime::from_millis(expires),
-            }).session(&mut *tx).await.map_err(storage_error("grain_sessions.insert"))?;
+        let mut row = doc! {
+            "_id":&id, "grainId":grain_id, "userId":&account.account_id, "identityId":identity,
+            "hostId":&host[..32], "tabId":&tab[..32], "parentOrigin":parent_origin,
+            (login_field):hash(token), "timestamp":now.timestamp_millis(), "hasLoaded":false, "rustShellSession":true,
+            "rustShellLeaseExpires": expires,
+            "rustNativeExpiresAt":DateTime::from_millis(expires),
+        };
+        if let Some((requester, descriptors)) = request {
+            row.insert(
+                "powerboxRequest",
+                doc! {"requestingSession":requester,"descriptors":descriptors.to_vec()},
+            );
+        }
+        self.db
+            .collection::<Document>("sessions")
+            .insert_one(row)
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("grain_sessions.insert"))?;
         let origin = format!(
             "{}://{}",
             self.main_url.scheme(),
@@ -148,6 +159,43 @@ impl Repository {
             title,
             backup_warning: backup_warning.into(),
             icon_src,
+        })
+    }
+
+    pub(super) async fn account_grain_display(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        account: &str,
+        grain: &Document,
+    ) -> Result<(String, String, String), Error> {
+        let grain_id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
+        Ok(if grain.get_str("userId").ok() == Some(account) {
+            let package = self
+                .db
+                .collection::<Document>("packages")
+                .find_one(doc! {"_id": string(grain,"packageId")})
+                .projection(doc! {"manifest.metadata.icons":1, "appId":1})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("grain_sessions.icon"))?;
+            let title = clipped(&string(grain, "title"), 256, "Untitled grain");
+            (
+                title.clone(),
+                title,
+                self.package_icon(package.as_ref(), false),
+            )
+        } else {
+            let saved = self.recipient_grain_entry(tx, grain_id, account).await?;
+            self.require_account_grain_access(tx, grain_id, account)
+                .await?;
+            let title = clipped(&shared_title(&saved), 256, "shared grain");
+            let upstream = clipped(&string(&saved, "upstreamTitle"), 256, &title);
+            let icon = saved
+                .get_document("denormalizedGrainMetadata")
+                .ok()
+                .map(|m| self.icon(&string(m, "appId"), m.get_document("icon").ok(), false))
+                .unwrap_or_default();
+            (title, upstream, icon)
         })
     }
 

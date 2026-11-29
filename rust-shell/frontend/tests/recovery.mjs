@@ -1914,8 +1914,15 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
 async function hostedPowerbox(page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
-  await requester.locator('#do-powerbox-request').click();
   const chooser = page.getByRole('dialog', {name:'Connect an app'});
+  await requester.locator('#do-powerbox-request-no-match').click();
+  await expect(chooser.getByText('No matching options.')).toBeVisible();
+  await chooser.getByRole('button', {name:'Cancel request'}).click();
+  await expect(chooser).toHaveCount(0);
+  // A canceled request can render its own result in the sample app. Reopen
+  // its page before checking the result of the next request.
+  await page.reload();
+  await requester.locator('#do-powerbox-request').click();
   const title = await page.locator('.frame-stage iframe').getAttribute('title');
   await chooser.getByRole('button', {name:title, exact:true}).click();
   await chooser.getByRole('button', {name:'Choose from app'}).click();

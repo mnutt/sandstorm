@@ -8,8 +8,7 @@ import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 import { globalFrontendRefRegistry } from "/imports/server/frontend-ref";
 import { queryPowerboxOptions, newPowerboxFrontendRef, fulfillPowerboxUiView } from "/imports/sandstorm-ui-powerbox/powerbox-server";
-import { rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
-import { rustGrainTitles } from "/imports/server/rust-shell-grains";
+import { rustPowerboxGrain, rustGrainPowerboxContext, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
 
 const text = value => (typeof value === "string" ? value : value?.defaultText || "");
 const fail = message => { throw new Meteor.Error(400, message); };
@@ -45,8 +44,8 @@ export function rustPowerbox(db) {
     async open(parent, input, beforeWrite) {
       check(input.query, [String]);
       await validate(parent);
-      const options = await queryPowerboxOptions(db, globalFrontendRefRegistry, parent.accountId, input.query);
-      const request = {parent, query:input.query, options:new Map(), provider:null, result:null, delivered:false,oauthBinding:'powerbox:'+parent.sessionId+':'+Crypto.randomBytes(32).toString('hex')};
+      const options = await queryPowerboxOptions(db, globalFrontendRefRegistry, parent.accountId, input.query, input.grainMatches);
+      const request = {parent, options:new Map(), provider:null, result:null, delivered:false,oauthBinding:'powerbox:'+parent.sessionId+':'+Crypto.randomBytes(32).toString('hex')};
       const candidates = [];
       const session = await db.collections.sessions.findOneAsync(parent.sessionId);
       const requesterRoles = displayRoles(session?.viewInfo?.roles || []);
@@ -54,13 +53,7 @@ export function rustPowerbox(db) {
       for (const option of options) {
         let candidate;
         if (option.grainId) {
-          try {
-            const titles = await rustGrainTitles(db, parent.accountId, option.grainId);
-            const grain = await db.collections.grains.findOneAsync(option.grainId);
-            if (!grain || grain.trashed || grain.suspended) continue;
-            const roles = displayRoles(grain.cachedViewInfo?.roles || []);
-            candidate = {title:text(titles.title),iconSrc:titles.iconSrc,uiView:!!option.uiView,hostedObject:!!option.hostedObject,roles};
-          } catch { continue; }
+          candidate = {matchedGrain:option.grainId,uiView:!!option.uiView,hostedObject:!!option.hostedObject};
         } else if (option.cardTemplate === 'identityPowerboxCard') {
           const roles = includesPermissions(requesterRoles, option.requestedPermissions || []);
           candidate = {title:text(option.profile.name),detail:option.profile.handle || '',iconSrc:option.profile.pictureUrl,
@@ -86,6 +79,21 @@ export function rustPowerbox(db) {
     async select(request, input, beforeWrite) {
       if (input.mode === 'nested') return {status:'nested',view:await api.nested(request,input,beforeWrite)};
       if (request.provider || request.result) fail("This request already has a selection.");
+      if (request.pendingProvider) {
+        if (input.mode !== "attachHosted" || typeof input.sessionId !== "string") {
+          fail("A provider is already opening.");
+        }
+        const grainId = request.pendingProvider;
+        const row = await db.collections.sessions.findOneAsync({
+          _id:input.sessionId, userId:request.parent.accountId, grainId, rustShellSession:true,
+          "powerboxRequest.requestingSession":request.parent.sessionId,
+          rustShellLeaseExpires:{$gt:Date.now()}, denied:{$exists:false}, rustPowerboxClosing:{$ne:true},
+        }, {fields:{_id:1}});
+        if (!row) fail("Provider session ended.");
+        request.provider = {sessionId:row._id, accountId:request.parent.accountId, grainId};
+        await beforeWrite();
+        return {status:"attached"};
+      }
       if (input.mode === "webkey") {
         await validate(request.parent);
         const token = await redeemPowerboxWebkey(db, request.parent.accountId, request.parent.sessionId, input.url, beforeWrite);
@@ -127,22 +135,14 @@ export function rustPowerbox(db) {
           await linkEmailCredentialForAccount(db, globalThis.globalBackend, request.parent.accountId, request.email.address, input.code, false, beforeWrite);
         }
         if (option.grainId) {
-          // Revalidate the provider separately from the requesting grain.
-          const origin = Meteor.settings.public.rustShellOrigin;
-          if (!origin) fail("Rust shell origin is unavailable.");
-          const provider = await createRustGrainSession(db, request.parent.accountId, option.grainId, origin,
-            input.mode === "hosted" && option.hostedObject ? {descriptors:request.query,requestingSession:request.parent.sessionId} : undefined);
-          request.provider = {sessionId:provider._id, accountId:request.parent.accountId, grainId:option.grainId};
-          await beforeWrite();
           if (input.mode === "hosted" && option.hostedObject) {
-            const frameOrigin = new URL(process.env.ROOT_URL).protocol + "//" + db.makeWildcardHost("ui-" + provider.hostId);
-            return {status:"provider",title:text(await db.userGrainTitle(option.grainId, request.parent.accountId)),
-              origin:frameOrigin,url:frameOrigin+"/_sandstorm-init?sessionid="+provider._id+"&path=%2F"};
+            request.pendingProvider = option.grainId;
+            return {status:"openProvider", grainId:option.grainId, requester:request.parent.sessionId};
           }
           if (input.mode !== "view" || !option.uiView) fail("This grain cannot fulfill that request type.");
-          const grain = await db.collections.grains.findOneAsync(option.grainId);
+          const grain = await rustPowerboxGrain(db, request.parent.accountId, option.grainId);
           const role = roleAssignment(input.role, displayRoles(grain.cachedViewInfo?.roles || []));
-          await keepRustGrainSession(db, request.provider);
+
           await beforeWrite();
           const result = await fulfillPowerboxUiView(db, request.parent.accountId, request.parent.sessionId,
             option.grainId, "selected via Powerbox", role, request.parent.grainId);
