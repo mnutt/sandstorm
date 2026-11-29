@@ -129,14 +129,30 @@ fn list_matches(query: ListReader<'_>, candidate: ListReader<'_>) -> capnp::Resu
     Ok(a == b)
 }
 
+#[derive(Clone)]
 pub(crate) struct Tag {
     pub id: String,
     pub value: Option<Vec<u8>>,
 }
+#[cfg(test)]
 pub(crate) fn query_tags(packed: &str) -> capnp::Result<Vec<Tag>> {
+    Ok(query_clause(packed)?.tags)
+}
+
+pub(crate) struct Clause {
+    pub tags: Vec<Tag>,
+    pub quality: powerbox_descriptor::MatchQuality,
+}
+impl Clause {
+    pub fn only(&self, id: u64) -> bool {
+        !self.tags.is_empty() && self.tags.iter().all(|tag| tag.id.parse() == Ok(id))
+    }
+}
+
+pub(crate) fn query_clause(packed: &str) -> capnp::Result<Clause> {
     let message = decode_descriptor(packed)?;
-    message
-        .get_root::<powerbox_descriptor::Reader>()?
+    let descriptor = message.get_root::<powerbox_descriptor::Reader>()?;
+    let tags = descriptor
         .get_tags()?
         .iter()
         .map(|tag| {
@@ -153,7 +169,11 @@ pub(crate) fn query_tags(packed: &str) -> capnp::Result<Vec<Tag>> {
                 value: bytes,
             })
         })
-        .collect()
+        .collect::<capnp::Result<_>>()?;
+    Ok(Clause {
+        tags,
+        quality: descriptor.get_quality()?,
+    })
 }
 pub(crate) fn value_matches(query: &[u8], candidate: &[u8]) -> capnp::Result<bool> {
     let a = capnp::serialize::read_message(query, crate::transport::options())?;

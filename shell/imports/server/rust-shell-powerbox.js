@@ -7,7 +7,7 @@ import Crypto from "crypto";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 import { globalFrontendRefRegistry } from "/imports/server/frontend-ref";
-import { queryPowerboxOptions, newPowerboxFrontendRef, fulfillPowerboxUiView } from "/imports/sandstorm-ui-powerbox/powerbox-server";
+import { queryServiceTags, queryPowerboxOptions, newPowerboxFrontendRef, fulfillPowerboxUiView } from "/imports/sandstorm-ui-powerbox/powerbox-server";
 import { rustPowerboxGrain, rustGrainPowerboxContext, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
 
 const text = value => (typeof value === "string" ? value : value?.defaultText || "");
@@ -44,7 +44,9 @@ export function rustPowerbox(db) {
     async open(parent, input, beforeWrite) {
       check(input.query, [String]);
       await validate(parent);
-      const options = await queryPowerboxOptions(db, globalFrontendRefRegistry, parent.accountId, input.query, input.servicesOnly);
+      const options = input.servicesOnly
+          ? await queryServiceTags(db, globalFrontendRefRegistry, parent.accountId, input.query)
+          : await queryPowerboxOptions(db, globalFrontendRefRegistry, parent.accountId, input.query);
       const request = {parent, servicesOnly:input.servicesOnly === true, options:new Map(), provider:null, result:null, delivered:false,oauthBinding:'powerbox:'+parent.sessionId+':'+Crypto.randomBytes(32).toString('hex')};
       const candidates = [];
       const session = await db.collections.sessions.findOneAsync(parent.sessionId);
@@ -57,7 +59,7 @@ export function rustPowerbox(db) {
         } else if (option.cardTemplate === 'identityPowerboxCard') {
           const roles = includesPermissions(requesterRoles, option.requestedPermissions || []);
           candidate = {title:text(option.profile.name),detail:option.profile.handle || '',iconSrc:option.profile.pictureUrl,
-            identity:true,roles};
+            identity:true,roles:[...roles,{key:"all",title:"All my permissions"}]};
         } else if (option.cardTemplate === 'httpOAuthPowerboxCard' && ['github','google'].includes(option.oauthServiceInfo.service)) {
           candidate = {disabledReason:oauthEnabled(option.oauthServiceInfo.service) ? '' : 'An administrator must enable this sign-in provider before it can be used.',title:'Connect to '+oauthProvider(option.oauthServiceInfo.service).label,oauthProvider:option.oauthServiceInfo.service,detail:text(option.oauthScopes.map(scope=>scope.name).join(', '))};
         } else if (option.cardTemplate === "addNewVerifiedEmailPowerboxCard") {
@@ -71,7 +73,7 @@ export function rustPowerbox(db) {
         } else { legacy = true; continue; }
         const key = String(candidates.length);
         request.options.set(key, option);
-        candidates.push({...candidate,key});
+        candidates.push({...candidate,key,match:option.match});
       }
       await beforeWrite();
       return {handle:request,view:{status:"choices",candidates,legacy,limited:false}};

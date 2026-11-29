@@ -4,6 +4,9 @@ mod email;
 mod email_choices;
 pub(crate) use email_choices::{EmailChoices, EmailQuery};
 mod matching;
+mod services;
+use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::MatchQuality as Quality;
+pub(crate) use services::ServiceChoice;
 mod provider;
 mod view;
 mod webkey;
@@ -102,7 +105,7 @@ impl Repository {
             PowerboxDelivery::SaveView(title) => {
                 let account = authority.account.as_ref().ok_or(Error::Unauthorized)?;
                 let (owner, view_id) = self
-                    .save_offered_view(&mut tx, &staged, account, title)
+                    .save_offered_view(&mut tx, &staged, &account.user, title)
                     .await?;
                 (owner, doc! {"offer":{"uiView":{"tokenId":view_id}}})
             }
@@ -145,7 +148,7 @@ impl Repository {
         &self,
         tx: &mut ClientSession,
         staged: &Document,
-        account: &Account,
+        user_doc: &Document,
         title: &str,
     ) -> Result<(Option<Document>, String), Error> {
         // A descriptor is supplied by the app. Only an actual persistent UiView
@@ -172,7 +175,10 @@ impl Repository {
             .await
             .map_err(storage_error("powerbox.grain"))?
             .ok_or(Error::GrainUnavailable)?;
-        let mut equivalent = doc! {"grainId":grain_id,"accountId":source,"owner.user.accountId":&account.account_id,
+        let account_id = user_doc
+            .get_str("_id")
+            .map_err(|_| Error::GrainUnavailable)?;
+        let mut equivalent = doc! {"grainId":grain_id,"accountId":source,"owner.user.accountId":account_id,
         "objectId":{"$exists":false},"frontendRef":{"$exists":false},"revoked":{"$exists":false},"trashed":{"$exists":false},"suspended":{"$exists":false}};
         // Token fields can carry additional restrictions. Never substitute an
         // existing grant with different expiry, parent, or membrane requirements.
@@ -208,7 +214,7 @@ impl Repository {
                 &string(&grain, "userId"),
                 grain.get_str("identityId").ok(),
                 truth(grain.get("private")),
-                account,
+                user_doc,
             )
             .await?;
         let package_id = string(&grain, "packageId");
@@ -236,7 +242,7 @@ impl Repository {
                 break;
             }
         }
-        let mut user = doc! {"accountId":&account.account_id,"identityId":identity,"title":title,"denormalizedGrainMetadata":metadata};
+        let mut user = doc! {"accountId":account_id,"identityId":identity,"title":title,"denormalizedGrainMetadata":metadata};
         if let Some(upstream) = grain
             .get("title")
             .and_then(Bson::as_str)

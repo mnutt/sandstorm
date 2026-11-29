@@ -836,7 +836,7 @@ impl Repository {
                     &link.owner,
                     link.owner_identity.as_deref(),
                     link.private,
-                    account,
+                    &account.user,
                 )
                 .await?,
             );
@@ -945,7 +945,7 @@ impl Repository {
         owner: &str,
         owner_identity: Option<&str>,
         private: bool,
-        account: &Account,
+        user: &Document,
     ) -> Result<String, Error> {
         let identity = |value: Option<&str>| {
             value
@@ -953,17 +953,18 @@ impl Repository {
                 .map(str::to_owned)
                 .ok_or(Error::GrainUnavailable)
         };
-        if account.account_id == owner {
+        let account_id = user.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
+        if account_id == owner {
             return identity(owner_identity);
         }
         let tokens = self.db.collection::<Document>("apiTokens");
         // Even a revoked grant records the identity the app already knows.
-        if let Some(row) = tokens.find_one(doc! {"grainId":grain_id,"owner.user.accountId":&account.account_id,"owner.user.identityId":{"$exists":true}})
+        if let Some(row) = tokens.find_one(doc! {"grainId":grain_id,"owner.user.accountId":account_id,"owner.user.identityId":{"$exists":true}})
             .projection(doc! {"owner.user.identityId":1}).session(&mut *tx).await.map_err(storage_error("shared_links.identity"))? {
             return identity(at(&row,"owner.user.identityId").and_then(Bson::as_str));
         }
-        let mut credentials = credential_ids(&account.user, "loginCredentials");
-        credentials.extend(credential_ids(&account.user, "nonloginCredentials"));
+        let mut credentials = credential_ids(user, "loginCredentials");
+        credentials.extend(credential_ids(user, "nonloginCredentials"));
         if !credentials.is_empty() {
             let old = self
                 .db
@@ -993,7 +994,7 @@ impl Repository {
             }
         }
         if !private {
-            return identity(at(&account.user, "profile.identicon").and_then(Bson::as_str));
+            return identity(at(user, "profile.identicon").and_then(Bson::as_str));
         }
         super::login::secret()
     }

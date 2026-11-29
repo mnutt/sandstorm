@@ -171,7 +171,7 @@
       {#if selected.uiView || selected.identity}
         <label>Permissions<NativeSelect aria-label="Connection permissions" bind:value={role}>
           {#each selected.roles || [] as item}<option value={item.key}>{item.title}</option>{/each}
-          <option value="all">All my permissions</option>
+          {#if !selected.identity}<option value="all">All my permissions</option>{/if}
         </NativeSelect></label>
         <p class="hint">{selected.identity ? "This person will receive access to this grain, and the app will receive their identity." : "This app will receive access to the selected grain."} You can only grant permissions you have.</p>
       {/if}

@@ -35,6 +35,7 @@
 #include <kj/async-io.h>
 #include <capnp/rpc-twoparty.h>
 #include <capnp/serialize.h>
+#include <capnp/serialize-packed.h>
 
 #include <sandstorm/util.h>
 #include <sandstorm/grain.capnp.h>
@@ -304,6 +305,27 @@ public:
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");
         content.getBody().setBytes(response.getAddress().asBytes());
+      });
+    } else if (path == "email-query" || path == "exclude-email") {
+      bool exclude = path == "exclude-email";
+      return verifier.getIdRequest().send().then([context, exclude](auto response) mutable {
+        capnp::MallocMessageBuilder message;
+        auto query = message.initRoot<PowerboxDescriptor>();
+        auto tags = query.initTags(exclude ? 1 : 2);
+        for (auto tag: tags) {
+          tag.setId(capnp::typeId<VerifiedEmail>());
+          tag.initValue().initAs<VerifiedEmail::PowerboxTag>().setVerifierId(response.getId());
+        }
+        if (exclude) {
+          query.setQuality(PowerboxDescriptor::MatchQuality::UNACCEPTABLE);
+          tags[0].getValue().getAs<VerifiedEmail::PowerboxTag>().setAddress(
+              kj::str(context.getParams().getContent().getContent().asChars()));
+        }
+        kj::VectorOutputStream buffer;
+        capnp::writePackedMessage(buffer, message);
+        auto content = context.getResults().initContent();
+        content.setMimeType("application/octet-stream");
+        content.getBody().setBytes(buffer.getArray());
       });
     } else if (path == "read-verifier") {
       return verifier.getIdRequest().send().then([context](auto response) mutable {

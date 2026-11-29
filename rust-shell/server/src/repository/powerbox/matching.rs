@@ -4,11 +4,9 @@ use super::super::{
     sharing::localized,
     storage_error, Error, Repository,
 };
-use crate::powerbox::descriptor::{query_tags, value_matches, Tag};
+use crate::powerbox::descriptor::{query_clause, value_matches, Tag};
 use crate::sandstorm_capnp::grain_capnp::ui_view;
-use crate::sandstorm_capnp::{
-    api_session_capnp, email_capnp, identity_capnp, ip_capnp, payments_capnp,
-};
+use crate::sandstorm_capnp::{api_session_capnp, ip_capnp, payments_capnp};
 use capnp::traits::HasTypeId;
 use mongodb::bson::{doc, Bson, Document};
 use serde_json::{json, Value};
@@ -37,9 +35,6 @@ fn descriptor_matches(query: &[Tag], descriptor: &Document) -> bool {
 fn registry_clause(tags: &[Tag]) -> bool {
     const TYPES: &[u64] = &[
         api_session_capnp::api_session::Client::TYPE_ID,
-        identity_capnp::identity::Client::TYPE_ID,
-        email_capnp::email_verifier::Client::TYPE_ID,
-        email_capnp::verified_email::Client::TYPE_ID,
         ip_capnp::ip_network::Client::TYPE_ID,
         ip_capnp::ip_interface::Client::TYPE_ID,
         payments_capnp::payment_source::Client::TYPE_ID,
@@ -51,7 +46,19 @@ fn registry_clause(tags: &[Tag]) -> bool {
             .all(|tag| tag.id.parse::<u64>().is_ok_and(|id| TYPES.contains(&id)))
 }
 
+pub(super) fn accepted(qualities: impl Iterator<Item = super::Quality>) -> bool {
+    let mut matched = false;
+    for quality in qualities {
+        if quality == super::Quality::Unacceptable {
+            return false;
+        }
+        matched = true;
+    }
+    matched
+}
+
 pub(crate) struct GrainMatches {
+    pub(crate) services: Vec<(super::ServiceChoice, Value)>,
     pub(crate) cards: Vec<(String, Value)>,
     pub(crate) email: Option<(super::EmailQuery, super::EmailChoices)>,
     pub(crate) registry_query: Vec<String>,
@@ -66,49 +73,29 @@ impl Repository {
         let account = self.authorize(login).await?;
         let clauses = descriptors
             .iter()
-            .map(|s| query_tags(s))
+            .map(|s| query_clause(s))
             .collect::<capnp::Result<Vec<_>>>()
             .map_err(|_| Error::Invalid("Invalid Powerbox descriptor."))?;
-        let ids: BTreeSet<_> = clauses.iter().flatten().map(|q| q.id.as_str()).collect();
-        let view_id = ui_view::Client::TYPE_ID.to_string();
-        let views = clauses
+        let ids: BTreeSet<_> = clauses
             .iter()
-            .any(|tags| !tags.is_empty() && tags.iter().all(|t| t.id == view_id));
-        // Keep overlapping email clauses together for the registry's union/intersection logic.
-        let email_id = email_capnp::verified_email::Client::TYPE_ID.to_string();
-        let mut email_clauses = clauses
-            .iter()
-            .enumerate()
-            .filter(|(_, tags)| tags.iter().any(|t| t.id == email_id));
-        let native_email = match (email_clauses.next(), email_clauses.next()) {
-            (Some((i, tags)), None) if tags.len() == 1 => {
-                let msg = crate::powerbox::descriptor::decode_descriptor(&descriptors[i])
-                    .map_err(|_| Error::Invalid("Invalid Powerbox descriptor."))?;
-                let quality = msg.get_root::<crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::Reader>().ok().and_then(|d| d.get_quality().ok());
-                use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::MatchQuality;
-                if matches!(
-                    quality,
-                    Some(MatchQuality::Acceptable | MatchQuality::Preferred)
-                ) {
-                    super::EmailQuery::from_tag(&tags[0])?.map(|q| (i, q))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
+            .flat_map(|c| c.tags.iter())
+            .map(|t| t.id.as_str())
+            .collect();
+        let views = accepted(
+            clauses
+                .iter()
+                .filter(|c| c.only(ui_view::Client::TYPE_ID))
+                .map(|c| c.quality),
+        );
         let mut result = GrainMatches {
+            services: Vec::new(),
             email: None,
             cards: Vec::new(),
             registry_query: descriptors
                 .iter()
                 .zip(&clauses)
-                .enumerate()
-                .filter(|(i, (_, tags))| {
-                    native_email.as_ref().is_none_or(|(index, _)| index != i)
-                        && registry_clause(tags)
-                })
-                .map(|(_, (d, _))| d.clone())
+                .filter(|(_, c)| registry_clause(&c.tags))
+                .map(|(d, _)| d.clone())
                 .collect(),
         };
         let mut tx = self
@@ -122,7 +109,10 @@ impl Repository {
             Box::pin(self.sharing_context(&mut tx, login, lease, &account.account_id, doc! {}))
                 .await?;
         }
-        if let Some((_, query)) = native_email {
+        result.services = self
+            .service_choices(&mut tx, login, requesters, &account, &clauses)
+            .await?;
+        if let Some(query) = super::EmailQuery::parse(&clauses)? {
             let choices = self.email_choices(&mut tx, &account, &query).await?;
             result.email = Some((query, choices));
         }
@@ -168,11 +158,13 @@ impl Repository {
                 let clauses = clauses.clone();
                 // App-defined struct-list matching can be quadratic.
                 tokio::task::spawn_blocking(move || {
-                    clauses.iter().any(|query| {
-                        advertised
-                            .iter()
-                            .filter_map(Bson::as_document)
-                            .any(|d| descriptor_matches(query, d))
+                    advertised.iter().filter_map(Bson::as_document).any(|d| {
+                        accepted(
+                            clauses
+                                .iter()
+                                .filter(|c| descriptor_matches(&c.tags, d))
+                                .map(|c| c.quality),
+                        )
                     })
                 })
                 .await
@@ -212,6 +204,7 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::powerbox::descriptor::query_tags;
 
     #[test]
     fn sample_queries_match_exact_values_and_wildcards() {

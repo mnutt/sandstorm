@@ -172,7 +172,7 @@ impl Repository {
             .db
             .collection::<Document>("grains")
             .find_one(selector)
-            .projection(doc! {"cachedViewInfo.roles":1,"userId":1,"private":1})
+            .projection(doc! {"cachedViewInfo.roles":1,"cachedViewInfo.permissions":1,"userId":1,"private":1})
             .session(&mut *tx)
             .await
             .map_err(storage_error("sharing.grain"))?
