@@ -79,11 +79,10 @@ export function rustPowerbox(db) {
     async select(request, input, beforeWrite) {
       if (input.mode === 'nested') return {status:'nested',view:await api.nested(request,input,beforeWrite)};
       if (request.provider || request.result) fail("This request already has a selection.");
-      if (request.pendingProvider) {
-        if (input.mode !== "attachHosted" || typeof input.sessionId !== "string") {
-          fail("A provider is already opening.");
-        }
-        const grainId = request.pendingProvider;
+      if (input.mode === "attachHosted") {
+        const candidate = request.options.get(input.key);
+        const grainId = candidate?.grainId;
+        if (!grainId || !candidate.hostedObject || typeof input.sessionId !== "string") fail("Invalid hosted provider.");
         const row = await db.collections.sessions.findOneAsync({
           _id:input.sessionId, userId:request.parent.accountId, grainId, rustShellSession:true,
           "powerboxRequest.requestingSession":request.parent.sessionId,
@@ -135,10 +134,6 @@ export function rustPowerbox(db) {
           await linkEmailCredentialForAccount(db, globalThis.globalBackend, request.parent.accountId, request.email.address, input.code, false, beforeWrite);
         }
         if (option.grainId) {
-          if (input.mode === "hosted" && option.hostedObject) {
-            request.pendingProvider = option.grainId;
-            return {status:"openProvider", grainId:option.grainId, requester:request.parent.sessionId};
-          }
           if (input.mode !== "view" || !option.uiView) fail("This grain cannot fulfill that request type.");
           const grain = await rustPowerboxGrain(db, request.parent.accountId, option.grainId);
           const role = roleAssignment(input.role, displayRoles(grain.cachedViewInfo?.roles || []));

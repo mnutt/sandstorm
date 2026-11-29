@@ -27,11 +27,11 @@ impl Repository {
         token: &str,
         grain_id: &str,
         origin: &str,
-        requester: &str,
+        requesters: &[String],
         descriptors: &[String],
     ) -> Result<crate::grain::View, Error> {
         super::writes::retry_aborted(|| {
-            self.try_issue_account_session(token, grain_id, origin, Some((requester, descriptors)))
+            self.try_issue_account_session(token, grain_id, origin, Some((requesters, descriptors)))
         })
         .await
     }
@@ -41,18 +41,24 @@ impl Repository {
         token: &str,
         grain_id: &str,
         parent_origin: &str,
-        request: Option<(&str, &[String])>,
+        request: Option<(&[String], &[String])>,
     ) -> Result<crate::grain::View, Error> {
         validate_id(grain_id)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = async {
-            if let Some((requester, _)) = request {
-                // Serialize with requester closure and recheck the exact login
-                // and grain permissions, including requests nested in a provider.
-                self.lock_sharing_grain(tx, token, requester, &account.account_id)
-                    .await?;
-            }
+            let request = if let Some((chain, descriptors)) = request {
+                // Recheck each requesting grain under the same login. An ancestor
+                // can lose its grant while a nested chooser is open.
+                let parent = chain.last().ok_or(Error::GrainUnavailable)?;
+                for lease in chain {
+                    self.lock_sharing_grain(tx, token, lease, &account.account_id)
+                        .await?;
+                }
+                Some((parent.as_str(), descriptors))
+            } else {
+                None
+            };
             self.insert_account_session(tx, account, token, grain_id, parent_origin, request)
                 .await
         }

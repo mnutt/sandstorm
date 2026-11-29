@@ -5,18 +5,22 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use std::{
-    cell::{Cell, RefCell},
-    future::Future,
-    rc::Rc,
-};
+use std::{cell::Cell, collections::HashMap, future::Future, rc::Rc};
+
+struct HostedProvider {
+    key: String,
+    session: String,
+    attached: tokio::sync::OnceCell<()>,
+}
 
 pub(crate) struct Request {
     grain: Rc<Lease>,
     path: Vec<String>,
     descriptors: Vec<String>,
     requesters: Vec<String>,
-    provider: RefCell<Option<String>>,
+    hosted: HashMap<String, String>,
+    provider: Rc<tokio::sync::Mutex<Option<Rc<HostedProvider>>>>,
+    selection_reserved: Cell<bool>,
     expires: tokio::time::Instant,
     canceled: Cell<bool>,
     cleaned: tokio::sync::OnceCell<()>,
@@ -48,13 +52,15 @@ impl Request {
                 "Cannot create request".into(),
             )
         })?);
-        let request = Self {
+        let mut request = Self {
             grain,
             path,
             descriptors: query,
             expires,
             requesters,
+            hosted: Default::default(),
             provider: Default::default(),
+            selection_reserved: Cell::new(false),
             canceled: Cell::new(false),
             cleaned: Default::default(),
         };
@@ -76,6 +82,11 @@ impl Request {
                     let card = cards
                         .remove(id)
                         .ok_or((StatusCode::BAD_GATEWAY, "Unknown provider candidate".into()))?;
+                    if candidate["hostedObject"] == true {
+                        request
+                            .hosted
+                            .insert(text(candidate, "key").to_owned(), id.to_owned());
+                    }
                     for field in ["title", "iconSrc", "roles"] {
                         candidate[field] = card[field].clone();
                     }
@@ -84,52 +95,78 @@ impl Request {
         }
         Ok((request, value))
     }
-    async fn select(&self, data: Value) -> Result<Value, crate::application_error::Error> {
+    async fn select(
+        self: &Rc<Self>,
+        data: Value,
+    ) -> Result<Value, crate::application_error::Error> {
+        self.check_live()?;
+        if self.selection_reserved.replace(true) {
+            return Err((
+                StatusCode::CONFLICT,
+                "This request already has a selection.".into(),
+            ));
+        }
+        if data["mode"] == "hosted" && self.grain.session().repository.is_some() {
+            let key = text(&data, "key");
+            let grain_id = self
+                .hosted
+                .get(key)
+                .ok_or((StatusCode::BAD_REQUEST, "Unknown hosted provider.".into()))?;
+            let request = self.clone();
+            let key = key.to_owned();
+            let grain_id = grain_id.clone();
+            // Finish issuance even if the caller drops the RPC during the Mongo commit.
+            // The request then owns the lease, or closes it if cancellation won.
+            return tokio::task::spawn_local(
+                async move { request.open_hosted(key, grain_id).await },
+            )
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Provider opening stopped.".into(),
+                )
+            })?;
+        }
         let selected = self.call("select", data).await?;
-        if selected["status"] != "openProvider" {
-            return Ok(selected);
+        if matches!(text(&selected, "status"), "waiting" | "oauth" | "email") {
+            self.selection_reserved.set(false);
         }
-        // Only the private matcher chooses these IDs. The browser chooses a
-        // candidate key on this request capability.
+        Ok(selected)
+    }
+
+    async fn open_hosted(
+        &self,
+        key: String,
+        grain_id: String,
+    ) -> Result<Value, crate::application_error::Error> {
+        let mut provider = self.provider.lock().await;
+        self.check_live()?;
         let session = self.grain.session();
-        let repo = session.repository.as_ref().ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Provider storage unavailable".into(),
-        ))?;
+        let repo = session
+            .repository
+            .as_ref()
+            .expect("native provider repository");
         let requester = self.requesters.last().expect("requester lease");
-        if selected["requester"] != requester.as_str() {
-            return Err((StatusCode::CONFLICT, "Requesting session changed".into()));
-        }
         let view = repo
             .issue_provider_session(
                 &session.token,
-                text(&selected, "grainId"),
+                &grain_id,
                 &session.origin,
-                requester,
+                &self.requesters,
                 &self.descriptors,
             )
             .await?;
-        let attached = self
-            .call(
-                "select",
-                json!({"mode":"attachHosted","sessionId":view.lease}),
-            )
-            .await;
-        match attached {
-            Ok(value) if value["status"] == "attached" && !self.canceled.get() => {
-                self.provider.replace(Some(view.lease));
-                Ok(
-                    json!({"status":"provider","origin":view.origin,"title":view.title,"url":view.url}),
-                )
-            }
-            other => {
-                repo.close_provider(requester, &view.lease).await?;
-                Err(other.err().unwrap_or((
-                    StatusCode::BAD_GATEWAY,
-                    "Provider session was not attached".into(),
-                )))
-            }
+        *provider = Some(Rc::new(HostedProvider {
+            key,
+            session: view.lease.clone(),
+            attached: Default::default(),
+        }));
+        if let Err(closed) = self.check_live() {
+            repo.close_provider(requester, &view.lease).await?;
+            return Err(closed);
         }
+        Ok(json!({"status":"provider","origin":view.origin,"title":view.title,"url":view.url}))
     }
 
     async fn poll_hosted(&self) -> Result<Value, crate::application_error::Error> {
@@ -139,7 +176,8 @@ impl Request {
         };
         let provider = self
             .provider
-            .borrow()
+            .lock()
+            .await
             .clone()
             .ok_or((StatusCode::CONFLICT, "No provider is open".into()))?;
         if self.canceled.get() || tokio::time::Instant::now() >= self.expires {
@@ -147,7 +185,7 @@ impl Request {
         }
         Ok(
             match repo
-                .poll_provider(&session.token, &self.requesters, &provider)
+                .poll_provider(&session.token, &self.requesters, &provider.session)
                 .await?
             {
                 Some((token, descriptor)) => {
@@ -165,14 +203,13 @@ impl Request {
     ) -> impl Future<Output = Result<(), crate::application_error::Error>> + 'static {
         let grain = self.grain.clone();
         let path = self.path.clone();
-        let provider = self
-            .provider
-            .borrow()
-            .clone()
-            .map(|id| (self.requesters.last().expect("requester lease").clone(), id));
+        let provider = self.provider.clone();
+        let requester = self.requesters.last().expect("requester lease").clone();
         async move {
-            if let (Some(repo), Some((parent, id))) = (&grain.session().repository, provider) {
-                repo.close_provider(&parent, &id).await?;
+            // Wait for any in-flight issuance before acknowledging cancellation.
+            let lease = provider.lock().await.clone();
+            if let (Some(repo), Some(lease)) = (&grain.session().repository, lease) {
+                repo.close_provider(&requester, &lease.session).await?;
             }
             bridge_call(&grain, &path, "cancel", json!({})).await?;
             Ok(())
@@ -184,10 +221,15 @@ impl Request {
         operation: &str,
         data: Value,
     ) -> Result<Value, crate::application_error::Error> {
+        self.check_live()?;
+        bridge_call(&self.grain, &self.path, operation, data).await
+    }
+
+    fn check_live(&self) -> Result<(), crate::application_error::Error> {
         if self.canceled.get() || tokio::time::Instant::now() >= self.expires {
             return Err((StatusCode::CONFLICT, "Connection request closed".into()));
         }
-        bridge_call(&self.grain, &self.path, operation, data).await
+        Ok(())
     }
 }
 
@@ -339,8 +381,21 @@ impl powerbox_request::Server for Request {
             );
         }
         let mut requesters = self.requesters.clone();
-        if let Some(provider) = self.provider.borrow().as_ref() {
-            requesters.push(provider.clone());
+        let provider = self.provider.lock().await.clone();
+        if let Some(provider) = provider {
+            // A nested service chooser needs a registry context for its requesting
+            // provider. Ordinary hosted selection and polling never attach one.
+            let attached = provider.attached.get_or_try_init(|| async {
+                let state = self.call("select", json!({"mode":"attachHosted","key":provider.key,"sessionId":provider.session})).await?;
+                if state["status"] != "attached" {
+                    return Err((StatusCode::BAD_GATEWAY,"Provider session was not attached".into()));
+                }
+                Ok(())
+            }).await;
+            if let Err(error) = attached {
+                return crate::workflow::failure(error, results.get().init_result().init_failure());
+            }
+            requesters.push(provider.session.clone());
         } else if self.grain.session().repository.is_some() {
             return crate::workflow::failure(
                 (StatusCode::CONFLICT, "No provider is open".into()),

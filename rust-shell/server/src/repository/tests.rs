@@ -6411,9 +6411,11 @@ async fn check_provider_leases(
     let open = |requester, grain| {
         repo.issue_provider_session(login, grain, origin, requester, &descriptors)
     };
-    assert!(open("rr-unknown", "owned").await.is_err());
-    assert!(open(&parent.lease, "trash").await.is_err());
-    let provider = open(&parent.lease, "owned").await.unwrap();
+    let root = std::slice::from_ref(&parent.lease);
+    let unknown = ["rr-unknown".to_owned()];
+    assert!(open(&unknown, "owned").await.is_err());
+    assert!(open(root, "trash").await.is_err());
+    let provider = open(root, "owned").await.unwrap();
     let launch = repo
         .app_launch(&provider.lease, &provider.origin)
         .await
@@ -6421,11 +6423,12 @@ async fn check_provider_leases(
     let request = launch.request.unwrap();
     assert_eq!(request.requesting_session, parent.lease);
     assert_eq!(request.descriptors, descriptors);
-    let nested = open(&provider.lease, "owned").await.unwrap();
     let sessions = repo.db.collection::<Document>("sessions");
     let tokens = repo.db.collection::<Document>("apiTokens");
-    let root = std::slice::from_ref(&parent.lease);
     let chain = [parent.lease.clone(), provider.lease.clone()];
+    let denied_chain = [unknown[0].clone(), provider.lease.clone()];
+    assert!(open(&denied_chain, "owned").await.is_err());
+    let nested = open(&chain, "owned").await.unwrap();
     assert!(repo
         .poll_provider(login, root, &nested.lease)
         .await

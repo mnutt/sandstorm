@@ -1922,27 +1922,44 @@ async function hostedPowerbox(directory, page, grainId) {
   // A canceled request can render its own result in the sample app. Reopen
   // its page before checking the result of the next request.
   await page.reload();
-  async function openProvider() {
+  async function chooseCandidate() {
     await requester.locator('#do-powerbox-request').click();
     const title = await page.locator('.frame-stage iframe').getAttribute('title');
     await chooser.getByRole('button', {name:title, exact:true}).click();
+  }
+  async function openProvider() {
     await chooser.getByRole('button', {name:'Choose from app'}).click();
     const frame = chooser.locator('iframe');
     await expect(frame).toHaveAttribute('src', /sessionid=ro-/);
     return new URL(await frame.getAttribute('src')).searchParams.get('sessionid');
   }
-  const lease = await openProvider();
+  await chooseCandidate();
   const meteor = await isolatedProcess(directory);
   process.kill(meteor, 'SIGSTOP');
   try {
+    const lease = await openProvider();
     await chooser.getByRole('button', {name:'Cancel request'}).click();
     await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(lease)}})`)).toBe(0);
   } finally {
     process.kill(meteor, 'SIGCONT');
   }
   await page.reload();
-  await openProvider();
+  await chooseCandidate();
+  const parentLease = await openProvider();
   const provider = chooser.frameLocator('iframe');
+  const title = await page.locator('.frame-stage iframe').getAttribute('title');
+  await provider.locator('#cap-text').evaluate(() => {
+    window.parent.postMessage({powerboxRequest:{rpcId:'nested-test',query:['EAlQAQEAABEBF1EEAQH_y9-dR8kYld8AUAEBAXsRASIHZm9v']}}, '*');
+  });
+  const nested = page.getByRole('dialog').last();
+  await nested.getByRole('button', {name:title, exact:true}).click();
+  await nested.getByRole('button', {name:'Choose from app'}).click();
+  const childFrame = nested.locator('iframe');
+  await expect(childFrame).toHaveAttribute('src', /sessionid=ro-/);
+  const childLease = new URL(await childFrame.getAttribute('src')).searchParams.get('sessionid');
+  assert.equal(await mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(childLease)}}).powerboxRequest.requestingSession`), parentLease);
+  await nested.getByRole('button', {name:'Cancel request'}).click();
+  await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(childLease)}})`)).toBe(0);
   await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
   await provider.locator('#do-fulfill').click();
   await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
