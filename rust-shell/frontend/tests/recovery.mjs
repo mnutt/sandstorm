@@ -1998,6 +1998,46 @@ async function hostedPowerbox(directory, page, grainId) {
   await provider.locator('#do-fulfill').click();
   await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
   await expect(chooser).toHaveCount(0);
+  // Publish test webkeys for the real app object just saved and the requesting
+  // account's Identity. Exchange each while Meteor is stopped, then invoke it.
+  const objectSource = randomBytes(32).toString('base64url');
+  const identitySource = randomBytes(32).toString('base64url');
+  const idOf = token => createHash('sha256').update(token).digest('base64');
+  await mongo(directory, `
+    const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+    const saved = db.apiTokens.findOne({grainId:grain._id,"objectId.appRef":{$exists:true}});
+    db.apiTokens.insertMany([
+      {_id:${JSON.stringify(idOf(objectSource))},grainId:grain._id,objectId:saved.objectId,owner:{webkey:null}},
+      {_id:${JSON.stringify(idOf(identitySource))},frontendRef:{identity:grain.userId},owner:{webkey:null}}
+    ]);
+  `);
+  await page.reload();
+  const button = requester.locator('#do-powerbox-request');
+  await expect(button).toBeVisible();
+  for (const [source,endpoint,expected] of [
+    [objectSource, '/accept', 'Hosted Powerbox capability round trip'],
+    [identitySource, '/accept-identity', await mongoValue(directory,`db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId}).profile.name`)]
+  ]) {
+    process.kill(meteor, 'SIGSTOP');
+    try {
+      await button.evaluate(() => {
+        window.pendingGrant = sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']})
+          .then(result => { document.body.dataset.grantReady = 'yes'; return result.token; });
+      });
+      await chooser.getByRole('button',{name:'Paste capability link'}).click();
+      await chooser.getByLabel('API capability link').fill('https://api.local.sandstorm.io:9443/#' + source);
+      await chooser.getByRole('button',{name:'Connect using link'}).click();
+      await expect(requester.locator('body')).toHaveAttribute('data-grant-ready','yes');
+    } finally {
+      process.kill(meteor, 'SIGCONT');
+    }
+    assert.equal(await button.evaluate(async (_, path) => {
+      delete document.body.dataset.grantReady;
+      const response = await doPost(path, await window.pendingGrant);
+      return response.responseText;
+    },endpoint),expected);
+  }
+
 }
 
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {

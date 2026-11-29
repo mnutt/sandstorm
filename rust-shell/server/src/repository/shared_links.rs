@@ -184,7 +184,7 @@ impl Repository {
             .find_one(doc! {"_id":id})
             .projection(doc! {
                 "grainId":1, "accountId":1, "owner":1, "revoked":1,
-                "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "frontendRef":1, "parentToken":1,
+                "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "frontendRef":1, "parentToken":1,
                 "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
             })
             .session(snapshot)
@@ -404,19 +404,97 @@ impl Repository {
                 ))
                 .or_default();
         }
-        for ((grain, principal), bits) in requirements.permissions {
-            // Allocate the grant traversal only for links with permission requirements.
-            if !Box::pin(self.check_permissions_held(snapshot, &grain, principal, bits)).await? {
-                return Ok(None);
-            }
+        if !self.link_conditions_hold(snapshot, requirements).await? {
+            return Ok(None);
         }
-        self.check_link_admins(snapshot, requirements.admins)
-            .await?;
         Ok(Some((
             grain,
             grain_id,
             attributed.filter(|id| id == &sharer),
         )))
+    }
+
+    async fn link_conditions_hold(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        requirements: LinkRequirements,
+    ) -> Result<bool, Error> {
+        for ((grain, principal), bits) in requirements.permissions {
+            if !Box::pin(self.check_permissions_held(tx, &grain, principal, bits)).await? {
+                return Ok(false);
+            }
+        }
+        self.check_link_admins(tx, requirements.admins).await?;
+        Ok(true)
+    }
+
+    pub(super) async fn authorize_object_webkey(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        mut row: Document,
+        first_uses: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        if !is_bearer_token(&row) {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        let mut seen = HashSet::new();
+        let mut requirements = LinkRequirements::default();
+        let mut dependencies = Vec::new();
+        loop {
+            let id = row
+                .get_str("_id")
+                .map_err(|_| Error::SharedLinkUnavailable)?;
+            if !seen.insert(id.to_owned())
+                || truth(row.get("revoked"))
+                || truth(row.get("suspended"))
+                || row.contains_key("trashed")
+                || row.contains_key("accountId")
+            {
+                return Err(Error::SharedLinkUnavailable);
+            }
+            check_token_expiration(&row)?;
+            if row.get_datetime("expiresIfUnused").is_ok() {
+                first_uses.push(id.to_owned());
+            }
+            dependencies.extend(
+                requirements
+                    .token_dependencies(&row)
+                    .ok_or(Error::SharedLinkUnavailable)?,
+            );
+            let object = row.get_str("objectType").ok();
+            let service = row.get("frontendRef");
+            match row.get("parentToken") {
+                Some(Bson::String(parent)) if object == Some("missing") && service.is_none() => {
+                    row = self.sharing_token(tx, parent).await?;
+                }
+                None if object == Some("object")
+                    && row.get_str("appRefType").ok() == Some("binData")
+                    && service.is_none()
+                    && row.get_str("grainId").is_ok() =>
+                {
+                    break
+                }
+                None if object == Some("missing")
+                    && service
+                        .and_then(Bson::as_document)
+                        .is_some_and(|r| r.len() == 1) =>
+                {
+                    break
+                }
+                _ => return Err(Error::SharedLinkUnavailable),
+            }
+        }
+        if !self
+            .check_token_dependencies(tx, dependencies, &mut requirements)
+            .await?
+        {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        if self.link_conditions_hold(tx, requirements).await? {
+            Ok(())
+        } else {
+            Err(Error::SharedLinkUnavailable)
+        }
     }
 
     async fn shared_link(

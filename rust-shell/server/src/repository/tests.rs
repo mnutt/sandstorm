@@ -258,7 +258,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(launch.grain, "owned");
     assert_eq!(launch.command.argv, ["/app"]);
-    Box::pin(check_webkey_view(&repo, &cookie, &issued.lease)).await;
+    Box::pin(check_powerbox_webkeys(&repo, &cookie, &issued.lease)).await;
     Box::pin(check_direct_view(&repo, &cookie, &issued.lease)).await;
     Box::pin(check_provider_leases(
         &repo,
@@ -6379,20 +6379,21 @@ async fn exercise_oauth_login(
     server.abort();
 }
 
-async fn check_webkey_view(repo: &Repository, login: &str, lease: &str) {
+async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     let chain = [lease.to_owned()];
     let tokens = repo.db.collection::<Document>("apiTokens");
     let root = token_hash("powerbox-webkey-root");
     let parent = token_hash("powerbox-webkey-parent");
-    let child = token_hash("powerbox-webkey-child");
+    let child_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let child = token_hash(child_key);
     let link = "https://api.example.test/#powerbox-webkey-parent";
     let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000);
     tokens.insert_many([
         doc! {"_id":&root,"accountId":"alice","grainId":"owned","roleAssignment":{"none":null},"expiresIfUnused":expires},
         doc! {"_id":&parent,"accountId":"alice","grainId":"owned","parentToken":&root,"expiresIfUnused":expires,"owner":{"webkey":null}},
     ]).await.unwrap();
-    let redeem = || repo.redeem_view_webkey(login, &chain, link, "powerbox-webkey-child");
-    assert!(Box::pin(redeem()).await.unwrap());
+    let redeem = || repo.redeem_powerbox_webkey(login, &chain, link, child_key);
+    Box::pin(redeem()).await.unwrap();
     let row = tokens.find_one(doc! {"_id":&child}).await.unwrap().unwrap();
     assert_eq!(row.get_str("parentToken").unwrap(), parent);
     assert_eq!(
@@ -6408,9 +6409,7 @@ async fn check_webkey_view(repo: &Repository, login: &str, lease: &str) {
             .unwrap(),
         0
     );
-    repo.discard_powerbox_view(lease, "powerbox-webkey-child")
-        .await
-        .unwrap();
+    repo.discard_powerbox_grant(lease, child_key).await.unwrap();
     tokens
         .update_one(doc! {"_id":&root}, doc! {"$set":{"revoked":true}})
         .await
@@ -6433,7 +6432,49 @@ async fn check_webkey_view(repo: &Repository, login: &str, lease: &str) {
         0
     );
     tokens.replace_one(doc! {"_id":&parent},doc! {"_id":&parent,"owner":{"webkey":null},"frontendRef":{"http":{"url":"https://example.test"}}}).await.unwrap();
-    assert!(!Box::pin(redeem()).await.unwrap());
+    Box::pin(redeem()).await.unwrap();
+    assert!(tokens
+        .find_one(doc! {"_id":&child})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_binary_generic("parentTokenKey")
+        .is_ok());
+    repo.discard_powerbox_grant(lease, child_key).await.unwrap();
+    assert_eq!(
+        tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
+        0
+    );
+    // Conditions on any ancestor must still hold at exchange. A failed exchange
+    // cannot consume the first-use deadline or leave a child behind.
+    tokens
+        .replace_one(
+            doc! {"_id":&parent},
+            doc! {"_id":&parent,"parentToken":&root,"expiresIfUnused":expires},
+        )
+        .await
+        .unwrap();
+    for fields in [
+        doc! {"frontendRef":{"identity":"alice"},"requirements":[{"tokenValid":"missing"}]},
+        doc! {"frontendRef":{"identity":"alice"},"requirements":[{"userIsAdmin":"missing"}]},
+        doc! {"frontendRef":{"identity":"alice"},"revoked":true},
+        doc! {"parentToken":&parent},
+    ] {
+        let mut ancestor = doc! {"_id":&root};
+        ancestor.extend(fields);
+        tokens
+            .replace_one(doc! {"_id":&root}, ancestor)
+            .await
+            .unwrap();
+        assert!(Box::pin(redeem()).await.is_err());
+    }
+    assert_eq!(
+        tokens
+            .count_documents(doc! {"_id":&parent,"expiresIfUnused":expires})
+            .await
+            .unwrap(),
+        1
+    );
     assert_eq!(
         tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
         0
@@ -6504,7 +6545,7 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
             .unwrap(),
         "Target title"
     );
-    repo.discard_powerbox_view("wrong-session", secret)
+    repo.discard_powerbox_grant("wrong-session", secret)
         .await
         .unwrap();
     let grant = tokens.find_one(filter.clone()).await.unwrap().unwrap();
@@ -6518,7 +6559,7 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
         grant.get_document("owner").unwrap(),
         &doc! {"clientPowerboxRequest":{"grainId":"owned","sessionId":lease}}
     );
-    repo.discard_powerbox_view(lease, secret).await.unwrap();
+    repo.discard_powerbox_grant(lease, secret).await.unwrap();
     assert_eq!(tokens.count_documents(filter).await.unwrap(), 0);
     let choices = Box::pin(repo.powerbox_grains(
         login,
