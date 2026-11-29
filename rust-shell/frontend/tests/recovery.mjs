@@ -2243,6 +2243,23 @@ async function hostedPowerbox(directory, page, grainId) {
       const fixed = await button.evaluate(() => window.newHttpGrant);
       const reference = await mongoValue(directory,`db.apiTokens.findOne({_id:${JSON.stringify(idOf(fixed.token))}}).frontendRef.http`);
       assert.deepEqual(reference,{url:'https://example.test/api',auth:{none:null}});
+      // Request IP capabilities without specifying an encryption mode.
+      const adminId = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+      for (const [query, title, ref] of [
+        ['EAZQAQEAABEBF1EEAQH/QCAqemtXgqkAAAA=', 'Connect to the network', {ipNetwork:{encryption:{none:null}}}],
+        ['EAZQAQEAABEBF1EEAQH/+tY+6W5QLOMAAAA=', 'Accept incoming network connections', {ipInterface:true}],
+      ]) {
+        await button.evaluate((_, query) => {
+          window.networkGrant = sendRpc('powerboxRequest', {query:[query]});
+        }, query);
+        await chooser.getByRole('button',{name:title,exact:true}).click();
+        await chooser.getByRole('button',{name:'Allow connection'}).click();
+        const {token} = await button.evaluate(() => window.networkGrant);
+        const grant = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(token))}})`);
+        assert.deepEqual(grant.frontendRef, ref);
+        assert.equal(grant.owner.clientPowerboxRequest.grainId, grainId);
+        assert.deepEqual(grant.requirements, [{userIsAdmin:adminId}]);
+      }
       await checkHttpConsent(directory,page,button,chooser);
 
     } finally {

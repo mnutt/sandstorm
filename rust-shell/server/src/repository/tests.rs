@@ -6626,7 +6626,75 @@ async fn check_email_proof_seal(repo: &Repository) {
     assert_eq!(tokens.count_documents(doc! {"_id":hash}).await.unwrap(), 0);
 }
 
+async fn check_network_choices(repo: &Repository, login: &str, lease: &str) {
+    use super::powerbox::network::NetworkChoice::{Interface, Plain, Tls};
+    let users = repo.db.collection::<Document>("users");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let modes = [Interface, Plain, Tls];
+    let descriptors = modes.map(|m| m.descriptor().unwrap());
+    let chain = [lease.to_owned()];
+    let discover = || repo.powerbox_grains(login, &chain, &descriptors);
+    let previous = users
+        .find_one_and_update(doc! {"_id":"alice"}, doc! {"$set":{"isAdmin":true}})
+        .await
+        .unwrap()
+        .unwrap();
+    let choices = Box::pin(discover()).await.unwrap();
+    assert!(choices.registry_query.is_empty());
+    assert_eq!(choices.services.len(), modes.len());
+    for (i, ((choice, _), expected)) in choices.services.iter().zip(&descriptors).enumerate() {
+        let token = format!("network-choice-{i}");
+        let returned = Box::pin(repo.issue_service(login, &chain, choice, "", &token))
+            .await
+            .unwrap();
+        assert_eq!(&returned, expected);
+        let row = tokens
+            .find_one(doc! {"_id":token_hash(&token)})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.get("requirements"),
+            doc! {"requirements":[{"userIsAdmin":"alice"}]}.get("requirements")
+        );
+        assert_eq!(
+            row.get_document("frontendRef").unwrap(),
+            &modes[i].reference()
+        );
+        assert_eq!(
+            super::presentation::string(&row, "owner.clientPowerboxRequest.grainId"),
+            "owned"
+        );
+    }
+    users
+        .update_one(doc! {"_id":"alice"}, doc! {"$unset":{"isAdmin":1}})
+        .await
+        .unwrap();
+    let hidden = Box::pin(discover()).await.unwrap();
+    assert!(hidden.services.is_empty() && hidden.registry_query.is_empty());
+    for (choice, _) in &choices.services {
+        assert!(matches!(
+            Box::pin(repo.issue_service(login, &chain, choice, "", "demoted-network-choice")).await,
+            Err(Error::Forbidden)
+        ));
+    }
+    assert_eq!(
+        tokens
+            .count_documents(doc! {"_id":token_hash("demoted-network-choice")})
+            .await
+            .unwrap(),
+        0
+    );
+    if let Some(value) = previous.get("isAdmin") {
+        users
+            .update_one(doc! {"_id":"alice"}, doc! {"$set":{"isAdmin":value}})
+            .await
+            .unwrap();
+    }
+}
+
 async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
+    Box::pin(check_network_choices(repo, login, lease)).await;
     Box::pin(check_email_proof_seal(repo)).await;
     Box::pin(check_identity_choices(repo, login, lease)).await;
     Box::pin(check_powerbox_email_choices(repo, login, lease)).await;

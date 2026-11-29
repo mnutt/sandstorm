@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 #[derive(Clone)]
 pub(crate) enum ServiceChoice {
+    Network(super::network::NetworkChoice),
     Verifier(Option<String>),
     Http {
         url: String,
@@ -77,22 +78,17 @@ impl IdentityRules {
     }
 }
 
-fn descriptor(interface: u64, permissions: Option<&[bool]>) -> Result<String, Error> {
+pub(super) fn descriptor(
+    interface: u64,
+    fill: impl FnOnce(capnp::any_pointer::Builder),
+) -> Result<String, Error> {
     let mut msg = capnp::message::Builder::new_default();
     let mut tag = msg
         .init_root::<powerbox_descriptor::Builder>()
         .init_tags(1)
         .get(0);
     tag.set_id(interface);
-    if let Some(bits) = permissions {
-        let mut out = tag
-            .init_value()
-            .init_as::<identity::powerbox_tag::Builder>()
-            .init_permissions(bits.len() as u32);
-        for (i, &b) in bits.iter().enumerate() {
-            out.set(i as u32, b);
-        }
-    }
+    fill(tag.init_value());
     let mut bytes = Vec::new();
     capnp::serialize_packed::write_message(&mut bytes, &msg).map_err(|_| Error::Unavailable)?;
     Ok(URL_SAFE.encode(bytes))
@@ -315,6 +311,9 @@ impl Repository {
         clauses: &[Clause],
     ) -> Result<Vec<(ServiceChoice, Value)>, Error> {
         let mut result = Vec::new();
+        if account.user.get_bool("isAdmin").unwrap_or(false) {
+            result.extend(super::network::choices(clauses)?);
+        }
         if super::matching::accepted(
             clauses
                 .iter()
@@ -396,6 +395,16 @@ impl Repository {
             .await?;
         let tokens = self.db.collection::<Document>("apiTokens");
         let (reference, requirements, descriptor) = match choice {
+            ServiceChoice::Network(network) => {
+                if !account.user.get_bool("isAdmin").unwrap_or(false) {
+                    return Err(Error::Forbidden);
+                }
+                (
+                    network.reference(),
+                    vec![doc! {"userIsAdmin":&account.account_id}],
+                    network.descriptor()?,
+                )
+            }
             ServiceChoice::Http { url, credential } => {
                 let http = super::http_choices::reference(url, credential.as_ref(), token)?;
                 (
@@ -403,7 +412,7 @@ impl Repository {
                     vec![],
                     descriptor(
                         crate::sandstorm_capnp::api_session_capnp::api_session::Client::TYPE_ID,
-                        None,
+                        |_| {},
                     )?,
                 )
             }
@@ -420,7 +429,7 @@ impl Repository {
                 (
                     doc! {"emailVerifier":verifier},
                     vec![],
-                    descriptor(email_verifier::Client::TYPE_ID, None)?,
+                    descriptor(email_verifier::Client::TYPE_ID, |_| {})?,
                 )
             }
             ServiceChoice::Identity {
@@ -487,7 +496,14 @@ impl Repository {
                     vec![
                         doc! {"permissionsHeld":{"grainId":grain,"accountId":target,"permissions":[]}},
                     ],
-                    descriptor(identity::Client::TYPE_ID, Some(&permissions))?,
+                    descriptor(identity::Client::TYPE_ID, |value| {
+                        let mut out = value
+                            .init_as::<identity::powerbox_tag::Builder>()
+                            .init_permissions(permissions.len() as u32);
+                        for (i, bit) in permissions.iter().enumerate() {
+                            out.set(i as u32, *bit);
+                        }
+                    })?,
                 )
             }
         };
