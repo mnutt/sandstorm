@@ -8,6 +8,14 @@ use base64::{
 };
 use chacha20::{cipher::StreamCipher, ChaCha20Legacy, KeyIvInit};
 
+pub(super) fn parent_link(row: &Document) -> Document {
+    let mut link = doc! {"id":row.get("parentToken").cloned()};
+    if let Some(key) = row.get("parentTokenKey") {
+        link.insert("key", key);
+    }
+    link
+}
+
 fn crypt(secret: &str, mut bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
     // Legacy sturdy refs use both base64 alphabets and can have nonzero pad bits.
     let codec = GeneralPurpose::new(
@@ -174,7 +182,7 @@ impl Repository {
         grant: &HttpGrant,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
     ) -> Result<String, Error> {
-        let secret = crate::repository::new_sturdy_ref()?;
+        let secret = format!("{}HttpS", crate::repository::new_sturdy_ref()?);
         let mut template = grant.template.clone();
         seal_http_template(&mut template, &secret)?;
         self.save_grant(

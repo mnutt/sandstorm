@@ -2389,15 +2389,20 @@ async function hostedPowerbox(directory, page, grainId) {
       await mongo(directory, `db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:'127.0.0.2/32'}})`);
       assert.equal(await identityCall('/http-redirect', ''), '/next');
       assert.deepEqual(received.slice(4), [['GET','/api/redirect']]);
+      assert.equal(await identityCall('/restore-http', saved), 'authenticated echo');
+      const child = await identityCall('/save-http', '');
+      assert.equal(await identityCall('/restore-http', child), 'authenticated echo');
+      assert.ok((await postIdentity('/drop-network', saved)).ok());
+      assert.ok((await postIdentity('/held-http', '')).status() >= 400);
+      assert.ok((await postIdentity('/restore-http', child)).status() >= 400);
     } finally {
       process.kill(meteor, 'SIGCONT');
     }
-    assert.equal(await identityCall('/restore-http', saved), 'authenticated echo');
     await checkGrant(httpSource, '/accept-http', 'authenticated echo');
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(httpSource))}},{$set:{revoked:true}})`);
     assert.ok((await postIdentity('/held-http', '')).status() >= 400);
     assert.ok((await postIdentity('/save-http', '')).status() >= 400);
-    assert.equal(received.length, 7);
+    assert.equal(received.length, 8);
     process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
@@ -2413,6 +2418,8 @@ async function hostedPowerbox(directory, page, grainId) {
       assert.equal(row.frontendRef.http.url, `http://127.0.0.1:${http.address().port}/api`);
       assert.equal(row.authType, 'binData');
       assert.equal(await identityCall('/accept-http', grant.token), 'authenticated echo');
+      const root = await identityCall('/save-http', '');
+      assert.equal(await identityCall('/restore-http', root), 'authenticated echo');
       // ApiSession.PowerboxTag with canonicalUrl=https://example.test/api.
       await button.evaluate(() => {
         window.newHttpGrant = sendRpc('powerboxRequest', {query:['EA1QAQEAABEBF1EEAQH_x80lxnnjecgAQAMRCcoAAf9odHRwczovLwJleGFtcGxlLnRlc3QvYXBpAAA=']});

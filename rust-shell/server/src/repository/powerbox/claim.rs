@@ -85,11 +85,7 @@ impl Repository {
         } else {
             Box::pin(
                 self.authorized_object_root(&mut tx, row, &mut first_uses, |row| {
-                    let mut link = doc! {"id":row.get("parentToken").cloned()};
-                    if let Some(key) = row.get("parentTokenKey") {
-                        link.insert("key", key);
-                    }
-                    parents.push(link);
+                    parents.push(http::parent_link(row));
                 }),
             )
             .await?

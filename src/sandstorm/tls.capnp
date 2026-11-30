@@ -9,10 +9,10 @@ interface TlsKeySource {
   appRouter @1 (legacy :Router) -> (router :Router);
   # The returned capability implements openUiSession for native app tickets.
 
-  restoreNetwork @2 (grainId :Text, token :Data) -> (cap :Capability);
+  restoreDriver @2 (grainId :Text, token :Data) -> (cap :Capability);
   # Private backend entry point. The supervisor supplies the owner grain.
 
-  dropNetwork @3 (grainId :Text, token :Data);
+  dropDriver @3 (grainId :Text, token :Data);
 
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.

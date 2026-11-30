@@ -7,40 +7,47 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
-    async fn restore_network(
+    async fn restore_driver(
         self: Rc<Self>,
-        params: tls_key_source::RestoreNetworkParams,
-        mut results: tls_key_source::RestoreNetworkResults,
+        params: tls_key_source::RestoreDriverParams,
+        mut results: tls_key_source::RestoreDriverResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let (kind, template) = self
+        let driver = self
             .0
-            .restore_network(
+            .restore_driver(
                 p.get_grain_id()?.to_str()?,
                 std::str::from_utf8(p.get_token()?)
-                    .map_err(|_| capnp::Error::failed("Invalid network token".into()))?,
+                    .map_err(|_| capnp::Error::failed("Invalid driver token".into()))?,
             )
             .await
-            .map_err(|_| capnp::Error::failed("Network grant unavailable".into()))?;
-        results.get().get_cap().set_as_capability(
-            crate::app_services::network::client(self.0.clone(), template, kind, None).hook,
-        );
+            .map_err(|_| capnp::Error::failed("Driver grant unavailable".into()))?;
+        use crate::repository::SavedDriver;
+        let client = match driver {
+            SavedDriver::Network(kind, template) => {
+                crate::app_services::network::client(self.0.clone(), template, kind, None)
+            }
+            SavedDriver::Http(grant) => {
+                crate::app_services::http::client(self.0.clone(), None, grant)
+            }
+        };
+        results.get().get_cap().set_as_capability(client.hook);
         Ok(())
     }
-    async fn drop_network(
+    async fn drop_driver(
         self: Rc<Self>,
-        params: tls_key_source::DropNetworkParams,
-        _: tls_key_source::DropNetworkResults,
+        params: tls_key_source::DropDriverParams,
+        _: tls_key_source::DropDriverResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
         self.0
-            .drop_network(
+            .drop_driver(
                 p.get_grain_id()?.to_str()?,
                 std::str::from_utf8(p.get_token()?)
-                    .map_err(|_| capnp::Error::failed("Invalid network token".into()))?,
+                    .map_err(|_| capnp::Error::failed("Invalid driver token".into()))?,
             )
             .await
-            .map_err(|_| capnp::Error::failed("Could not drop network grant".into()))
+            .map_err(|_| capnp::Error::failed("Could not drop driver grant".into()))
     }
     async fn app_router(
         self: Rc<Self>,

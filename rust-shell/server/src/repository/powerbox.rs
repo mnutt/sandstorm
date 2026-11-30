@@ -1,5 +1,7 @@
 //! Publish a saved app capability to exactly one Powerbox destination.
 mod claim;
+mod saved;
+pub(crate) use saved::SavedDriver;
 mod http;
 mod http_choices;
 pub(crate) use http::{HttpAuth, HttpGrant};

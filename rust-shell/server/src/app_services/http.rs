@@ -2,7 +2,7 @@
 use super::{error, Services};
 use crate::{
     outbound_http::{server_client, SessionTransport},
-    repository::{HttpAuth, HttpGrant},
+    repository::{HttpAuth, HttpGrant, Repository},
     sandstorm_capnp::{
         api_session_capnp::api_session,
         api_session_impl_capnp::persistent_api_session,
@@ -16,7 +16,7 @@ use reqwest::{
     header::{self, HeaderMap},
     Method, Url,
 };
-use std::{future::Future, rc::Rc, time::Duration};
+use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
 #[derive(serde::Deserialize)]
@@ -58,25 +58,33 @@ struct Body<'a> {
     bytes: &'a [u8],
 }
 
-pub(super) struct HttpSession {
-    services: Rc<Services>,
+struct HttpSession {
+    repo: Arc<Repository>,
+    services: Option<Rc<Services>>,
     grant: HttpGrant,
     access_token: TokenCache,
     transport: SessionTransport,
 }
+pub(crate) fn client(
+    repo: Arc<Repository>,
+    services: Option<Rc<Services>>,
+    grant: HttpGrant,
+) -> capnp::capability::Client {
+    let driver: persistent_api_session::Client = capnp_rpc::new_client(HttpSession {
+        repo,
+        services,
+        grant,
+        access_token: Default::default(),
+        transport: Default::default(),
+    });
+    driver.client
+}
 impl HttpSession {
-    pub(super) fn new(services: Rc<Services>, grant: HttpGrant) -> Self {
-        Self {
-            services,
-            grant,
-            access_token: TokenCache::default(),
-            transport: SessionTransport::default(),
-        }
-    }
     async fn authorize(&self) -> capnp::Result<()> {
-        self.services.authorize().await?;
-        self.services
-            .repo
+        if let Some(session) = &self.services {
+            session.authorize().await?;
+        }
+        self.repo
             .check_powerbox_grant(&self.grant.template)
             .await
             .map_err(error)
@@ -89,16 +97,9 @@ impl HttpSession {
             Some(Provider::Google) => ("google", "https://www.googleapis.com/oauth2/v4/token"),
             _ => return Err(error("Unsupported OAuth service for this URL")),
         };
-        let (id, secret) = self
-            .services
-            .repo
-            .http_oauth_client(provider)
-            .await
-            .map_err(error)?;
+        let (id, secret) = self.repo.http_oauth_client(provider).await.map_err(error)?;
         let endpoint = Url::parse(endpoint).map_err(error)?;
-        let client = server_client(&self.services.repo, &endpoint)
-            .await
-            .map_err(error)?;
+        let client = server_client(&self.repo, &endpoint).await.map_err(error)?;
         self.authorize().await?;
         exchange_token(client.post(endpoint), &id, &secret, refresh).await
     }
@@ -114,7 +115,7 @@ impl HttpSession {
         let url = request_url(&self.grant.url, path)?;
         let client = self
             .transport
-            .client(&self.services.repo, &url)
+            .client(&self.repo, &url)
             .await
             .map_err(error)?;
         let head = method == Method::HEAD;
@@ -314,13 +315,12 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for HttpSess
             persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
         >,
     ) -> capnp::Result<()> {
-        self.services.authorize().await?;
+        self.authorize().await?;
         let p = params.get()?;
         if !p.has_seal_for() {
             return Err(error("A saved capability requires an owner"));
         }
         let secret = self
-            .services
             .repo
             .save_http_grant(&self.grant, p.get_seal_for()?)
             .await

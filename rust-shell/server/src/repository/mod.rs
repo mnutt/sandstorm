@@ -20,7 +20,7 @@ mod powerbox;
 pub(crate) use powerbox::network::NetworkChoice;
 pub use powerbox::PowerboxDelivery;
 pub(crate) use powerbox::{Claim, EmailQuery, ServiceChoice};
-pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant};
+pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;
