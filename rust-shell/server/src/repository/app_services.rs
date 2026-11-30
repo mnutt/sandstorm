@@ -3,6 +3,7 @@ use super::{
     presentation::{at, string, truth},
     storage_error, AppLaunch, Error, Repository,
 };
+use crate::sandstorm_capnp::supervisor_capnp::supervisor_object_id;
 use mongodb::bson::{doc, Document};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +47,7 @@ impl Repository {
     pub(crate) async fn make_object_token(
         &self,
         grain: &str,
-        reference: capnp::any_pointer::Reader<'_>,
+        reference: supervisor_object_id::Reader<'_, capnp::any_pointer::Owned>,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
         requirements: capnp::struct_list::Reader<
             '_,
@@ -57,15 +58,26 @@ impl Repository {
         if grain.is_empty() || owner.len() != 1 {
             return Err(Error::Invalid("Invalid app object token."));
         }
-        let reference = super::package_manifest::stored_pointer(reference)
-            .map_err(|_| Error::Invalid("Invalid app object ID."))?;
+        let invalid_id = || Error::Invalid("Invalid supervisor object ID.");
+        let object_id = match reference.which().map_err(|_| invalid_id())? {
+            supervisor_object_id::AppRef(pointer) => {
+                let pointer = pointer.map_err(|_| invalid_id())?;
+                doc! {"appRef": super::package_manifest::stored_pointer(pointer).map_err(|_| invalid_id())?}
+            }
+            supervisor_object_id::WakeLockNotification(id) => {
+                if !matches!(owner.get("frontend"), Some(mongodb::bson::Bson::Null)) {
+                    return Err(Error::Invalid("Wake locks require a frontend owner."));
+                }
+                doc! {"wakeLockNotification": i64::from(id)}
+            }
+        };
         let conditions = requirements
             .iter()
             .map(|r| document(r.into()))
             .collect::<Result<Vec<_>, _>>()?;
         let secret = super::new_driver_token()?;
         self.db.collection::<Document>("apiTokens").insert_one(doc! {
-            "_id": super::token_hash(&secret), "grainId": grain, "objectId": {"appRef": reference},
+            "_id": super::token_hash(&secret), "grainId": grain, "objectId": object_id,
             "owner": owner, "requirements": conditions, "created": mongodb::bson::DateTime::now(),
         }).await.map_err(storage_error("core.make_object_token"))?;
         Ok(secret)

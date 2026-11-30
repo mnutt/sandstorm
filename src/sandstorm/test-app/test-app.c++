@@ -351,6 +351,18 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
+    } else if (path == "hold-wake-lock") {
+      auto req = api.stayAwakeRequest();
+      req.initDisplayInfo().initCaption().setDefaultText("Test wake lock");
+      req.setNotification(kj::heap<sandstorm::OngoingNotification::Server>());
+      return req.send().then([this, context](auto result) mutable {
+        wakeLock = result.getHandle();
+        context.getResults().initContent().getBody().initBytes(0);
+      });
+    } else if (path == "release-wake-lock") {
+      wakeLock = nullptr;
+      context.getResults().initContent().getBody().initBytes(0);
+      return kj::READY_NOW;
     } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-app-object" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
       auto req = api.saveRequest();
       if (path == "save-interface") {
@@ -718,6 +730,7 @@ private:
   sandstorm::Identity::Client identity;
   TestPowerboxCap::Client claimedObject = nullptr;
   IpInterface::Client claimedInterface = nullptr;
+  Handle::Client wakeLock = nullptr;
   Handle::Client tcpListener = nullptr;
   Handle::Client udpListener = nullptr;
   IpNetwork::Client claimedNetwork = nullptr;

@@ -17,7 +17,7 @@ interface TlsKeySource {
   getIdentityId @4 (grainId :Text, identity :import "identity.capnp".Identity) -> (id :Data);
   # Called by the grain-bound backend core with the presented capability.
 
-  makeObjectToken @5 (grainId :Text, appRef :AnyPointer,
+  makeObjectToken @5 (grainId :Text, ref :import "supervisor.capnp".SupervisorObjectId,
                       owner :import "supervisor.capnp".ApiTokenOwner,
                       requirements :List(import "supervisor.capnp".MembraneRequirement)) -> (token :Data);
 

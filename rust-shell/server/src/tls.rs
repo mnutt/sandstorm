@@ -13,19 +13,21 @@ impl tls_key_source::Server for Source {
         mut results: tls_key_source::MakeObjectTokenResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        if !p.has_owner() {
-            return Err(capnp::Error::failed("Missing capability owner".into()));
+        if !p.has_ref() || !p.has_owner() {
+            return Err(capnp::Error::failed(
+                "Missing object reference or owner".into(),
+            ));
         }
         let token = self
             .0
             .make_object_token(
                 p.get_grain_id()?.to_str()?,
-                p.get_app_ref(),
+                p.get_ref()?,
                 p.get_owner()?,
                 p.get_requirements()?,
             )
             .await
-            .map_err(|_| capnp::Error::failed("Could not save app object".into()))?;
+            .map_err(|_| capnp::Error::failed("Could not save supervisor object".into()))?;
         results.get().set_token(token.as_bytes());
         Ok(())
     }
