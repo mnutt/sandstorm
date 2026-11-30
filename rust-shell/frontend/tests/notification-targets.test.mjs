@@ -8,7 +8,7 @@ test('notification destinations preserve app paths without escaping the grain ro
   assert.equal(nativeNotificationPath({appUpdates:{app:{packageId:'unused'}}}),'/install');
   assert.equal(nativeNotificationPath({grainId:'grain-1',path:'x'.repeat(4096)}), '/grain/grain-1/' + 'x'.repeat(4096));
   for (const path of ['../../admin','%2e%2e/other','../other','a\\b','x\n',42]) {
-    assert.equal(nativeNotificationPath({grainId:'grain-1',path}),'');
+    assert.equal(nativeNotificationPath({grainId:'grain-1',path}),'/grain/grain-1');
   }
   for (const row of [{admin:{action:'/apps'}},{referral:true},{grainId:'../other'},{}]) {
     assert.equal(nativeNotificationPath(row),'');

@@ -70,8 +70,19 @@ impl tls_key_source::Server for Source {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let event = p.get_event()?;
+        let grain = p.get_grain_id()?.to_str()?;
+        let users = event.get_users()?;
+        if !users.is_empty()
+            && !self
+                .0
+                .activity_type_is_current(grain, event.get_type())
+                .await
+                .map_err(|_| capnp::Error::failed("Invalid activity type".into()))?
+        {
+            return Ok(());
+        }
         let mut activity = crate::repository::BackgroundActivity::read(event)?;
-        for user in event.get_users()? {
+        for user in users {
             if user.has_identity() {
                 let (stage, token) = identity_proof(user.get_identity()?).await?;
                 let leaf = self
@@ -87,7 +98,7 @@ impl tls_key_source::Server for Source {
             }
         }
         self.0
-            .record_background_activity(p.get_grain_id()?.to_str()?, &activity)
+            .record_background_activity(grain, &activity)
             .await
             .map_err(|_| capnp::Error::failed("Could not record background activity".into()))
     }

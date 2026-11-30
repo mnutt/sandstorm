@@ -1,16 +1,8 @@
-// Native destinations are an explicit projection, never inferred from arbitrary
-// legacy URLs. An app-supplied path must remain inside its own grain route.
+import { grainNotificationPath } from "../shared/grain-notification-path.mjs";
+
 export function nativeNotificationPath(notification) {
-  if (!notification.grainId) return notification.appUpdates ? "/install" : "";
-  const id = notification.grainId;
-  const path = notification.path ?? "";
-  if (typeof id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(id) ||
-      typeof path !== "string" || /[\\\u0000-\u001f\u007f]/.test(path)) return "";
-  const base = "/grain/" + id;
-  const url = new URL(base + (path ? "/" + path.replace(/^\/+/, "") : ""), "https://shell.invalid");
-  if (url.pathname !== base && !url.pathname.startsWith(base + "/")) return "";
-  const target = url.pathname + url.search + url.hash;
-  return target;
+  if (notification.grainId) return grainNotificationPath(notification.grainId, notification.path);
+  return notification.appUpdates ? "/install" : "";
 }
 
 export function nativeNotificationAction(notification) {

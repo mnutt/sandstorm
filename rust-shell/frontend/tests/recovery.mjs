@@ -1597,6 +1597,8 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     assert.ok((await activity('background-mention')).ok());
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({grainId:${grain},userId:${owner},eventType:1,count:1})`),1);
     assert.ok(!(await activity('unknown-event')).ok());
+    assert.ok((await activity('obsolete-event')).ok());
+    assert.equal(await (await activity('activity-proof-saves')).text(), '0');
     await mongo(directory, `db.activitySubscriptions.deleteMany({grainId:${grain},threadPath:"messages"})`);
     const publicUrls = await frame.evaluate(() => Promise.all(Array.from({length:4},async () => (await doGet('/publicId')).responseText)));
     assert.equal(new Set(publicUrls).size,1);

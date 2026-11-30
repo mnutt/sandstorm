@@ -24,8 +24,8 @@ pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;
-mod grain_storage;
 mod grain_sessions;
+mod grain_storage;
 mod shared_links;
 pub use shared_links::SharedRenewal;
 mod sharing;
@@ -43,11 +43,11 @@ pub use app_updates::AppIndexEntry;
 mod package_install;
 mod package_manifest;
 pub use package_install::PackageJob;
+mod activity;
 mod installations;
 mod lists;
 mod notification_details;
 mod notifications;
-mod activity;
 pub(crate) use activity::BackgroundActivity;
 pub use notifications::Dismissal;
 mod account_settings;
@@ -250,7 +250,11 @@ impl Repository {
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
         for (name, field, ttl) in [
-            ("desktopNotifications", "creationDate", Duration::from_secs(30)),
+            (
+                "desktopNotifications",
+                "creationDate",
+                Duration::from_secs(30),
+            ),
             ("rustShellSamlAttempts", "expires", Duration::ZERO),
             ("rustShellLoginGrants", "expires", Duration::ZERO),
             ("sessions", "rustNativeExpiresAt", Duration::ZERO),
@@ -300,6 +304,36 @@ impl Repository {
             )
             .await
             .map_err(storage_error("indexes.grain_public_id"))?;
+        // Older bell records can share a group. Index them for adoption, and
+        // enforce uniqueness only on groups that native delivery has claimed.
+        let group = doc! {"userId":1,"grainId":1,"eventType":1,"path":1,"threadPath":1};
+        let mut lookup = group.clone();
+        lookup.extend(doc! {"nativeBackgroundGroup":-1,"_id":1});
+        self.db
+            .collection::<Document>("notifications")
+            .create_indexes([
+                IndexModel::builder()
+                    .keys(lookup)
+                    .options(
+                        IndexOptions::builder()
+                            .name("activity_group_lookup".to_owned())
+                            .partial_filter_expression(doc! {"eventType":{"$exists":true}})
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(group)
+                    .options(
+                        IndexOptions::builder()
+                            .name("unique_native_activity_group".to_owned())
+                            .unique(true)
+                            .partial_filter_expression(doc! {"nativeBackgroundGroup":true})
+                            .build(),
+                    )
+                    .build(),
+            ])
+            .await
+            .map_err(storage_error("indexes.activity_groups"))?;
         let indexes = [
             ("rust_backup_expiry", doc! {"expires":1}),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),

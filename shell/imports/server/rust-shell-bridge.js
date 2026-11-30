@@ -140,8 +140,7 @@ export const rustShellBridge = createRustShellBridge({
           if (token) sharedTitle = computeTitleFromTokenOwnerUser(token.owner.user).title;
         }
         title = grain?.title || sharedTitle || "Grain activity";
-        path = "/grain/" + encodeURIComponent(row.grainId);
-        if (row.path) path += "/" + row.path.replace(/^\/+/, "");
+        path = nativeNotificationPath(row) || "/";
         if (row.ongoing && !body) body = "This grain has an ongoing activity.";
         if (row.count > 1) body += " (" + row.count + " events)";
       } else if (row.appUpdates) {
@@ -161,7 +160,7 @@ export const rustShellBridge = createRustShellBridge({
       }
       const main = new URL(process.env.ROOT_URL);
       const target = new URL(path, main);
-      const href = target.origin === main.origin && Buffer.byteLength(target.href) <= 1024 ? target.href : main.origin;
+      const href = target.origin === main.origin && (row.grainId || Buffer.byteLength(target.href) <= 1024) ? target.href : main.origin;
       return { key: row._id, senderPictureUrl, nativePath: nativeNotificationPath(row), nativeAction: nativeNotificationAction(row), senderName: text(senderName, 160), title: text(title, 160), body: text(body, 512), href,
         unread: !!row.isUnread, ongoing: !!row.ongoing, timestamp: row.timestamp?.toISOString() || "" };
     }));

@@ -101,6 +101,47 @@ impl Repository {
         writes::retry_aborted(|| self.publish_background_activity(grain, event)).await
     }
 
+    pub(crate) async fn activity_type_is_current(
+        &self,
+        grain: &str,
+        kind: u16,
+    ) -> Result<bool, Error> {
+        Ok(self
+            .activity_type(grain, kind.into(), None)
+            .await?
+            .is_some())
+    }
+
+    async fn activity_type(
+        &self,
+        grain: &str,
+        kind: i32,
+        tx: Option<&mut ClientSession>,
+    ) -> Result<Option<(String, Document)>, Error> {
+        let grains = self.db.collection::<Document>("grains");
+        let query = grains
+            .find_one(doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true}})
+            .projection(doc! {"userId":1,"cachedViewInfo.eventTypes":{"$slice":[kind,1]}});
+        let row = match tx {
+            Some(tx) => query.session(tx).await,
+            None => query.await,
+        }
+        .map_err(storage_error("activity.grain"))?
+        .ok_or(Error::GrainUnavailable)?;
+        let kind = row
+            .get_document("cachedViewInfo")
+            .ok()
+            .and_then(|info| info.get_array("eventTypes").ok())
+            .and_then(|types| types.first())
+            .and_then(Bson::as_document)
+            .ok_or(Error::Invalid("Unknown grain activity type."))?;
+        if truth(kind.get("obsolete")) {
+            return Ok(None);
+        }
+        let owner = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
+        Ok(Some((owner.into(), kind.clone())))
+    }
+
     async fn publish_background_activity(
         &self,
         grain: &str,
@@ -116,30 +157,12 @@ impl Repository {
             .await
             .map_err(storage_error("activity.begin"))?;
         let grains = self.db.collection::<Document>("grains");
-        // Serialize concurrent first deliveries for this grain. Otherwise two upserts
-        // can each create the first bell notice for the same subscription group.
-        let row = grains
-            .find_one_and_update(
-                doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true}},
-                doc! {"$inc":{"activitySequence":1}},
-            )
-            .projection(doc! {"userId":1,"cachedViewInfo.eventTypes":{"$slice":[event.kind,1]}})
-            .session(&mut tx)
-            .await
-            .map_err(storage_error("activity.grain"))?
-            .ok_or(Error::GrainUnavailable)?;
-        let kind = row
-            .get_document("cachedViewInfo")
-            .ok()
-            .and_then(|info| info.get_array("eventTypes").ok())
-            .and_then(|types| types.first())
-            .and_then(Bson::as_document)
-            .ok_or(Error::Invalid("Unknown grain activity type."))?;
-        if truth(kind.get("obsolete")) {
+        let Some((owner, kind)) = self.activity_type(grain, event.kind, Some(&mut tx)).await?
+        else {
             return Ok(());
-        }
-        let visibility = Visibility::read(kind)?;
-        let owner = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
+        };
+        let owner = owner.as_str();
+        let visibility = Visibility::read(&kind)?;
         let notify_subscribers = truth(kind.get("notifySubscribers"));
         let mark_unread = !truth(kind.get("suppressUnread"));
         let mut recipients = BTreeMap::<String, Recipient>::new();
@@ -202,7 +225,7 @@ impl Repository {
                 Err(e) => return Err(e),
             }
             if r.notify && !r.muted {
-                self.deliver_activity(&mut tx, grain, event, kind, &account, now)
+                self.deliver_activity(&mut tx, grain, event, &kind, &account, now)
                     .await?;
             }
             if mark_unread && !matches!(visibility, Visibility::Everyone) {
@@ -214,7 +237,7 @@ impl Repository {
             if all || readers.iter().any(|a| a == owner) {
                 grains
                     .update_one(
-                        doc! {"_id":grain},
+                        doc! {"_id":grain,"ownerSeenAllActivity":true},
                         doc! {"$unset":{"ownerSeenAllActivity":1}},
                     )
                     .session(&mut tx)
@@ -316,16 +339,17 @@ impl Repository {
             .find_one_and_update(
                 group,
                 doc! {
-                    "$inc":{"count":1},"$set":{"isUnread":true,"timestamp":now,"text":&text},
+                    "$inc":{"count":1},"$set":{"nativeBackgroundGroup":true,"isUnread":true,"timestamp":now,"text":&text},
                     "$setOnInsert":{"_id":ObjectId::new().to_hex()}
                 },
             )
+            .sort(doc! {"nativeBackgroundGroup":-1,"_id":1})
             .upsert(true)
             .return_document(mongodb::options::ReturnDocument::After)
             .projection(doc! {"_id":1})
             .session(&mut *tx)
             .await
-            .map_err(storage_error("activity.bell"))?
+            .map_err(super::error::activity_upsert_error)?
             .ok_or(Error::Unavailable)?;
         self.db.collection::<Document>("desktopNotifications").insert_one(doc!{
             "_id":ObjectId::new().to_hex(),"userId":account,"notificationId":string(&row,"_id"),"creationDate":now,

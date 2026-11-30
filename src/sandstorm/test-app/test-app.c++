@@ -168,12 +168,15 @@ private:
 
 // =======================================================================================
 
+static uint activityProofSaves = 0;
+
 class TestPowerboxCapImpl final: public TestPowerboxCap::Server {
 public:
   explicit TestPowerboxCapImpl(kj::String text): text(kj::mv(text)) {}
 
   kj::Promise<void> save(SaveContext context) override {
     auto results = context.getResults();
+    if (text == "activity-proof-probe") ++activityProofSaves;
     results.initObjectId().setText(text);
     results.initLabel().setDefaultText("some label");
     return kj::READY_NOW;
@@ -359,10 +362,11 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "background-event" || path == "background-mention" || path == "unknown-event") {
+    } else if (path == "background-event" || path == "background-mention" ||
+               path == "unknown-event" || path == "obsolete-event") {
       auto req = api.backgroundActivityRequest();
       auto event = req.initEvent();
-      event.setType(path == "unknown-event" ? 99 : path == "background-mention" ? 1 : 0);
+      event.setType(path == "unknown-event" ? 99 : path == "obsolete-event" ? 2 : path == "background-mention" ? 1 : 0);
       event.setPath("messages/1");
       event.initThread().setPath("messages");
       event.initNotification().initCaption().setDefaultText("Message body");
@@ -371,7 +375,15 @@ public:
         user.setIdentity(identity);
         user.setMentioned(true);
       }
+      if (path == "unknown-event" || path == "obsolete-event") {
+        TestPowerboxCap::Client probe(kj::heap<TestPowerboxCapImpl>(kj::str("activity-proof-probe")));
+        event.initUsers(1)[0].setIdentity(probe.castAs<sandstorm::Identity>());
+      }
       return req.send().then([context](auto) mutable { context.getResults().initNoContent(); });
+    } else if (path == "activity-proof-saves") {
+      auto count = kj::str(activityProofSaves);
+      context.getResults().initContent().getBody().setBytes(count.asBytes());
+      return kj::READY_NOW;
     } else if (path == "hold-wake-lock") {
       auto req = api.stayAwakeRequest();
       req.initDisplayInfo().initCaption().setDefaultText("Test wake lock");
@@ -793,7 +805,7 @@ public:
     edit.setName("edit");
     edit.initTitle().setDefaultText("Edit");
 
-    auto events = viewInfo.initEventTypes(2);
+    auto events = viewInfo.initEventTypes(3);
     events[0].setName("backgroundMessage");
     events[0].initVerbPhrase().setDefaultText("posted a message");
     events[0].setNotifySubscribers(true);
@@ -801,6 +813,7 @@ public:
     events[1].initVerbPhrase().setDefaultText("mentioned someone");
     events[1].initRequiredPermission().setExplicitList();
     events[1].setSuppressUnread(true);
+    events[2].setObsolete(true);
 
     auto descriptor = viewInfo.initMatchRequests(1)[0];
     auto tag = descriptor.initTags(1)[0];
