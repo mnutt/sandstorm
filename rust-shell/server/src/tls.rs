@@ -7,6 +7,37 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
+    async fn get_identity_id(
+        self: Rc<Self>,
+        params: tls_key_source::GetIdentityIdParams,
+        mut results: tls_key_source::GetIdentityIdResults,
+    ) -> capnp::Result<()> {
+        use crate::sandstorm_capnp::{
+            persistent_capnp::persistent, supervisor_capnp::api_token_owner,
+        };
+        let p = params.get()?;
+        let identity = p.get_identity()?;
+        let proof: persistent::Client<capnp::data::Owned, api_token_owner::Owned> =
+            capnp::capability::FromClientHook::new(identity.client.hook);
+        let stage = crate::powerbox::nonce()?;
+        let mut request = proof.save_request();
+        request
+            .get()
+            .init_seal_for()
+            .init_client_powerbox_offer()
+            .set_session_id(&stage);
+        let response = request.send().promise.await?;
+        let token = std::str::from_utf8(response.get()?.get_sturdy_ref()?)
+            .map_err(|_| capnp::Error::failed("Invalid identity proof".into()))?;
+        let id = self
+            .0
+            .grain_identity_from_proof(p.get_grain_id()?.to_str()?, &stage, token)
+            .await
+            .map_err(|_| capnp::Error::failed("Identity unavailable".into()))?;
+        results.get().set_id(&id);
+        Ok(())
+    }
+
     async fn restore_driver(
         self: Rc<Self>,
         params: tls_key_source::RestoreDriverParams,

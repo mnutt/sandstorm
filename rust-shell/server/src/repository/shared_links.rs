@@ -174,6 +174,14 @@ impl LinkRequirements {
 }
 
 impl Repository {
+    pub(super) fn sharing_token_fields() -> Document {
+        doc! {
+            "grainId":1, "accountId":1, "owner":1, "revoked":1,
+            "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
+            "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
+        }
+    }
+
     pub(super) async fn sharing_token(
         &self,
         snapshot: &mut mongodb::ClientSession,
@@ -183,11 +191,7 @@ impl Repository {
         self.db
             .collection::<Document>("apiTokens")
             .find_one(doc! {"_id":id})
-            .projection(doc! {
-                "grainId":1, "accountId":1, "owner":1, "revoked":1,
-                "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
-                "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
-            })
+            .projection(Self::sharing_token_fields())
             .session(snapshot)
             .await
             .map_err(storage_error("shared_links.token"))?

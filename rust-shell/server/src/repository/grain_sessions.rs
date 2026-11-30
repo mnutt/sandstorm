@@ -438,7 +438,7 @@ pub struct AppLaunch {
     pub parent: String,
     pub expires: i64,
 }
-fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
+pub(super) fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
     if value.len() != bytes * 2 || !value.is_ascii() {
         return Err(Error::GrainUnavailable);
     }

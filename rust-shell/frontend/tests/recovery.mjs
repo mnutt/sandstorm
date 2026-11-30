@@ -2175,6 +2175,9 @@ async function hostedPowerbox(directory, page, grainId) {
     assert.ok((await postIdentity('/restore-session-identity', savedIdentity)).status() >= 400);
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(tokenId)}},{$set:{"owner.grain.grainId":${JSON.stringify(grainId)}}})`);
     assert.equal(await identityCall('/restore-session-identity', savedIdentity), name);
+    const ownerIdentity = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).identityId`);
+    assert.equal(await identityCall('/session-identity-id', ''), ownerIdentity);
+    assert.equal(await identityCall('/held-identity-id', ''), ownerIdentity);
     const child = await identityCall('/save-claimed-identity', '');
     assert.equal(await identityCall('/restore-session-identity', child), name);
     assert.ok((await postIdentity('/drop-grant', savedIdentity)).ok());
@@ -2330,8 +2333,14 @@ async function hostedPowerbox(directory, page, grainId) {
         assert.equal(row.owner.grain.grainId, grainId);
         const account = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
         assert.deepEqual(row.requirements, [{permissionsHeld:{accountId:account, grainId, permissions:[]}}]);
+        const contactId = randomBytes(32).toString('hex');
+        // A revoked sharing token still records the ID this grain already knows.
+        await mongo(directory, `db.apiTokens.insertOne({_id:'past-contact-access',grainId:${JSON.stringify(grainId)},revoked:true,owner:{user:{accountId:'powerbox-contact',identityId:${JSON.stringify(contactId)}}}})`);
+        assert.equal(await identityCall('/held-identity-id', ''), contactId);
         assert.equal(await identityCall('/restore-session-identity', savedIdentity), expected);
+        assert.equal(await identityCall('/held-identity-id', ''), contactId);
         await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
+        assert.ok((await postIdentity('/held-identity-id', '')).status() >= 400);
         assert.ok((await postIdentity('/held-identity', '')).status() >= 400);
         assert.ok((await postIdentity('/save-claimed-identity', '')).status() >= 400);
         const denied = await postIdentity('/restore-session-identity', savedIdentity);
