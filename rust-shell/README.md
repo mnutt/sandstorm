@@ -805,7 +805,15 @@ per matching grain, combining UiView and hosted choices. The browser chooses a k
 its request capability. Rust offers IP network and interface cards only to
 administrators. It rechecks administrator status when issuing the grant and
 records the granting account in a persistent `userIsAdmin` requirement.
-Outbound grants carry the selected plain or TLS mode. With Stripe billing enabled,
+Rust serves outbound TCP and UDP, including certificate-verified TCP for TLS grants.
+Each new connection checks the grant and its ancestors. Stream I/O reuses that
+authorization until a Mongo change or a permission deadline requires another check.
+Newly saved outbound network tokens retain 256 random bits and carry an `IpNet`
+routing suffix. On restore the backend supplies the supervisor's grain ID over
+the private Rust RPC socket. Rust verifies the saved owner and grant requirements
+before returning a network capability. Incoming listeners still use the Meteor
+driver. Run `make -C rust-shell RUST_RECOVERY_CASE=outbound-network test-recovery`
+against a fast bundle and a current test-app SPK to exercise this path. With Stripe billing enabled,
 administrators can grant a payment acceptor with invoice settings in the Rust
 chooser. Payment source requests offer a handoff to the main shell for saved
 cards and checkout. Discovery uses the local billing flag and descriptor, without

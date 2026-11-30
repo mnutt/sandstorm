@@ -19,6 +19,10 @@ pub(crate) enum Claim {
         template: Document,
     },
     Http(HttpGrant),
+    Network {
+        tls: bool,
+        template: Document,
+    },
     Platform {
         snapshot: Vec<u8>,
     },
@@ -152,6 +156,12 @@ impl Repository {
             Claim::Supervisor {
                 bytes,
                 provider,
+                template: leaf,
+            }
+        } else if let Some(value) = at(&root, "frontendRef.ipNetwork") {
+            leaf.remove("parentTokenKey");
+            Claim::Network {
+                tls: network::uses_tls(value)?,
                 template: leaf,
             }
         } else if let Some(http) = at(&root, "frontendRef.http") {

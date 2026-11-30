@@ -211,6 +211,9 @@ impl session_context::Server for Services {
                     capnp_rpc::new_client(super::view::View { services: self.clone(), template });
                 view.client
             }
+            Claim::Network { tls, template } => {
+                super::network::client(self.repo.clone(), template, tls, Some(self.clone())).client
+            }
             Claim::Http(grant) => {
                 let driver: crate::sandstorm_capnp::api_session_impl_capnp::persistent_api_session::Client =
                     capnp_rpc::new_client(super::http::HttpSession::new(self.clone(),grant));

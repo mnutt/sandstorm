@@ -18,6 +18,7 @@
 #define SANDSTORM_BACKEND_H_
 
 #include <sandstorm/backend.capnp.h>
+#include <sandstorm/tls.capnp.h>
 #include <map>
 #include <string>
 #include <kj/async-io.h>
@@ -40,7 +41,7 @@ public:
               kj::Maybe<Cgroup>&& cgroup,
               kj::Maybe<uid_t> sandboxUid,
               bool useExperimentalSeccompFilter,
-              bool logSeccompViolations);
+              bool logSeccompViolations, bool nativeNetwork = false);
 
 protected:
   kj::Promise<void> ping(PingContext context) override;
@@ -69,6 +70,11 @@ private:
   kj::LowLevelAsyncIoProvider& ioProvider;
   kj::Network& network;
   SandstormCoreFactory::Client coreFactory;
+  class GrainCore;
+  SandstormCore::Client coreForGrain(kj::StringPtr grainId);
+  TlsKeySource::Client networkSource();
+  bool nativeNetwork;
+  kj::Maybe<TlsKeySource::Client> source;
   kj::Maybe<uid_t> sandboxUid;   // if not using user namespaces
   kj::Maybe<Cgroup> cgroup;
   bool useExperimentalSeccompFilter;

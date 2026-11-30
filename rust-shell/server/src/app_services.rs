@@ -22,6 +22,7 @@ use std::{ops::Deref, rc::Rc, sync::Arc};
 
 mod email;
 mod http;
+pub(crate) mod network;
 mod powerbox;
 mod view;
 
@@ -37,7 +38,10 @@ pub struct Services {
 }
 impl Services {
     async fn authorize(&self) -> capnp::Result<()> {
-        let (current, _) = self
+        self.authorized_until().await.map(|_| ())
+    }
+    async fn authorized_until(&self) -> capnp::Result<i64> {
+        let (current, until) = self
             .repo
             .gateway_permissions(&self.id, &self.launch, &self.info, self.mask.len())
             .await
@@ -45,7 +49,7 @@ impl Services {
         if current != self.mask {
             return Err(error("Grain session permissions changed"));
         }
-        Ok(())
+        Ok(until)
     }
     async fn inherited_context(&self) -> capnp::Result<Client> {
         let obtain = || {

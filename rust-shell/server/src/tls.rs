@@ -7,6 +7,29 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
+    async fn restore_network(
+        self: Rc<Self>,
+        params: tls_key_source::RestoreNetworkParams,
+        mut results: tls_key_source::RestoreNetworkResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (tls, template) = self
+            .0
+            .restore_network(
+                p.get_grain_id()?.to_str()?,
+                std::str::from_utf8(p.get_token()?)
+                    .map_err(|_| capnp::Error::failed("Invalid network token".into()))?,
+            )
+            .await
+            .map_err(|_| capnp::Error::failed("Network grant unavailable".into()))?;
+        results.get().set_cap(crate::app_services::network::client(
+            self.0.clone(),
+            template,
+            tls,
+            None,
+        ));
+        Ok(())
+    }
     async fn app_router(
         self: Rc<Self>,
         params: tls_key_source::AppRouterParams,
