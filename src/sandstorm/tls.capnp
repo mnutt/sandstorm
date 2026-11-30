@@ -9,7 +9,7 @@ interface TlsKeySource {
   appRouter @1 (legacy :Router) -> (router :Router);
   # The returned capability implements openUiSession for native app tickets.
 
-  restoreNetwork @2 (grainId :Text, token :Data) -> (cap :import "ip.capnp".PersistentIpNetwork);
+  restoreNetwork @2 (grainId :Text, token :Data) -> (cap :Capability);
   # Private backend entry point. The supervisor supplies the owner grain.
 
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);

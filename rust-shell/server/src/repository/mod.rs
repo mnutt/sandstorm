@@ -17,6 +17,7 @@ pub use assets::ImageKind;
 mod app_services;
 pub(crate) use app_services::IdentityGrant;
 mod powerbox;
+pub(crate) use powerbox::network::NetworkChoice;
 pub use powerbox::PowerboxDelivery;
 pub(crate) use powerbox::{Claim, EmailQuery, ServiceChoice};
 pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant};

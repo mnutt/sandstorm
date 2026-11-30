@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {randomBytes, createCipheriv, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
 import {connect as connectTls,createServer as tlsServer} from 'node:tls';
-import {createServer as tcpServer} from 'node:net';
+import {createServer as tcpServer, connect as tcpConnect} from 'node:net';
 import {createSocket} from 'node:dgram';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
@@ -2020,6 +2020,88 @@ async function outboundNetwork(directory, page, grainId) {
   }
 }
 
+// Return the port if a local bind succeeds, or zero if a listener still owns it.
+async function probePort(protocol, port=0) {
+  const tcp=protocol==='tcp';
+  const socket=tcp ? tcpServer() : createSocket('udp4');
+  return new Promise((resolve,reject)=>{
+    socket.once('error',e=>{
+      if (!tcp) socket.close();
+      if(e.code==='EADDRINUSE') resolve(0); else reject(e);
+    });
+    const ready=()=>{const number=socket.address().port;socket.close(()=>resolve(number));};
+    if(tcp) socket.listen(port,'127.0.0.1',ready);
+    else socket.bind(port,'127.0.0.1',ready);
+  });
+}
+
+async function inboundNetwork(directory,page,grainId) {
+  await page.goto(origin+'/grain/'+grainId);
+  const frame=page.locator('.frame-stage iframe');
+  const button=page.frameLocator('.frame-stage iframe').locator('#do-powerbox-request');
+  await button.waitFor();
+  await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
+  const admin=await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+  const meteor=await isolatedProcess(directory);
+  const tcp=await probePort('tcp'), udp=await probePort('udp');
+  const call=async(path,data='')=>page.request.post(new URL('/'+path,await frame.getAttribute('src')).href,{data,timeout:10000});
+  const ok=async(path,data)=>{const r=await call(path,data);assert.ok(r.ok(),path+' '+await r.text());return r.text();};
+  const listen=async()=>{
+    await ok('listen-tcp/'+tcp);await ok('listen-udp/'+udp);
+  };
+  const released=()=>expect.poll(async()=>[await probePort('tcp',tcp),await probePort('udp',udp)],{timeout:10000}).toEqual([tcp,udp]);
+  const exchange=async()=>{
+    const received=await new Promise((resolve,reject)=>{
+      const socket=tcpConnect(tcp,'127.0.0.1',()=>socket.end('listener probe'));
+      let data='';socket.on('data',chunk=>{data+=chunk;});
+      socket.once('end',()=>resolve(data));socket.on('error',reject);
+      socket.setTimeout(5000,()=>socket.destroy(new Error('TCP listener timed out')));
+    });
+    assert.equal(received,'ok');
+    const datagram=createSocket('udp4');
+    try {
+      const reply=new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(new Error('UDP listener timed out')),5000);
+        datagram.once('message',data=>{clearTimeout(timeout);resolve(data.toString());});
+        datagram.once('error',e=>{clearTimeout(timeout);reject(e);});
+      });
+      datagram.send('listener probe',udp,'127.0.0.1');
+      assert.equal(await reply,'ok');
+    } finally {datagram.close();}
+  };
+  process.kill(meteor,'SIGSTOP');
+  try {
+    await button.evaluate(()=>{window.interfaceGrant=sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH/+tY+6W5QLOMAAAA=']});});
+    const chooser=page.getByRole('dialog',{name:'Connect an app'});
+    await chooser.getByRole('button',{name:'Accept incoming network connections',exact:true}).click();
+    await chooser.getByRole('button',{name:'Allow connection'}).click();
+    await ok('claim-interface',await button.evaluate(async()=>(await window.interfaceGrant).token));
+    const saved=await ok('save-interface');
+    await listen();
+    assert.ok(!(await call('listen-tcp/'+tcp)).ok());
+    assert.ok(!(await call('listen-udp/'+udp)).ok());
+    await exchange();
+    await ok('release-listeners');
+    await released();
+    await ok('restore-interface',saved);
+    await listen();
+    const pid=await isolatedProcess(directory,'grain',grainId);
+    await page.evaluate(async id=>(await import('/grain-management-probe.js')).restart(id),grainId);
+    await expect.poll(()=>stat('/proc/'+pid).then(()=>false,e=>e.code==='ENOENT')).toBe(true);
+    await released();
+    await page.reload();await button.waitFor();
+    await ok('restore-interface',saved);
+    await listen();await exchange();
+    await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:false}})`);
+    await released();
+    assert.ok(!(await call('listen-tcp/'+tcp)).ok());
+    assert.ok(!(await call('restore-interface',saved)).ok());
+  } finally {
+    process.kill(meteor,'SIGCONT');
+    await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:true}})`);
+  }
+}
+
 async function hostedPowerbox(directory, page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
@@ -2534,6 +2616,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
+    if (recoveryCase === 'inbound-network') {
+      await inboundNetwork(directory,page,grainId);
+      console.log('Verified inbound TCP/UDP and listener cleanup on release, restart and demotion');
+      return;
+    }
     if (recoveryCase === 'outbound-network') {
       await outboundNetwork(directory,page,grainId);
       console.log('Verified outbound TCP, TLS, saved grants and admin demotion with Meteor paused');
