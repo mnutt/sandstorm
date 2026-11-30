@@ -1568,6 +1568,30 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const scheduled = await mongoValue(directory,
       `db.scheduledJobs.findOne({grainId:${JSON.stringify(grainId)}, "name.defaultText":"native-schedule"}, {_id:1, period:1})`);
     assert.equal(scheduled.period, 'hourly');
+    const saves = async () => {
+      const response = await page.request.post(init.origin + '/scheduled-callback-saves');
+      assert.ok(response.ok());
+      return Number(await response.text());
+    };
+    const beforeRejection = await saves();
+    assert.ok(beforeRejection > 0);
+    const grainFilter = JSON.stringify(grainId);
+    await mongo(directory, `db.scheduledJobs.insertMany(Array.from({length:51}, () => ({
+      grainId:${grainFilter}, quotaFixture:true
+    })))`);
+    try {
+      const rejected = await page.request.post(init.origin + '/schedule', {headers:{
+        'x-sandstorm-app-test-schedule-oneshot':'false',
+        'x-sandstorm-app-test-schedule-period':'hourly',
+        'x-sandstorm-app-test-schedule-should-cancel':'true',
+        'x-sandstorm-app-test-schedule-refstr':'over-quota',
+      }});
+      assert.ok(!rejected.ok());
+      assert.equal(await saves(), beforeRejection);
+    } finally {
+      await mongo(directory, `db.scheduledJobs.deleteMany({grainId:${grainFilter},quotaFixture:true})`);
+    }
+
     // Change allocated disk blocks under the running supervisor while Meteor is paused.
     const readSize = () => mongoValue(directory, `Number(db.grains.findOne({_id:${JSON.stringify(grainId)}}).size)`);
     const before = await readSize();

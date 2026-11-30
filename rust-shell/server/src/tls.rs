@@ -112,6 +112,10 @@ impl tls_key_source::Server for Source {
         let grain = p.get_grain_id()?.to_str()?;
         let job = p.get_job()?;
         let registration = crate::repository::JobRegistration::read(job)?;
+        self.0
+            .check_job_admission(grain)
+            .await
+            .map_err(|e| capnp::Error::failed(e.to_string()))?;
         let (stage, token) = stage_capability(job.get_callback()?.client).await?;
         self.0
             .register_job(grain, registration, &stage, &token)

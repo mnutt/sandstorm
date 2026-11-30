@@ -140,6 +140,8 @@ class ListenerUdp final: public UdpPort::Server {
   }
 };
 
+static uint scheduledCallbackSaves = 0;
+
 class ScheduledJobCallbackImpl final: public PersistentCallback::Server {
 public:
 
@@ -149,6 +151,7 @@ public:
 
   kj::Promise<void> save(SaveContext context) override {
     auto results = context.getResults();
+    ++scheduledCallbackSaves;
     auto sb = results.initObjectId().initScheduledCallback();
     sb.setShouldCancel(shouldCancel);
     sb.setRefStr(refStr);
@@ -724,6 +727,10 @@ public:
       });
     } else if(path == "test-system-api") {
       testSystemApi();
+      return kj::READY_NOW;
+    } else if (path == "scheduled-callback-saves") {
+      auto count = kj::str(scheduledCallbackSaves);
+      context.getResults().initContent().getBody().setBytes(count.asBytes());
       return kj::READY_NOW;
     } else if(path == "schedule") {
       context.getResults().initNoContent();

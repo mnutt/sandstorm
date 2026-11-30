@@ -2329,6 +2329,36 @@ async fn exercise_job_registration(repo: &Repository) {
             .unwrap(),
         0
     );
+
+    // Fail both the commit acknowledgement and the subsequent staging cleanup.
+    // The RPC caller must still receive the uncertain commit outcome.
+    let token = "schedule-unknown";
+    jobs.delete_one(doc! {"_id":"schedule-old-0"})
+        .await
+        .unwrap();
+    tokens
+        .insert_one(
+            doc! {"_id":token_hash(token),"owner":{"clientPowerboxOffer":{"sessionId":stage}}},
+        )
+        .await
+        .unwrap();
+    let admin = repo.db.client().database("admin");
+    admin.run_command(doc! {"configureFailPoint":"failCommand","mode":"alwaysOn","data":{
+        "failCommands":["commitTransaction","delete"],"errorCode":1,"errorLabels":["UnknownTransactionCommitResult"]
+    }}).await.unwrap();
+    let outcome = repo.register_job(grain, registration(), stage, token).await;
+    admin
+        .run_command(doc! {"configureFailPoint":"failCommand","mode":"off"})
+        .await
+        .unwrap();
+    let Err(Error::Storage(failure)) = outcome else {
+        panic!("expected uncertain commit")
+    };
+    assert_eq!(failure.operation, "transaction.commit");
+    assert_eq!(
+        failure.kind,
+        super::error::StorageFailureKind::CommitUnknown
+    );
 }
 
 async fn exercise_background_activity(repo: &Repository) {

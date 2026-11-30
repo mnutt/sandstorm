@@ -51,7 +51,44 @@ impl JobRegistration {
     }
 }
 
+fn eligible_grain(grain: &str) -> Document {
+    doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true}}
+}
+
 impl Repository {
+    pub(crate) async fn check_job_admission(&self, grain: &str) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("grains")
+            .find_one(eligible_grain(grain))
+            .projection(doc! {"_id":1})
+            .await
+            .map_err(storage_error("schedule.grain"))?
+            .ok_or(Error::GrainUnavailable)?;
+        self.check_job_capacity(grain, None).await
+    }
+
+    async fn check_job_capacity(
+        &self,
+        grain: &str,
+        tx: Option<&mut mongodb::ClientSession>,
+    ) -> Result<(), Error> {
+        // Meteor admits one more job when the grain has exactly fifty.
+        const MAX_JOBS: u64 = 51;
+        let jobs = self.db.collection::<Document>("scheduledJobs");
+        let count = jobs.count_documents(doc! {"grainId":grain}).limit(MAX_JOBS);
+        let used = match tx {
+            Some(tx) => count.session(tx).await,
+            None => count.await,
+        }
+        .map_err(storage_error("schedule.count"))?;
+        if used >= MAX_JOBS {
+            return Err(Error::Invalid(
+                "The grain has reached its scheduled job limit.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn register_job(
         &self,
         grain: &str,
@@ -84,10 +121,7 @@ impl Repository {
             if self
                 .db
                 .collection::<Document>("grains")
-                .update_one(
-                    doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true}},
-                    doc! {"$inc":{"scheduleRevision":1}},
-                )
+                .update_one(eligible_grain(grain), doc! {"$inc":{"scheduleRevision":1}})
                 .session(&mut tx)
                 .await
                 .map_err(storage_error("schedule.grain"))?
@@ -96,19 +130,7 @@ impl Repository {
             {
                 return Err(Error::GrainUnavailable);
             }
-            // Meteor admits one more job when the grain has exactly fifty.
-            if jobs
-                .count_documents(doc! {"grainId":grain})
-                .limit(51)
-                .session(&mut tx)
-                .await
-                .map_err(storage_error("schedule.count"))?
-                > 50
-            {
-                return Err(Error::Invalid(
-                    "The grain has reached its scheduled job limit.",
-                ));
-            }
+            self.check_job_capacity(grain, Some(&mut tx)).await?;
             if tokens
                 .update_one(
                     staged.clone(),
@@ -131,10 +153,12 @@ impl Repository {
         .await;
         if result.is_err() {
             // Also safe after an ambiguous commit: a published token has a different owner.
-            tokens
-                .delete_one(staged)
-                .await
-                .map_err(storage_error("schedule.discard"))?;
+            if let Err(error) = tokens.delete_one(staged).await {
+                eprintln!(
+                    "Rust shell: staged callback cleanup failed: {:?}",
+                    storage_error("schedule.discard")(error)
+                );
+            }
         }
         result
     }
