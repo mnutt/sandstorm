@@ -2264,9 +2264,28 @@ async function hostedPowerbox(directory, page, grainId) {
   await nested.getByRole('button', {name:'Cancel request'}).click();
   await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(childLease)}})`)).toBe(0);
   await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
-  await provider.locator('#do-fulfill').click();
-  await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
-  await expect(chooser).toHaveCount(0);
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    const value = 'First save from the provider';
+    const token = await identityCall('/save-app-object', value);
+    const hash = createHash('sha256').update(token).digest('base64');
+    const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(hash)}})`);
+    assert.equal(row.grainId, grainId);
+    assert.equal(row.owner.grain.grainId, grainId);
+    assert.equal(row.owner.grain.saveLabel.defaultText, 'Session visitor');
+    assert.ok(Array.isArray(row.requirements));
+    assert.equal(await identityCall('/restore-claimed-object', token), value);
+    const child = await identityCall('/save-claimed-object', '');
+    assert.equal(await identityCall('/restore-claimed-object', child), value);
+    assert.ok((await postIdentity('/drop-grant', token)).ok());
+    assert.ok((await postIdentity('/restore-claimed-object', child)).status() >= 400);
+    assert.ok((await postIdentity('/restore-claimed-object', token)).status() >= 400);
+    await provider.locator('#do-fulfill').click();
+    await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
+    await expect(chooser).toHaveCount(0);
+  } finally {
+    process.kill(meteor, 'SIGCONT');
+  }
   // Exercise supervisor and shell-hosted claims while Meteor is paused.
   const objectSource = randomBytes(32).toString('base64url');
   const unrestrictedVerifier = randomBytes(32).toString('base64url');

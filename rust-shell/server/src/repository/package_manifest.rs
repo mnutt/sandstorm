@@ -34,6 +34,17 @@ fn binary(bytes: Vec<u8>) -> Bson {
     }
     .into()
 }
+pub(super) fn stored_pointer(value: capnp::any_pointer::Reader<'_>) -> capnp::Result<Bson> {
+    if value.target_size()?.cap_count != 0 {
+        return Err(capnp::Error::failed(
+            "Persistent data contains a capability".into(),
+        ));
+    }
+    let mut message = capnp::message::Builder::new_default();
+    message.set_root(value)?;
+    Ok(binary(capnp::serialize::write_message_to_words(&message)))
+}
+
 fn bson(value: Value<'_>) -> capnp::Result<Bson> {
     Ok(match value {
         Value::Void => Bson::Null,
@@ -60,11 +71,7 @@ fn bson(value: Value<'_>) -> capnp::Result<Bson> {
             .map(|i| bson(v.get(i)?))
             .collect::<capnp::Result<Vec<_>>>()?
             .into(),
-        Value::AnyPointer(v) => {
-            let mut message = capnp::message::Builder::new_default();
-            message.set_root(v)?;
-            binary(capnp::serialize::write_message_to_words(&message))
-        }
+        Value::AnyPointer(v) => stored_pointer(v)?,
         Value::Capability(_) => {
             return Err(capnp::Error::failed(
                 "Unexpected capability in manifest".into(),

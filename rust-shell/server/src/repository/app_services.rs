@@ -34,7 +34,43 @@ impl IdentityGrant {
     }
 }
 
+fn document(value: capnp::dynamic_value::Reader<'_>) -> Result<Document, Error> {
+    let capnp::dynamic_value::Reader::Struct(value) = value else {
+        unreachable!()
+    };
+    super::package_manifest::structure(value)
+        .map_err(|_| Error::Invalid("Invalid capability metadata."))
+}
+
 impl Repository {
+    pub(crate) async fn make_object_token(
+        &self,
+        grain: &str,
+        reference: capnp::any_pointer::Reader<'_>,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+        requirements: capnp::struct_list::Reader<
+            '_,
+            crate::sandstorm_capnp::supervisor_capnp::membrane_requirement::Owned,
+        >,
+    ) -> Result<String, Error> {
+        let owner = document(owner.into())?;
+        if grain.is_empty() || owner.len() != 1 {
+            return Err(Error::Invalid("Invalid app object token."));
+        }
+        let reference = super::package_manifest::stored_pointer(reference)
+            .map_err(|_| Error::Invalid("Invalid app object ID."))?;
+        let conditions = requirements
+            .iter()
+            .map(|r| document(r.into()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let secret = super::new_driver_token()?;
+        self.db.collection::<Document>("apiTokens").insert_one(doc! {
+            "_id": super::token_hash(&secret), "grainId": grain, "objectId": {"appRef": reference},
+            "owner": owner, "requirements": conditions, "created": mongodb::bson::DateTime::now(),
+        }).await.map_err(storage_error("core.make_object_token"))?;
+        Ok(secret)
+    }
+
     pub(crate) async fn check_powerbox_grant(&self, template: &Document) -> Result<(), Error> {
         let mut snapshot = self.gateway_snapshot().await?;
         self.check_grant_conditions(&mut snapshot, template).await
@@ -54,12 +90,7 @@ impl Repository {
             .get_array_mut("requirements")
             .map_err(|_| Error::GrainUnavailable)?;
         for requirement in additional {
-            let capnp::dynamic_value::Reader::Struct(value) = requirement.into() else {
-                unreachable!()
-            };
-            let condition = super::package_manifest::structure(value)
-                .map_err(|_| Error::GrainUnavailable)?
-                .into();
+            let condition = document(requirement.into())?.into();
             if !requirements.contains(&condition) {
                 requirements.push(condition);
             }
@@ -79,12 +110,7 @@ impl Repository {
         source: GrantSource,
         secret: String,
     ) -> Result<String, Error> {
-        use capnp::dynamic_value::Reader;
-        let Reader::Struct(value) = owner.into() else {
-            unreachable!()
-        };
-        let owner = super::package_manifest::structure(value)
-            .map_err(|_| Error::Invalid("Invalid capability owner."))?;
+        let owner = document(owner.into())?;
         if owner.len() != 1 || owner.contains_key("user") {
             return Err(Error::Invalid("Invalid owner for this capability."));
         }

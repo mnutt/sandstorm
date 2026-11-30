@@ -17,6 +17,10 @@ interface TlsKeySource {
   getIdentityId @4 (grainId :Text, identity :import "identity.capnp".Identity) -> (id :Data);
   # Called by the grain-bound backend core with the presented capability.
 
+  makeObjectToken @5 (grainId :Text, appRef :AnyPointer,
+                      owner :import "supervisor.capnp".ApiTokenOwner,
+                      requirements :List(import "supervisor.capnp".MembraneRequirement)) -> (token :Data);
+
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.
   # Empty key means explicitly removed keys. Database errors fail the call, and

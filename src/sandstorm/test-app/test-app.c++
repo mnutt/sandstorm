@@ -351,7 +351,7 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-app-object" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
       auto req = api.saveRequest();
       if (path == "save-interface") {
         req.setCap(claimedInterface);
@@ -365,6 +365,9 @@ public:
         req.setCap(verifier);
       } else if (path == "save-email-proof") {
         req.setCap(emailProof);
+      } else if (path == "save-app-object") {
+        req.setCap(kj::heap<TestPowerboxCapImpl>(
+            kj::str(context.getParams().getContent().getContent().asChars())));
       } else if (path == "save-claimed-object") {
         req.setCap(claimedObject);
       } else {
