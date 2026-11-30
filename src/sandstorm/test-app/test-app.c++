@@ -486,7 +486,7 @@ public:
       udpListener = nullptr;
       context.getResults().initNoContent();
       return kj::READY_NOW;
-    } else if (path == "drop-network") {
+    } else if (path == "drop-grant") {
       auto req = api.dropRequest();
       req.setToken(params.getContent().getContent());
       return req.send().then([context](auto) mutable {context.getResults().initNoContent();});
@@ -575,10 +575,14 @@ public:
         content.setMimeType("text/plain");
         content.getBody().setBytes(result.getContent().getBody().getBytes());
       });
-    } else if (path == "accept-view" || path == "held-view") {
+    } else if (path == "accept-view" || path == "held-view" || path == "restore-view") {
       if (path == "accept-view") {
         auto req = sessionContext.claimRequestRequest();
         req.setRequestToken(kj::str(params.getContent().getContent().asChars()));
+        claimedView = req.send().getCap().castAs<sandstorm::UiView>();
+      } else if (path == "restore-view") {
+        auto req = api.restoreRequest();
+        req.setToken(params.getContent().getContent());
         claimedView = req.send().getCap().castAs<sandstorm::UiView>();
       }
       return claimedView.getViewInfoRequest().send().then([context](auto info) mutable {

@@ -1,6 +1,7 @@
 //! Metadata and persistence for a grain-held UiView. Opening a UI session
 //! requires a human principal and is deliberately left to the gateway.
 use super::{error, Picture, Services};
+use crate::repository::Repository;
 use crate::sandstorm_capnp::{
     grain_capnp::ui_view,
     persistent_capnp::persistent,
@@ -12,11 +13,24 @@ use capnp::{
     introspect::TypeVariant as Type,
 };
 use mongodb::bson::{Bson, Document};
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-pub(super) struct View {
-    pub(super) services: Rc<Services>,
-    pub(super) template: Document,
+struct View {
+    repo: Arc<Repository>,
+    services: Option<Rc<Services>>,
+    template: Document,
+}
+pub(crate) fn client(
+    repo: Arc<Repository>,
+    services: Option<Rc<Services>>,
+    template: Document,
+) -> capnp::capability::Client {
+    let view: persistent_ui_view::Client = capnp_rpc::new_client(View {
+        repo,
+        services,
+        template,
+    });
+    view.client
 }
 impl persistent_ui_view::Server for View {}
 impl system_persistent::Server for View {}
@@ -26,9 +40,10 @@ impl ui_view::Server for View {
         _: ui_view::GetViewInfoParams,
         mut results: ui_view::GetViewInfoResults,
     ) -> capnp::Result<()> {
-        self.services.authorize().await?;
+        if let Some(session) = &self.services {
+            session.authorize().await?;
+        }
         let (info, icon) = self
-            .services
             .repo
             .claimed_view_info(&self.template)
             .await
@@ -52,13 +67,14 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for View {
             persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
         >,
     ) -> capnp::Result<()> {
-        self.services.authorize().await?;
+        if let Some(session) = &self.services {
+            session.authorize().await?;
+        }
         let params = params.get()?;
         if !params.has_seal_for() {
             return Err(error("A saved capability requires an owner"));
         }
         let secret = self
-            .services
             .repo
             .save_claimed_view(&self.template, params.get_seal_for()?)
             .await

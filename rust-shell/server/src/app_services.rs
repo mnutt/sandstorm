@@ -24,7 +24,7 @@ mod email;
 pub(crate) mod http;
 pub(crate) mod network;
 mod powerbox;
-mod view;
+pub(crate) mod view;
 
 pub struct Services {
     pub repo: Arc<Repository>,

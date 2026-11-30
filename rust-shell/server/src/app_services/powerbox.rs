@@ -207,9 +207,7 @@ impl session_context::Server for Services {
                 verifier.client
             }
             Claim::View { template } => {
-                let view: crate::sandstorm_capnp::persistentuiview_capnp::persistent_ui_view::Client =
-                    capnp_rpc::new_client(super::view::View { services: self.clone(), template });
-                view.client
+                super::view::client(self.repo.clone(), Some(self.clone()), template)
             }
             Claim::Network { kind, template } => {
                 super::network::client(self.repo.clone(), template, kind, Some(self.clone()))

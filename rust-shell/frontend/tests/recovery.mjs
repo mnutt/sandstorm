@@ -1998,8 +1998,8 @@ async function outboundNetwork(directory, page, grainId) {
         assert.equal(routingPorts.length,2);
         assert.equal(routingPorts[0],routingPorts[1]);
         const disposable = await ok('save-network','');
-        assert.ok((await call('drop-network',disposable)).ok());
-        assert.ok((await call('drop-network',disposable)).ok());
+        assert.ok((await call('drop-grant',disposable)).ok());
+        assert.ok((await call('drop-grant',disposable)).ok());
         const retained = await ok('save-network','');
         assert.ok(!(await call('network-restore/'+server.address().port,disposable)).ok());
         await ok('network-restore/'+server.address().port,retained);
@@ -2023,7 +2023,7 @@ async function outboundNetwork(directory, page, grainId) {
     const savedId=createHash('sha256').update(saved[0][1]).digest('base64');
     await mongo(directory,`db.apiTokens.updateOne({_id:${JSON.stringify(savedId)}},{$set:{"owner.grain.grainId":"other-test-grain"}})`);
     assert.ok((await call('network-restore/'+saved[0][0],saved[0][1])).status()>=400);
-    assert.ok((await call('drop-network',saved[0][1])).ok());
+    assert.ok((await call('drop-grant',saved[0][1])).ok());
     assert.equal(await mongoValue(directory,`db.apiTokens.countDocuments({_id:${JSON.stringify(savedId)}})`),1);
     // Prepare a sealed request, then remove its granting administrator.
     const pending=await choose(queryPlain,'Connect to the network');
@@ -2214,6 +2214,15 @@ async function hostedPowerbox(directory, page, grainId) {
       const savedId = createHash('sha256').update(saved).digest('base64');
       const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(savedId)}})`);
       assert.equal(row.owner.grain.grainId, grainId);
+      const expected = mode === 'webkey' ? 'restricted' : 'full';
+      assert.equal(await identityCall('/restore-view', saved), expected);
+      const child = await identityCall('/save-view', '');
+      assert.equal(await identityCall('/restore-view', child), expected);
+      if (mode === 'direct-view') {
+        assert.ok((await postIdentity('/drop-grant', saved)).ok());
+        assert.ok((await postIdentity('/held-view', '')).status() >= 400);
+        assert.ok((await postIdentity('/restore-view', child)).status() >= 400);
+      }
       if (mode === 'webkey') {
         assert.equal(row.parentToken, hash);
         await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(hash)}},{$set:{revoked:true}})`);
@@ -2392,7 +2401,7 @@ async function hostedPowerbox(directory, page, grainId) {
       assert.equal(await identityCall('/restore-http', saved), 'authenticated echo');
       const child = await identityCall('/save-http', '');
       assert.equal(await identityCall('/restore-http', child), 'authenticated echo');
-      assert.ok((await postIdentity('/drop-network', saved)).ok());
+      assert.ok((await postIdentity('/drop-grant', saved)).ok());
       assert.ok((await postIdentity('/held-http', '')).status() >= 400);
       assert.ok((await postIdentity('/restore-http', child)).status() >= 400);
     } finally {
