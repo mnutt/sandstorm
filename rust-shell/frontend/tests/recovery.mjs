@@ -1525,6 +1525,13 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   await page.goto(origin + '/grain/' + grainId);
   const iframe = page.locator('.frame-stage iframe');
   await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+  if (process.env.RUST_RECOVERY_CASE === 'cold-owner-open') {
+    // Scheduling still uses the Meteor core. Check the durable result of the
+    // first legacy call on a grain opened through the native core.
+    await page.frameLocator('.frame-stage iframe').locator('#do-schedule-oneshot').click();
+    await expect.poll(() => mongoValue(directory,
+      `db.scheduledJobs.countDocuments({grainId:${JSON.stringify(grainId)}, "name.defaultText":"oneshot"})`)).toBe(1);
+  }
   const title = await iframe.getAttribute('title');
   const close = page.getByRole('button', {name:'Close ' + title, exact:true});
   const closeTab = async () => {
