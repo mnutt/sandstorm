@@ -20,6 +20,7 @@
 // THE SOFTWARE.
 
 #include <cstring>
+#include <kj/encoding.h>
 #include <iostream>
 #include <map>
 
@@ -381,6 +382,14 @@ public:
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");
         content.getBody().setBytes(response.getText().asBytes());
+      });
+    } else if (path == "session-identity-id" || path == "held-identity-id") {
+      auto req = api.getIdentityIdRequest();
+      req.setIdentity(path == "session-identity-id" ? identity : claimedIdentity);
+      return req.send().then([context](auto result) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(kj::encodeHex(result.getId()).asBytes());
       });
     } else if (path == "restore-session-identity" || path == "held-identity") {
       if (path == "restore-session-identity") {

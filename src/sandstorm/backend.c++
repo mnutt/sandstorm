@@ -93,6 +93,14 @@ public:
         }), false};
       }
     }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 9) {
+      auto req = backend.driverSource().getIdentityIdRequest();
+      req.setGrainId(grainId);
+      req.setIdentity(params.getAs<SandstormCore::GetIdentityIdParams>().getIdentity());
+      return {req.send().then([context](auto response) mutable {
+        context.getResults().initAs<SandstormCore::GetIdentityIdResults>().setId(response.getId());
+      }), false};
+    }
     auto req = legacy.typelessRequest(interfaceId, methodId, params.targetSize());
     req.set(params);
     return {context.tailCall(kj::mv(req)), false};

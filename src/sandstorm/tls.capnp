@@ -14,6 +14,9 @@ interface TlsKeySource {
 
   dropDriver @3 (grainId :Text, token :Data);
 
+  getIdentityId @4 (grainId :Text, identity :import "identity.capnp".Identity) -> (id :Data);
+  # Called by the grain-bound backend core with the presented capability.
+
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.
   # Empty key means explicitly removed keys. Database errors fail the call, and

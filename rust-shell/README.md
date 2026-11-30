@@ -1654,8 +1654,9 @@ IDs are assigned once per grain and shared across sessions. Calls to inherited
 interfaces such as mail delivery obtain the Meteor session services on demand.
 Rust saves, restores, and drops newly issued grain-owned visitor and Powerbox
 identity tokens. A restored identity checks its saved grant chain when reading
-the profile or saving a descendant. The platform core still uses Meteor for
-`getIdentityId`.
+the profile or saving a descendant. For `getIdentityId`, the supervisor-bound core supplies the calling grain ID
+and the identity capability to Rust. Rust consumes a proof sealed for that call
+and applies the same grain-specific identity mapping used when opening sessions.
 Owners and signed-in recipients manage their own direct
 grants in Rust. The native app router handles owner and recipient grain-list
 sessions. Shared-link app sessions use the same native router with an `rs-` cookie. Rust proves

@@ -9,6 +9,85 @@ pub(crate) enum SavedDriver {
 }
 
 impl Repository {
+    pub(crate) async fn grain_identity_from_proof(
+        &self,
+        grain: &str,
+        stage: &str,
+        token: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let hash = token_hash(token);
+        // Consume only the token sealed for this call. Removing it before
+        // validation also cleans up a mistyped or revoked proof.
+        let leaf = self
+            .db
+            .collection::<Document>("apiTokens")
+            .find_one_and_delete(
+                doc! {"_id":&hash,"owner":{"clientPowerboxOffer":{"sessionId":stage}}},
+            )
+            .projection(Self::sharing_token_fields())
+            .await
+            .map_err(storage_error("identity.consume_proof"))?
+            .ok_or(Error::Forbidden)?;
+        writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("identity.session"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("identity.begin"))?;
+            let mut first = Vec::new();
+            let root = self
+                .authorized_object_root(&mut tx, leaf.clone(), &mut first, |_| {})
+                .await?
+                .ok_or(Error::Forbidden)?;
+            let account = string(&root, "frontendRef.identity");
+            if account.is_empty() {
+                return Err(Error::Forbidden);
+            }
+            let target = self
+                .db
+                .collection::<Document>("grains")
+                .find_one(doc! {"_id":grain})
+                .projection(doc! {"userId":1,"identityId":1,"private":1})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("identity.grain"))?
+                .ok_or(Error::GrainUnavailable)?;
+            let user = self
+                .db
+                .collection::<Document>("users")
+                .find_one(doc! {"_id":account})
+                .projection(
+                    doc! {"profile.identicon":1,"loginCredentials":1,"nonloginCredentials":1},
+                )
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("identity.account"))?
+                .ok_or(Error::GrainUnavailable)?;
+            let id = self
+                .grain_identity(
+                    &mut tx,
+                    grain,
+                    target
+                        .get_str("userId")
+                        .map_err(|_| Error::GrainUnavailable)?,
+                    target.get_str("identityId").ok(),
+                    truth(target.get("private")),
+                    &user,
+                )
+                .await?;
+            let bytes = super::super::grain_sessions::unhex(&id, 32)?;
+            first.retain(|id| id != &hash);
+            self.consume_powerbox_first_uses(&mut tx, first).await?;
+            writes::commit_once_more_if_unknown(&mut tx).await?;
+            Ok(bytes)
+        })
+        .await
+    }
+
     pub(crate) async fn drop_driver(&self, grain: &str, token: &str) -> Result<(), Error> {
         self.db
             .collection::<Document>("apiTokens")
