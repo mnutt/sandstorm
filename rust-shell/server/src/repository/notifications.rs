@@ -1,6 +1,6 @@
 use super::error::storage_error;
 use super::{
-    presentation::{string, truth},
+    presentation::{at, string, truth},
     Error, Repository,
 };
 use mongodb::bson::{doc, Document};
@@ -87,6 +87,16 @@ impl Repository {
     }
 
     pub(crate) async fn release_wake_lock(&self, grain: &str, token: &str) -> Result<(), Error> {
+        self.remove_wake_notification(&super::token_hash(token), grain, token)
+            .await
+    }
+
+    pub(crate) async fn remove_wake_notification(
+        &self,
+        key: &str,
+        grain: &str,
+        token: &str,
+    ) -> Result<(), Error> {
         super::writes::retry_aborted(|| async {
             let mut tx = self
                 .db
@@ -100,7 +110,7 @@ impl Repository {
             self.db
                 .collection::<Document>("notifications")
                 .delete_one(doc! {
-                    "_id":super::token_hash(token),"grainId":grain,"ongoing":token
+                    "_id":key,"grainId":grain,"ongoing":token
                 })
                 .session(&mut tx)
                 .await
@@ -163,31 +173,22 @@ impl Repository {
                 let token = notice
                     .get_str("ongoing")
                     .map_err(|_| Error::GrainUnavailable)?;
-                if super::token_hash(token) == key {
-                    let grain = notice
-                        .get_str("grainId")
-                        .map_err(|_| Error::GrainUnavailable)?;
-                    let row = self
-                        .db
-                        .collection::<Document>("apiTokens")
-                        .find_one(wake_filter(grain, token))
-                        .session(&mut *transaction)
-                        .await
-                        .map_err(storage_error("notifications.wake_lock"))?;
-                    let Some(row) = row else {
-                        notices
-                            .delete_one(
-                                doc! {"_id":key, "userId":&account.account_id, "ongoing":token},
-                            )
-                            .session(&mut *transaction)
-                            .await
-                            .map_err(storage_error("notifications.dismiss_orphan"))?;
-                        return Ok(Dismissal::Dismissed);
-                    };
-                    let id = row
-                        .get_document("objectId")
-                        .and_then(|o| o.get_i64("wakeLockNotification"))
-                        .ok()
+                let native_key = super::token_hash(token) == key;
+                let grain = match notice.get_str("grainId") {
+                    Ok(grain) => grain,
+                    Err(_) if !native_key => return Ok(Dismissal::NeedsBackendCleanup),
+                    Err(_) => return Err(Error::GrainUnavailable),
+                };
+                let row = self
+                    .db
+                    .collection::<Document>("apiTokens")
+                    .find_one(wake_filter(grain, token))
+                    .projection(doc! {"objectId.wakeLockNotification":1})
+                    .session(&mut *transaction)
+                    .await
+                    .map_err(storage_error("notifications.wake_lock"))?;
+                if let Some(row) = row {
+                    let id = super::app_updates::number(at(&row, "objectId.wakeLockNotification"))
                         .and_then(|id| u32::try_from(id).ok())
                         .ok_or(Error::GrainUnavailable)?;
                     return Ok(Dismissal::WakeLock {
@@ -196,7 +197,17 @@ impl Repository {
                         token: token.into(),
                     });
                 }
-                return Ok(Dismissal::NeedsBackendCleanup);
+                // A native notice ID identifies its wake token even after the token is gone.
+                // Older notices may refer to another kind of persistent capability.
+                if !native_key {
+                    return Ok(Dismissal::NeedsBackendCleanup);
+                }
+                notices
+                    .delete_one(doc! {"_id":key, "userId":&account.account_id, "ongoing":token})
+                    .session(&mut *transaction)
+                    .await
+                    .map_err(storage_error("notifications.dismiss_orphan"))?;
+                return Ok(Dismissal::Dismissed);
             }
             if let Ok(updates) = notice.get_document("appUpdates") {
                 let apps: Vec<_> = updates.keys().collect();
