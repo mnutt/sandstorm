@@ -235,6 +235,7 @@ pub(crate) async fn restore_saved_object(
     provider: &crate::repository::GrainStart,
     bytes: &[u8],
     parent: &str,
+    scheduling_grain: Option<&str>,
 ) -> capnp::Result<(
     crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client,
     crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
@@ -242,6 +243,7 @@ pub(crate) async fn restore_saved_object(
     let template = mongodb::bson::doc! {"parentToken": parent, "requirements":[]};
     let watch_repo = repo.clone();
     let conditions = template.clone();
+    let scheduling_grain = scheduling_grain.map(str::to_owned);
     let grain = provider.grain.clone();
     let (observer, released) = crate::app_router::Observer::until_released();
     let connection = backend
@@ -249,7 +251,7 @@ pub(crate) async fn restore_saved_object(
         .await
         .map_err(|e| capnp::Error::disconnected(e.to_string()))?;
     let backend = connection.bind_session(async move {
-        tokio::select! { _ = released => {}, _ = watch_repo.object_revoked(&conditions, &grain) => {} }
+        tokio::select! { _ = released => {}, _ = watch_repo.object_revoked(&conditions, &grain, scheduling_grain.as_deref()) => {} }
     });
     let supervisor = backend.supervisor(provider)?;
     let cap = restore_object(supervisor.clone(), bytes, repo, template).await?;

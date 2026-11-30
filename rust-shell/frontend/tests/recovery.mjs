@@ -1564,10 +1564,23 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
     assert.ok(frame);
     assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
-    await frame.evaluate(() => postScheduledJob({period:'hourly', shouldCancel:true, refStr:'native-schedule'}));
+    await frame.evaluate(() => postScheduledJob({shouldCancel:true, refStr:'native-schedule'}));
     const scheduled = await mongoValue(directory,
-      `db.scheduledJobs.findOne({grainId:${JSON.stringify(grainId)}, "name.defaultText":"native-schedule"}, {_id:1, period:1})`);
-    assert.equal(scheduled.period, 'hourly');
+      `db.scheduledJobs.findOneAndUpdate({grainId:${JSON.stringify(grainId)}, "name.defaultText":"native-schedule"},
+        {$set:{rustClaimableAt:new Date(Date.now()+86400000)}},{projection:{_id:1}})`);
+    assert.ok(scheduled._id);
+
+    // Move a second callback onto a suspended scheduling grain but keep its provider active.
+    await frame.evaluate(() => postScheduledJob({shouldCancel:true, refStr:'suspended-scheduler-probe'}));
+    const suspended = JSON.stringify(grainId + '-suspended-scheduler');
+    await mongo(directory, `db.grains.insertOne({_id:${suspended},suspended:true});
+      db.scheduledJobs.updateOne({grainId:${JSON.stringify(grainId)},"name.defaultText":"suspended-scheduler-probe"},
+        {$set:{grainId:${suspended},rustClaimableAt:new Date(0)}})`);
+    await expect.poll(() => mongoValue(directory,
+      `db.scheduledJobs.countDocuments({grainId:${suspended},rustJobStopped:true,callback:{$exists:false}})`),
+      {timeout:45000}).toBe(1);
+    assert.doesNotMatch(await readFile(join(directory,'var/sandstorm/grains',grainId,'log'),'utf8'),
+      /Running job suspended-scheduler-probe/);
     const saves = async () => {
       const response = await page.request.post(init.origin + '/scheduled-callback-saves');
       assert.ok(response.ok());
@@ -1773,8 +1786,10 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     } finally {
       await replay.close();
     }
-    // Run the callback after closing the iframe, with Meteor still paused.
-    await mongo(directory, `db.scheduledJobs.updateOne({_id:${JSON.stringify(scheduled._id)}},{$set:{nextPeriodStart:new Date(0)}})`);
+    // Recreate a pre-Rust queue row and cold-start the worker with Meteor still paused.
+    await mongo(directory, `db.scheduledJobs.updateOne({_id:${JSON.stringify(scheduled._id)}},
+      {$unset:{rustClaimableAt:1},$set:{nextPeriodStart:new Date(0)}})`);
+    process.kill(await isolatedProcess(directory,'rust'),'SIGKILL');
     await expect.poll(() => mongoValue(directory,
       `db.scheduledJobs.countDocuments({_id:${JSON.stringify(scheduled._id)}})`), {timeout:45000}).toBe(0);
     assert.match(await readFile(join(directory,'var/sandstorm/grains',grainId,'log'),'utf8'), /Running job native-schedule/);

@@ -221,6 +221,7 @@ impl tls_key_source::Server for Source {
                     &provider,
                     &bytes,
                     &parent,
+                    None,
                 )
                 .await?
                 .0

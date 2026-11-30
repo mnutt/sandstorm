@@ -341,11 +341,11 @@ impl Repository {
             .collection::<Document>("scheduledJobs")
             .create_index(
                 IndexModel::builder()
-                    .keys(doc! {"nextPeriodStart":1})
+                    .keys(doc! {"rustClaimableAt":1})
                     .options(
                         IndexOptions::builder()
-                            .name("rust_scheduled_due".to_owned())
-                            .partial_filter_expression(doc! {"rustScheduled":true})
+                            .name("rust_scheduled_claimable".to_owned())
+                            .sparse(true)
                             .build(),
                     )
                     .build(),
