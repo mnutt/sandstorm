@@ -1182,6 +1182,13 @@ records the grain size and applies its change to the owner's storage usage in
 one transaction when quotas are enabled. The first measurement for an older
 grain without a recorded size establishes its baseline.
 
+Background activity is also grain-bound. Rust resolves mentioned identity
+capabilities and reads the event definition from the grain’s cached ViewInfo.
+Subscriptions and mutes select recipients, and current grain permissions bound
+who can see restricted events. Each delivery updates a grouped bell notice and
+enqueues a short-lived desktop notification in the same Mongo transaction.
+Background events have no acting account.
+
 The shared backend validates backup/restore path IDs, removes partial grain directories on extraction
 failure, and waits for the extractor to exit successfully before returning
 metadata. Extraction stays tracked after caller disconnection; grain deletion

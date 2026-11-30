@@ -30,7 +30,7 @@ struct ProofAttempt<'a> {
 }
 
 impl Repository {
-    pub(super) async fn check_permissions_held(
+    pub(in crate::repository) async fn check_permissions_held(
         &self,
         snapshot: &mut ClientSession,
         grain_id: &str,

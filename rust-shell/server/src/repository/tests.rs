@@ -1523,6 +1523,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
+    exercise_background_activity(&repo).await;
     exercise_notification_details(&repo, &session).await;
     exercise_grain_management(&repo, &session).await;
     exercise_trash(&repo, &session).await;
@@ -2261,6 +2262,81 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     // Restore the fixture for the caller's durable logout check.
     users.update_one(doc!{"_id":"alice"},doc!{"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
     repo.revoke(&bob_token).await.unwrap();
+}
+
+async fn exercise_background_activity(repo: &Repository) {
+    let grains = repo.db.collection::<Document>("grains");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let notices = repo.db.collection::<Document>("notifications");
+    let subscriptions = repo.db.collection::<Document>("activitySubscriptions");
+    let grain = "background-permissions";
+    grains.insert_one(doc!{"_id":grain,"userId":"activity-owner","private":true,"ownerSeenAllActivity":true,
+        "cachedViewInfo":{"permissions":[{"name":"read"}],"eventTypes":[{"notifySubscribers":true,
+            "requiredPermission":{"permissionIndex":0},"verbPhrase":{"defaultText":"changed"}}]}}).await.unwrap();
+    for (account, granted) in [("background-allowed", true), ("background-denied", false)] {
+        let role = if granted {
+            doc! {"allAccess":Bson::Null}
+        } else {
+            doc! {"none":Bson::Null}
+        };
+        tokens
+            .insert_one(
+                doc! {"_id":account,"grainId":grain,"accountId":"activity-owner","roleAssignment":role,
+                "owner":{"user":{"accountId":account,"seenAllActivity":true}}},
+            )
+            .await
+            .unwrap();
+        subscriptions
+            .insert_one(doc! {"grainId":grain,"accountId":account})
+            .await
+            .unwrap();
+    }
+    let mut message = capnp::message::Builder::new_default();
+    let event =
+        message.init_root::<crate::sandstorm_capnp::activity_capnp::activity_event::Builder>();
+    let event = BackgroundActivity::read(event.into_reader()).unwrap();
+    repo.record_background_activity(grain, &event)
+        .await
+        .unwrap();
+    assert_eq!(
+        notices
+            .count_documents(doc! {"grainId":grain})
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(notices
+        .find_one(doc! {"grainId":grain,"userId":"background-allowed"})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(tokens
+        .find_one(doc! {"_id":"background-allowed","owner.user.seenAllActivity":{"$exists":false}})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(tokens
+        .find_one(doc! {"_id":"background-denied","owner.user.seenAllActivity":true})
+        .await
+        .unwrap()
+        .is_some());
+    grains
+        .update_one(
+            doc! {"_id":grain},
+            doc! {"$set":{"cachedViewInfo.eventTypes.0.obsolete":true}},
+        )
+        .await
+        .unwrap();
+    repo.record_background_activity(grain, &event)
+        .await
+        .unwrap();
+    assert_eq!(
+        notices
+            .count_documents(doc! {"grainId":grain,"count":1})
+            .await
+            .unwrap(),
+        2
+    );
 }
 
 async fn exercise_notifications(repo: &Repository, session: &crate::session::Session) {

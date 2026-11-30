@@ -51,25 +51,50 @@ impl Repository {
             .map_err(|_| Error::GrainUnavailable)
     }
 
+    pub(crate) async fn consume_identity_proof(
+        &self,
+        stage: &str,
+        token: &str,
+    ) -> Result<Document, Error> {
+        // Consume only the token sealed for this call. Removing it before
+        // validation also cleans up a mistyped or revoked proof.
+        self.db
+            .collection::<Document>("apiTokens")
+            .find_one_and_delete(
+                doc! {"_id":token_hash(token),"owner":{"clientPowerboxOffer":{"sessionId":stage}}},
+            )
+            .projection(Self::sharing_token_fields())
+            .await
+            .map_err(storage_error("identity.consume_proof"))?
+            .ok_or(Error::Forbidden)
+    }
+
+    pub(in crate::repository) async fn identity_proof_account(
+        &self,
+        tx: &mut ClientSession,
+        leaf: &Document,
+    ) -> Result<String, Error> {
+        let mut first = Vec::new();
+        let root = self
+            .authorized_object_root(tx, leaf.clone(), &mut first, |_| {})
+            .await?
+            .ok_or(Error::Forbidden)?;
+        let account = string(&root, "frontendRef.identity");
+        if account.is_empty() {
+            return Err(Error::Forbidden);
+        }
+        first.retain(|id| Some(id.as_str()) != leaf.get_str("_id").ok());
+        self.consume_powerbox_first_uses(tx, first).await?;
+        Ok(account)
+    }
+
     pub(crate) async fn grain_identity_from_proof(
         &self,
         grain: &str,
         stage: &str,
         token: &str,
     ) -> Result<Vec<u8>, Error> {
-        let hash = token_hash(token);
-        // Consume only the token sealed for this call. Removing it before
-        // validation also cleans up a mistyped or revoked proof.
-        let leaf = self
-            .db
-            .collection::<Document>("apiTokens")
-            .find_one_and_delete(
-                doc! {"_id":&hash,"owner":{"clientPowerboxOffer":{"sessionId":stage}}},
-            )
-            .projection(Self::sharing_token_fields())
-            .await
-            .map_err(storage_error("identity.consume_proof"))?
-            .ok_or(Error::Forbidden)?;
+        let leaf = self.consume_identity_proof(stage, token).await?;
         writes::retry_aborted(|| async {
             let mut tx = self
                 .db
@@ -80,15 +105,7 @@ impl Repository {
             tx.start_transaction()
                 .await
                 .map_err(storage_error("identity.begin"))?;
-            let mut first = Vec::new();
-            let root = self
-                .authorized_object_root(&mut tx, leaf.clone(), &mut first, |_| {})
-                .await?
-                .ok_or(Error::Forbidden)?;
-            let account = string(&root, "frontendRef.identity");
-            if account.is_empty() {
-                return Err(Error::Forbidden);
-            }
+            let account = self.identity_proof_account(&mut tx, &leaf).await?;
             let target = self
                 .db
                 .collection::<Document>("grains")
@@ -122,8 +139,6 @@ impl Repository {
                 )
                 .await?;
             let bytes = super::super::grain_sessions::unhex(&id, 32)?;
-            first.retain(|id| id != &hash);
-            self.consume_powerbox_first_uses(&mut tx, first).await?;
             writes::commit_once_more_if_unknown(&mut tx).await?;
             Ok(bytes)
         })

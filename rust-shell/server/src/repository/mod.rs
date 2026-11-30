@@ -47,6 +47,8 @@ mod installations;
 mod lists;
 mod notification_details;
 mod notifications;
+mod activity;
+pub(crate) use activity::BackgroundActivity;
 pub use notifications::Dismissal;
 mod account_settings;
 mod authentication_settings;
@@ -247,21 +249,22 @@ impl Repository {
 
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
-        for (name, field) in [
-            ("rustShellSamlAttempts", "expires"),
-            ("rustShellLoginGrants", "expires"),
-            ("sessions", "rustNativeExpiresAt"),
+        for (name, field, ttl) in [
+            ("desktopNotifications", "creationDate", Duration::from_secs(30)),
+            ("rustShellSamlAttempts", "expires", Duration::ZERO),
+            ("rustShellLoginGrants", "expires", Duration::ZERO),
+            ("sessions", "rustNativeExpiresAt", Duration::ZERO),
         ] {
             self.db
                 .collection::<Document>(name)
                 .create_index(
                     IndexModel::builder()
                         .keys(doc! {(field):1})
-                        .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                        .options(IndexOptions::builder().expire_after(ttl).build())
                         .build(),
                 )
                 .await
-                .map_err(storage_error("indexes.auth_expiry"))?;
+                .map_err(storage_error("indexes.expiry"))?;
         }
         for (collection, field) in [
             ("rustShellLinkedSessions", "saml.subject"),

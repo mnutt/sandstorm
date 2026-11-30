@@ -359,6 +359,19 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
+    } else if (path == "background-event" || path == "background-mention" || path == "unknown-event") {
+      auto req = api.backgroundActivityRequest();
+      auto event = req.initEvent();
+      event.setType(path == "unknown-event" ? 99 : path == "background-mention" ? 1 : 0);
+      event.setPath("messages/1");
+      event.initThread().setPath("messages");
+      event.initNotification().initCaption().setDefaultText("Message body");
+      if (path == "background-mention") {
+        auto user = event.initUsers(1)[0];
+        user.setIdentity(identity);
+        user.setMentioned(true);
+      }
+      return req.send().then([context](auto) mutable { context.getResults().initNoContent(); });
     } else if (path == "hold-wake-lock") {
       auto req = api.stayAwakeRequest();
       req.initDisplayInfo().initCaption().setDefaultText("Test wake lock");
@@ -779,6 +792,15 @@ public:
     auto edit = viewInfo.initPermissions(1)[0];
     edit.setName("edit");
     edit.initTitle().setDefaultText("Edit");
+
+    auto events = viewInfo.initEventTypes(2);
+    events[0].setName("backgroundMessage");
+    events[0].initVerbPhrase().setDefaultText("posted a message");
+    events[0].setNotifySubscribers(true);
+    events[1].setName("backgroundMention");
+    events[1].initVerbPhrase().setDefaultText("mentioned someone");
+    events[1].initRequiredPermission().setExplicitList();
+    events[1].setSuppressUnread(true);
 
     auto descriptor = viewInfo.initMatchRequests(1)[0];
     auto tag = descriptor.initTags(1)[0];
