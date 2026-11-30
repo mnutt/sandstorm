@@ -1331,7 +1331,8 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert_eq!(shared.owner_title, "New owner title");
     assert_eq!(initial.total, 1);
     assert!(initial.has_unread);
-    assert_eq!(initial.entries[0].native_path, "");
+    assert_eq!(initial.entries[0].native_path, "/grain/owned");
+    assert_eq!(initial.entries[0].href, "https://example.test/grain/owned");
     assert_eq!(
         initial.profile_version,
         hash(r#"["Alice","alice","female",""]"#)
@@ -2295,21 +2296,51 @@ async fn exercise_background_activity(repo: &Repository) {
     let event =
         message.init_root::<crate::sandstorm_capnp::activity_capnp::activity_event::Builder>();
     let event = BackgroundActivity::read(event.into_reader()).unwrap();
-    repo.record_background_activity(grain, &event)
-        .await
-        .unwrap();
+    let legacy_group = doc! {"grainId":grain,"userId":"background-allowed","path":"","eventType":0};
+    for id in ["old-notice-a", "old-notice-b"] {
+        let mut notice = legacy_group.clone();
+        notice.insert("_id", id);
+        notice.insert("count", 1);
+        notices.insert_one(notice).await.unwrap();
+    }
+    // First deliveries to the same group must converge even when they race.
+    let results =
+        futures::future::join_all((0..4).map(|_| repo.record_background_activity(grain, &event)))
+            .await;
+    for result in results {
+        result.unwrap();
+    }
     assert_eq!(
         notices
             .count_documents(doc! {"grainId":grain})
             .await
             .unwrap(),
-        2
+        3
     );
-    assert!(notices
-        .find_one(doc! {"grainId":grain,"userId":"background-allowed"})
+    assert_eq!(
+        notices
+            .find_one(doc! {"_id":"old-notice-a"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i32("count")
+            .unwrap(),
+        5
+    );
+    let mut filter = legacy_group.clone();
+    for field in ["initiatingAccount", "initiatorAnonymous", "threadPath"] {
+        filter.insert(field, doc! {"$exists":false});
+    }
+    let plan = repo
+        .db
+        .run_command(doc! {"explain":{"find":"notifications","filter":filter,
+        "sort":{"nativeBackgroundGroup":-1,"_id":1},"limit":1},"verbosity":"executionStats"})
         .await
-        .unwrap()
-        .is_some());
+        .unwrap();
+    let stats = plan.get_document("executionStats").unwrap();
+    assert_eq!(stats.get_i32("nReturned").unwrap(), 1);
+    assert!(stats.get_i32("totalKeysExamined").unwrap() > 0);
+    assert!(stats.get_i32("totalDocsExamined").unwrap() <= 2);
     assert!(tokens
         .find_one(doc! {"_id":"background-allowed","owner.user.seenAllActivity":{"$exists":false}})
         .await
@@ -2332,11 +2363,28 @@ async fn exercise_background_activity(repo: &Repository) {
         .unwrap();
     assert_eq!(
         notices
-            .count_documents(doc! {"grainId":grain,"count":1})
+            .count_documents(doc! {"grainId":grain,"count":4})
             .await
             .unwrap(),
-        2
+        1
     );
+    assert!(!repo.activity_type_is_current(grain, 0).await.unwrap());
+    assert!(matches!(
+        repo.activity_type_is_current(grain, 1).await,
+        Err(Error::Invalid(_))
+    ));
+    grains
+        .update_one(
+            doc! {"_id":grain},
+            doc! {"$set":{"cachedViewInfo.eventTypes":[{"suppressUnread":true}]}},
+        )
+        .await
+        .unwrap();
+    let before = grains.find_one(doc! {"_id":grain}).await.unwrap();
+    repo.record_background_activity(grain, &event)
+        .await
+        .unwrap();
+    assert_eq!(grains.find_one(doc! {"_id":grain}).await.unwrap(), before);
 }
 
 async fn exercise_notifications(repo: &Repository, session: &crate::session::Session) {

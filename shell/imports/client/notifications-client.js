@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { grainNotificationPath } from "../shared/grain-notification-path.mjs";
 import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
 import { Tracker } from "meteor/tracker";
@@ -38,7 +39,7 @@ const getNotificationPath = (notification) => {
   } else if (notification.referral) {
     return "/referrals";
   } else if (notification.grainId) {
-    return "/grain/" + notification.grainId + (notification.path ? "/" + notification.path : "");
+    return grainNotificationPath(notification.grainId, notification.path) || null;
   } else {
     return null;
   }

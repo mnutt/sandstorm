@@ -150,35 +150,15 @@ impl Repository {
             } else {
                 name
             };
-            path = format!("/grain/{}", encode(&grain_id));
-            let app_path = string(row, "path");
-            if !app_path.is_empty() {
-                path.push('/');
-                path.push_str(app_path.trim_start_matches('/'));
-            }
             if truth(at(row, "ongoing")) && body.is_empty() {
                 body = "This grain has an ongoing activity.".into();
             }
             if let Some(count) = millis(at(row, "count")).filter(|n| *n > 1) {
                 body.push_str(&format!(" ({count} events)"));
             }
-            if crate::backup::valid_id(&grain_id)
-                && !app_path.chars().any(|c| c == '\\' || c.is_control())
-            {
-                let base = format!("/grain/{grain_id}");
-                if let Ok(url) = self.main_url.join(&path) {
-                    if url.path() == base || url.path().starts_with(&(base + "/")) {
-                        native = url.path().to_owned();
-                        if let Some(q) = url.query() {
-                            native.push('?');
-                            native.push_str(q);
-                        }
-                        if let Some(f) = url.fragment() {
-                            native.push('#');
-                            native.push_str(f);
-                        }
-                    }
-                }
+            native = grain_notification_path(&self.main_url, &grain_id, &string(row, "path"));
+            if !native.is_empty() {
+                path.clone_from(&native);
             }
         } else if let Some(updates) = at(row, "appUpdates").and_then(Bson::as_document) {
             title = "App updates available".into();
@@ -235,7 +215,10 @@ impl Repository {
             .main_url
             .join(&path)
             .ok()
-            .filter(|u| u.origin() == self.main_url.origin() && u.as_str().len() <= 1024)
+            .filter(|u| {
+                u.origin() == self.main_url.origin()
+                    && (!grain_id.is_empty() || u.as_str().len() <= 1024)
+            })
             .map(|u| u.to_string())
             .unwrap_or_else(|| self.main_url.origin().ascii_serialization());
         Ok(Entry {
@@ -251,5 +234,52 @@ impl Repository {
             ongoing: truth(at(row, "ongoing")),
             timestamp: date(at(row, "timestamp")),
         })
+    }
+}
+
+fn grain_notification_path(origin: &reqwest::Url, grain: &str, path: &str) -> String {
+    if !crate::backup::valid_id(grain) {
+        return String::new();
+    }
+    let base = format!("/grain/{grain}");
+    if path.is_empty() || path.chars().any(|c| c == '\\' || c.is_control()) {
+        return base;
+    }
+    if let Ok(url) = origin.join(&format!("{base}/{}", path.trim_start_matches('/'))) {
+        if url.path() == base
+            || url
+                .path()
+                .strip_prefix(&base)
+                .is_some_and(|p| p.starts_with('/'))
+        {
+            let mut target = url.path().to_owned();
+            if let Some(query) = url.query() {
+                target.push('?');
+                target.push_str(query);
+            }
+            if let Some(fragment) = url.fragment() {
+                target.push('#');
+                target.push_str(fragment);
+            }
+            return target;
+        }
+    }
+    base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grain_notification_path;
+    #[test]
+    fn notification_paths_stay_in_the_grain() {
+        let origin = reqwest::Url::parse("https://shell.invalid").unwrap();
+        for path in ["../other", "%2e%2e/admin", "x\ny", "a\\b"] {
+            assert_eq!(grain_notification_path(&origin, "g", path), "/grain/g");
+        }
+        assert_eq!(
+            grain_notification_path(&origin, "g", "folder/../doc?q=1#p"),
+            "/grain/g/doc?q=1#p"
+        );
+        assert_eq!(grain_notification_path(&origin, "../bad", ""), "");
     }
 }

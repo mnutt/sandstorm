@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { grainNotificationPath } from "../shared/grain-notification-path.mjs";
 import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
 import { Random } from "meteor/random";
@@ -157,7 +158,8 @@ const showActivityDesktopNotification = (notif) => {
         window.focus();
 
         // For a notification about a grain, open that grain URL and path.
-        Router.go(`/grain/${grainId}/${path || ""}`);
+        const destination = grainNotificationPath(grainId, path);
+        if (destination) Router.go(destination);
 
         // Close this notification.
         handle.close();
