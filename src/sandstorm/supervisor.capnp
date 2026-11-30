@@ -70,6 +70,9 @@ interface Supervisor {
   # capability is saved again. Powerbox restores instead supply claimPersistence,
   # which retains the claim's save template after its temporary token expires.
 
+  cancelWakeLock @10 (id :UInt32, token :Data);
+  # Cancel only the matching live registration, including after a supervisor restart.
+
   drop @6 (ref :SupervisorObjectId);
   # Wraps `MainView.drop()`. Can also drop capabilities hosted by the supervisor.
 
@@ -146,7 +149,7 @@ interface SandstormCore {
   # pointing to the same capability, where if the original token is revoked, the new token is
   # also transitively revoked.
 
-  getOwnerNotificationTarget @2 () -> (owner :Activity.NotificationTarget);
+  getOwnerNotificationTarget @2 () -> (owner :Activity.NotificationTarget, wakeLocks :WakeLockRegistrar);
   # Get the notification target to use for notifications relating to the grain itself, e.g.
   # presence of wake locks.
 
@@ -168,6 +171,12 @@ interface SandstormCore {
 
   schedule @10 Grain.ScheduledJob;
   # Same meaning as `Grain.SandstormApi.schedule()`.
+}
+
+interface WakeLockRegistrar {
+  # Private to the exporting supervisor. Both operations require its frontend-owned token.
+  publish @0 (token :Data, caption :Util.LocalizedText);
+  release @1 (token :Data);
 }
 
 interface ClaimPersistence {

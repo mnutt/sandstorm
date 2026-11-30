@@ -182,6 +182,20 @@ impl Connection {
         ))
     }
 
+    pub async fn cancel_wake_lock(
+        mut self,
+        grain: &str,
+        id: u32,
+        token: &str,
+    ) -> Result<(), Error> {
+        let mut req = self.client.cancel_wake_lock_request();
+        req.get().set_grain_id(grain);
+        req.get().set_id(id);
+        req.get().set_token(token.as_bytes());
+        self.run("cancel wake lock", req.send().promise).await?;
+        Ok(())
+    }
+
     pub async fn shutdown_grain(mut self, owner: &str, grain: &str) -> Result<(), Error> {
         let mut request = self.client.shutdown_grain_request();
         request.get().set_owner_id(owner);

@@ -5,8 +5,59 @@ use std::{rc::Rc, sync::Arc};
 use tokio::net::UnixListener;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+use crate::sandstorm_capnp::supervisor_capnp::wake_lock_registrar;
+
+struct WakeLocks {
+    grain: String,
+    repo: Arc<Repository>,
+}
+
+impl wake_lock_registrar::Server for WakeLocks {
+    async fn publish(
+        self: Rc<Self>,
+        params: wake_lock_registrar::PublishParams,
+        _: wake_lock_registrar::PublishResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let token = std::str::from_utf8(p.get_token()?)
+            .map_err(|_| capnp::Error::failed("Invalid wake lock".into()))?;
+        let caption = p.get_caption()?;
+        self.repo
+            .publish_wake_lock(&self.grain, token, caption)
+            .await
+            .map_err(|_| capnp::Error::failed("Could not publish ongoing notification".into()))
+    }
+
+    async fn release(
+        self: Rc<Self>,
+        params: wake_lock_registrar::ReleaseParams,
+        _: wake_lock_registrar::ReleaseResults,
+    ) -> capnp::Result<()> {
+        let token = std::str::from_utf8(params.get()?.get_token()?)
+            .map_err(|_| capnp::Error::failed("Invalid wake lock".into()))?;
+        self.repo
+            .release_wake_lock(&self.grain, token)
+            .await
+            .map_err(|_| capnp::Error::failed("Could not release ongoing notification".into()))
+    }
+}
+
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
+    async fn wake_locks(
+        self: Rc<Self>,
+        params: tls_key_source::WakeLocksParams,
+        mut results: tls_key_source::WakeLocksResults,
+    ) -> capnp::Result<()> {
+        results
+            .get()
+            .set_registrar(capnp_rpc::new_client(WakeLocks {
+                grain: params.get()?.get_grain_id()?.to_str()?.into(),
+                repo: self.0.clone(),
+            }));
+        Ok(())
+    }
+
     async fn make_object_token(
         self: Rc<Self>,
         params: tls_key_source::MakeObjectTokenParams,

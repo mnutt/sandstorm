@@ -104,6 +104,13 @@ public:
         context.getResults().initAs<SandstormCore::MakeTokenResults>().setToken(response.getToken());
       }), false};
     }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 2) {
+      auto req = backend.driverSource().wakeLocksRequest();
+      req.setGrainId(grainId);
+      context.getResults().initAs<SandstormCore::GetOwnerNotificationTargetResults>()
+          .setWakeLocks(req.send().getRegistrar());
+      return {kj::READY_NOW, false};
+    }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 9) {
       auto req = backend.driverSource().getIdentityIdRequest();
       req.setGrainId(grainId);
@@ -403,6 +410,25 @@ kj::Promise<void> BackendImpl::getGrain(GetGrainContext context) {
   }
 
   return KJ_EXCEPTION(DISCONNECTED, "grain is not running");
+}
+
+kj::Promise<void> BackendImpl::cancelWakeLock(CancelWakeLockContext context) {
+  auto iter = supervisors.find(validateId(context.getParams().getGrainId()));
+  if (iter == supervisors.end()) return kj::READY_NOW;
+  KJ_SWITCH_ONEOF(iter->second) {
+    KJ_CASE_ONEOF(g, BackingUpGrain) {
+      return g.promise.addBranch().then([this, context]() { return cancelWakeLock(context); });
+    }
+    KJ_CASE_ONEOF(g, StartingGrain) {
+      return g.promise.addBranch().then([context](Supervisor::Client client) mutable {
+        auto req = client.cancelWakeLockRequest();
+        req.setId(context.getParams().getId());
+        req.setToken(context.getParams().getToken());
+        return req.send().ignoreResult();
+      });
+    }
+  }
+  KJ_UNREACHABLE;
 }
 
 kj::Promise<void> BackendImpl::shutdownGrain(ShutdownGrainContext context) {

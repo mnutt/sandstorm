@@ -860,8 +860,11 @@ verifier checks the tab, its verifier restriction, and both grant chains
 before disclosing the address. When an app first saves an object, its grain-bound
 core sends the object ID, owner and membrane requirements to Rust. Rust stores
 them under the hash of a fresh token. Rust also issues frontend-owned wake-lock tokens. The supervisor retains
-the live wake lock after the save succeeds. Meteor still creates and dismisses
-the ongoing notification and manages its handle.
+the live wake lock after the save succeeds. Rust publishes the ongoing notification for the grain owner. Releasing the
+app’s handle removes the wake lock and notice. Dismissing the notice from the
+Rust shell also calls the app’s cancellation callback. The running supervisor
+checks the saved token before cancelling, since a restarted grain can reuse a
+numeric wake-lock ID.
 When a grain restores a saved Powerbox app object,
 Rust validates the token chain and starts the provider supervisor if necessary.
 The supervisor restores the app’s object ID. A dedicated backend connection

@@ -9,6 +9,11 @@ use mongodb::bson::{doc, Document};
 pub enum Dismissal {
     Dismissed,
     NeedsBackendCleanup,
+    WakeLock {
+        grain: String,
+        id: u32,
+        token: String,
+    },
 }
 
 fn validate_key(key: &str) -> Result<(), Error> {
@@ -19,7 +24,98 @@ fn validate_key(key: &str) -> Result<(), Error> {
     }
 }
 
+fn wake_filter(grain: &str, token: &str) -> Document {
+    doc! {"_id":super::token_hash(token),"grainId":grain,"owner":{"frontend":mongodb::bson::Bson::Null},
+    "objectId.wakeLockNotification":{"$exists":true}}
+}
+
 impl Repository {
+    pub(crate) async fn publish_wake_lock(
+        &self,
+        grain: &str,
+        token: &str,
+        caption: crate::sandstorm_capnp::util_capnp::localized_text::Reader<'_>,
+    ) -> Result<(), Error> {
+        let capnp::dynamic_value::Reader::Struct(value) = caption.into() else {
+            unreachable!()
+        };
+        let caption = super::package_manifest::structure(value)
+            .map_err(|_| Error::Invalid("Invalid notification caption."))?;
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("wake.publish"))?;
+        tx.start_transaction()
+            .await
+            .map_err(storage_error("wake.publish"))?;
+        let owner = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(doc! {"_id":grain})
+            .projection(doc! {"userId":1})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("wake.owner"))?
+            .ok_or(Error::GrainUnavailable)?;
+        // Write the token so a concurrent release conflicts with publication.
+        let updated = self
+            .db
+            .collection::<Document>("apiTokens")
+            .update_one(
+                wake_filter(grain, token),
+                doc! {"$set":{"wakePublished":true}},
+            )
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("wake.publish"))?;
+        if updated.matched_count != 1 {
+            return Err(Error::Forbidden);
+        }
+        self.db
+            .collection::<Document>("notifications")
+            .insert_one(doc! {
+                "_id":super::token_hash(token), "ongoing":token, "grainId":grain,
+                "userId":owner.get_str("userId").map_err(|_| Error::GrainUnavailable)?,
+                "text":caption,"timestamp":mongodb::bson::DateTime::now(),"isUnread":true,
+            })
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("wake.publish"))?;
+        super::writes::commit_once_more_if_unknown(&mut tx).await
+    }
+
+    pub(crate) async fn release_wake_lock(&self, grain: &str, token: &str) -> Result<(), Error> {
+        super::writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("wake.release"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("wake.release"))?;
+            self.db
+                .collection::<Document>("notifications")
+                .delete_one(doc! {
+                    "_id":super::token_hash(token),"grainId":grain,"ongoing":token
+                })
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("wake.release"))?;
+            self.db
+                .collection::<Document>("apiTokens")
+                .delete_one(wake_filter(grain, token))
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("wake.release"))?;
+            super::writes::commit_once_more_if_unknown(&mut tx).await
+        })
+        .await
+    }
+
     pub async fn mark_notification_read(&self, token: &str, key: &str) -> Result<(), Error> {
         validate_key(key)?;
         self.mark_notifications_read(token, Some(key)).await
@@ -64,6 +160,33 @@ impl Repository {
                 return Err(Error::Forbidden);
             }
             if truth(notice.get("ongoing")) {
+                let token = notice
+                    .get_str("ongoing")
+                    .map_err(|_| Error::GrainUnavailable)?;
+                if super::token_hash(token) == key {
+                    let grain = notice
+                        .get_str("grainId")
+                        .map_err(|_| Error::GrainUnavailable)?;
+                    let row = self
+                        .db
+                        .collection::<Document>("apiTokens")
+                        .find_one(wake_filter(grain, token))
+                        .session(&mut *transaction)
+                        .await
+                        .map_err(storage_error("notifications.wake_lock"))?
+                        .ok_or(Error::GrainUnavailable)?;
+                    let id = row
+                        .get_document("objectId")
+                        .and_then(|o| o.get_i64("wakeLockNotification"))
+                        .ok()
+                        .and_then(|id| u32::try_from(id).ok())
+                        .ok_or(Error::GrainUnavailable)?;
+                    return Ok(Dismissal::WakeLock {
+                        grain: grain.into(),
+                        id,
+                        token: token.into(),
+                    });
+                }
                 return Ok(Dismissal::NeedsBackendCleanup);
             }
             if let Ok(updates) = notice.get_document("appUpdates") {
