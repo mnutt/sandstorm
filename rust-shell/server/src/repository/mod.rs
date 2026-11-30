@@ -2,7 +2,7 @@
 //! During coexistence, reads and linked-session revocation live here; application
 //! unported mutations continue through their named Meteor owners.
 mod observation;
-pub(crate) use observation::Observation;
+pub(crate) use observation::{NetworkWatch, Observation};
 mod assets;
 mod records;
 pub use records::BackupState;
@@ -92,6 +92,7 @@ pub struct Repository {
     allow_uninvited: bool,
     static_prefix: String,
     wildcard: String,
+    network_watches: Arc<observation::NetworkWatches>,
     grain_session_changes: watch::Sender<Observation>,
     changes: watch::Sender<Observation>,
     tls_changes: watch::Sender<Observation>,
@@ -226,6 +227,7 @@ impl Repository {
             allow_uninvited,
             static_prefix,
             wildcard: wildcard.to_owned(),
+            network_watches: Default::default(),
             grain_session_changes: watch::channel(Observation::default()).0,
             changes,
             tls_changes,

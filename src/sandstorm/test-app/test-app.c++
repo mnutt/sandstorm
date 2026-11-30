@@ -80,6 +80,25 @@ private:
   kj::Own<kj::PromiseFulfiller<kj::String>> reply;
 };
 
+// Both endpoints should share our source port. On the second reply, ask
+// the peer to direct its next response to a different capability.
+class DatagramRelay final: public UdpPort::Server {
+public:
+  explicit DatagramRelay(UdpPort::Client next): next(kj::mv(next)) {}
+  kj::Promise<void> send(SendContext ctx) override {
+    if (++received == 2) {
+      auto req = ctx.getParams().getReturnPort().sendRequest();
+      req.setMessage("redirected"_kj.asBytes());
+      req.setReturnPort(next);
+      return req.send().ignoreResult();
+    }
+    return kj::READY_NOW;
+  }
+private:
+  UdpPort::Client next;
+  uint received = 0;
+};
+
 class ListenerStream final: public ByteStream::Server {
 public:
   explicit ListenerStream(ByteStream::Client peer): peer(kj::mv(peer)) {}
@@ -110,6 +129,7 @@ class ListenerTcp final: public TcpPort::Server {
 class ListenerUdp final: public UdpPort::Server {
   kj::Promise<void> send(SendContext ctx) override {
     auto p = ctx.getParams();
+    if (p.getMessage() == "hold"_kj.asBytes()) return kj::NEVER_DONE;
     if (p.getMessage() == "listener probe"_kj.asBytes()) {
       auto req = p.getReturnPort().sendRequest();
       req.setMessage("ok"_kj.asBytes());
@@ -466,6 +486,31 @@ public:
       udpListener = nullptr;
       context.getResults().initNoContent();
       return kj::READY_NOW;
+    } else if (path == "drop-network") {
+      auto req = api.dropRequest();
+      req.setToken(params.getContent().getContent());
+      return req.send().then([context](auto) mutable {context.getResults().initNoContent();});
+    } else if (path.startsWith("network-routing/")) {
+      auto number = kj::str(path.slice(strlen("network-routing/"))).parseAs<uint16_t>();
+      auto reply = kj::newPromiseAndFulfiller<kj::String>();
+      UdpPort::Client relay = kj::heap<DatagramRelay>(kj::heap<DatagramEchoSink>(kj::mv(reply.fulfiller)));
+      auto send = [&]() {
+        auto host = claimedNetwork.getRemoteHostRequest();
+        host.initAddress().setLower64(0x0000ffff7f000001ULL);
+        auto port = host.send().getHost().getUdpPortRequest();
+        port.setPortNum(number);
+        auto req = port.send().getPort().sendRequest();
+        req.setMessage("routing"_kj.asBytes());
+        req.setReturnPort(relay);
+        return req.send().ignoreResult();
+      };
+      auto first = send();
+      auto second = send();
+      return first.then([second = kj::mv(second)]() mutable { return kj::mv(second); }).then([reply = kj::mv(reply.promise)]() mutable {
+        return kj::mv(reply);
+      }).then([context](kj::String text) mutable {
+        context.getResults().initContent().getBody().setBytes(text.asBytes());
+      });
     } else if (path.startsWith("network-datagram/")) {
       auto host = claimedNetwork.getRemoteHostRequest();
       host.initAddress().setLower64(0x0000ffff7f000001ULL);

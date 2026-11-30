@@ -1,17 +1,21 @@
 //! IP capabilities granted through the administrator-only Powerbox cards.
 mod listener;
+mod udp;
 use super::{error, Services};
 use crate::{
     repository::{NetworkChoice, Repository},
     sandstorm_capnp::{
         ip_capnp::{
             ip_network, ip_remote_host, persistent_ip_interface, persistent_ip_network, tcp_port,
-            udp_port,
         },
         persistent_capnp::persistent,
         supervisor_capnp::{api_token_owner, system_persistent},
         util_capnp::byte_stream,
     },
+};
+use futures::{
+    future::{LocalBoxFuture, Shared, WeakShared},
+    FutureExt,
 };
 use mongodb::bson::Document;
 use rustls::{
@@ -19,15 +23,14 @@ use rustls::{
     ClientConfig, RootCertStore,
 };
 use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    net::{IpAddr, Ipv6Addr, SocketAddr},
+    cell::RefCell,
+    net::Ipv6Addr,
     rc::Rc,
     sync::{Arc, OnceLock},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpStream, UdpSocket},
+    net::TcpStream,
     sync::Mutex,
     task::JoinHandle,
 };
@@ -38,8 +41,12 @@ pub(crate) fn client(
     kind: NetworkChoice,
     session: Option<Rc<Services>>,
 ) -> capnp::capability::Client {
+    let watch = repo.network_watch(session.as_ref().map(|s| s.id.as_str()));
     let network = Network(Rc::new(Grant {
-        validity: Mutex::new((repo.network_changes(), 0)),
+        validity: Mutex::new((watch.changes.subscribe(), 0)),
+        watch,
+        udp: Default::default(),
+        revocation: Default::default(),
         repo,
         template,
         tls: kind == NetworkChoice::Tls,
@@ -54,7 +61,12 @@ pub(crate) fn client(
     }
 }
 
+type Revocation = LocalBoxFuture<'static, ()>;
+
 struct Grant {
+    revocation: RefCell<Option<WeakShared<Revocation>>>,
+    watch: Arc<crate::repository::NetworkWatch>,
+    udp: udp::Bindings,
     validity: Mutex<(
         tokio::sync::watch::Receiver<crate::repository::Observation>,
         i64,
@@ -81,19 +93,72 @@ impl Grant {
         if !state.ready {
             return Err(error("Grant observation unavailable"));
         }
-        let session_until = match &self.session {
-            Some(session) => session.authorized_until().await?,
-            None => i64::MAX,
-        };
-        *until = session_until.min(
-            self.repo
-                .network_deadline(&self.template)
-                .await
-                .map_err(error)?,
-        );
+        *until = self
+            .watch
+            .track(async {
+                let session_until = match &self.session {
+                    Some(session) => session.authorized_until().await?,
+                    None => i64::MAX,
+                };
+                let grant_until = self
+                    .repo
+                    .network_deadline(&self.template)
+                    .await
+                    .map_err(error)?;
+                Ok::<_, capnp::Error>(session_until.min(grant_until))
+            })
+            .await?;
         Ok(())
     }
+
+    // Every socket for this grant shares one observer and expiry timer. The
+    // observer never keeps a grant or socket alive after its last user leaves.
+    fn revoked(self: &Rc<Self>) -> Shared<Revocation> {
+        if let Some(existing) = self
+            .revocation
+            .borrow()
+            .as_ref()
+            .and_then(WeakShared::upgrade)
+        {
+            return existing;
+        }
+        let mut changes = self.watch.changes.subscribe();
+        let epoch = changes.borrow().epoch;
+        let grant = Rc::downgrade(self);
+        let revoked = async move {
+            loop {
+                if changes.borrow_and_update().epoch != epoch {
+                    return;
+                }
+                let until = {
+                    let Some(grant) = grant.upgrade() else { return };
+                    if grant.check(false).await.is_err() {
+                        return;
+                    }
+                    let validity = grant.validity.lock().await;
+                    validity.1
+                };
+                let expiry = async {
+                    if until == i64::MAX {
+                        std::future::pending::<()>().await;
+                    }
+                    let now = mongodb::bson::DateTime::now().timestamp_millis();
+                    let remaining = until.saturating_sub(now).max(0) as u64;
+                    tokio::time::sleep(std::time::Duration::from_millis(remaining)).await;
+                };
+                tokio::select! {
+                    _ = expiry => (),
+                    changed = changes.changed() => if changed.is_err() { return; },
+                }
+            }
+        }
+        .boxed_local()
+        .shared();
+        *self.revocation.borrow_mut() = revoked.downgrade();
+        revoked
+    }
 }
+
 struct Network(Rc<Grant>);
 impl persistent_ip_network::Server for Network {}
 impl system_persistent::Server for Network {}
@@ -177,10 +242,10 @@ impl ip_remote_host::Server for Host {
             ));
         }
         let port = p.get()?.get_port_num();
-        r.get().set_port(capnp_rpc::new_client(Datagrams {
+        r.get().set_port(capnp_rpc::new_client(udp::Destination {
             host: self,
             port,
-            bindings: Default::default(),
+            resolved: Default::default(),
         }));
         Ok(())
     }
@@ -247,7 +312,9 @@ impl Drop for ReaderTask {
     }
 }
 struct Upstream<W> {
-    write: Mutex<W>,
+    write: Rc<Mutex<Option<W>>>,
+    closed: tokio_util::sync::CancellationToken,
+    _monitor: Rc<ReaderTask>,
     grant: Rc<Grant>,
     reader: RefCell<Option<ReaderTask>>,
 }
@@ -257,175 +324,77 @@ fn upstream<S: AsyncRead + AsyncWrite + Unpin + 'static>(
     grant: Rc<Grant>,
 ) -> byte_stream::Client {
     let (mut read, write) = tokio::io::split(stream);
+    let write = Rc::new(Mutex::new(Some(write)));
+    let closed = tokio_util::sync::CancellationToken::new();
+    let monitor = {
+        let (grant, closed, write) = (grant.clone(), closed.clone(), write.clone());
+        Rc::new(ReaderTask(Some(tokio::task::spawn_local(async move {
+            grant.revoked().await;
+            closed.cancel();
+            write.lock().await.take();
+        }))))
+    };
+    let reader_monitor = monitor.clone();
+    let reader_closed = closed.clone();
     let check = grant.clone();
     let reader = tokio::task::spawn_local(async move {
-        let mut buf = [0; 16384];
-        loop {
-            match read.read(&mut buf).await {
-                Ok(0) => {
-                    let _ = downstream.done_request().send().promise.await;
-                    break;
-                }
-                Ok(n) => {
-                    if check.check(false).await.is_err() {
+        let _monitor = reader_monitor;
+        let pump = async {
+            let mut buf = [0; 16384];
+            loop {
+                match read.read(&mut buf).await {
+                    Ok(0) => {
+                        let _ = downstream.done_request().send().promise.await;
                         break;
                     }
-                    let mut req = downstream.write_request();
-                    req.get().set_data(&buf[..n]);
-                    if req.send().await.is_err() {
-                        break;
+                    Ok(n) => {
+                        if check.check(false).await.is_err() {
+                            break;
+                        }
+                        let mut req = downstream.write_request();
+                        req.get().set_data(&buf[..n]);
+                        if req.send().await.is_err() {
+                            break;
+                        }
                     }
+                    Err(_) => break,
                 }
-                Err(_) => break,
             }
-        }
+        };
+        tokio::select! { biased; _ = reader_closed.cancelled() => {}, _ = pump => {} }
     });
     capnp_rpc::new_client(Upstream {
-        write: Mutex::new(write),
+        write,
+        closed,
+        _monitor: monitor,
         grant,
         reader: RefCell::new(Some(ReaderTask(Some(reader)))),
     })
 }
 impl<W: AsyncWrite + Unpin + 'static> byte_stream::Server for Upstream<W> {
     async fn write(self: Rc<Self>, p: byte_stream::WriteParams) -> capnp::Result<()> {
-        let mut write = self.write.lock().await;
-        self.grant.check(false).await?;
-        write.write_all(p.get()?.get_data()?).await.map_err(error)?;
-        write.flush().await.map_err(error)
+        let send = async {
+            let mut slot = self.write.lock().await;
+            let write = slot.as_mut().ok_or_else(|| error("TCP stream closed"))?;
+            self.grant.check(false).await?;
+            write.write_all(p.get()?.get_data()?).await.map_err(error)?;
+            write.flush().await.map_err(error)
+        };
+        tokio::select! { biased; _ = self.closed.cancelled() => Err(error("TCP grant revoked")), result = send => result }
     }
     async fn done(
         self: Rc<Self>,
         _: byte_stream::DoneParams,
         _: byte_stream::DoneResults,
     ) -> capnp::Result<()> {
-        self.write.lock().await.shutdown().await.map_err(error)?;
+        let mut slot = self.write.lock().await;
+        if let Some(mut write) = slot.take() {
+            tokio::select! { biased; _ = self.closed.cancelled() => return Err(error("TCP grant revoked")), result = write.shutdown() => result.map_err(error)? }
+        }
         // Dropping the finished upstream must still allow the peer to reply.
         if let Some(mut reader) = self.reader.take() {
             reader.detach();
         }
-        Ok(())
-    }
-}
-
-struct Datagrams {
-    host: Rc<Host>,
-    port: u16,
-    bindings: Mutex<HashMap<Option<usize>, Binding>>,
-}
-struct Binding {
-    last_use: Rc<Cell<tokio::time::Instant>>,
-    socket: Rc<UdpSocket>,
-    _reader: ReaderTask,
-}
-struct Reply(Rc<UdpSocket>, Rc<Grant>);
-impl udp_port::Server for Reply {
-    async fn send(
-        self: Rc<Self>,
-        p: udp_port::SendParams,
-        _: udp_port::SendResults,
-    ) -> capnp::Result<()> {
-        self.1.check(false).await?;
-        self.0.send(p.get()?.get_message()?).await.map_err(error)?;
-        Ok(())
-    }
-}
-impl Datagrams {
-    async fn bind(
-        self: &Rc<Self>,
-        key: Option<usize>,
-        receiver: Option<udp_port::Client>,
-    ) -> capnp::Result<Binding> {
-        let address = tokio::net::lookup_host((self.host.address.as_str(), self.port))
-            .await
-            .map_err(error)?
-            .next()
-            .ok_or_else(|| error("No destination address"))?;
-        let local: IpAddr = if address.is_ipv4() {
-            std::net::Ipv4Addr::UNSPECIFIED.into()
-        } else {
-            Ipv6Addr::UNSPECIFIED.into()
-        };
-        let socket = Rc::new(
-            UdpSocket::bind(SocketAddr::new(local, 0))
-                .await
-                .map_err(error)?,
-        );
-        socket.connect(address).await.map_err(error)?;
-        let last_use = Rc::new(Cell::new(tokio::time::Instant::now()));
-        let owner = Rc::downgrade(self);
-        let read_socket = socket.clone();
-        let activity = last_use.clone();
-        let grant = self.host.grant.clone();
-        let task = tokio::task::spawn_local(async move {
-            udp_replies(read_socket, grant, receiver, activity).await;
-            if let Some(owner) = owner.upgrade() {
-                owner.bindings.lock().await.remove(&key);
-            }
-        });
-        Ok(Binding {
-            socket,
-            last_use,
-            _reader: ReaderTask(Some(task)),
-        })
-    }
-}
-
-async fn udp_replies(
-    socket: Rc<UdpSocket>,
-    grant: Rc<Grant>,
-    receiver: Option<udp_port::Client>,
-    last_use: Rc<Cell<tokio::time::Instant>>,
-) {
-    // Ephemeral return-port bindings expire after inactivity.
-    const IDLE: std::time::Duration = std::time::Duration::from_secs(120);
-    let mut buf = vec![0; 65536];
-    loop {
-        let n = match tokio::time::timeout_at(last_use.get() + IDLE, socket.recv(&mut buf)).await {
-            Ok(Ok(n)) => n,
-            Err(_) if last_use.get().elapsed() < IDLE => continue,
-            _ => return,
-        };
-        let Some(receiver) = receiver.as_ref() else {
-            continue;
-        };
-        if grant.check(false).await.is_err() {
-            return;
-        }
-        last_use.set(tokio::time::Instant::now());
-        let mut req = receiver.send_request();
-        req.get().set_message(&buf[..n]);
-        req.get()
-            .set_return_port(capnp_rpc::new_client(Reply(socket.clone(), grant.clone())));
-        if req.send().promise.await.is_err() {
-            return;
-        }
-    }
-}
-
-impl udp_port::Server for Datagrams {
-    async fn send(
-        self: Rc<Self>,
-        p: udp_port::SendParams,
-        _: udp_port::SendResults,
-    ) -> capnp::Result<()> {
-        self.host.grant.check(false).await?;
-        let p = p.get()?;
-        let receiver = p
-            .has_return_port()
-            .then(|| p.get_return_port())
-            .transpose()?;
-        let key = receiver.as_ref().map(|r| r.client.hook.get_ptr());
-        let socket = {
-            use std::collections::hash_map::Entry;
-            let mut bindings = self.bindings.lock().await;
-            let binding = match bindings.entry(key) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => e.insert(self.bind(key, receiver).await?),
-            };
-            binding.last_use.set(tokio::time::Instant::now());
-            binding.socket.clone()
-        };
-        socket.send(p.get_message()?).await.map_err(error)?;
         Ok(())
     }
 }

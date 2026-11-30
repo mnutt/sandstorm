@@ -5283,6 +5283,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         allow_uninvited: true,
         static_prefix: repo.static_prefix.clone(),
         wildcard: repo.wildcard.clone(),
+        network_watches: repo.network_watches.clone(),
         grain_session_changes: repo.grain_session_changes.clone(),
         changes: repo.changes.clone(),
         tls_changes: repo.tls_changes.clone(),

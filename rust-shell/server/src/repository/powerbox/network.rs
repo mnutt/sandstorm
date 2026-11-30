@@ -34,10 +34,19 @@ pub(super) fn from_root(root: &Document) -> Result<Option<NetworkChoice>, Error>
 }
 
 impl Repository {
-    pub(crate) fn network_changes(
-        &self,
-    ) -> tokio::sync::watch::Receiver<super::super::Observation> {
-        self.grain_session_changes.subscribe()
+    pub(crate) async fn drop_network(&self, grain: &str, token: &str) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("apiTokens")
+            .delete_one(doc! {
+                "_id":token_hash(token),
+                "$expr":{"$and":[
+                    {"$eq":["$owner", {"grain":"$owner.grain"}]},
+                    {"$eq":["$owner.grain.grainId", {"$literal":grain}]}
+                ]}
+            })
+            .await
+            .map_err(storage_error("network.drop"))?;
+        Ok(())
     }
     pub(crate) async fn network_deadline(&self, template: &Document) -> Result<i64, Error> {
         self.grant_deadline(&mut self.gateway_snapshot().await?, template)

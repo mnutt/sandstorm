@@ -1958,7 +1958,11 @@ async function outboundNetwork(directory, page, grainId) {
   const echo = socket => {socket.on('error',()=>{});socket.pipe(socket);};
   const plain = tcpServer({allowHalfOpen:true}, echo);
   const udp = createSocket('udp4');
-  udp.on('message',(data,peer)=>udp.send(data,peer.port,peer.address));
+  const routingPorts = [];
+  udp.on('message',(data,peer)=>{
+    if (data.toString() === 'routing') routingPorts.push(peer.port);
+    udp.send(data,peer.port,peer.address);
+  });
   const tls = tlsServer({key:await readFile(key),cert:await readFile(cert),allowHalfOpen:true},echo);
   const wrongName=tlsServer({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))},echo);
   const admin = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
@@ -1988,7 +1992,18 @@ async function outboundNetwork(directory, page, grainId) {
       const token=await choose(query,label);
       assert.equal(await ok('network-claim/'+server.address().port,token),'network echo');
       const datagram='network-datagram/'+udp.address().port;
-      if (server === plain) assert.equal(await ok(datagram,''),'datagram');
+      if (server === plain) {
+        assert.equal(await ok(datagram,''),'datagram');
+        assert.equal(await ok('network-routing/'+udp.address().port,''),'redirected');
+        assert.equal(routingPorts.length,2);
+        assert.equal(routingPorts[0],routingPorts[1]);
+        const disposable = await ok('save-network','');
+        assert.ok((await call('drop-network',disposable)).ok());
+        assert.ok((await call('drop-network',disposable)).ok());
+        const retained = await ok('save-network','');
+        assert.ok(!(await call('network-restore/'+server.address().port,disposable)).ok());
+        await ok('network-restore/'+server.address().port,retained);
+      }
       else {
         assert.ok((await call(datagram,'')).status()>=400);
         assert.ok((await call('network-connect/'+wrongName.address().port,'')).status()>=400);
@@ -2008,6 +2023,8 @@ async function outboundNetwork(directory, page, grainId) {
     const savedId=createHash('sha256').update(saved[0][1]).digest('base64');
     await mongo(directory,`db.apiTokens.updateOne({_id:${JSON.stringify(savedId)}},{$set:{"owner.grain.grainId":"other-test-grain"}})`);
     assert.ok((await call('network-restore/'+saved[0][0],saved[0][1])).status()>=400);
+    assert.ok((await call('drop-network',saved[0][1])).ok());
+    assert.equal(await mongoValue(directory,`db.apiTokens.countDocuments({_id:${JSON.stringify(savedId)}})`),1);
     // Prepare a sealed request, then remove its granting administrator.
     const pending=await choose(queryPlain,'Connect to the network');
     await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:false}})`);
@@ -2065,6 +2082,7 @@ async function inboundNetwork(directory,page,grainId) {
         datagram.once('message',data=>{clearTimeout(timeout);resolve(data.toString());});
         datagram.once('error',e=>{clearTimeout(timeout);reject(e);});
       });
+      datagram.send('hold',udp,'127.0.0.1');
       datagram.send('listener probe',udp,'127.0.0.1');
       assert.equal(await reply,'ok');
     } finally {datagram.close();}
@@ -2092,7 +2110,13 @@ async function inboundNetwork(directory,page,grainId) {
     await page.reload();await button.waitFor();
     await ok('restore-interface',saved);
     await listen();await exchange();
+    const idle = tcpConnect(tcp,'127.0.0.1');
+    await new Promise((resolve,reject)=>{idle.once('connect',resolve);idle.once('error',reject);});
+    const closed = new Promise(resolve=>idle.once('close',resolve));
+    idle.setTimeout(10000,()=>idle.destroy(new Error('Revoked TCP stream still open')));
     await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:false}})`);
+    await closed;
+    assert.ok(!idle.errored);
     await released();
     assert.ok(!(await call('listen-tcp/'+tcp)).ok());
     assert.ok(!(await call('restore-interface',saved)).ok());

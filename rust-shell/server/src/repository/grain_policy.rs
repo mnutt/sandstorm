@@ -18,6 +18,7 @@ impl Repository {
         tx: &mut ClientSession,
         id: &str,
     ) -> Result<Option<Bson>, Error> {
+        super::observation::network_read("settings", id);
         Ok(self
             .db
             .collection::<Document>("settings")
