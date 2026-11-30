@@ -412,17 +412,18 @@ kj::Promise<void> BackendImpl::getGrain(GetGrainContext context) {
   return KJ_EXCEPTION(DISCONNECTED, "grain is not running");
 }
 
-kj::Promise<void> BackendImpl::cancelWakeLock(CancelWakeLockContext context) {
+kj::Promise<void> BackendImpl::finishWakeLock(FinishWakeLockContext context) {
   auto iter = supervisors.find(validateId(context.getParams().getGrainId()));
   if (iter == supervisors.end()) return kj::READY_NOW;
   KJ_SWITCH_ONEOF(iter->second) {
     KJ_CASE_ONEOF(g, BackingUpGrain) {
-      return g.promise.addBranch().then([this, context]() { return cancelWakeLock(context); });
+      return g.promise.addBranch().then([this, context]() { return finishWakeLock(context); });
     }
     KJ_CASE_ONEOF(g, StartingGrain) {
       return g.promise.addBranch().then([context](Supervisor::Client client) mutable {
-        auto req = client.cancelWakeLockRequest();
+        auto req = client.finishWakeLockRequest();
         req.setId(context.getParams().getId());
+        req.setCancel(context.getParams().getCancel());
         req.setToken(context.getParams().getToken());
         return req.send().ignoreResult();
       });

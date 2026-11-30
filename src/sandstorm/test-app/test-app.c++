@@ -238,7 +238,7 @@ public:
                  sandstorm::WebSession::Params::Reader params,
                  sandstorm::SandstormApi<>::Client& api,
                  capnp::TwoPartyVatNetwork::Connection& conn,
-                 bool isPowerboxRequest = false)
+                 kj::Timer& timer, bool isPowerboxRequest = false)
       : isPowerboxRequest(isPowerboxRequest),
         canEdit(userInfo.getPermissions().size() > 0 && userInfo.getPermissions()[0]),
         visitor(kj::str(userInfo.getDisplayName().getDefaultText(),
@@ -246,7 +246,7 @@ public:
         identity(userInfo.getIdentity()),
         sessionContext(kj::mv(context)),
         api(api),
-        conn(conn) {}
+        conn(conn), timer(timer) {}
 
   kj::Promise<void> get(GetContext context) override {
     // HTTP GET request.
@@ -370,6 +370,12 @@ public:
     } else if (path == "wake-cancellations") {
       auto count = kj::str(wakeCancellations);
       context.getResults().initContent().getBody().setBytes(count.asBytes());
+      return kj::READY_NOW;
+    } else if (path == "schedule-wake-release") {
+      timer.afterDelay(2 * kj::SECONDS).attach(kj::mv(wakeLock)).detach([](kj::Exception&& e) {
+        KJ_FAIL_ASSERT(e);
+      });
+      context.getResults().initContent().getBody().initBytes(0);
       return kj::READY_NOW;
     } else if (path == "release-wake-lock") {
       wakeLock = nullptr;
@@ -754,6 +760,7 @@ private:
   EmailVerifier::Client verifier = nullptr;
   sandstorm::SandstormApi<>::Client& api;
   capnp::TwoPartyVatNetwork::Connection& conn;
+  kj::Timer& timer;
 };
 
 // =======================================================================================
@@ -762,9 +769,9 @@ class UiViewImpl final: public sandstorm::MainView<ObjectId>::Server {
 public:
 
   UiViewImpl(kj::Promise<sandstorm::SandstormApi<>::Client> api,
-             capnp::TwoPartyVatNetwork::Connection& conn)
+             capnp::TwoPartyVatNetwork::Connection& conn, kj::Timer& timer)
   : api(kj::mv(api)),
-    conn(conn) {}
+    conn(conn), timer(timer) {}
 
   kj::Promise<void> getViewInfo(GetViewInfoContext context) override {
     auto viewInfo = context.initResults();
@@ -790,7 +797,7 @@ public:
     context.getResults().setSession(
         kj::heap<WebSessionImpl>(params.getUserInfo(), params.getContext(),
                                  params.getSessionParams().getAs<sandstorm::WebSession::Params>(),
-                                 api, conn));
+                                 api, conn, timer));
 
     return kj::READY_NOW;
   }
@@ -804,7 +811,7 @@ public:
     context.getResults().setSession(
         kj::heap<WebSessionImpl>(params.getUserInfo(), params.getContext(),
                                  params.getSessionParams().getAs<sandstorm::WebSession::Params>(),
-                                 api, conn,
+                                 api, conn, timer,
                                  true));
 
     return kj::READY_NOW;
@@ -836,6 +843,7 @@ public:
 private:
   sandstorm::SandstormApi<>::Client api;
   capnp::TwoPartyVatNetwork::Connection& conn;
+  kj::Timer& timer;
 };
 
 // =======================================================================================
@@ -888,7 +896,7 @@ public:
     auto pf = kj::newPromiseAndFulfiller<sandstorm::SandstormApi<>::Client>();
 
     KJ_IF_MAYBE(c, conn) {
-      auto rpcSystem = capnp::makeRpcServer(network, kj::heap<UiViewImpl>(kj::mv(pf.promise), **c));
+      auto rpcSystem = capnp::makeRpcServer(network, kj::heap<UiViewImpl>(kj::mv(pf.promise), **c, ioContext.provider->getTimer()));
       {
         sandstorm::SandstormApi<>::Client api =
             rpcSystem.bootstrap(vatId).castAs<sandstorm::SandstormApi<>>();

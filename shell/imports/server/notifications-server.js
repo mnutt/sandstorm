@@ -250,8 +250,18 @@ Meteor.methods({
   },
 });
 
-Meteor.publish("notifications", function () {
-  return globalDb.collections.notifications.find({ userId: this.userId });
+Meteor.publish("notifications", async function () {
+  if (!this.userId) return this.ready();
+  const publicFields = fields => Object.hasOwn(fields, "ongoing")
+      ? { ...fields, ongoing: fields.ongoing ? true : undefined } : fields;
+  const handle = await globalDb.collections.notifications.find({ userId: this.userId })
+      .observeChangesAsync({
+        added: (id, fields) => this.added("notifications", id, publicFields(fields)),
+        changed: (id, fields) => this.changed("notifications", id, publicFields(fields)),
+        removed: id => this.removed("notifications", id),
+      });
+  this.onStop(() => handle.stop());
+  this.ready();
 });
 
 Meteor.publish("notificationGrains", async function (notificationIds) {
