@@ -57,7 +57,7 @@ impl JobRegistration {
     }
 }
 
-fn eligible_grain(grain: &str) -> Document {
+pub(super) fn eligible_grain(grain: &str) -> Document {
     doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true}}
 }
 
@@ -81,7 +81,9 @@ impl Repository {
         // Meteor admits one more job when the grain has exactly fifty.
         const MAX_JOBS: u64 = 51;
         let jobs = self.db.collection::<Document>("scheduledJobs");
-        let count = jobs.count_documents(doc! {"grainId":grain}).limit(MAX_JOBS);
+        let count = jobs
+            .count_documents(doc! {"grainId":grain,"rustJobStopped":{"$ne":true}})
+            .limit(MAX_JOBS);
         let used = match tx {
             Some(tx) => count.session(tx).await,
             None => count.await,
@@ -107,7 +109,7 @@ impl Repository {
         let tokens = self.db.collection::<Document>("apiTokens");
         let jobs = self.db.collection::<Document>("scheduledJobs");
         let mut row = doc! {"_id":ObjectId::new().to_hex(),"grainId":grain,"name":job.name,
-        "rustScheduled":true,"callback":token,"created":DateTime::now(),"nextPeriodStart":job.next};
+        "rustClaimableAt":job.next,"callback":token,"created":DateTime::now(),"nextPeriodStart":job.next};
         if let Some(period) = job.period {
             row.insert("period", period);
         }
@@ -186,6 +188,12 @@ impl JobRun {
         doc! {"_id":self.row.get("_id").cloned(), "rustJobLease":self.lease}
     }
 
+    pub(crate) fn grain(&self) -> Result<&str, Error> {
+        self.row
+            .get_str("grainId")
+            .map_err(|_| Error::GrainUnavailable)
+    }
+
     pub(crate) fn callback(&self) -> Result<&str, Error> {
         self.row
             .get_str("callback")
@@ -198,18 +206,57 @@ impl JobRun {
     }
 }
 
+const LEASE_MS: i64 = 180_000;
+fn heartbeat(now: DateTime) -> Document {
+    doc! {"lastKeepAlive":now,"rustClaimableAt":DateTime::from_millis(now.timestamp_millis() + LEASE_MS)}
+}
+
 impl Repository {
+    // Both the Meteor worker and earlier bundles persist nextPeriodStart and lastKeepAlive.
+    // Initialize only missing queue keys, so restarting cannot shorten a live lease.
+    pub(crate) async fn prepare_job_queue(&self) -> Result<(), Error> {
+        let jobs = self.db.collection::<Document>("scheduledJobs");
+        jobs.update_many(doc! {"rustClaimableAt":{"$exists":false},"rustJobStopped":{"$ne":true},
+            "nextPeriodStart":{"$type":"date"},"callback":{"$type":"string"},"grainId":{"$type":"string"}},
+            vec![doc! {"$set":{"rustClaimableAt":{"$max":["$nextPeriodStart",
+                {"$add":["$lastKeepAlive",LEASE_MS]}]},
+                "rustJobAttempts":{"$ifNull":["$rustJobAttempts",{"$ifNull":["$retries",0]}]}}}])
+            .await.map_err(storage_error("schedule.prepare"))?;
+        let stopped = doc! {"rustJobStopped":true,"callback":{"$type":"string"}};
+        while let Some(row) = jobs
+            .find_one(stopped.clone())
+            .projection(doc! {"callback":1})
+            .await
+            .map_err(storage_error("schedule.stopped"))?
+        {
+            let mut filter = row.clone();
+            filter.insert("rustJobStopped", true);
+            self.retire_job(
+                filter,
+                row.get_str("callback").map_err(|_| Error::Unavailable)?,
+                Some(doc! {"$unset":{"callback":1,"rustClaimableAt":1}}),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn claim_due_job(&self) -> Result<Option<JobRun>, Error> {
         let now = DateTime::now();
-        let stale = DateTime::from_millis(now.timestamp_millis() - 180_000);
         let lease = ObjectId::new();
-        let row = self.db.collection::<Document>("scheduledJobs").find_one_and_update(
-            doc! {"rustScheduled":true,"rustJobStopped":{"$ne":true},"nextPeriodStart":{"$lte":now},
-                "$or":[{"lastKeepAlive":{"$exists":false}},{"lastKeepAlive":{"$lte":stale}}]},
-            doc! {"$set":{"rustJobLease":lease,"lastKeepAlive":now},"$inc":{"rustJobAttempts":1}})
-            .sort(doc! {"nextPeriodStart":1})
+        let mut claim = heartbeat(now);
+        claim.insert("rustJobLease", lease);
+        let row = self
+            .db
+            .collection::<Document>("scheduledJobs")
+            .find_one_and_update(
+                doc! {"rustClaimableAt":{"$lte":now}},
+                doc! {"$set":claim,"$inc":{"rustJobAttempts":1}},
+            )
+            .sort(doc! {"rustClaimableAt":1})
             .return_document(mongodb::options::ReturnDocument::After)
-            .await.map_err(storage_error("schedule.claim"))?;
+            .await
+            .map_err(storage_error("schedule.claim"))?;
         Ok(row.map(|row| JobRun { row, lease }))
     }
 
@@ -217,10 +264,7 @@ impl Repository {
         Ok(self
             .db
             .collection::<Document>("scheduledJobs")
-            .update_one(
-                run.claim_filter(),
-                doc! {"$set":{"lastKeepAlive":DateTime::now()}},
-            )
+            .update_one(run.claim_filter(), doc! {"$set":heartbeat(DateTime::now())})
             .await
             .map_err(storage_error("schedule.renew"))?
             .matched_count
@@ -231,34 +275,9 @@ impl Repository {
         let jobs = self.db.collection::<Document>("scheduledJobs");
         let period = run.row.get_str("period").ok();
         if matches!(outcome, JobOutcome::Ran {cancel} if cancel || period.is_none()) {
-            // Grain deletion can also remove the job. Only the winning claim may retire the callback.
-            return writes::retry_aborted(|| async {
-                let mut tx = self
-                    .db
-                    .client()
-                    .start_session()
-                    .await
-                    .map_err(storage_error("schedule.session"))?;
-                tx.start_transaction()
-                    .await
-                    .map_err(storage_error("schedule.begin"))?;
-                if jobs
-                    .delete_one(run.claim_filter())
-                    .session(&mut tx)
-                    .await
-                    .map_err(storage_error("schedule.complete"))?
-                    .deleted_count
-                    == 1
-                {
-                    self.remove_tokens(
-                        doc! {"_id":token_hash(run.callback()?),"owner":{"frontend":Bson::Null}},
-                        &mut tx,
-                    )
-                    .await?;
-                }
-                writes::commit_once_more_if_unknown(&mut tx).await
-            })
-            .await;
+            return self
+                .retire_job(run.claim_filter(), run.callback()?, None)
+                .await;
         }
 
         let now = DateTime::now();
@@ -266,7 +285,7 @@ impl Repository {
         let mut unset = doc! {"rustJobLease":1};
         if matches!(outcome, JobOutcome::Disconnected) && !run.exhausted() {
             // Wait until the stale-heartbeat interval before another attempt.
-            set.insert("lastKeepAlive", now);
+            set = heartbeat(now);
         } else {
             unset.extend(doc! {"lastKeepAlive":1,"rustJobAttempts":1});
             match outcome {
@@ -292,19 +311,71 @@ impl Repository {
                     .map_err(|_| Error::Unavailable)?
                     .timestamp_millis();
                 let elapsed = now.timestamp_millis().saturating_sub(start).max(0);
-                set.insert(
-                    "nextPeriodStart",
-                    DateTime::from_millis(
-                        now.timestamp_millis().max(start) + interval - elapsed % interval,
-                    ),
+                let next = DateTime::from_millis(
+                    now.timestamp_millis().max(start) + interval - elapsed % interval,
                 );
+                set.insert("nextPeriodStart", next);
+                set.insert("rustClaimableAt", next);
             } else {
                 set.insert("rustJobStopped", true);
+                unset.extend(doc! {"callback":1,"rustClaimableAt":1});
+                return self
+                    .retire_job(
+                        run.claim_filter(),
+                        run.callback()?,
+                        Some(doc! {"$set":set,"$unset":unset}),
+                    )
+                    .await;
             }
         }
         jobs.update_one(run.claim_filter(), doc! {"$set":set,"$unset":unset})
             .await
             .map_err(storage_error("schedule.finish"))?;
         Ok(())
+    }
+    // Release the frontend-owned callback only if this transaction wins the job update.
+    async fn retire_job(
+        &self,
+        filter: Document,
+        token: &str,
+        history: Option<Document>,
+    ) -> Result<(), Error> {
+        let jobs = self.db.collection::<Document>("scheduledJobs");
+        writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("schedule.session"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("schedule.begin"))?;
+            let won = match &history {
+                Some(update) => {
+                    jobs.update_one(filter.clone(), update.clone())
+                        .session(&mut tx)
+                        .await
+                        .map_err(storage_error("schedule.complete"))?
+                        .matched_count
+                }
+                None => {
+                    jobs.delete_one(filter.clone())
+                        .session(&mut tx)
+                        .await
+                        .map_err(storage_error("schedule.complete"))?
+                        .deleted_count
+                }
+            };
+            if won == 1 {
+                self.remove_tokens(
+                    doc! {"_id":token_hash(token),"owner":{"frontend":Bson::Null}},
+                    &mut tx,
+                )
+                .await?;
+            }
+            writes::commit_once_more_if_unknown(&mut tx).await
+        })
+        .await
     }
 }

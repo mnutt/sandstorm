@@ -74,7 +74,7 @@ impl Repository {
                 let callbacks: Vec<String> = jobs.find(doc! {"grainId":id}).session(&mut *tx)
                     .await.map_err(storage_error("grain_deletion.remove_grain"))?.stream(&mut *tx)
                     .try_collect::<Vec<_>>().await.map_err(storage_error("grain_deletion.remove_grain"))?
-                    .iter().map(|job| token_hash(&string(job,"callback"))).collect();
+                    .iter().filter_map(|job| job.get_str("callback").ok().map(token_hash)).collect();
                 self.remove_tokens(doc! {"$or":[
                     {"grainId":id,"owner":{"$exists":false}},
                     {"grainId":id,"owner":{"webkey":Bson::Null}},

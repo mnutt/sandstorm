@@ -16,7 +16,7 @@ pub(crate) enum SavedDriver {
 
 enum RestoreOwner<'a> {
     Grain(&'a str),
-    Scheduler,
+    Scheduler(&'a str),
 }
 
 impl Repository {
@@ -152,7 +152,25 @@ impl Repository {
 
     // A restored app capability can return other capabilities. Keep its backend
     // connection and the supervisor membrane bound to the saved token's lifetime.
-    pub(crate) async fn object_revoked(&self, template: &Document, provider: &str) {
+    async fn active_callback_grain(&self, tx: &mut ClientSession, id: &str) -> Result<(), Error> {
+        super::super::observation::network_read("grains", id);
+        self.db
+            .collection::<Document>("grains")
+            .find_one(super::super::scheduled_jobs::eligible_grain(id))
+            .projection(doc! {"_id":1})
+            .session(tx)
+            .await
+            .map_err(storage_error("object.grain"))?
+            .ok_or(Error::GrainUnavailable)?;
+        Ok(())
+    }
+
+    pub(crate) async fn object_revoked(
+        &self,
+        template: &Document,
+        provider: &str,
+        scheduler: Option<&str>,
+    ) {
         let watch = self.network_watch(None);
         let mut changes = watch.changes.subscribe();
         let epoch = changes.borrow().epoch;
@@ -163,17 +181,10 @@ impl Repository {
             }
             let proof = async {
                 let mut tx = self.gateway_snapshot().await?;
-                super::super::observation::network_read("grains", provider);
-                self.db
-                    .collection::<Document>("grains")
-                    .find_one(
-                        doc! {"_id":provider,"trashed":{"$exists":false},"suspended":{"$ne":true}},
-                    )
-                    .projection(doc! {"_id":1})
-                    .session(&mut tx)
-                    .await
-                    .map_err(storage_error("object.provider"))?
-                    .ok_or(Error::GrainUnavailable)?;
+                self.active_callback_grain(&mut tx, provider).await?;
+                if let Some(id) = scheduler.filter(|id| *id != provider) {
+                    self.active_callback_grain(&mut tx, id).await?;
+                }
                 self.grant_deadline(&mut tx, template).await
             };
             let Ok(until) = watch.track(proof).await else {
@@ -218,8 +229,12 @@ impl Repository {
             .await
     }
 
-    pub(crate) async fn scheduled_callback(&self, token: &str) -> Result<SavedDriver, Error> {
-        self.restore_owned_driver(RestoreOwner::Scheduler, token)
+    pub(crate) async fn scheduled_callback(
+        &self,
+        grain: &str,
+        token: &str,
+    ) -> Result<SavedDriver, Error> {
+        self.restore_owned_driver(RestoreOwner::Scheduler(grain), token)
             .await
     }
 
@@ -245,7 +260,8 @@ impl Repository {
                 RestoreOwner::Grain(grain) => {
                     owner.len() == 1 && string(owner, "grain.grainId") == grain
                 }
-                RestoreOwner::Scheduler => {
+                RestoreOwner::Scheduler(grain) => {
+                    self.active_callback_grain(&mut tx, grain).await?;
                     *owner == doc! {"frontend":Bson::Null} && !row.contains_key("accountId")
                 }
             };
@@ -286,7 +302,7 @@ impl Repository {
                         provider: self.object_provider(&mut tx, source).await?,
                         parent: hash.clone(),
                     }
-                } else if matches!(caller, RestoreOwner::Scheduler) {
+                } else if matches!(caller, RestoreOwner::Scheduler(_)) {
                     return Err(Error::GrainUnavailable);
                 } else if let Some(kind) = network::from_root(&root)? {
                     SavedDriver::Network(kind, template)

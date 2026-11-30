@@ -58,6 +58,7 @@ const KEEP_ALIVE_INTERVAL_MILLIS = 60 * 1000;
 const MAX_DISCONNECTED_RETRIES = 5;
 
 export const runDueJobs = async (nowMillis) => {
+  if (Meteor.settings.public.rustShellOrigin) return;
   const db = globalDb;
   const staleKeepAlive = new Date(nowMillis - 3 * KEEP_ALIVE_INTERVAL_MILLIS);
   const jobs = await db.getReadyScheduledJobs(nowMillis, staleKeepAlive);

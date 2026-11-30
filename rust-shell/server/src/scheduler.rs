@@ -8,6 +8,10 @@ use crate::{
 use std::{sync::Arc, time::Duration};
 
 pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
+    while let Err(e) = repo.prepare_job_queue().await {
+        eprintln!("Rust shell scheduler initialization: {e}");
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
     loop {
         match repo.claim_due_job().await {
             Ok(Some(job)) => {
@@ -44,10 +48,10 @@ async fn execute(repo: Arc<Repository>, backend: Backend, job: JobRun) {
 }
 
 async fn invoke(repo: &Arc<Repository>, backend: &Backend, job: &JobRun) -> JobOutcome {
-    let Ok(token) = job.callback() else {
+    let (Ok(grain), Ok(token)) = (job.grain(), job.callback()) else {
         return JobOutcome::Failed("failed");
     };
-    let (bytes, provider, parent) = match repo.scheduled_callback(token).await {
+    let (bytes, provider, parent) = match repo.scheduled_callback(grain, token).await {
         Ok(SavedDriver::Object {
             bytes,
             provider,
@@ -63,6 +67,7 @@ async fn invoke(repo: &Arc<Repository>, backend: &Backend, job: &JobRun) -> JobO
             &provider,
             &bytes,
             &parent,
+            Some(grain),
         )
         .await?;
         let callback: callback::Client = capnp::capability::FromClientHook::new(cap.client.hook);

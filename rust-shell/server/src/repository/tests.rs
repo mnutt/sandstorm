@@ -1526,7 +1526,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_notifications(&repo, &session).await;
     exercise_background_activity(&repo).await;
     exercise_job_registration(&repo).await;
-    exercise_scheduled_runs(&repo).await;
+    Box::pin(exercise_scheduled_runs(&repo)).await;
     exercise_notification_details(&repo, &session).await;
     exercise_grain_management(&repo, &session).await;
     exercise_trash(&repo, &session).await;
@@ -2274,15 +2274,34 @@ async fn exercise_scheduled_runs(repo: &Repository) {
     let hash = token_hash(token);
     let id = "native-lease-test";
     let past = DateTime::from_millis(0);
-    jobs.insert_one(doc! {"_id":"legacy-lease-test","nextPeriodStart":past})
+    let grain = "lease-scheduler";
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {"_id":grain})
         .await
         .unwrap();
+    // Adopt an unmarked Meteor job. A newer in-flight job must retain its lease deadline.
     jobs.insert_one(
-        doc! {"_id":id,"rustScheduled":true,"callback":token,"nextPeriodStart":past,
+        doc! {"_id":id,"grainId":grain,"callback":token,"nextPeriodStart":past,
         "period":"daily"},
     )
     .await
     .unwrap();
+    let future = DateTime::from_millis(DateTime::now().timestamp_millis() + 600_000);
+    jobs.insert_many((0..200).map(|i| {
+        doc! {"_id":format!("lease-backlog-{i}"),"grainId":grain,
+        "callback":"other","nextPeriodStart":past,"lastKeepAlive":future}
+    }))
+    .await
+    .unwrap();
+    repo.prepare_job_queue().await.unwrap();
+    let plan = repo.db.run_command(doc! {"explain":{"find":"scheduledJobs",
+        "filter":{"rustClaimableAt":{"$lte":DateTime::now()}},"sort":{"rustClaimableAt":1},"limit":1},
+        "verbosity":"executionStats"}).await.unwrap();
+    let stats = plan.get_document("executionStats").unwrap();
+    assert_eq!(stats.get_i32("nReturned").unwrap(), 1);
+    assert_eq!(stats.get_i32("totalDocsExamined").unwrap(), 1);
+    assert_eq!(stats.get_i32("totalKeysExamined").unwrap(), 1);
     tokens
         .insert_one(doc! {"_id":&hash,"owner":{"frontend":Bson::Null}})
         .await
@@ -2295,7 +2314,7 @@ async fn exercise_scheduled_runs(repo: &Repository) {
         .await
         .unwrap();
     assert!(repo.claim_due_job().await.unwrap().is_none());
-    jobs.update_one(doc! {"_id":id}, doc! {"$set":{"lastKeepAlive":past}})
+    jobs.update_one(doc! {"_id":id}, doc! {"$set":{"rustClaimableAt":past}})
         .await
         .unwrap();
     let second = repo.claim_due_job().await.unwrap().unwrap();
@@ -2319,7 +2338,7 @@ async fn exercise_scheduled_runs(repo: &Repository) {
     // Exhaust the retry budget on a one-shot and retain its terminal status.
     jobs.update_one(
         doc! {"_id":id},
-        doc! {"$unset":{"period":1},"$set":{"nextPeriodStart":past,"rustJobAttempts":6}},
+        doc! {"$unset":{"period":1},"$set":{"nextPeriodStart":past,"rustClaimableAt":past,"rustJobAttempts":6}},
     )
     .await
     .unwrap();
@@ -2334,6 +2353,62 @@ async fn exercise_scheduled_runs(repo: &Repository) {
         .await
         .unwrap()
         .is_some());
+    assert!(tokens.find_one(doc! {"_id":&hash}).await.unwrap().is_none());
+    assert!(jobs
+        .find_one(doc! {"_id":id,"callback":{"$exists":false},"rustClaimableAt":{"$exists":false}})
+        .await
+        .unwrap()
+        .is_some());
+    jobs.delete_many(doc! {"callback":"other","grainId":grain})
+        .await
+        .unwrap();
+    jobs.insert_many((0..50).map(|i| doc! {"_id":format!("lease-active-{i}"),"grainId":grain}))
+        .await
+        .unwrap();
+    repo.check_job_admission(grain).await.unwrap();
+
+    use crate::sandstorm_capnp::grain_capnp::{scheduled_job, SchedulingPeriod};
+    let mut message = capnp::message::Builder::new_default();
+    let mut job = message.init_root::<scheduled_job::Builder>();
+    job.reborrow()
+        .init_schedule()
+        .set_periodic(SchedulingPeriod::Daily);
+    let replacement = "replacement-lease-test";
+    tokens.insert_one(doc! {"_id":token_hash(replacement),"owner":{"clientPowerboxOffer":{"sessionId":grain}}}).await.unwrap();
+    repo.register_job(
+        grain,
+        JobRegistration::read(job.into_reader()).unwrap(),
+        grain,
+        replacement,
+    )
+    .await
+    .unwrap();
+    assert!(jobs
+        .find_one(doc! {"grainId":grain,"callback":replacement})
+        .await
+        .unwrap()
+        .is_some());
+
+    // The provider stays active while the scheduling grain loses eligibility.
+    let provider = "lease-provider";
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {"_id":provider})
+        .await
+        .unwrap();
+    let conditions = doc! {"requirements":[]};
+    let mut watch = Box::pin(repo.object_revoked(&conditions, provider, Some(grain)));
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut watch)
+        .await
+        .is_err());
+    repo.db
+        .collection::<Document>("grains")
+        .update_one(doc! {"_id":grain}, doc! {"$set":{"suspended":true}})
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), watch)
+        .await
+        .unwrap();
 }
 
 async fn exercise_job_registration(repo: &Repository) {

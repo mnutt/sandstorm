@@ -33,7 +33,7 @@ const PERIOD_MILLIS = {
 const LEGAL_PERIODS = Object.getOwnPropertyNames(PERIOD_MILLIS);
 
 SandstormDb.prototype.requireSpareScheduledJobs = async function (grainId) {
-  if (await this.collections.scheduledJobs.find({ grainId }).countAsync() > 50) {
+  if (await this.collections.scheduledJobs.find({ grainId, rustJobStopped: { $ne: true } }).countAsync() > 50) {
     throw new Error("grain already has the maximum allowed number of jobs");
   }
 }
@@ -77,6 +77,7 @@ SandstormDb.prototype.addOneShotScheduledJob = async function(grainId, name, cal
     name,
     callback,
     nextPeriodStart,
+    ...(Meteor.settings.public.rustShellOrigin ? { rustClaimableAt: nextPeriodStart } : {}),
   });
 }
 
@@ -101,6 +102,7 @@ SandstormDb.prototype.addPeriodicScheduledJob = async function (grainId, name, c
     callback,
     period,
     nextPeriodStart,
+    ...(Meteor.settings.public.rustShellOrigin ? { rustClaimableAt: nextPeriodStart } : {}),
   });
 };
 
@@ -108,6 +110,7 @@ SandstormDb.prototype.deleteScheduledJob = async function (jobId) {
   check(jobId, String);
   const job = await this.collections.scheduledJobs.findOneAsync({ _id: jobId });
   await this.collections.scheduledJobs.removeAsync({ _id: jobId });
+  if (!job?.callback) return;
   const tokenId = Crypto.createHash("sha256").update(job.callback).digest("base64");
   await this.removeApiTokens({ _id: tokenId });
 };
@@ -117,7 +120,7 @@ SandstormDb.prototype.updateScheduledJobKeepAlive = async function (id) {
   const now = new Date();
   await this.collections.scheduledJobs.updateAsync(
     { _id: id },
-    { $set: { lastKeepAlive: now } });
+    { $set: { lastKeepAlive: now }, $unset: { rustClaimableAt: 1 } });
 };
 
 SandstormDb.prototype.recordScheduledJobRan = async function (job, maybeError) {
@@ -152,7 +155,7 @@ SandstormDb.prototype.recordScheduledJobRan = async function (job, maybeError) {
 
   await this.collections.scheduledJobs.updateAsync(
     { _id: job._id },
-    { $unset: { lastKeepAlive: true, retries: true },
+    { $unset: { lastKeepAlive: true, retries: true, rustClaimableAt: true, rustJobLease: true, rustJobAttempts: true },
       $set: setter,
     });
 };
@@ -163,7 +166,7 @@ SandstormDb.prototype.scheduledJobIncrementRetries = async function (id) {
   await this.collections.scheduledJobs.updateAsync(
     { _id: id },
     { $inc: { retries: 1 },
-      $unset: { lastKeepAlive: true },
+      $unset: { lastKeepAlive: true, rustClaimableAt: true, rustJobLease: true, rustJobAttempts: true },
     });
 };
 
@@ -172,7 +175,6 @@ SandstormDb.prototype.getReadyScheduledJobs = async function (nowMillis, staleKe
 
   const now = new Date(nowMillis);
   return await this.collections.scheduledJobs.find({
-    ...(Meteor.settings.public.rustShellOrigin ? { rustScheduled: { $ne: true } } : {}),
     rustJobStopped: { $ne: true },
     nextPeriodStart: { $lt: now },
     $or: [{ lastKeepAlive: { $exists: false } },
