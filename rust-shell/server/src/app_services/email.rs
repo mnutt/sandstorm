@@ -1,18 +1,56 @@
 use super::{error, Services};
+use crate::repository::{EmailCapability, EmailVerifier, Repository};
 use crate::sandstorm_capnp::{
     email_capnp::{email_verifier, verified_email},
     email_impl_capnp::{persistent_email_verifier, persistent_verified_email},
     supervisor_capnp::system_persistent,
 };
 use crate::sandstorm_capnp::{persistent_capnp::persistent, supervisor_capnp::api_token_owner};
-use std::rc::Rc;
+use mongodb::bson::Document;
+use std::{rc::Rc, sync::Arc};
 
-pub(super) struct EmailGrant<T> {
-    pub(super) kind: T,
-    pub(super) services: Rc<Services>,
-    pub(super) template: mongodb::bson::Document,
+struct EmailGrant<T> {
+    kind: T,
+    repo: Arc<Repository>,
+    session: Option<Rc<Services>>,
+    template: Document,
 }
 
+pub(crate) fn client(
+    repo: Arc<Repository>,
+    session: Option<Rc<Services>>,
+    kind: EmailCapability,
+    template: Document,
+) -> capnp::capability::Client {
+    match kind {
+        EmailCapability::Proof => {
+            let proof: persistent_verified_email::Client = capnp_rpc::new_client(EmailGrant {
+                kind: (),
+                repo,
+                session,
+                template,
+            });
+            proof.client
+        }
+        EmailCapability::Verifier(kind) => {
+            let verifier: persistent_email_verifier::Client = capnp_rpc::new_client(EmailGrant {
+                kind,
+                repo,
+                session,
+                template,
+            });
+            verifier.client
+        }
+    }
+}
+impl<T> EmailGrant<T> {
+    async fn authorize_session(&self) -> capnp::Result<()> {
+        if let Some(session) = &self.session {
+            session.authorize().await?;
+        }
+        Ok(())
+    }
+}
 // VerifiedEmail is an opaque proof. Only an EmailVerifier may disclose the address.
 impl verified_email::Server for EmailGrant<()> {}
 impl persistent_verified_email::Server for EmailGrant<()> {}
@@ -27,36 +65,30 @@ impl<T: 'static> persistent::Server<capnp::data::Owned, api_token_owner::Owned> 
             persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
         >,
     ) -> capnp::Result<()> {
-        self.services.authorize().await?;
+        self.authorize_session().await?;
         let params = params.get()?;
         if !params.has_seal_for() {
             return Err(error("A saved capability requires an owner"));
         }
         let token = self
-            .services
             .repo
-            .save_powerbox_grant(self.template.clone(), params.get_seal_for()?)
+            .save_email_grant(self.template.clone(), params.get_seal_for()?)
             .await
             .map_err(error)?;
         results.get().set_sturdy_ref(token.as_bytes())
     }
 }
 
-pub(super) struct Verifier {
-    pub(super) id: String,
-    pub(super) restricted: bool,
-}
-impl persistent_email_verifier::Server for EmailGrant<Verifier> {}
-impl email_verifier::Server for EmailGrant<Verifier> {
+impl persistent_email_verifier::Server for EmailGrant<EmailVerifier> {}
+impl email_verifier::Server for EmailGrant<EmailVerifier> {
     async fn get_id(
         self: Rc<Self>,
         _: email_verifier::GetIdParams,
         mut results: email_verifier::GetIdResults,
     ) -> capnp::Result<()> {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        self.services.authorize().await?;
-        self.services
-            .repo
+        self.authorize_session().await?;
+        self.repo
             .check_powerbox_grant(&self.template)
             .await
             .map_err(error)?;
@@ -71,9 +103,8 @@ impl email_verifier::Server for EmailGrant<Verifier> {
         params: email_verifier::VerifyEmailParams,
         mut results: email_verifier::VerifyEmailResults,
     ) -> capnp::Result<()> {
-        self.services.authorize().await?;
-        self.services
-            .repo
+        self.authorize_session().await?;
+        self.repo
             .check_powerbox_grant(&self.template)
             .await
             .map_err(error)?;
@@ -96,7 +127,6 @@ impl email_verifier::Server for EmailGrant<Verifier> {
         let token = std::str::from_utf8(response.get()?.get_sturdy_ref()?)
             .map_err(|_| error("Invalid verification proof"))?;
         let address = self
-            .services
             .repo
             .verify_email_proof(
                 &self.template,
@@ -107,7 +137,7 @@ impl email_verifier::Server for EmailGrant<Verifier> {
             )
             .await
             .map_err(error)?;
-        self.services.authorize().await?;
+        self.authorize_session().await?;
         results.get().set_address(&address);
         Ok(())
     }

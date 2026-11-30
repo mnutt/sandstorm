@@ -20,7 +20,7 @@ use capnp::{
 };
 use std::{ops::Deref, rc::Rc, sync::Arc};
 
-mod email;
+pub(crate) mod email;
 pub(crate) mod http;
 pub(crate) mod network;
 mod powerbox;

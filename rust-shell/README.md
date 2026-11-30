@@ -853,9 +853,11 @@ ref. Rust also serves outbound HTTP claims, including
 bearer, basic and refresh-token credentials. Each app request checks the grant
 and resolves its host against the server's IP policy. The HTTP client pins the
 approved address and returns redirects to the app. Saving a grant encrypts its
-credential or parent key with the newly issued sturdy ref. Grain-owned HTTP tokens
-carry the same `RsCap` suffix as native IP and UiView tokens. Rust restores and drops them through the private backend
-RPC, including with Meteor paused. Re-saving a restored capability derives from
+credential or parent key with the newly issued sturdy ref. Grain-owned HTTP, IP, UiView, identity,
+email verifier, and verified-email proof tokens use the `RsCap` suffix. Rust
+restores and drops them through the private backend RPC. A restored email
+verifier checks the tab, its verifier restriction, and both grant chains
+before disclosing the address. Re-saving a restored capability derives from
 the presented token so revoking that token also revokes its descendants. Mutations are never replayed automatically. Public shared-grain
 capabilities do not expose Powerbox authority.
 

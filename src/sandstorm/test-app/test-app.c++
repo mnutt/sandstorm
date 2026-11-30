@@ -351,7 +351,7 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
       auto req = api.saveRequest();
       if (path == "save-interface") {
         req.setCap(claimedInterface);
@@ -361,6 +361,8 @@ public:
         req.setCap(claimedHttp);
       } else if (path == "save-view") {
         req.setCap(claimedView);
+      } else if (path == "save-verifier") {
+        req.setCap(verifier);
       } else if (path == "save-email-proof") {
         req.setCap(emailProof);
       } else if (path == "save-claimed-object") {
@@ -609,7 +611,17 @@ public:
           content.getBody().setBytes(kj::StringPtr(denied ? "restricted" : "full").asBytes());
         });
       });
-    } else if (path == "read-verifier") {
+    } else if (path == "restore-email-proof") {
+      auto req = api.restoreRequest();
+      req.setToken(params.getContent().getContent());
+      emailProof = req.send().getCap().castAs<VerifiedEmail>();
+      return emailProof.whenResolved().then([context]() mutable { context.getResults().initNoContent(); });
+    } else if (path == "read-verifier" || path == "restore-verifier") {
+      if (path == "restore-verifier") {
+        auto req = api.restoreRequest();
+        req.setToken(params.getContent().getContent());
+        verifier = req.send().getCap().castAs<EmailVerifier>();
+      }
       return verifier.getIdRequest().send().then([context](auto response) mutable {
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");

@@ -1,11 +1,5 @@
-use super::{
-    email::{EmailGrant, Verifier},
-    error, Services,
-};
+use super::{error, Services};
 use crate::repository::{Claim, PowerboxDelivery};
-use crate::sandstorm_capnp::email_impl_capnp::{
-    persistent_email_verifier, persistent_verified_email,
-};
 use crate::sandstorm_capnp::{
     grain_capnp::{session_context, ui_view},
     persistent_capnp::persistent,
@@ -185,26 +179,8 @@ impl session_context::Server for Services {
             .map_err(error)?;
         let capability = match claim {
             Claim::Identity(grant) => self.identity(grant).client,
-            Claim::VerifiedEmail { template } => {
-                let proof: persistent_verified_email::Client = capnp_rpc::new_client(EmailGrant {
-                    kind: (),
-                    services: self.clone(),
-                    template,
-                });
-                proof.client
-            }
-            Claim::EmailVerifier {
-                template,
-                id,
-                restricted,
-            } => {
-                let verifier: persistent_email_verifier::Client =
-                    capnp_rpc::new_client(EmailGrant {
-                        services: self.clone(),
-                        template,
-                        kind: Verifier { id, restricted },
-                    });
-                verifier.client
+            Claim::Email(kind, template) => {
+                super::email::client(self.repo.clone(), Some(self.clone()), kind, template)
             }
             Claim::View { template } => {
                 super::view::client(self.repo.clone(), Some(self.clone()), template)

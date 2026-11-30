@@ -61,6 +61,9 @@ impl tls_key_source::Server for Source {
             SavedDriver::View(template) => {
                 crate::app_services::view::client(self.0.clone(), None, template)
             }
+            SavedDriver::Email(kind, template) => {
+                crate::app_services::email::client(self.0.clone(), None, kind, template)
+            }
             SavedDriver::Network(kind, template) => {
                 crate::app_services::network::client(self.0.clone(), template, kind, None)
             }
