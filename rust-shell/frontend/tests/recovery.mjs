@@ -7,7 +7,9 @@ import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile}
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {randomBytes, createCipheriv, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
-import {connect as connectTls} from 'node:tls';
+import {connect as connectTls,createServer as tlsServer} from 'node:tls';
+import {createServer as tcpServer} from 'node:net';
+import {createSocket} from 'node:dgram';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {ldapFixture} from './ldap-harness.mjs';
@@ -1947,6 +1949,77 @@ async function checkHttpConsent(directory,page,button,chooser) {
   }
 }
 
+async function outboundNetwork(directory, page, grainId) {
+  const key = join(directory,'network-key.pem'), csr = join(directory,'network.csr');
+  const cert = join(directory,'network-cert.pem'), extensions = join(directory,'network.cnf');
+  await writeFile(extensions,'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n');
+  await exec('openssl',['req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=Network fixture','-keyout',key,'-out',csr]);
+  await exec('openssl',['x509','-req','-in',csr,'-CA',join(directory,'recovery-cert.pem'),'-CAkey',join(directory,'recovery-key.pem'),'-set_serial','3','-days','1','-extfile',extensions,'-out',cert]);
+  const echo = socket => {socket.on('error',()=>{});socket.pipe(socket);};
+  const plain = tcpServer({allowHalfOpen:true}, echo);
+  const udp = createSocket('udp4');
+  udp.on('message',(data,peer)=>udp.send(data,peer.port,peer.address));
+  const tls = tlsServer({key:await readFile(key),cert:await readFile(cert),allowHalfOpen:true},echo);
+  const wrongName=tlsServer({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))},echo);
+  const admin = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+  const meteor = await isolatedProcess(directory);
+  await page.goto(origin+'/grain/'+grainId);
+  const button = page.frameLocator('.frame-stage iframe').locator('#do-powerbox-request');
+  await button.waitFor();
+  const chooser = page.getByRole('dialog',{name:'Connect an app'});
+  const call = async (path,data) => {
+    const base = await page.locator('.frame-stage iframe').getAttribute('src');
+    return page.request.post(new URL('/'+path,base).href,{data,timeout:10000});
+  };
+  const ok = async (path,data) => {const res=await call(path,data);assert.equal(res.status(),200,await res.text());return res.text();};
+  const choose = async (query,label) => {
+    await button.evaluate((_,q)=>{window.ipGrant=sendRpc('powerboxRequest',{query:[q]});},query);
+    await chooser.getByRole('button',{name:label,exact:true}).click();
+    await chooser.getByRole('button',{name:'Allow connection'}).click();
+    return button.evaluate(async ()=>(await window.ipGrant).token);
+  };
+  const queryPlain='EAZQAQEAABEBF1EEAQH/QCAqemtXgqkAAAA=';
+  process.kill(meteor,'SIGSTOP');
+  try {
+    await new Promise(resolve=>udp.bind(0,'127.0.0.1',resolve));
+    for(const server of [plain,tls,wrongName]) await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const saved=[];
+    for(const [server,query,label] of [[plain,queryPlain,'Connect to the network'],[tls,'EAhQAQEAABEBF1EEAQH/QCAqemtXgqkAQAEQAQEB','Connect to the network using TLS']]) {
+      const token=await choose(query,label);
+      assert.equal(await ok('network-claim/'+server.address().port,token),'network echo');
+      const datagram='network-datagram/'+udp.address().port;
+      if (server === plain) assert.equal(await ok(datagram,''),'datagram');
+      else {
+        assert.ok((await call(datagram,'')).status()>=400);
+        assert.ok((await call('network-connect/'+wrongName.address().port,'')).status()>=400);
+      }
+      saved.push([server.address().port,await ok('save-network','')]);
+    }
+    const iframe=page.locator('.frame-stage iframe');
+    const close=page.getByRole('button',{name:'Close '+await iframe.getAttribute('title'),exact:true});
+    await page.locator('li').filter({has:close}).hover();
+    await close.click();
+    await expect(iframe).toHaveCount(0);
+    await page.goto(origin+'/grain/'+grainId);
+    await button.waitFor();
+    for(const [port,token] of saved) {
+      assert.equal(await ok('network-restore/'+port,token),'network echo');
+    }
+    const savedId=createHash('sha256').update(saved[0][1]).digest('base64');
+    await mongo(directory,`db.apiTokens.updateOne({_id:${JSON.stringify(savedId)}},{$set:{"owner.grain.grainId":"other-test-grain"}})`);
+    assert.ok((await call('network-restore/'+saved[0][0],saved[0][1])).status()>=400);
+    // Prepare a sealed request, then remove its granting administrator.
+    const pending=await choose(queryPlain,'Connect to the network');
+    await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:false}})`);
+    assert.ok((await call('network-claim/'+plain.address().port,pending)).status()>=400);
+    assert.ok((await call('network-restore/'+saved[1][0],saved[1][1])).status()>=400);
+  } finally {
+    process.kill(meteor,'SIGCONT');
+    plain.close();tls.close();wrongName.close();udp.close();
+    await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:true}})`);
+  }
+}
+
 async function hostedPowerbox(directory, page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
@@ -2434,6 +2507,14 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   await appendFile(join(directory,'sandstorm.conf'),`\nHTTPS_PORT=9443\nBASE_URL=${mainOrigin}\nWILDCARD_HOST=*.local.sandstorm.io:9443\nRUST_SHELL_PORT=9444\nRUST_SHELL_BIND_IP=127.0.0.1\n`);
   const testReferral = process.env.RUST_RECOVERY_CASE === 'guest-referral';
   if (testReferral || process.env.RUST_RECOVERY_CASE === 'powerbox') await appendFile(join(directory,'sandstorm.conf'), 'STRIPE_PUBLIC_KEY=pk_test_enabled\n');
+  if (process.env.RUST_RECOVERY_CASE === 'outbound-network') {
+    // Trust the fixture CA only inside this disposable installation.
+    const bundleRoot=await realpath(join(directory,'latest'));
+    assert.ok(bundleRoot.startsWith(directory+'/'));
+    const trusted=join(bundleRoot,'usr/lib/ssl');
+    await mkdir(trusted,{recursive:true});
+    await writeFile(join(trusted,'cert.pem'),keys.certChain,{flag:'wx'});
+  }
   await control('restart');
   const pin=createHash('sha256').update(new X509Certificate(keys.certChain).publicKey.export({type:'spki',format:'der'})).digest('base64');
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',headless:true,args:['--no-sandbox',`--ignore-certificate-errors-spki-list=${pin}`,
@@ -2453,6 +2534,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
+    if (recoveryCase === 'outbound-network') {
+      await outboundNetwork(directory,page,grainId);
+      console.log('Verified outbound TCP, TLS, saved grants and admin demotion with Meteor paused');
+      return;
+    }
     if (!recoveryCase || recoveryCase === 'powerbox' || recoveryCase === 'powerbox-disabled-billing') {
       await hostedPowerbox(directory, page, grainId);
       console.log('Verified native hosted Powerbox provider, fulfillment and requester claim');

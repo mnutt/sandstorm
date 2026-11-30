@@ -57,14 +57,72 @@ BackendImpl::BackendImpl(
   kj::Maybe<Cgroup>&& cgroup,
   kj::Maybe<uid_t> sandboxUid,
   bool useExperimentalSeccompFilter,
-  bool logSeccompViolations)
+  bool logSeccompViolations, bool nativeNetwork)
     : ioProvider(ioProvider), network(network), coreFactory(kj::mv(sandstormCoreFactory)),
-      sandboxUid(sandboxUid),
+      nativeNetwork(nativeNetwork), sandboxUid(sandboxUid),
       cgroup(kj::mv(cgroup)),
       useExperimentalSeccompFilter(useExperimentalSeccompFilter),
       logSeccompViolations(logSeccompViolations),
       tasks(*this)
     {}
+
+// The supervisor binds the grain ID here. Applications supply only the opaque
+// token. Ordinary core calls retain their original target and pipelining.
+class BackendImpl::GrainCore final: public capnp::Capability::Server {
+public:
+  GrainCore(BackendImpl& backend, kj::StringPtr grainId, SandstormCore::Client legacy)
+      : backend(backend), grainId(kj::str(grainId)), legacy(kj::mv(legacy)) {}
+  DispatchCallResult dispatchCall(uint64_t interfaceId, uint16_t methodId,
+      capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) override {
+    auto params = context.getParams();
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 0) {
+      auto token = params.getAs<SandstormCore::RestoreParams>().getToken();
+      if (token.size() == 48 && memcmp(token.begin() + 43, "IpNet", 5) == 0) {
+        auto req = backend.networkSource().restoreNetworkRequest();
+        req.setGrainId(grainId);
+        req.setToken(token);
+        return {req.send().then([context](auto response) mutable {
+          context.getResults().initAs<SandstormCore::RestoreResults>().setCap(response.getCap());
+        }), false};
+      }
+    }
+    auto req = legacy.typelessRequest(interfaceId, methodId, params.targetSize());
+    req.set(params);
+    return {context.tailCall(kj::mv(req)), false};
+  }
+private:
+  BackendImpl& backend;
+  kj::String grainId;
+  SandstormCore::Client legacy;
+};
+
+SandstormCore::Client BackendImpl::coreForGrain(kj::StringPtr grainId) {
+  auto req = coreFactory.getSandstormCoreRequest();
+  req.setGrainId(grainId);
+  auto legacy = req.send().getCore();
+  if (!nativeNetwork) return legacy;
+  return capnp::Capability::Client(kj::heap<GrainCore>(*this, grainId, kj::mv(legacy)))
+      .castAs<SandstormCore>();
+}
+
+TlsKeySource::Client BackendImpl::networkSource() {
+  KJ_IF_MAYBE(existing, source) { return *existing; }
+  TlsKeySource::Client connecting(network.parseAddress("unix:/var/sandstorm/socket/rust-shell-tls")
+      .then([](kj::Own<kj::NetworkAddress> addr) {
+        return addr->connect().attach(kj::mv(addr));
+      }).then([this](kj::Own<kj::AsyncIoStream> stream) {
+        auto rpc = kj::heap<capnp::TwoPartyClient>(*stream).attach(kj::mv(stream));
+        auto cap = rpc->bootstrap().castAs<TlsKeySource>();
+        auto disconnected = rpc->onDisconnect().then([this]() { source = nullptr; });
+        tasks.add(disconnected.attach(kj::mv(rpc)));
+        return cap;
+      }).catch_([this](kj::Exception&& e) -> kj::Promise<TlsKeySource::Client> {
+        source = nullptr;
+        return kj::mv(e);
+      }));
+  source = kj::cp(connecting);
+  return connecting;
+}
 
 void BackendImpl::taskFailed(kj::Exception&& exception) {
   KJ_LOG(ERROR, exception);
@@ -93,10 +151,8 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
             .then([=](Supervisor::Client&& client) mutable {
           // We should send a keepAlive() to make sure the supervisor is still up. We should also
           // send a new SandstormCore capability in case the front-end has restarted.
-          auto coreReq = coreFactory.getSandstormCoreRequest();
-          coreReq.setGrainId(grainId);
           auto keepAliveReq = client.keepAliveRequest();
-          keepAliveReq.setCore(coreReq.send().getCore());
+          keepAliveReq.setCore(coreForGrain(grainId));
           auto promise = keepAliveReq.send();
           return promise.then([KJ_MVCAP(client)](auto) mutable -> kj::Promise<Supervisor::Client> {
             // Success.
@@ -212,9 +268,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
     auto ignorePromise = ignoreAll(*stdoutPipe);
     tasks.add(ignorePromise.attach(kj::mv(stdoutPipe)));
 
-    auto coreRequest = coreFactory.getSandstormCoreRequest();
-    coreRequest.setGrainId(grainId);
-    auto core = coreRequest.send().getCore();
+    auto core = coreForGrain(grainId);
     auto grain = kj::heap<RunningGrain>(*this, kj::mv(grainId), kj::mv(connection), kj::mv(core));
     auto client = grain->getSupervisor();
     tasks.add(grain->onDisconnect().attach(kj::mv(grain), kj::mv(process)));
@@ -303,10 +357,8 @@ kj::Promise<void> BackendImpl::getGrain(GetGrainContext context) {
             .then([this,context,grainId](Supervisor::Client client) mutable {
           // We should send a keepAlive() to make sure the supervisor is still up. We should also
           // send a new SandstormCore capability in case the front-end has restarted.
-          auto coreReq = coreFactory.getSandstormCoreRequest();
-          coreReq.setGrainId(grainId);
           auto keepAliveReq = client.keepAliveRequest();
-          keepAliveReq.setCore(coreReq.send().getCore());
+          keepAliveReq.setCore(coreForGrain(grainId));
           return keepAliveReq.send()
               .then([context,KJ_MVCAP(client)](auto&&) mutable -> kj::Promise<void> {
             context.getResults().setSupervisor(kj::mv(client));

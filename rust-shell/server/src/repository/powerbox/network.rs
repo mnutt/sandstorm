@@ -5,6 +5,89 @@ use crate::sandstorm_capnp::ip_capnp::{ip_interface, ip_network};
 use capnp::traits::HasTypeId;
 use serde_json::{json, Value};
 
+pub(super) fn uses_tls(value: &Bson) -> Result<bool, Error> {
+    // Pre-encryption IP grants were stored as a boolean.
+    if value == &Bson::Boolean(true) {
+        return Ok(false);
+    }
+    let encryption = value
+        .as_document()
+        .and_then(|d| d.get_document("encryption").ok())
+        .ok_or(Error::GrainUnavailable)?;
+    if encryption.len() != 1 {
+        return Err(Error::GrainUnavailable);
+    }
+    match encryption.iter().next() {
+        Some((name, Bson::Null)) if name == "none" => Ok(false),
+        Some((name, Bson::Null)) if name == "tls" => Ok(true),
+        _ => Err(Error::GrainUnavailable),
+    }
+}
+
+impl Repository {
+    pub(crate) fn network_changes(
+        &self,
+    ) -> tokio::sync::watch::Receiver<super::super::Observation> {
+        self.grain_session_changes.subscribe()
+    }
+    pub(crate) async fn network_deadline(&self, template: &Document) -> Result<i64, Error> {
+        self.grant_deadline(&mut self.gateway_snapshot().await?, template)
+            .await
+    }
+
+    pub(crate) async fn save_network(
+        &self,
+        template: Document,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        // A routing suffix after the usual 256 random bits retains the base64
+        // alphabet and the original first 32 bytes used for token-key encryption.
+        let secret = format!("{}IpNet", super::super::new_sturdy_ref()?);
+        self.save_grant(
+            template,
+            owner,
+            super::super::app_services::GrantSource::Powerbox,
+            secret,
+        )
+        .await
+    }
+
+    pub(crate) async fn restore_network(
+        &self,
+        grain: &str,
+        token: &str,
+    ) -> Result<(bool, Document), Error> {
+        let hash = token_hash(token);
+        writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("network.restore"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("network.restore"))?;
+            let row = self.sharing_token(&mut tx, &hash).await?;
+            let owner = row.get_document("owner").map_err(|_| Error::Forbidden)?;
+            if owner.len() != 1 || string(owner, "grain.grainId") != grain || grain.is_empty() {
+                return Err(Error::Forbidden);
+            }
+            let mut first = Vec::new();
+            let root = self
+                .authorized_object_root(&mut tx, row, &mut first, |_| {})
+                .await?
+                .ok_or(Error::GrainUnavailable)?;
+            let tls = uses_tls(at(&root, "frontendRef.ipNetwork").ok_or(Error::GrainUnavailable)?)?;
+            self.consume_powerbox_first_uses(&mut tx, first).await?;
+            writes::commit_once_more_if_unknown(&mut tx).await?;
+            // Revalidate this saved token and its ancestors on future use and save.
+            Ok((tls, doc! {"parentToken":&hash,"requirements":[]}))
+        })
+        .await
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NetworkChoice {
     Interface,

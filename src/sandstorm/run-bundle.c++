@@ -2698,7 +2698,7 @@ private:
         kj::mv(grainsCgroup),
         sandboxUid,
         config.useExperimentalSeccompFilter,
-        config.logSeccompViolations);
+        config.logSeccompViolations, config.rustShellPort != nullptr);
       paf.fulfiller->fulfill(kj::cp(backend));
 
       auto gatewayServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {

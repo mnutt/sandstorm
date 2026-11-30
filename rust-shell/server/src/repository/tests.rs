@@ -6849,6 +6849,10 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             assert!(!grant.template.contains_key("parentTokenKey"));
             continue;
         }
+        if reference.contains_key("ipNetwork") {
+            assert!(matches!(claim, Claim::Network { tls: false, .. }));
+            continue;
+        }
         if reference.contains_key("http") {
             let Claim::Http(grant) = claim else {
                 panic!("expected native HTTP driver")

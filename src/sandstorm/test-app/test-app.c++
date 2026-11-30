@@ -40,6 +40,7 @@
 #include <sandstorm/util.h>
 #include <sandstorm/grain.capnp.h>
 #include <sandstorm/email.capnp.h>
+#include <sandstorm/ip.capnp.h>
 #include <sandstorm/web-session.capnp.h>
 #include <sandstorm/hack-session.capnp.h>
 #include <sandstorm/test-app/test-app.capnp.h>
@@ -50,6 +51,34 @@ namespace {
 
 typedef unsigned int uint;
 typedef unsigned char byte;
+
+// Collect the loopback fixture's response until its TCP half-close.
+class EchoSink final: public ByteStream::Server {
+public:
+  explicit EchoSink(kj::Own<kj::PromiseFulfiller<kj::String>> result): result(kj::mv(result)) {}
+  kj::Promise<void> write(WriteContext ctx) override {
+    data.addAll(ctx.getParams().getData().asChars());
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> done(DoneContext) override {
+    result->fulfill(kj::str(data.asPtr()));
+    return kj::READY_NOW;
+  }
+private:
+  kj::Vector<char> data;
+  kj::Own<kj::PromiseFulfiller<kj::String>> result;
+};
+
+class DatagramEchoSink final: public UdpPort::Server {
+public:
+  explicit DatagramEchoSink(kj::Own<kj::PromiseFulfiller<kj::String>> reply): reply(kj::mv(reply)) {}
+  kj::Promise<void> send(SendContext context) override {
+    reply->fulfill(kj::str(context.getParams().getMessage().asChars()));
+    return kj::READY_NOW;
+  }
+private:
+  kj::Own<kj::PromiseFulfiller<kj::String>> reply;
+};
 
 class ScheduledJobCallbackImpl final: public PersistentCallback::Server {
 public:
@@ -262,9 +291,11 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view" || path == "save-http") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view" || path == "save-http" || path == "save-network") {
       auto req = api.saveRequest();
-      if (path == "save-http") {
+      if (path == "save-network") {
+        req.setCap(claimedNetwork);
+      } else if (path == "save-http") {
         req.setCap(claimedHttp);
       } else if (path == "save-view") {
         req.setCap(claimedView);
@@ -360,6 +391,50 @@ public:
       };
       if (path == "http-post-gzip") return sendEncoded(claimedHttp.postRequest());
       return sendEncoded(claimedHttp.putRequest());
+    } else if (path.startsWith("network-datagram/")) {
+      auto host = claimedNetwork.getRemoteHostRequest();
+      host.initAddress().setLower64(0x0000ffff7f000001ULL);
+      auto port = host.send().getHost().getUdpPortRequest();
+      port.setPortNum(kj::str(path.slice(strlen("network-datagram/"))).parseAs<uint16_t>());
+      auto endpoint = port.send().getPort();
+      auto send = endpoint.sendRequest();
+      auto echoed = kj::newPromiseAndFulfiller<kj::String>();
+      send.setMessage("datagram"_kj.asBytes());
+      send.setReturnPort(kj::heap<DatagramEchoSink>(kj::mv(echoed.fulfiller)));
+      return send.send().then([reply = kj::mv(echoed.promise), endpoint = kj::mv(endpoint)](auto) mutable {
+        return kj::mv(reply).attach(kj::mv(endpoint));
+      }).then([context](kj::String text) mutable {
+        context.getResults().initContent().getBody().setBytes(text.asBytes());
+      });
+    } else if (path.startsWith("network-claim/") || path.startsWith("network-restore/") ||
+               path.startsWith("network-connect/")) {
+      if (path.startsWith("network-claim/")) {
+        auto req = sessionContext.claimRequestRequest();
+        req.setRequestToken(kj::str(params.getContent().getContent().asChars()));
+        claimedNetwork = req.send().getCap().castAs<IpNetwork>();
+      } else if (path.startsWith("network-restore/")) {
+        auto req = api.restoreRequest();
+        req.setToken(params.getContent().getContent());
+        claimedNetwork = req.send().getCap().castAs<IpNetwork>();
+      }
+      auto portNum = kj::str(path.slice(KJ_ASSERT_NONNULL(path.findFirst('/')) + 1)).parseAs<uint16_t>();
+      auto host = claimedNetwork.getRemoteHostByNameRequest();
+      host.setAddress("127.0.0.1");
+      auto port = host.send().getHost().getTcpPortRequest();
+      port.setPortNum(portNum);
+      auto conn = port.send().getPort().connectRequest();
+      auto echoed = kj::newPromiseAndFulfiller<kj::String>();
+      conn.setDownstream(kj::heap<EchoSink>(kj::mv(echoed.fulfiller)));
+      auto stream = conn.send().getUpstream();
+      auto write = stream.writeRequest();
+      write.setData("network echo"_kj.asBytes());
+      return write.send().then([stream = kj::mv(stream), reply = kj::mv(echoed.promise)]() mutable {
+        return stream.doneRequest().send().then([reply = kj::mv(reply), stream = kj::mv(stream)](auto) mutable {
+          return kj::mv(reply).attach(kj::mv(stream));
+        });
+      }).then([context](kj::String text) mutable {
+        context.getResults().initContent().getBody().setBytes(text.asBytes());
+      });
     } else if (path == "accept-http" || path == "held-http" || path == "restore-http") {
       if (path == "accept-http") {
         auto req = sessionContext.claimRequestRequest();
@@ -490,6 +565,7 @@ private:
   kj::String visitor;
   sandstorm::Identity::Client identity;
   TestPowerboxCap::Client claimedObject = nullptr;
+  IpNetwork::Client claimedNetwork = nullptr;
   sandstorm::WebSession::Client claimedHttp = nullptr;
   sandstorm::UiView::Client claimedView = nullptr;
   sandstorm::Identity::Client claimedIdentity = nullptr;

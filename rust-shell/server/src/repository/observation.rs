@@ -5,7 +5,7 @@ use futures::TryStreamExt;
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Observation {
+pub(crate) struct Observation {
     pub ready: bool,
     pub epoch: u64,
 }

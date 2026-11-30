@@ -2,7 +2,7 @@
 //! During coexistence, reads and linked-session revocation live here; application
 //! unported mutations continue through their named Meteor owners.
 mod observation;
-use observation::Observation;
+pub(crate) use observation::Observation;
 mod assets;
 mod records;
 pub use records::BackupState;

@@ -271,6 +271,13 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         template: &Document,
     ) -> Result<(), Error> {
+        self.grant_deadline(tx, template).await.map(|_| ())
+    }
+    pub(super) async fn grant_deadline(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        template: &Document,
+    ) -> Result<i64, Error> {
         check_token_expiration(template)?;
         let mut requirements = LinkRequirements::default();
         let mut deps = requirements
@@ -279,15 +286,15 @@ impl Repository {
         if let Some(parent) = template.get("parentToken") {
             deps.push(parent.as_str().ok_or(Error::GrainUnavailable)?.to_owned());
         }
-        if self
+        if !self
             .check_token_dependencies(tx, deps, &mut requirements)
             .await?
-            && self.link_conditions_hold(tx, requirements).await?
         {
-            Ok(())
-        } else {
-            Err(Error::GrainUnavailable)
+            return Err(Error::GrainUnavailable);
         }
+        self.link_deadline(tx, requirements)
+            .await?
+            .ok_or(Error::GrainUnavailable)
     }
 
     /// Reveal a bearer link’s title only after proving the sharer has access.
@@ -454,13 +461,24 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         requirements: LinkRequirements,
     ) -> Result<bool, Error> {
+        Ok(self.link_deadline(tx, requirements).await?.is_some())
+    }
+
+    async fn link_deadline(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        requirements: LinkRequirements,
+    ) -> Result<Option<i64>, Error> {
+        let mut until = requirements.earliest_expiry.unwrap_or(i64::MAX);
         for ((grain, principal), bits) in requirements.permissions {
-            if !Box::pin(self.check_permissions_held(tx, &grain, principal, bits)).await? {
-                return Ok(false);
+            if !Box::pin(self.prove_permissions(tx, &grain, principal, bits, &mut until, None))
+                .await?
+            {
+                return Ok(None);
             }
         }
         self.check_link_admins(tx, requirements.admins).await?;
-        Ok(true)
+        Ok(Some(until))
     }
 
     pub(super) async fn authorize_object_webkey(
