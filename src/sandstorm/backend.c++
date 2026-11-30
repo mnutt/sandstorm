@@ -95,16 +95,14 @@ public:
     }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 1) {
       auto save = params.getAs<SandstormCore::MakeTokenParams>();
-      if (save.getRef().isAppRef()) {
-        auto req = backend.driverSource().makeObjectTokenRequest();
-        req.setGrainId(grainId);
-        req.getAppRef().set(save.getRef().getAppRef());
-        req.setOwner(save.getOwner());
-        req.setRequirements(save.getRequirements());
-        return {req.send().then([context](auto response) mutable {
-          context.getResults().initAs<SandstormCore::MakeTokenResults>().setToken(response.getToken());
-        }), false};
-      }
+      auto req = backend.driverSource().makeObjectTokenRequest();
+      req.setGrainId(grainId);
+      req.setRef(save.getRef());
+      req.setOwner(save.getOwner());
+      req.setRequirements(save.getRequirements());
+      return {req.send().then([context](auto response) mutable {
+        context.getResults().initAs<SandstormCore::MakeTokenResults>().setToken(response.getToken());
+      }), false};
     }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 9) {
       auto req = backend.driverSource().getIdentityIdRequest();

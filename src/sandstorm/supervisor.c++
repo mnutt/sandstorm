@@ -1885,15 +1885,17 @@ public:
     // Fun fact. This counter starts at 1 because javascript considers 0 to be a falsey value
     // and this makes it harder to check in the frontend. It's easier to just fix it here.
 
-  capnp::RemotePromise<sandstorm::SandstormCore::MakeTokenResults>
+  kj::Promise<capnp::Response<SandstormCore::MakeTokenResults>>
   save(OngoingNotification::Client client) {
-    ++sandstorm::wakelockCount;
     auto id = counter++;
-    wakelockMap.insert(std::make_pair(id, WakeLockInfo(client)));
     auto req = sandstormCore.makeTokenRequest();
     req.getRef().setWakeLockNotification(id);
     req.getOwner().setFrontend();
-    return req.send();
+    return req.send().then([this, id, client = kj::mv(client)](auto response) mutable {
+      wakelockMap.emplace(id, WakeLockInfo(client));
+      ++sandstorm::wakelockCount;
+      return kj::mv(response);
+    });
   }
 
   void drop(uint32_t wakelockId) {

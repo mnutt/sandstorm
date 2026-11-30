@@ -2263,6 +2263,20 @@ async function hostedPowerbox(directory, page, grainId) {
   assert.equal(await mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(childLease)}}).powerboxRequest.requestingSession`), parentLease);
   await nested.getByRole('button', {name:'Cancel request'}).click();
   await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(childLease)}})`)).toBe(0);
+  await identityCall('/hold-wake-lock', '');
+  const ongoing = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
+  assert.ok(ongoing.endsWith('RsCap'));
+  const wakeId = createHash('sha256').update(ongoing).digest('base64');
+  const wakeQuery = `db.apiTokens.findOne({_id:${JSON.stringify(wakeId)}})`;
+  const wake = await mongoValue(directory, wakeQuery);
+  assert.equal(wake.grainId, grainId);
+  assert.deepEqual(wake.owner, {frontend:null});
+  assert.ok(await mongoValue(directory, `Number(${wakeQuery}.objectId.wakeLockNotification) > 0`));
+  // The app holds the notification handle. Only the frontend owns the underlying wake lock.
+  assert.ok((await postIdentity('/drop-grant', ongoing)).ok());
+  assert.ok(await mongoValue(directory, wakeQuery));
+  await identityCall('/release-wake-lock', '');
+  await expect.poll(() => mongoValue(directory, wakeQuery)).toBeNull();
   await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
   process.kill(meteor, 'SIGSTOP');
   try {
