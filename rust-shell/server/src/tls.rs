@@ -7,6 +7,29 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
+    async fn make_object_token(
+        self: Rc<Self>,
+        params: tls_key_source::MakeObjectTokenParams,
+        mut results: tls_key_source::MakeObjectTokenResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        if !p.has_owner() {
+            return Err(capnp::Error::failed("Missing capability owner".into()));
+        }
+        let token = self
+            .0
+            .make_object_token(
+                p.get_grain_id()?.to_str()?,
+                p.get_app_ref(),
+                p.get_owner()?,
+                p.get_requirements()?,
+            )
+            .await
+            .map_err(|_| capnp::Error::failed("Could not save app object".into()))?;
+        results.get().set_token(token.as_bytes());
+        Ok(())
+    }
+
     async fn get_identity_id(
         self: Rc<Self>,
         params: tls_key_source::GetIdentityIdParams,
