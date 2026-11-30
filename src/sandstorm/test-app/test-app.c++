@@ -223,6 +223,14 @@ void testSystemApi() {
 
 // =======================================================================================
 
+static uint wakeCancellations = 0;
+class TestOngoingNotification final: public sandstorm::OngoingNotification::Server {
+  kj::Promise<void> cancel(CancelContext context) override {
+    ++wakeCancellations;
+    return kj::READY_NOW;
+  }
+};
+
 class WebSessionImpl final: public sandstorm::WebSession::Server {
 public:
   WebSessionImpl(sandstorm::UserInfo::Reader userInfo,
@@ -354,11 +362,15 @@ public:
     } else if (path == "hold-wake-lock") {
       auto req = api.stayAwakeRequest();
       req.initDisplayInfo().initCaption().setDefaultText("Test wake lock");
-      req.setNotification(kj::heap<sandstorm::OngoingNotification::Server>());
+      req.setNotification(kj::heap<TestOngoingNotification>());
       return req.send().then([this, context](auto result) mutable {
         wakeLock = result.getHandle();
         context.getResults().initContent().getBody().initBytes(0);
       });
+    } else if (path == "wake-cancellations") {
+      auto count = kj::str(wakeCancellations);
+      context.getResults().initContent().getBody().setBytes(count.asBytes());
+      return kj::READY_NOW;
     } else if (path == "release-wake-lock") {
       wakeLock = nullptr;
       context.getResults().initContent().getBody().initBytes(0);

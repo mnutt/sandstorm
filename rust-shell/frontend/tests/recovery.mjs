@@ -2126,7 +2126,7 @@ async function inboundNetwork(directory,page,grainId) {
   }
 }
 
-async function hostedPowerbox(directory, page, grainId) {
+async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
   const chooser = page.getByRole('dialog', {name:'Connect an app'});
@@ -2263,20 +2263,58 @@ async function hostedPowerbox(directory, page, grainId) {
   assert.equal(await mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(childLease)}}).powerboxRequest.requestingSession`), parentLease);
   await nested.getByRole('button', {name:'Cancel request'}).click();
   await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(childLease)}})`)).toBe(0);
-  await identityCall('/hold-wake-lock', '');
-  const ongoing = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
-  assert.ok(ongoing.endsWith('RsCap'));
-  const wakeId = createHash('sha256').update(ongoing).digest('base64');
-  const wakeQuery = `db.apiTokens.findOne({_id:${JSON.stringify(wakeId)}})`;
-  const wake = await mongoValue(directory, wakeQuery);
-  assert.equal(wake.grainId, grainId);
-  assert.deepEqual(wake.owner, {frontend:null});
-  assert.ok(await mongoValue(directory, `Number(${wakeQuery}.objectId.wakeLockNotification) > 0`));
-  // The app holds the notification handle. Only the frontend owns the underlying wake lock.
-  assert.ok((await postIdentity('/drop-grant', ongoing)).ok());
-  assert.ok(await mongoValue(directory, wakeQuery));
-  await identityCall('/release-wake-lock', '');
-  await expect.poll(() => mongoValue(directory, wakeQuery)).toBeNull();
+  await serveProbe(page,'./notification-probe.ts','notification-probe.js');
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    await identityCall('/hold-wake-lock', '');
+    const ongoing = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
+    assert.ok(ongoing.endsWith('RsCap'));
+    const wakeId = createHash('sha256').update(ongoing).digest('base64');
+    const wakeQuery = `db.apiTokens.findOne({_id:${JSON.stringify(wakeId)}})`;
+    const wake = await mongoValue(directory, wakeQuery);
+    assert.equal(wake.grainId, grainId);
+    assert.deepEqual(wake.owner, {frontend:null});
+    assert.ok(await mongoValue(directory, `Number(${wakeQuery}.objectId.wakeLockNotification) > 0`));
+    // The app holds the notification handle. Only the frontend owns the underlying wake lock.
+    assert.ok((await postIdentity('/drop-grant', ongoing)).ok());
+    assert.ok(await mongoValue(directory, wakeQuery));
+    await identityCall('/release-wake-lock', '');
+    await expect.poll(() => mongoValue(directory, wakeQuery)).toBeNull();
+    assert.equal(await identityCall('/wake-cancellations', ''), '0');
+    await identityCall('/hold-wake-lock', '');
+    const key = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
+    const dismiss = key => page.evaluate(async key => (await import('/notification-probe.js')).dismiss(key), key);
+    // Model a previous supervisor's record with the same numeric ID as today's live lock.
+    await mongo(directory, `
+      const current = db.apiTokens.findOne({_id:${JSON.stringify(key)}});
+      db.apiTokens.insertOne({...current,_id:${JSON.stringify(wakeId)}});
+      const notice = db.notifications.findOne({_id:${JSON.stringify(key)}});
+      db.notifications.insertOne({...notice,_id:${JSON.stringify(wakeId)},ongoing:${JSON.stringify(ongoing)}});
+    `);
+    assert.equal(await dismiss(wakeId), true);
+    assert.equal(await identityCall('/wake-cancellations', ''), '0');
+    assert.equal(await dismiss(key), true);
+    assert.equal(await identityCall('/wake-cancellations', ''), '1');
+    assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
+    await identityCall('/release-wake-lock', '');
+    assert.equal(await identityCall('/wake-cancellations', ''), '1');
+  } finally {
+    process.kill(meteor, 'SIGCONT');
+  }
+  const legacy = await page.context().newPage();
+  try {
+    await legacy.goto(mainOrigin);
+    await legacy.waitForFunction(() => globalThis.Meteor?.loginWithToken);
+    await legacy.evaluate(token => new Promise((resolve,reject) => Meteor.loginWithToken(token, err => err ? reject(err) : resolve())), meteorToken);
+    await identityCall('/hold-wake-lock', '');
+    const key = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
+    await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
+    assert.equal(await identityCall('/wake-cancellations', ''), '2');
+    assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
+    await identityCall('/release-wake-lock', '');
+  } finally {
+    await legacy.close();
+  }
   await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
   process.kill(meteor, 'SIGSTOP');
   try {
@@ -2746,7 +2784,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       return;
     }
     if (!recoveryCase || recoveryCase === 'powerbox' || recoveryCase === 'powerbox-disabled-billing') {
-      await hostedPowerbox(directory, page, grainId);
+      await hostedPowerbox(directory, page, grainId, meteorToken);
       console.log('Verified native hosted Powerbox provider, fulfillment and requester claim');
       if (recoveryCase) return;
     }

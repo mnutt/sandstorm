@@ -421,6 +421,23 @@ impl Session {
         if let Some(repo) = &self.repository {
             match repo.dismiss_notification(&self.token, key).await? {
                 crate::repository::Dismissal::Dismissed => return Ok(()),
+                crate::repository::Dismissal::WakeLock { grain, id, token } => {
+                    let repo = repo.clone();
+                    let backend = self
+                        .backend
+                        .clone()
+                        .ok_or_else(crate::backend::unavailable)?;
+                    return tokio::task::spawn_local(async move {
+                        backend
+                            .connect()
+                            .await?
+                            .cancel_wake_lock(&grain, id, &token)
+                            .await?;
+                        Ok(repo.release_wake_lock(&grain, &token).await?)
+                    })
+                    .await
+                    .map_err(|_| crate::backend::uncertain())?;
+                }
                 // Leave the record untouched until its existing owner performs
                 // capability or package cleanup. This is not an outage fallback.
                 crate::repository::Dismissal::NeedsBackendCleanup => {}

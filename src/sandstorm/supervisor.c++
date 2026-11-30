@@ -1831,8 +1831,10 @@ class WakeLockInfo {
 public:
   OngoingNotification::Client ongoingNotification;
 
-  WakeLockInfo(OngoingNotification::Client& ongoingNotification)
-    : ongoingNotification(ongoingNotification) {}
+  kj::Array<byte> token;
+
+  WakeLockInfo(OngoingNotification::Client& ongoingNotification, capnp::Data::Reader token)
+    : ongoingNotification(ongoingNotification), token(kj::heapArray(token)) {}
   WakeLockInfo(WakeLockInfo&&) = default;
   KJ_DISALLOW_COPY(WakeLockInfo);
 };
@@ -1870,7 +1872,7 @@ public:
     }
 
     kj::Promise<void> save(SaveContext context) override {
-      return wakelockSet.save(ongoingNotification).then([context] (auto args) mutable -> void {
+      return wakelockSet.save(ongoingNotification, wakelockSet.nextId()).then([context] (auto args) mutable -> void {
         context.getResults().setSturdyRef(args.getToken());
       });
     }
@@ -1886,16 +1888,26 @@ public:
     // and this makes it harder to check in the frontend. It's easier to just fix it here.
 
   kj::Promise<capnp::Response<SandstormCore::MakeTokenResults>>
-  save(OngoingNotification::Client client) {
-    auto id = counter++;
+  save(OngoingNotification::Client client, uint32_t id) {
     auto req = sandstormCore.makeTokenRequest();
     req.getRef().setWakeLockNotification(id);
     req.getOwner().setFrontend();
     return req.send().then([this, id, client = kj::mv(client)](auto response) mutable {
-      wakelockMap.emplace(id, WakeLockInfo(client));
+      wakelockMap.emplace(id, WakeLockInfo(client, response.getToken()));
       ++sandstorm::wakelockCount;
       return kj::mv(response);
     });
+  }
+
+  uint32_t nextId() { return counter++; }
+
+  kj::Promise<void> finish(uint32_t id, capnp::Data::Reader token, bool cancel) {
+    auto it = wakelockMap.find(id);
+    if (it == wakelockMap.end() || it->second.token.asPtr() != token) return kj::READY_NOW;
+    auto callback = kj::mv(it->second.ongoingNotification);
+    drop(id);
+    if (cancel) return callback.cancelRequest().send().ignoreResult();
+    return kj::READY_NOW;
   }
 
   void drop(uint32_t wakelockId) {
@@ -1981,53 +1993,10 @@ public:
 //  }
 
   kj::Promise<void> stayAwake(StayAwakeContext context) override {
-    //   The supervisor maintains a map of "wake locks". Since wake locks
-    //   by their nature do not outlast the process, this map can be held in-memory. When
-    //   `stayAwake()` is called, the supervisor:
-    //   - Constructs a wrapper around `OngoingNotification` to be passed to the front-end. The
-    //     wrapper is persistent.
-    //   - Calls SandstormCore.getOwnerNotificationTarget().addOngoing(), passing along
-    //     this new wrapper object as well as the `displayInfo` provided from the app.
-    //   - On the handle returned by `addOngoing()`, immediately calls `save()` (with
-    //     sealFor = this grain; see `SystemPersistent`), storing the resulting `SturdyRef`
-    //     (actually, just an API token) into a wrapped handle.
-    //   - Constructs a wrapped handle object and returns it from `stayAwake()`.
-    //   - When that handle is destroyed, calls SandstormCore.drop() on the handle SturdyRef stored
-    //     and calls cancel on the original ongoing notification passed from the app.
-    //   - When SandstormCore calls the wrapper OngoingNotification's `cancel()` method, forwards
-    //     that call to the app.
-    //   - When SandstormCore drops the wrapper OngoingNotification (via `Supervisor.drop()`),
-    //     if it's the last reference, then disable backgrounding.
-    //
-    //   Meanwhile, until the point that SandstormCore calls cancel on the OngoingNotification, the
-    //   supervisor does not kill itself during its regular keep-alive check.
-    //
-    //   The main reason this is so complicated is that the front-end is supposed to be able to
-    //   restart independently of the app, but the `OngoingNotification` provided by the app is
-    //   not required to be persistent. The supervisor thus takes care of the complication of
-    //   dealing with persistence through front-end restarts.
-    auto params = context.getParams();
-
-    OngoingNotification::Client notification =
-      kj::heap<WakelockSet::WrappedOngoingNotification>(params.getNotification(), wakelockSet);
-
-    auto req = sandstormCore.getOwnerNotificationTargetRequest().send().getOwner()
-      .addOngoingRequest();
-    req.setDisplayInfo(params.getDisplayInfo());
-    req.setNotification(notification);
-
-    context.releaseParams();
-    // We actually don't need to catch errors here, since if an error occurs, the notification will
-    // be dropped and cleanup will happen automatically.
-    return req.send().then([this, context](auto args) mutable {
-      auto req = args.getHandle().template castAs<SystemPersistent>().saveRequest();
-      auto grainOwner = req.getSealFor().initGrain();
-      grainOwner.setGrainId(grainId);
-      grainOwner.getSaveLabel().setDefaultText("ongoing notification handle");
-      return req.send().then([this, context](auto args) mutable -> void {
-        SANDSTORM_LOG("Grain has enabled backgrounding.");
-        context.getResults().setHandle(kj::heap<WakelockHandle>(args.getSturdyRef(), *this));
-      });
+    return sandstormCore.getOwnerNotificationTargetRequest().send().then(
+        [this, context](auto target) mutable {
+      if (target.hasWakeLocks()) return publishWakeLock(context, target.getWakeLocks());
+      return publishLegacyNotification(context, target.getOwner());
     });
   }
 
@@ -2076,6 +2045,53 @@ public:
   }
 
 private:
+  kj::Promise<void> publishWakeLock(StayAwakeContext context, WakeLockRegistrar::Client registrar) {
+    auto params = context.getParams();
+    auto id = wakelockSet.nextId();
+    return wakelockSet.save(params.getNotification(), id).then(
+        [this, context, id, registrar = kj::mv(registrar)](auto saved) mutable {
+      auto token = saved.getToken();
+      auto req = registrar.publishRequest();
+      req.setToken(token);
+      req.setCaption(context.getParams().getDisplayInfo().getCaption());
+      auto handle = kj::heap<Handle::Server>().attach(kj::defer(
+          [this, id, token = kj::heapArray(token)]() mutable {
+        tasks.add(wakelockSet.finish(id, token, false));
+        auto release = sandstormCore.getOwnerNotificationTargetRequest()
+            .send().getWakeLocks().releaseRequest();
+        release.setToken(token);
+        tasks.add(release.send().ignoreResult());
+      }));
+      return req.send().then([context, handle = kj::mv(handle)](auto) mutable {
+        context.getResults().setHandle(kj::mv(handle));
+        SANDSTORM_LOG("Grain has enabled backgrounding.");
+      });
+    });
+  }
+
+  kj::Promise<void> publishLegacyNotification(StayAwakeContext context, NotificationTarget::Client owner) {
+    auto params = context.getParams();
+    auto notification = kj::heap<WakelockSet::WrappedOngoingNotification>(
+        params.getNotification(), wakelockSet);
+    auto req = owner.addOngoingRequest();
+    req.setDisplayInfo(params.getDisplayInfo());
+    req.setNotification(kj::mv(notification));
+
+    context.releaseParams();
+    // We actually don't need to catch errors here, since if an error occurs, the notification will
+    // be dropped and cleanup will happen automatically.
+    return req.send().then([this, context](auto args) mutable {
+      auto req = args.getHandle().template castAs<SystemPersistent>().saveRequest();
+      auto grainOwner = req.getSealFor().initGrain();
+      grainOwner.setGrainId(grainId);
+      grainOwner.getSaveLabel().setDefaultText("ongoing notification handle");
+      return req.send().then([this, context](auto args) mutable -> void {
+        SANDSTORM_LOG("Grain has enabled backgrounding.");
+        context.getResults().setHandle(kj::heap<WakelockHandle>(args.getSturdyRef(), *this));
+      });
+    });
+  }
+
   void dropHandle(kj::ArrayPtr<byte> sturdyRef) {
     auto req = sandstormCore.dropRequest();
     req.setToken(sturdyRef);
@@ -2229,6 +2245,11 @@ public:
     } else {
       KJ_FAIL_REQUIRE("Supervisor can only drop wakelocks for now.");
     }
+  }
+
+  kj::Promise<void> cancelWakeLock(CancelWakeLockContext context) override {
+    auto params = context.getParams();
+    return wakelockSet.finish(params.getId(), params.getToken(), true);
   }
 
   kj::Promise<void> getWwwFileHack(GetWwwFileHackContext context) override {

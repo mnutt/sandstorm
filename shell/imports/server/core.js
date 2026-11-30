@@ -326,6 +326,21 @@ globalFrontendRefRegistry.register({
 async function dismissNotification(db, notificationId, callCancel) {
   const notification = await db.collections.notifications.findOneAsync({ _id: notificationId });
   if (notification) {
+    // Native wake-lock IDs are local to a supervisor process. Pass the token as well
+    // so dismissing a stale notice cannot cancel a new lock with the same numeric ID.
+    if (callCancel && typeof notification.ongoing === "string" &&
+        hashSturdyRef(notification.ongoing) === notificationId) {
+      const selector = { _id: notificationId, grainId: notification.grainId,
+        owner: { frontend: null }, "objectId.wakeLockNotification": { $exists: true } };
+      const wake = await db.collections.apiTokens.findOneAsync(selector);
+      if (wake) {
+        await globalThis.globalBackend.cap().cancelWakeLock(notification.grainId,
+            wake.objectId.wakeLockNotification, Buffer.from(notification.ongoing));
+        await db.removeApiTokens(selector);
+      }
+      await db.collections.notifications.removeAsync({ _id: notificationId, ongoing: notification.ongoing });
+      return;
+    }
     await db.collections.notifications.removeAsync({ _id: notificationId });
     if (notification.ongoing) {
       const id = notification.ongoing;

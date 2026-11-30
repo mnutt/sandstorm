@@ -21,6 +21,8 @@ interface TlsKeySource {
                       owner :import "supervisor.capnp".ApiTokenOwner,
                       requirements :List(import "supervisor.capnp".MembraneRequirement)) -> (token :Data);
 
+  wakeLocks @6 (grainId :Text) -> (registrar :import "supervisor.capnp".WakeLockRegistrar);
+
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.
   # Empty key means explicitly removed keys. Database errors fail the call, and
