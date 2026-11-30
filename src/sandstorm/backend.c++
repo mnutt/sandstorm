@@ -79,12 +79,7 @@ public:
       auto req = backend.driverSource().dropDriverRequest();
       req.setGrainId(grainId);
       req.setToken(params.getAs<SandstormCore::DropParams>().getToken());
-      return {req.send().then([this, context](auto response) mutable -> kj::Promise<void> {
-        if (!response.getRequiresLegacyCleanup()) return kj::READY_NOW;
-        auto drop = legacyCore().dropRequest();
-        drop.setToken(context.getParams().getAs<SandstormCore::DropParams>().getToken());
-        return drop.send().ignoreResult();
-      }), false};
+      return {req.send().ignoreResult(), false};
     }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 0) {
       auto token = params.getAs<SandstormCore::RestoreParams>().getToken();

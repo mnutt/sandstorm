@@ -6,14 +6,23 @@ use super::{
 use mongodb::bson::{doc, Document};
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Dismissal {
-    Dismissed,
-    NeedsBackendCleanup,
-    WakeLock {
-        grain: String,
-        id: u32,
-        token: String,
-    },
+pub struct WakeLock {
+    pub grain: String,
+    pub id: u32,
+    pub token: String,
+}
+
+impl WakeLock {
+    pub(super) fn from_record(grain: &str, token: &str, row: &Document) -> Result<Self, Error> {
+        let id = super::app_updates::number(at(row, "objectId.wakeLockNotification"))
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or(Error::GrainUnavailable)?;
+        Ok(Self {
+            grain: grain.into(),
+            id,
+            token: token.into(),
+        })
+    }
 }
 
 fn validate_key(key: &str) -> Result<(), Error> {
@@ -154,82 +163,116 @@ impl Repository {
         write.finish(outcome).await
     }
 
-    pub async fn dismiss_notification(&self, token: &str, key: &str) -> Result<Dismissal, Error> {
+    pub async fn dismiss_notification(
+        &self,
+        token: &str,
+        key: &str,
+    ) -> Result<Option<WakeLock>, Error> {
         validate_key(key)?;
         let mut write = self.begin_write(token).await?;
-        let (transaction, account) = write.parts();
-        let notices = self.db.collection::<Document>("notifications");
+        let (tx, account) = write.parts();
         let outcome = async {
-            let notice = notices
+            let notice = self
+                .db
+                .collection::<Document>("notifications")
                 .find_one(doc! {"_id":key})
-                .session(&mut *transaction)
+                .session(&mut *tx)
                 .await
                 .map_err(storage_error("notifications.dismiss_notification"))?
                 .ok_or(Error::NotFound)?;
             if string(&notice, "userId") != account.account_id {
                 return Err(Error::Forbidden);
             }
-            if truth(notice.get("ongoing")) {
-                let token = notice
-                    .get_str("ongoing")
-                    .map_err(|_| Error::GrainUnavailable)?;
-                let native_key = super::token_hash(token) == key;
-                let grain = match notice.get_str("grainId") {
-                    Ok(grain) => grain,
-                    Err(_) if !native_key => return Ok(Dismissal::NeedsBackendCleanup),
-                    Err(_) => return Err(Error::GrainUnavailable),
-                };
-                let row = self
-                    .db
-                    .collection::<Document>("apiTokens")
-                    .find_one(wake_filter(grain, token))
-                    .projection(doc! {"objectId.wakeLockNotification":1})
-                    .session(&mut *transaction)
-                    .await
-                    .map_err(storage_error("notifications.wake_lock"))?;
-                if let Some(row) = row {
-                    let id = super::app_updates::number(at(&row, "objectId.wakeLockNotification"))
-                        .and_then(|id| u32::try_from(id).ok())
-                        .ok_or(Error::GrainUnavailable)?;
-                    return Ok(Dismissal::WakeLock {
-                        grain: grain.into(),
-                        id,
-                        token: token.into(),
-                    });
-                }
-                // A native notice ID identifies its wake token even after the token is gone.
-                // Older notices may refer to another kind of persistent capability.
-                if !native_key {
-                    return Ok(Dismissal::NeedsBackendCleanup);
-                }
-                notices
-                    .delete_one(doc! {"_id":key, "userId":&account.account_id, "ongoing":token})
-                    .session(&mut *transaction)
-                    .await
-                    .map_err(storage_error("notifications.dismiss_orphan"))?;
-                return Ok(Dismissal::Dismissed);
-            }
-            if let Ok(updates) = notice.get_document("appUpdates") {
-                let apps: Vec<_> = updates.keys().collect();
-                self.db
-                    .collection::<Document>("packages")
-                    .update_many(
-                        doc! {"appId":{"$in":apps},"status":"ready"},
-                        doc! {"$set":{"shouldCleanup":true}},
-                    )
-                    .session(&mut *transaction)
-                    .await
-                    .map_err(storage_error("notifications.package_cleanup"))?;
-            }
-            notices
-                .delete_one(doc! {"_id":key,"userId":&account.account_id})
-                .session(&mut *transaction)
-                .await
-                .map_err(storage_error("notifications.dismiss_notification"))?;
-
-            Ok(Dismissal::Dismissed)
+            self.dismiss_notice(tx, key, &notice, None).await
         }
         .await;
         write.finish(outcome).await
+    }
+
+    /// Serialize sibling drops on the shared notice so concurrent drops cannot both
+    /// decide that the other handle will take care of the notice.
+    pub(super) async fn drop_notification_handle(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        key: &str,
+        handle_id: &str,
+        finished: Option<&WakeLock>,
+    ) -> Result<Option<WakeLock>, Error> {
+        let notice = self
+            .db
+            .collection::<Document>("notifications")
+            .find_one_and_update(doc! {"_id":key}, doc! {"$inc":{"handleDropRevision":1}})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("notifications.drop_handle"))?;
+        let Some(notice) = notice else {
+            return Ok(None);
+        };
+        let sibling = self
+            .db
+            .collection::<Document>("apiTokens")
+            .find_one(doc! {"frontendRef.notificationHandle":key,"_id":{"$ne":handle_id}})
+            .projection(doc! {"_id":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("notifications.handle_sibling"))?;
+        if sibling.is_some() {
+            return Ok(None);
+        }
+        self.dismiss_notice(tx, key, &notice, finished).await
+    }
+
+    async fn dismiss_notice(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        key: &str,
+        notice: &Document,
+        finished: Option<&WakeLock>,
+    ) -> Result<Option<WakeLock>, Error> {
+        if truth(notice.get("ongoing")) {
+            let token = notice
+                .get_str("ongoing")
+                .map_err(|_| Error::GrainUnavailable)?;
+            let grain = notice
+                .get_str("grainId")
+                .map_err(|_| Error::GrainUnavailable)?;
+            let tokens = self.db.collection::<Document>("apiTokens");
+            let filter = wake_filter(grain, token);
+            if let Some(row) = tokens
+                .find_one(filter.clone())
+                .projection(doc! {"objectId.wakeLockNotification":1})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("notifications.wake_lock"))?
+            {
+                let wake = WakeLock::from_record(grain, token, &row)?;
+                if finished != Some(&wake) {
+                    return Ok(Some(wake));
+                }
+                tokens
+                    .delete_one(filter)
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("wake.release"))?;
+            }
+        } else if let Ok(updates) = notice.get_document("appUpdates") {
+            let apps: Vec<_> = updates.keys().collect();
+            self.db
+                .collection::<Document>("packages")
+                .update_many(
+                    doc! {"appId":{"$in":apps},"status":"ready"},
+                    doc! {"$set":{"shouldCleanup":true}},
+                )
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("notifications.package_cleanup"))?;
+        }
+        self.db
+            .collection::<Document>("notifications")
+            .delete_one(doc! {"_id":key})
+            .session(tx)
+            .await
+            .map_err(storage_error("notifications.dismiss_notification"))?;
+        Ok(None)
     }
 }

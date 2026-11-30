@@ -12,8 +12,7 @@ interface TlsKeySource {
   restoreDriver @2 (grainId :Text, token :Data) -> (cap :Capability);
   # Private backend entry point. The supervisor supplies the owner grain.
 
-  dropDriver @3 (grainId :Text, token :Data) -> (requiresLegacyCleanup :Bool);
-  # True only for an owned token left intact for supervisor or notification cleanup.
+  dropDriver @3 (grainId :Text, token :Data);
 
   getIdentityId @4 (grainId :Text, identity :import "identity.capnp".Identity) -> (id :Data);
   # Called by the grain-bound backend core with the presented capability.

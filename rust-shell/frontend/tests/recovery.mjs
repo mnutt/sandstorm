@@ -2442,16 +2442,6 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
     assert.equal(await identityCall('/wake-cancellations', ''), '2');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
-    // Dropping the last legacy notification handle still runs Meteor's dismissal hook.
-    const handle = randomBytes(32).toString('base64url');
-    const handleId = createHash('sha256').update(handle).digest('base64');
-    await mongo(directory, `
-      db.notifications.insertOne({_id:"drop-handle-notice",grainId:${JSON.stringify(grainId)}});
-      db.apiTokens.insertOne({_id:${JSON.stringify(handleId)},owner:{grain:{grainId:${JSON.stringify(grainId)}}},
-        frontendRef:{notificationHandle:"drop-handle-notice"}});
-    `);
-    assert.ok((await postIdentity('/drop-grant', handle)).ok());
-    await expect.poll(() => mongoValue(directory, 'db.notifications.countDocuments({_id:"drop-handle-notice"})')).toBe(0);
     await identityCall('/release-wake-lock', '');
   } finally {
     await legacy.close();
@@ -2472,6 +2462,59 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(await identityCall('/wake-cancellations', ''), '3');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldLiveNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(liveKey)}})`), 0);
     await identityCall('/release-wake-lock', '');
+    // Historical supervisors persisted a grain-owned notification handle for stayAwake.
+    // Dropping the last copy releases the live lock without invoking the app's cancel callback.
+    await identityCall('/hold-wake-lock', '');
+    const handles = Array.from({length:3}, () => randomBytes(32).toString('base64url'));
+    const handleIds = handles.map(token => createHash('sha256').update(token).digest('base64'));
+    const noticeKey = 'saved-handle-wake';
+    const wakeId = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
+    const wakeFixture = await mongoValue(directory, `(() => {
+      const wake = db.apiTokens.findOne({_id:${JSON.stringify(wakeId)}});
+      const notice = db.notifications.findOne({_id:wake._id});
+      return {token:notice.ongoing, userId:notice.userId, id:Number(wake.objectId.wakeLockNotification)};
+    })()`);
+    await mongo(directory, `
+      const notice = db.notifications.findOne({_id:${JSON.stringify(wakeId)}});
+      db.notifications.insertOne({...notice, _id:${JSON.stringify(noticeKey)}});
+      db.notifications.deleteOne({_id:notice._id});
+      db.apiTokens.insertMany(${JSON.stringify(handleIds)}.map(_id => ({
+        _id, owner:{grain:{grainId:${JSON.stringify(grainId)}}}, frontendRef:{notificationHandle:${JSON.stringify(noticeKey)}}
+      })));
+    `);
+    const countHandleRecords = () => mongoValue(directory, `
+      db.apiTokens.countDocuments({_id:{$in:${JSON.stringify([...handleIds,wakeId])}}}) +
+      db.notifications.countDocuments({_id:${JSON.stringify(noticeKey)}})
+    `);
+    assert.ok((await postIdentity('/drop-grant', handles[0])).ok());
+    assert.equal(await countHandleRecords(), 4);
+    const lastDrops = await Promise.all(handles.slice(1).map(token => postIdentity('/drop-grant', token)));
+    assert.ok(lastDrops.every(response => response.ok()));
+    assert.equal(await countHandleRecords(), 0);
+    assert.ok((await postIdentity('/drop-grant', handles[2])).ok());
+    // Replay user dismissal against the original supervisor ID and token. It can only
+    // call cancel if the last-handle drop failed to remove the live supervisor lock.
+    await mongo(directory, `
+      const saved = ${JSON.stringify(wakeFixture)};
+      const grainId = ${JSON.stringify(grainId)};
+      db.apiTokens.insertOne({_id:${JSON.stringify(wakeId)}, grainId, owner:{frontend:null}, objectId:{wakeLockNotification:saved.id}});
+      db.notifications.insertOne({_id:${JSON.stringify(noticeKey)}, grainId, userId:saved.userId, ongoing:saved.token});
+    `);
+    assert.equal(await dismiss(noticeKey), true);
+    assert.equal(await identityCall('/wake-cancellations', ''), '3');
+    await identityCall('/release-wake-lock', '');
+
+    // A direct grain-owned wake token is also released through the supervisor.
+    await identityCall('/hold-wake-lock', '');
+    const directWake = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
+    const directWakeId = createHash('sha256').update(directWake).digest('base64');
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(directWakeId)}}, {$set:{owner:{grain:{grainId:${JSON.stringify(grainId)}}}}})`);
+    assert.ok((await postIdentity('/drop-grant', directWake)).ok());
+    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({_id:${JSON.stringify(directWakeId)}})`), 0);
+    assert.equal(await dismiss(directWakeId), true);
+    assert.equal(await identityCall('/wake-cancellations', ''), '3');
+    await identityCall('/release-wake-lock', '');
+
     const value = 'First save from the provider';
     const token = await identityCall('/save-app-object', value);
     const hash = createHash('sha256').update(token).digest('base64');
