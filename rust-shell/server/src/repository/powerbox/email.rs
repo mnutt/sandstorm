@@ -1,7 +1,51 @@
 //! Redeem the one-use save made by an email proof, preserving both grants' conditions.
 use super::*;
 
+pub(crate) enum EmailCapability {
+    Proof,
+    Verifier(EmailVerifier),
+}
+pub(crate) struct EmailVerifier {
+    pub id: String,
+    pub restricted: bool,
+}
+impl EmailCapability {
+    pub(super) fn from_root(root: &Document) -> Result<Option<Self>, Error> {
+        if let Some(value) = at(root, "frontendRef.emailVerifier") {
+            let row = value.as_document().ok_or(Error::GrainUnavailable)?;
+            let id = row
+                .get_str("id")
+                .map_err(|_| Error::GrainUnavailable)?
+                .to_owned();
+            let restricted = match row.get("services") {
+                None | Some(Bson::Null) => false,
+                Some(Bson::Array(_)) => true,
+                _ => return Err(Error::GrainUnavailable),
+            };
+            Ok(Some(Self::Verifier(EmailVerifier { id, restricted })))
+        } else if let Some(value) = at(root, "frontendRef.verifiedEmail") {
+            value.as_document().ok_or(Error::GrainUnavailable)?;
+            Ok(Some(Self::Proof))
+        } else {
+            Ok(None)
+        }
+    }
+}
 impl Repository {
+    pub(crate) async fn save_email_grant(
+        &self,
+        template: Document,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        self.save_grant(
+            template,
+            owner,
+            super::super::app_services::GrantSource::Powerbox,
+            super::super::new_driver_token()?,
+        )
+        .await
+    }
+
     pub(crate) async fn verify_email_proof(
         &self,
         verifier: &Document,

@@ -6882,11 +6882,8 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             continue;
         }
         if reference.contains_key("emailVerifier") {
-            let Claim::EmailVerifier {
-                template,
-                id,
-                restricted,
-            } = claim
+            let Claim::Email(EmailCapability::Verifier(EmailVerifier { id, restricted }), template) =
+                claim
             else {
                 panic!("expected native email verifier")
             };
@@ -6896,7 +6893,7 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             continue;
         }
         if reference.contains_key("verifiedEmail") {
-            let Claim::VerifiedEmail { template } = claim else {
+            let Claim::Email(EmailCapability::Proof, template) = claim else {
                 panic!("expected native email proof")
             };
             assert_eq!(template.get_str("parentToken").unwrap(), parent);

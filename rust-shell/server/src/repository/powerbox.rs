@@ -7,6 +7,7 @@ mod http_choices;
 pub(crate) use http::{HttpAuth, HttpGrant};
 pub(crate) use http_choices::HttpChoice;
 mod email;
+pub(crate) use email::{EmailCapability, EmailVerifier};
 mod email_choices;
 pub(crate) use email_choices::{EmailChoices, EmailQuery};
 mod matching;

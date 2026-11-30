@@ -2318,12 +2318,29 @@ async function hostedPowerbox(directory, page, grainId) {
         const leaf = await button.evaluate(() => window.pendingGrant);
         await mongo(directory, `if (db.apiTokens.deleteOne({_id:${JSON.stringify(idOf(leaf))}}).deletedCount !== 1) throw new Error("Missing claimed grant")`);
       }
-      if (endpoint === '/accept-verifier') assert.equal(await readGrant('/read-verifier'), expected);
+      if (endpoint === '/accept-verifier') {
+        assert.equal(await readGrant('/read-verifier'), expected);
+        const saved = await identityCall('/save-verifier', '');
+        assert.equal(await identityCall('/restore-verifier', saved), expected);
+        const child = await identityCall('/save-verifier', '');
+        assert.equal(await identityCall('/restore-verifier', child), expected);
+        assert.ok((await postIdentity('/drop-grant', child)).ok());
+        assert.ok((await postIdentity('/read-verifier', '')).status() >= 400);
+        assert.ok((await postIdentity('/restore-verifier', child)).status() >= 400);
+        assert.equal(await identityCall('/restore-verifier', saved), expected);
+      }
       if (endpoint === '/accept-email-proof') {
         const saved = await readGrant('/save-email-proof');
         const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(saved))}})`);
         assert.equal(row.parentToken, idOf(source));
         assert.equal(row.owner.grain.grainId, grainId);
+        assert.ok((await postIdentity('/restore-email-proof', saved)).ok());
+        const child = await identityCall('/save-email-proof', '');
+        assert.ok((await postIdentity('/restore-email-proof', child)).ok());
+        assert.ok((await postIdentity('/drop-grant', child)).ok());
+        assert.ok((await postIdentity('/save-email-proof', '')).status() >= 400);
+        assert.ok((await postIdentity('/restore-email-proof', child)).status() >= 400);
+        assert.ok((await postIdentity('/restore-email-proof', saved)).ok());
       }
       if (checkObjectSave) savedObject = await readGrant('/save-claimed-object');
       if (endpoint === '/accept-identity') {

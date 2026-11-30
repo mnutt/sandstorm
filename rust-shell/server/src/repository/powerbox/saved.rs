@@ -6,6 +6,7 @@ pub(crate) enum SavedDriver {
     View(Document),
     Network(network::NetworkChoice, Document),
     Http(HttpGrant),
+    Email(EmailCapability, Document),
 }
 
 impl Repository {
@@ -154,6 +155,8 @@ impl Repository {
                     SavedDriver::Identity(super::super::IdentityGrant::from_reference(
                         account, template,
                     )?)
+                } else if let Some(kind) = EmailCapability::from_root(&root)? {
+                    SavedDriver::Email(kind, template)
                 } else if let Some(http) = at(&root, "frontendRef.http").and_then(Bson::as_document)
                 {
                     // The presented token unlocks the credential. A subsequent save
