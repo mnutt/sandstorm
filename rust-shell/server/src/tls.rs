@@ -13,7 +13,7 @@ impl tls_key_source::Server for Source {
         mut results: tls_key_source::RestoreNetworkResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let (tls, template) = self
+        let (kind, template) = self
             .0
             .restore_network(
                 p.get_grain_id()?.to_str()?,
@@ -22,12 +22,9 @@ impl tls_key_source::Server for Source {
             )
             .await
             .map_err(|_| capnp::Error::failed("Network grant unavailable".into()))?;
-        results.get().set_cap(crate::app_services::network::client(
-            self.0.clone(),
-            template,
-            tls,
-            None,
-        ));
+        results.get().get_cap().set_as_capability(
+            crate::app_services::network::client(self.0.clone(), template, kind, None).hook,
+        );
         Ok(())
     }
     async fn app_router(

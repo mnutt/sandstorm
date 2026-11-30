@@ -1,9 +1,13 @@
-//! Full outbound network access granted through the administrator-only Powerbox card.
+//! IP capabilities granted through the administrator-only Powerbox cards.
+mod listener;
 use super::{error, Services};
 use crate::{
-    repository::Repository,
+    repository::{NetworkChoice, Repository},
     sandstorm_capnp::{
-        ip_capnp::{ip_network, ip_remote_host, persistent_ip_network, tcp_port, udp_port},
+        ip_capnp::{
+            ip_network, ip_remote_host, persistent_ip_interface, persistent_ip_network, tcp_port,
+            udp_port,
+        },
         persistent_capnp::persistent,
         supervisor_capnp::{api_token_owner, system_persistent},
         util_capnp::byte_stream,
@@ -31,16 +35,23 @@ use tokio::{
 pub(crate) fn client(
     repo: Arc<Repository>,
     template: Document,
-    tls: bool,
+    kind: NetworkChoice,
     session: Option<Rc<Services>>,
-) -> persistent_ip_network::Client {
-    capnp_rpc::new_client(Network(Rc::new(Grant {
+) -> capnp::capability::Client {
+    let network = Network(Rc::new(Grant {
         validity: Mutex::new((repo.network_changes(), 0)),
         repo,
         template,
-        tls,
+        tls: kind == NetworkChoice::Tls,
         session,
-    })))
+    }));
+    if kind == NetworkChoice::Interface {
+        let interface: persistent_ip_interface::Client = capnp_rpc::new_client(network);
+        interface.client
+    } else {
+        let outbound: persistent_ip_network::Client = capnp_rpc::new_client(network);
+        outbound.client
+    }
 }
 
 struct Grant {

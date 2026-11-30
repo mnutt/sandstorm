@@ -5,10 +5,19 @@ use crate::sandstorm_capnp::ip_capnp::{ip_interface, ip_network};
 use capnp::traits::HasTypeId;
 use serde_json::{json, Value};
 
-pub(super) fn uses_tls(value: &Bson) -> Result<bool, Error> {
+pub(super) fn from_root(root: &Document) -> Result<Option<NetworkChoice>, Error> {
+    if let Some(value) = at(root, "frontendRef.ipInterface") {
+        return match value {
+            Bson::Boolean(true) => Ok(Some(NetworkChoice::Interface)),
+            _ => Err(Error::GrainUnavailable),
+        };
+    }
+    let Some(value) = at(root, "frontendRef.ipNetwork") else {
+        return Ok(None);
+    };
     // Pre-encryption IP grants were stored as a boolean.
     if value == &Bson::Boolean(true) {
-        return Ok(false);
+        return Ok(Some(NetworkChoice::Plain));
     }
     let encryption = value
         .as_document()
@@ -18,8 +27,8 @@ pub(super) fn uses_tls(value: &Bson) -> Result<bool, Error> {
         return Err(Error::GrainUnavailable);
     }
     match encryption.iter().next() {
-        Some((name, Bson::Null)) if name == "none" => Ok(false),
-        Some((name, Bson::Null)) if name == "tls" => Ok(true),
+        Some((name, Bson::Null)) if name == "none" => Ok(Some(NetworkChoice::Plain)),
+        Some((name, Bson::Null)) if name == "tls" => Ok(Some(NetworkChoice::Tls)),
         _ => Err(Error::GrainUnavailable),
     }
 }
@@ -56,7 +65,7 @@ impl Repository {
         &self,
         grain: &str,
         token: &str,
-    ) -> Result<(bool, Document), Error> {
+    ) -> Result<(NetworkChoice, Document), Error> {
         let hash = token_hash(token);
         writes::retry_aborted(|| async {
             let mut tx = self
@@ -78,11 +87,11 @@ impl Repository {
                 .authorized_object_root(&mut tx, row, &mut first, |_| {})
                 .await?
                 .ok_or(Error::GrainUnavailable)?;
-            let tls = uses_tls(at(&root, "frontendRef.ipNetwork").ok_or(Error::GrainUnavailable)?)?;
+            let kind = from_root(&root)?.ok_or(Error::GrainUnavailable)?;
             self.consume_powerbox_first_uses(&mut tx, first).await?;
             writes::commit_once_more_if_unknown(&mut tx).await?;
             // Revalidate this saved token and its ancestors on future use and save.
-            Ok((tls, doc! {"parentToken":&hash,"requirements":[]}))
+            Ok((kind, doc! {"parentToken":&hash,"requirements":[]}))
         })
         .await
     }

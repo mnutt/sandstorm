@@ -20,7 +20,7 @@ pub(crate) enum Claim {
     },
     Http(HttpGrant),
     Network {
-        tls: bool,
+        kind: network::NetworkChoice,
         template: Document,
     },
     Platform {
@@ -158,10 +158,10 @@ impl Repository {
                 provider,
                 template: leaf,
             }
-        } else if let Some(value) = at(&root, "frontendRef.ipNetwork") {
+        } else if let Some(kind) = network::from_root(&root)? {
             leaf.remove("parentTokenKey");
             Claim::Network {
-                tls: network::uses_tls(value)?,
+                kind,
                 template: leaf,
             }
         } else if let Some(http) = at(&root, "frontendRef.http") {

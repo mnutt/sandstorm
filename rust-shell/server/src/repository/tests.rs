@@ -6849,8 +6849,24 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             assert!(!grant.template.contains_key("parentTokenKey"));
             continue;
         }
+        if reference.contains_key("ipInterface") {
+            assert!(matches!(
+                claim,
+                Claim::Network {
+                    kind: NetworkChoice::Interface,
+                    ..
+                }
+            ));
+            continue;
+        }
         if reference.contains_key("ipNetwork") {
-            assert!(matches!(claim, Claim::Network { tls: false, .. }));
+            assert!(matches!(
+                claim,
+                Claim::Network {
+                    kind: NetworkChoice::Plain,
+                    ..
+                }
+            ));
             continue;
         }
         if reference.contains_key("http") {

@@ -80,6 +80,45 @@ private:
   kj::Own<kj::PromiseFulfiller<kj::String>> reply;
 };
 
+class ListenerStream final: public ByteStream::Server {
+public:
+  explicit ListenerStream(ByteStream::Client peer): peer(kj::mv(peer)) {}
+  kj::Promise<void> write(WriteContext ctx) override {
+    auto bytes = ctx.getParams().getData().asChars();
+    auto expected = "listener probe"_kj.asArray();
+    KJ_REQUIRE(offset + bytes.size() <= expected.size() &&
+        expected.slice(offset, offset + bytes.size()) == bytes);
+    offset += bytes.size();
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> done(DoneContext) override {
+    KJ_REQUIRE(offset == "listener probe"_kj.size());
+    auto write = peer.writeRequest();
+    write.setData("ok"_kj.asBytes());
+    return write.send().then([this]() { return peer.doneRequest().send().ignoreResult(); });
+  }
+private:
+  ByteStream::Client peer;
+  size_t offset = 0;
+};
+class ListenerTcp final: public TcpPort::Server {
+  kj::Promise<void> connect(ConnectContext ctx) override {
+    ctx.getResults().setUpstream(kj::heap<ListenerStream>(ctx.getParams().getDownstream()));
+    return kj::READY_NOW;
+  }
+};
+class ListenerUdp final: public UdpPort::Server {
+  kj::Promise<void> send(SendContext ctx) override {
+    auto p = ctx.getParams();
+    if (p.getMessage() == "listener probe"_kj.asBytes()) {
+      auto req = p.getReturnPort().sendRequest();
+      req.setMessage("ok"_kj.asBytes());
+      return req.send().ignoreResult();
+    }
+    return kj::READY_NOW;
+  }
+};
+
 class ScheduledJobCallbackImpl final: public PersistentCallback::Server {
 public:
 
@@ -291,9 +330,11 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view" || path == "save-http" || path == "save-network") {
+    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
       auto req = api.saveRequest();
-      if (path == "save-network") {
+      if (path == "save-interface") {
+        req.setCap(claimedInterface);
+      } else if (path == "save-network") {
         req.setCap(claimedNetwork);
       } else if (path == "save-http") {
         req.setCap(claimedHttp);
@@ -391,6 +432,40 @@ public:
       };
       if (path == "http-post-gzip") return sendEncoded(claimedHttp.postRequest());
       return sendEncoded(claimedHttp.putRequest());
+    } else if (path == "claim-interface" || path == "restore-interface") {
+      if (path == "claim-interface") {
+        auto req = sessionContext.claimRequestRequest();
+        req.setRequestToken(kj::str(params.getContent().getContent().asChars()));
+        claimedInterface = req.send().getCap().castAs<IpInterface>();
+      } else {
+        auto req = api.restoreRequest();
+        req.setToken(params.getContent().getContent());
+        claimedInterface = req.send().getCap().castAs<IpInterface>();
+      }
+      return claimedInterface.whenResolved().then([context]() mutable {context.getResults().initNoContent();});
+    } else if (path.startsWith("listen-tcp/") || path.startsWith("listen-udp/")) {
+      auto number = kj::str(path.slice(strlen("listen-tcp/"))).parseAs<uint16_t>();
+      if (path.startsWith("listen-tcp/")) {
+        auto req = claimedInterface.listenTcpRequest();
+        req.setPortNum(number);
+        req.setPort(kj::heap<ListenerTcp>());
+        return req.send().then([this,context](auto result) mutable {
+          tcpListener = result.getHandle();
+          context.getResults().initNoContent();
+        });
+      }
+      auto req = claimedInterface.listenUdpRequest();
+      req.setPortNum(number);
+      req.setPort(kj::heap<ListenerUdp>());
+      return req.send().then([this,context](auto result) mutable {
+        udpListener = result.getHandle();
+        context.getResults().initNoContent();
+      });
+    } else if (path == "release-listeners") {
+      tcpListener = nullptr;
+      udpListener = nullptr;
+      context.getResults().initNoContent();
+      return kj::READY_NOW;
     } else if (path.startsWith("network-datagram/")) {
       auto host = claimedNetwork.getRemoteHostRequest();
       host.initAddress().setLower64(0x0000ffff7f000001ULL);
@@ -565,6 +640,9 @@ private:
   kj::String visitor;
   sandstorm::Identity::Client identity;
   TestPowerboxCap::Client claimedObject = nullptr;
+  IpInterface::Client claimedInterface = nullptr;
+  Handle::Client tcpListener = nullptr;
+  Handle::Client udpListener = nullptr;
   IpNetwork::Client claimedNetwork = nullptr;
   sandstorm::WebSession::Client claimedHttp = nullptr;
   sandstorm::UiView::Client claimedView = nullptr;
