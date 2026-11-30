@@ -70,8 +70,8 @@ BackendImpl::BackendImpl(
 // token. Ordinary core calls retain their original target and pipelining.
 class BackendImpl::GrainCore final: public capnp::Capability::Server {
 public:
-  GrainCore(BackendImpl& backend, kj::StringPtr grainId, SandstormCore::Client legacy)
-      : backend(backend), grainId(kj::str(grainId)), legacy(kj::mv(legacy)) {}
+  GrainCore(BackendImpl& backend, kj::StringPtr grainId)
+      : backend(backend), grainId(kj::str(grainId)) {}
   DispatchCallResult dispatchCall(uint64_t interfaceId, uint16_t methodId,
       capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) override {
     auto params = context.getParams();
@@ -131,23 +131,27 @@ public:
         context.getResults().initAs<SandstormCore::GetIdentityIdResults>().setId(response.getId());
       }), false};
     }
-    auto req = legacy.typelessRequest(interfaceId, methodId, params.targetSize());
+    // Cache the pipelined capability so concurrent legacy calls share the lookup.
+    if (legacy == nullptr) legacy = backend.legacyCoreForGrain(grainId);
+    auto req = KJ_ASSERT_NONNULL(legacy).typelessRequest(interfaceId, methodId, params.targetSize());
     req.set(params);
     return {context.tailCall(kj::mv(req)), false};
   }
 private:
   BackendImpl& backend;
   kj::String grainId;
-  SandstormCore::Client legacy;
+  kj::Maybe<SandstormCore::Client> legacy;
 };
 
 SandstormCore::Client BackendImpl::coreForGrain(kj::StringPtr grainId) {
+  if (!nativeNetwork) return legacyCoreForGrain(grainId);
+  return capnp::Capability::Client(kj::heap<GrainCore>(*this, grainId)).castAs<SandstormCore>();
+}
+
+SandstormCore::Client BackendImpl::legacyCoreForGrain(kj::StringPtr grainId) {
   auto req = coreFactory.getSandstormCoreRequest();
   req.setGrainId(grainId);
-  auto legacy = req.send().getCore();
-  if (!nativeNetwork) return legacy;
-  return capnp::Capability::Client(kj::heap<GrainCore>(*this, grainId, kj::mv(legacy)))
-      .castAs<SandstormCore>();
+  return req.send().getCore();
 }
 
 TlsKeySource::Client BackendImpl::driverSource() {

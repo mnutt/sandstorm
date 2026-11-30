@@ -73,6 +73,7 @@ private:
   SandstormCoreFactory::Client coreFactory;
   class GrainCore;
   SandstormCore::Client coreForGrain(kj::StringPtr grainId);
+  SandstormCore::Client legacyCoreForGrain(kj::StringPtr grainId);
   TlsKeySource::Client driverSource();
   bool nativeNetwork;
   kj::Maybe<TlsKeySource::Client> source;
