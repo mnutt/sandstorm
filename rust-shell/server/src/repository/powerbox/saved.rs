@@ -216,12 +216,30 @@ impl Repository {
                 {"$eq":["$owner.grain.grainId", {"$literal":grain}]}
             ]}
         };
-        let object_hook = if token.len() == 48 && token.ends_with("RsCap") {
-            "$objectId.wakeLockNotification"
-        } else {
-            "$objectId"
-        };
+        // Only direct app objects and tokens without an object have no supervisor cleanup.
+        let needs_hook = doc! {"$or":[
+            {"$ne":[{"$type":"$frontendRef.notificationHandle"}, "missing"]},
+            {"$ne":[{"$type":"$objectId.wakeLockNotification"}, "missing"]},
+            {"$and":[
+                {"$ne":[{"$type":"$objectId"}, "missing"]},
+                {"$ne":[{"$type":"$objectId.appRef"}, "binData"]}
+            ]}
+        ]};
         let tokens = self.db.collection::<Document>("apiTokens");
+        let ordinary = doc! {"$and":[owned.clone(), {"$expr":{"$and":[
+            {"$not":[&needs_hook]},
+            {"$eq":[{"$ifNull":["$hasApiHost", false]}, false]}
+        ]}}]};
+        if tokens
+            .delete_one(ordinary)
+            .await
+            .map_err(storage_error("driver.drop"))?
+            .deleted_count
+            != 0
+        {
+            return Ok(false);
+        }
+
         writes::retry_aborted(|| async {
             let err = |e| storage_error("driver.drop")(e);
             let mut tx = self.db.client().start_session().await.map_err(err)?;
@@ -230,10 +248,7 @@ impl Repository {
                 .find_one(owned.clone())
                 .projection(doc! {
                     "hasApiHost":1,
-                    "needsHook":{"$or":[
-                        {"$ne":[{"$type":object_hook},"missing"]},
-                        {"$ne":[{"$type":"$frontendRef.notificationHandle"},"missing"]}
-                    ]}
+                    "needsHook":&needs_hook
                 })
                 .session(&mut tx)
                 .await

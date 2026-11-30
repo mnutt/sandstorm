@@ -2466,6 +2466,15 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(row.owner.grain.saveLabel.defaultText, 'Session visitor');
     assert.ok(Array.isArray(row.requirements));
     assert.equal(await identityCall('/restore-claimed-object', token), value);
+    // Direct app-object grants issued before Rust have the same drop semantics.
+    const oldDirect = randomBytes(32).toString('base64url');
+    const directId = createHash('sha256').update(oldDirect).digest('base64');
+    await mongo(directory, `
+      const direct = db.apiTokens.findOne({_id:${JSON.stringify(hash)}});
+      db.apiTokens.insertOne({...direct, _id:${JSON.stringify(directId)}});
+    `);
+    assert.ok((await postIdentity('/drop-grant', oldDirect)).ok());
+    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({_id:${JSON.stringify(directId)}})`), 0);
     // A pre-Rust derived token and its API host can be released with Meteor stopped.
     const oldChild = randomBytes(32).toString('base64url');
     const childId = createHash('sha256').update(oldChild).digest('base64');
