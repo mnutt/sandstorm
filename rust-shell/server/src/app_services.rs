@@ -73,18 +73,28 @@ impl Services {
         })
     }
     pub fn identity(self: &Rc<Self>, grant: IdentityGrant) -> identity::Client {
-        let native: persistent_identity::Client = capnp_rpc::new_client(Identity {
-            services: self.clone(),
-            grant,
-        });
-        identity::Client {
-            client: native.client,
-        }
+        identity_client(self.repo.clone(), Some(self.clone()), grant)
+    }
+}
+
+pub(crate) fn identity_client(
+    repo: Arc<Repository>,
+    services: Option<Rc<Services>>,
+    grant: IdentityGrant,
+) -> identity::Client {
+    let native: persistent_identity::Client = capnp_rpc::new_client(Identity {
+        repo,
+        services,
+        grant,
+    });
+    identity::Client {
+        client: native.client,
     }
 }
 
 struct Identity {
-    services: Rc<Services>,
+    repo: Arc<Repository>,
+    services: Option<Rc<Services>>,
     grant: IdentityGrant,
 }
 struct Endpoint {
@@ -199,13 +209,14 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for Identity
             persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
         >,
     ) -> capnp::Result<()> {
-        self.services.authorize().await?;
+        if let Some(session) = &self.services {
+            session.authorize().await?;
+        }
         let params = params.get()?;
         if !params.has_seal_for() {
             return Err(error("An identity save requires an owner"));
         }
         let token = self
-            .services
             .repo
             .save_identity(&self.grant, params.get_seal_for()?)
             .await
@@ -219,14 +230,17 @@ impl identity::Server for Identity {
         _: identity::GetProfileParams,
         mut results: identity::GetProfileResults,
     ) -> capnp::Result<()> {
-        self.services.authorize().await?;
+        if let Some(session) = &self.services {
+            session.authorize().await?;
+        }
         let profile = self
-            .services
             .repo
             .identity_profile(&self.grant)
             .await
             .map_err(error)?;
-        self.services.authorize().await?;
+        if let Some(session) = &self.services {
+            session.authorize().await?;
+        }
         write_profile(profile, results.get().init_profile());
         Ok(())
     }

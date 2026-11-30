@@ -383,11 +383,12 @@ public:
         content.getBody().setBytes(response.getText().asBytes());
       });
     } else if (path == "restore-session-identity" || path == "held-identity") {
-      auto req = api.restoreRequest();
-      req.setToken(params.getContent().getContent());
-      auto cap = path == "held-identity" ? Identity::Client(claimedIdentity)
-          : req.send().getCap().castAs<Identity>();
-      return cap.getProfileRequest().send()
+      if (path == "restore-session-identity") {
+        auto req = api.restoreRequest();
+        req.setToken(params.getContent().getContent());
+        claimedIdentity = req.send().getCap().castAs<Identity>();
+      }
+      return claimedIdentity.getProfileRequest().send()
           .then([context](auto response) mutable {
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");

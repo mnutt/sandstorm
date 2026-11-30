@@ -1651,8 +1651,11 @@ observer payloads.
 Rust serves the grain public ID, the grain owner's address, and the identified
 visitor's current profile and picture URL over the app RPC connection. Public
 IDs are assigned once per grain and shared across sessions. Calls to inherited
-interfaces such as mail delivery and identity persistence obtain the
-Meteor session services on demand. Meteor also supplies the platform core.
+interfaces such as mail delivery obtain the Meteor session services on demand.
+Rust saves, restores, and drops newly issued grain-owned visitor and Powerbox
+identity tokens. A restored identity checks its saved grant chain when reading
+the profile or saving a descendant. The platform core still uses Meteor for
+`getIdentityId`.
 Owners and signed-in recipients manage their own direct
 grants in Rust. The native app router handles owner and recipient grain-list
 sessions. Shared-link app sessions use the same native router with an `rs-` cookie. Rust proves

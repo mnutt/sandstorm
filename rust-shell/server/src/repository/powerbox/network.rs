@@ -46,7 +46,7 @@ impl Repository {
     ) -> Result<String, Error> {
         // A routing suffix after the usual 256 random bits retains the base64
         // alphabet and the original first 32 bytes used for token-key encryption.
-        let secret = super::saved::new_driver_token()?;
+        let secret = super::super::new_driver_token()?;
         self.save_grant(
             template,
             owner,

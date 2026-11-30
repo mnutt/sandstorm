@@ -1,12 +1,8 @@
 //! Restore and drop grain-owned native driver tokens over the private backend RPC.
 use super::*;
 
-// The suffix routes a token to Rust. Mongo determines its type and authority.
-pub(super) fn new_driver_token() -> Result<String, Error> {
-    Ok(format!("{}RsCap", super::super::new_sturdy_ref()?))
-}
-
 pub(crate) enum SavedDriver {
+    Identity(super::super::IdentityGrant),
     View(Document),
     Network(network::NetworkChoice, Document),
     Http(HttpGrant),
@@ -75,6 +71,10 @@ impl Repository {
                 let mut template = doc! {"parentToken":&hash,"requirements":[]};
                 if let Some(kind) = network::from_root(&root)? {
                     SavedDriver::Network(kind, template)
+                } else if let Some(account) = at(&root, "frontendRef.identity") {
+                    SavedDriver::Identity(super::super::IdentityGrant::from_reference(
+                        account, template,
+                    )?)
                 } else if let Some(http) = at(&root, "frontendRef.http").and_then(Bson::as_document)
                 {
                     // The presented token unlocks the credential. A subsequent save
