@@ -269,7 +269,7 @@ impl Repository {
         if owner.len() != 1 {
             return Err(Error::Invalid("Invalid capability owner."));
         }
-        let secret = super::saved::new_driver_token()?;
+        let secret = super::super::new_driver_token()?;
         writes::retry_aborted(|| async {
             let mut tx = self
                 .db

@@ -2159,10 +2159,9 @@ async function hostedPowerbox(directory, page, grainId) {
     assert.equal(response.status(), 200, response.ok() ? path : path + ": " + await response.text());
     return response.text();
   };
-  let savedIdentity;
   process.kill(meteor, 'SIGSTOP');
   try {
-    savedIdentity = await identityCall('/save-session-identity', '');
+    const savedIdentity = await identityCall('/save-session-identity', '');
     const tokenId = createHash('sha256').update(savedIdentity).digest('base64');
     const token = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(tokenId)}})`);
     assert.equal(token.owner.grain.grainId, grainId);
@@ -2170,6 +2169,18 @@ async function hostedPowerbox(directory, page, grainId) {
     const account = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
     assert.equal(token.frontendRef.identity, account);
     assert.deepEqual(token.requirements, [{permissionsHeld:{accountId:account, grainId}}]);
+    const name = await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(account)}}).profile.name`);
+    assert.equal(await identityCall('/restore-session-identity', savedIdentity), name);
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(tokenId)}},{$set:{"owner.grain.grainId":"other-test-grain"}})`);
+    assert.ok((await postIdentity('/restore-session-identity', savedIdentity)).status() >= 400);
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(tokenId)}},{$set:{"owner.grain.grainId":${JSON.stringify(grainId)}}})`);
+    assert.equal(await identityCall('/restore-session-identity', savedIdentity), name);
+    const child = await identityCall('/save-claimed-identity', '');
+    assert.equal(await identityCall('/restore-session-identity', child), name);
+    assert.ok((await postIdentity('/drop-grant', savedIdentity)).ok());
+    assert.ok((await postIdentity('/held-identity', '')).status() >= 400);
+    assert.ok((await postIdentity('/save-claimed-identity', '')).status() >= 400);
+    assert.ok((await postIdentity('/restore-session-identity', child)).status() >= 400);
     await chooseCandidate('#do-powerbox-request-multi-descriptor');
     await expect(chooser.getByRole('button', {name:'Connect grain'})).toBeVisible();
     const lease = await openProvider();
@@ -2178,8 +2189,6 @@ async function hostedPowerbox(directory, page, grainId) {
   } finally {
     process.kill(meteor, 'SIGCONT');
   }
-  const name = await mongoValue(directory, `db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId}).profile.name`);
-  assert.equal(await identityCall('/restore-session-identity', savedIdentity), name);
   await page.reload();
   await expect(requester.locator('#do-powerbox-request')).toBeVisible();
   process.kill(meteor, 'SIGSTOP');
@@ -2290,7 +2299,7 @@ async function hostedPowerbox(directory, page, grainId) {
         xhr.send(token);
       });
     },path);
-    let savedIdentity, savedObject;
+    let savedObject;
     process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
@@ -2315,12 +2324,18 @@ async function hostedPowerbox(directory, page, grainId) {
       }
       if (checkObjectSave) savedObject = await readGrant('/save-claimed-object');
       if (endpoint === '/accept-identity') {
-        savedIdentity = await identityCall('/save-claimed-identity', '');
+        const savedIdentity = await identityCall('/save-claimed-identity', '');
         const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(savedIdentity))}})`);
         assert.equal(row.parentToken, idOf(source));
         assert.equal(row.owner.grain.grainId, grainId);
         const account = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
         assert.deepEqual(row.requirements, [{permissionsHeld:{accountId:account, grainId, permissions:[]}}]);
+        assert.equal(await identityCall('/restore-session-identity', savedIdentity), expected);
+        await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
+        assert.ok((await postIdentity('/held-identity', '')).status() >= 400);
+        assert.ok((await postIdentity('/save-claimed-identity', '')).status() >= 400);
+        const denied = await postIdentity('/restore-session-identity', savedIdentity);
+        assert.ok(denied.status() >= 400);
       }
     } finally {
       process.kill(meteor, 'SIGCONT');
@@ -2330,14 +2345,6 @@ async function hostedPowerbox(directory, page, grainId) {
       await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
       assert.ok((await postIdentity('/restore-claimed-object', savedObject)).status() >= 400);
       await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$unset:{revoked:1}})`);
-    }
-    if (savedIdentity) {
-      assert.equal(await identityCall('/restore-session-identity', savedIdentity), expected);
-      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
-      assert.ok((await postIdentity('/held-identity', '')).status() >= 400);
-      assert.ok((await postIdentity('/save-claimed-identity', '')).status() >= 400);
-      const denied = await postIdentity('/restore-session-identity', savedIdentity);
-      assert.ok(denied.status() >= 400);
     }
   }
 

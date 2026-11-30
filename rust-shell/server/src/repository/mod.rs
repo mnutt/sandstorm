@@ -171,6 +171,11 @@ pub(super) fn unavailable() -> Error {
 pub(super) fn denied() -> Error {
     Error::Unauthorized
 }
+// The suffix routes a token to Rust. Mongo determines its type and authority.
+fn new_driver_token() -> Result<String, Error> {
+    Ok(format!("{}RsCap", new_sturdy_ref()?))
+}
+
 pub(crate) fn new_sturdy_ref() -> Result<String, Error> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let mut bytes = [0; 32];

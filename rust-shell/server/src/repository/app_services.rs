@@ -17,6 +17,23 @@ pub(crate) struct IdentityGrant {
     pub(super) template: Document,
 }
 
+impl IdentityGrant {
+    pub(super) fn from_reference(
+        account: &mongodb::bson::Bson,
+        template: Document,
+    ) -> Result<Self, Error> {
+        let account = account
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(Error::GrainUnavailable)?;
+        Ok(Self {
+            account: account.into(),
+            template,
+            source: GrantSource::Powerbox,
+        })
+    }
+}
+
 impl Repository {
     pub(crate) async fn check_powerbox_grant(&self, template: &Document) -> Result<(), Error> {
         let mut snapshot = self.gateway_snapshot().await?;
@@ -121,7 +138,7 @@ impl Repository {
             grant.template.clone(),
             owner,
             grant.source,
-            super::new_sturdy_ref()?,
+            super::new_driver_token()?,
         )
         .await
     }

@@ -168,15 +168,10 @@ impl Repository {
                 leaf,
             )?)
         } else if let Some(account) = at(&root, "frontendRef.identity") {
-            let account = account.as_str().ok_or(Error::GrainUnavailable)?.to_owned();
-            // The parent hash preserves the entire revocation chain. Identity roots
-            // contain no encrypted payload, so saved copies need no parent secret.
             leaf.remove("parentTokenKey");
-            Claim::Identity(crate::repository::IdentityGrant {
-                account,
-                template: leaf,
-                source: crate::repository::app_services::GrantSource::Powerbox,
-            })
+            Claim::Identity(crate::repository::IdentityGrant::from_reference(
+                account, leaf,
+            )?)
         } else if let Some(verifier) = at(&root, "frontendRef.emailVerifier") {
             let verifier = verifier.as_document().ok_or(Error::GrainUnavailable)?;
             let id = verifier
