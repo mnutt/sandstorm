@@ -203,20 +203,64 @@ impl Repository {
         }
     }
 
-    pub(crate) async fn drop_driver(&self, grain: &str, token: &str) -> Result<(), Error> {
-        self.db
-            .collection::<Document>("apiTokens")
-            .delete_one(doc! {
-                "_id":token_hash(token),
-                "$expr":{"$and":[
-                    {"$eq":["$owner", {"grain":"$owner.grain"}]},
-                    {"$eq":["$owner.grain.grainId", {"$literal":grain}]}
-                ]}
-            })
-            .await
-            .map_err(storage_error("driver.drop"))?;
-        Ok(())
+    /// Returns true if the owner matched and Meteor still has a cleanup hook to run.
+    pub(crate) async fn drop_driver(&self, grain: &str, token: &str) -> Result<bool, Error> {
+        if grain.is_empty() {
+            return Err(Error::Forbidden);
+        }
+        let id = token_hash(token);
+        let owned = doc! {
+            "_id": &id,
+            "$expr":{"$and":[
+                {"$eq":["$owner", {"grain":"$owner.grain"}]},
+                {"$eq":["$owner.grain.grainId", {"$literal":grain}]}
+            ]}
+        };
+        let object_hook = if token.len() == 48 && token.ends_with("RsCap") {
+            "$objectId.wakeLockNotification"
+        } else {
+            "$objectId"
+        };
+        let tokens = self.db.collection::<Document>("apiTokens");
+        writes::retry_aborted(|| async {
+            let err = |e| storage_error("driver.drop")(e);
+            let mut tx = self.db.client().start_session().await.map_err(err)?;
+            tx.start_transaction().await.map_err(err)?;
+            let row = tokens
+                .find_one(owned.clone())
+                .projection(doc! {
+                    "hasApiHost":1,
+                    "needsHook":{"$or":[
+                        {"$ne":[{"$type":object_hook},"missing"]},
+                        {"$ne":[{"$type":"$frontendRef.notificationHandle"},"missing"]}
+                    ]}
+                })
+                .session(&mut tx)
+                .await
+                .map_err(err)?;
+            let Some(row) = row else { return Ok(false) };
+            if row.get_bool("needsHook").map_err(|_| Error::Unavailable)? {
+                return Ok(true);
+            }
+            tokens
+                .delete_one(doc! {"_id":&id})
+                .session(&mut tx)
+                .await
+                .map_err(err)?;
+            if truth(row.get("hasApiHost")) {
+                self.db
+                    .collection::<Document>("apiHosts")
+                    .delete_many(doc! {"hash2":token_hash(&id)})
+                    .session(&mut tx)
+                    .await
+                    .map_err(err)?;
+            }
+            writes::commit_once_more_if_unknown(&mut tx).await?;
+            Ok(false)
+        })
+        .await
     }
+
     pub(crate) async fn restore_driver(
         &self,
         grain: &str,
