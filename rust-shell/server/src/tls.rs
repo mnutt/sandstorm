@@ -24,6 +24,9 @@ impl tls_key_source::Server for Source {
             .map_err(|_| capnp::Error::failed("Driver grant unavailable".into()))?;
         use crate::repository::SavedDriver;
         let client = match driver {
+            SavedDriver::View(template) => {
+                crate::app_services::view::client(self.0.clone(), None, template)
+            }
             SavedDriver::Network(kind, template) => {
                 crate::app_services::network::client(self.0.clone(), template, kind, None)
             }

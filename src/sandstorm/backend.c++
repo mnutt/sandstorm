@@ -78,8 +78,7 @@ public:
     if (interfaceId == capnp::typeId<SandstormCore>() && (methodId == 0 || methodId == 3)) {
       auto token = methodId == 0 ? params.getAs<SandstormCore::RestoreParams>().getToken()
                                  : params.getAs<SandstormCore::DropParams>().getToken();
-      if (token.size() == 48 && (memcmp(token.begin() + 43, "IpNet", 5) == 0 ||
-                                 memcmp(token.begin() + 43, "HttpS", 5) == 0)) {
+      if (token.size() == 48 && memcmp(token.begin() + 43, "RsCap", 5) == 0) {
         if (methodId == 3) {
           auto req = backend.driverSource().dropDriverRequest();
           req.setGrainId(grainId);

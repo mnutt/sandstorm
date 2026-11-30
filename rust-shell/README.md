@@ -808,7 +808,7 @@ records the granting account in a persistent `userIsAdmin` requirement.
 Rust serves outbound TCP and UDP, including certificate-verified TCP for TLS grants.
 Each new connection checks the grant and its ancestors. Stream I/O reuses that
 authorization until a Mongo change or a permission deadline requires another check.
-Newly saved network and interface tokens retain 256 random bits and carry an `IpNet`
+Newly saved network and interface tokens retain 256 random bits and carry the `RsCap`
 routing suffix. On restore the backend supplies the supervisor's grain ID over
 the private Rust RPC socket. Rust verifies the saved owner and grant requirements
 before returning the matching IP capability. A native interface listener owns
@@ -843,7 +843,8 @@ publishes the offer or fulfillment together. Only one fulfillment can commit.
 Powerbox cleanup expires unpublished tokens. Rust validates the requester seal and
 attaches the session permission requirement at claim time. Grain-held UiViews
 serve metadata and save new grants in Rust. Metadata reads and saves recheck
-the source grant and its ancestors. The gateway evaluates saved permissions
+the source grant and its ancestors. Restored views inherit their saved parent’s effective
+permissions and revocation chain. The gateway evaluates saved permissions
 when a human opens the grain. The native HTTP chooser can issue a grant for a
 suggested or user-entered URL. GitHub and Google cards bind the requested API
 scopes and the OAuth attempt to the selected option. The callback exchanges the
@@ -853,7 +854,7 @@ bearer, basic and refresh-token credentials. Each app request checks the grant
 and resolves its host against the server's IP policy. The HTTP client pins the
 approved address and returns redirects to the app. Saving a grant encrypts its
 credential or parent key with the newly issued sturdy ref. Grain-owned HTTP tokens
-carry the `HttpS` suffix. Rust restores and drops them through the private backend
+carry the same `RsCap` suffix as native IP and UiView tokens. Rust restores and drops them through the private backend
 RPC, including with Meteor paused. Re-saving a restored capability derives from
 the presented token so revoking that token also revokes its descendants. Mutations are never replayed automatically. Public shared-grain
 capabilities do not expose Powerbox authority.

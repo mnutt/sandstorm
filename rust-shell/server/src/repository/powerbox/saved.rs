@@ -1,7 +1,13 @@
 //! Restore and drop grain-owned native driver tokens over the private backend RPC.
 use super::*;
 
+// The suffix routes a token to Rust. Mongo determines its type and authority.
+pub(super) fn new_driver_token() -> Result<String, Error> {
+    Ok(format!("{}RsCap", super::super::new_sturdy_ref()?))
+}
+
 pub(crate) enum SavedDriver {
+    View(Document),
     Network(network::NetworkChoice, Document),
     Http(HttpGrant),
 }
@@ -43,25 +49,44 @@ impl Repository {
                 return Err(Error::Forbidden);
             }
             let mut first = Vec::new();
-            let mut parents = Vec::new();
-            let root = self
-                .authorized_object_root(&mut tx, row, &mut first, |row| {
-                    parents.push(http::parent_link(row))
+            let driver = if row.contains_key("accountId") {
+                let account = row
+                    .get_str("accountId")
+                    .map_err(|_| Error::GrainUnavailable)?
+                    .to_owned();
+                let (_, target, _) = self
+                    .authorized_view_chain(&mut tx, &hash, row, |id| first.push(id.to_owned()))
+                    .await?
+                    .ok_or(Error::GrainUnavailable)?;
+                // Inherit the saved vertex's effective permissions. Every use
+                // and descendant save still traverses its role and requirements.
+                SavedDriver::View(doc! {
+                    "grainId":target, "accountId":account, "parentToken":&hash,
+                    "roleAssignment":{"allAccess":Bson::Null}, "requirements":[],
                 })
-                .await?
-                .ok_or(Error::GrainUnavailable)?;
-            let mut template = doc! {"parentToken":&hash,"requirements":[]};
-            let driver = if let Some(kind) = network::from_root(&root)? {
-                SavedDriver::Network(kind, template)
-            } else if let Some(http) = at(&root, "frontendRef.http").and_then(Bson::as_document) {
-                // The presented token unlocks the credential. A subsequent save
-                // derives from this token so dropping it revokes the descendant.
-                let mut grant = HttpGrant::open(token, &parents, http.clone(), Document::new())?;
-                template.insert("parentTokenKey", token);
-                grant.template = template;
-                SavedDriver::Http(grant)
             } else {
-                return Err(Error::GrainUnavailable);
+                let mut parents = Vec::new();
+                let root = self
+                    .authorized_object_root(&mut tx, row, &mut first, |row| {
+                        parents.push(http::parent_link(row))
+                    })
+                    .await?
+                    .ok_or(Error::GrainUnavailable)?;
+                let mut template = doc! {"parentToken":&hash,"requirements":[]};
+                if let Some(kind) = network::from_root(&root)? {
+                    SavedDriver::Network(kind, template)
+                } else if let Some(http) = at(&root, "frontendRef.http").and_then(Bson::as_document)
+                {
+                    // The presented token unlocks the credential. A subsequent save
+                    // derives from this token so dropping it revokes the descendant.
+                    let mut grant =
+                        HttpGrant::open(token, &parents, http.clone(), Document::new())?;
+                    template.insert("parentTokenKey", token);
+                    grant.template = template;
+                    SavedDriver::Http(grant)
+                } else {
+                    return Err(Error::GrainUnavailable);
+                }
             };
             self.consume_powerbox_first_uses(&mut tx, first).await?;
             writes::commit_once_more_if_unknown(&mut tx).await?;
