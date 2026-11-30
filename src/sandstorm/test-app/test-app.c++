@@ -376,10 +376,13 @@ public:
         content.setMimeType("text/plain");
         content.getBody().setBytes(result.getToken());
       });
-    } else if (path == "restore-claimed-object") {
-      auto req = api.restoreRequest();
-      req.setToken(params.getContent().getContent());
-      return req.send().getCap().castAs<TestPowerboxCap>().readRequest().send().then(
+    } else if (path == "restore-claimed-object" || path == "held-object") {
+      if (path == "restore-claimed-object") {
+        auto req = api.restoreRequest();
+        req.setToken(params.getContent().getContent());
+        claimedObject = req.send().getCap().castAs<TestPowerboxCap>();
+      }
+      return claimedObject.readRequest().send().then(
           [context](auto response) mutable {
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");

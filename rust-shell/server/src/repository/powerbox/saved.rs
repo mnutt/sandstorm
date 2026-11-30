@@ -3,6 +3,11 @@ use super::*;
 
 pub(crate) enum SavedDriver {
     Identity(super::super::IdentityGrant),
+    Object {
+        bytes: Vec<u8>,
+        provider: super::super::GrainStart,
+        parent: String,
+    },
     View(Document),
     Network(network::NetworkChoice, Document),
     Http(HttpGrant),
@@ -10,6 +15,42 @@ pub(crate) enum SavedDriver {
 }
 
 impl Repository {
+    pub(super) async fn object_provider(
+        &self,
+        tx: &mut ClientSession,
+        source: &str,
+    ) -> Result<super::super::GrainStart, Error> {
+        let row = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(doc! {"_id":source,"trashed":{"$exists":false},"suspended":{"$ne":true}})
+            .projection(doc! {"appId":1,"packageId":1,"userId":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("powerbox.provider_grain"))?
+            .ok_or(Error::GrainUnavailable)?;
+        self.grain_start(tx, &row).await
+    }
+    pub(super) async fn app_reference(
+        &self,
+        tx: &mut ClientSession,
+        root: &Document,
+    ) -> Result<Vec<u8>, Error> {
+        let row = self
+            .db
+            .collection::<Document>("apiTokens")
+            .find_one(doc! {"_id":root.get_str("_id").map_err(|_| Error::GrainUnavailable)?})
+            .projection(doc! {"objectId.appRef":1})
+            .session(tx)
+            .await
+            .map_err(storage_error("powerbox.app_ref"))?
+            .ok_or(Error::GrainUnavailable)?;
+        row.get_document("objectId")
+            .and_then(|o| o.get_binary_generic("appRef"))
+            .cloned()
+            .map_err(|_| Error::GrainUnavailable)
+    }
+
     pub(crate) async fn grain_identity_from_proof(
         &self,
         grain: &str,
@@ -89,6 +130,48 @@ impl Repository {
         .await
     }
 
+    // A restored app capability can return other capabilities. Keep its backend
+    // connection and the supervisor membrane bound to the saved token's lifetime.
+    pub(crate) async fn object_revoked(&self, template: &Document, provider: &str) {
+        let watch = self.network_watch(None);
+        let mut changes = watch.changes.subscribe();
+        let epoch = changes.borrow().epoch;
+        loop {
+            let state = *changes.borrow_and_update();
+            if !state.ready || state.epoch != epoch {
+                return;
+            }
+            let proof = async {
+                let mut tx = self.gateway_snapshot().await?;
+                super::super::observation::network_read("grains", provider);
+                self.db
+                    .collection::<Document>("grains")
+                    .find_one(
+                        doc! {"_id":provider,"trashed":{"$exists":false},"suspended":{"$ne":true}},
+                    )
+                    .projection(doc! {"_id":1})
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("object.provider"))?
+                    .ok_or(Error::GrainUnavailable)?;
+                self.grant_deadline(&mut tx, template).await
+            };
+            let Ok(until) = watch.track(proof).await else {
+                return;
+            };
+            let expiry = async {
+                if until == i64::MAX {
+                    std::future::pending::<()>().await;
+                }
+                let remaining = until
+                    .saturating_sub(DateTime::now().timestamp_millis())
+                    .max(0);
+                tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)).await;
+            };
+            tokio::select! { _ = expiry => return, changed = changes.changed() => if changed.is_err() { return; } }
+        }
+    }
+
     pub(crate) async fn drop_driver(&self, grain: &str, token: &str) -> Result<(), Error> {
         self.db
             .collection::<Document>("apiTokens")
@@ -149,7 +232,16 @@ impl Repository {
                     .await?
                     .ok_or(Error::GrainUnavailable)?;
                 let mut template = doc! {"parentToken":&hash,"requirements":[]};
-                if let Some(kind) = network::from_root(&root)? {
+                if root.get_str("appRefType").ok() == Some("binData") {
+                    let source = root
+                        .get_str("grainId")
+                        .map_err(|_| Error::GrainUnavailable)?;
+                    SavedDriver::Object {
+                        bytes: self.app_reference(&mut tx, &root).await?,
+                        provider: self.object_provider(&mut tx, source).await?,
+                        parent: hash.clone(),
+                    }
+                } else if let Some(kind) = network::from_root(&root)? {
                     SavedDriver::Network(kind, template)
                 } else if let Some(account) = at(&root, "frontendRef.identity") {
                     SavedDriver::Identity(super::super::IdentityGrant::from_reference(

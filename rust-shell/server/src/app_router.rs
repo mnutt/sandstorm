@@ -36,6 +36,19 @@ pub(crate) struct Observer {
     _live: Option<tokio::sync::oneshot::Sender<()>>,
 }
 impl Observer {
+    pub(crate) fn until_released() -> (
+        system_persistent::revocation_observer::Client,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let (live, released) = tokio::sync::oneshot::channel();
+        (
+            capnp_rpc::new_client(Self {
+                handles: Default::default(),
+                _live: Some(live),
+            }),
+            released,
+        )
+    }
     /// The supervisor holds this observer as long as it holds this claim's membrane.
     pub fn for_claim() -> system_persistent::revocation_observer::Client {
         capnp_rpc::new_client(Self::default())

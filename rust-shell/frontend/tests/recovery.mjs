@@ -2289,7 +2289,7 @@ async function hostedPowerbox(directory, page, grainId) {
   await page.reload();
   const button = requester.locator('#do-powerbox-request');
   await expect(button).toBeVisible();
-  async function checkGrant(source, endpoint, expected, checkObjectSave = false) {
+  async function checkGrant(source, endpoint, expected, checkObjectSave = false, beforeRestore) {
     const readGrant = (path = endpoint) => button.evaluate(async (_, path) => {
       delete document.body.dataset.grantReady;
       const token = await window.pendingGrant;
@@ -2302,7 +2302,6 @@ async function hostedPowerbox(directory, page, grainId) {
         xhr.send(token);
       });
     },path);
-    let savedObject;
     process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
@@ -2342,7 +2341,22 @@ async function hostedPowerbox(directory, page, grainId) {
         assert.ok((await postIdentity('/restore-email-proof', child)).status() >= 400);
         assert.ok((await postIdentity('/restore-email-proof', saved)).ok());
       }
-      if (checkObjectSave) savedObject = await readGrant('/save-claimed-object');
+      if (checkObjectSave) {
+        const saved = await readGrant('/save-claimed-object');
+        if (beforeRestore) await beforeRestore();
+        assert.equal(await identityCall('/restore-claimed-object', saved), expected);
+        const child = await identityCall('/save-claimed-object', '');
+        assert.equal(await identityCall('/restore-claimed-object', child), expected);
+        assert.equal(await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(child))}}).parentToken`), idOf(saved));
+        await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
+        await expect.poll(async ()=>(await postIdentity('/held-object','')).status()).toBeGreaterThanOrEqual(400);
+        assert.ok((await postIdentity('/save-claimed-object','')).status() >= 400);
+        assert.ok((await postIdentity('/restore-claimed-object',child)).status() >= 400);
+        await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$unset:{revoked:1}})`);
+        assert.equal(await identityCall('/restore-claimed-object', child), expected);
+        assert.ok((await postIdentity('/drop-grant', saved)).ok());
+        assert.ok((await postIdentity('/restore-claimed-object',child)).status() >= 400);
+      }
       if (endpoint === '/accept-identity') {
         const savedIdentity = await identityCall('/save-claimed-identity', '');
         const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(savedIdentity))}})`);
@@ -2365,12 +2379,6 @@ async function hostedPowerbox(directory, page, grainId) {
       }
     } finally {
       process.kill(meteor, 'SIGCONT');
-    }
-    if (savedObject) {
-      assert.equal(await identityCall('/restore-claimed-object', savedObject), expected);
-      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
-      assert.ok((await postIdentity('/restore-claimed-object', savedObject)).status() >= 400);
-      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$unset:{revoked:1}})`);
     }
   }
 
@@ -2641,14 +2649,19 @@ async function hostedPowerbox(directory, page, grainId) {
   await expect(button).toBeVisible();
   await checkGrant(objectSource, '/accept', expectedText);
 
-  const oldPid = await isolatedProcess(directory,'grain',grainId);
   await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
-  await page.evaluate(async id => (await import('/grain-management-probe.js')).restart(id),grainId);
-  await expect.poll(async () => {
-    try { await stat(`/proc/${oldPid}`); return false; } catch { return true; }
-  }).toBe(true);
-  await checkGrant(objectSource, '/accept', expectedText, true);
-  assert.notEqual(await isolatedProcess(directory,'grain',grainId),oldPid);
+  const stopProvider = async () => {
+    const pid = await isolatedProcess(directory,'grain',grainId);
+    await page.evaluate(async id => (await import('/grain-management-probe.js')).restart(id),grainId);
+    await expect.poll(() => stat('/proc/'+pid).then(()=>false,e=>e.code==='ENOENT')).toBe(true);
+    return pid;
+  };
+  await stopProvider();
+  let stoppedBeforeRestore;
+  await checkGrant(objectSource, '/accept', expectedText, true, async () => {
+    stoppedBeforeRestore = await stopProvider();
+  });
+  assert.notEqual(await isolatedProcess(directory,'grain',grainId),stoppedBeforeRestore);
   await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },secondId);
 
 }
