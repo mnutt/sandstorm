@@ -254,28 +254,13 @@ impl tls_key_source::Server for Source {
         let unavailable = |_| capnp::Error::failed("Could not drop driver grant".into());
         if let Some(wake) = self
             .0
-            .drop_driver(grain, &token, None)
+            .drop_driver(grain, &token)
             .await
             .map_err(unavailable)?
         {
-            self.1
-                .connect()
+            crate::cleanup::release_wake(&self.0, &self.1, &wake)
                 .await
-                .map_err(|_| capnp::Error::failed("Wake lock backend unavailable".into()))?
-                .finish_wake_lock(&wake.grain, wake.id, &wake.token, false)
-                .await
-                .map_err(|_| capnp::Error::failed("Could not release wake lock".into()))?;
-            if self
-                .0
-                .drop_driver(grain, &token, Some(&wake))
-                .await
-                .map_err(unavailable)?
-                .is_some()
-            {
-                return Err(capnp::Error::failed(
-                    "Wake lock changed during release".into(),
-                ));
-            }
+                .map_err(|_| capnp::Error::failed("Wake lock release queued for retry".into()))?;
         }
         Ok(())
     }

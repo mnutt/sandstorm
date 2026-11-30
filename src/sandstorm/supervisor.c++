@@ -2045,6 +2045,8 @@ public:
   }
 
 private:
+  enum class WakeRelease { REGISTRAR, SAVED_HANDLE };
+
   kj::Promise<void> publishWakeLock(StayAwakeContext context, WakeLockRegistrar::Client registrar) {
     auto params = context.getParams();
     auto id = wakelockSet.nextId();
@@ -2057,7 +2059,7 @@ private:
       auto handle = kj::heap<Handle::Server>().attach(kj::defer(
           [this, id, token = kj::heapArray(token)]() mutable {
         tasks.add(wakelockSet.finish(id, token, false));
-        tasks.add(releaseWakeLock(kj::mv(token), kj::SECONDS));
+        tasks.add(releaseWakeLock(WakeRelease::REGISTRAR, kj::mv(token), kj::SECONDS));
       }));
       return req.send().then([context, handle = kj::mv(handle)](auto) mutable {
         context.getResults().setHandle(kj::mv(handle));
@@ -2066,16 +2068,22 @@ private:
     });
   }
 
-  kj::Promise<void> releaseWakeLock(kj::Array<byte> token, kj::Duration delay) {
-    auto release = sandstormCore.getOwnerNotificationTargetRequest()
-        .send().getWakeLocks().releaseRequest();
-    release.setToken(token);
-    // Mongo cleanup is idempotent. A lost reply and a failed write can both be retried.
-    return release.send().ignoreResult().catch_(
-        [this, token = kj::mv(token), delay](kj::Exception&& e) mutable {
+  kj::Promise<void> releaseWakeLock(WakeRelease kind, kj::Array<byte> token, kj::Duration delay) {
+    auto send = [&]() -> kj::Promise<void> {
+      if (kind == WakeRelease::SAVED_HANDLE) {
+        auto drop = sandstormCore.dropRequest();
+        drop.setToken(token);
+        return drop.send().ignoreResult();
+      }
+      auto release = sandstormCore.getOwnerNotificationTargetRequest()
+          .send().getWakeLocks().releaseRequest();
+      release.setToken(token);
+      return release.send().ignoreResult();
+    };
+    return send().catch_([this, kind, token = kj::mv(token), delay](kj::Exception&& e) mutable {
       KJ_LOG(WARNING, "Retrying wake-lock cleanup", e);
-      return timer.afterDelay(delay).then([this, token = kj::mv(token), delay]() mutable {
-        return releaseWakeLock(kj::mv(token), kj::min(delay * 2, 30 * kj::SECONDS));
+      return timer.afterDelay(delay).then([this, kind, token = kj::mv(token), delay]() mutable {
+        return releaseWakeLock(kind, kj::mv(token), kj::min(delay * 2, 30 * kj::SECONDS));
       });
     });
   }
@@ -2103,14 +2111,6 @@ private:
     });
   }
 
-  void dropHandle(kj::ArrayPtr<byte> sturdyRef) {
-    auto req = sandstormCore.dropRequest();
-    req.setToken(sturdyRef);
-    // TODO(someday): Handle failures for drop? Currently, if the the frontend never drops the
-    // notification or calls cancel on it, then this handle will essentially leak.
-    tasks.add(req.send().ignoreResult());
-  }
-
   void taskFailed(kj::Exception&& exception) override {
     KJ_LOG(ERROR, exception);
   }
@@ -2122,7 +2122,7 @@ private:
       : sturdyRef(kj::heapArray(sturdyRef)), api(api) {
     }
     ~WakelockHandle() noexcept(false) {
-      api.dropHandle(sturdyRef);
+      api.tasks.add(api.releaseWakeLock(WakeRelease::SAVED_HANDLE, kj::mv(sturdyRef), kj::SECONDS));
     }
 
   private:

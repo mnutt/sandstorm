@@ -207,7 +207,6 @@ impl Repository {
         &self,
         grain: &str,
         token: &str,
-        finished: Option<&super::super::WakeLock>,
     ) -> Result<Option<super::super::WakeLock>, Error> {
         if grain.is_empty() {
             return Err(Error::Forbidden);
@@ -261,26 +260,22 @@ impl Repository {
             let Some(row) = row else {
                 return Ok(None);
             };
-            if let Some(handle) = at(&row, "frontendRef.notificationHandle") {
+            let wake = if let Some(handle) = at(&row, "frontendRef.notificationHandle") {
                 let key = handle
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .ok_or(Error::GrainUnavailable)?;
-                if let Some(wake) = self
-                    .drop_notification_handle(&mut tx, key, &id, finished)
-                    .await?
-                {
-                    // Leave the handle intact until the supervisor acknowledges release.
-                    return Ok(Some(wake));
-                }
+                self.drop_notification_handle(&mut tx, key, &id).await?
             } else if row.get_bool("needsHook").map_err(|_| Error::Unavailable)? {
                 let source = row
                     .get_str("grainId")
                     .map_err(|_| Error::GrainUnavailable)?;
-                let wake = super::super::WakeLock::from_record(source, token, &row)?;
-                if finished != Some(&wake) {
-                    return Ok(Some(wake));
-                }
+                Some(super::super::WakeLock::from_record(source, token, &row)?)
+            } else {
+                None
+            };
+            if let Some(wake) = &wake {
+                self.queue_wake_release(&mut tx, wake).await?;
             }
             tokens
                 .delete_one(doc! {"_id":&id})
@@ -296,7 +291,7 @@ impl Repository {
                     .map_err(err)?;
             }
             writes::commit_once_more_if_unknown(&mut tx).await?;
-            Ok(None)
+            Ok(wake)
         })
         .await
     }
