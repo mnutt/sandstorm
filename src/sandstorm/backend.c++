@@ -75,16 +75,20 @@ public:
   DispatchCallResult dispatchCall(uint64_t interfaceId, uint16_t methodId,
       capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) override {
     auto params = context.getParams();
-    if (interfaceId == capnp::typeId<SandstormCore>() && (methodId == 0 || methodId == 3)) {
-      auto token = methodId == 0 ? params.getAs<SandstormCore::RestoreParams>().getToken()
-                                 : params.getAs<SandstormCore::DropParams>().getToken();
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 3) {
+      auto req = backend.driverSource().dropDriverRequest();
+      req.setGrainId(grainId);
+      req.setToken(params.getAs<SandstormCore::DropParams>().getToken());
+      return {req.send().then([this, context](auto response) mutable -> kj::Promise<void> {
+        if (!response.getRequiresLegacyCleanup()) return kj::READY_NOW;
+        auto drop = legacyCore().dropRequest();
+        drop.setToken(context.getParams().getAs<SandstormCore::DropParams>().getToken());
+        return drop.send().ignoreResult();
+      }), false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 0) {
+      auto token = params.getAs<SandstormCore::RestoreParams>().getToken();
       if (token.size() == 48 && memcmp(token.begin() + 43, "RsCap", 5) == 0) {
-        if (methodId == 3) {
-          auto req = backend.driverSource().dropDriverRequest();
-          req.setGrainId(grainId);
-          req.setToken(token);
-          return {req.send().ignoreResult(), false};
-        }
         auto req = backend.driverSource().restoreDriverRequest();
         req.setGrainId(grainId);
         req.setToken(token);
@@ -137,13 +141,16 @@ public:
       req.setJob(params.getAs<ScheduledJob>());
       return {req.send().ignoreResult(), false};
     }
-    // Cache the pipelined capability so concurrent legacy calls share the lookup.
-    if (legacy == nullptr) legacy = backend.legacyCoreForGrain(grainId);
-    auto req = KJ_ASSERT_NONNULL(legacy).typelessRequest(interfaceId, methodId, params.targetSize());
+    auto req = legacyCore().typelessRequest(interfaceId, methodId, params.targetSize());
     req.set(params);
     return {context.tailCall(kj::mv(req)), false};
   }
 private:
+  SandstormCore::Client& legacyCore() {
+    if (legacy == nullptr) legacy = backend.legacyCoreForGrain(grainId);
+    return KJ_ASSERT_NONNULL(legacy);
+  }
+
   BackendImpl& backend;
   kj::String grainId;
   kj::Maybe<SandstormCore::Client> legacy;

@@ -246,17 +246,19 @@ impl tls_key_source::Server for Source {
     async fn drop_driver(
         self: Rc<Self>,
         params: tls_key_source::DropDriverParams,
-        _: tls_key_source::DropDriverResults,
+        mut results: tls_key_source::DropDriverResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        self.0
-            .drop_driver(
-                p.get_grain_id()?.to_str()?,
-                std::str::from_utf8(p.get_token()?)
-                    .map_err(|_| capnp::Error::failed("Invalid driver token".into()))?,
-            )
+        let token = String::from_utf8_lossy(p.get_token()?);
+        let requires_legacy_cleanup = self
+            .0
+            .drop_driver(p.get_grain_id()?.to_str()?, &token)
             .await
-            .map_err(|_| capnp::Error::failed("Could not drop driver grant".into()))
+            .map_err(|_| capnp::Error::failed("Could not drop driver grant".into()))?;
+        results
+            .get()
+            .set_requires_legacy_cleanup(requires_legacy_cleanup);
+        Ok(())
     }
     async fn app_router(
         self: Rc<Self>,

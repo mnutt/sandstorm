@@ -2440,6 +2440,16 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
     assert.equal(await identityCall('/wake-cancellations', ''), '2');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
+    // Dropping the last legacy notification handle still runs Meteor's dismissal hook.
+    const handle = randomBytes(32).toString('base64url');
+    const handleId = createHash('sha256').update(handle).digest('base64');
+    await mongo(directory, `
+      db.notifications.insertOne({_id:"drop-handle-notice",grainId:${JSON.stringify(grainId)}});
+      db.apiTokens.insertOne({_id:${JSON.stringify(handleId)},owner:{grain:{grainId:${JSON.stringify(grainId)}}},
+        frontendRef:{notificationHandle:"drop-handle-notice"}});
+    `);
+    assert.ok((await postIdentity('/drop-grant', handle)).ok());
+    await expect.poll(() => mongoValue(directory, 'db.notifications.countDocuments({_id:"drop-handle-notice"})')).toBe(0);
     await identityCall('/release-wake-lock', '');
   } finally {
     await legacy.close();
@@ -2456,6 +2466,25 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(row.owner.grain.saveLabel.defaultText, 'Session visitor');
     assert.ok(Array.isArray(row.requirements));
     assert.equal(await identityCall('/restore-claimed-object', token), value);
+    // A pre-Rust derived token and its API host can be released with Meteor stopped.
+    const oldChild = randomBytes(32).toString('base64url');
+    const childId = createHash('sha256').update(oldChild).digest('base64');
+    const hostKey = createHash('sha256').update(childId).digest('base64');
+    const childQuery = `{_id:${JSON.stringify(childId)}}`;
+    const hostQuery = `{hash2:${JSON.stringify(hostKey)}}`;
+    await mongo(directory, `
+      db.apiTokens.insertOne({_id:${JSON.stringify(childId)},parentToken:${JSON.stringify(hash)},owner:{grain:{grainId:"other-grain"}},hasApiHost:true});
+      db.apiHosts.insertOne(${hostQuery});
+    `);
+    assert.ok((await postIdentity('/drop-grant', oldChild)).ok());
+    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments(${childQuery}) + db.apiHosts.countDocuments(${hostQuery})`), 2);
+    await mongo(directory, `db.apiTokens.updateOne(${childQuery}, {$set:{owner:{grain:${JSON.stringify(row.owner.grain)},frontend:null}}})`);
+    assert.ok((await postIdentity('/drop-grant', oldChild)).ok());
+    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments(${childQuery})`), 1);
+    await mongo(directory, `db.apiTokens.updateOne(${childQuery}, {$set:{owner:${JSON.stringify(row.owner)},revoked:true}})`);
+    assert.ok((await postIdentity('/drop-grant', oldChild)).ok());
+    assert.ok((await postIdentity('/drop-grant', oldChild)).ok());
+    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments(${childQuery}) + db.apiHosts.countDocuments(${hostQuery})`), 0);
     const child = await identityCall('/save-claimed-object', '');
     assert.equal(await identityCall('/restore-claimed-object', child), value);
     assert.ok((await postIdentity('/drop-grant', token)).ok());
