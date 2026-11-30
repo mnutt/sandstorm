@@ -1525,6 +1525,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
     exercise_background_activity(&repo).await;
+    exercise_job_registration(&repo).await;
     exercise_notification_details(&repo, &session).await;
     exercise_grain_management(&repo, &session).await;
     exercise_trash(&repo, &session).await;
@@ -2263,6 +2264,71 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     // Restore the fixture for the caller's durable logout check.
     users.update_one(doc!{"_id":"alice"},doc!{"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
     repo.revoke(&bob_token).await.unwrap();
+}
+
+async fn exercise_job_registration(repo: &Repository) {
+    use crate::sandstorm_capnp::grain_capnp::{scheduled_job, SchedulingPeriod};
+    let grain = "schedule-quota";
+    let jobs = repo.db.collection::<Document>("scheduledJobs");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {"_id":grain})
+        .await
+        .unwrap();
+    let mut message = capnp::message::Builder::new_default();
+    let mut job = message.init_root::<scheduled_job::Builder>();
+    assert!(JobRegistration::read(job.reborrow_as_reader()).is_err()); // Default one-shot is in the past.
+    job.reborrow()
+        .init_schedule()
+        .set_periodic(SchedulingPeriod::Annually);
+    let registration = || JobRegistration::read(job.reborrow_as_reader()).unwrap();
+    let stage = "schedule-test-stage";
+    for token in ["schedule-a", "schedule-b"] {
+        tokens
+            .insert_one(
+                doc! {"_id":token_hash(token),"owner":{"clientPowerboxOffer":{"sessionId":stage}}},
+            )
+            .await
+            .unwrap();
+    }
+    assert!(repo
+        .register_job(grain, registration(), "wrong-stage", "schedule-a")
+        .await
+        .is_err());
+    jobs.insert_many((0..50).map(|n| doc! {"_id":format!("schedule-old-{n}"),"grainId":grain}))
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        repo.register_job(grain, registration(), stage, "schedule-a"),
+        repo.register_job(grain, registration(), stage, "schedule-b")
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(()), Err(Error::Invalid(_))) | (Err(Error::Invalid(_)), Ok(()))
+    ));
+    assert_eq!(
+        jobs.count_documents(doc! {"grainId":grain}).await.unwrap(),
+        51
+    );
+    let job = jobs
+        .find_one(doc! {"grainId":grain,"period":"yearly"})
+        .await
+        .unwrap()
+        .unwrap();
+    let hash = token_hash(job.get_str("callback").unwrap());
+    assert!(tokens
+        .find_one(doc! {"_id":hash,"owner":{"frontend":Bson::Null}})
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        tokens
+            .count_documents(doc! {"owner.clientPowerboxOffer.sessionId":stage})
+            .await
+            .unwrap(),
+        0
+    );
 }
 
 async fn exercise_background_activity(repo: &Repository) {

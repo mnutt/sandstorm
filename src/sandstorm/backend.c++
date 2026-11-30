@@ -131,6 +131,12 @@ public:
         context.getResults().initAs<SandstormCore::GetIdentityIdResults>().setId(response.getId());
       }), false};
     }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 10) {
+      auto req = backend.driverSource().scheduleRequest();
+      req.setGrainId(grainId);
+      req.setJob(params.getAs<ScheduledJob>());
+      return {req.send().ignoreResult(), false};
+    }
     // Cache the pipelined capability so concurrent legacy calls share the lookup.
     if (legacy == nullptr) legacy = backend.legacyCoreForGrain(grainId);
     auto req = KJ_ASSERT_NONNULL(legacy).typelessRequest(interfaceId, methodId, params.targetSize());

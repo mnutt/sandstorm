@@ -27,6 +27,8 @@ interface TlsKeySource {
 
   backgroundActivity @8 (grainId :Text, event :import "activity.capnp".ActivityEvent);
 
+  schedule @9 (grainId :Text, job :import "grain.capnp".ScheduledJob);
+
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.
   # Empty key means explicitly removed keys. Database errors fail the call, and

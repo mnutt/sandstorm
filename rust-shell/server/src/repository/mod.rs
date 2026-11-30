@@ -26,6 +26,8 @@ mod grain_management;
 mod grain_policy;
 mod grain_sessions;
 mod grain_storage;
+mod scheduled_jobs;
+pub(crate) use scheduled_jobs::JobRegistration;
 mod shared_links;
 pub use shared_links::SharedRenewal;
 mod sharing;
@@ -271,6 +273,7 @@ impl Repository {
                 .map_err(storage_error("indexes.expiry"))?;
         }
         for (collection, field) in [
+            ("scheduledJobs", "grainId"),
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellSamlAttempts", "samlSubject"),
             ("sessions", "rustSharedLogin"),
