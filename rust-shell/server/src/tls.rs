@@ -43,7 +43,55 @@ impl wake_lock_registrar::Server for WakeLocks {
 }
 
 struct Source(Arc<Repository>, crate::backend::Backend);
+async fn identity_proof(
+    identity: crate::sandstorm_capnp::identity_capnp::identity::Client,
+) -> capnp::Result<(String, String)> {
+    use crate::sandstorm_capnp::{persistent_capnp::persistent, supervisor_capnp::api_token_owner};
+    let proof: persistent::Client<capnp::data::Owned, api_token_owner::Owned> =
+        capnp::capability::FromClientHook::new(identity.client.hook);
+    let stage = crate::powerbox::nonce()?;
+    let mut request = proof.save_request();
+    request
+        .get()
+        .init_seal_for()
+        .init_client_powerbox_offer()
+        .set_session_id(&stage);
+    let response = request.send().promise.await?;
+    let token = std::str::from_utf8(response.get()?.get_sturdy_ref()?)
+        .map_err(|_| capnp::Error::failed("Invalid identity proof".into()))?;
+    Ok((stage, token.into()))
+}
+
 impl tls_key_source::Server for Source {
+    async fn background_activity(
+        self: Rc<Self>,
+        params: tls_key_source::BackgroundActivityParams,
+        _: tls_key_source::BackgroundActivityResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let event = p.get_event()?;
+        let mut activity = crate::repository::BackgroundActivity::read(event)?;
+        for user in event.get_users()? {
+            if user.has_identity() {
+                let (stage, token) = identity_proof(user.get_identity()?).await?;
+                let leaf = self
+                    .0
+                    .consume_identity_proof(&stage, &token)
+                    .await
+                    .map_err(|_| capnp::Error::failed("Invalid activity identity".into()))?;
+                activity.add_user(
+                    leaf,
+                    user.get_mentioned() || user.get_subscribed(),
+                    user.get_can_view(),
+                );
+            }
+        }
+        self.0
+            .record_background_activity(p.get_grain_id()?.to_str()?, &activity)
+            .await
+            .map_err(|_| capnp::Error::failed("Could not record background activity".into()))
+    }
+
     async fn report_grain_size(
         self: Rc<Self>,
         params: tls_key_source::ReportGrainSizeParams,
@@ -100,26 +148,11 @@ impl tls_key_source::Server for Source {
         params: tls_key_source::GetIdentityIdParams,
         mut results: tls_key_source::GetIdentityIdResults,
     ) -> capnp::Result<()> {
-        use crate::sandstorm_capnp::{
-            persistent_capnp::persistent, supervisor_capnp::api_token_owner,
-        };
         let p = params.get()?;
-        let identity = p.get_identity()?;
-        let proof: persistent::Client<capnp::data::Owned, api_token_owner::Owned> =
-            capnp::capability::FromClientHook::new(identity.client.hook);
-        let stage = crate::powerbox::nonce()?;
-        let mut request = proof.save_request();
-        request
-            .get()
-            .init_seal_for()
-            .init_client_powerbox_offer()
-            .set_session_id(&stage);
-        let response = request.send().promise.await?;
-        let token = std::str::from_utf8(response.get()?.get_sturdy_ref()?)
-            .map_err(|_| capnp::Error::failed("Invalid identity proof".into()))?;
+        let (stage, token) = identity_proof(p.get_identity()?).await?;
         let id = self
             .0
-            .grain_identity_from_proof(p.get_grain_id()?.to_str()?, &stage, token)
+            .grain_identity_from_proof(p.get_grain_id()?.to_str()?, &stage, &token)
             .await
             .map_err(|_| capnp::Error::failed("Identity unavailable".into()))?;
         results.get().set_id(&id);

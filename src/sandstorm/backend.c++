@@ -111,6 +111,12 @@ public:
           .setWakeLocks(req.send().getRegistrar());
       return {kj::READY_NOW, false};
     }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 7) {
+      auto req = backend.driverSource().backgroundActivityRequest();
+      req.setGrainId(grainId);
+      req.setEvent(params.getAs<SandstormCore::BackgroundActivityParams>().getEvent());
+      return {req.send().ignoreResult(), false};
+    }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 8) {
       auto req = backend.driverSource().reportGrainSizeRequest();
       req.setGrainId(grainId);
