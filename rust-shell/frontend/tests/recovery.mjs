@@ -2360,6 +2360,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await nested.getByRole('button', {name:'Cancel request'}).click();
   await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(childLease)}})`)).toBe(0);
   await serveProbe(page,'./notification-probe.ts','notification-probe.js');
+  const dismiss = key => page.evaluate(async key => (await import('/notification-probe.js')).dismiss(key), key);
   process.kill(meteor, 'SIGSTOP');
   try {
     await identityCall('/hold-wake-lock', '');
@@ -2379,15 +2380,16 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(await identityCall('/wake-cancellations', ''), '0');
     await identityCall('/hold-wake-lock', '');
     const key = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
-    const dismiss = key => page.evaluate(async key => (await import('/notification-probe.js')).dismiss(key), key);
     // Model a previous supervisor's record with the same numeric ID as today's live lock.
+    const oldNotice = 'previous-supervisor-wake';
     await mongo(directory, `
       const current = db.apiTokens.findOne({_id:${JSON.stringify(key)}});
-      db.apiTokens.insertOne({...current,_id:${JSON.stringify(wakeId)}});
+      db.apiTokens.insertOne({...current,_id:${JSON.stringify(wakeId)},objectId:{wakeLockNotification:NumberInt(current.objectId.wakeLockNotification)}});
       const notice = db.notifications.findOne({_id:${JSON.stringify(key)}});
-      db.notifications.insertOne({...notice,_id:${JSON.stringify(wakeId)},ongoing:${JSON.stringify(ongoing)}});
+      db.notifications.insertOne({...notice,_id:${JSON.stringify(oldNotice)},ongoing:${JSON.stringify(ongoing)}});
     `);
-    assert.equal(await dismiss(wakeId), true);
+    assert.equal(await dismiss(oldNotice), true);
+    assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(wakeId)}})`), 0);
     // An interrupted dismissal in an older bundle left just the notification.
     await mongo(directory, `
       const notice = db.notifications.findOne({_id:${JSON.stringify(key)}});
@@ -2457,6 +2459,19 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
   process.kill(meteor, 'SIGSTOP');
   try {
+    // An independently keyed notice for a live lock must deliver cancel to the app.
+    await identityCall('/hold-wake-lock', '');
+    const liveKey = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
+    const oldLiveNotice = 'legacy-live-wake';
+    await mongo(directory, `
+      const notice = db.notifications.findOne({_id:${JSON.stringify(liveKey)}});
+      db.notifications.insertOne({...notice, _id:${JSON.stringify(oldLiveNotice)}});
+      db.notifications.deleteOne({_id:${JSON.stringify(liveKey)}});
+    `);
+    assert.equal(await dismiss(oldLiveNotice), true);
+    assert.equal(await identityCall('/wake-cancellations', ''), '3');
+    assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldLiveNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(liveKey)}})`), 0);
+    await identityCall('/release-wake-lock', '');
     const value = 'First save from the provider';
     const token = await identityCall('/save-app-object', value);
     const hash = createHash('sha256').update(token).digest('base64');

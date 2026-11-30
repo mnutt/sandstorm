@@ -423,6 +423,7 @@ impl Session {
                 crate::repository::Dismissal::Dismissed => return Ok(()),
                 crate::repository::Dismissal::WakeLock { grain, id, token } => {
                     let repo = repo.clone();
+                    let key = key.to_owned();
                     let backend = self
                         .backend
                         .clone()
@@ -433,7 +434,7 @@ impl Session {
                             .await?
                             .cancel_wake_lock(&grain, id, &token)
                             .await?;
-                        Ok(repo.release_wake_lock(&grain, &token).await?)
+                        Ok(repo.remove_wake_notification(&key, &grain, &token).await?)
                     })
                     .await
                     .map_err(|_| crate::backend::uncertain())?;
