@@ -1118,7 +1118,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     const nativeDialog = page.getByRole('dialog',{name:'Connect an app',exact:true});
     for (const kind of ['identity','url']) {
       await app.evaluate(kind => parent.postMessage({powerboxRequest:{rpcId:'native-'+kind,query:['supported']}},'*'),kind);
-      await expect(nativeDialog.getByRole('button',{name:'More options in main shell'})).toHaveCount(0);
+      await expect(nativeDialog.getByRole('button',{name:'Choose payment card in main shell'})).toHaveCount(0);
       if (kind === 'identity') {
         await nativeDialog.getByRole('button',{name:'Disabled Google',exact:true}).click();
         await expect(nativeDialog.getByRole('status')).toContainText('An administrator must enable Google.');
@@ -1209,12 +1209,12 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('cancel-webkey');
 
     await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'powerbox' } }, '*'));
-    await page.getByRole('button', { name: 'More options in main shell' }).waitFor();
+    await page.getByRole('button', { name: 'Choose payment card in main shell' }).waitFor();
     await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'duplicate' } }, '*'));
     await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('duplicate');
     assert.match(await app.evaluate(() => window.reply.error), /already open/);
     const popupPromise = context.waitForEvent('page');
-    await page.getByRole('button', { name: 'More options in main shell' }).click();
+    await page.getByRole('button', { name: 'Choose payment card in main shell' }).click();
     const popup = await popupPromise;
     await popup.waitForURL(mainOrigin + '/rust-shell-powerbox');
     await popup.waitForLoadState('domcontentloaded');
@@ -1236,7 +1236,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     assert.equal(await app.evaluate(() => window.reply.rpcId), 'cancel');
     await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'window-close' } }, '*'));
     const closedPopupPromise = context.waitForEvent('page');
-    await page.getByRole('button', { name: 'More options in main shell' }).click();
+    await page.getByRole('button', { name: 'Choose payment card in main shell' }).click();
     const closedPopup = await closedPopupPromise;
     await closedPopup.close();
     await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('window-close');
@@ -1249,7 +1249,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await expect.poll(() => renewals, { timeout: 15000 }).toBeGreaterThan(0);
     await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'grain-close' } }, '*'));
     const grainClosePopupPromise = context.waitForEvent('page');
-    await page.getByRole('button', { name: 'More options in main shell' }).click();
+    await page.getByRole('button', { name: 'Choose payment card in main shell' }).click();
     const grainClosePopup = await grainClosePopupPromise;
     await page.locator('.open-grains li.current button').click();
     await expect.poll(() => grainClosePopup.isClosed()).toBe(true);
@@ -1278,7 +1278,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     const restartApp = page.frames().find(frame => frame.url().startsWith(grainOrigin));
     await restartApp.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'restart'}}, '*'));
     const restartPopupPromise = context.waitForEvent('page');
-    await page.getByRole('button', {name:'More options in main shell'}).click();
+    await page.getByRole('button', {name:'Choose payment card in main shell'}).click();
     const restartPopup = await restartPopupPromise;
     bridgeOffline = true;
     changed();

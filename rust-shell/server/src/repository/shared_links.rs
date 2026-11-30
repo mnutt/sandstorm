@@ -627,7 +627,7 @@ impl Repository {
         if login.is_none() && !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
         }
-        let refresh_storage = self.referrals_enabled
+        let refresh_storage = self.billing_enabled
             || truth(
                 self.policy_setting(&mut snapshot, "quotaEnabled")
                     .await?
@@ -848,7 +848,7 @@ impl Repository {
             .session(&mut *tx)
             .await
             .map_err(storage_error("shared_links.issue"))?;
-        if self.referrals_enabled {
+        if self.billing_enabled {
             if let Some(sharer) = &link.sharer {
                 self.credit_sharing_referral(tx, sharer).await?;
             }

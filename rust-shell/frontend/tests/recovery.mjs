@@ -2260,6 +2260,31 @@ async function hostedPowerbox(directory, page, grainId) {
         assert.equal(grant.owner.clientPowerboxRequest.grainId, grainId);
         assert.deepEqual(grant.requirements, [{userIsAdmin:adminId}]);
       }
+      // Both payment interfaces should open without a Stripe or Meteor round trip.
+      const billing = process.env.RUST_RECOVERY_CASE === 'powerbox';
+      for (const [acceptor, query] of [[true,'EAZQAQEAABEBF1EEAQH/Edm7KYfjYtUAAAA='],[false,'EAZQAQEAABEBF1EEAQH/cO0kcTUsafkAAAA=']]) {
+        await button.evaluate((_, query) => {
+          window.paymentGrant = sendRpc('powerboxRequest',{query:[query]});
+          window.paymentGrant.catch(()=>{});
+        }, query);
+        if (billing && acceptor) {
+          await chooser.getByRole('button',{name:/Accept payments through/}).click();
+          await chooser.getByLabel('Invoice sender name').fill('Example & Co.');
+          await chooser.getByLabel('Invoice return address').fill('billing@example.test');
+          await chooser.getByLabel('Invoice settings URL').fill('https://example.test/account');
+          await chooser.getByRole('button',{name:'Allow app to accept payments'}).click();
+          const {token} = await button.evaluate(() => window.paymentGrant);
+          const grant = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(token))}})`);
+          assert.deepEqual(grant.frontendRef,{stripePaymentAcceptor:{acceptorTitle:'Example & Co.',returnAddress:'billing@example.test',settingsUrl:'https://example.test/account'}});
+          assert.deepEqual(grant.requirements,[{userIsAdmin:adminId}]);
+          assert.equal(grant.owner.clientPowerboxRequest.grainId,grainId);
+        } else {
+          await expect(chooser.getByText(billing ? 'Choose a saved payment card or add a new one in the main shell.' : 'No matching options.')).toBeVisible();
+          await expect(chooser.getByRole('button',{name:'Choose payment card in main shell'})).toHaveCount(billing ? 1 : 0);
+          await chooser.getByRole('button',{name:'Cancel request'}).click();
+          await expect(chooser).toHaveCount(0);
+        }
+      }
       await checkHttpConsent(directory,page,button,chooser);
 
     } finally {
@@ -2408,7 +2433,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   const control = (...args) => exec(join(directory,'sandstorm'),args,{timeout:120000});
   await appendFile(join(directory,'sandstorm.conf'),`\nHTTPS_PORT=9443\nBASE_URL=${mainOrigin}\nWILDCARD_HOST=*.local.sandstorm.io:9443\nRUST_SHELL_PORT=9444\nRUST_SHELL_BIND_IP=127.0.0.1\n`);
   const testReferral = process.env.RUST_RECOVERY_CASE === 'guest-referral';
-  if (testReferral) await appendFile(join(directory,'sandstorm.conf'), 'STRIPE_PUBLIC_KEY=pk_test_enabled\n');
+  if (testReferral || process.env.RUST_RECOVERY_CASE === 'powerbox') await appendFile(join(directory,'sandstorm.conf'), 'STRIPE_PUBLIC_KEY=pk_test_enabled\n');
   await control('restart');
   const pin=createHash('sha256').update(new X509Certificate(keys.certChain).publicKey.export({type:'spki',format:'der'})).digest('base64');
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',headless:true,args:['--no-sandbox',`--ignore-certificate-errors-spki-list=${pin}`,
@@ -2428,10 +2453,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
-    if (!recoveryCase || recoveryCase === 'powerbox') {
+    if (!recoveryCase || recoveryCase === 'powerbox' || recoveryCase === 'powerbox-disabled-billing') {
       await hostedPowerbox(directory, page, grainId);
       console.log('Verified native hosted Powerbox provider, fulfillment and requester claim');
-      if (recoveryCase === 'powerbox') return;
+      if (recoveryCase) return;
     }
     await coldOwnerOpen(directory, page, grainId, testReferral);
     console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');

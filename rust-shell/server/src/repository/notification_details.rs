@@ -136,7 +136,7 @@ impl Repository {
                         .collect()
                 };
                 NotificationDetails::Referrals {
-                    enabled: self.referrals_enabled,
+                    enabled: self.billing_enabled,
                     pending: people(pending),
                     completed: people(completed),
                 }

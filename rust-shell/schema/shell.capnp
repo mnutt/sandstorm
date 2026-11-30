@@ -299,6 +299,7 @@ struct PowerboxCandidate {
   roles @9 :List(PowerboxRole);
   identity @10 :Bool;
   disabledReason @11 :Text;
+  paymentAcceptor @12 :Bool;
 }
 struct PowerboxChoices { candidates @0 :List(PowerboxCandidate); limited @1 :Bool; legacy @2 :Bool; }
 struct PowerboxProvider { title @0 :Text; origin @1 :Text; url @2 :Text; }
@@ -328,7 +329,13 @@ struct PowerboxSelection {
     startOAuth @8 :Void;
     finishOAuth @9 :Void;
     identity @10 :Text; # Permission role for sharing the requesting grain with a person.
+    acceptPayments @11 :InvoiceSettings;
   }
+}
+struct InvoiceSettings {
+  sender @0 :Text;
+  returnAddress @1 :Text;
+  settingsUrl @2 :Text;
 }
 interface PowerboxRequest {
   select @0 (selection :PowerboxSelection) -> (result :Result(PowerboxState));

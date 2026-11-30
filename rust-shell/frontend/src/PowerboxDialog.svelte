@@ -53,6 +53,7 @@
   let search = $state('');
   let pasting = $state(false);
   let webkey = $state('');
+  let invoice = $state({sender:'',returnAddress:'',settingsUrl:''});
   let role = $state('all');
   let url = $state('');
   let email = $state('');
@@ -142,7 +143,7 @@
     busy = true;
     const submittedCode = code; code = '';
     const submittedUrl = url; url = '';
-    try { await accept(await actions.call(id,'select',{key:selected.key,mode,role,url:submittedUrl,email,code:submittedCode})); }
+    try { await accept(await actions.call(id,'select',{key:selected.key,mode,role,url:submittedUrl,email,code:submittedCode,...(selected.paymentAcceptor ? invoice : {})})); }
     catch (e) { if (alive) error = applicationErrorMessage(e, 'Could not confirm the connection. Cancel and check the current status before trying again.'); }
     finally { if (alive) busy = false; }
   }
@@ -181,15 +182,23 @@
         {:else}<label>Email address<TextInput type="email" bind:value={email} /></label>{/if}
         <p class="hint">Verify an email address to share it with this app. This does not enable email login.</p>
       {/if}
+      {#if selected.paymentAcceptor}
+        <form onsubmit={event => {event.preventDefault(); void connect('acceptPayments');}}>
+          <label>Invoice sender name<TextInput required bind:value={invoice.sender} /></label>
+          <label>Invoice return address<TextInput type="email" required bind:value={invoice.returnAddress} /></label>
+          <label>Invoice settings URL (optional)<TextInput type="url" bind:value={invoice.settingsUrl} /></label>
+          <Button type="submit" disabled={!!error}>Allow app to accept payments</Button>
+        </form>
+      {/if}
       {#if selected.urlInput}<label>URL<TextInput type="url" bind:value={url} placeholder="https://example.com/" /></label>{/if}
-      {#if !selected.identity && !selected.uiView && !selected.hostedObject}<p class="hint">Allow this app to use {selected.title}?</p>{/if}
+      {#if !selected.paymentAcceptor && !selected.identity && !selected.uiView && !selected.hostedObject}<p class="hint">Allow this app to use {selected.title}?</p>{/if}
       <div class="actions">
         {#if selected.identity}<Button disabled={!!error} onclick={() => connect('identity')}>Share with person</Button>{/if}
         {#if selected.uiView}<Button disabled={!!error} onclick={() => connect('view')}>Connect grain</Button>{/if}
         {#if selected.hostedObject}<Button disabled={!!error} onclick={() => connect('hosted')}>Choose from app</Button>{/if}
         {#if selected.oauthProvider}<Button disabled={!!error || !!selected.disabledReason} onclick={authorize}>Authorize {signInProviders.find(provider => provider.key === selected?.oauthProvider)?.label}</Button>{/if}
         {#if selected.emailInput}<Button disabled={!!error || !!selected.disabledReason || (verifyingEmail ? !code.trim() : !email.includes('@'))} onclick={() => connect(verifyingEmail ? 'verifyEmail' : 'sendEmail')}>{verifyingEmail ? 'Verify and connect' : 'Send verification code'}</Button>{/if}
-        {#if !selected.identity && !selected.uiView && !selected.hostedObject && !selected.emailInput && !selected.oauthProvider}<Button disabled={!!error || (selected.urlInput && !url.trim())} onclick={() => connect()}>Allow connection</Button>{/if}
+        {#if !selected.paymentAcceptor && !selected.identity && !selected.uiView && !selected.hostedObject && !selected.emailInput && !selected.oauthProvider}<Button disabled={!!error || (selected.urlInput && !url.trim())} onclick={() => connect()}>Allow connection</Button>{/if}
         <Button variant="secondary" disabled={!!error || verifyingEmail} onclick={() => { selected = undefined; }}>Back</Button>
       </div>
     {:else if !error}
@@ -199,14 +208,14 @@
           <li><button class="candidate" onclick={() => { selected = item; role = item.roles?.[0]?.key || 'all'; url = ''; }}>
             {#if item.identity}<Avatar src={item.iconSrc || ''} name={item.title} size={32} />{:else}<GrainIcon src={item.iconSrc || ''} />{/if}<span><strong>{item.title}</strong>{#if item.detail}<small>{item.detail}</small>{/if}</span>
           </button></li>
-        {:else}<li class="empty">No matching options.</li>{/each}
+        {:else}{#if !hasLegacy || search}<li class="empty">No matching options.</li>{/if}{/each}
       </ul>
       <div><Button variant="secondary" onclick={() => { pasting = true; }}>Paste capability link</Button></div>
       {#if limited}<p class="hint">Showing the first 64 options.</p>{/if}
-      {#if hasLegacy}<p class="hint">Some account authorization options are available in the main shell.</p>{/if}
+      {#if hasLegacy}<p class="hint">Choose a saved payment card or add a new one in the main shell.</p>{/if}
     {/if}
     <div class="footer">
-      {#if legacy && hasLegacy}<Button variant="secondary" onclick={() => { completed = true; legacy?.(); }}>More options in main shell</Button>{/if}
+      {#if legacy && hasLegacy}<Button variant="secondary" onclick={() => { completed = true; legacy?.(); }}>Choose payment card in main shell</Button>{/if}
       <Button variant="secondary" onclick={() => done({canceled:true})}>Cancel request</Button>
     </div>
   </div>

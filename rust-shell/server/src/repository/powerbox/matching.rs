@@ -30,19 +30,6 @@ fn descriptor_matches(query: &[Tag], descriptor: &Document) -> bool {
             })
         })
 }
-// Frontend-reference query handlers registered by the shell, including the
-// optional payments module. A registry card must satisfy every tag in a clause.
-fn registry_clause(tags: &[Tag]) -> bool {
-    const TYPES: &[u64] = &[
-        payments_capnp::payment_source::Client::TYPE_ID,
-        payments_capnp::payment_acceptor::Client::TYPE_ID,
-    ];
-    !tags.is_empty()
-        && tags
-            .iter()
-            .all(|tag| tag.id.parse::<u64>().is_ok_and(|id| TYPES.contains(&id)))
-}
-
 pub(super) fn accepted(qualities: impl Iterator<Item = super::Quality>) -> bool {
     let mut matched = false;
     for quality in qualities {
@@ -59,7 +46,8 @@ pub(crate) struct GrainMatches {
     pub(crate) services: Vec<(super::ServiceChoice, Value)>,
     pub(crate) cards: Vec<(String, Value)>,
     pub(crate) email: Option<(super::EmailQuery, super::EmailChoices)>,
-    pub(crate) registry_query: Vec<String>,
+    pub(crate) payment_source: bool,
+    pub(crate) payment_acceptor: bool,
 }
 impl Repository {
     pub(crate) async fn powerbox_grains(
@@ -79,23 +67,19 @@ impl Repository {
             .flat_map(|c| c.tags.iter())
             .map(|t| t.id.as_str())
             .collect();
-        let views = accepted(
-            clauses
-                .iter()
-                .filter(|c| c.only(ui_view::Client::TYPE_ID))
-                .map(|c| c.quality),
-        );
+        let matches_service =
+            |id| accepted(clauses.iter().filter(|c| c.only(id)).map(|c| c.quality));
+        let views = matches_service(ui_view::Client::TYPE_ID);
         let mut result = GrainMatches {
             http: Vec::new(),
             services: Vec::new(),
             email: None,
             cards: Vec::new(),
-            registry_query: descriptors
-                .iter()
-                .zip(&clauses)
-                .filter(|(_, c)| registry_clause(&c.tags))
-                .map(|(d, _)| d.clone())
-                .collect(),
+            payment_source: self.billing_enabled
+                && matches_service(payments_capnp::payment_source::Client::TYPE_ID),
+            payment_acceptor: self.billing_enabled
+                && account.user.get_bool("isAdmin").unwrap_or(false)
+                && matches_service(payments_capnp::payment_acceptor::Client::TYPE_ID),
         };
         let mut tx = self
             .db

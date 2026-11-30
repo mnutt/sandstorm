@@ -300,7 +300,7 @@ impl Repository {
             .await?;
         self.recipient_grain_entry(&mut snapshot, grain, &account.account_id)
             .await?;
-        let storage_owner = if self.referrals_enabled
+        let storage_owner = if self.billing_enabled
             || truth(
                 self.policy_setting(&mut snapshot, "quotaEnabled")
                     .await?

@@ -64,9 +64,7 @@ impl Drop for PendingOAuth {
     }
 }
 struct HostedProvider {
-    grain_id: String,
     session: String,
-    attached: tokio::sync::OnceCell<()>,
 }
 
 pub(crate) struct Request {
@@ -90,73 +88,10 @@ pub(crate) struct Request {
     child: RequestSlot,
     http: HashMap<String, crate::repository::HttpChoice>,
     oauth: RefCell<Option<PendingOAuth>>,
-    registry_query: Vec<String>,
-    registry: tokio::sync::OnceCell<Value>,
+    payment_acceptor: bool,
     registry_started: Cell<bool>,
     cleaned: tokio::sync::OnceCell<()>,
 }
-fn match_registry(
-    descriptors: &[String],
-    state: &mut Value,
-) -> Result<(), crate::application_error::Error> {
-    use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::MatchQuality;
-    use std::collections::{BTreeMap, BTreeSet};
-    let invalid = || {
-        (
-            StatusCode::BAD_GATEWAY,
-            "Invalid service registry response.".into(),
-        )
-    };
-    let clauses = descriptors
-        .iter()
-        .map(|d| descriptor::query_clause(d).map_err(|_| invalid()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let rows = state["candidates"].as_array_mut().ok_or_else(invalid)?;
-    // A service must have the same registry ID for every tag of a matching clause.
-    let mut matches: BTreeMap<(String, usize), (BTreeSet<usize>, Value)> = BTreeMap::new();
-    for mut row in std::mem::take(rows) {
-        let m = row
-            .as_object_mut()
-            .and_then(|r| r.remove("match"))
-            .ok_or_else(invalid)?;
-        let id = m["id"].as_str().ok_or_else(invalid)?;
-        let clause = m["clause"].as_u64().ok_or_else(invalid)? as usize;
-        let tag = m["tag"].as_u64().ok_or_else(invalid)? as usize;
-        if clauses.get(clause).is_none_or(|c| tag >= c.tags.len()) {
-            return Err(invalid());
-        }
-        matches
-            .entry((id.into(), clause))
-            .or_insert_with(|| (BTreeSet::new(), row))
-            .0
-            .insert(tag);
-    }
-    let mut accepted = BTreeMap::new();
-    let mut excluded = BTreeSet::new();
-    for ((id, i), (tags, row)) in matches {
-        if tags.len() != clauses[i].tags.len() {
-            continue;
-        }
-        match clauses[i].quality {
-            MatchQuality::Unacceptable => {
-                excluded.insert(id);
-            }
-            MatchQuality::Preferred => {
-                accepted.insert(id, row);
-            }
-            MatchQuality::Acceptable => {
-                accepted.entry(id).or_insert(row);
-            }
-        }
-    }
-    rows.extend(
-        accepted
-            .into_iter()
-            .filter_map(|(id, row)| (!excluded.contains(&id)).then_some(row)),
-    );
-    Ok(())
-}
-
 pub(crate) fn nonce() -> capnp::Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes)
@@ -206,8 +141,7 @@ impl Request {
             child: Default::default(),
             http: Default::default(),
             oauth: Default::default(),
-            registry_query: Vec::new(),
-            registry: Default::default(),
+            payment_acceptor: false,
             registry_started: Default::default(),
             cleaned: Default::default(),
         };
@@ -218,22 +152,20 @@ impl Request {
         request.check_live()?;
         let session = request.grain.session();
         let Some(repo) = &session.repository else {
-            request.registry_query = request.descriptors.clone();
-            let state = request.registry_state().await?.clone();
+            request.registry_started.set(true);
+            let state = request
+                .call("begin", json!({"query":request.descriptors}))
+                .await?;
             return Ok((request, state));
         };
         let matches = repo
             .powerbox_grains(&session.token, &request.requesters, &request.descriptors)
             .await?;
-        request.registry_query = matches.registry_query;
-        let mut state = if request.registry_query.is_empty() {
-            json!({"status":"choices","candidates":[]})
-        } else {
-            request.registry_state().await?.clone()
-        };
-        let rows = state["candidates"]
-            .as_array_mut()
-            .ok_or((StatusCode::BAD_GATEWAY, "Invalid Powerbox choices".into()))?;
+        request.payment_acceptor = matches.payment_acceptor;
+        let mut rows = Vec::new();
+        if matches.payment_acceptor {
+            rows.push(json!({"key":"payment-acceptor","title":"Accept payments through the server’s Stripe account","paymentAcceptor":true}));
+        }
         for (i, (choice, mut card)) in matches.services.into_iter().enumerate() {
             let key = format!("service-{i}");
             card["key"] = json!(key);
@@ -270,30 +202,10 @@ impl Request {
             rows.push(card);
         }
         request.check_live()?;
-        Ok((request, state))
-    }
-
-    async fn registry_state(&self) -> Result<&Value, crate::application_error::Error> {
-        self.registry.get_or_try_init(|| async {
-            if let Some(parent) = &self.parent {
-                let parent = parent.upgrade().ok_or_else(closed)?;
-                Box::pin(parent.registry_state()).await?;
-                let provider = parent.provider.lock().await.clone();
-                if let Some(provider) = provider {
-                    provider.attached.get_or_try_init(|| async {
-                        let state = parent.call("select", json!({"mode":"attachHosted","grainId":provider.grain_id,"sessionId":provider.session})).await?;
-                        if state["status"] != "attached" { return Err((StatusCode::BAD_GATEWAY,"Provider session was not attached".into())); }
-                        Ok(())
-                    }).await?;
-                }
-            }
-            self.check_live()?;
-            self.registry_started.set(true);
-            let native=self.grain.session().repository.is_some();
-            let mut state=self.call("begin", json!({"query":self.registry_query,"servicesOnly":native})).await?;
-            if native { match_registry(&self.registry_query,&mut state)?; }
-            Ok(state)
-        }).await
+        Ok((
+            request,
+            json!({"status":"choices","candidates":rows,"legacy":matches.payment_source}),
+        ))
     }
 
     async fn select(
@@ -407,6 +319,17 @@ impl Request {
                     String::new(),
                 ))
             }
+            ("acceptPayments", _) if key == "payment-acceptor" && self.payment_acceptor => {
+                let settings = &data["invoice"];
+                Some(GrantChoice::Service(
+                    crate::repository::ServiceChoice::PaymentAcceptor {
+                        sender: text(settings, "sender").trim().into(),
+                        return_address: text(settings, "returnAddress").trim().into(),
+                        settings_url: text(settings, "settingsUrl").trim().into(),
+                    },
+                    String::new(),
+                ))
+            }
             ("identity" | "direct", _) if self.services.contains_key(key) => {
                 let choice = self.services[key].clone();
                 if matches!(choice, crate::repository::ServiceChoice::Identity { .. })
@@ -499,15 +422,7 @@ impl Request {
                     )
                 })?;
         }
-        if session.repository.is_some() && self.registry_query.is_empty() {
-            return Err((StatusCode::BAD_REQUEST, "Unknown Powerbox option.".into()));
-        }
-        let state = self.registry_state().await?;
-        if session.repository.is_some()
-            && !state["candidates"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| text(row, "key") == key))
-        {
+        if session.repository.is_some() {
             return Err((StatusCode::BAD_REQUEST, "Unknown Powerbox option.".into()));
         }
         let selected = self.call("select", data).await?;
@@ -591,9 +506,7 @@ impl Request {
             )
             .await?;
         *provider = Some(Rc::new(HostedProvider {
-            grain_id,
             session: view.lease.clone(),
-            attached: Default::default(),
         }));
         if let Err(closed) = self.check_live() {
             repo.close_provider(requester, &view.lease).await?;
@@ -730,6 +643,7 @@ pub(crate) fn write(v: &Value, mut out: api::powerbox_state::Builder<'_>) -> cap
                 item.set_identity(row["identity"].as_bool().unwrap_or(false));
                 item.set_ui_view(row["uiView"].as_bool().unwrap_or(false));
                 item.set_hosted_object(row["hostedObject"].as_bool().unwrap_or(false));
+                item.set_payment_acceptor(row["paymentAcceptor"].as_bool().unwrap_or(false));
                 item.set_url_input(row["urlInput"].as_bool().unwrap_or(false));
                 item.set_email_input(row["emailInput"].as_bool().unwrap_or(false));
                 item.set_oauth_provider(match row["oauthProvider"].as_str() {
@@ -779,7 +693,13 @@ impl powerbox_request::Server for Request {
         let selection = params.get()?.get_selection()?;
         let key = selection.get_key()?.to_str()?;
         use powerbox_selection::Which;
+        let mut data = json!({"key":key});
         let (mode, field, value) = match selection.which()? {
+            Which::AcceptPayments(settings) => {
+                let v = settings?;
+                data["invoice"] = json!({"sender":v.get_sender()?.to_str()?,"returnAddress":v.get_return_address()?.to_str()?,"settingsUrl":v.get_settings_url()?.to_str()?});
+                ("acceptPayments", "key", key)
+            }
             Which::Direct(()) => ("direct", "key", key),
             Which::Identity(v) => ("identity", "role", v?.to_str()?),
             Which::View(v) => ("view", "role", v?.to_str()?),
@@ -791,12 +711,12 @@ impl powerbox_request::Server for Request {
             Which::StartOAuth(()) => ("oauthStart", "key", key),
             Which::FinishOAuth(()) => ("oauthFinish", "key", key),
         };
-        let mut data = json!({"key":key,"mode":mode});
+        data["mode"] = json!(mode);
         data[field] = json!(value);
         match Request::select(&self, data).await {
             Ok(value)
                 if value["status"] == "complete"
-                    && (matches!(mode, "view" | "webkey")
+                    && (matches!(mode, "view" | "webkey" | "acceptPayments")
                         || self.services.contains_key(key)
                         || self.http.contains_key(key)
                         || self.email_addresses.contains_key(key)
@@ -893,45 +813,5 @@ impl Drop for Request {
                 let _ = cleanup.await;
             });
         }
-    }
-}
-
-#[cfg(test)]
-mod registry_tests {
-    use super::*;
-    use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::{self, MatchQuality};
-    use base64::{engine::general_purpose::STANDARD, Engine};
-
-    fn clause(ids: &[u64], quality: MatchQuality) -> String {
-        let mut message = capnp::message::Builder::new_default();
-        let mut root = message.init_root::<powerbox_descriptor::Builder>();
-        root.set_quality(quality);
-        let mut tags = root.init_tags(ids.len() as u32);
-        for (i, id) in ids.iter().enumerate() {
-            tags.reborrow().get(i as u32).set_id(*id);
-        }
-        let mut bytes = Vec::new();
-        capnp::serialize_packed::write_message(&mut bytes, &message).unwrap();
-        STANDARD.encode(bytes)
-    }
-    #[test]
-    fn registry_requires_every_tag_and_excludes_across_alternatives() {
-        let queries = [
-            clause(&[3], MatchQuality::Unacceptable),
-            clause(&[1, 2], MatchQuality::Acceptable),
-            clause(&[4], MatchQuality::Preferred),
-        ];
-        let rows = [
-            ("omit", 0, 0),
-            ("omit", 1, 0),
-            ("omit", 1, 1),
-            ("partial", 1, 0),
-            ("both", 1, 0),
-            ("both", 1, 1),
-            ("both", 2, 0),
-        ];
-        let mut state = json!({"candidates":rows.into_iter().enumerate().map(|(key,(id,clause,tag))|json!({"key":key.to_string(),"match":{"id":id,"clause":clause,"tag":tag}})).collect::<Vec<_>>()});
-        match_registry(&queries, &mut state).unwrap();
-        assert_eq!(state, json!({"candidates":[{"key":"6"}]}));
     }
 }

@@ -2933,7 +2933,7 @@ private:
       KJ_SYSCALL(setenv("RUST_SHELL_ALLOW_DEV_ACCOUNTS",
           config.allowDevAccounts ? "true" : "false", true));
       // Same referral flag as Meteor.settings.public.quotaEnabled.
-      KJ_SYSCALL(setenv("RUST_SHELL_REFERRALS_ENABLED",
+      KJ_SYSCALL(setenv("RUST_SHELL_BILLING_ENABLED",
           config.stripePublicKey != nullptr ? "true" : "false", true));
       KJ_SYSCALL(setenv("RUST_SHELL_BACKUP_DIR", "/var/sandstorm/backups", true));
       KJ_SYSCALL(setenv("RUST_SHELL_ASSETS", "/rust-shell/dist", true));

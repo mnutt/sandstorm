@@ -277,7 +277,7 @@ impl Repository {
                         account.insert("hasCompletedSignup", true);
                     }
                 }
-                if self.referrals_enabled {
+                if self.billing_enabled {
                     let mut random = [0u8; 8];
                     getrandom::fill(&mut random).map_err(|_| Error::Unavailable)?;
                     account.insert(
@@ -339,7 +339,7 @@ impl Repository {
             .map_err(storage_error("login.quota"))?;
         Ok(quota.as_ref().is_some_and(|q| truth(q.get("value")))
             && !truth(account.get("isAdmin"))
-            && (self.referrals_enabled
+            && (self.billing_enabled
                 || truth(self.policy_setting(tx, "quotaEnabled").await?.as_ref()))
             && truth(self.policy_setting(tx, "quotaLdapEnabled").await?.as_ref()))
     }
