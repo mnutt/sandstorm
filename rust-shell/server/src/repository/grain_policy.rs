@@ -87,7 +87,7 @@ impl Repository {
         self.quotas_configured(tx).await
     }
 
-    async fn quotas_configured(&self, tx: &mut ClientSession) -> Result<bool, Error> {
+    pub(super) async fn quotas_configured(&self, tx: &mut ClientSession) -> Result<bool, Error> {
         Ok(self.billing_enabled || truth(self.policy_setting(tx, "quotaEnabled").await?.as_ref()))
     }
     /// Check invitation before asking the external directory about this user.

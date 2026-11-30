@@ -44,6 +44,18 @@ impl wake_lock_registrar::Server for WakeLocks {
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
+    async fn report_grain_size(
+        self: Rc<Self>,
+        params: tls_key_source::ReportGrainSizeParams,
+        _: tls_key_source::ReportGrainSizeResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        self.0
+            .report_grain_size(p.get_grain_id()?.to_str()?, p.get_bytes())
+            .await
+            .map_err(|_| capnp::Error::failed("Could not record grain size".into()))
+    }
+
     async fn wake_locks(
         self: Rc<Self>,
         params: tls_key_source::WakeLocksParams,
