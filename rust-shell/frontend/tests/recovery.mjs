@@ -1526,8 +1526,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   const iframe = page.locator('.frame-stage iframe');
   await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
   if (process.env.RUST_RECOVERY_CASE === 'cold-owner-open') {
-    // Scheduling still uses the Meteor core. Check the durable result of the
-    // first legacy call on a grain opened through the native core.
+    // Check the durable result of scheduling from a warm grain.
     await page.frameLocator('.frame-stage iframe').locator('#do-schedule-oneshot').click();
     await expect.poll(() => mongoValue(directory,
       `db.scheduledJobs.countDocuments({grainId:${JSON.stringify(grainId)}, "name.defaultText":"oneshot"})`)).toBe(1);
@@ -1565,6 +1564,10 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
     assert.ok(frame);
     assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
+    await frame.evaluate(() => postScheduledJob({period:'hourly', shouldCancel:true, refStr:'native-schedule'}));
+    const scheduled = await mongoValue(directory,
+      `db.scheduledJobs.findOne({grainId:${JSON.stringify(grainId)}, "name.defaultText":"native-schedule"}, {_id:1, period:1})`);
+    assert.equal(scheduled.period, 'hourly');
     // Change allocated disk blocks under the running supervisor while Meteor is paused.
     const readSize = () => mongoValue(directory, `Number(db.grains.findOne({_id:${JSON.stringify(grainId)}}).size)`);
     const before = await readSize();
@@ -1748,6 +1751,17 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     }
   } finally {
     process.kill(meteor, 'SIGCONT');
+  }
+  const worker = await page.context().newPage();
+  try {
+    await worker.goto(mainOrigin);
+    await worker.waitForFunction(() => globalThis.Meteor?.status?.().connected);
+    await worker.evaluate(() => Meteor.callAsync('runDueJobsAt', Date.now() + 3600000));
+    assert.equal(await mongoValue(directory,
+      `db.scheduledJobs.countDocuments({grainId:${JSON.stringify(grainId)}, "name.defaultText":"native-schedule"})`), 0);
+    assert.match(await readFile(join(directory,'var/sandstorm/grains',grainId,'log'),'utf8'), /Running job native-schedule/);
+  } finally {
+    await worker.close();
   }
   const guest = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   try {
