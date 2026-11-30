@@ -399,6 +399,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     )
     .await
     .unwrap();
+    exercise_grain_size(&guest_repo).await;
     let settings = collection("settings");
     settings
         .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
@@ -2967,6 +2968,88 @@ async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
         .contains_key("trashed"));
     users
         .update_one(doc! {"_id":"alice"}, doc! {"$unset":{"suspended":""}})
+        .await
+        .unwrap();
+}
+
+async fn exercise_grain_size(repo: &Repository) {
+    let grains = repo.db.collection::<Document>("grains");
+    let users = repo.db.collection::<Document>("users");
+    let settings = repo.db.collection::<Document>("settings");
+    let owner = "size-report-owner";
+    let grain = "size-report-grain";
+    users
+        .insert_one(doc! {"_id":owner,"storageUsage":100,"isAdmin":true})
+        .await
+        .unwrap();
+    grains
+        .insert_one(doc! {"_id":grain,"userId":owner,"size":2.0})
+        .await
+        .unwrap();
+    repo.report_grain_size(grain, 5).await.unwrap();
+    assert!(grains
+        .find_one(doc! {"_id":grain,"size":5})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(users
+        .find_one(doc! {"_id":owner,"storageUsage":100})
+        .await
+        .unwrap()
+        .is_some());
+    settings
+        .insert_one(doc! {"_id":"quotaEnabled","value":true})
+        .await
+        .unwrap();
+
+    grains
+        .update_one(doc! {"_id":grain}, doc! {"$unset":{"size":1}})
+        .await
+        .unwrap();
+    repo.report_grain_size(grain, 20).await.unwrap();
+    assert!(users
+        .find_one(doc! {"_id":owner,"storageUsage":100})
+        .await
+        .unwrap()
+        .is_some());
+
+    // A historical double baseline and concurrent absolute measurements must telescope.
+    grains
+        .update_one(doc! {"_id":grain}, doc! {"$set":{"size":20.0}})
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        repo.report_grain_size(grain, 40),
+        repo.report_grain_size(grain, 60)
+    );
+    a.unwrap();
+    b.unwrap();
+    repo.report_grain_size(grain, 10).await.unwrap();
+    repo.report_grain_size(grain, 10).await.unwrap();
+    assert!(users
+        .find_one(doc! {"_id":owner,"storageUsage":90})
+        .await
+        .unwrap()
+        .is_some());
+
+    users
+        .update_one(doc! {"_id":owner}, doc! {"$set":{"storageUsage":"invalid"}})
+        .await
+        .unwrap();
+    assert!(repo.report_grain_size(grain, 80).await.is_err());
+    assert!(grains
+        .find_one(doc! {"_id":grain,"size":10})
+        .await
+        .unwrap()
+        .is_some());
+    grains.delete_one(doc! {"_id":grain}).await.unwrap();
+    assert!(matches!(
+        repo.report_grain_size(grain, 100).await,
+        Err(Error::GrainUnavailable)
+    ));
+    users.delete_one(doc! {"_id":owner}).await.unwrap();
+    settings
+        .delete_one(doc! {"_id":"quotaEnabled"})
         .await
         .unwrap();
 }

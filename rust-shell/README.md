@@ -1177,6 +1177,10 @@ operation is removed.
 development; bundled installs explicitly set it false, matching their generated
 Meteor settings. The existing referrals flag also implies quota enforcement,
 matching `public.quotaEnabled`. Mongo `quotaEnabled` covers non-billing installs.
+The supervisor reports allocated disk bytes through its grain-bound core. Rust
+records the grain size and applies its change to the owner's storage usage in
+one transaction when quotas are enabled. The first measurement for an older
+grain without a recorded size establishes its baseline.
 
 The shared backend validates backup/restore path IDs, removes partial grain directories on extraction
 failure, and waits for the extractor to exit successfully before returning

@@ -24,6 +24,7 @@ pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 mod grain_deletion;
 mod grain_management;
 mod grain_policy;
+mod grain_storage;
 mod grain_sessions;
 mod shared_links;
 pub use shared_links::SharedRenewal;

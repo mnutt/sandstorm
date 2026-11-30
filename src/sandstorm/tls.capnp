@@ -23,6 +23,8 @@ interface TlsKeySource {
 
   wakeLocks @6 (grainId :Text) -> (registrar :import "supervisor.capnp".WakeLockRegistrar);
 
+  reportGrainSize @7 (grainId :Text, bytes :UInt64);
+
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.
   # Empty key means explicitly removed keys. Database errors fail the call, and

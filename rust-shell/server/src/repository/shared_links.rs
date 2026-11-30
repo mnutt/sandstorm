@@ -743,17 +743,6 @@ impl Repository {
         }
     }
 
-    pub async fn record_storage_usage(&self, owner: &str, bytes: u64) -> Result<(), Error> {
-        let size = i64::try_from(bytes)
-            .map_err(|_| Error::Invalid("Storage usage exceeds the database integer range."))?;
-        self.db
-            .collection::<Document>("users")
-            .update_one(doc! {"_id":owner}, doc! {"$set":{"storageUsage":size}})
-            .await
-            .map_err(storage_error("shared_links.storage_usage"))?;
-        Ok(())
-    }
-
     pub async fn issue_shared_session(
         &self,
         webkey: &str,

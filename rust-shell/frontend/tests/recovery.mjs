@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createRequire} from 'node:module';
-import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, writeFile} from 'node:fs/promises';
+import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, unlink, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {randomBytes, createCipheriv, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
@@ -1558,6 +1558,19 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
     assert.ok(frame);
     assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
+    // Change allocated disk blocks under the running supervisor while Meteor is paused.
+    const readSize = () => mongoValue(directory, `Number(db.grains.findOne({_id:${JSON.stringify(grainId)}}).size)`);
+    const before = await readSize();
+    const probe = join(directory,'var/sandstorm/grains',grainId,'sandbox','size-probe');
+    await writeFile(probe, randomBytes(256 * 1024), {flag:'wx'});
+    let grown;
+    try {
+      await expect.poll(readSize).toBeGreaterThan(before + 128 * 1024);
+      grown = await readSize();
+    } finally {
+      await unlink(probe);
+    }
+    await expect.poll(readSize).toBeLessThan(grown - 128 * 1024);
     const publicUrls = await frame.evaluate(() => Promise.all(Array.from({length:4},async () => (await doGet('/publicId')).responseText)));
     assert.equal(new Set(publicUrls).size,1);
     const publicId = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).publicId`);
