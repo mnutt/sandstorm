@@ -179,6 +179,7 @@ impl Repository {
         snapshot: &mut mongodb::ClientSession,
         id: &str,
     ) -> Result<Document, Error> {
+        super::observation::network_read("apiTokens", id);
         self.db
             .collection::<Document>("apiTokens")
             .find_one(doc! {"_id":id})
@@ -199,6 +200,9 @@ impl Repository {
         admins: HashSet<String>,
     ) -> Result<(), Error> {
         if !admins.is_empty() {
+            for id in &admins {
+                super::observation::network_read("users", id);
+            }
             let required = admins.len() as u64;
             let count = self
                 .db
@@ -242,6 +246,7 @@ impl Repository {
             if !visiting.insert(id.clone()) {
                 return Err(Error::SharedLinkUnavailable);
             }
+            super::observation::network_read("apiTokens", &id);
             // Validity applies to every capability type. Read only the fields
             // that can revoke it, without loading its payload or owner.
             let token = self.db.collection::<Document>("apiTokens")

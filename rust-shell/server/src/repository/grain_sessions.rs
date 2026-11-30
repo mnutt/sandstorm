@@ -211,6 +211,7 @@ impl Repository {
         grain: &str,
         account: &str,
     ) -> Result<Document, Error> {
+        super::observation::network_read("apiTokens", "*");
         let tokens = self.db.collection::<Document>("apiTokens");
         let mine =
             doc! {"grainId":grain,"owner.user.accountId":account,"objectId":{"$exists":false}};
@@ -550,6 +551,11 @@ impl Repository {
             None
         } else {
             let actor = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
+            super::observation::network_read("users", actor);
+            super::observation::network_read(
+                "rustShellLinkedSessions",
+                row.get_str(field).map_err(|_| Error::Unauthorized)?,
+            );
             let link = self
             .db
             .collection::<Document>("rustShellLinkedSessions")
@@ -573,6 +579,7 @@ impl Repository {
         let grain_id = row
             .get_str("grainId")
             .map_err(|_| Error::GrainUnavailable)?;
+        super::observation::network_read("grains", grain_id);
         let mut filter =
             doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$exists":false}};
         let principal = if shared {

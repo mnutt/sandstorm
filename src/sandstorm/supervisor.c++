@@ -1548,6 +1548,23 @@ public:
     }
   }
 
+  capnp::Capability::Client exportInternal(capnp::Capability::Client internal) override {
+    // Repeated exports of the same app callback must retain capability identity
+    // (e.g. a UDP return port). Each policy owns a separate, non-owning cache.
+    auto inner = capnp::ClientHook::from(kj::mv(internal));
+    auto key = inner.get();
+    auto found = exports.find(key);
+    if (found != exports.end()) return capnp::Capability::Client(found->second->addRef());
+
+    // The membrane owns this reference until it is destroyed or revoked. Keep
+    // the policy alive through cleanup, but never keep the membrane alive here.
+    auto cleanup = kj::defer([self = kj::addRef(*this), key]() mutable { self->exports.erase(key); });
+    auto wrapped = capnp::ClientHook::from(MembranePolicy::exportInternal(
+        capnp::Capability::Client(inner.attach(kj::mv(cleanup)))));
+    exports.emplace(key, wrapped.get());
+    return capnp::Capability::Client(kj::mv(wrapped));
+  }
+
   capnp::Capability::Client importInternal(capnp::Capability::Client internal,
       capnp::MembranePolicy& exportPolicy, capnp::MembranePolicy& importPolicy) override {
     // If a capability originally from this app is returned to it, we drop all membrane
@@ -1630,6 +1647,7 @@ private:
     kj::Own<RequirementsMembranePolicy> parent;
   };
 
+  std::unordered_map<capnp::ClientHook*, capnp::ClientHook*> exports;
   kj::Maybe<ChildInfo> childInfo;
 
   kj::Promise<void> mergeRevoked(kj::Promise<void>&& promise) {

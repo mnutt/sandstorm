@@ -12,6 +12,8 @@ interface TlsKeySource {
   restoreNetwork @2 (grainId :Text, token :Data) -> (cap :Capability);
   # Private backend entry point. The supervisor supplies the owner grain.
 
+  dropNetwork @3 (grainId :Text, token :Data);
+
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.
   # Empty key means explicitly removed keys. Database errors fail the call, and

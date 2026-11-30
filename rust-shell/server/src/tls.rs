@@ -27,6 +27,21 @@ impl tls_key_source::Server for Source {
         );
         Ok(())
     }
+    async fn drop_network(
+        self: Rc<Self>,
+        params: tls_key_source::DropNetworkParams,
+        _: tls_key_source::DropNetworkResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        self.0
+            .drop_network(
+                p.get_grain_id()?.to_str()?,
+                std::str::from_utf8(p.get_token()?)
+                    .map_err(|_| capnp::Error::failed("Invalid network token".into()))?,
+            )
+            .await
+            .map_err(|_| capnp::Error::failed("Could not drop network grant".into()))
+    }
     async fn app_router(
         self: Rc<Self>,
         params: tls_key_source::AppRouterParams,

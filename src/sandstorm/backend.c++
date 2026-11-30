@@ -75,9 +75,16 @@ public:
   DispatchCallResult dispatchCall(uint64_t interfaceId, uint16_t methodId,
       capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) override {
     auto params = context.getParams();
-    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 0) {
-      auto token = params.getAs<SandstormCore::RestoreParams>().getToken();
+    if (interfaceId == capnp::typeId<SandstormCore>() && (methodId == 0 || methodId == 3)) {
+      auto token = methodId == 0 ? params.getAs<SandstormCore::RestoreParams>().getToken()
+                                 : params.getAs<SandstormCore::DropParams>().getToken();
       if (token.size() == 48 && memcmp(token.begin() + 43, "IpNet", 5) == 0) {
+        if (methodId == 3) {
+          auto req = backend.networkSource().dropNetworkRequest();
+          req.setGrainId(grainId);
+          req.setToken(token);
+          return {req.send().ignoreResult(), false};
+        }
         auto req = backend.networkSource().restoreNetworkRequest();
         req.setGrainId(grainId);
         req.setToken(token);

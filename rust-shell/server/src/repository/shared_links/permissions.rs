@@ -118,6 +118,7 @@ impl ProofAttempt<'_> {
         principal: Principal,
         bits: HashSet<usize>,
     ) -> Result<bool, Error> {
+        super::super::observation::network_read("grains", grain_id);
         let grain = self.repo
             .db
             .collection::<Document>("grains")
@@ -292,6 +293,7 @@ impl ProofAttempt<'_> {
     ) -> Result<bool, Error> {
         // Walk backwards from the recipient. Each (account, permission) needs
         // expanding only once. Basic access also needs a path for an empty mask.
+        super::super::observation::network_read("apiTokens", "*");
         let basic_access = bits.is_empty();
         let mut pending = vec![(account, bits.clone())];
         let mut visited = HashMap::<String, HashSet<usize>>::new();
