@@ -87,7 +87,7 @@ use tokio::sync::watch;
 pub struct Repository {
     db: Database,
     main_url: reqwest::Url,
-    referrals_enabled: bool,
+    billing_enabled: bool,
     allow_uninvited: bool,
     static_prefix: String,
     wildcard: String,
@@ -196,7 +196,7 @@ impl Repository {
         uri: &str,
         main_url: &str,
         wildcard: &str,
-        referrals_enabled: bool,
+        billing_enabled: bool,
         allow_uninvited: bool,
     ) -> Result<Arc<Self>, Error> {
         let mut options = mongodb::options::ClientOptions::parse(uri)
@@ -221,7 +221,7 @@ impl Repository {
         let repo = Arc::new(Self {
             db: client.database(&db_name),
             main_url,
-            referrals_enabled,
+            billing_enabled,
             allow_uninvited,
             static_prefix,
             wildcard: wildcard.to_owned(),

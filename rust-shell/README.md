@@ -774,9 +774,7 @@ verified email/network capability, enter an HTTP(S) URL, or paste a local API
 capability link. New email verification and GitHub/Google OAuth authorization are also native. Provider
 iframes can request nested native Powerbox choosers.
 Each child is bound to its provider session, not the outer requesting grain;
-closing a parent closes its children. Unsupported shell
-options (notably the optional Blackrock payment-provider cards) retain **More options
-in main shell** only when the returned choices actually need it. Disabled OAuth
+closing a parent closes its children. Payment source requests on billing-enabled servers offer **Choose payment card in main shell** to select or add a card. Disabled OAuth
 and email providers explain the required administrator configuration natively.
 
 Identity requests show contact avatars and grant access to the requesting grain
@@ -807,14 +805,16 @@ per matching grain, combining UiView and hosted choices. The browser chooses a k
 its request capability. Rust offers IP network and interface cards only to
 administrators. It rechecks administrator status when issuing the grant and
 records the granting account in a persistent `userIsAdmin` requirement.
-Outbound grants carry the selected plain or TLS mode. The optional payment
-interfaces still use the Meteor frontend-reference registry.
+Outbound grants carry the selected plain or TLS mode. With Stripe billing enabled,
+administrators can grant a payment acceptor with invoice settings in the Rust
+chooser. Payment source requests offer a handoff to the main shell for saved
+cards and checkout. Discovery uses the local billing flag and descriptor, without
+querying Stripe or Meteor. Payment capabilities still use the Meteor drivers.
 
 For a hosted choice Rust issues a provider lease in a transaction that checks
 access to the selected grain and every requesting session in the chain. Once
 the choices are displayed, Rust resolves the selected key and returns the
-provider iframe URL directly. Nested grain choosers also open directly in Rust. A nested request
-that needs a registry operation attaches its provider session on demand. A direct UiView choice creates a grant without opening an iframe or
+provider iframe URL directly. Nested grain choosers also open directly in Rust. A direct UiView choice creates a grant without opening an iframe or
 allocating a provider lease. Each hosted provider has its own session ID and
 grain permissions under the same login. Rust starts it
 with `UiView.newRequestSession` and the descriptors from the requesting app. The trusted shell polls Rust once a second. Waiting polls use a Mongo snapshot;

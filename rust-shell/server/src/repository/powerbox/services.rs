@@ -16,6 +16,11 @@ use serde_json::{json, Value};
 #[derive(Clone)]
 pub(crate) enum ServiceChoice {
     Network(super::network::NetworkChoice),
+    PaymentAcceptor {
+        sender: String,
+        return_address: String,
+        settings_url: String,
+    },
     Verifier(Option<String>),
     Http {
         url: String,
@@ -395,6 +400,45 @@ impl Repository {
             .await?;
         let tokens = self.db.collection::<Document>("apiTokens");
         let (reference, requirements, descriptor) = match choice {
+            ServiceChoice::PaymentAcceptor {
+                sender,
+                return_address,
+                settings_url,
+            } => {
+                if !self.billing_enabled || !account.user.get_bool("isAdmin").unwrap_or(false) {
+                    return Err(Error::Forbidden);
+                }
+                // The sender is also used in the invoice email headers.
+                if sender.is_empty()
+                    || sender.chars().any(char::is_control)
+                    || !crate::mail::valid_email(return_address)
+                {
+                    return Err(Error::Invalid(
+                        "Enter a sender name and a valid invoice return address.",
+                    ));
+                }
+                if !settings_url.is_empty()
+                    && !reqwest::Url::parse(settings_url).is_ok_and(|u| {
+                        matches!(u.scheme(), "http" | "https")
+                            && u.has_host()
+                            && u.username().is_empty()
+                            && u.password().is_none()
+                    })
+                    || settings_url.chars().any(char::is_control)
+                {
+                    return Err(Error::Invalid(
+                        "Enter an HTTP or HTTPS invoice settings URL.",
+                    ));
+                }
+                (
+                    doc! {"stripePaymentAcceptor":{"acceptorTitle":sender,"returnAddress":return_address,"settingsUrl":settings_url}},
+                    vec![doc! {"userIsAdmin":&account.account_id}],
+                    descriptor(
+                        crate::sandstorm_capnp::payments_capnp::payment_acceptor::Client::TYPE_ID,
+                        |_| {},
+                    )?,
+                )
+            }
             ServiceChoice::Network(network) => {
                 if !account.user.get_bool("isAdmin").unwrap_or(false) {
                     return Err(Error::Forbidden);

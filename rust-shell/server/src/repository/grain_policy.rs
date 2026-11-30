@@ -87,10 +87,7 @@ impl Repository {
     }
 
     async fn quotas_configured(&self, tx: &mut ClientSession) -> Result<bool, Error> {
-        Ok(
-            self.referrals_enabled
-                || truth(self.policy_setting(tx, "quotaEnabled").await?.as_ref()),
-        )
+        Ok(self.billing_enabled || truth(self.policy_setting(tx, "quotaEnabled").await?.as_ref()))
     }
     /// Check invitation before asking the external directory about this user.
     pub async fn restore_needs_ldap_refresh(&self, token: &str) -> Result<bool, Error> {

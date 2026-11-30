@@ -264,21 +264,7 @@ async function matchingHostedGrains(db, userId, queryDescriptor) {
     }))).map(grain => grain._id);
 }
 
-// Rust combines options across tags and clauses. The registry only discovers
-// driver-specific choices and retains their private configuration for selection.
-export async function queryServiceTags(db, registry, userId, descriptors) {
-  const clauses = await Promise.all(descriptors.map(async (packed, clause) => {
-    const descriptor = Capnp.parse(Powerbox.PowerboxDescriptor, Buffer.from(packed, "base64"), { packed: true });
-    const tags = await Promise.all((descriptor.tags || []).map(async (tag, index) => {
-      const options = await registry.query(db, userId, tag);
-      return options.map(option => ({ ...option, match: { clause, tag: index, id: option._id } }));
-    }));
-    return tags.flat();
-  }));
-  return clauses.flat();
-}
-
-export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList, servicesOnly = false) {
+export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList) {
   check(descriptorList, [String]);
 
   if (descriptorList.length > 0) {
@@ -299,9 +285,7 @@ export async function queryPowerboxOptions(db, frontendRefRegistry, userId, desc
     // Expand each tag into a match map.
       const tagMatches = await Promise.all(queryDescriptor.tags.map(async tag => {
         const result = {};
-        const options = servicesOnly && tag.id === Grain.UiView.typeId
-            ? []
-            : await frontendRefRegistry.query(db, userId, tag);
+        const options = await frontendRefRegistry.query(db, userId, tag);
         options.forEach(option => {
           result[option._id] = new PowerboxOption(option);
         });
@@ -326,8 +310,7 @@ export async function queryPowerboxOptions(db, frontendRefRegistry, userId, desc
       return a;
     });
 
-      const hosted = servicesOnly ? [] :
-          await matchingHostedGrains(db, userId, queryDescriptor);
+      const hosted = await matchingHostedGrains(db, userId, queryDescriptor);
       for (const id of hosted) {
         const option = grainOption(id, "hostedObject");
         if (matches[option._id]) matches[option._id].union(option);

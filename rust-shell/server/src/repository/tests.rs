@@ -5279,7 +5279,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
     let permitted = Repository {
         db: repo.db.clone(),
         main_url: repo.main_url.clone(),
-        referrals_enabled: repo.referrals_enabled,
+        billing_enabled: repo.billing_enabled,
         allow_uninvited: true,
         static_prefix: repo.static_prefix.clone(),
         wildcard: repo.wildcard.clone(),
@@ -6469,7 +6469,7 @@ async fn check_powerbox_email_choices(repo: &Repository, login: &str, lease: &st
         .powerbox_grains(login, &chain, &descriptors)
         .await
         .unwrap();
-    assert!(choices.registry_query.is_empty());
+    assert!(!choices.payment_source && !choices.payment_acceptor);
     let (query, choices) = choices.email.unwrap();
     assert!(!choices.add);
     assert_eq!(
@@ -6567,7 +6567,7 @@ async fn check_identity_choices(repo: &Repository, login: &str, lease: &str) {
         .powerbox_grains(login, &chain, &descriptors)
         .await
         .unwrap();
-    assert!(choices.registry_query.is_empty());
+    assert!(!choices.payment_source && !choices.payment_acceptor);
     let (choice, card) = choices
         .services
         .into_iter()
@@ -6640,7 +6640,7 @@ async fn check_network_choices(repo: &Repository, login: &str, lease: &str) {
         .unwrap()
         .unwrap();
     let choices = Box::pin(discover()).await.unwrap();
-    assert!(choices.registry_query.is_empty());
+    assert!(!choices.payment_source && !choices.payment_acceptor);
     assert_eq!(choices.services.len(), modes.len());
     for (i, ((choice, _), expected)) in choices.services.iter().zip(&descriptors).enumerate() {
         let token = format!("network-choice-{i}");
@@ -6671,7 +6671,25 @@ async fn check_network_choices(repo: &Repository, login: &str, lease: &str) {
         .await
         .unwrap();
     let hidden = Box::pin(discover()).await.unwrap();
-    assert!(hidden.services.is_empty() && hidden.registry_query.is_empty());
+    assert!(hidden.services.is_empty() && !hidden.payment_source && !hidden.payment_acceptor);
+    // Recheck an acceptor selected before admin privileges were removed.
+    let payment_query = [
+        "EAZQAQEAABEBF1EEAQH/Edm7KYfjYtUAAAA=".to_owned(),
+        "EAZQAQEAABEBF1EEAQH/cO0kcTUsafkAAAA=".to_owned(),
+    ];
+    let payments = Box::pin(repo.powerbox_grains(login, &chain, &payment_query))
+        .await
+        .unwrap();
+    assert!(payments.payment_source && !payments.payment_acceptor);
+    let acceptor = ServiceChoice::PaymentAcceptor {
+        sender: "Billing".into(),
+        return_address: "billing@example.test".into(),
+        settings_url: String::new(),
+    };
+    assert!(matches!(
+        Box::pin(repo.issue_service(login, &chain, &acceptor, "", "demoted-network-choice")).await,
+        Err(Error::Forbidden)
+    ));
     for (choice, _) in &choices.services {
         assert!(matches!(
             Box::pin(repo.issue_service(login, &chain, choice, "", "demoted-network-choice")).await,
@@ -7199,7 +7217,7 @@ async fn check_provider_leases(
         .powerbox_grains(login, std::slice::from_ref(&parent.lease), &descriptors)
         .await
         .unwrap();
-    assert!(matches.registry_query.is_empty());
+    assert!(!matches.payment_source && !matches.payment_acceptor);
     assert_eq!(matches.cards.len(), 1);
     assert_eq!(matches.cards[0].0, "owned");
     assert_eq!(matches.cards[0].1["hostedObject"], true);
