@@ -2508,9 +2508,12 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await identityCall('/hold-wake-lock', '');
     const directWake = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
     const directWakeId = createHash('sha256').update(directWake).digest('base64');
+    const originalId = await mongoValue(directory, `Number(db.apiTokens.findOne({_id:${JSON.stringify(directWakeId)}}).objectId.wakeLockNotification)`);
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(directWakeId)}}, {$set:{owner:{grain:{grainId:${JSON.stringify(grainId)}}}}})`);
     assert.ok((await postIdentity('/drop-grant', directWake)).ok());
     assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({_id:${JSON.stringify(directWakeId)}})`), 0);
+    // Give user dismissal the original proof: a skipped supervisor release would now call cancel.
+    await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(directWakeId)},grainId:${JSON.stringify(grainId)},owner:{frontend:null},objectId:{wakeLockNotification:${originalId}}})`);
     assert.equal(await dismiss(directWakeId), true);
     assert.equal(await identityCall('/wake-cancellations', ''), '3');
     await identityCall('/release-wake-lock', '');
@@ -2967,6 +2970,13 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   process.kill(rustPid, 'SIGSTOP');
   try {
     await expect.poll(async () => (await readFile(grainLog, 'utf8')).includes("Grain's backgrounding has been disabled")).toBe(true);
+    // Recreate the durable state after supervisor acknowledgement but before job deletion.
+    // The stopped shell cannot consume it until the replacement worker starts.
+    await mongo(directory, `
+      const notice = db.notifications.findOne({_id:${JSON.stringify(cleanupId)}});
+      const token = db.apiTokens.findOne({_id:notice._id});
+      db.rustShellWakeReleases.insertOne({_id:token._id,grain:notice.grainId,id:token.objectId.wakeLockNotification,token:notice.ongoing});
+    `);
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(cleanupId)}})`), 1);
   } finally {
     process.kill(rustPid, 'SIGKILL');
@@ -2974,6 +2984,8 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await expect.poll(async () => (await readFile(grainLog, 'utf8')).includes('Retrying wake-lock cleanup')).toBe(true);
   await expect.poll(() => mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(cleanupId)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(cleanupId)}})`),
     {timeout:30000, intervals:[250,500]}).toBe(0);
+  await expect.poll(() => mongoValue(directory, `db.rustShellWakeReleases.countDocuments({_id:${JSON.stringify(cleanupId)}})`),
+    {timeout:30000}).toBe(0);
   await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },secondId);
 
 }

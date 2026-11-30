@@ -3,9 +3,10 @@ use super::{
     presentation::{at, string, truth},
     Error, Repository,
 };
+use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct WakeLock {
     pub grain: String,
     pub id: u32,
@@ -39,6 +40,44 @@ fn wake_filter(grain: &str, token: &str) -> Document {
 }
 
 impl Repository {
+    pub(super) async fn queue_wake_release(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        wake: &WakeLock,
+    ) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("rustShellWakeReleases")
+            .update_one(
+                doc! {"_id":super::token_hash(&wake.token)},
+                doc! {"$setOnInsert":{
+                    "grain":&wake.grain,"id":i64::from(wake.id),"token":&wake.token
+                }},
+            )
+            .upsert(true)
+            .session(tx)
+            .await
+            .map_err(storage_error("wake.queue"))?;
+        Ok(())
+    }
+
+    pub(crate) async fn pending_wake_releases(&self) -> Result<Vec<WakeLock>, Error> {
+        self.db
+            .collection::<WakeLock>("rustShellWakeReleases")
+            .find(doc! {})
+            .await
+            .map_err(storage_error("wake.pending"))?
+            .try_collect()
+            .await
+            .map_err(storage_error("wake.pending"))
+    }
+
+    pub(crate) async fn finish_wake_release(&self, wake: &WakeLock) -> Result<(), Error> {
+        self.db.collection::<Document>("rustShellWakeReleases")
+            .delete_one(doc! {"_id":super::token_hash(&wake.token),"grain":&wake.grain,"id":i64::from(wake.id)})
+            .await.map_err(storage_error("wake.finish"))?;
+        Ok(())
+    }
+
     pub(crate) async fn publish_wake_lock(
         &self,
         grain: &str,
@@ -183,7 +222,7 @@ impl Repository {
             if string(&notice, "userId") != account.account_id {
                 return Err(Error::Forbidden);
             }
-            self.dismiss_notice(tx, key, &notice, None).await
+            self.dismiss_notice(tx, key, &notice, false).await
         }
         .await;
         write.finish(outcome).await
@@ -196,7 +235,6 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         key: &str,
         handle_id: &str,
-        finished: Option<&WakeLock>,
     ) -> Result<Option<WakeLock>, Error> {
         let notice = self
             .db
@@ -219,7 +257,7 @@ impl Repository {
         if sibling.is_some() {
             return Ok(None);
         }
-        self.dismiss_notice(tx, key, &notice, finished).await
+        self.dismiss_notice(tx, key, &notice, true).await
     }
 
     async fn dismiss_notice(
@@ -227,8 +265,9 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         key: &str,
         notice: &Document,
-        finished: Option<&WakeLock>,
+        release_handle: bool,
     ) -> Result<Option<WakeLock>, Error> {
+        let mut release = None;
         if truth(notice.get("ongoing")) {
             let token = notice
                 .get_str("ongoing")
@@ -239,16 +278,23 @@ impl Repository {
             let tokens = self.db.collection::<Document>("apiTokens");
             let filter = wake_filter(grain, token);
             if let Some(row) = tokens
-                .find_one(filter.clone())
-                .projection(doc! {"objectId.wakeLockNotification":1})
+                .find_one(doc! {"_id":super::token_hash(token)})
+                .projection(doc! {"grainId":1,"owner":1,"objectId.wakeLockNotification":1})
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("notifications.wake_lock"))?
             {
+                if row.get_str("grainId").ok() != Some(grain)
+                    || row.get_document("owner").ok()
+                        != Some(&doc! {"frontend":mongodb::bson::Bson::Null})
+                {
+                    return Err(Error::GrainUnavailable);
+                }
                 let wake = WakeLock::from_record(grain, token, &row)?;
-                if finished != Some(&wake) {
+                if !release_handle {
                     return Ok(Some(wake));
                 }
+                release = Some(wake);
                 tokens
                     .delete_one(filter)
                     .session(&mut *tx)
@@ -273,6 +319,6 @@ impl Repository {
             .session(tx)
             .await
             .map_err(storage_error("notifications.dismiss_notification"))?;
-        Ok(None)
+        Ok(release)
     }
 }

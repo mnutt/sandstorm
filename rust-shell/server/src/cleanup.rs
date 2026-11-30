@@ -29,6 +29,21 @@ impl From<crate::backend::Error> for Error {
         Self::Backend(error)
     }
 }
+pub async fn release_wake(
+    repo: &Repository,
+    backend: &Backend,
+    wake: &crate::repository::WakeLock,
+) -> Result<(), Error> {
+    // Replaying this RPC is safe: the supervisor matches both ID and token, and drops once.
+    backend
+        .connect()
+        .await?
+        .finish_wake_lock(&wake.grain, wake.id, &wake.token, false)
+        .await?;
+    repo.finish_wake_release(wake).await?;
+    Ok(())
+}
+
 pub async fn delete_grain(
     repo: &Repository,
     backend: &Backend,
@@ -56,6 +71,7 @@ async fn delete_backup(
 enum Job {
     Grain(String),
     Backup(String),
+    Wake(String),
     Package(String),
 }
 #[derive(Default)]
@@ -120,6 +136,21 @@ pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) 
             }
             Err(error) => {
                 eprintln!("Rust shell cleanup scan: {error}");
+                retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+        match repo.pending_wake_releases().await {
+            Ok(pending) => {
+                for wake in pending {
+                    let (repo, backend) = (repo.clone(), backend.clone());
+                    jobs.start(
+                        Job::Wake(crate::repository::token_hash(&wake.token)),
+                        async move { release_wake(&repo, &backend, &wake).await },
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!("Rust shell wake release scan: {error}");
                 retry = Some(Instant::now() + Duration::from_secs(5));
             }
         }

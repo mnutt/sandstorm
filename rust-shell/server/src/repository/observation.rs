@@ -225,6 +225,7 @@ impl Repository {
                         None | Some(
                             "rustShellBackups"
                                 | "rustShellPendingGrainDeletes"
+                                | "rustShellWakeReleases"
                                 | "packages"
                                 | "settings"
                                 | "rustShellMaintenance"

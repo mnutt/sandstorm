@@ -2643,38 +2643,60 @@ async fn exercise_interrupted_handle_drop(repo: &Repository) {
         .unwrap();
 
     assert!(repo
-        .drop_driver("other", "handle-token", None)
+        .drop_driver("other", "handle-token")
         .await
         .unwrap()
         .is_none());
-    let pending = repo
-        .drop_driver("holder", "handle-token", None)
-        .await
-        .unwrap()
-        .unwrap();
-    // Losing the supervisor reply leaves the same release available to retry.
-    assert_eq!(
-        repo.drop_driver("holder", "handle-token", None)
+    // A matching ID alone does not prove that this notice owns a wake token.
+    for replacement in [
+        doc! {"grainId":"wrong"},
+        doc! {"owner":{"grain":{"grainId":"holder"}}},
+        doc! {"objectId":{"appRef":"wrong kind"}},
+    ] {
+        let original = tokens
+            .find_one_and_update(doc! {"_id":&wake_id}, doc! {"$set":replacement})
             .await
-            .unwrap(),
-        Some(pending)
-    );
-    let wrong = WakeLock {
-        grain: "source".into(),
-        id: 6,
-        token: "wake-token".into(),
-    };
-    let pending = repo
-        .drop_driver("holder", "handle-token", Some(&wrong))
+            .unwrap()
+            .unwrap();
+        assert!(repo.drop_driver("holder", "handle-token").await.is_err());
+        assert!(notices
+            .find_one(doc! {"_id":"saved-handle"})
+            .await
+            .unwrap()
+            .is_some());
+        assert!(tokens
+            .find_one(doc! {"_id":&handle_id})
+            .await
+            .unwrap()
+            .is_some());
+        tokens
+            .replace_one(doc! {"_id":&wake_id}, original)
+            .await
+            .unwrap();
+    }
+    let release = repo
+        .drop_driver("holder", "handle-token")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(pending.id, 7);
+    assert_eq!(release.id, 7);
+    // Repeating the drop is harmless. The worker can recover without the handle.
     assert!(repo
-        .drop_driver("holder", "handle-token", Some(&pending))
+        .drop_driver("holder", "handle-token")
         .await
         .unwrap()
         .is_none());
+    assert!(repo
+        .pending_wake_releases()
+        .await
+        .unwrap()
+        .contains(&release));
+    repo.finish_wake_release(&release).await.unwrap();
+    assert!(!repo
+        .pending_wake_releases()
+        .await
+        .unwrap()
+        .contains(&release));
     assert_eq!(
         tokens
             .count_documents(doc! {"_id":{"$in":[handle_id,wake_id]}})
