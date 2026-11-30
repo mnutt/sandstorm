@@ -64,18 +64,11 @@ impl Repository {
                 requirements.push(condition);
             }
         }
-        self.save_powerbox_grant(template, owner).await
-    }
-    pub(crate) async fn save_powerbox_grant(
-        &self,
-        template: Document,
-        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
-    ) -> Result<String, Error> {
         self.save_grant(
             template,
             owner,
             GrantSource::Powerbox,
-            super::new_sturdy_ref()?,
+            super::new_driver_token()?,
         )
         .await
     }

@@ -112,34 +112,9 @@ impl Repository {
             let provider = if source == grain {
                 None
             } else {
-                let row = self
-                    .db
-                    .collection::<Document>("grains")
-                    .find_one(
-                        doc! {"_id":source,"trashed":{"$exists":false},"suspended":{"$ne":true}},
-                    )
-                    .projection(doc! {"appId":1,"packageId":1,"userId":1})
-                    .session(&mut tx)
-                    .await
-                    .map_err(storage_error("powerbox.provider_grain"))?
-                    .ok_or(Error::GrainUnavailable)?;
-                Some(self.grain_start(&mut tx, &row).await?)
+                Some(self.object_provider(&mut tx, source).await?)
             };
-            let row = self
-                .db
-                .collection::<Document>("apiTokens")
-                .find_one(doc! {"_id":root.get_str("_id").map_err(|_| Error::GrainUnavailable)?})
-                .projection(doc! {"objectId.appRef":1})
-                .session(&mut tx)
-                .await
-                .map_err(storage_error("powerbox.app_ref"))?
-                .ok_or(Error::GrainUnavailable)?;
-            let bytes = row
-                .get_document("objectId")
-                .ok()
-                .and_then(|o| o.get_binary_generic("appRef").ok())
-                .ok_or(Error::GrainUnavailable)?
-                .to_vec();
+            let bytes = self.app_reference(&mut tx, &root).await?;
             // App object IDs, like Identity roots, have no encrypted payload.
             leaf.remove("parentTokenKey");
             Claim::Supervisor {

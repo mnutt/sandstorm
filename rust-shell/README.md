@@ -857,7 +857,11 @@ credential or parent key with the newly issued sturdy ref. Grain-owned HTTP, IP,
 email verifier, and verified-email proof tokens use the `RsCap` suffix. Rust
 restores and drops them through the private backend RPC. A restored email
 verifier checks the tab, its verifier restriction, and both grant chains
-before disclosing the address. Re-saving a restored capability derives from
+before disclosing the address. When a grain restores a saved Powerbox app object,
+Rust validates the token chain and starts the provider supervisor if necessary.
+The supervisor restores the app’s object ID. A dedicated backend connection
+carries the capability and disconnects when the saved grant is revoked.
+Re-saving a restored capability derives from
 the presented token so revoking that token also revokes its descendants. Mutations are never replayed automatically. Public shared-grain
 capabilities do not expose Powerbox authority.
 

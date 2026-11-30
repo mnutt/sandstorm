@@ -206,26 +206,7 @@ impl session_context::Server for Services {
                     Some(provider) => self.backend.supervisor(provider)?,
                     None => self.supervisor.clone(),
                 };
-                let mut restore = supervisor.restore_request();
-                let mut input = bytes.as_slice();
-                let message =
-                    capnp::serialize::read_message(&mut input, crate::transport::options())?;
-                if !input.is_empty() {
-                    return Err(error("Invalid stored app reference"));
-                }
-                restore
-                    .get()
-                    .init_ref()
-                    .init_app_ref()
-                    .set_as::<any_pointer::Owned>(message.get_root::<any_pointer::Reader>()?)?;
-                restore
-                    .get()
-                    .set_claim_persistence(capnp_rpc::new_client(ClaimPersistence {
-                        repo: self.repo.clone(),
-                        template,
-                    }));
-                let restored = restore.send().promise.await?;
-                let cap = restored.get()?.get_cap().get_as_capability::<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client>()?;
+                let cap = restore_object(supervisor, &bytes, self.repo.clone(), template).await?;
                 let mut wrap = cap.add_requirements_request();
                 self.launch.write_powerbox_requirement(
                     &bits,
@@ -246,4 +227,31 @@ impl session_context::Server for Services {
         results.get().get_cap().set_as_capability(capability.hook);
         Ok(())
     }
+}
+
+pub(crate) async fn restore_object(
+    supervisor: crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
+    bytes: &[u8],
+    repo: std::sync::Arc<crate::repository::Repository>,
+    template: mongodb::bson::Document,
+) -> capnp::Result<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client> {
+    let mut restore = supervisor.restore_request();
+    let mut input = bytes;
+    let message = capnp::serialize::read_message(&mut input, crate::transport::options())?;
+    if !input.is_empty() {
+        return Err(error("Invalid stored app reference"));
+    }
+    restore
+        .get()
+        .init_ref()
+        .init_app_ref()
+        .set_as::<any_pointer::Owned>(message.get_root::<any_pointer::Reader>()?)?;
+    restore
+        .get()
+        .set_claim_persistence(capnp_rpc::new_client(ClaimPersistence { repo, template }));
+    let restored = restore.send().promise.await?;
+    restored
+        .get()?
+        .get_cap()
+        .get_as_capability::<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client>()
 }
