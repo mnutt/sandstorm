@@ -214,11 +214,7 @@ impl session_context::Server for Services {
             Claim::Network { kind, template } => {
                 super::network::client(self.repo.clone(), template, kind, Some(self.clone()))
             }
-            Claim::Http(grant) => {
-                let driver: crate::sandstorm_capnp::api_session_impl_capnp::persistent_api_session::Client =
-                    capnp_rpc::new_client(super::http::HttpSession::new(self.clone(),grant));
-                driver.client
-            }
+            Claim::Http(grant) => super::http::client(self.repo.clone(), Some(self.clone()), grant),
             Claim::Platform { snapshot } => {
                 let mut request = self.legacy.materialize_powerbox_driver_request();
                 request.get().set_request_token(token);

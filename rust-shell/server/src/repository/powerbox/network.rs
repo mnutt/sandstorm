@@ -34,20 +34,6 @@ pub(super) fn from_root(root: &Document) -> Result<Option<NetworkChoice>, Error>
 }
 
 impl Repository {
-    pub(crate) async fn drop_network(&self, grain: &str, token: &str) -> Result<(), Error> {
-        self.db
-            .collection::<Document>("apiTokens")
-            .delete_one(doc! {
-                "_id":token_hash(token),
-                "$expr":{"$and":[
-                    {"$eq":["$owner", {"grain":"$owner.grain"}]},
-                    {"$eq":["$owner.grain.grainId", {"$literal":grain}]}
-                ]}
-            })
-            .await
-            .map_err(storage_error("network.drop"))?;
-        Ok(())
-    }
     pub(crate) async fn network_deadline(&self, template: &Document) -> Result<i64, Error> {
         self.grant_deadline(&mut self.gateway_snapshot().await?, template)
             .await
@@ -67,41 +53,6 @@ impl Repository {
             super::super::app_services::GrantSource::Powerbox,
             secret,
         )
-        .await
-    }
-
-    pub(crate) async fn restore_network(
-        &self,
-        grain: &str,
-        token: &str,
-    ) -> Result<(NetworkChoice, Document), Error> {
-        let hash = token_hash(token);
-        writes::retry_aborted(|| async {
-            let mut tx = self
-                .db
-                .client()
-                .start_session()
-                .await
-                .map_err(storage_error("network.restore"))?;
-            tx.start_transaction()
-                .await
-                .map_err(storage_error("network.restore"))?;
-            let row = self.sharing_token(&mut tx, &hash).await?;
-            let owner = row.get_document("owner").map_err(|_| Error::Forbidden)?;
-            if owner.len() != 1 || string(owner, "grain.grainId") != grain || grain.is_empty() {
-                return Err(Error::Forbidden);
-            }
-            let mut first = Vec::new();
-            let root = self
-                .authorized_object_root(&mut tx, row, &mut first, |_| {})
-                .await?
-                .ok_or(Error::GrainUnavailable)?;
-            let kind = from_root(&root)?.ok_or(Error::GrainUnavailable)?;
-            self.consume_powerbox_first_uses(&mut tx, first).await?;
-            writes::commit_once_more_if_unknown(&mut tx).await?;
-            // Revalidate this saved token and its ancestors on future use and save.
-            Ok((kind, doc! {"parentToken":&hash,"requirements":[]}))
-        })
         .await
     }
 }

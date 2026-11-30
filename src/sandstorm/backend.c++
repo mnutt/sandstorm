@@ -78,14 +78,15 @@ public:
     if (interfaceId == capnp::typeId<SandstormCore>() && (methodId == 0 || methodId == 3)) {
       auto token = methodId == 0 ? params.getAs<SandstormCore::RestoreParams>().getToken()
                                  : params.getAs<SandstormCore::DropParams>().getToken();
-      if (token.size() == 48 && memcmp(token.begin() + 43, "IpNet", 5) == 0) {
+      if (token.size() == 48 && (memcmp(token.begin() + 43, "IpNet", 5) == 0 ||
+                                 memcmp(token.begin() + 43, "HttpS", 5) == 0)) {
         if (methodId == 3) {
-          auto req = backend.networkSource().dropNetworkRequest();
+          auto req = backend.driverSource().dropDriverRequest();
           req.setGrainId(grainId);
           req.setToken(token);
           return {req.send().ignoreResult(), false};
         }
-        auto req = backend.networkSource().restoreNetworkRequest();
+        auto req = backend.driverSource().restoreDriverRequest();
         req.setGrainId(grainId);
         req.setToken(token);
         return {req.send().then([context](auto response) mutable {
@@ -112,7 +113,7 @@ SandstormCore::Client BackendImpl::coreForGrain(kj::StringPtr grainId) {
       .castAs<SandstormCore>();
 }
 
-TlsKeySource::Client BackendImpl::networkSource() {
+TlsKeySource::Client BackendImpl::driverSource() {
   KJ_IF_MAYBE(existing, source) { return *existing; }
   TlsKeySource::Client connecting(network.parseAddress("unix:/var/sandstorm/socket/rust-shell-tls")
       .then([](kj::Own<kj::NetworkAddress> addr) {

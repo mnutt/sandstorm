@@ -852,7 +852,10 @@ ref. Rust also serves outbound HTTP claims, including
 bearer, basic and refresh-token credentials. Each app request checks the grant
 and resolves its host against the server's IP policy. The HTTP client pins the
 approved address and returns redirects to the app. Saving a grant encrypts its
-credential or parent key with the newly issued sturdy ref. Mutations are never replayed automatically. Public shared-grain
+credential or parent key with the newly issued sturdy ref. Grain-owned HTTP tokens
+carry the `HttpS` suffix. Rust restores and drops them through the private backend
+RPC, including with Meteor paused. Re-saving a restored capability derives from
+the presented token so revoking that token also revokes its descendants. Mutations are never replayed automatically. Public shared-grain
 capabilities do not expose Powerbox authority.
 
 Run `make -C rust-shell RUST_RECOVERY_CASE=powerbox test-recovery` against a fast
