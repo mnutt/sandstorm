@@ -1413,6 +1413,7 @@ if(isTesting) {
         _id: ownerJobId,
         grainId: ownerGrainId,
         name: "owner job",
+        callback: "private-test-callback",
         created: new Date(),
         nextPeriodStart: new Date(),
         period: "daily",
@@ -1443,6 +1444,12 @@ if(isTesting) {
               "scheduledJobs did not publish all jobs to admins.");
         }
 
+        for (const sub of [ownerSub, adminSub]) {
+          if ("callback" in sub.addedDocs.scheduledJobs[ownerJobId]) {
+            throw new Meteor.Error("scheduled-private-field", "Published the initial callback token.");
+          }
+        }
+
         unrelatedSub = await startSub(otherId);
         if (!unrelatedSub.addedDocs.scheduledJobs ||
             unrelatedSub.addedDocs.scheduledJobs[ownerJobId]) {
@@ -1459,6 +1466,13 @@ if(isTesting) {
             !ownerSub.removedDocs.scheduledJobs[ownerJobId]) {
           throw new Meteor.Error("scheduled-changed-ownership",
               "scheduledJobs did not remove a job after ownership changed away.");
+        }
+
+        for (const job of [adminSub.changedDocs.scheduledJobs?.[ownerJobId],
+                           unrelatedSub.addedDocs.scheduledJobs?.[ownerJobId]]) {
+          if (job?.name !== "moved job" || "callback" in job) {
+            throw new Meteor.Error("scheduled-live-fields", "Incorrect live scheduled job fields.");
+          }
         }
 
         return true;

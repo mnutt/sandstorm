@@ -144,13 +144,15 @@ Meteor.publish("scheduledJobs", async function() {
   const sub = this;
   const publishedIds = new Set();
   const cursor = db.collections.scheduledJobs.find({}, {
-    _id: 1,
-    grainId: 1,
-    name: 1,
-    created: 1,
-    period: 1,
-    nextPeriodStart: 1,
-    previousError: 1,
+    fields: {
+      _id: 1,
+      grainId: 1,
+      name: 1,
+      created: 1,
+      period: 1,
+      nextPeriodStart: 1,
+      previousError: 1,
+    },
   });
 
   const shouldPublish = async (job) => {
