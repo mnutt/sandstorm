@@ -14,6 +14,11 @@ pub(crate) enum SavedDriver {
     Email(EmailCapability, Document),
 }
 
+enum RestoreOwner<'a> {
+    Grain(&'a str),
+    Scheduler,
+}
+
 impl Repository {
     pub(super) async fn object_provider(
         &self,
@@ -206,6 +211,23 @@ impl Repository {
         grain: &str,
         token: &str,
     ) -> Result<SavedDriver, Error> {
+        if grain.is_empty() {
+            return Err(Error::Forbidden);
+        }
+        self.restore_owned_driver(RestoreOwner::Grain(grain), token)
+            .await
+    }
+
+    pub(crate) async fn scheduled_callback(&self, token: &str) -> Result<SavedDriver, Error> {
+        self.restore_owned_driver(RestoreOwner::Scheduler, token)
+            .await
+    }
+
+    async fn restore_owned_driver(
+        &self,
+        caller: RestoreOwner<'_>,
+        token: &str,
+    ) -> Result<SavedDriver, Error> {
         let hash = token_hash(token);
         writes::retry_aborted(|| async {
             let mut tx = self
@@ -219,7 +241,15 @@ impl Repository {
                 .map_err(storage_error("driver.restore"))?;
             let row = self.sharing_token(&mut tx, &hash).await?;
             let owner = row.get_document("owner").map_err(|_| Error::Forbidden)?;
-            if owner.len() != 1 || string(owner, "grain.grainId") != grain || grain.is_empty() {
+            let permitted = match caller {
+                RestoreOwner::Grain(grain) => {
+                    owner.len() == 1 && string(owner, "grain.grainId") == grain
+                }
+                RestoreOwner::Scheduler => {
+                    *owner == doc! {"frontend":Bson::Null} && !row.contains_key("accountId")
+                }
+            };
+            if !permitted {
                 return Err(Error::Forbidden);
             }
             let mut first = Vec::new();
@@ -256,6 +286,8 @@ impl Repository {
                         provider: self.object_provider(&mut tx, source).await?,
                         parent: hash.clone(),
                     }
+                } else if matches!(caller, RestoreOwner::Scheduler) {
+                    return Err(Error::GrainUnavailable);
                 } else if let Some(kind) = network::from_root(&root)? {
                     SavedDriver::Network(kind, template)
                 } else if let Some(account) = at(&root, "frontendRef.identity") {

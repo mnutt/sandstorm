@@ -24,7 +24,7 @@ pub(crate) mod email;
 pub(crate) mod http;
 pub(crate) mod network;
 mod powerbox;
-pub(crate) use powerbox::restore_object;
+pub(crate) use powerbox::restore_saved_object;
 pub(crate) mod view;
 
 pub struct Services {

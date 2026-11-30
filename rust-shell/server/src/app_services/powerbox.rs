@@ -229,6 +229,39 @@ impl session_context::Server for Services {
     }
 }
 
+pub(crate) async fn restore_saved_object(
+    repo: std::sync::Arc<crate::repository::Repository>,
+    backend: &crate::backend::Backend,
+    provider: &crate::repository::GrainStart,
+    bytes: &[u8],
+    parent: &str,
+) -> capnp::Result<(
+    crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client,
+    crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
+)> {
+    let template = mongodb::bson::doc! {"parentToken": parent, "requirements":[]};
+    let watch_repo = repo.clone();
+    let conditions = template.clone();
+    let grain = provider.grain.clone();
+    let (observer, released) = crate::app_router::Observer::until_released();
+    let connection = backend
+        .connect()
+        .await
+        .map_err(|e| capnp::Error::disconnected(e.to_string()))?;
+    let backend = connection.bind_session(async move {
+        tokio::select! { _ = released => {}, _ = watch_repo.object_revoked(&conditions, &grain) => {} }
+    });
+    let supervisor = backend.supervisor(provider)?;
+    let cap = restore_object(supervisor.clone(), bytes, repo, template).await?;
+    let mut wrap = cap.add_requirements_request();
+    wrap.get()
+        .init_requirements(1)
+        .get(0)
+        .set_token_valid(parent);
+    wrap.get().set_observer(observer);
+    Ok((wrap.send().promise.await?.get()?.get_cap()?, supervisor))
+}
+
 pub(crate) async fn restore_object(
     supervisor: crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
     bytes: &[u8],

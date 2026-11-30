@@ -5,6 +5,14 @@ use crate::sandstorm_capnp::grain_capnp::{
 };
 use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime, Document};
 
+const PERIODS: &[(SchedulingPeriod, &str, i64)] = &[
+    (SchedulingPeriod::Hourly, "hourly", 1),
+    (SchedulingPeriod::Daily, "daily", 24),
+    (SchedulingPeriod::Weekly, "weekly", 7 * 24),
+    (SchedulingPeriod::Monthly, "monthly", 30 * 24),
+    (SchedulingPeriod::Annually, "yearly", 365 * 24),
+];
+
 pub(crate) struct JobRegistration {
     name: Document,
     period: Option<&'static str>,
@@ -33,13 +41,11 @@ impl JobRegistration {
                 (when, slack.max(MINIMUM_SCHEDULING_SLACK.into()), None)
             }
             scheduled_job::schedule::Periodic(period) => {
-                let (name, hours) = match period? {
-                    SchedulingPeriod::Hourly => ("hourly", 1),
-                    SchedulingPeriod::Daily => ("daily", 24),
-                    SchedulingPeriod::Weekly => ("weekly", 168),
-                    SchedulingPeriod::Monthly => ("monthly", 30 * 24),
-                    SchedulingPeriod::Annually => ("yearly", 365 * 24),
-                };
+                let period = period?;
+                let &(_, name, hours) = PERIODS
+                    .iter()
+                    .find(|(p, _, _)| *p == period)
+                    .ok_or_else(|| capnp::Error::failed("Unknown scheduling period.".into()))?;
                 (now, i128::from(hours) * 3_600_000_000_000 / 2, Some(name))
             }
         };
@@ -101,7 +107,7 @@ impl Repository {
         let tokens = self.db.collection::<Document>("apiTokens");
         let jobs = self.db.collection::<Document>("scheduledJobs");
         let mut row = doc! {"_id":ObjectId::new().to_hex(),"grainId":grain,"name":job.name,
-        "callback":token,"created":DateTime::now(),"nextPeriodStart":job.next};
+        "rustScheduled":true,"callback":token,"created":DateTime::now(),"nextPeriodStart":job.next};
         if let Some(period) = job.period {
             row.insert("period", period);
         }
@@ -161,5 +167,144 @@ impl Repository {
             }
         }
         result
+    }
+}
+
+pub(crate) enum JobOutcome {
+    Ran { cancel: bool },
+    Disconnected,
+    Failed(&'static str),
+}
+
+pub(crate) struct JobRun {
+    row: Document,
+    lease: ObjectId,
+}
+
+impl JobRun {
+    fn claim_filter(&self) -> Document {
+        doc! {"_id":self.row.get("_id").cloned(), "rustJobLease":self.lease}
+    }
+
+    pub(crate) fn callback(&self) -> Result<&str, Error> {
+        self.row
+            .get_str("callback")
+            .map_err(|_| Error::GrainUnavailable)
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        // Initial execution plus at most five retries, including process loss.
+        self.row.get_i32("rustJobAttempts").unwrap_or(i32::MAX) > 6
+    }
+}
+
+impl Repository {
+    pub(crate) async fn claim_due_job(&self) -> Result<Option<JobRun>, Error> {
+        let now = DateTime::now();
+        let stale = DateTime::from_millis(now.timestamp_millis() - 180_000);
+        let lease = ObjectId::new();
+        let row = self.db.collection::<Document>("scheduledJobs").find_one_and_update(
+            doc! {"rustScheduled":true,"rustJobStopped":{"$ne":true},"nextPeriodStart":{"$lte":now},
+                "$or":[{"lastKeepAlive":{"$exists":false}},{"lastKeepAlive":{"$lte":stale}}]},
+            doc! {"$set":{"rustJobLease":lease,"lastKeepAlive":now},"$inc":{"rustJobAttempts":1}})
+            .sort(doc! {"nextPeriodStart":1})
+            .return_document(mongodb::options::ReturnDocument::After)
+            .await.map_err(storage_error("schedule.claim"))?;
+        Ok(row.map(|row| JobRun { row, lease }))
+    }
+
+    pub(crate) async fn renew_job(&self, run: &JobRun) -> Result<bool, Error> {
+        Ok(self
+            .db
+            .collection::<Document>("scheduledJobs")
+            .update_one(
+                run.claim_filter(),
+                doc! {"$set":{"lastKeepAlive":DateTime::now()}},
+            )
+            .await
+            .map_err(storage_error("schedule.renew"))?
+            .matched_count
+            == 1)
+    }
+
+    pub(crate) async fn finish_job(&self, run: &JobRun, outcome: JobOutcome) -> Result<(), Error> {
+        let jobs = self.db.collection::<Document>("scheduledJobs");
+        let period = run.row.get_str("period").ok();
+        if matches!(outcome, JobOutcome::Ran {cancel} if cancel || period.is_none()) {
+            // Grain deletion can also remove the job. Only the winning claim may retire the callback.
+            return writes::retry_aborted(|| async {
+                let mut tx = self
+                    .db
+                    .client()
+                    .start_session()
+                    .await
+                    .map_err(storage_error("schedule.session"))?;
+                tx.start_transaction()
+                    .await
+                    .map_err(storage_error("schedule.begin"))?;
+                if jobs
+                    .delete_one(run.claim_filter())
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("schedule.complete"))?
+                    .deleted_count
+                    == 1
+                {
+                    self.remove_tokens(
+                        doc! {"_id":token_hash(run.callback()?),"owner":{"frontend":Bson::Null}},
+                        &mut tx,
+                    )
+                    .await?;
+                }
+                writes::commit_once_more_if_unknown(&mut tx).await
+            })
+            .await;
+        }
+
+        let now = DateTime::now();
+        let mut set = Document::new();
+        let mut unset = doc! {"rustJobLease":1};
+        if matches!(outcome, JobOutcome::Disconnected) && !run.exhausted() {
+            // Wait until the stale-heartbeat interval before another attempt.
+            set.insert("lastKeepAlive", now);
+        } else {
+            unset.extend(doc! {"lastKeepAlive":1,"rustJobAttempts":1});
+            match outcome {
+                JobOutcome::Ran { .. } => {
+                    unset.insert("previousError", 1);
+                }
+                JobOutcome::Disconnected => {
+                    set.insert("previousError",doc! {"finished":now,"type":"disconnected","message":"Scheduled callback retry limit reached."});
+                }
+                JobOutcome::Failed(kind) => {
+                    set.insert(
+                        "previousError",
+                        doc! {"finished":now,"type":kind,"message":"Scheduled callback failed."},
+                    );
+                }
+            }
+            if let Some(&(_, _, hours)) = PERIODS.iter().find(|(_, name, _)| Some(*name) == period)
+            {
+                let interval = hours * 3_600_000;
+                let start = run
+                    .row
+                    .get_datetime("nextPeriodStart")
+                    .map_err(|_| Error::Unavailable)?
+                    .timestamp_millis();
+                let elapsed = now.timestamp_millis().saturating_sub(start).max(0);
+                set.insert(
+                    "nextPeriodStart",
+                    DateTime::from_millis(
+                        now.timestamp_millis().max(start) + interval - elapsed % interval,
+                    ),
+                );
+            } else {
+                set.insert("rustJobStopped", true);
+            }
+        }
+        jobs.update_one(run.claim_filter(), doc! {"$set":set,"$unset":unset})
+            .await
+            .map_err(storage_error("schedule.finish"))?;
+        Ok(())
     }
 }

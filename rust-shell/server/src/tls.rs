@@ -215,34 +215,16 @@ impl tls_key_source::Server for Source {
                 provider,
                 parent,
             } => {
-                let template = mongodb::bson::doc! {"parentToken": &parent, "requirements":[]};
-                let repo = self.0.clone();
-                let conditions = template.clone();
-                let grain = provider.grain.clone();
-                let (observer, released) = crate::app_router::Observer::until_released();
-                let connection = self
-                    .1
-                    .connect()
-                    .await
-                    .map_err(|e| capnp::Error::failed(e.to_string()))?;
-                let backend = connection.bind_session(async move {
-                    tokio::select! { _ = released => {}, _ = repo.object_revoked(&conditions, &grain) => {} }
-                });
-                let supervisor = backend.supervisor(&provider)?;
-                let cap = crate::app_services::restore_object(
-                    supervisor,
-                    &bytes,
+                crate::app_services::restore_saved_object(
                     self.0.clone(),
-                    template,
+                    &self.1,
+                    &provider,
+                    &bytes,
+                    &parent,
                 )
-                .await?;
-                let mut wrap = cap.add_requirements_request();
-                wrap.get()
-                    .init_requirements(1)
-                    .get(0)
-                    .set_token_valid(&parent);
-                wrap.get().set_observer(observer);
-                wrap.send().promise.await?.get()?.get_cap()?.client
+                .await?
+                .0
+                .client
             }
             SavedDriver::View(template) => {
                 crate::app_services::view::client(self.0.clone(), None, template)

@@ -27,7 +27,7 @@ mod grain_policy;
 mod grain_sessions;
 mod grain_storage;
 mod scheduled_jobs;
-pub(crate) use scheduled_jobs::JobRegistration;
+pub(crate) use scheduled_jobs::{JobOutcome, JobRegistration, JobRun};
 mod shared_links;
 pub use shared_links::SharedRenewal;
 mod sharing;
@@ -337,6 +337,21 @@ impl Repository {
             ])
             .await
             .map_err(storage_error("indexes.activity_groups"))?;
+        self.db
+            .collection::<Document>("scheduledJobs")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"nextPeriodStart":1})
+                    .options(
+                        IndexOptions::builder()
+                            .name("rust_scheduled_due".to_owned())
+                            .partial_filter_expression(doc! {"rustScheduled":true})
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await
+            .map_err(storage_error("indexes.scheduled_due"))?;
         let indexes = [
             ("rust_backup_expiry", doc! {"expires":1}),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),

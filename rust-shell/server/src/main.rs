@@ -4,6 +4,7 @@ mod backend;
 mod backup;
 mod bridge;
 mod cleanup;
+mod scheduler;
 mod dev;
 mod domain;
 mod file_jobs;
@@ -389,6 +390,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::task::spawn_local(package_install::uploads(package_requests));
             let storage_usage = package_worker.clone().map(|(repo, backend)| storage_usage::StorageUsage::new(repo, backend));
             if let Some((repo, backend)) = package_worker {
+                tokio::task::spawn_local(scheduler::run(repo.clone(), backend.clone()));
                 tokio::task::spawn_local(package_install::maintenance::run(repo.clone()));
                 tokio::task::spawn_local(package_install::run(repo, backend));
             }
