@@ -70,10 +70,10 @@ interface Supervisor {
   # capability is saved again. Powerbox restores instead supply claimPersistence,
   # which retains the claim's save template after its temporary token expires.
 
-  cancelWakeLock @10 (id :UInt32, token :Data);
+  finishWakeLock @10 (id :UInt32, token :Data, cancel :Bool);
   # Cancel only the matching live registration, including after a supervisor restart.
 
-  drop @6 (ref :SupervisorObjectId);
+  drop @6 (ref :SupervisorObjectId, token :Data);
   # Wraps `MainView.drop()`. Can also drop capabilities hosted by the supervisor.
 
   watchLog @7 (backlogAmount :UInt64, stream :Util.ByteStream) -> (handle :Util.Handle);

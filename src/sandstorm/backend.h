@@ -47,7 +47,7 @@ protected:
   kj::Promise<void> ping(PingContext context) override;
   kj::Promise<void> startGrain(StartGrainContext context) override;
   kj::Promise<void> getGrain(GetGrainContext context) override;
-  kj::Promise<void> cancelWakeLock(CancelWakeLockContext context) override;
+  kj::Promise<void> finishWakeLock(FinishWakeLockContext context) override;
   kj::Promise<void> shutdownGrain(ShutdownGrainContext context) override;
   kj::Promise<void> deleteGrain(DeleteGrainContext context) override;
   kj::Promise<void> transferGrain(TransferGrainContext context) override;

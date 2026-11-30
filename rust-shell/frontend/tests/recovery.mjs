@@ -2292,6 +2292,13 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       db.notifications.insertOne({...notice,_id:${JSON.stringify(wakeId)},ongoing:${JSON.stringify(ongoing)}});
     `);
     assert.equal(await dismiss(wakeId), true);
+    // An interrupted dismissal in an older bundle left just the notification.
+    await mongo(directory, `
+      const notice = db.notifications.findOne({_id:${JSON.stringify(key)}});
+      db.notifications.insertOne({...notice,_id:${JSON.stringify(wakeId)},ongoing:${JSON.stringify(ongoing)}});
+    `);
+    assert.equal(await dismiss(wakeId), true);
+    assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(wakeId)}})`), 0);
     assert.equal(await identityCall('/wake-cancellations', ''), '0');
     assert.equal(await dismiss(key), true);
     assert.equal(await identityCall('/wake-cancellations', ''), '1');
@@ -2302,12 +2309,38 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     process.kill(meteor, 'SIGCONT');
   }
   const legacy = await page.context().newPage();
+  const publishedOngoing = new Map();
+  legacy.on('websocket', socket => socket.on('framereceived', ({payload}) => {
+    if (typeof payload !== 'string') return;
+    const messages = payload.startsWith('a[') ? JSON.parse(payload.slice(1)) : [payload];
+    for (const message of messages) {
+      if (!message.startsWith('{')) continue;
+      const {collection, id, fields} = JSON.parse(message);
+      if (collection === 'notifications' && fields && 'ongoing' in fields) {
+        publishedOngoing.set(id, fields.ongoing === true);
+      }
+    }
+  }));
   try {
     await legacy.goto(mainOrigin);
     await legacy.waitForFunction(() => globalThis.Meteor?.loginWithToken);
     await legacy.evaluate(token => new Promise((resolve,reject) => Meteor.loginWithToken(token, err => err ? reject(err) : resolve())), meteorToken);
     await identityCall('/hold-wake-lock', '');
     const key = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
+    await expect.poll(() => publishedOngoing.get(key)).toBe(true);
+
+    const oldToken = randomBytes(32).toString('base64url');
+    const oldHash = createHash('sha256').update(oldToken).digest('base64');
+    const oldNotice = 'legacy-wake-lock';
+    await mongo(directory, `
+      const wake = db.apiTokens.findOne({_id:${JSON.stringify(key)}});
+      db.apiTokens.insertOne({...wake, _id:${JSON.stringify(oldHash)}});
+      const notice = db.notifications.findOne({_id:${JSON.stringify(key)}});
+      db.notifications.insertOne({...notice, _id:${JSON.stringify(oldNotice)}, ongoing:${JSON.stringify(oldToken)}});
+    `);
+    await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), oldNotice);
+    assert.equal(await identityCall('/wake-cancellations', ''), '1');
+    assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(oldHash)}})`), 0);
     await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
     assert.equal(await identityCall('/wake-cancellations', ''), '2');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
@@ -2733,6 +2766,22 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     stoppedBeforeRestore = await stopProvider();
   });
   assert.notEqual(await isolatedProcess(directory,'grain',grainId),stoppedBeforeRestore);
+  // Interrupt the cleanup RPC after the app relinquishes its handle, then wait for the retry.
+  await identityCall('/hold-wake-lock', '');
+  const cleanupId = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(secondId)}, "text.defaultText":"Test wake lock"})._id`);
+  const rustPid = await isolatedProcess(directory, 'rust');
+  const grainLog = join(directory, 'var/sandstorm/grains', secondId, 'log');
+  await identityCall('/schedule-wake-release', '');
+  process.kill(rustPid, 'SIGSTOP');
+  try {
+    await expect.poll(async () => (await readFile(grainLog, 'utf8')).includes("Grain's backgrounding has been disabled")).toBe(true);
+    assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(cleanupId)}})`), 1);
+  } finally {
+    process.kill(rustPid, 'SIGKILL');
+  }
+  await expect.poll(async () => (await readFile(grainLog, 'utf8')).includes('Retrying wake-lock cleanup')).toBe(true);
+  await expect.poll(() => mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(cleanupId)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(cleanupId)}})`),
+    {timeout:30000, intervals:[250,500]}).toBe(0);
   await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },secondId);
 
 }

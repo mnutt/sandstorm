@@ -188,7 +188,8 @@ impl Connection {
         id: u32,
         token: &str,
     ) -> Result<(), Error> {
-        let mut req = self.client.cancel_wake_lock_request();
+        let mut req = self.client.finish_wake_lock_request();
+        req.get().set_cancel(true);
         req.get().set_grain_id(grain);
         req.get().set_id(id);
         req.get().set_token(token.as_bytes());

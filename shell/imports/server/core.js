@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { MongoInternals } from "meteor/mongo";
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import { pick } from "/imports/shared/collection-utils";
@@ -326,44 +327,28 @@ globalFrontendRefRegistry.register({
 async function dismissNotification(db, notificationId, callCancel) {
   const notification = await db.collections.notifications.findOneAsync({ _id: notificationId });
   if (notification) {
-    // Native wake-lock IDs are local to a supervisor process. Pass the token as well
-    // so dismissing a stale notice cannot cancel a new lock with the same numeric ID.
-    if (callCancel && typeof notification.ongoing === "string" &&
-        hashSturdyRef(notification.ongoing) === notificationId) {
-      const selector = { _id: notificationId, grainId: notification.grainId,
+    if (notification.ongoing) {
+      const token = notification.ongoing;
+      const selector = { _id: hashSturdyRef(token), grainId: notification.grainId,
         owner: { frontend: null }, "objectId.wakeLockNotification": { $exists: true } };
       const wake = await db.collections.apiTokens.findOneAsync(selector);
       if (wake) {
-        await globalThis.globalBackend.cap().cancelWakeLock(notification.grainId,
-            wake.objectId.wakeLockNotification, Buffer.from(notification.ongoing));
-        await db.removeApiTokens(selector);
+        await globalThis.globalBackend.cap().finishWakeLock(notification.grainId,
+            wake.objectId.wakeLockNotification, Buffer.from(token), !!callCancel);
       }
-      await db.collections.notifications.removeAsync({ _id: notificationId, ongoing: notification.ongoing });
+
+      // Keep the supervisor callback outside the retryable Mongo transaction.
+      const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+      await client.withSession(session => session.withTransaction(async () => {
+        await db.collections.apiTokens.rawCollection().deleteOne(selector, { session });
+        await db.collections.notifications.rawCollection().deleteOne(
+            { _id: notificationId, ongoing: token }, { session });
+      }));
       return;
     }
-    await db.collections.notifications.removeAsync({ _id: notificationId });
-    if (notification.ongoing) {
-      const id = notification.ongoing;
 
-      if (!callCancel) {
-        await dropInternal(db, id, { frontend: null });
-      } else {
-        const notificationCap = (await globalThis.restoreInternal(db, id, { frontend: null }, [])).cap;
-        const castedNotification = notificationCap.castAs(PersistentOngoingNotification);
-        await dropInternal(db, id, { frontend: null });
-        try {
-          await castedNotification.cancel();
-          castedNotification.close();
-          notificationCap.close();
-        } catch (err) {
-          if (err.kjType !== "disconnected") {
-            // ignore disconnected errors, since cancel may shutdown the grain before the supervisor
-            // responds.
-            throw err;
-          }
-        }
-      }
-    } else if (notification.appUpdates) {
+    await db.collections.notifications.removeAsync({ _id: notificationId });
+    if (notification.appUpdates) {
       Object.keys(notification.appUpdates).forEach((appId) => {
         db.deleteUnusedPackages(appId).catch((err) => {
           console.error("Failed deleting unused packages after dismissNotification:", err);
@@ -709,7 +694,7 @@ async function dropInternal(db, sturdyRef, ownerPattern) {
     }
   } else if (token.objectId) {
     await globalThis.globalBackend.useGrain(token.grainId, (supervisor) => {
-      return supervisor.drop(token.objectId);
+      return supervisor.drop(token.objectId, Buffer.from(sturdyRef));
     });
 
     await db.removeApiTokens({ _id: hashedSturdyRef });

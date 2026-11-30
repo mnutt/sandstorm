@@ -173,8 +173,17 @@ impl Repository {
                         .find_one(wake_filter(grain, token))
                         .session(&mut *transaction)
                         .await
-                        .map_err(storage_error("notifications.wake_lock"))?
-                        .ok_or(Error::GrainUnavailable)?;
+                        .map_err(storage_error("notifications.wake_lock"))?;
+                    let Some(row) = row else {
+                        notices
+                            .delete_one(
+                                doc! {"_id":key, "userId":&account.account_id, "ongoing":token},
+                            )
+                            .session(&mut *transaction)
+                            .await
+                            .map_err(storage_error("notifications.dismiss_orphan"))?;
+                        return Ok(Dismissal::Dismissed);
+                    };
                     let id = row
                         .get_document("objectId")
                         .and_then(|o| o.get_i64("wakeLockNotification"))

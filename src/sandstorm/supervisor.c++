@@ -1920,9 +1920,9 @@ public:
     decrementWakelock();
   }
 
-  PersistentOngoingNotification::Client restore(uint32_t wakelockId) {
+  PersistentOngoingNotification::Client restore(uint32_t wakelockId, capnp::Data::Reader token) {
     auto iter = wakelockMap.find(wakelockId);
-    KJ_REQUIRE(iter != wakelockMap.end(), "Wakelock id not found");
+    KJ_REQUIRE(iter != wakelockMap.end() && iter->second.token.asPtr() == token, "Wake lock not found");
     return kj::heap<WakelockSet::WrappedOngoingNotification>(iter->second.ongoingNotification,
                                                              *this);
   }
@@ -1943,8 +1943,8 @@ class SupervisorMain::SandstormApiImpl final:
   public SandstormApi<>::Server, public kj::Refcounted, private kj::TaskSet::ErrorHandler  {
 public:
   SandstormApiImpl(WakelockSet& wakelockSet, kj::StringPtr grainId,
-                   SandstormCore::Client& sandstormCore)
-    : wakelockSet(wakelockSet), grainId(grainId), sandstormCore(sandstormCore), tasks(*this) {}
+                   SandstormCore::Client& sandstormCore, kj::Timer& timer)
+    : wakelockSet(wakelockSet), grainId(grainId), sandstormCore(sandstormCore), timer(timer), tasks(*this) {}
   // TODO(someday):  Implement API.
 //  kj::Promise<void> publish(PublishContext context) override {
 
@@ -2057,14 +2057,25 @@ private:
       auto handle = kj::heap<Handle::Server>().attach(kj::defer(
           [this, id, token = kj::heapArray(token)]() mutable {
         tasks.add(wakelockSet.finish(id, token, false));
-        auto release = sandstormCore.getOwnerNotificationTargetRequest()
-            .send().getWakeLocks().releaseRequest();
-        release.setToken(token);
-        tasks.add(release.send().ignoreResult());
+        tasks.add(releaseWakeLock(kj::mv(token), kj::SECONDS));
       }));
       return req.send().then([context, handle = kj::mv(handle)](auto) mutable {
         context.getResults().setHandle(kj::mv(handle));
         SANDSTORM_LOG("Grain has enabled backgrounding.");
+      });
+    });
+  }
+
+  kj::Promise<void> releaseWakeLock(kj::Array<byte> token, kj::Duration delay) {
+    auto release = sandstormCore.getOwnerNotificationTargetRequest()
+        .send().getWakeLocks().releaseRequest();
+    release.setToken(token);
+    // Mongo cleanup is idempotent. A lost reply and a failed write can both be retried.
+    return release.send().ignoreResult().catch_(
+        [this, token = kj::mv(token), delay](kj::Exception&& e) mutable {
+      KJ_LOG(WARNING, "Retrying wake-lock cleanup", e);
+      return timer.afterDelay(delay).then([this, token = kj::mv(token), delay]() mutable {
+        return releaseWakeLock(kj::mv(token), kj::min(delay * 2, 30 * kj::SECONDS));
       });
     });
   }
@@ -2122,6 +2133,7 @@ private:
   WakelockSet& wakelockSet;
   kj::StringPtr grainId;
   SandstormCore::Client sandstormCore;
+  kj::Timer& timer;
   kj::TaskSet tasks;
 };
 
@@ -2214,7 +2226,7 @@ public:
 
     switch (objectId.which()) {
       case SupervisorObjectId<>::WAKE_LOCK_NOTIFICATION: {
-        context.getResults().setCap(wakelockSet.restore(objectId.getWakeLockNotification()));
+        context.getResults().setCap(wakelockSet.restore(objectId.getWakeLockNotification(), params.getParentToken()));
         return kj::READY_NOW;
       }
       case SupervisorObjectId<>::APP_REF: {
@@ -2240,16 +2252,15 @@ public:
     auto objectId = context.getParams().getRef();
 
     if (objectId.which() == SupervisorObjectId<>::WAKE_LOCK_NOTIFICATION) {
-      wakelockSet.drop(objectId.getWakeLockNotification());
-      return kj::READY_NOW;
+      return wakelockSet.finish(objectId.getWakeLockNotification(), context.getParams().getToken(), false);
     } else {
       KJ_FAIL_REQUIRE("Supervisor can only drop wakelocks for now.");
     }
   }
 
-  kj::Promise<void> cancelWakeLock(CancelWakeLockContext context) override {
+  kj::Promise<void> finishWakeLock(FinishWakeLockContext context) override {
     auto params = context.getParams();
-    return wakelockSet.finish(params.getId(), params.getToken(), true);
+    return wakelockSet.finish(params.getId(), params.getToken(), params.getCancel());
   }
 
   kj::Promise<void> getWwwFileHack(GetWwwFileHackContext context) override {
@@ -2510,7 +2521,7 @@ void SupervisorMain::setupSeccomp() {
   capnp::TwoPartyVatNetwork appNetwork(*appConnection, capnp::rpc::twoparty::Side::SERVER);
   WakelockSet wakelockSet(grainId, coreCap);
 
-  SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(wakelockSet, grainId, coreCap);
+  SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(wakelockSet, grainId, coreCap, ioContext.provider->getTimer());
   auto rootMembranePolicy = kj::refcounted<RequirementsMembranePolicy>(coreCap);
   api = capnp::reverseMembrane(kj::mv(api), rootMembranePolicy->addRef());
   auto server = capnp::makeRpcServer(appNetwork, kj::mv(api));

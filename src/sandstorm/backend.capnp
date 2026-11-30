@@ -45,7 +45,7 @@ interface Backend {
   getGrain @1 (ownerId :Text, grainId :Text) -> (supervisor :Supervisor);
   # Get the grain if it's running, or throw a DISCONNECTED exception otherwise.
 
-  cancelWakeLock @17 (grainId :Text, id :UInt32, token :Data);
+  finishWakeLock @17 (grainId :Text, id :UInt32, token :Data, cancel :Bool);
 
   shutdownGrain @16 (ownerId :Text, grainId :Text);
   # Stop a grain without deleting data or gateway sessions. Already stopped is success.
