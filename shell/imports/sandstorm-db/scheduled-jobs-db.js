@@ -15,6 +15,7 @@
 // limitations under the License.
 
 import Crypto from "crypto";
+import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import Capnp from "/imports/server/capnp";
 import { SandstormDb } from "./db";
@@ -171,6 +172,8 @@ SandstormDb.prototype.getReadyScheduledJobs = async function (nowMillis, staleKe
 
   const now = new Date(nowMillis);
   return await this.collections.scheduledJobs.find({
+    ...(Meteor.settings.public.rustShellOrigin ? { rustScheduled: { $ne: true } } : {}),
+    rustJobStopped: { $ne: true },
     nextPeriodStart: { $lt: now },
     $or: [{ lastKeepAlive: { $exists: false } },
           { lastKeepAlive: { $lt: staleKeepAlive } },

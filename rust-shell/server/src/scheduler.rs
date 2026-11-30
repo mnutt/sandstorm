@@ -1,0 +1,88 @@
+//! Execute claimed callbacks on the local RPC event loop. A process loss leaves
+//! the lease to expire; a recovered invocation can therefore run more than once.
+use crate::{
+    backend::Backend,
+    repository::{JobOutcome, JobRun, Repository, SavedDriver},
+    sandstorm_capnp::grain_capnp::scheduled_job::callback,
+};
+use std::{sync::Arc, time::Duration};
+
+pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
+    loop {
+        match repo.claim_due_job().await {
+            Ok(Some(job)) => {
+                tokio::task::spawn_local(execute(repo.clone(), backend.clone(), job));
+                continue;
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("Rust shell scheduler claim: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
+}
+
+async fn execute(repo: Arc<Repository>, backend: Backend, job: JobRun) {
+    let outcome = if job.exhausted() {
+        JobOutcome::Disconnected
+    } else {
+        let invocation = invoke(&repo, &backend, &job);
+        tokio::pin!(invocation);
+        loop {
+            tokio::select! {
+                result = &mut invocation => break result,
+                _ = tokio::time::sleep(Duration::from_secs(60)) => match repo.renew_job(&job).await {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(e) => { eprintln!("Rust shell scheduler lease: {e}"); return; }
+                }
+            }
+        }
+    };
+    if let Err(e) = repo.finish_job(&job, outcome).await {
+        eprintln!("Rust shell scheduler completion: {e}");
+    }
+}
+
+async fn invoke(repo: &Arc<Repository>, backend: &Backend, job: &JobRun) -> JobOutcome {
+    let Ok(token) = job.callback() else {
+        return JobOutcome::Failed("failed");
+    };
+    let (bytes, provider, parent) = match repo.scheduled_callback(token).await {
+        Ok(SavedDriver::Object {
+            bytes,
+            provider,
+            parent,
+        }) => (bytes, provider, parent),
+        Err(crate::repository::Error::Storage(_)) => return JobOutcome::Disconnected,
+        _ => return JobOutcome::Failed("failed"),
+    };
+    let rpc = async {
+        let (cap, supervisor) = crate::app_services::restore_saved_object(
+            repo.clone(),
+            backend,
+            &provider,
+            &bytes,
+            &parent,
+        )
+        .await?;
+        let callback: callback::Client = capnp::capability::FromClientHook::new(cap.client.hook);
+        let mut call = callback.run_request().send().promise;
+        loop {
+            tokio::select! {
+                result = &mut call => return capnp::Result::Ok(result?.get()?.get_cancel_future_runs()),
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {
+                    supervisor.keep_alive_request().send().promise.await?;
+                }
+            }
+        }
+    };
+    match rpc.await {
+        Ok(cancel) => JobOutcome::Ran { cancel },
+        Err(e) => match e.kind {
+            capnp::ErrorKind::Disconnected => JobOutcome::Disconnected,
+            capnp::ErrorKind::Overloaded => JobOutcome::Failed("overloaded"),
+            capnp::ErrorKind::Unimplemented => JobOutcome::Failed("unimplemented"),
+            _ => JobOutcome::Failed("failed"),
+        },
+    }
+}

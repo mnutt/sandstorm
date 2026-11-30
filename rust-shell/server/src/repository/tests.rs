@@ -1526,6 +1526,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_notifications(&repo, &session).await;
     exercise_background_activity(&repo).await;
     exercise_job_registration(&repo).await;
+    exercise_scheduled_runs(&repo).await;
     exercise_notification_details(&repo, &session).await;
     exercise_grain_management(&repo, &session).await;
     exercise_trash(&repo, &session).await;
@@ -2264,6 +2265,75 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     // Restore the fixture for the caller's durable logout check.
     users.update_one(doc!{"_id":"alice"},doc!{"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
     repo.revoke(&bob_token).await.unwrap();
+}
+
+async fn exercise_scheduled_runs(repo: &Repository) {
+    let jobs = repo.db.collection::<Document>("scheduledJobs");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let token = "scheduled-lease-test";
+    let hash = token_hash(token);
+    let id = "native-lease-test";
+    let past = DateTime::from_millis(0);
+    jobs.insert_one(doc! {"_id":"legacy-lease-test","nextPeriodStart":past})
+        .await
+        .unwrap();
+    jobs.insert_one(
+        doc! {"_id":id,"rustScheduled":true,"callback":token,"nextPeriodStart":past,
+        "period":"daily"},
+    )
+    .await
+    .unwrap();
+    tokens
+        .insert_one(doc! {"_id":&hash,"owner":{"frontend":Bson::Null}})
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(repo.claim_due_job(), repo.claim_due_job());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a.is_some(), b.is_some());
+    let first = a.or(b).unwrap();
+    repo.finish_job(&first, JobOutcome::Disconnected)
+        .await
+        .unwrap();
+    assert!(repo.claim_due_job().await.unwrap().is_none());
+    jobs.update_one(doc! {"_id":id}, doc! {"$set":{"lastKeepAlive":past}})
+        .await
+        .unwrap();
+    let second = repo.claim_due_job().await.unwrap().unwrap();
+    assert!(!repo.renew_job(&first).await.unwrap());
+    assert!(repo.renew_job(&second).await.unwrap());
+    repo.finish_job(&first, JobOutcome::Ran { cancel: true })
+        .await
+        .unwrap();
+    assert!(tokens.find_one(doc! {"_id":&hash}).await.unwrap().is_some());
+    repo.finish_job(&second, JobOutcome::Ran { cancel: false })
+        .await
+        .unwrap();
+    let resumed = jobs.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    let next = resumed
+        .get_datetime("nextPeriodStart")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(next % 86_400_000, 0);
+    assert!(next > DateTime::now().timestamp_millis());
+    assert!(!resumed.contains_key("rustJobLease"));
+    // Exhaust the retry budget on a one-shot and retain its terminal status.
+    jobs.update_one(
+        doc! {"_id":id},
+        doc! {"$unset":{"period":1},"$set":{"nextPeriodStart":past,"rustJobAttempts":6}},
+    )
+    .await
+    .unwrap();
+    let exhausted = repo.claim_due_job().await.unwrap().unwrap();
+    assert!(exhausted.exhausted());
+    repo.finish_job(&exhausted, JobOutcome::Disconnected)
+        .await
+        .unwrap();
+    assert!(repo.claim_due_job().await.unwrap().is_none());
+    assert!(jobs
+        .find_one(doc! {"_id":id,"rustJobStopped":true,"previousError.type":"disconnected"})
+        .await
+        .unwrap()
+        .is_some());
 }
 
 async fn exercise_job_registration(repo: &Repository) {

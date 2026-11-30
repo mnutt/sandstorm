@@ -1773,19 +1773,13 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     } finally {
       await replay.close();
     }
-  } finally {
-    process.kill(meteor, 'SIGCONT');
-  }
-  const worker = await page.context().newPage();
-  try {
-    await worker.goto(mainOrigin);
-    await worker.waitForFunction(() => globalThis.Meteor?.status?.().connected);
-    await worker.evaluate(() => Meteor.callAsync('runDueJobsAt', Date.now() + 3600000));
-    assert.equal(await mongoValue(directory,
-      `db.scheduledJobs.countDocuments({grainId:${JSON.stringify(grainId)}, "name.defaultText":"native-schedule"})`), 0);
+    // Run the callback after closing the iframe, with Meteor still paused.
+    await mongo(directory, `db.scheduledJobs.updateOne({_id:${JSON.stringify(scheduled._id)}},{$set:{nextPeriodStart:new Date(0)}})`);
+    await expect.poll(() => mongoValue(directory,
+      `db.scheduledJobs.countDocuments({_id:${JSON.stringify(scheduled._id)}})`), {timeout:45000}).toBe(0);
     assert.match(await readFile(join(directory,'var/sandstorm/grains',grainId,'log'),'utf8'), /Running job native-schedule/);
   } finally {
-    await worker.close();
+    process.kill(meteor, 'SIGCONT');
   }
   const guest = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   try {
