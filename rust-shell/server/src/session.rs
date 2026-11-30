@@ -419,30 +419,27 @@ impl Session {
     }
     pub async fn dismiss_notification(&self, key: &str) -> Result<(), Error> {
         if let Some(repo) = &self.repository {
-            match repo.dismiss_notification(&self.token, key).await? {
-                crate::repository::Dismissal::Dismissed => return Ok(()),
-                crate::repository::Dismissal::WakeLock { grain, id, token } => {
-                    let repo = repo.clone();
-                    let key = key.to_owned();
-                    let backend = self
-                        .backend
-                        .clone()
-                        .ok_or_else(crate::backend::unavailable)?;
-                    return tokio::task::spawn_local(async move {
-                        backend
-                            .connect()
-                            .await?
-                            .cancel_wake_lock(&grain, id, &token)
-                            .await?;
-                        Ok(repo.remove_wake_notification(&key, &grain, &token).await?)
-                    })
-                    .await
-                    .map_err(|_| crate::backend::uncertain())?;
-                }
-                // Leave the record untouched until its existing owner performs
-                // capability or package cleanup. This is not an outage fallback.
-                crate::repository::Dismissal::NeedsBackendCleanup => {}
-            }
+            let Some(wake) = repo.dismiss_notification(&self.token, key).await? else {
+                return Ok(());
+            };
+            let repo = repo.clone();
+            let key = key.to_owned();
+            let backend = self
+                .backend
+                .clone()
+                .ok_or_else(crate::backend::unavailable)?;
+            return tokio::task::spawn_local(async move {
+                backend
+                    .connect()
+                    .await?
+                    .finish_wake_lock(&wake.grain, wake.id, &wake.token, true)
+                    .await?;
+                Ok(repo
+                    .remove_wake_notification(&key, &wake.grain, &wake.token)
+                    .await?)
+            })
+            .await
+            .map_err(|_| crate::backend::uncertain())?;
         }
         self.call("dismiss", json!({"id":key})).await.map(|_| ())
     }

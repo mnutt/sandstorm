@@ -203,8 +203,12 @@ impl Repository {
         }
     }
 
-    /// Returns true if the owner matched and Meteor still has a cleanup hook to run.
-    pub(crate) async fn drop_driver(&self, grain: &str, token: &str) -> Result<bool, Error> {
+    pub(crate) async fn drop_driver(
+        &self,
+        grain: &str,
+        token: &str,
+        finished: Option<&super::super::WakeLock>,
+    ) -> Result<Option<super::super::WakeLock>, Error> {
         if grain.is_empty() {
             return Err(Error::Forbidden);
         }
@@ -237,7 +241,7 @@ impl Repository {
             .deleted_count
             != 0
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         writes::retry_aborted(|| async {
@@ -248,14 +252,35 @@ impl Repository {
                 .find_one(owned.clone())
                 .projection(doc! {
                     "hasApiHost":1,
-                    "needsHook":&needs_hook
+                    "frontendRef.notificationHandle":1, "objectId.wakeLockNotification":1,
+                    "grainId":1, "needsHook":&needs_hook
                 })
                 .session(&mut tx)
                 .await
                 .map_err(err)?;
-            let Some(row) = row else { return Ok(false) };
-            if row.get_bool("needsHook").map_err(|_| Error::Unavailable)? {
-                return Ok(true);
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            if let Some(handle) = at(&row, "frontendRef.notificationHandle") {
+                let key = handle
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or(Error::GrainUnavailable)?;
+                if let Some(wake) = self
+                    .drop_notification_handle(&mut tx, key, &id, finished)
+                    .await?
+                {
+                    // Leave the handle intact until the supervisor acknowledges release.
+                    return Ok(Some(wake));
+                }
+            } else if row.get_bool("needsHook").map_err(|_| Error::Unavailable)? {
+                let source = row
+                    .get_str("grainId")
+                    .map_err(|_| Error::GrainUnavailable)?;
+                let wake = super::super::WakeLock::from_record(source, token, &row)?;
+                if finished != Some(&wake) {
+                    return Ok(Some(wake));
+                }
             }
             tokens
                 .delete_one(doc! {"_id":&id})
@@ -271,7 +296,7 @@ impl Repository {
                     .map_err(err)?;
             }
             writes::commit_once_more_if_unknown(&mut tx).await?;
-            Ok(false)
+            Ok(None)
         })
         .await
     }

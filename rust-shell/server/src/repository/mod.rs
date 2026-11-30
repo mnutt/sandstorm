@@ -51,7 +51,7 @@ mod lists;
 mod notification_details;
 mod notifications;
 pub(crate) use activity::BackgroundActivity;
-pub use notifications::Dismissal;
+pub use notifications::WakeLock;
 mod account_settings;
 mod authentication_settings;
 mod credential_linking;
@@ -274,6 +274,7 @@ impl Repository {
         }
         for (collection, field) in [
             ("scheduledJobs", "grainId"),
+            ("apiTokens", "frontendRef.notificationHandle"),
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellSamlAttempts", "samlSubject"),
             ("sessions", "rustSharedLogin"),

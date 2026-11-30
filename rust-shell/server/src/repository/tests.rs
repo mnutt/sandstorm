@@ -2628,6 +2628,67 @@ async fn exercise_background_activity(repo: &Repository) {
     assert_eq!(grains.find_one(doc! {"_id":grain}).await.unwrap(), before);
 }
 
+async fn exercise_interrupted_handle_drop(repo: &Repository) {
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let notices = repo.db.collection::<Document>("notifications");
+    let wake_id = token_hash("wake-token");
+    let handle_id = token_hash("handle-token");
+    tokens.insert_many([
+        doc! {"_id":&handle_id, "owner":{"grain":{"grainId":"holder"}}, "frontendRef":{"notificationHandle":"saved-handle"}},
+        doc! {"_id":&wake_id, "grainId":"source", "owner":{"frontend":Bson::Null}, "objectId":{"wakeLockNotification":7}}
+    ]).await.unwrap();
+    notices
+        .insert_one(doc! {"_id":"saved-handle","grainId":"source","ongoing":"wake-token"})
+        .await
+        .unwrap();
+
+    assert!(repo
+        .drop_driver("other", "handle-token", None)
+        .await
+        .unwrap()
+        .is_none());
+    let pending = repo
+        .drop_driver("holder", "handle-token", None)
+        .await
+        .unwrap()
+        .unwrap();
+    // Losing the supervisor reply leaves the same release available to retry.
+    assert_eq!(
+        repo.drop_driver("holder", "handle-token", None)
+            .await
+            .unwrap(),
+        Some(pending)
+    );
+    let wrong = WakeLock {
+        grain: "source".into(),
+        id: 6,
+        token: "wake-token".into(),
+    };
+    let pending = repo
+        .drop_driver("holder", "handle-token", Some(&wrong))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.id, 7);
+    assert!(repo
+        .drop_driver("holder", "handle-token", Some(&pending))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        tokens
+            .count_documents(doc! {"_id":{"$in":[handle_id,wake_id]}})
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(notices
+        .find_one(doc! {"_id":"saved-handle"})
+        .await
+        .unwrap()
+        .is_none());
+}
+
 async fn exercise_notifications(repo: &Repository, session: &crate::session::Session) {
     let notices = repo.db.collection::<Document>("notifications");
     notices
@@ -2708,19 +2769,19 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         repo.dismiss_notification(&session.token, "package-cleanup")
             .await
             .unwrap(),
-        Dismissal::Dismissed
+        None
     );
-    for key in ["ongoing-cleanup"] {
-        assert_eq!(
-            repo.dismiss_notification(&session.token, key)
-                .await
-                .unwrap(),
-            Dismissal::NeedsBackendCleanup
-        );
-        // A missing bridge must not turn cleanup into a bare database deletion.
-        assert!(session.dismiss_notification(key).await.is_err());
-        assert!(notices.find_one(doc! {"_id":key}).await.unwrap().is_some());
-    }
+    // A malformed ongoing notice cannot be discarded without resolving its wake lock.
+    assert!(session
+        .dismiss_notification("ongoing-cleanup")
+        .await
+        .is_err());
+    assert!(notices
+        .find_one(doc! {"_id":"ongoing-cleanup"})
+        .await
+        .unwrap()
+        .is_some());
+    Box::pin(exercise_interrupted_handle_drop(repo)).await;
     notices
         .insert_many(
             (0..105)
