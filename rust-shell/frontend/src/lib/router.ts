@@ -1,4 +1,4 @@
-export type Route = { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
+export type Route = { page: 'users'; id?: string } | { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
 export function appPath(value: string): string | null {
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
   const url = new URL(value, 'https://app.invalid');
@@ -13,6 +13,9 @@ export function readRoute(url = new URL(location.href)): Route {
   if (url.pathname === '/oauth-complete') return {page:'oauth-complete'};
   if (url.pathname === '/login') return {page:'login'};
   if (url.pathname === '/admin/users/invite') return {page:'invite-users'};
+  if (url.pathname === '/admin/users') return {page:'users'};
+  const user = url.pathname.match(/^\/admin\/users\/([a-zA-Z0-9_-]+)$/);
+  if (user) return {page:'users', id:user[1]};
   if (url.pathname === '/account') return { page: 'account' };
   if (url.pathname === '/install') return { page: 'install', url: '' };
   const install = url.pathname.match(/^\/install\/([a-f0-9]{32})\/?$/);
@@ -38,7 +41,18 @@ export function grainRoute(id: string, path = '/') { return '/grain/' + encodeUR
 export function sharedRoute(webkey:string,path='/') { return '/shared/' + encodeURIComponent(webkey) + (path === '/' ? '' : path); }
 export function appRoute(id: string) { return '/apps/' + encodeURIComponent(id); }
 export function installRoute(id: string, url = '') { return '/install/' + encodeURIComponent(id) + (url ? '?url=' + encodeURIComponent(url) : ''); }
-export function routeKey(route: Route) { return route.page === 'invite-users' ? '/admin/users/invite' : route.page === 'signup' ? '/signup/' + route.key : route.page === 'install' ? (route.packageId ? installRoute(route.packageId,route.url) : '/install') : route.page === 'apps' && route.appId ? appRoute(route.appId) : route.page === 'shared' ? sharedRoute(route.webkey,route.path) : route.page === 'grain' ? grainRoute(route.grainId, route.path) : '/' + route.page; }
+export function routeKey(route: Route): string {
+  switch (route.page) {
+    case 'users': return route.id ? '/admin/users/' + encodeURIComponent(route.id) : '/admin/users';
+    case 'invite-users': return '/admin/users/invite';
+    case 'signup': return '/signup/' + route.key;
+    case 'install': return route.packageId ? installRoute(route.packageId, route.url) : '/install';
+    case 'apps': return route.appId ? appRoute(route.appId) : '/apps';
+    case 'shared': return sharedRoute(route.webkey, route.path);
+    case 'grain': return grainRoute(route.grainId, route.path);
+    default: return '/' + route.page;
+  }
+}
 const returnKey = 'rustShellReturnRoute';
 export function rememberRoute() {
   const route = readRoute();

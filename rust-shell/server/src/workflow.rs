@@ -202,6 +202,20 @@ impl api::installer::Server for Installer {
         complete!(value, results.get().init_result(), url)
     }
 }
+fn write_managed_user(
+    user: crate::repository::ManagedUser,
+    mut out: api::managed_user::Builder<'_>,
+) {
+    out.set_id(user.id);
+    out.set_name(user.name);
+    out.set_handle(user.handle);
+    out.set_picture(user.picture);
+    out.set_access(user.access);
+    out.set_demo(user.demo);
+    out.set_suspended(user.suspended);
+    out.set_own_account(user.own);
+}
+
 impl api::account::Server for Account {
     async fn read_profile(
         self: Rc<Self>,
@@ -230,6 +244,85 @@ impl api::account::Server for Account {
         match value {
             Ok(value) => crate::profile::write(value, results.get().init_result().init_value()),
             Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
+    }
+    async fn list_users(
+        self: Rc<Self>,
+        params: api::account::ListUsersParams,
+        mut results: api::account::ListUsersResults,
+    ) -> capnp::Result<()> {
+        let repo = self
+            .0
+            .repository
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("Directory unavailable.".into()))?;
+        let input = params.get()?;
+        match repo
+            .list_users(
+                &self.0.token,
+                input.get_search()?.to_str()?,
+                input.get_after()?.to_str()?,
+            )
+            .await
+        {
+            Ok((rows, next)) => {
+                let mut page = results.get().init_result().init_value();
+                page.set_next(next);
+                let mut users = page.init_users(rows.len() as u32);
+                for (i, row) in rows.into_iter().enumerate() {
+                    write_managed_user(row, users.reborrow().get(i as u32));
+                }
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
+        }
+    }
+    async fn read_user(
+        self: Rc<Self>,
+        params: api::account::ReadUserParams,
+        mut results: api::account::ReadUserResults,
+    ) -> capnp::Result<()> {
+        let repo = self
+            .0
+            .repository
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("Directory unavailable.".into()))?;
+        match repo
+            .read_user(&self.0.token, params.get()?.get_id()?.to_str()?)
+            .await
+        {
+            Ok(row) => {
+                write_managed_user(row, results.get().init_result().init_value());
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
+        }
+    }
+    async fn set_user_access(
+        self: Rc<Self>,
+        params: api::account::SetUserAccessParams,
+        mut results: api::account::SetUserAccessResults,
+    ) -> capnp::Result<()> {
+        let repo = self
+            .0
+            .repository
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("Directory unavailable.".into()))?;
+        let input = params.get()?;
+        match repo
+            .set_user_access(
+                &self.0.token,
+                input.get_id()?.to_str()?,
+                input.get_expected()?,
+                input.get_access()?,
+            )
+            .await
+        {
+            Ok(row) => {
+                write_managed_user(row, results.get().init_result().init_value());
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
         }
     }
     async fn create_invitation(

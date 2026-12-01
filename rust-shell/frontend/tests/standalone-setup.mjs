@@ -82,6 +82,28 @@ try {
       else await expect(guest.getByText(/Your account needs an invitation/)).toBeVisible();
       await guest.goto(origin+'/admin/users/invite');
       await expect(guest.getByText('Administrator access is required.')).toBeVisible();
+      if (address === 'second@example.test') {
+        await guest.goto(origin+'/admin/users');
+        await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
+        await page.goto(origin+'/account');
+        await page.getByRole('link', {name:'Manage users'}).click();
+        await page.getByLabel('Search users').fill('second');
+        await page.getByRole('button',{name:'Search',exact:true}).click();
+        await page.locator('tbody a').filter({hasText:'second'}).click();
+        const role = page.getByLabel('Direct access');
+        await role.selectOption({label:'Administrator'});
+        await page.getByRole('button',{name:'Save access'}).click();
+        await expect(page.getByRole('status').filter({hasText:'Access updated.'})).toBeVisible();
+        await guest.reload();
+        await expect(guest.getByRole('columnheader',{name:'Account'})).toBeVisible();
+        await role.selectOption({label:'No direct grant'});
+        await page.getByRole('button',{name:'Save access'}).click();
+        await expect(page.getByRole('button',{name:'Save access'})).toBeDisabled();
+        await expect(page.getByRole('status').filter({hasText:'Access updated.'})).toBeVisible();
+        await guest.getByRole('button',{name:'Search',exact:true}).click();
+        await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
+        console.log('Verified directory access, account search, promotion and demotion on a signed-in account.');
+      }
       await guest.close();
     }
     console.log('Verified administrator invitation creation, signed-out return, redemption and rejection of reuse.');
