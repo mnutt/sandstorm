@@ -1,15 +1,11 @@
 //! Account directory and direct grants, restricted to current administrators.
 use super::{
     error::storage_error,
-    presentation::{regex_literal, string, truth},
+    presentation::{date, string, truth},
     Error, Repository,
 };
 use crate::shell_capnp::DirectAccess;
-use futures::TryStreamExt;
-use mongodb::{
-    bson::{doc, Document},
-    options::ReturnDocument,
-};
+use mongodb::bson::{doc, Document};
 
 pub(crate) struct ManagedUser {
     pub id: String,
@@ -24,6 +20,10 @@ pub(crate) struct ManagedUser {
     pub suspension_initiator: String,
     pub demo: bool,
     pub own: bool,
+    pub created: String,
+    pub last_active: String,
+    pub identities: Vec<super::user_directory::Identity>,
+    pub effective_access: DirectAccess,
 }
 
 fn projection() -> Document {
@@ -77,6 +77,10 @@ impl Repository {
             .to_owned();
         ManagedUser {
             own: id == admin,
+            created: date(row.get("createdAt")),
+            last_active: date(row.get("lastActive")),
+            identities: Vec::new(),
+            effective_access: DirectAccess::None,
             id,
             name: string(row, "profile.name"),
             handle: string(row, "profile.handle"),
@@ -95,70 +99,6 @@ impl Repository {
                 DirectAccess::None
             },
         }
-    }
-
-    pub(crate) async fn list_users(
-        &self,
-        token: &str,
-        search: &str,
-        after: &str,
-    ) -> Result<(Vec<ManagedUser>, String), Error> {
-        const PAGE: usize = 50;
-        let admin = self.admin_id(token).await?;
-        let mut filter = doc! {"type":"account"};
-        if !after.is_empty() {
-            filter.insert("_id", doc! {"$gt":after});
-        }
-        if !search.trim().is_empty() {
-            let term = doc! {"$regex":regex_literal(search.trim()),"$options":"i"};
-            filter.insert(
-                "$or",
-                vec![
-                    doc! {"profile.name":&term},
-                    doc! {"profile.handle":term},
-                    doc! {"_id":search.trim()},
-                ],
-            );
-        }
-        let mut rows: Vec<Document> = self
-            .db
-            .collection("users")
-            .find(filter)
-            .projection(projection())
-            .sort(doc! {"_id":1})
-            .limit((PAGE + 1) as i64)
-            .await
-            .map_err(storage_error("admin.users"))?
-            .try_collect()
-            .await
-            .map_err(storage_error("admin.users"))?;
-        let next = if rows.len() > PAGE {
-            rows.pop();
-            string(&rows[PAGE - 1], "_id")
-        } else {
-            String::new()
-        };
-        self.admin_id(token).await?;
-        Ok((
-            rows.iter()
-                .map(|row| self.managed_user(row, &admin))
-                .collect(),
-            next,
-        ))
-    }
-
-    pub(crate) async fn read_user(&self, token: &str, id: &str) -> Result<ManagedUser, Error> {
-        let admin = self.admin_id(token).await?;
-        let row = self
-            .db
-            .collection("users")
-            .find_one(doc! {"_id":id,"type":"account"})
-            .projection(projection())
-            .await
-            .map_err(storage_error("admin.user"))?
-            .ok_or(Error::Invalid("Account no longer exists."))?;
-        self.admin_id(token).await?;
-        Ok(self.managed_user(&row, &admin))
     }
 
     pub(crate) async fn set_user_access(
@@ -199,15 +139,12 @@ impl Repository {
         if access == DirectAccess::None || !truth(row.get("signupKey")) {
             fields.insert("signupKey", access != DirectAccess::None);
         }
-        let row = users
-            .find_one_and_update(filter, doc! {"$set":fields})
-            .projection(projection())
-            .return_document(ReturnDocument::After)
-            .session(tx)
+        users
+            .update_one(filter, doc! {"$set":fields})
+            .session(&mut *tx)
             .await
-            .map_err(storage_error("admin.access"))?
-            .ok_or(Error::Invalid("Account no longer exists."))?;
-        let updated = self.managed_user(&row, &admin.account_id);
+            .map_err(storage_error("admin.access"))?;
+        let updated = self.directory_detail(id, &admin.account_id, tx).await?;
         write.finish(Ok(updated)).await
     }
 }

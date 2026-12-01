@@ -5923,16 +5923,18 @@ async fn exercise_invitations(repo: &Repository) {
     let admin_cookie = hash("directory administrator");
     sessions.insert_one(doc!{"_id":hash(&admin_cookie),"accountId":"invite-admin","loginHash":"invite-admin","expires":now.timestamp_millis()+3_600_000}).await.unwrap();
     users.insert_many((0..51).map(|i|doc!{"_id":format!("directory-{i:02}"),"profile":{"name":"Directory pagination fixture"},"type":"account"})).await.unwrap();
-    let (first, next) = repo
-        .list_users(&admin_cookie, "Directory pagination fixture", "")
+    let first_page = repo
+        .user_directory(&admin_cookie, "Directory pagination fixture", "", Default::default())
         .await
         .unwrap();
+    let (first, next) = (first_page.users, first_page.next);
     assert_eq!(first.len(), 50);
     assert_eq!(next, first.last().unwrap().id);
-    let (last, next) = repo
-        .list_users(&admin_cookie, "Directory pagination fixture", &next)
+    let last_page = repo
+        .user_directory(&admin_cookie, "Directory pagination fixture", &next, Default::default())
         .await
         .unwrap();
+    let (last, next) = (last_page.users, last_page.next);
     assert_eq!(last.len(), 1);
     assert_eq!(last[0].id, "directory-50");
     assert!(next.is_empty());
@@ -5947,10 +5949,10 @@ async fn exercise_invitations(repo: &Repository) {
             .own
     );
     assert!(repo
-        .list_users(&admin_cookie, ".*", "")
+        .user_directory(&admin_cookie, ".*", "", Default::default())
         .await
         .unwrap()
-        .0
+        .users
         .is_empty());
     assert!(repo
         .set_user_access(&admin_cookie, "invite-admin", Administrator, NoGrant)

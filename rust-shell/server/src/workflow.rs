@@ -218,41 +218,38 @@ fn write_managed_user(
     out.set_deletion_eligible_at(user.deletion_eligible_at);
     out.set_suspension_initiator(user.suspension_initiator);
     out.set_own_account(user.own);
+    out.set_created_at(user.created);
+    out.set_last_active(user.last_active);
+    out.set_effective_access(user.effective_access);
+    let mut credentials = out.init_credentials(user.identities.len() as u32);
+    for (i, identity) in user.identities.into_iter().enumerate() {
+        let mut c = credentials.reborrow().get(i as u32);
+        c.set_id(identity.id);
+        c.set_name(identity.name);
+        c.set_service(identity.service);
+        c.set_login(identity.login);
+        c.set_organization_member(identity.organization);
+        c.set_created_at(identity.created);
+        c.set_last_active(identity.last_active);
+        let mut emails = c.init_emails(identity.emails.len() as u32);
+        for (index,email) in identity.emails.into_iter().enumerate() {
+            let mut e = emails.reborrow().get(index as u32);
+            e.set_email(email.email);
+            e.set_verified(email.verified);
+            e.set_primary(email.primary);
+        }
+    }
 }
 
 impl api::account::Server for Account {
-    async fn admin_resources(
+    async fn admin_configuration(
         self: Rc<Self>,
-        _: api::account::AdminResourcesParams,
-        mut results: api::account::AdminResourcesResults,
+        _: api::account::AdminConfigurationParams,
+        mut results: api::account::AdminConfigurationResults,
     ) -> capnp::Result<()> {
         results
             .get()
-            .set_service(capnp_rpc::new_client(crate::admin_appsnet::Service(
-                self.0.clone(),
-            )));
-        Ok(())
-    }
-    async fn admin_monitoring(
-        self: Rc<Self>,
-        _: api::account::AdminMonitoringParams,
-        mut results: api::account::AdminMonitoringResults,
-    ) -> capnp::Result<()> {
-        results
-            .get()
-            .set_service(capnp_rpc::new_client(crate::admin_monitor::Service(
-                self.0.clone(),
-            )));
-        Ok(())
-    }
-    async fn admin_certificates(
-        self: Rc<Self>,
-        _: api::account::AdminCertificatesParams,
-        mut results: api::account::AdminCertificatesResults,
-    ) -> capnp::Result<()> {
-        results
-            .get()
-            .set_service(capnp_rpc::new_client(crate::admin_certs::Service(
+            .set_service(capnp_rpc::new_client(crate::admin_config::Service(
                 self.0.clone(),
             )));
         Ok(())
@@ -269,18 +266,43 @@ impl api::account::Server for Account {
             )));
         Ok(())
     }
-    async fn admin_configuration(
+    async fn admin_certificates(
         self: Rc<Self>,
-        _: api::account::AdminConfigurationParams,
-        mut results: api::account::AdminConfigurationResults,
+        _: api::account::AdminCertificatesParams,
+        mut results: api::account::AdminCertificatesResults,
     ) -> capnp::Result<()> {
         results
             .get()
-            .set_service(capnp_rpc::new_client(crate::admin_config::Service(
+            .set_service(capnp_rpc::new_client(crate::admin_certs::Service(
                 self.0.clone(),
             )));
         Ok(())
     }
+    async fn admin_monitoring(
+        self: Rc<Self>,
+        _: api::account::AdminMonitoringParams,
+        mut results: api::account::AdminMonitoringResults,
+    ) -> capnp::Result<()> {
+        results
+            .get()
+            .set_service(capnp_rpc::new_client(crate::admin_monitor::Service(
+                self.0.clone(),
+            )));
+        Ok(())
+    }
+    async fn admin_resources(
+        self: Rc<Self>,
+        _: api::account::AdminResourcesParams,
+        mut results: api::account::AdminResourcesResults,
+    ) -> capnp::Result<()> {
+        results
+            .get()
+            .set_service(capnp_rpc::new_client(crate::admin_appsnet::Service(
+                self.0.clone(),
+            )));
+        Ok(())
+    }
+
     async fn read_profile(
         self: Rc<Self>,
         _: api::account::ReadProfileParams,
@@ -321,19 +343,18 @@ impl api::account::Server for Account {
             .as_ref()
             .ok_or_else(|| capnp::Error::failed("Directory unavailable.".into()))?;
         let input = params.get()?;
-        match repo
-            .list_users(
-                &self.0.token,
-                input.get_search()?.to_str()?,
-                input.get_after()?.to_str()?,
-            )
-            .await
-        {
-            Ok((rows, next)) => {
+        let options = input.get_options()?;
+        match repo.user_directory(&self.0.token, input.get_search()?.to_str()?, input.get_after()?.to_str()?,
+            crate::repository::DirectoryOptions {sort:options.get_sort()?,descending:options.get_descending(),
+                roles:[options.get_admins(),options.get_members(),options.get_visitors()]}).await {
+            Ok(directory) => {
                 let mut page = results.get().init_result().init_value();
-                page.set_next(next);
-                let mut users = page.init_users(rows.len() as u32);
-                for (i, row) in rows.into_iter().enumerate() {
+                page.set_next(directory.next);
+                page.set_admins(directory.counts[0]);
+                page.set_members(directory.counts[1]);
+                page.set_visitors(directory.counts[2]);
+                let mut users = page.init_users(directory.users.len() as u32);
+                for (i, row) in directory.users.into_iter().enumerate() {
                     write_managed_user(row, users.reborrow().get(i as u32));
                 }
                 Ok(())
