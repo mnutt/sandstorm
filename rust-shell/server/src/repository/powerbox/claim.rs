@@ -144,12 +144,9 @@ impl Repository {
         } else if let Some(kind) = EmailCapability::from_root(&root)? {
             leaf.remove("parentTokenKey");
             Claim::Email(kind, leaf)
-        } else if at(&root, "frontendRef.notificationHandle").is_some() && !parents.is_empty() {
-            // A parent-backed handle is already saved. Releasing its live client leaves
-            // the notice alone. Direct handles still need the legacy unsaved-close behavior.
-            root.get_document("frontendRef")
-                .ok()
-                .and_then(|r| r.get_str("notificationHandle").ok())
+        } else if let Some(handle) = at(&root, "frontendRef.notificationHandle") {
+            handle
+                .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or(Error::GrainUnavailable)?;
             http::root_secret(secret, &parents, None)?;

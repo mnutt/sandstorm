@@ -297,7 +297,8 @@ impl Repository {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .ok_or(Error::GrainUnavailable)?;
-                self.drop_notification_handle(&mut tx, key, &id).await?
+                self.release_notification_handle(&mut tx, key, Some(&id))
+                    .await?
             } else if row.get_bool("needsHook").map_err(|_| Error::Unavailable)? {
                 let source = row
                     .get_str("grainId")

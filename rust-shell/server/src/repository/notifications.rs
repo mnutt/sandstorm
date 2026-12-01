@@ -228,13 +228,37 @@ impl Repository {
         write.finish(outcome).await
     }
 
-    /// Serialize sibling drops on the shared notice so concurrent drops cannot both
-    /// decide that the other handle will take care of the notice.
-    pub(super) async fn drop_notification_handle(
+    /// Releasing an unsaved direct claim dismisses the notice without calling cancel().
+    pub(crate) async fn release_unsaved_notification(&self, key: &str) -> Result<(), Error> {
+        use std::time::Duration;
+        let mut delay = Duration::from_millis(100);
+        loop {
+            match self.try_release_unsaved_notification(key).await {
+                Err(Error::Storage(failure)) if failure.is_retryable_cleanup() => {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(30));
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    async fn try_release_unsaved_notification(&self, key: &str) -> Result<(), Error> {
+        let err = |e| storage_error("notifications.release_unsaved")(e);
+        let mut tx = self.db.client().start_session().await.map_err(err)?;
+        tx.start_transaction().await.map_err(err)?;
+        if let Some(wake) = self.release_notification_handle(&mut tx, key, None).await? {
+            self.queue_wake_release(&mut tx, &wake).await?;
+        }
+        super::writes::commit_once_more_if_unknown(&mut tx).await
+    }
+
+    /// Direct saves and final releases write the same notice before deciding ownership.
+    pub(super) async fn release_notification_handle(
         &self,
         tx: &mut mongodb::ClientSession,
         key: &str,
-        handle_id: &str,
+        dropped_token: Option<&str>,
     ) -> Result<Option<WakeLock>, Error> {
         let notice = self
             .db
@@ -246,10 +270,15 @@ impl Repository {
         let Some(notice) = notice else {
             return Ok(None);
         };
+        // The temporary request authorizes an exchange. Discarding it has no drop hook.
+        let mut filter = doc! {"frontendRef.notificationHandle":key,"owner.clientPowerboxRequest":{"$exists":false}};
+        if let Some(id) = dropped_token {
+            filter.insert("_id", doc! {"$ne":id});
+        }
         let sibling = self
             .db
             .collection::<Document>("apiTokens")
-            .find_one(doc! {"frontendRef.notificationHandle":key,"_id":{"$ne":handle_id}})
+            .find_one(filter)
             .projection(doc! {"_id":1})
             .session(&mut *tx)
             .await

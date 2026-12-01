@@ -485,6 +485,10 @@ public:
         content.setMimeType("text/plain");
         content.getBody().setBytes(result.getToken());
       });
+    } else if (path == "release-held-handle") {
+      claimedHandle = nullptr;
+      context.getResults().initNoContent();
+      return kj::READY_NOW;
     } else if (path == "claim-handle") {
       auto claim = sessionContext.claimRequestRequest();
       claim.setRequestToken(kj::str(params.getContent().getContent().asChars()));
