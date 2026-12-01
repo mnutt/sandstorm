@@ -244,7 +244,7 @@ public:
                  sandstorm::WebSession::Params::Reader params,
                  sandstorm::SandstormApi<>::Client& api,
                  capnp::TwoPartyVatNetwork::Connection& conn,
-                 kj::Timer& timer, bool isPowerboxRequest = false)
+                 kj::Timer& timer, Handle::Client& claimedHandle, bool isPowerboxRequest = false)
       : isPowerboxRequest(isPowerboxRequest),
         canEdit(userInfo.getPermissions().size() > 0 && userInfo.getPermissions()[0]),
         visitor(kj::str(userInfo.getDisplayName().getDefaultText(),
@@ -252,7 +252,7 @@ public:
         identity(userInfo.getIdentity()),
         sessionContext(kj::mv(context)),
         api(api),
-        conn(conn), timer(timer) {}
+        conn(conn), timer(timer), claimedHandle(claimedHandle) {}
 
   kj::Promise<void> get(GetContext context) override {
     // HTTP GET request.
@@ -453,9 +453,11 @@ public:
       wakeLock = nullptr;
       context.getResults().initContent().getBody().initBytes(0);
       return kj::READY_NOW;
-    } else if (path == "save-wake-callback" || path == "save-session-identity" || path == "save-claimed-identity" || path == "save-app-object" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
+    } else if (path == "save-held-handle" || path == "save-wake-callback" || path == "save-session-identity" || path == "save-claimed-identity" || path == "save-app-object" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
       auto req = api.saveRequest();
-      if (path == "save-wake-callback") {
+      if (path == "save-held-handle") {
+        req.setCap(claimedHandle);
+      } else if (path == "save-wake-callback") {
         req.setCap(wakeCallback);
       } else if (path == "save-interface") {
         req.setCap(claimedInterface);
@@ -482,6 +484,13 @@ public:
         auto content = context.getResults().initContent();
         content.setMimeType("text/plain");
         content.getBody().setBytes(result.getToken());
+      });
+    } else if (path == "claim-handle") {
+      auto claim = sessionContext.claimRequestRequest();
+      claim.setRequestToken(kj::str(params.getContent().getContent().asChars()));
+      return claim.send().then([this, context](auto result) mutable {
+        claimedHandle = result.getCap().template castAs<Handle>();
+        context.getResults().initNoContent();
       });
     } else if (path == "resave-grant") {
       auto restore = api.restoreRequest();
@@ -851,6 +860,7 @@ private:
   sandstorm::SandstormApi<>::Client& api;
   capnp::TwoPartyVatNetwork::Connection& conn;
   kj::Timer& timer;
+  Handle::Client& claimedHandle;
 };
 
 // =======================================================================================
@@ -901,7 +911,7 @@ public:
     context.getResults().setSession(
         kj::heap<WebSessionImpl>(params.getUserInfo(), params.getContext(),
                                  params.getSessionParams().getAs<sandstorm::WebSession::Params>(),
-                                 api, conn, timer));
+                                 api, conn, timer, claimedHandle));
 
     return kj::READY_NOW;
   }
@@ -915,7 +925,7 @@ public:
     context.getResults().setSession(
         kj::heap<WebSessionImpl>(params.getUserInfo(), params.getContext(),
                                  params.getSessionParams().getAs<sandstorm::WebSession::Params>(),
-                                 api, conn, timer,
+                                 api, conn, timer, claimedHandle,
                                  true));
 
     return kj::READY_NOW;
@@ -945,6 +955,7 @@ public:
     return kj::READY_NOW;
   }
 private:
+  Handle::Client claimedHandle = nullptr;
   sandstorm::SandstormApi<>::Client api;
   capnp::TwoPartyVatNetwork::Connection& conn;
   kj::Timer& timer;

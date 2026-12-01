@@ -7448,6 +7448,18 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
             assert!(!template.contains_key("parentTokenKey"));
             continue;
         }
+        if reference.contains_key("notificationHandle") {
+            let Claim::NotificationHandle(template) = claim else {
+                panic!("expected native notification handle");
+            };
+            assert_eq!(template.get_str("parentToken").unwrap(), parent);
+            assert!(!template.contains_key("parentTokenKey"));
+            assert!(template
+                .get_array("requirements")
+                .unwrap()
+                .contains(&requirement.clone().into()));
+            continue;
+        }
         let Claim::Platform { snapshot } = claim else {
             panic!("expected service driver")
         };
@@ -7463,6 +7475,38 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         assert!(link.get_binary_generic("key").is_ok());
     }
     tokens
+        .update_one(
+            doc! {"_id":&parent},
+            doc! {"$set":{"frontendRef":{"notificationHandle":""}}},
+        )
+        .await
+        .unwrap();
+    assert!(Box::pin(claim()).await.is_err());
+    tokens
+        .update_one(
+            doc! {"_id":&parent},
+            doc! {"$set":{"frontendRef":{"notificationHandle":"notice"}}},
+        )
+        .await
+        .unwrap();
+    let valid_child = tokens.find_one(doc! {"_id":&child}).await.unwrap().unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":&child},
+            doc! {"$set":{"parentTokenKey":"invalid"}},
+        )
+        .await
+        .unwrap();
+    assert!(Box::pin(claim()).await.is_err());
+    tokens
+        .replace_one(doc! {"_id":&child}, valid_child)
+        .await
+        .unwrap();
+    assert!(matches!(
+        Box::pin(claim()).await.unwrap(),
+        Claim::NotificationHandle(_)
+    ));
+    tokens
         .update_one(doc! {"_id":&parent}, doc! {"$set":{"revoked":true}})
         .await
         .unwrap();
@@ -7472,6 +7516,19 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
         0
     );
+    // A direct handle needs the driver's unsaved-close behavior.
+    tokens
+        .insert_one(
+            doc! {"_id":&child, "owner":{"clientPowerboxRequest":{"sessionId":lease}},
+            "frontendRef":{"notificationHandle":"notice"}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        Box::pin(claim()).await.unwrap(),
+        Claim::Platform { .. }
+    ));
+    repo.discard_powerbox_grant(lease, child_key).await.unwrap();
     // A directly issued Identity has no parent. Its durable copy still carries
     // the issuer's conditions, absolute expiration and the requester's condition.
     let issuer = doc! {"permissionsHeld":{"grainId":"owned","accountId":"alice"}};

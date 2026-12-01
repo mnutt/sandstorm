@@ -66,6 +66,14 @@ BackendImpl::BackendImpl(
       tasks(*this)
     {}
 
+kj::Promise<void> BackendImpl::claimedNotificationHandle(ClaimedNotificationHandleContext context) {
+  auto req = driverSource().claimedNotificationHandleRequest();
+  req.setSaveTemplate(context.getParams().getSaveTemplate());
+  return req.send().then([context](auto result) mutable {
+    context.getResults().setHandle(result.getHandle());
+  });
+}
+
 // The supervisor binds the grain ID here. Applications supply only the opaque
 // token. Ordinary core calls retain their original target and pipelining.
 class BackendImpl::GrainCore final: public capnp::Capability::Server {

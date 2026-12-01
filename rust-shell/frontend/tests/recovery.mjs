@@ -1363,6 +1363,61 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   } finally { process.kill(pid, 'SIGCONT'); }
 }
 
+async function verifyClaimedNotificationHandle(directory, context, appOrigin, grainId, recipient) {
+  const secret = () => randomBytes(32).toString('base64url');
+  const digest = value => createHash('sha256').update(value).digest('base64');
+  const source = secret();
+  const request = secret();
+  const notice = secret();
+  const sourceId = digest(source);
+  const requestId = digest(request);
+  const post = (path, data) => context.request.post(appOrigin + path, {data, timeout:15000});
+  // Claim in a separate tab and keep the live handle in the grain across sessions.
+  const claimant = await context.newPage();
+  try {
+    await claimant.goto(origin + '/grain/' + grainId);
+    await expect(claimant.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+    const iframe = claimant.locator('.frame-stage iframe');
+    const init = new URL(await iframe.getAttribute('src'));
+    const sessionId = init.searchParams.get('sessionid');
+    assert.ok(sessionId);
+    assert.notEqual(init.origin, appOrigin);
+    await mongo(directory, `db.notifications.insertOne({ _id:${JSON.stringify(notice)}, grainId:${JSON.stringify(grainId)}, userId:${JSON.stringify(recipient)} });
+      db.apiTokens.insertMany(${JSON.stringify([
+        {_id:sourceId, frontendRef:{notificationHandle:notice}, owner:{grain:{grainId}}},
+        {_id:requestId, parentToken:sourceId, owner:{clientPowerboxRequest:{grainId,sessionId}}},
+      ])});`);
+    assert.ok((await context.request.post(init.origin + '/claim-handle', {data:request, timeout:15000})).ok());
+    await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(requestId)}})`);
+    const close = claimant.getByRole('button', {name:'Close ' + await iframe.getAttribute('title'), exact:true});
+    await claimant.locator('li').filter({has:close}).hover();
+    await close.click();
+    await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(sessionId)}})`)).toBe(0);
+  } finally {
+    await claimant.close();
+  }
+  const saved = await post('/save-held-handle', '');
+  assert.equal(saved.status(), 200, 'Saving the live handle after closing the claiming session');
+  const child = await saved.text();
+  const row = await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(digest(child))}})`);
+  assert.equal(row.parentToken, sourceId);
+  assert.equal(row.owner.grain.grainId, grainId);
+  assert.ok(row.requirements.some(({permissionsHeld}) =>
+    permissionsHeld?.grainId === grainId && permissionsHeld.accountId === recipient));
+  const derived = await post('/resave-grant', child);
+  assert.equal(derived.status(), 200);
+  await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(sourceId)}}, {$set:{revoked:true}})`);
+  assert.ok(!(await post('/save-held-handle', '')).ok());
+  assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({parentToken:${JSON.stringify(sourceId)}})`), 1);
+  assert.ok(!(await post('/resave-grant', child)).ok());
+  for (const token of [await derived.text(), child]) {
+    assert.ok((await post('/drop-grant', token)).ok());
+  }
+  assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(notice)}})`), 1);
+  assert.ok((await post('/drop-grant', source)).ok());
+  assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(notice)}})`), 0);
+}
+
 async function verifySessionMail(directory, context, appOrigin, grainId) {
   const saved = await mongoValue(directory, 'db.settings.findOne({_id:"smtpConfig"})');
   const grain = `db.grains.findOne({_id:${JSON.stringify(grainId)}})`;
@@ -1545,6 +1600,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await dialog.getByRole('button',{name:'Save changes'}).click();
       await expect(dialog.getByRole('row').filter({hasText:'Carol’s link'})).toContainText('All permissions from sharer');
       await dialog.getByRole('button',{name:'Done'}).click();
+      await verifyClaimedNotificationHandle(directory, context, appOrigin, grainId, recipient);
       await verifySessionMail(directory, context, appOrigin, grainId);
     } finally {
       process.kill(meteor,'SIGCONT');

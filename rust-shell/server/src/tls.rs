@@ -45,6 +45,18 @@ impl wake_lock_registrar::Server for WakeLocks {
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
+    async fn claimed_notification_handle(
+        self: Rc<Self>,
+        params: tls_key_source::ClaimedNotificationHandleParams,
+        mut results: tls_key_source::ClaimedNotificationHandleResults,
+    ) -> capnp::Result<()> {
+        let template = mongodb::bson::deserialize_from_slice(params.get()?.get_save_template()?)
+            .map_err(|_| capnp::Error::failed("Invalid notification handle template".into()))?;
+        let handle = crate::app_services::notification_handle::client(self.0.clone(), template);
+        results.get().set_handle(handle);
+        Ok(())
+    }
+
     async fn background_activity(
         self: Rc<Self>,
         params: tls_key_source::BackgroundActivityParams,
@@ -195,7 +207,7 @@ impl tls_key_source::Server for Source {
                     .await?
             }
             SavedDriver::NotificationHandle(template) => {
-                crate::app_services::notification_handle::client(self.0.clone(), template)
+                crate::app_services::notification_handle::client(self.0.clone(), template).client
             }
             SavedDriver::View(template) => {
                 crate::app_services::view::client(self.0.clone(), None, template)

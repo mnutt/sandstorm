@@ -29,6 +29,10 @@ interface TlsKeySource {
 
   schedule @9 (grainId :Text, job :import "grain.capnp".ScheduledJob);
 
+  claimedNotificationHandle @10 (saveTemplate :Data) -> (handle :import "supervisor.capnp".PersistentHandle);
+  # The trusted shell supplies the validated claim template. The backend driver connection
+  # carries the resulting handle independently of the claiming web session.
+
   watch @0 (after :Text) -> (version :Text, key :Text, certChain :Text);
   # Empty after returns the current state; otherwise wait for a material change.
   # Empty key means explicitly removed keys. Database errors fail the call, and

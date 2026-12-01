@@ -197,6 +197,9 @@ impl session_context::Server for Services {
                 super::network::client(self.repo.clone(), template, kind, Some(self.clone()))
             }
             Claim::Http(grant) => super::http::client(self.repo.clone(), Some(self.clone()), grant),
+            Claim::NotificationHandle(template) => {
+                self.backend.claimed_notification_handle(&template).await?
+            }
             Claim::Platform { snapshot } => {
                 let mut request = self.legacy.materialize_powerbox_driver_request();
                 request.get().set_request_token(token);

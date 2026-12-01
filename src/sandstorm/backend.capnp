@@ -45,6 +45,10 @@ interface Backend {
   getGrain @1 (ownerId :Text, grainId :Text) -> (supervisor :Supervisor);
   # Get the grain if it's running, or throw a DISCONNECTED exception otherwise.
 
+  claimedNotificationHandle @18 (saveTemplate :Data) -> (handle :import "supervisor.capnp".PersistentHandle);
+  # The trusted shell supplies the validated claim template. The backend driver connection
+  # carries the resulting handle independently of the claiming web session.
+
   finishWakeLock @17 (grainId :Text, id :UInt32, token :Data, cancel :Bool);
 
   shutdownGrain @16 (ownerId :Text, grainId :Text);
