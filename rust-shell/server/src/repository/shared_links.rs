@@ -218,7 +218,7 @@ impl Repository {
             let count = self
                 .db
                 .collection::<Document>("users")
-                .count_documents(doc! {"_id":{"$in":Vec::from_iter(admins)}, "isAdmin":true})
+                .count_documents(doc! {"_id":{"$in":Vec::from_iter(admins)}, "isAdmin":true,"suspended":{"$exists":false}})
                 .session(&mut *snapshot)
                 .await
                 .map_err(storage_error("shared_links.admin_requirements"))?;

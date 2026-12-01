@@ -5775,6 +5775,120 @@ async fn exercise_app_maintenance(repo: &Repository) {
         .unwrap();
 }
 
+async fn exercise_account_suspension(repo: &Repository, admin: &str) {
+    use crate::shell_capnp::AccountStateChange::{Activate, ScheduleDeletion, Suspend};
+    let users = repo.db.collection::<Document>("users");
+    let grains = repo.db.collection::<Document>("grains");
+    let grants = repo.db.collection::<Document>("apiTokens");
+    let sessions = repo.db.collection::<Document>("rustShellLinkedSessions");
+    let ui = repo.db.collection::<Document>("sessions");
+    let actor = "suspension-subject";
+    let token = hash(actor);
+    let now = DateTime::now();
+    users.insert_many([
+        doc!{"_id":actor,"type":"account","loginCredentials":[{"id":"s-login"}],"nonloginCredentials":[{"id":"s-private"},{"id":"s-shared"}],
+            "services":{"resume":{"loginTokens":[{"hashedToken":actor,"when":now}]}}},
+        doc!{"_id":"s-other","type":"account","loginCredentials":[{"id":"s-shared"}]},
+        doc!{"_id":"s-login","type":"credential","services":{"resume":{"loginTokens":[]}}},
+        doc!{"_id":"s-private","type":"credential"},doc!{"_id":"s-shared","type":"credential"}
+    ]).await.unwrap();
+    grains
+        .insert_one(doc! {"_id":"s-grain","userId":actor})
+        .await
+        .unwrap();
+    grants
+        .insert_one(doc! {"_id":"s-grant","owner":{"user":{"accountId":actor}}})
+        .await
+        .unwrap();
+    sessions.insert_one(doc!{"_id":hash(&token),"accountId":actor,"loginHash":actor,"expires":now.timestamp_millis()+3600000}).await.unwrap();
+    ui.insert_one(doc! {"_id":"s-ui","userId":actor,"grainId":"s-grain"})
+        .await
+        .unwrap();
+    assert!(repo
+        .change_user_state(&token, "s-other", Activate, Suspend)
+        .await
+        .is_err());
+    assert!(repo
+        .change_user_state(admin, "invite-admin", Activate, Suspend)
+        .await
+        .is_err());
+    assert!(
+        repo.change_user_state(admin, actor, Activate, Suspend)
+            .await
+            .unwrap().0
+            .suspended
+    );
+    assert_eq!(
+        users
+            .count_documents(
+                doc! {"_id":{"$in":["s-login","s-private"]},"suspended.accountId":actor}
+            )
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        users
+            .count_documents(doc! {"_id":"s-shared","suspended":{"$exists":true}})
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(repo.authorize(&token).await.is_err());
+    assert!(ui.find_one(doc! {"_id":"s-ui"}).await.unwrap().is_none());
+    assert_eq!(
+        grains
+            .count_documents(doc! {"_id":"s-grain","suspended":true})
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        grants
+            .count_documents(doc! {"_id":"s-grant","suspended":true})
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        repo.change_user_state(admin, actor, Suspend, ScheduleDeletion)
+            .await
+            .unwrap().0
+            .deletion_pending
+    );
+    assert!(repo
+        .change_user_state(admin, actor, Suspend, Activate)
+        .await
+        .is_err());
+    assert!(
+        !repo
+            .change_user_state(admin, actor, ScheduleDeletion, Activate)
+            .await
+            .unwrap().0
+            .suspended
+    );
+    assert_eq!(
+        users
+            .count_documents(
+                doc! {"_id":{"$in":["s-login","s-private",actor]},"suspended":{"$exists":true}}
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(repo.authorize(&token).await.is_err());
+    assert!(grains
+        .find_one(doc! {"_id":"s-grain","suspended":{"$exists":false}})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(grants
+        .find_one(doc! {"_id":"s-grant","suspended":{"$exists":false}})
+        .await
+        .unwrap()
+        .is_some());
+}
+
 async fn exercise_invitations(repo: &Repository) {
     let users = repo.db.collection::<Document>("users");
     let invitations = repo.db.collection::<Document>("signupKeys");
@@ -5859,6 +5973,7 @@ async fn exercise_invitations(repo: &Repository) {
             .access,
         NoGrant
     );
+    Box::pin(exercise_account_suspension(repo, &admin_cookie)).await;
     let (mail_key, _) = repo
         .prepare_email_invitation("invite-admin", "fixture@example.test")
         .await

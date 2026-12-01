@@ -213,6 +213,10 @@ fn write_managed_user(
     out.set_access(user.access);
     out.set_demo(user.demo);
     out.set_suspended(user.suspended);
+    out.set_deletion_pending(user.deletion_pending);
+    out.set_purging(user.purging);
+    out.set_deletion_eligible_at(user.deletion_eligible_at);
+    out.set_suspension_initiator(user.suspension_initiator);
     out.set_own_account(user.own);
 }
 
@@ -292,6 +296,39 @@ impl api::account::Server for Account {
             .await
         {
             Ok(row) => {
+                write_managed_user(row, results.get().init_result().init_value());
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
+        }
+    }
+    async fn change_user_state(
+        self: Rc<Self>,
+        params: api::account::ChangeUserStateParams,
+        mut results: api::account::ChangeUserStateResults,
+    ) -> capnp::Result<()> {
+        let repo = self
+            .0
+            .repository
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("Directory unavailable.".into()))?;
+        let args = params.get()?;
+        match repo
+            .change_user_state(
+                &self.0.token,
+                args.get_id()?.to_str()?,
+                args.get_expected()?,
+                args.get_change()?,
+            )
+            .await
+        {
+            Ok((row, admin)) => {
+                if row.deletion_pending {
+                    let (repo, origin, id) = (repo.clone(), self.0.origin.clone(), row.id.clone());
+                    tokio::task::spawn_local(async move {
+                        crate::account_purge::notify_admins(&repo, &id, &admin, &origin).await;
+                    });
+                }
                 write_managed_user(row, results.get().init_result().init_value());
                 Ok(())
             }

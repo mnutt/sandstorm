@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { DirectAccess, FailureCode } from './generated/shell';
+  import { AccountStateChange, DirectAccess, FailureCode } from './generated/shell';
   import type { AccountService, UserRow } from './lib/account';
   import { ApplicationError, applicationErrorMessage } from './lib/results';
   import { rememberRoute } from './lib/router';
@@ -52,6 +52,14 @@
     return () => controller.abort();
   });
 
+  async function changeState(change:AccountStateChange) {
+    if (!user || saving) return;
+    if(change!==AccountStateChange.ACTIVATE && !confirm(change===AccountStateChange.SCHEDULE_DELETION
+      ? `Permanently delete ${user.name} and their grains in seven days? You can cancel by reactivating the account during those seven days.` : 'Suspend this account and revoke its active logins?')) return;
+    saving=true; error=''; notice='';
+    try {user=await settings.changeUserState(user,change);access=user.access;notice='Account state updated.';}
+    catch(e){showError(e,'Could not confirm the change. Reload to check the account.');} finally {saving=false;}
+  }
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!user || saving) return;
@@ -95,11 +103,29 @@
         </form>
         <p>Server-wide and organization membership settings can also grant access.</p>
       {/if}
+      {#if user.suspended && user.suspensionInitiator}
+        <p>{user.deletionPending ? 'Deletion requested by' : 'Suspended by'}
+          {#if user.suspensionInitiator === user.id}this account{:else}
+            <a href={'/admin/users/'+user.suspensionInitiator} onclick={e=>link(e,'/admin/users/'+user!.suspensionInitiator)}>{user.suspensionInitiator}</a>{/if}.
+        </p>
+      {/if}
+      {#if user.purging}
+        <p>Deletion is in progress.</p>
+      {:else if user.deletionPending && user.deletionEligibleAt}
+        <p>Eligible for deletion after <time datetime={user.deletionEligibleAt}>{new Date(user.deletionEligibleAt).toLocaleString()}</time>.</p>
+      {/if}
+      {#if !user.own && !user.purging}
+        <div class="controls">
+          {#if user.suspended}<Button disabled={saving} onclick={()=>changeState(AccountStateChange.ACTIVATE)}>{user.deletionPending?'Cancel deletion and reactivate':'Reactivate account'}</Button>
+          {:else}<Button disabled={saving} variant="secondary" onclick={()=>changeState(AccountStateChange.SUSPEND)}>Suspend account</Button>{/if}
+          {#if !user.deletionPending}<Button disabled={saving} variant="danger" onclick={()=>changeState(AccountStateChange.SCHEDULE_DELETION)}>Schedule account deletion</Button>{/if}
+        </div>
+      {/if}
       {#if notice}<p role="status">{notice}</p>{/if}
     {:else if !id && !error}
       <table><thead><tr><th>Account</th><th>Direct access</th><th>Status</th></tr></thead>
       <tbody>{#each rows as row (row.id)}<tr><td><a href={'/admin/users/'+row.id} onclick={e=>link(e,'/admin/users/'+row.id)}><Avatar name={row.name} src={row.picture} /> {row.name || row.id}</a>{#if row.handle} <small>@{row.handle}</small>{/if}</td>
-        <td>{roles[row.access]}</td><td>{row.suspended ? 'Suspended' : row.demo ? 'Demo' : 'Active'}</td></tr>{/each}</tbody></table>
+        <td>{roles[row.access]}</td><td>{row.purging ? 'Deletion in progress' : row.deletionPending ? 'Pending deletion' : row.suspended ? 'Suspended' : row.demo ? 'Demo' : 'Active'}</td></tr>{/each}</tbody></table>
       {#if !rows.length}<p>No matching accounts.</p>{/if}
       {#if cursors.length>1}<Button variant="secondary" onclick={()=>cursors=cursors.slice(0,-1)}>Previous</Button>{/if}
       {#if next}<Button variant="secondary" onclick={()=>cursors=[...cursors,next]}>Next</Button>{/if}
