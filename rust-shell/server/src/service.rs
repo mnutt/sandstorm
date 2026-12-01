@@ -21,6 +21,7 @@ struct Projection {
     profile_version: String,
     apps_version: String,
     has_unread: bool,
+    is_admin: bool,
     account_picture_url: String,
 }
 
@@ -78,6 +79,7 @@ impl Shell {
                 .as_ref()
                 .map(|s| s.account_picture_url.clone())
                 .unwrap_or_default(),
+            is_admin: initial.as_ref().is_some_and(|s| s.is_admin),
             has_unread: initial.as_ref().is_some_and(|s| s.has_unread),
             revision: 0,
             next_id: 2,
@@ -124,7 +126,8 @@ impl Shell {
                         real: Some(real),
                     })
                     .collect();
-                if state.has_unread == snapshot.has_unread
+                if state.is_admin == snapshot.is_admin
+                    && state.has_unread == snapshot.has_unread
                     && state.account_picture_url == snapshot.account_picture_url
                     && state.apps_version == snapshot.apps_version
                     && state.profile_version == snapshot.profile_version
@@ -135,6 +138,7 @@ impl Shell {
                 {
                     return false;
                 }
+                state.is_admin = snapshot.is_admin;
                 state.has_unread = snapshot.has_unread;
                 state.account_picture_url = snapshot.account_picture_url;
                 state.profile_version = snapshot.profile_version;
@@ -547,6 +551,7 @@ impl shell::Server for Shell {
                         out.set_profile_version(&snapshot.profile_version);
                         out.set_apps_version(&snapshot.apps_version);
                         out.set_has_unread(snapshot.has_unread);
+                        out.set_is_admin(snapshot.is_admin);
                         out.set_revision(snapshot.revision);
                         revision += 1;
                         let grains = crate::list_delta::Changes::between(

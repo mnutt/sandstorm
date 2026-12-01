@@ -5819,7 +5819,8 @@ async fn exercise_account_suspension(repo: &Repository, admin: &str) {
     assert!(
         repo.change_user_state(admin, actor, Activate, Suspend)
             .await
-            .unwrap().0
+            .unwrap()
+            .0
             .suspended
     );
     assert_eq!(
@@ -5857,7 +5858,8 @@ async fn exercise_account_suspension(repo: &Repository, admin: &str) {
     assert!(
         repo.change_user_state(admin, actor, Suspend, ScheduleDeletion)
             .await
-            .unwrap().0
+            .unwrap()
+            .0
             .deletion_pending
     );
     assert!(repo
@@ -5868,7 +5870,8 @@ async fn exercise_account_suspension(repo: &Repository, admin: &str) {
         !repo
             .change_user_state(admin, actor, ScheduleDeletion, Activate)
             .await
-            .unwrap().0
+            .unwrap()
+            .0
             .suspended
     );
     assert_eq!(
@@ -5924,14 +5927,24 @@ async fn exercise_invitations(repo: &Repository) {
     sessions.insert_one(doc!{"_id":hash(&admin_cookie),"accountId":"invite-admin","loginHash":"invite-admin","expires":now.timestamp_millis()+3_600_000}).await.unwrap();
     users.insert_many((0..51).map(|i|doc!{"_id":format!("directory-{i:02}"),"profile":{"name":"Directory pagination fixture"},"type":"account"})).await.unwrap();
     let first_page = repo
-        .user_directory(&admin_cookie, "Directory pagination fixture", "", Default::default())
+        .user_directory(
+            &admin_cookie,
+            "Directory pagination fixture",
+            "",
+            Default::default(),
+        )
         .await
         .unwrap();
     let (first, next) = (first_page.users, first_page.next);
     assert_eq!(first.len(), 50);
     assert_eq!(next, first.last().unwrap().id);
     let last_page = repo
-        .user_directory(&admin_cookie, "Directory pagination fixture", &next, Default::default())
+        .user_directory(
+            &admin_cookie,
+            "Directory pagination fixture",
+            &next,
+            Default::default(),
+        )
         .await
         .unwrap();
     let (last, next) = (last_page.users, last_page.next);

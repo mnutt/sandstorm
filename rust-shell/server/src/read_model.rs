@@ -62,6 +62,8 @@ pub struct Grain {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Snapshot {
+    #[serde(default, rename = "isAdmin")]
+    pub is_admin: bool,
     #[serde(default, rename = "appsVersion")]
     pub apps_version: String,
     #[serde(default, rename = "accountPictureUrl")]

@@ -104,6 +104,7 @@ impl Repository {
         // Other users' writes must not reveal their activity in our app version.
         let apps = self.apps(&account.account_id, None, "").await?;
         let mut result = Snapshot {
+            is_admin: account.user.get_bool("isAdmin").unwrap_or(false),
             account_picture_url: account.picture.clone(),
             profile_version: self.profile_projection(&account.user).version,
             apps_version: hash(&serde_json::to_string(&apps).map_err(|_| unavailable())?),
@@ -197,7 +198,7 @@ impl Repository {
             }
             if stats {
                 action = "stats";
-            } else if path == "/admin/users/invite" {
+            } else if path == "/admin" || path.starts_with("/admin/") {
                 native.clone_from(&path);
             }
         } else if truth(at(row, "referral")) {

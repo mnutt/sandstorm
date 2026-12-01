@@ -53,7 +53,7 @@ test-recovery:
 # Owns a temporary single-node replica set; never uses an installed database.
 .PHONY: test-mongo
 test-mongo:
-	cargo test --locked repository::tests -- --include-ignored
+	cargo test --locked repository:: -- --ignored
 
 .PHONY: test-standalone-bootstrap
 test-standalone-bootstrap:

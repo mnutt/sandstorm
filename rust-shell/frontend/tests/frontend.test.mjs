@@ -339,7 +339,9 @@ test('template credentials are isolated between grains and cleared at shell/sess
 test('notification navigation only accepts supported canonical local destinations', () => {
   assert.deepEqual(notificationDestination('/grain/grain-1/folder?x=1#comment'),{path:'/grain/grain-1/folder?x=1#comment',label:'Open grain'});
   assert.deepEqual(notificationDestination('/install'),{path:'/install',label:'Review updates'});
-  for (const path of ['', '//evil.test/grain/a', 'https://evil.test/grain/a', '/admin', '/grain/a/../../install', '/install?url=evil', '/grain/%2e%2e/admin']) {
+  assert.deepEqual(notificationDestination('/admin'), {path:'/admin', label:'Open administration'});
+  assert.deepEqual(notificationDestination('/admin/certificates'), {path:'/admin/certificates', label:'TLS certificates'});
+  for (const path of ['', '//evil.test/grain/a', 'https://evil.test/grain/a', '/admin/unknown', '/grain/a/../../install', '/install?url=evil', '/grain/%2e%2e/admin']) {
     assert.equal(notificationDestination(path),null);
   }
 });

@@ -4,6 +4,8 @@ import {execFileSync} from 'node:child_process';
 import {createHash, X509Certificate} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {chromium, expect} from '@playwright/test';
+import {verifyAdmin} from './standalone-admin.mjs';
+import {verifyConfigurationDenied} from './standalone-admin-config.mjs';
 import {smtpFixture, textBody} from './smtp-harness.mjs';
 
 const [control, origin, certificate] = process.argv.slice(2);
@@ -11,7 +13,7 @@ const {publicKey} = new X509Certificate(readFileSync(certificate));
 const pin = createHash('sha256').update(publicKey.export({format:'der', type:'spki'})).digest('base64');
 const browser = await chromium.launch({
   executablePath:process.env.CHROMIUM || '/usr/bin/chromium',
-  args:['--no-sandbox', '--host-resolver-rules=MAP '+new URL(origin).hostname+' 127.0.0.1', '--ignore-certificate-errors-spki-list='+pin],
+  args:['--no-sandbox', `--host-resolver-rules=MAP ${new URL(origin).hostname} 127.0.0.1, MAP *.${new URL(origin).hostname} 127.0.0.1`, '--ignore-certificate-errors-spki-list='+pin],
 });
 async function signIn(page, smtp, address) {
   const before = smtp.messages.length;
@@ -36,6 +38,10 @@ try {
     await page.goto(origin+'/setup/token/'+token);
     await page.getByRole('button', {name:'Begin setup'}).click();
     await page.getByLabel('Configure provider').selectOption('email');
+    await page.getByText('Setup diagnostics', {exact:true}).click();
+    await expect(page.getByLabel('Server log')).toContainText('Starting');
+    await page.getByText('Setup diagnostics', {exact:true}).click();
+    const setupSession = (await page.context().cookies(origin)).find(c => c.name === '__Host-sandstorm-setup').value;
     await page.getByLabel('SMTP hostname').fill('127.0.0.1');
     await page.getByLabel('SMTP port').fill(String(smtp.port));
     await page.getByLabel('Sender email address').fill('sandstorm@example.test');
@@ -44,6 +50,10 @@ try {
     await signIn(page, smtp, 'operator@example.test');
     await page.getByRole('button', {name:/Grant administrator access to/}).click();
     await expect(page).toHaveURL(origin+'/account');
+    const logStatus = await page.evaluate(async token => (await fetch('/admin/status/log/tail', {
+      method:'POST', credentials:'omit', body:new URLSearchParams({setup_token:token}),
+    })).status, setupSession);
+    assert.equal(logStatus, 403, 'Claiming the administrator account consumes setup access to the log');
     console.log('Verified fresh administrator setup using email sign-in without Meteor.');
     await page.getByRole('link', {name:'Invite users'}).click();
     await expect(page).toHaveURL(origin+'/admin/users/invite');
@@ -83,6 +93,7 @@ try {
       await guest.goto(origin+'/admin/users/invite');
       await expect(guest.getByText('Administrator access is required.')).toBeVisible();
       if (address === 'second@example.test') {
+        await verifyConfigurationDenied(guest, origin);
         await guest.goto(origin+'/admin/users');
         await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
         await page.goto(origin+'/account');
@@ -142,6 +153,7 @@ try {
       }
       await guest.close();
     }
+    await verifyAdmin(page, origin, smtp, certificate);
     console.log('Verified administrator invitation creation, signed-out return, redemption and rejection of reuse.');
   } finally { await smtp.close(); }
 } finally { await browser.close(); }

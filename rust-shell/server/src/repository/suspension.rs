@@ -23,9 +23,13 @@ impl Repository {
             ));
         }
         let users = self.db.collection::<Document>("users");
-        let target = users.find_one(doc!{"_id":id,"type":"account"})
-            .projection(doc!{"loginCredentials":1,"nonloginCredentials":1,"suspended":1})
-            .session(&mut *tx).await.map_err(storage_error("suspend.account"))?.ok_or(Error::Invalid("Account no longer exists."))?;
+        let target = users
+            .find_one(doc! {"_id":id,"type":"account"})
+            .projection(doc! {"loginCredentials":1,"nonloginCredentials":1,"suspended":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("suspend.account"))?
+            .ok_or(Error::Invalid("Account no longer exists."))?;
         let previous = target.get_document("suspended").ok();
         let state = if previous.is_some_and(|s| s.get_bool("willDelete").unwrap_or(false)) {
             ScheduleDeletion

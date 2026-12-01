@@ -65,6 +65,7 @@ export interface ShellState {
   notificationError: string;
   grainError: string;
   pending: boolean;
+  isAdmin: boolean;
   hasMainShell: boolean;
   fixture: boolean;
   account: string | null;
@@ -80,6 +81,6 @@ export function initialShellState(): ShellState {
     accountSettings: emptyAccount(), profile: emptyProfile(), hasUnread:false, status: 'connecting', entries: [], grains: [], grainsLimited: false,
     activeGrain: null, openGrains: [], openingGrain: false, revision: 0, appsVersion: '',
     connectionError: '', notificationError: '', grainError: '', pending: false,
-    hasMainShell: false, fixture: true, accountPictureUrl: '', account: null, accountKey:null, total: 0, creation: { status: 'idle' },
+    isAdmin: false, hasMainShell: false, fixture: true, accountPictureUrl: '', account: null, accountKey:null, total: 0, creation: { status: 'idle' },
   };
 }
