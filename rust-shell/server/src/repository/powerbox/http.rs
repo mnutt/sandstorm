@@ -90,6 +90,31 @@ pub(crate) enum HttpAuth {
     Refresh(String),
 }
 
+// Each encrypted link proves knowledge of the next parent secret.
+pub(super) fn root_secret(
+    secret: &str,
+    parents: &[Document],
+    mut template: Option<&mut Document>,
+) -> Result<Option<String>, Error> {
+    let mut key = Some(secret.to_owned());
+    for link in parents {
+        key = match (key, link.get("key")) {
+            (Some(key), Some(value)) => {
+                let raw = decrypt(&key, value)?;
+                if Some(token_hash(&raw).as_str()) != link.get_str("id").ok() {
+                    return Err(Error::GrainUnavailable);
+                }
+                if let Some(template) = template.take() {
+                    template.insert("parentTokenKey", &raw);
+                }
+                Some(raw)
+            }
+            _ => None,
+        };
+    }
+    Ok(key)
+}
+
 impl HttpGrant {
     pub(super) fn open(
         secret: &str,
@@ -97,22 +122,7 @@ impl HttpGrant {
         mut http: Document,
         mut template: Document,
     ) -> Result<Self, Error> {
-        let mut key = Some(secret.to_owned());
-        for (i, link) in parents.iter().enumerate() {
-            key = match (key, link.get("key")) {
-                (Some(key), Some(value)) => {
-                    let raw = decrypt(&key, value)?;
-                    if Some(token_hash(&raw).as_str()) != link.get_str("id").ok() {
-                        return Err(Error::GrainUnavailable);
-                    }
-                    if i == 0 {
-                        template.insert("parentTokenKey", &raw);
-                    }
-                    Some(raw)
-                }
-                _ => None,
-            };
-        }
+        let key = root_secret(secret, parents, Some(&mut template))?;
         let url = http
             .get_str("url")
             .map_err(|_| Error::GrainUnavailable)?
@@ -160,7 +170,7 @@ impl HttpGrant {
 }
 
 // Re-encrypt the in-memory template under its new sturdy ref before insertion.
-fn seal_http_template(template: &mut Document, secret: &str) -> Result<(), Error> {
+pub(super) fn seal_template(template: &mut Document, secret: &str) -> Result<(), Error> {
     if let Some(parent) = template.get_mut("parentTokenKey") {
         *parent = encrypt(secret, parent.as_str().ok_or(Error::GrainUnavailable)?)?;
     } else if let Ok(http) = template
@@ -177,14 +187,13 @@ fn seal_http_template(template: &mut Document, secret: &str) -> Result<(), Error
 }
 
 impl Repository {
-    pub(crate) async fn save_http_grant(
+    pub(crate) async fn save_encrypted_grant(
         &self,
-        grant: &HttpGrant,
+        mut template: Document,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
     ) -> Result<String, Error> {
         let secret = super::super::new_sturdy_ref()?;
-        let mut template = grant.template.clone();
-        seal_http_template(&mut template, &secret)?;
+        seal_template(&mut template, &secret)?;
         self.save_grant(
             template,
             owner,
@@ -245,7 +254,7 @@ mod tests {
             let plain =
                 doc! {"frontendRef":{"http":{"url":"https://example.test/api","auth":auth}}};
             let mut sealed = plain.clone();
-            seal_http_template(&mut sealed, &key).unwrap();
+            seal_template(&mut sealed, &key).unwrap();
             let open = |secret: &str, row: &Document| {
                 HttpGrant::open(
                     secret,
@@ -262,7 +271,7 @@ mod tests {
             let grant = open(&key, &sealed);
             assert_eq!(plain, grant.template);
             let mut saved = grant.template;
-            seal_http_template(&mut saved, &next).unwrap();
+            seal_template(&mut saved, &next).unwrap();
             if !matches!(grant.authorization, HttpAuth::None) {
                 assert_ne!(saved, sealed);
             }

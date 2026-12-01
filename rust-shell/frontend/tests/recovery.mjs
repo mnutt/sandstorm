@@ -2546,13 +2546,29 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     const directWake = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
     const directWakeId = createHash('sha256').update(directWake).digest('base64');
     const originalId = await mongoValue(directory, `Number(db.apiTokens.findOne({_id:${JSON.stringify(directWakeId)}}).objectId.wakeLockNotification)`);
+    assert.ok(!(await postIdentity('/resave-grant', directWake)).ok());
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(directWakeId)}}, {$set:{owner:{grain:{grainId:${JSON.stringify(grainId)}}}}})`);
+    const wakeChild = await identityCall('/resave-grant', directWake);
+    const wakeGrandchild = await identityCall('/resave-grant', wakeChild);
+    const wrongSecret = randomBytes(32).toString('base64url');
+    const wrongId = createHash('sha256').update(wrongSecret).digest('base64');
+    await mongo(directory, `db.apiTokens.insertOne({...db.apiTokens.findOne({_id:${JSON.stringify(directWakeId)}}),_id:${JSON.stringify(wrongId)}})`);
+    assert.ok(!(await postIdentity('/resave-grant', wrongSecret)).ok());
+    assert.ok((await postIdentity('/drop-grant', wrongSecret)).ok());
+    assert.ok((await postIdentity('/restore-wake-callback', wakeGrandchild)).ok());
+    assert.ok((await postIdentity('/drop-grant', wakeChild)).ok());
+    assert.ok(!(await postIdentity('/cancel-wake-callback', '')).ok());
+    assert.ok(!(await postIdentity('/resave-grant', wakeGrandchild)).ok());
+    assert.ok((await postIdentity('/drop-grant', wakeGrandchild)).ok());
+    assert.ok((await postIdentity('/restore-wake-callback', directWake)).ok());
+    assert.ok((await postIdentity('/cancel-wake-callback', '')).ok());
+    assert.equal(await identityCall('/wake-cancellations', ''), '4');
     assert.ok((await postIdentity('/drop-grant', directWake)).ok());
     assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({_id:${JSON.stringify(directWakeId)}})`), 0);
     // Give user dismissal the original proof: a skipped supervisor release would now call cancel.
     await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(directWakeId)},grainId:${JSON.stringify(grainId)},owner:{frontend:null},objectId:{wakeLockNotification:${originalId}}})`);
     assert.equal(await dismiss(directWakeId), true);
-    assert.equal(await identityCall('/wake-cancellations', ''), '3');
+    assert.equal(await identityCall('/wake-cancellations', ''), '4');
     await identityCall('/release-wake-lock', '');
 
     const value = 'First save from the provider';
@@ -3004,7 +3020,44 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await expect.poll(() => stat('/proc/'+pid).then(()=>false,e=>e.code==='ENOENT')).toBe(true);
     return pid;
   };
-  await stopProvider();
+  // Keep the callback in the requester while changing only the provider.
+  const wakeProvider = await page.context().newPage();
+  try {
+    const holdProviderCallback = async () => {
+      await wakeProvider.goto(origin + '/grain/' + grainId);
+      await expect(wakeProvider.frameLocator('.frame-stage iframe').locator('#do-powerbox-request')).toBeVisible();
+      const providerOrigin = new URL(await wakeProvider.locator('.frame-stage iframe').getAttribute('src')).origin;
+      assert.ok((await wakeProvider.request.post(providerOrigin + '/hold-wake-lock')).ok());
+      const wake = await mongoValue(directory, `db.notifications.find({grainId:${JSON.stringify(grainId)},"text.defaultText":"Test wake lock"}).sort({timestamp:-1}).limit(1).next().ongoing`);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(wake))}},{$set:{owner:{grain:{grainId:${JSON.stringify(secondId)}}}}})`);
+      const restored = await postIdentity('/restore-wake-callback', wake);
+      assert.ok(restored.ok(), 'Restore live provider callback: ' + await restored.text());
+      return wake;
+    };
+    const children = wake => mongoValue(directory, `db.apiTokens.countDocuments({parentToken:${JSON.stringify(idOf(wake))}})`);
+    const wake = await holdProviderCallback();
+    const child = await identityCall('/save-wake-callback', '');
+    assert.ok((await postIdentity('/drop-grant', child)).ok());
+    assert.ok(!(await postIdentity('/offer-wake-callback', '')).ok());
+    assert.equal(await children(wake), 0);
+    await mongo(directory, `db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$set:{suspended:true}})`);
+    try {
+      assert.ok(!(await postIdentity('/cancel-wake-callback', '')).ok());
+      assert.ok(!(await postIdentity('/save-wake-callback', '')).ok());
+      assert.equal(await children(wake), 0);
+    } finally {
+      await mongo(directory, `db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$unset:{suspended:1}})`);
+    }
+    assert.ok((await postIdentity('/drop-grant', wake)).ok());
+    // Suspension can release the provider’s original app session and its wake handle.
+    const stoppedWake = await holdProviderCallback();
+    await stopProvider();
+    assert.ok(!(await postIdentity('/save-wake-callback', '')).ok());
+    assert.equal(await children(stoppedWake), 0);
+    assert.ok((await postIdentity('/drop-grant', stoppedWake)).ok());
+  } finally {
+    await wakeProvider.close();
+  }
   let stoppedBeforeRestore;
   await checkGrant(objectSource, '/accept', expectedText, true, async () => {
     stoppedBeforeRestore = await stopProvider();

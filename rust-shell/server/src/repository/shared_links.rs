@@ -178,7 +178,7 @@ impl Repository {
     pub(super) fn sharing_token_fields() -> Document {
         doc! {
             "grainId":1, "accountId":1, "owner":1, "revoked":1,
-            "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "wakeLockType":{"$type":"$objectId.wakeLockNotification"}, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
+            "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "wakeLockType":{"$type":"$objectId.wakeLockNotification"}, "objectId.wakeLockNotification":1, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
             "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
         }
     }

@@ -322,7 +322,7 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for HttpSess
         }
         let secret = self
             .repo
-            .save_http_grant(&self.grant, p.get_seal_for()?)
+            .save_encrypted_grant(self.grant.template.clone(), p.get_seal_for()?)
             .await
             .map_err(error)?;
         results.get().set_sturdy_ref(secret.as_bytes())

@@ -231,6 +231,10 @@ impl tls_key_source::Server for Source {
                 .0
                 .client
             }
+            SavedDriver::WakeLock(wake, template) => {
+                crate::app_services::wake_lock::restore(self.0.clone(), &self.1, wake, template)
+                    .await?
+            }
             SavedDriver::NotificationHandle(template) => {
                 crate::app_services::notification_handle::client(self.0.clone(), template)
             }

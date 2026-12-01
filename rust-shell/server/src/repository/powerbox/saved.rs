@@ -3,6 +3,7 @@ use super::*;
 
 pub(crate) enum SavedDriver {
     Legacy,
+    WakeLock(super::super::WakeLock, Document),
     NotificationHandle(Document),
     Identity(super::super::IdentityGrant),
     Object {
@@ -154,7 +155,11 @@ impl Repository {
 
     // A restored app capability can return other capabilities. Keep its backend
     // connection and the supervisor membrane bound to the saved token's lifetime.
-    async fn active_callback_grain(&self, tx: &mut ClientSession, id: &str) -> Result<(), Error> {
+    pub(in crate::repository) async fn active_callback_grain(
+        &self,
+        tx: &mut ClientSession,
+        id: &str,
+    ) -> Result<(), Error> {
         super::super::observation::network_read("grains", id);
         self.db
             .collection::<Document>("grains")
@@ -165,6 +170,31 @@ impl Repository {
             .map_err(storage_error("object.grain"))?
             .ok_or(Error::GrainUnavailable)?;
         Ok(())
+    }
+
+    pub(crate) async fn check_wake_callback(
+        &self,
+        grain: &str,
+        template: &Document,
+    ) -> Result<(), Error> {
+        let mut snapshot = self.gateway_snapshot().await?;
+        self.active_callback_grain(&mut snapshot, grain).await?;
+        self.check_grant_conditions(&mut snapshot, template).await
+    }
+
+    pub(crate) async fn save_wake_callback(
+        &self,
+        grain: &str,
+        template: &Document,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        let secret = super::super::new_sturdy_ref()?;
+        let owner = super::super::app_services::document(owner.into())?;
+        let mut row = template.clone();
+        http::seal_template(&mut row, &secret)?;
+        row.extend(doc! {"_id":token_hash(&secret),"owner":owner,"created":DateTime::now()});
+        writes::retry_aborted(|| self.insert_checked_grant(&row, Some(grain))).await?;
+        Ok(secret)
     }
 
     pub(crate) async fn object_revoked(
@@ -418,16 +448,24 @@ impl Repository {
                         .filter(|id| !id.is_empty())
                         .ok_or(Error::GrainUnavailable)?;
                     SavedDriver::NotificationHandle(template)
-                } else if root.get_str("wakeLockType").ok() != Some("missing")
-                    || root.get_document("frontendRef").is_ok_and(|reference| {
-                        reference.keys().any(|field| {
-                            matches!(
-                                field.as_str(),
-                                "stripePaymentSource" | "stripePaymentAcceptor" | "stripePayment"
-                            )
-                        })
+                } else if root.get_str("wakeLockType").ok() != Some("missing") {
+                    let grain = root
+                        .get_str("grainId")
+                        .map_err(|_| Error::GrainUnavailable)?;
+                    self.active_callback_grain(&mut tx, grain).await?;
+                    let key =
+                        http::root_secret(token, &parents, None)?.ok_or(Error::GrainUnavailable)?;
+                    let wake = super::super::WakeLock::from_record(grain, &key, &root)?;
+                    template.insert("parentTokenKey", token);
+                    SavedDriver::WakeLock(wake, template)
+                } else if root.get_document("frontendRef").is_ok_and(|reference| {
+                    reference.keys().any(|field| {
+                        matches!(
+                            field.as_str(),
+                            "stripePaymentSource" | "stripePaymentAcceptor" | "stripePayment"
+                        )
                     })
-                {
+                }) {
                     // The legacy restorer consumes first use after it rechecks the presented token.
                     return Ok(SavedDriver::Legacy);
                 } else {

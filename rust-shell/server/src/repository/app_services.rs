@@ -35,7 +35,7 @@ impl IdentityGrant {
     }
 }
 
-fn document(value: capnp::dynamic_value::Reader<'_>) -> Result<Document, Error> {
+pub(super) fn document(value: capnp::dynamic_value::Reader<'_>) -> Result<Document, Error> {
     let capnp::dynamic_value::Reader::Struct(value) = value else {
         unreachable!()
     };
@@ -128,7 +128,7 @@ impl Repository {
         }
         token.extend(doc!{"_id":super::token_hash(&secret),"owner":owner,"created":mongodb::bson::DateTime::now()});
         if source == GrantSource::Powerbox {
-            super::writes::retry_aborted(|| self.insert_checked_grant(&token)).await?;
+            super::writes::retry_aborted(|| self.insert_checked_grant(&token, None)).await?;
         } else {
             // Session use was authorized by the gateway. Its saved-token conditions
             // apply on restoration, including the account condition for shared visitors.
@@ -141,7 +141,11 @@ impl Repository {
         Ok(secret)
     }
 
-    async fn insert_checked_grant(&self, token: &Document) -> Result<(), Error> {
+    pub(super) async fn insert_checked_grant(
+        &self,
+        token: &Document,
+        wake_provider: Option<&str>,
+    ) -> Result<(), Error> {
         let mut tx = self
             .db
             .client()
@@ -151,6 +155,9 @@ impl Repository {
         tx.start_transaction()
             .await
             .map_err(storage_error("context.save_begin"))?;
+        if let Some(grain) = wake_provider {
+            self.active_callback_grain(&mut tx, grain).await?;
+        }
         self.check_grant_conditions(&mut tx, token).await?;
         self.db
             .collection::<Document>("apiTokens")

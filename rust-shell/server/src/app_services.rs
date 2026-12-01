@@ -27,6 +27,7 @@ pub(crate) mod notification_handle;
 mod powerbox;
 pub(crate) use powerbox::restore_saved_object;
 pub(crate) mod view;
+pub(crate) mod wake_lock;
 
 pub struct Services {
     pub repo: Arc<Repository>,
