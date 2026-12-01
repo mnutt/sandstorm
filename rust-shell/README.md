@@ -189,7 +189,10 @@ with the new port, so the existing hostname certificate covers it.
 On a provisioned test installation with working HTTPS, `RUST_SHELL_ONLY=yes`
 starts Rust at `BASE_URL` and keeps Meteor stopped across restarts. An existing
 `RUST_SHELL_PORT` temporarily redirects bookmarks to the primary origin.
-Omitting the secondary port also works. The isolated `rust-only` recovery case
+Omitting the secondary port also works. A standalone installation initializes its
+Mongo replica set and service account with the Rust driver. The
+`test-standalone-bootstrap` target starts a new installation with both `node`
+and `mongosh` removed and exercises recovery across credential publication. The isolated `rust-only` recovery case
 checks sign-in, grain access, and restart in this configuration. A registered
 standalone domain opens its published grain anonymously when guests are allowed.
 Visitors can sign in on the primary Sandstorm origin and explicitly share their

@@ -2,7 +2,7 @@
 
 PACKAGE_TEST ?= tests/rust-grain-session.js
 package_tests := $(patsubst ../tests/%,%,$(filter-out ../tests/tests/rust-recovery.js,$(wildcard ../tests/tests/rust-*.js)))
-recovery_cases := rust-only api-sessions cold-owner-open guest-referral powerbox powerbox-disabled-billing inbound-network outbound-network
+recovery_cases := managed-dns rust-only api-sessions cold-owner-open guest-referral powerbox powerbox-disabled-billing inbound-network outbound-network
 
 cpp-fixture: target/cpp-fixture
 
@@ -28,7 +28,7 @@ test: build check cpp-fixture
 # The installed suites share tests/tmp-sandstorm and must run one at a time.
 test-all:
 	$(MAKE) -j1 -C .. fast test-app.spk CMAKE_PRESET=dev BUILD=0
-	$(MAKE) -j1 test test-mongo
+	$(MAKE) -j1 test test-mongo test-standalone-bootstrap
 	set -e; for file in $(package_tests); do $(MAKE) test-package PACKAGE_TEST=$$file; done
 	$(MAKE) test-recovery RUST_RECOVERY_CASE=
 	set -e; for scenario in $(recovery_cases); do $(MAKE) test-recovery RUST_RECOVERY_CASE=$$scenario; done
@@ -54,3 +54,7 @@ test-recovery:
 .PHONY: test-mongo
 test-mongo:
 	cargo test --locked repository::tests -- --include-ignored
+
+.PHONY: test-standalone-bootstrap
+test-standalone-bootstrap:
+	bash server/tests/standalone-bootstrap.sh
