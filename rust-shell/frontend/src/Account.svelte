@@ -81,7 +81,7 @@
         {/if}
         <Button type="submit" disabled={!canSave}>{profile.saving ? 'Saving profile…' : 'Save profile'}</Button>
       </form>
-      {#if model.accountSettings.value?.canInvite}<p><a href="/admin/users" onclick={event => link(event, '/admin/users')}>Manage users</a> · <a href="/admin/users/invite" onclick={event => link(event, '/admin/users/invite')}>Invite users</a></p>{/if}
+      {#if model.accountSettings.value?.canInvite}<p><a href="/admin" onclick={e=>link(e,'/admin')}>Administration</a> · <a href="/admin/users" onclick={event => link(event, '/admin/users')}>Manage users</a> · <a href="/admin/users/invite" onclick={event => link(event, '/admin/users/invite')}>Invite users</a></p>{/if}
       {#key model.accountKey}<AccountCredentials accountKey={model.accountKey} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
     {/if}
   {/if}

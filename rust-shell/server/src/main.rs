@@ -1,10 +1,10 @@
 mod account_purge;
-mod admin_appsnet;
-mod admin_monitor;
-mod admin_certs;
-mod admin_identity;
-mod admin_config;
 mod acme;
+mod admin_appsnet;
+mod admin_certs;
+mod admin_config;
+mod admin_identity;
+mod admin_monitor;
 mod application_error;
 mod auth;
 mod backend;
@@ -355,7 +355,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if wildcard.is_empty() {
             return Ok(String::new());
         }
-        let url = reqwest::Url::parse(&format!("{}://{}", main.scheme(), wildcard.replace('*', id)))?;
+        let url = reqwest::Url::parse(&format!(
+            "{}://{}",
+            main.scheme(),
+            wildcard.replace('*', id)
+        ))?;
         Ok(url.origin().ascii_serialization())
     };
     let static_origin = wildcard_origin("static")?;
@@ -385,6 +389,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/apps", index.clone())
             .route_service("/apps/{id}", index.clone())
             .route_service("/apps/{id}/", index.clone())
+            .route_service("/admin", index.clone())
+            .route_service("/admin/{section}", index.clone())
             .route_service("/admin/users", index.clone())
             .route_service("/admin/users/{id}", index.clone())
             .route_service("/admin/users/invite", index.clone())

@@ -22,7 +22,7 @@ export class ShellService {
   private state = initialShellState();
   private grainList = new ListCache<Grain>(row => row.key);
   private notificationList = new ListCache<Notification>(row => row.id);
-  private connection: ShellConnection;
+  readonly connection: ShellConnection;
   private grains: GrainWorkspace;
   private apps: AppService;
   readonly accountSettings: AccountService;
@@ -51,7 +51,7 @@ export class ShellService {
           this.accountKey = key;
           this.profile.reset(true);
           this.accountSettings.reset();
-          this.update({ notificationError: '', grainError: '' });
+          this.update({ isAdmin:false, notificationError: '', grainError: '' });
         }
         this.grains.selectAccount(key);
         this.apps.selectAccount(key);
@@ -81,7 +81,7 @@ export class ShellService {
     this.profile.observe(snapshot.profileVersion);
     const entries = this.notificationList.apply(snapshot.entries.delta, [...snapshot.entries.upserts].map(notificationRow));
     const grains = this.grainList.apply(snapshot.grains.delta, [...snapshot.grains.upserts].map(grainRow));
-    this.update({appsVersion:snapshot.appsVersion, hasUnread:snapshot.hasUnread, accountPictureUrl:snapshot.accountPictureUrl, status: 'ready', entries, grains, grainsLimited: snapshot.grains.hasMore,
+    this.update({isAdmin:snapshot.isAdmin, appsVersion:snapshot.appsVersion, hasUnread:snapshot.hasUnread, accountPictureUrl:snapshot.accountPictureUrl, status: 'ready', entries, grains, grainsLimited: snapshot.grains.hasMore,
       revision: snapshot.revision, total: snapshot.entries.total, connectionError: '' });
     this.grains.applyMenu(grains);
   }

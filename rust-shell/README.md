@@ -209,6 +209,19 @@ provider or use one already enabled, sign in, then confirm the displayed account
 to grant administrator access. The grant consumes the setup session. If the
 exchange is interrupted, generate a new link.
 
+Open the account menu and choose **Administration** to manage a standalone
+installation at `/admin`. The dashboard includes sign-in providers, SMTP, TLS
+certificates, default apps, network capabilities, organization membership,
+appearance, maintenance notices, usage statistics and the server log. The
+browser uses the signed-in shell session. Each privileged operation checks the
+current administrator role on the server. Certificate keys and saved login,
+mail and DNS credentials stay on the server.
+
+Administrators can suspend an account immediately or schedule deletion after
+seven days. Reactivating the account cancels a pending deletion until the
+cleanup worker claims it. Cleanup waits for the backend to delete owned grains
+before removing the account. Credentials shared with another account survive.
+
 An administrator can open **Account → Manage users** to search accounts by name,
 handle or exact ID and change another active account’s direct grant. Removing a
 direct grant preserves independent organization and server-wide access.

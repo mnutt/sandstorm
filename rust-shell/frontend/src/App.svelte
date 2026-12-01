@@ -3,6 +3,8 @@
   import { readTabs, saveTabs } from './lib/workspace-storage';
   import MaintenanceBanner from './components/configuration/MaintenanceBanner.svelte';
   import Users from './Users.svelte';
+  import Admin from './Admin.svelte';
+  import {adminPages} from './lib/admin-pages';
   import InviteUsers from './InviteUsers.svelte';
   import Invitation from './Invitation.svelte';
   import SignIn from './SignIn.svelte';
@@ -93,7 +95,7 @@
   let route = $state(navigation.route);
   const connecting = $derived(!model.activeGrain && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
-  const pageTitle = $derived(model.activeGrain?.title || ({'oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', shared:'Shared grain', missing:'Page not found'}[route.page]));
+  const pageTitle = $derived(model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', shared:'Shared grain', missing:'Page not found'}[route.page]));
   $effect(() => { route; navigation.sync(model); });
   const bannerApp = $derived(model.grains.find(grain => grain.key===model.activeGrain?.grainId)?.appTitle || '');
   const homeLabel = $derived($presentation.whitelabelUseServerTitleForHomeText && $presentation.serverTitle || 'Sandstorm');
@@ -122,7 +124,7 @@
   <div class="brand-group">
     <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>{homeLabel}</span></a>
   </div>
-  <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || route.page === 'grains' || route.page === 'trash' || route.page === 'install'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
+  <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || route.page === 'grains' || route.page === 'trash' || route.page === 'install' || route.page === 'admin'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
   <MaintenanceBanner appName={bannerApp} />
   <div class="topbar-actions">
     <a class="notifications" href="/notifications" aria-label="Notifications" title="Notifications" aria-current={view === 'notifications' ? 'page' : undefined}
@@ -192,6 +194,8 @@
     <OAuthComplete />
   {:else if route.page === 'login' || (model.status === 'signed-out' && route.page==='notifications' && location.pathname==='/' && $presentation.splashUrl)}
     <SignIn />
+  {:else if route.page === 'admin'}
+    {#key model.accountKey}<Admin isAdmin={model.isAdmin} section={route.section} connection={service.connection} ready={model.status==='ready'} signedOut={model.status==='signed-out'} link={(e,path)=>navigation.link(e,path)} />{/key}
   {:else if route.page === 'users'}
     {#key [model.accountKey, route.id].join(':')}<Users id={route.id} settings={service.accountSettings} ready={model.status === 'ready' && !model.fixture} signedOut={model.status === 'signed-out'} link={(event,path)=>navigation.link(event,path)} />{/key}
   {:else if route.page === 'invite-users'}

@@ -232,7 +232,7 @@ fn write_managed_user(
         c.set_created_at(identity.created);
         c.set_last_active(identity.last_active);
         let mut emails = c.init_emails(identity.emails.len() as u32);
-        for (index,email) in identity.emails.into_iter().enumerate() {
+        for (index, email) in identity.emails.into_iter().enumerate() {
             let mut e = emails.reborrow().get(index as u32);
             e.set_email(email.email);
             e.set_verified(email.verified);
@@ -344,9 +344,23 @@ impl api::account::Server for Account {
             .ok_or_else(|| capnp::Error::failed("Directory unavailable.".into()))?;
         let input = params.get()?;
         let options = input.get_options()?;
-        match repo.user_directory(&self.0.token, input.get_search()?.to_str()?, input.get_after()?.to_str()?,
-            crate::repository::DirectoryOptions {sort:options.get_sort()?,descending:options.get_descending(),
-                roles:[options.get_admins(),options.get_members(),options.get_visitors()]}).await {
+        match repo
+            .user_directory(
+                &self.0.token,
+                input.get_search()?.to_str()?,
+                input.get_after()?.to_str()?,
+                crate::repository::DirectoryOptions {
+                    sort: options.get_sort()?,
+                    descending: options.get_descending(),
+                    roles: [
+                        options.get_admins(),
+                        options.get_members(),
+                        options.get_visitors(),
+                    ],
+                },
+            )
+            .await
+        {
             Ok(directory) => {
                 let mut page = results.get().init_result().init_value();
                 page.set_next(directory.next);

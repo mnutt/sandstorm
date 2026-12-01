@@ -1,4 +1,5 @@
-export type Route = { page: 'users'; id?: string } | { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
+import {adminPages, isAdminSection, type AdminSection} from './admin-pages';
+export type Route = {page:'admin'; section?:AdminSection} | { page: 'users'; id?: string } | { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
 export function appPath(value: string): string | null {
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
   const url = new URL(value, 'https://app.invalid');
@@ -12,6 +13,9 @@ export function readRoute(url = new URL(location.href)): Route {
   if (url.pathname === '/grains') return { page: 'grains' };
   if (url.pathname === '/oauth-complete') return {page:'oauth-complete'};
   if (url.pathname === '/login') return {page:'login'};
+  if (url.pathname === '/admin') return {page:'admin'};
+  const admin = url.pathname.match(/^\/admin\/([^/]+)$/);
+  if(admin && isAdminSection(admin[1])) return {page:'admin',section:admin[1]};
   if (url.pathname === '/admin/users/invite') return {page:'invite-users'};
   if (url.pathname === '/admin/users') return {page:'users'};
   const user = url.pathname.match(/^\/admin\/users\/([a-zA-Z0-9_-]+)$/);
@@ -43,6 +47,7 @@ export function appRoute(id: string) { return '/apps/' + encodeURIComponent(id);
 export function installRoute(id: string, url = '') { return '/install/' + encodeURIComponent(id) + (url ? '?url=' + encodeURIComponent(url) : ''); }
 export function routeKey(route: Route): string {
   switch (route.page) {
+    case 'admin': return route.section ? '/admin/'+route.section : '/admin';
     case 'users': return route.id ? '/admin/users/' + encodeURIComponent(route.id) : '/admin/users';
     case 'invite-users': return '/admin/users/invite';
     case 'signup': return '/signup/' + route.key;
@@ -76,6 +81,8 @@ export function notificationDestination(path: string): {path:string;label:string
   if (!path || appPath(path) !== path) return null;
   const route = readRoute(new URL(path, 'https://shell.invalid'));
   if (route.page === 'grain') return {path,label:'Open grain'};
+  if (route.page === 'admin') return {path, label:route.section ? adminPages[route.section][0] : 'Open administration'};
+  if (route.page === 'users') return {path, label:'Manage users'};
   if (route.page === 'invite-users') return {path,label:'Manage invitations'};
   if (path === '/install') return {path,label:'Review updates'};
   return null;
