@@ -2557,15 +2557,22 @@ private:
     if (status == 0) {
       // Create the mongo user if it hasn't been created already. This must happen before
       // waiting for election since we need the password file to authenticate.
-      maybeCreateMongoUser(config, fdBundle);
-
-      // Even after the startup command exits, MongoDB takes time to elect itself as master of the
-      // repl set (of which it is the only member). If Node connects during this time, it fails,
-      // sometimes without actually exiting, leaving the entire server hosed.
-      KJ_LOG(WARNING, "Waiting for MongoDB replica set election");
-      auto password = trim(readAll(raiiOpen("/var/mongo/passwd", O_RDONLY)));
-      waitForMongoElection(config, config.mongoPort, password.asPtr());
-      KJ_LOG(WARNING, "Done waiting for MongoDB");
+      if (config.rustShellOnly) {
+        Subprocess bootstrap([&]() -> int {
+          fdBundle.closeAll();
+          dropPrivs(config.uids);
+          clearSignalMask();
+          auto port = kj::str(config.mongoPort);
+          KJ_SYSCALL(execl("/bin/sandstorm-rust-shell", "/bin/sandstorm-rust-shell",
+              "--initialize-mongo", port.cStr(), EXEC_END_ARGS));
+          KJ_UNREACHABLE;
+        });
+        bootstrap.waitForSuccess();
+      } else {
+        maybeCreateMongoUser(config, fdBundle);
+        auto password = trim(readAll(raiiOpen("/var/mongo/passwd", O_RDONLY)));
+        waitForMongoElection(config, config.mongoPort, password.asPtr());
+      }
       KJ_IF_MAYBE(mongoPid, parseUInt(trim(readAll("/var/pid/mongo.pid")), 10)) {
         return *mongoPid;
       }

@@ -17,6 +17,7 @@ mod inbound_mail;
 mod interop;
 mod list_delta;
 mod mail;
+mod mongo_bootstrap;
 mod notification;
 mod oauth;
 mod observation;
@@ -186,6 +187,20 @@ async fn upgrade_shared(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    if let Some(command) = args.next() {
+        if command != "--initialize-mongo" {
+            return Err("Unknown Rust shell command".into());
+        }
+        let port = args
+            .next()
+            .ok_or("Mongo port is required")?
+            .parse::<std::num::NonZeroU16>()?;
+        if args.next().is_some() {
+            return Err("Unexpected Mongo initialization argument".into());
+        }
+        return Ok(mongo_bootstrap::run(port.get()).await?);
+    }
     let assets = std::env::var_os("RUST_SHELL_ASSETS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/dist"));
