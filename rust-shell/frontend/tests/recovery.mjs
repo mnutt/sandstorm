@@ -2088,6 +2088,10 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const publicId = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).publicId`);
     assert.match(publicId,/^[a-z0-9]{20}$/);
     assert.equal(publicUrls[0],mainOrigin.replace('local.sandstorm.io',publicId + '.local.sandstorm.io'));
+    const published = await page.request.get(publicUrls[0] + '/');
+    assert.equal(published.status(), 200);
+    assert.match(await published.text(), /Success/);
+    assert.equal((await page.request.get(publicUrls[0] + '/missing-public-file')).status(), 404);
     await page.getByRole('button', {name:'Share', exact:true}).click();
     const sharing = page.getByRole('dialog', {name:'Sharing'});
     const linkLabel = 'Cold-open access check';

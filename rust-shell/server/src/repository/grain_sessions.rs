@@ -626,6 +626,22 @@ impl Repository {
             .await
             .map_err(storage_error("gateway.snapshot"))
     }
+    pub(crate) async fn published_grain(&self, public_id: &str) -> Result<GrainStart, Error> {
+        let mut tx = self.gateway_snapshot().await?;
+        let grain = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(
+                doc! {"publicId":public_id,"trashed":{"$exists":false},"suspended":{"$ne":true}},
+            )
+            .projection(doc! {"userId":1,"appId":1,"packageId":1})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("gateway.published_grain"))?
+            .ok_or(Error::GrainUnavailable)?;
+        self.grain_start(&mut tx, &grain).await
+    }
+
     pub(super) async fn grain_start(
         &self,
         tx: &mut mongodb::ClientSession,

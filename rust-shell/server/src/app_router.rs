@@ -4,7 +4,9 @@ use crate::{
     backend::Backend,
     repository::Repository,
     sandstorm_capnp::{
-        backend_capnp::gateway_router, supervisor_capnp::system_persistent, util_capnp::handle,
+        backend_capnp::gateway_router,
+        supervisor_capnp::{supervisor, system_persistent},
+        util_capnp::handle,
         web_session_capnp::web_session,
     },
 };
@@ -15,6 +17,29 @@ pub struct Router {
     pub repo: Arc<Repository>,
     pub backend: Backend,
     pub legacy: gateway_router::Client,
+}
+
+// The gateway caches this capability. Dropping the last reference also closes
+// its dedicated backend connection. Only public-file reads are forwarded.
+struct StaticPublisher {
+    supervisor: supervisor::Client,
+    _live: tokio::sync::oneshot::Sender<()>,
+}
+
+impl supervisor::Server for StaticPublisher {
+    async fn get_www_file_hack(
+        self: Rc<Self>,
+        params: supervisor::GetWwwFileHackParams,
+        mut results: supervisor::GetWwwFileHackResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let mut read = self.supervisor.get_www_file_hack_request();
+        read.get().set_path(params.get_path()?);
+        read.get().set_stream(params.get_stream()?);
+        let status = read.send().promise.await?.get()?.get_status()?;
+        results.get().set_status(status);
+        Ok(())
+    }
 }
 
 struct FirstResponse(Arc<Repository>, String);
@@ -65,6 +90,33 @@ impl system_persistent::revocation_observer::Server for Observer {
     }
 }
 impl gateway_router::Server for Router {
+    async fn get_static_publishing_host(
+        self: Rc<Self>,
+        params: gateway_router::GetStaticPublishingHostParams,
+        mut results: gateway_router::GetStaticPublishingHostResults,
+    ) -> capnp::Result<()> {
+        let public_id = params.get()?.get_public_id()?.to_str()?;
+        let launch = self
+            .repo
+            .published_grain(public_id)
+            .await
+            .map_err(public_error)?;
+        let connection = self.backend.connect().await.map_err(public_error)?;
+        let (live, released) = tokio::sync::oneshot::channel();
+        let backend = connection.bind_session(async move {
+            let _ = released.await;
+        });
+        let supervisor = backend.supervisor(&launch)?;
+        supervisor.keep_alive_request().send().promise.await?;
+        results
+            .get()
+            .set_supervisor(capnp_rpc::new_client(StaticPublisher {
+                supervisor,
+                _live: live,
+            }));
+        Ok(())
+    }
+
     async fn keepalive_api_token(
         self: Rc<Self>,
         params: gateway_router::KeepaliveApiTokenParams,
