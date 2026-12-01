@@ -125,6 +125,7 @@ fn write_account(
     value: &crate::read_model::AccountSettings,
     mut out: api::account_state::Builder<'_>,
 ) -> capnp::Result<()> {
+    out.set_can_invite(value.can_invite);
     out.set_email_enabled(value.email_enabled);
     out.set_github_enabled(value.github_enabled);
     out.set_google_enabled(value.google_enabled);
@@ -229,6 +230,51 @@ impl api::account::Server for Account {
         match value {
             Ok(value) => crate::profile::write(value, results.get().init_result().init_value()),
             Err(error) => failure(error, results.get().init_result().init_failure()),
+        }
+    }
+    async fn create_invitation(
+        self: Rc<Self>,
+        _: api::account::CreateInvitationParams,
+        mut results: api::account::CreateInvitationResults,
+    ) -> capnp::Result<()> {
+        let Some(repo) = &self.0.repository else {
+            return failure(
+                crate::repository::Error::Unavailable.into(),
+                results.get().init_result().init_failure(),
+            );
+        };
+        match repo.create_invitation(&self.0.token).await {
+            Ok(key) => {
+                results
+                    .get()
+                    .init_result()
+                    .init_value()
+                    .set_url(format!("/signup/{key}"));
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
+        }
+    }
+    async fn accept_invitation(
+        self: Rc<Self>,
+        params: api::account::AcceptInvitationParams,
+        mut results: api::account::AcceptInvitationResults,
+    ) -> capnp::Result<()> {
+        let Some(repo) = &self.0.repository else {
+            return failure(
+                crate::repository::Error::Unavailable.into(),
+                results.get().init_result().init_failure(),
+            );
+        };
+        match repo
+            .accept_invitation(&self.0.token, params.get()?.get_key()?.to_str()?)
+            .await
+        {
+            Ok(()) => {
+                results.get().init_result().init_value();
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
         }
     }
     async fn prepare_picture_upload(

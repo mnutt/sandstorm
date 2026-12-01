@@ -128,6 +128,7 @@ impl Repository {
         let settings = self.authentication_settings(tx, false).await?;
         let options = &settings.options;
         let mut result = AccountSettings {
+            can_invite: user.get_bool("isAdmin").unwrap_or(false),
             email_enabled: options.email,
             github_enabled: options.github,
             google_enabled: options.google,

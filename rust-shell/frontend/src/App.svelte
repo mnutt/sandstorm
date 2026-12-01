@@ -1,5 +1,6 @@
 <script lang="ts">
   import { readTabs, saveTabs } from './lib/workspace-storage';
+  import Invitation from './Invitation.svelte';
   import SignIn from './SignIn.svelte';
   import OAuthComplete from './OAuthComplete.svelte';
   import { readSidebarCollapsed, saveSidebarCollapsed } from './lib/preferences';
@@ -80,7 +81,7 @@
   let route = $state(navigation.route);
   const connecting = $derived(!model.activeGrain && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
-  const pageTitle = $derived(model.activeGrain?.title || ({'oauth-complete':'Authorization',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', shared:'Shared grain', missing:'Page not found'}[route.page]));
+  const pageTitle = $derived(model.activeGrain?.title || ({'oauth-complete':'Authorization',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', shared:'Shared grain', missing:'Page not found'}[route.page]));
   $effect(() => { route; navigation.sync(model); });
   const navigate = (path: string) => navigation.navigate(path);
   onMount(() => {
@@ -176,6 +177,8 @@
     <OAuthComplete />
   {:else if route.page === 'login'}
     <SignIn />
+  {:else if route.page === 'signup'}
+    {#key model.accountKey + route.key}<Invitation settings={service.accountSettings} invitationKey={route.key} signedIn={model.status === 'ready'} />{/key}
   {:else if route.page === 'install'}
     {#key (route.packageId || '') + route.url + model.accountKey}<Install {service} {model} {navigate} packageId={route.packageId} url={route.url} />{/key}
   {:else if route.page === 'shared'}

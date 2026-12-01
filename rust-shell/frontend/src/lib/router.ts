@@ -1,4 +1,4 @@
-export type Route = { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
+export type Route = { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
 export function appPath(value: string): string | null {
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
   const url = new URL(value, 'https://app.invalid');
@@ -6,6 +6,8 @@ export function appPath(value: string): string | null {
 }
 export function readRoute(url = new URL(location.href)): Route {
   if (url.pathname === '/' || url.pathname === '/notifications') return { page: 'notifications' };
+  const signup = url.pathname.match(/^\/signup\/([a-zA-Z0-9_-]+)$/);
+  if (signup) return {page:'signup', key:signup[1]};
   if (url.pathname === '/trash') return { page: 'trash' };
   if (url.pathname === '/grains') return { page: 'grains' };
   if (url.pathname === '/oauth-complete') return {page:'oauth-complete'};
@@ -35,7 +37,7 @@ export function grainRoute(id: string, path = '/') { return '/grain/' + encodeUR
 export function sharedRoute(webkey:string,path='/') { return '/shared/' + encodeURIComponent(webkey) + (path === '/' ? '' : path); }
 export function appRoute(id: string) { return '/apps/' + encodeURIComponent(id); }
 export function installRoute(id: string, url = '') { return '/install/' + encodeURIComponent(id) + (url ? '?url=' + encodeURIComponent(url) : ''); }
-export function routeKey(route: Route) { return route.page === 'install' ? (route.packageId ? installRoute(route.packageId,route.url) : '/install') : route.page === 'apps' && route.appId ? appRoute(route.appId) : route.page === 'shared' ? sharedRoute(route.webkey,route.path) : route.page === 'grain' ? grainRoute(route.grainId, route.path) : '/' + route.page; }
+export function routeKey(route: Route) { return route.page === 'signup' ? '/signup/' + route.key : route.page === 'install' ? (route.packageId ? installRoute(route.packageId,route.url) : '/install') : route.page === 'apps' && route.appId ? appRoute(route.appId) : route.page === 'shared' ? sharedRoute(route.webkey,route.path) : route.page === 'grain' ? grainRoute(route.grainId, route.path) : '/' + route.page; }
 const returnKey = 'rustShellReturnRoute';
 export function rememberRoute() {
   const route = readRoute();
