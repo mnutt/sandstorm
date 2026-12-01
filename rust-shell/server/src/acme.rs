@@ -1,4 +1,5 @@
 //! Certificate administration through the existing local shell-cli capability.
+mod renewal;
 use crate::{repository::Repository, sandstorm_capnp::backend_capnp::shell_cli};
 use axum::{
     body::{to_bytes, Body, Bytes},
@@ -8,6 +9,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use instant_acme::{Account, BodyWrapper, BytesResponse, HttpClient, NewAccount};
 use mongodb::bson::doc;
 use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePrivateKey, SecretKey};
+pub(crate) use renewal::schedule;
 use std::{future::Future, pin::Pin, rc::Rc, sync::Arc, time::Duration};
 
 pub(crate) struct Cli(pub Arc<Repository>);
@@ -73,6 +75,16 @@ fn https_url(value: &str) -> bool {
 }
 
 impl shell_cli::Server for Cli {
+    async fn renew_certificate_now(
+        self: Rc<Self>,
+        _: shell_cli::RenewCertificateNowParams,
+        _: shell_cli::RenewCertificateNowResults,
+    ) -> capnp::Result<()> {
+        // The local CLI may disconnect while DNS is propagating. Finish validation and cleanup.
+        tokio::task::spawn_local(renewal::renew(self.0.clone(), None))
+            .await
+            .map_err(|_| failed("Certificate renewal interrupted"))?
+    }
     async fn create_acme_account(
         self: Rc<Self>,
         params: shell_cli::CreateAcmeAccountParams,

@@ -199,6 +199,10 @@ impl Repository {
                     .map_err(storage_error("observe.next"))?
                 {
                     let collection = event.ns.as_ref().and_then(|ns| ns.coll.as_deref());
+                    let id = event
+                        .document_key
+                        .as_ref()
+                        .and_then(|d| d.get_str("_id").ok());
                     if matches!(
                         collection,
                         None | Some(
@@ -213,10 +217,6 @@ impl Repository {
                         self.grain_session_changes.send_modify(|_| {});
                         // Session authority reads exactly one session document. Token and
                         // permission chains can be transitive, so invalidate conservatively.
-                        let id = event
-                            .document_key
-                            .as_ref()
-                            .and_then(|d| d.get_str("_id").ok());
                         let presentation_only =
                             event.update_description.as_ref().is_some_and(|u| {
                                 u.updated_fields
@@ -279,8 +279,10 @@ impl Repository {
                     ) {
                         self.installation_changes.send_modify(|_| {});
                     }
-                    if matches!(collection, None | Some("settings")) {
-                        self.tls_changes.send_modify(|_| {});
+                    if collection.is_none()
+                        || (collection == Some("settings") && id.is_none_or(|id| id == "tlsKeys"))
+                    {
+                        self.tls_changes.send_modify(|state| state.epoch += 1);
                     }
                     if matches!(
                         collection,

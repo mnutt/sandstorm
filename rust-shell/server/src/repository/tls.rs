@@ -22,6 +22,55 @@ impl Repository {
         Ok(())
     }
 
+    pub(crate) async fn acme_account(&self) -> Result<Option<mongodb::bson::Document>, Error> {
+        self.find("settings", doc! {"_id":"acmeAccount"})
+            .await?
+            .map(|row| {
+                row.get_document("value")
+                    .cloned()
+                    .map_err(|_| unavailable())
+            })
+            .transpose()
+    }
+
+    pub(crate) async fn publish_certificate(
+        &self,
+        old: &TlsKeys,
+        key: &str,
+        chain: &str,
+    ) -> Result<(), Error> {
+        let settings = self.db.collection::<mongodb::bson::Document>("settings");
+        let value = doc! {"key":key, "certChain":chain};
+        if old.cert_chain.is_empty() {
+            settings
+                .insert_one(doc! {"_id":"tlsKeys","value":value})
+                .await
+                .map_err(|_| unavailable())?;
+        } else {
+            let result = settings
+                .update_one(
+                    doc! {"_id":"tlsKeys","value.certChain":&old.cert_chain,"value.key":&old.key},
+                    doc! {"$set":{"value":value}},
+                )
+                .await
+                .map_err(|_| unavailable())?;
+            if result.matched_count == 0 {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn tls_status(&self, fields: mongodb::bson::Document) -> Result<(), Error> {
+        self.db
+            .collection::<mongodb::bson::Document>("settings")
+            .update_one(doc! {"_id":"tlsStatus"}, doc! {"$set":fields})
+            .upsert(true)
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(())
+    }
+
     pub async fn tls_keys(&self, after: &str) -> Result<TlsKeys, Error> {
         let mut changes = self.tls_changes.subscribe();
         loop {

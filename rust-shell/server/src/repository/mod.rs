@@ -85,6 +85,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 mod tls;
+pub(crate) use tls::TlsKeys;
 mod writes;
 
 use crate::read_model::{AccountInfo, AppList, GrainQuery, Pages, SessionInfo, Snapshot};
