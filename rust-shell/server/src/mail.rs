@@ -135,13 +135,18 @@ fn message(
          Alternatively, enter this one-time verification code in the window \
          where you requested it:\n\n{code}\n"
     );
-    build_message(config, to, &hostname, body)
+    build_message(
+        config,
+        to,
+        &format!("Confirm this email address on {hostname}"),
+        body,
+    )
 }
 
 fn build_message(
     config: &MailSettings,
     to: &str,
-    hostname: &str,
+    subject: &str,
     body: String,
 ) -> Result<Message, Error> {
     if !valid_email(&config.return_address) {
@@ -153,7 +158,7 @@ fn build_message(
             config.return_address.parse().map_err(|_| failure())?,
         ))
         .to(Mailbox::new(None, to.parse().map_err(|_| failure())?))
-        .subject(format!("Confirm this email address on {hostname}"))
+        .subject(subject)
         .header(ContentType::TEXT_PLAIN)
         .body(body)
         .map_err(|_| failure())
@@ -225,6 +230,48 @@ pub(crate) async fn deliver_grain(
     Ok(())
 }
 
+pub(crate) async fn send_invitation(
+    session: &Session,
+    email: &str,
+    subject: &str,
+    template: &str,
+) -> Result<(), Error> {
+    if email.parse::<lettre::Address>().is_err() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Enter a valid recipient email address.".into(),
+        ));
+    }
+    if subject.trim().is_empty()
+        || subject.chars().any(char::is_control)
+        || !template.contains("$KEY")
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Enter a subject and include $KEY in the invitation message.".into(),
+        ));
+    }
+    let repo = session.repository.as_ref().ok_or_else(failure)?;
+    let (key, settings) = repo.prepare_email_invitation(&session.token, email).await?;
+    let config = configuration(settings, std::env::var("MAIL_URL").ok().as_deref())?;
+    let body = template.replace("$KEY", &format!("{}/signup/{key}", session.origin));
+    let msg = build_message(&config, email, subject, body)?;
+    transport(&config, false)?.send(msg).await.map_err(|_| {
+        (
+            StatusCode::FAILED_DEPENDENCY,
+            "Could not confirm delivery. Check the mail relay before sending another invitation."
+                .into(),
+        )
+    })?;
+    repo.mark_invitation_sent(&key).await.map_err(|_| {
+        (
+            StatusCode::FAILED_DEPENDENCY,
+            "The mail relay accepted the invitation, but its delivery status could not be saved."
+                .into(),
+        )
+    })
+}
+
 pub async fn send_verification(
     session: &Session,
     email: &str,
@@ -286,7 +333,7 @@ pub(crate) async fn send_powerbox_code(
     deliver_issued(repo,&issued,|config| {
         let url = reqwest::Url::parse(origin).map_err(|_| failure())?;
         let host = url.host_str().ok_or_else(failure)?;
-        build_message(config,email,host,format!("To share this email address with the app on {host}, enter this code in the connection dialog:\n\n{code}\n"))
+        build_message(config,email,&format!("Confirm this email address on {host}"),format!("To share this email address with the app on {host}, enter this code in the connection dialog:\n\n{code}\n"))
     }).await
 }
 async fn deliver_issued(

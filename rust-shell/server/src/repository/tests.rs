@@ -5795,6 +5795,28 @@ async fn exercise_invitations(repo: &Repository) {
         repo.create_invitation("invite-first").await.unwrap_err(),
         Error::AdminRequired
     );
+    assert!(matches!(
+        repo.prepare_email_invitation("invite-first", "fixture@example.test")
+            .await,
+        Err(Error::AdminRequired)
+    ));
+    let (mail_key, _) = repo
+        .prepare_email_invitation("invite-admin", "fixture@example.test")
+        .await
+        .unwrap();
+    let row = invitations
+        .find_one(doc! {"_id":&mail_key})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("email").unwrap(), "fixture@example.test");
+    assert!(!row.get_bool("definitelySent").unwrap());
+    repo.mark_invitation_sent(&mail_key).await.unwrap();
+    assert!(invitations
+        .find_one(doc! {"_id":mail_key, "definitelySent":true})
+        .await
+        .unwrap()
+        .is_some());
     let key = repo.create_invitation("invite-admin").await.unwrap();
     let key = key.as_str();
     invitations

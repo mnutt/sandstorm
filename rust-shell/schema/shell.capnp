@@ -265,6 +265,7 @@ struct AccountState {
 }
 interface Account {
   createInvitation @15 () -> (result :Result(Url));
+  emailInvitation @17 (recipient :Text, subject :Text, message :Text) -> (result :Result(Empty));
   acceptInvitation @16 (key :Text) -> (result :Result(Empty));
   readProfile @9 () -> (result :Result(AccountProfile));
   updateProfile @10 (profile :ProfileEdit) -> (result :Result(AccountProfile));

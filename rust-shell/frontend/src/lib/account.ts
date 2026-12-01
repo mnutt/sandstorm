@@ -27,6 +27,10 @@ export class AccountService {
     const response = await this.connection.run(this.connection.account.createInvitation().promise(), 'Create invitation', {signal:this.connection.signal});
     return new URL(unwrap(response.result).url, location.origin).href;
   }
+  async emailInvitation(recipient: string, subject: string, message: string) {
+    const request = this.connection.account.emailInvitation(p => { p.recipient = recipient; p.subject = subject; p.message = message; });
+    unwrap((await this.connection.run(request.promise(), 'Send invitation', {signal:this.connection.signal, timeoutMs:null})).result);
+  }
   async acceptInvitation(key: string) {
     const response = await this.connection.run(this.connection.account.acceptInvitation(p => { p.key = key; }).promise(), 'Accept invitation', {signal:this.connection.signal});
     unwrap(response.result);

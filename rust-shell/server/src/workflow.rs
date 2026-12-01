@@ -255,6 +255,28 @@ impl api::account::Server for Account {
             Err(e) => failure(e.into(), results.get().init_result().init_failure()),
         }
     }
+    async fn email_invitation(
+        self: Rc<Self>,
+        params: api::account::EmailInvitationParams,
+        mut results: api::account::EmailInvitationResults,
+    ) -> capnp::Result<()> {
+        let args = params.get()?;
+        let email = args.get_recipient()?.to_str()?.to_owned();
+        let subject = args.get_subject()?.to_str()?.to_owned();
+        let template = args.get_message()?.to_str()?.to_owned();
+        let result = tokio::task::spawn_local(async move {
+            crate::mail::send_invitation(&self.0, &email, &subject, &template).await
+        })
+        .await
+        .map_err(|_| capnp::Error::failed("Invitation delivery was interrupted.".into()))?;
+        match result {
+            Ok(()) => {
+                results.get().init_result().init_value();
+                Ok(())
+            }
+            Err(e) => failure(e, results.get().init_result().init_failure()),
+        }
+    }
     async fn accept_invitation(
         self: Rc<Self>,
         params: api::account::AcceptInvitationParams,

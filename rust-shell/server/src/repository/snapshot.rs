@@ -197,6 +197,8 @@ impl Repository {
             }
             if stats {
                 action = "stats";
+            } else if path == "/admin/users/invite" {
+                native.clone_from(&path);
             }
         } else if truth(at(row, "referral")) {
             title = "Referral update".into();

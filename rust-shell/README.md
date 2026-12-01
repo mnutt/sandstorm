@@ -209,8 +209,8 @@ provider or use one already enabled, sign in, then confirm the displayed account
 to grant administrator access. The grant consumes the setup session. If the
 exchange is interrupted, generate a new link.
 
-An administrator can open **Account → Invite a user** to create a single-use
-server invitation. Its recipient can sign in at the link and accept it to install
+An administrator can open **Account → Invite users** (`/admin/users/invite`) to create a single-use
+server invitation or email individual links using the configured mail relay. Its recipient can sign in at the link and accept it to install
 apps and create grains. Existing non-billing signup links also work, including
 their quota and signup metadata. The isolated `rust-only` recovery case
 checks sign-in, grain access, and restart in this configuration. A registered

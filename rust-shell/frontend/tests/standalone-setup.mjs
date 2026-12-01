@@ -45,22 +45,43 @@ try {
     await page.getByRole('button', {name:/Grant administrator access to/}).click();
     await expect(page).toHaveURL(origin+'/account');
     console.log('Verified fresh administrator setup using email sign-in without Meteor.');
+    await page.getByRole('link', {name:'Invite users'}).click();
+    await expect(page).toHaveURL(origin+'/admin/users/invite');
     await page.getByRole('button', {name:'Create invitation link'}).click();
     const field = page.getByLabel('Invitation link');
     await expect(field).toBeVisible();
     const invitation = await field.inputValue();
-    for (const [address, accepted] of [['invitee@example.test', true], ['second@example.test', false]]) {
+    const addresses = page.getByLabel('Recipients (one address per line)');
+    await addresses.fill('mail-invitee@example.test\nunavailable@example.test\nlater@example.test');
+    await page.getByLabel('Subject').fill('Join our server');
+    await page.getByLabel('Message', {exact:true}).fill('Your personal invitation is $KEY');
+    const count = smtp.messages.length;
+    await page.getByRole('button', {name:'Send invitations'}).click();
+    await expect(page.getByRole('alert')).toContainText('unavailable@example.test');
+    await expect(addresses).toHaveValue('unavailable@example.test\nlater@example.test');
+    assert.equal(smtp.messages.length, count + 1);
+    assert.equal(smtp.rejectedRecipients, 1);
+    const mail = smtp.messages.at(-1).raw;
+    assert.match(mail, /Subject: Join our server/);
+    assert.match(mail, /To: mail-invitee@example.test/);
+    const emailedLink = textBody(mail).trim().split(' ').at(-1);
+    assert.equal(new URL(emailedLink).origin, origin);
+    assert.notEqual(emailedLink, invitation);
+    for (const [address, accepted] of [['invitee@example.test', true], ['second@example.test', false], ['mail-invitee@example.test', true]]) {
       const guest = await browser.newPage();
-      await guest.goto(invitation);
+      const target = address === 'mail-invitee@example.test' ? emailedLink : invitation;
+      await guest.goto(target);
       await guest.getByRole('link', {name:'Sign in to accept this invitation'}).click();
       await signIn(guest, smtp, address);
-      await expect(guest).toHaveURL(invitation);
+      await expect(guest).toHaveURL(target);
       await guest.getByRole('button', {name:'Accept invitation'}).click();
       await expect(accepted ? guest.getByText('Your account has access.') : guest.getByRole('alert')).toHaveText(
         accepted ? 'Your account has access.' : 'This invitation is invalid or has already been used.');
       await guest.goto(origin+'/install');
       if (accepted) await expect(guest.getByLabel('Upload an SPK')).toBeEnabled();
       else await expect(guest.getByText(/Your account needs an invitation/)).toBeVisible();
+      await guest.goto(origin+'/admin/users/invite');
+      await expect(guest.getByText('Administrator access is required.')).toBeVisible();
       await guest.close();
     }
     console.log('Verified administrator invitation creation, signed-out return, redemption and rejection of reuse.');
