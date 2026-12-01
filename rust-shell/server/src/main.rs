@@ -1,3 +1,4 @@
+mod account_purge;
 mod acme;
 mod application_error;
 mod auth;
@@ -404,6 +405,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let standalone_admin = state.auth.bridge.is_none();
     let file_jobs = state.auth.file_jobs.clone();
     let file_cleanup = state
         .auth
@@ -512,6 +514,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tokio::task::spawn_local(package_install::run(repo, backend));
             }
             if let Some((repo, backend)) = file_cleanup {
+                if standalone_admin {
+                    tokio::task::spawn_local(account_purge::run(repo.clone(), backend.clone()));
+                }
                 tokio::task::spawn_local(cleanup::run(repo, backend, file_jobs));
             }
             let server = async move {

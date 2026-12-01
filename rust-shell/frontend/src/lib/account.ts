@@ -1,10 +1,11 @@
-import { OAuthProvider, type DirectAccess, type ManagedUser } from '../generated/shell';
+import { AccountStateChange, OAuthProvider, type DirectAccess, type ManagedUser } from '../generated/shell';
 import { unwrap, applicationErrorMessage } from './results';
 import type { ShellConnection } from './connection';
 
 function userRow(row: ManagedUser) {
   return {id:row.id, name:row.name, handle:row.handle, picture:row.picture, access:row.access,
-    suspended:row.suspended, demo:row.demo, own:row.ownAccount};
+    purging:row.purging, deletionEligibleAt:row.deletionEligibleAt, suspensionInitiator:row.suspensionInitiator,
+    deletionPending:row.deletionPending,suspended:row.suspended, demo:row.demo, own:row.ownAccount};
 }
 export type UserRow = ReturnType<typeof userRow>;
 
@@ -37,6 +38,12 @@ export class AccountService {
   async readUser(id: string, signal: AbortSignal) {
     const request = this.connection.account.readUser(p => { p.id = id; });
     return userRow(unwrap((await this.connection.run(request.promise(), 'Read user', {signal:AbortSignal.any([signal,this.connection.signal])})).result));
+  }
+  async changeUserState(user:UserRow, change:AccountStateChange) {
+    const request=this.connection.account.changeUserState(p=>{
+      p.id=user.id; p.expected=user.deletionPending ? AccountStateChange.SCHEDULE_DELETION : user.suspended ? AccountStateChange.SUSPEND : AccountStateChange.ACTIVATE; p.change=change;
+    });
+    return userRow(unwrap((await this.connection.run(request.promise(),'Change account state')).result));
   }
   async setUserAccess(user: UserRow, access: DirectAccess) {
     const request = this.connection.account.setUserAccess(p => { p.id = user.id; p.expected = user.access; p.access = access; });

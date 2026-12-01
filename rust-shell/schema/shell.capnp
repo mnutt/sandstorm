@@ -264,7 +264,12 @@ struct AccountState {
   canInvite @8 :Bool;
 }
 enum DirectAccess { none @0; member @1; administrator @2; }
+enum AccountStateChange { activate @0; suspend @1; scheduleDeletion @2; }
 struct ManagedUser {
+  deletionPending @8 :Bool;
+  purging @9 :Bool;
+  deletionEligibleAt @10 :Text;
+  suspensionInitiator @11 :Text;
   id @0 :Text;
   name @1 :Text;
   handle @2 :Text;
@@ -277,6 +282,7 @@ struct ManagedUser {
 struct UserDirectory { users @0 :List(ManagedUser); next @1 :Text; }
 
 interface Account {
+  changeUserState @21 (id :Text, expected :AccountStateChange, change :AccountStateChange) -> (result :Result(ManagedUser));
   listUsers @18 (search :Text, after :Text) -> (result :Result(UserDirectory));
   readUser @19 (id :Text) -> (result :Result(ManagedUser));
   setUserAccess @20 (id :Text, expected :DirectAccess, access :DirectAccess) -> (result :Result(ManagedUser));

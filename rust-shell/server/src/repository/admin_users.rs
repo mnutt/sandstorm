@@ -18,6 +18,10 @@ pub(crate) struct ManagedUser {
     pub picture: String,
     pub access: DirectAccess,
     pub suspended: bool,
+    pub deletion_pending: bool,
+    pub purging: bool,
+    pub deletion_eligible_at: String,
+    pub suspension_initiator: String,
     pub demo: bool,
     pub own: bool,
 }
@@ -38,7 +42,7 @@ impl Repository {
         Ok(write)
     }
 
-    async fn admin_id(&self, token: &str) -> Result<String, Error> {
+    pub(super) async fn admin_id(&self, token: &str) -> Result<String, Error> {
         let account = self.authorize(token).await?;
         if !account.user.get_bool("isAdmin").unwrap_or(false) {
             return Err(Error::AdminRequired);
@@ -46,8 +50,31 @@ impl Repository {
         Ok(account.account_id)
     }
 
-    fn managed_user(&self, row: &Document, admin: &str) -> ManagedUser {
+    pub(super) fn managed_user(&self, row: &Document, admin: &str) -> ManagedUser {
         let id = string(row, "_id");
+        let suspension = row.get_document("suspended").ok();
+        let deletion_pending =
+            suspension.is_some_and(|s| s.get_bool("willDelete").unwrap_or(false));
+        let deadline = suspension
+            .filter(|_| deletion_pending)
+            .and_then(|s| s.get_datetime("timestamp").ok())
+            .and_then(|t| {
+                t.timestamp_millis()
+                    .checked_add(super::account_purge::WEEK_MS)
+            })
+            .and_then(|ms| {
+                mongodb::bson::DateTime::from_millis(ms)
+                    .try_to_rfc3339_string()
+                    .ok()
+            });
+        let initiator = suspension
+            .and_then(|s| match s.get_str("admin") {
+                Ok(admin) => Some(admin),
+                Err(_) if s.get_bool("voluntary").unwrap_or(false) => Some(id.as_str()),
+                Err(_) => None,
+            })
+            .unwrap_or_default()
+            .to_owned();
         ManagedUser {
             own: id == admin,
             id,
@@ -55,6 +82,10 @@ impl Repository {
             handle: string(row, "profile.handle"),
             picture: self.canonical_picture(row, 32),
             suspended: row.contains_key("suspended"),
+            deletion_pending,
+            purging: suspension.is_some_and(|s| s.get_bool("purging").unwrap_or(false)),
+            deletion_eligible_at: deadline.unwrap_or_default(),
+            suspension_initiator: initiator,
             demo: row.contains_key("expires"),
             access: if row.get_bool("isAdmin").unwrap_or(false) {
                 DirectAccess::Administrator

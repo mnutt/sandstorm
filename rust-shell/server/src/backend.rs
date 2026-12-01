@@ -114,6 +114,13 @@ impl Backend {
             .await?;
         Ok(())
     }
+    pub async fn delete_user(&self, id: &str) -> Result<(), Error> {
+        let mut connection = self.connect().await?;
+        let mut request = connection.client.delete_user_request();
+        request.get().set_user_id(id);
+        connection.run("delete user", request.send().promise).await?;
+        Ok(())
+    }
     pub async fn delete_grain(&self, owner: &str, grain: &str) -> Result<(), Error> {
         let mut connection = self.connect().await?;
         let mut request = connection.client.delete_grain_request();
