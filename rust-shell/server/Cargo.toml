@@ -40,6 +40,9 @@ quick-xml = "=0.42.0"
 saml-rs = { version = "=0.8.0", default-features = false, features = ["crypto-rustcrypto"] }
 roxmltree = "0.21"
 hickory-resolver = "=0.26.4"
+mail-parser = { version = "=1.0.3", features = ["full_encoding"] }
+mailin = "=0.6.5"
+tempfile = "3.27.0"
 
 [build-dependencies]
 capnpc = "=0.25.3"

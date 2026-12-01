@@ -240,52 +240,78 @@ impl email_send_port::Server for Services {
         params: email_send_port::SendParams,
         _: email_send_port::SendResults,
     ) -> capnp::Result<()> {
-        self.authorize().await?;
-        let email = params.get()?.get_email()?;
-        let count: u64 = [email.get_to()?, email.get_cc()?, email.get_bcc()?]
-            .iter()
-            .map(|l| u64::from(l.len()))
-            .sum();
-        if count > 20 {
-            return Err(error(
-                "Sandstorm only allows you to send an e-mail to 20 recipients at a time.",
-            ));
-        }
-        let (id, host, _, _) = self
-            .repo
-            .grain_public_id(&self.launch)
-            .await
-            .map_err(error)?;
-        let grain = format!("{id}@{host}");
-        let owner = if email.has_from() && email.get_from()?.get_address()?.to_str()? != grain {
-            self.repo
-                .grain_owner_address(&self.launch)
-                .await
-                .map_err(error)?
-                .1
-        } else {
-            None
-        };
-        let headers = headers(email, &grain, owner.as_ref())?;
-        let content = Content::read(email)?;
-        drop(params);
-        self.authorize().await?;
-        let settings = self
-            .repo
-            .charge_grain_mail(&self.launch.start.owner)
-            .await
-            .map_err(error)?;
-        let (envelope, raw) = tokio::task::spawn_blocking(move || {
-            let message = content.build(headers)?;
-            Ok::<_, capnp::Error>((message.envelope().clone(), message.formatted()))
-        })
-        .await
-        .map_err(error)??;
-        self.authorize().await?;
-        crate::mail::deliver_grain(settings, &envelope, &raw)
-            .await
-            .map_err(|(_, msg)| error(msg))
+        send(self.as_ref(), params).await
     }
+}
+
+pub(crate) trait MailAuthority {
+    fn repository(&self) -> &crate::repository::Repository;
+    fn grain(&self) -> &crate::repository::GrainStart;
+    async fn check(&self) -> capnp::Result<()>;
+}
+
+impl MailAuthority for Services {
+    fn repository(&self) -> &crate::repository::Repository {
+        &self.repo
+    }
+    fn grain(&self) -> &crate::repository::GrainStart {
+        &self.launch.start
+    }
+    async fn check(&self) -> capnp::Result<()> {
+        self.authorize().await
+    }
+}
+
+pub(crate) async fn send(
+    context: &impl MailAuthority,
+    params: email_send_port::SendParams,
+) -> capnp::Result<()> {
+    context.check().await?;
+    let email = params.get()?.get_email()?;
+    let count: u64 = [email.get_to()?, email.get_cc()?, email.get_bcc()?]
+        .iter()
+        .map(|l| u64::from(l.len()))
+        .sum();
+    if count > 20 {
+        return Err(error(
+            "Sandstorm only allows you to send an e-mail to 20 recipients at a time.",
+        ));
+    }
+    let (id, host, _, _) = context
+        .repository()
+        .grain_public_id(context.grain())
+        .await
+        .map_err(error)?;
+    let grain = format!("{id}@{host}");
+    let owner = if email.has_from() && email.get_from()?.get_address()?.to_str()? != grain {
+        context
+            .repository()
+            .grain_owner_address(context.grain())
+            .await
+            .map_err(error)?
+            .1
+    } else {
+        None
+    };
+    let headers = headers(email, &grain, owner.as_ref())?;
+    let content = Content::read(email)?;
+    drop(params);
+    context.check().await?;
+    let settings = context
+        .repository()
+        .charge_grain_mail(&context.grain().owner)
+        .await
+        .map_err(error)?;
+    let (envelope, raw) = tokio::task::spawn_blocking(move || {
+        let message = content.build(headers)?;
+        Ok::<_, capnp::Error>((message.envelope().clone(), message.formatted()))
+    })
+    .await
+    .map_err(error)??;
+    context.check().await?;
+    crate::mail::deliver_grain(settings, &envelope, &raw)
+        .await
+        .map_err(|(_, msg)| error(msg))
 }
 
 #[cfg(test)]

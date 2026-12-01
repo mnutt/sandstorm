@@ -196,8 +196,15 @@ Visitors can sign in on the primary Sandstorm origin and explicitly share their
 identity with that grain. Signing out on the custom domain ends those sessions
 and preserves the primary login.
 
-Inbound SMTP and certificate acquisition and renewal still require Meteor. Keep
-the dual-shell configuration on installations that use those services.
+In this mode the existing gateway also terminates SMTP STARTTLS and forwards
+mail to Rust over a private Unix socket. Rust resolves envelope recipients to
+grain public IDs and delivers a HackEmailSession to each distinct grain. The
+receiver spools DATA to disk and applies the grain RPC reader's 64 MiB bound
+to both the unstuffed message and its encoded representation. SMTP replies
+with 552 for oversized mail and 451 for temporary delivery failures.
+
+Certificate acquisition and renewal still require Meteor. Keep the dual-shell
+configuration on installations that use those services.
 
 **TLS terminates in Sandstorm's gateway.** Both HTTPS listeners share the existing
 `GatewayTlsManager`, including its live certificate-update subscription. Existing

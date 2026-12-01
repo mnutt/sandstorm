@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
+import {Readable} from 'node:stream';
 import {createRequire} from 'node:module';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, unlink, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
@@ -3631,6 +3632,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',headless:true,args:['--no-sandbox',`--ignore-certificate-errors-spki-list=${pin}`,
     '--host-resolver-rules=MAP local.sandstorm.io 127.0.0.1,MAP *.local.sandstorm.io 127.0.0.1,MAP standalone.test 127.0.0.1']});
   let page;
+  let disabledNode;
   try {
     const context=await browser.newContext({ignoreHTTPSErrors:true});
     if (process.env.RUST_RECOVERY_CASE === 'api-sessions') {
@@ -3638,6 +3640,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
     if (process.env.RUST_RECOVERY_CASE === 'rust-only') {
+      const bundleRoot = await realpath(join(directory,'latest'));
+      assert.ok(bundleRoot.startsWith(directory+'/'));
+      const node = join(bundleRoot,'bin/node');
+      await rename(node,node+'.disabled');
+      disabledNode = node;
       await appendFile(join(directory,'sandstorm.conf'), 'RUST_SHELL_ONLY=yes\n');
       await control('restart');
       await expect.poll(async () => {
@@ -3667,6 +3674,27 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await page.reload();
       await expect(heading).toBeVisible({timeout:30000});
       await isolatedProcess(directory,'meteor',undefined,0);
+      const publicId = 'recoverymailbox';
+      await mongo(directory,`db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$set:{publicId:${JSON.stringify(publicId)}}})`);
+      const nodemailer = createRequire(new URL('../../../tests/package.json',import.meta.url))('nodemailer');
+      const incoming = nodemailer.createTransport({host:'127.0.0.1',port:Number(process.env.SMTP_LISTEN_PORT),
+        requireTLS:true,tls:{ca:keys.certChain,servername:'local.sandstorm.io'}});
+      const message = {from:'sender@example.test',to:publicId+'@local.sandstorm.io',subject:'Incoming mail',
+        text:'.First line',attachments:[{filename:'example.bin',content:Buffer.from('attachment contents')}]};
+      try {
+        await incoming.sendMail(message);
+        await incoming.sendMail({...message,envelope:{from:'',to:message.to}});
+        await assert.rejects(incoming.sendMail({...message,to:'absent@local.sandstorm.io'}),e=>e.responseCode===451);
+        const chunk = Buffer.alloc(64*1024, 0x61);
+        const oversized = Readable.from((async function* () {
+          yield 'Subject: oversized\r\n\r\n';
+          for (let i=0;i<1024;i++) yield chunk;
+          yield '\r\n';
+        })());
+        await assert.rejects(incoming.sendMail({envelope:{from:message.from,to:message.to},raw:oversized}),
+          e=>e.responseCode===552);
+      } finally {incoming.close();}
+      console.log('Verified STARTTLS, MIME delivery to a grain, and rejection of unknown mailboxes');
       const standalone = 'https://standalone.test:9443';
       const secret = randomBytes(32).toString('hex');
       const hash = createHash('sha256').update(secret).digest('base64');
@@ -3841,5 +3869,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   } catch (error) {
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));
     throw error;
-  } finally {await browser.close();}
+  } finally {
+    try {await browser.close();}
+    finally {if (disabledNode) await rename(disabledNode+'.disabled',disabledNode);}
+  }
 }
