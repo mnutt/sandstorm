@@ -158,17 +158,25 @@ impl gateway_router::Server for Router {
             results.get().set_denial_status(status);
             return Ok(());
         }
-        let mut prepare = self.legacy.prepare_api_session_request();
-        let mut args = prepare.get();
-        args.set_token_hash(hash);
-        args.set_grain_id(grant.grain_id);
-        if let Some(actor) = grant.actor {
-            args.set_acting_account_id(actor);
-        }
-        if let Some(deadline) = grant.expires {
-            args.set_expires_millis(deadline.timestamp_millis());
-        }
-        let prepared = prepare.send().promise.await?;
+        let prepare = || {
+            let mut request = self.legacy.prepare_api_session_request();
+            let mut args = request.get();
+            args.set_token_hash(&hash);
+            args.set_grain_id(&grant.grain_id);
+            if let Some(actor) = &grant.actor {
+                args.set_acting_account_id(actor);
+            }
+            if let Some(deadline) = grant.expires {
+                args.set_expires_millis(deadline.timestamp_millis());
+            }
+            request.send().promise
+        };
+        // After Meteor restarts, CapRedirector refreshes its target on the first
+        // disconnect. Preparation rechecks authorization before newSession or any HTTP request.
+        let prepared = match prepare().await {
+            Err(e) if e.kind == capnp::ErrorKind::Disconnected => prepare().await?,
+            result => result?,
+        };
         let launch = match prepared.get()?.get_launch()?.which()? {
             Denied(status) => {
                 results.get().set_denial_status(status);
