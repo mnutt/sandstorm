@@ -748,7 +748,7 @@ kj::Promise<void> GatewayService::requestApiSession(kj::StringPtr token,
 
 kj::Promise<void> GatewayService::getStaticPublished(
     kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
-    kj::HttpService::Response& response, uint retryCount) {
+    util::http::ExtraHeadersResponse& response, uint retryCount) {
   kj::StringPtr originalPath = path;
 
   static uint generationCounter = 0;
@@ -756,7 +756,7 @@ kj::Promise<void> GatewayService::getStaticPublished(
   auto iter = staticPublishers.find(publicId);
 
   if (iter == staticPublishers.end()) {
-    auto req = router.getStaticPublishingHostRequest();
+    auto req = (rustOAuth != nullptr ? appRouter : router).getStaticPublishingHostRequest();
     req.setPublicId(publicId);
 
     StaticPublisherEntry entry {
@@ -871,21 +871,22 @@ kj::Promise<void> GatewayService::getStaticPublished(
   }).attach(kj::mv(ownPath), kj::mv(streamAndAborter.aborter))
       .catch_([this,publicId,originalPath,&headers,&response,retryCount,oldGeneration]
               (kj::Exception&& e) -> kj::Promise<void> {
-    if (e.getType() == kj::Exception::Type::DISCONNECTED && retryCount < 2) {
+    if (e.getType() == kj::Exception::Type::DISCONNECTED) {
       auto iter = staticPublishers.find(publicId);
       if (iter != staticPublishers.end() && iter->second.generation == oldGeneration) {
         staticPublishers.erase(iter);
       }
-      return getStaticPublished(publicId, originalPath, headers, response, retryCount + 1);
-    } else {
-      return kj::mv(e);
+      if (!response.hasStarted() && retryCount < 2) {
+        return getStaticPublished(publicId, originalPath, headers, response, retryCount + 1);
+      }
     }
+    return kj::mv(e);
   });
 }
 
 kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-    kj::AsyncInputStream& requestBody, Response& response) {
+    kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response) {
   auto hostname = stripPort(host);
 
   auto handleEntry = [this,method,url,&headers,&requestBody,&response,alreadyDone=false]

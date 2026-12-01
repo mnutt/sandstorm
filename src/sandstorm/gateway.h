@@ -187,11 +187,11 @@ private:
 
   kj::Promise<void> getStaticPublished(
       kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
-      kj::HttpService::Response& response, uint retryCount = 0);
+      util::http::ExtraHeadersResponse& response, uint retryCount = 0);
 
   kj::Promise<void> handleForeignHostname(kj::StringPtr host,
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody, Response& response);
+      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response);
 
   kj::String unknownForeignHostnameError(kj::StringPtr host);
 
