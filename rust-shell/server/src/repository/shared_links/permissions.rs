@@ -221,6 +221,9 @@ impl ProofAttempt<'_> {
         let parent = match grant {
             Grant::Token(id) => Some(id),
             Grant::Recipient(row) => {
+                if let Ok(id) = row.get_str("_id") {
+                    super::super::observation::network_read("apiTokens", id);
+                }
                 if !accept(row)? {
                     return Ok(None);
                 }

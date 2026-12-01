@@ -4,6 +4,7 @@ use super::{
 };
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -11,6 +12,34 @@ pub(crate) struct ApiSessionGrant {
     pub grain_id: String,
     pub actor: Option<String>,
     pub expires: Option<DateTime>,
+}
+
+#[derive(Debug)]
+pub(crate) enum ApiOpenError {
+    Denied(u16),
+    Repository(Error),
+}
+impl From<Error> for ApiOpenError {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::SharedLinkUnavailable
+            | Error::GuestAccessDisabled
+            | Error::GrainUnavailable
+            | Error::Unauthorized => Self::Denied(403),
+            other => Self::Repository(other),
+        }
+    }
+}
+
+impl ApiSessionGrant {
+    pub(super) fn deadline(&self) -> i64 {
+        self.expires
+            .map_or(i64::MAX, |date| date.timestamp_millis())
+    }
+
+    fn fields() -> Document {
+        doc! {"_id":0,"grainId":1,"expires":1,"actor":{"$cond":["$forSharing", Bson::Null, "$accountId"]}}
+    }
 }
 
 fn live_webkey(hash: &str) -> Document {
@@ -46,53 +75,139 @@ impl Repository {
         self.db
             .collection::<ApiSessionGrant>("apiTokens")
             .find_one_and_update(live_webkey(hash), unused_deadline(Bson::Null))
-            .projection(doc! {"_id":0,"grainId":1,"expires":1,
-            "actor":{"$cond":["$forSharing", Bson::Null, "$accountId"]}})
+            .projection(ApiSessionGrant::fields())
             .await
             .map_err(storage_error("api_tokens.consume"))
     }
 
-    /// Check the grant chain before asking any service to start the grain.
-    pub(crate) async fn api_open_denial(
+    pub(super) async fn api_authority(
         &self,
+        tx: &mut mongodb::ClientSession,
         hash: &str,
-        grant: &ApiSessionGrant,
-    ) -> Result<Option<u16>, Error> {
-        let mut tx = self.gateway_snapshot().await?;
-        if grant.actor.as_deref().unwrap_or_default().is_empty()
-            && !self.guests_allowed(&mut tx).await?
-        {
-            return Ok(Some(403));
-        }
-        match self
-            .check_permissions_held(
-                &mut tx,
-                &grant.grain_id,
-                Principal::Token(hash.to_owned()),
-                Default::default(),
-            )
+    ) -> Result<(ApiSessionGrant, Document, Option<Document>), Error> {
+        super::observation::network_read("apiTokens", hash);
+        let grant = self
+            .db
+            .collection::<ApiSessionGrant>("apiTokens")
+            .find_one(live_webkey(hash))
+            .projection(ApiSessionGrant::fields())
+            .session(&mut *tx)
             .await
-        {
-            Ok(true) => return Ok(None),
-            Ok(false) | Err(Error::SharedLinkUnavailable) => (),
-            Err(e) => return Err(e),
-        }
-        // Distinguish unavailable grains only on denial, in the same snapshot as the proof.
+            .map_err(storage_error("api_tokens.authority"))?
+            .ok_or(Error::GrainUnavailable)?;
+        let user = self.api_user(tx, grant.actor.as_deref()).await?;
+        super::observation::network_read("grains", &grant.grain_id);
         let grain = self
             .db
             .collection::<Document>("grains")
-            .find_one(doc! {"_id": &grant.grain_id})
-            .projection(doc! {"trashed":1, "suspended":1})
+            .find_one(
+                doc! {"_id":&grant.grain_id,"trashed":{"$exists":false},"suspended":{"$ne":true}},
+            )
+            .projection(doc! {"userId":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
+            .session(tx)
+            .await
+            .map_err(storage_error("api_tokens.target"))?
+            .ok_or(Error::GrainUnavailable)?;
+        Ok((grant, grain, user))
+    }
+
+    async fn api_user(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        actor: Option<&str>,
+    ) -> Result<Option<Document>, Error> {
+        Ok(if let Some(actor) = actor {
+            super::observation::network_read("users", actor);
+            Some(
+                self.db
+                    .collection::<Document>("users")
+                    .find_one(doc! {"_id":actor,"suspended":{"$exists":false}})
+                    .projection(doc! {"profile":1,"loginCredentials":1,"nonloginCredentials":1})
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("api_tokens.actor"))?
+                    .ok_or(Error::GrainUnavailable)?,
+            )
+        } else {
+            if !self.guests_allowed(tx).await? {
+                return Err(Error::GuestAccessDisabled);
+            }
+            None
+        })
+    }
+
+    pub(crate) async fn api_launch(
+        &self,
+        hash: &str,
+        grant: ApiSessionGrant,
+    ) -> Result<super::AppLaunch, ApiOpenError> {
+        let mut tx = self.gateway_snapshot().await?;
+        let user = self.api_user(&mut tx, grant.actor.as_deref()).await?;
+        let grain = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(doc! {"_id":&grant.grain_id})
+            .projection(doc! {"userId":1,"appId":1,"packageId":1,"identityId":1,"private":1,"suspended":1,"trashed":1})
             .session(&mut tx)
             .await
-            .map_err(storage_error("api_tokens.grain"))?;
-        let Some(grain) = grain else {
-            return Ok(Some(401));
-        };
+            .map_err(storage_error("api_tokens.target"))?
+            .ok_or(ApiOpenError::Denied(401))?;
         if truth(grain.get("trashed")) || truth(grain.get("suspended")) {
-            return Ok(Some(410));
+            return Err(ApiOpenError::Denied(410));
         }
-        Ok(Some(403))
+        let principal = Principal::Token(hash.to_owned());
+        if !self
+            .check_permissions_held(
+                &mut tx,
+                &grant.grain_id,
+                principal.clone(),
+                Default::default(),
+            )
+            .await?
+        {
+            return Err(ApiOpenError::Denied(403));
+        }
+        let start = self.grain_start(&mut tx, &grain).await?;
+        let identity = if let Some(user) = &user {
+            let id = self
+                .grain_identity(
+                    &mut tx,
+                    &start.grain,
+                    &start.owner,
+                    grain.get_str("identityId").ok(),
+                    truth(grain.get("private")),
+                    user,
+                )
+                .await?;
+            Some(super::grain_sessions::unhex(&id, 32)?)
+        } else {
+            None
+        };
+        let profile = user.map(|user| crate::read_model::Profile {
+            picture_url: self.canonical_picture(&user, 256),
+            ..self.profile_projection(&user)
+        });
+        let expires = grant.deadline();
+        Ok(super::AppLaunch {
+            start,
+            request: None,
+            principal,
+            account: grant.actor,
+            identity,
+            profile,
+            expires,
+            parent: None,
+            tab: Sha256::digest(format!("tab:{hash}"))[..16].to_vec(),
+        })
+    }
+
+    pub(crate) async fn api_last_active(&self, launch: &super::AppLaunch) {
+        self.record_session_activity(
+            &launch.start.grain,
+            launch.account.as_deref(),
+            DateTime::now(),
+        )
+        .await;
     }
 
     pub(crate) async fn keepalive_api_token(

@@ -41,9 +41,16 @@ pub(super) fn network_read(collection: &'static str, id: &str) {
     });
 }
 
+#[derive(Default)]
+struct WatchReads {
+    proven: Option<Dependencies>,
+    // Revocations received since the start of the current snapshot.
+    pending: Option<std::collections::HashSet<String>>,
+}
+
 pub(crate) struct NetworkWatch {
     pub changes: tokio::sync::watch::Sender<Observation>,
-    reads: std::sync::Mutex<Option<Dependencies>>,
+    reads: std::sync::Mutex<WatchReads>,
 }
 
 impl NetworkWatch {
@@ -53,18 +60,58 @@ impl NetworkWatch {
     ) -> Result<T, E> {
         // While the snapshot is in flight its dependencies are unknown. A
         // concurrent change must invalidate the result even on the first read.
-        *self.reads.lock().unwrap() = None;
+        // Network operations can cancel a proof while the capability stays alive.
+        // Stop collecting change IDs as soon as that future is dropped.
+        struct PendingProof<'a>(&'a std::sync::Mutex<WatchReads>);
+        impl Drop for PendingProof<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().pending = None;
+            }
+        }
+        self.reads.lock().unwrap().pending = Some(Default::default());
+        let _pending = PendingProof(&self.reads);
         NETWORK_READS
             .scope(Default::default(), async {
-                let result = proof.await?;
-                *self.reads.lock().unwrap() = Some(NETWORK_READS.with(|r| r.take()));
-                Ok(result)
+                let result = proof.await;
+                let mut reads = self.reads.lock().unwrap();
+                let pending = reads.pending.take().unwrap_or_default();
+                reads.proven = result
+                    .as_ref()
+                    .ok()
+                    .map(|_| NETWORK_READS.with(|r| r.take()));
+                if reads
+                    .proven
+                    .as_ref()
+                    .and_then(|d| d.get("apiTokens"))
+                    .is_some_and(|ids| !ids.is_disjoint(&pending))
+                {
+                    self.changes.send_modify(|s| s.epoch += 1);
+                }
+                result
             })
             .await
     }
+    // A wildcard is a reason to reprove access when a new path appears. Only
+    // loss of a specific grant used by the proof invalidates it permanently.
+    fn lost_grant(&self, id: Option<&str>) -> bool {
+        let Some(id) = id else { return true };
+        let mut reads = self.reads.lock().unwrap();
+        if let Some(pending) = reads.pending.as_mut() {
+            pending.insert(id.to_owned());
+        }
+        reads
+            .proven
+            .as_ref()
+            .and_then(|deps| deps.get("apiTokens"))
+            .is_some_and(|ids| ids.contains(id))
+    }
+
     fn depends_on(&self, collection: Option<&str>, id: Option<&str>) -> bool {
         let reads = self.reads.lock().unwrap();
-        let (Some(reads), Some(collection)) = (&*reads, collection) else {
+        if reads.pending.is_some() {
+            return true;
+        }
+        let (Some(reads), Some(collection)) = (&reads.proven, collection) else {
             return true;
         };
         reads
@@ -184,6 +231,16 @@ impl Repository {
                                         )
                                     })
                             });
+                        let lost_grant = collection == Some("apiTokens")
+                            && (matches!(
+                                event.operation_type,
+                                mongodb::change_stream::event::OperationType::Delete
+                                    | mongodb::change_stream::event::OperationType::Replace
+                            ) || event.update_description.as_ref().is_some_and(|u| {
+                                u.updated_fields.get_bool("revoked").unwrap_or(false)
+                                    || u.updated_fields.get_bool("suspended").unwrap_or(false)
+                                    || u.updated_fields.contains_key("trashed")
+                            }));
                         if !presentation_only {
                             self.network_watches.notify(
                                 if collection == Some("sessions") {
@@ -195,7 +252,12 @@ impl Repository {
                                     if collection == Some("sessions")
                                         || watch.depends_on(collection, id)
                                     {
-                                        watch.changes.send_modify(|_| {});
+                                        let invalidate = lost_grant && watch.lost_grant(id);
+                                        watch.changes.send_modify(|state| {
+                                            if invalidate {
+                                                state.epoch += 1;
+                                            }
+                                        });
                                     }
                                 },
                             );
@@ -273,6 +335,17 @@ mod tests {
         assert!(watch.depends_on(Some("apiTokens"), Some("ancestor")));
         assert!(!watch.depends_on(Some("apiTokens"), Some("unrelated")));
         assert!(!watch.depends_on(Some("users"), Some("alice")));
+        assert!(watch.lost_grant(Some("ancestor")));
+        let epoch = watch.changes.borrow().epoch;
+        watch
+            .track(async {
+                assert!(!watch.lost_grant(Some("new-parent")));
+                network_read("apiTokens", "new-parent");
+                Ok::<(), ()>(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(watch.changes.borrow().epoch, epoch + 1);
         watch
             .track(async {
                 network_read("apiTokens", "*");

@@ -40,6 +40,9 @@ impl claim_persistence::Server for ClaimPersistence {
 
 impl Services {
     async fn require_powerbox_permissions(&self, required: &[bool]) -> capnp::Result<()> {
+        if self.launch.parent.is_none() {
+            return Err(error("API sessions cannot use the Powerbox"));
+        }
         self.authorize().await?;
         if required
             .iter()

@@ -269,6 +269,10 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ))
     .await;
     check_powerbox_publication(&repo, &issued.lease, &launch).await;
+    let owner_proof = Box::pin(repo.session_proof(&issued.lease, &launch, doc! {}, 0))
+        .await
+        .unwrap();
+    let owner_launch = launch;
     assert!(repo
         .app_launch(&issued.lease, "https://wrong.example.test")
         .await
@@ -1169,7 +1173,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .is_err());
     tokio::time::timeout(
         Duration::from_secs(2),
-        Box::pin(repo.app_revoked(&issued, &launch, &doc! {}, &[], launch.expires)),
+        Box::pin(repo.app_revoked(&issued, &owner_launch, owner_proof)),
     )
     .await
     .unwrap();
@@ -7397,7 +7401,12 @@ async fn check_api_token_keepalive(repo: &Repository) {
         }
         tokens.insert_one(row).await.unwrap();
         let grant = repo.consume_api_token(&hash).await.unwrap().unwrap();
-        assert_eq!(repo.api_open_denial(&hash, &grant).await.unwrap(), denial);
+        let status = match repo.api_launch(&hash, grant).await {
+            Ok(_) => None,
+            Err(super::ApiOpenError::Denied(code)) => Some(code),
+            Err(e) => panic!("API launch failed: {e:?}"),
+        };
+        assert_eq!(status, denial);
         tokens.delete_one(key.clone()).await.unwrap();
     }
     for sharing in [false, true] {

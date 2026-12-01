@@ -183,7 +183,7 @@ impl Repository {
         } else {
             None
         };
-        let actor = account.as_ref().map(|a| a.account_id.as_str());
+        let actor = account.as_ref().and_then(|a| a.get_str("_id").ok());
         let grains = self.db.collection::<Document>("grains");
         let Some((owner, kind)) = self.activity_type(grain, event.kind, Some(&mut tx)).await?
         else {
@@ -272,8 +272,8 @@ impl Repository {
             grain,
             now: DateTime::now(),
             user: match (session, account.as_ref()) {
-                (_, Some(account)) => Some(doc! {"accountId":&account.account_id,
-                "name":string(&account.user,"profile.name"),"avatarUrl":self.canonical_picture(&account.user,256)}),
+                (_, Some(account)) => Some(doc! {"accountId":actor,
+                "name":string(account,"profile.name"),"avatarUrl":self.canonical_picture(account,256)}),
                 (Some(_), None) => Some(doc! {"anonymous":true}),
                 _ => None,
             },
