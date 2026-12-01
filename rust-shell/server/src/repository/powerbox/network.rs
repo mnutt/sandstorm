@@ -38,21 +38,6 @@ impl Repository {
         self.grant_deadline(&mut self.gateway_snapshot().await?, template)
             .await
     }
-
-    pub(crate) async fn save_network(
-        &self,
-        template: Document,
-        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
-    ) -> Result<String, Error> {
-        let secret = super::super::new_sturdy_ref()?;
-        self.save_grant(
-            template,
-            owner,
-            super::super::app_services::GrantSource::Powerbox,
-            secret,
-        )
-        .await
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

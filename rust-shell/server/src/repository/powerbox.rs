@@ -50,6 +50,20 @@ pub enum PowerboxDelivery<'a> {
 pub(crate) use claim::Claim;
 
 impl Repository {
+    pub(crate) async fn save_powerbox_grant(
+        &self,
+        template: Document,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+    ) -> Result<String, Error> {
+        self.save_grant(
+            template,
+            owner,
+            super::app_services::GrantSource::Powerbox,
+            super::new_sturdy_ref()?,
+        )
+        .await
+    }
+
     /// The saved capability starts with a unique temporary owner. If the RPC
     /// disconnects or publication fails, regular Powerbox token cleanup reaps it.
     pub async fn publish_powerbox(

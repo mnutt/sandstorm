@@ -854,7 +854,8 @@ and resolves its host against the server's IP policy. The HTTP client pins the
 approved address and returns redirects to the app. Saving a grant encrypts its
 credential or parent key with the newly issued sturdy ref. Rust restores and drops grain-owned HTTP, IP, UiView, identity, email verifier,
 and verified-email proof tokens through the private backend RPC, including tokens issued by Meteor.
-For a saved notification handle, supervisor wake-lock capability, or payment driver, the backend
+Rust also restores historical grain-owned notification handles. Saving a restored handle creates a child of the presented token.
+For a supervisor wake-lock capability or payment driver, the backend
 delegates restore to the grain’s Meteor core after Rust checks ownership and the grant chain.
 A restored email
 verifier checks the tab, its verifier restriction, and both grant chains

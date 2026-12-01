@@ -180,7 +180,7 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for Network 
         let token = self
             .0
             .repo
-            .save_network(self.0.template.clone(), p.get_seal_for()?)
+            .save_powerbox_grant(self.0.template.clone(), p.get_seal_for()?)
             .await
             .map_err(error)?;
         results.get().set_sturdy_ref(token.as_bytes())

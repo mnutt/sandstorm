@@ -23,6 +23,7 @@ use std::{ops::Deref, rc::Rc, sync::Arc};
 pub(crate) mod email;
 pub(crate) mod http;
 pub(crate) mod network;
+pub(crate) mod notification_handle;
 mod powerbox;
 pub(crate) use powerbox::restore_saved_object;
 pub(crate) mod view;
