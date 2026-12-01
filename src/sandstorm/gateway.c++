@@ -904,8 +904,12 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
         return promise.attach(kj::mv(stream), kj::mv(message));
       }
 
-      case GatewayRouter::ForeignHostnameInfo::STATIC_PUBLISHING:
-        return getStaticPublished(entry.info.getStaticPublishing(), url, headers, response);
+      case GatewayRouter::ForeignHostnameInfo::STATIC_PUBLISHING: {
+        // A background refresh may replace entry while the file is streaming.
+        auto publicId = kj::str(entry.info.getStaticPublishing());
+        auto published = getStaticPublished(publicId, url, headers, response);
+        return published.attach(kj::mv(publicId));
+      }
 
       case GatewayRouter::ForeignHostnameInfo::STANDALONE:
         // Serve Meteor shell app on standalone host.
@@ -932,7 +936,7 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
     }
   }
 
-  auto req = router.routeForeignHostnameRequest();
+  auto req = (rustOAuth != nullptr ? appRouter : router).routeForeignHostnameRequest();
   req.setHostname(hostname);
   auto promise = req.send()
       .then([this,id=kj::str(hostname),now,handleEntry]
@@ -957,6 +961,7 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
 }
 
 kj::String GatewayService::unknownForeignHostnameError(kj::StringPtr host) {
+  auto displayHost = kj::encodeUriComponent(host);
   return kj::str(
       "<style type=\"text/css\">h1, h2, h3, p { max-width: 600px; }</style>"
 
@@ -988,9 +993,9 @@ kj::String GatewayService::unknownForeignHostnameError(kj::StringPtr host) {
 
       "<h3>DNS details</h3>\n"
 
-      "<p>No TXT records were found for the host: <code>sandstorm-www.", host, "</code></p>\n"
+      "<p>No TXT records were found for the host: <code>sandstorm-www.", displayHost, "</code></p>\n"
       "<p>If you have the <tt>dig</tt> tool, you can run this command to learn more:</p>\n"
-      "<p><code>dig -t TXT sandstorm-www.", host, "</code></p>\n"
+      "<p><code>dig -t TXT sandstorm-www.", displayHost, "</code></p>\n"
       );
 }
 

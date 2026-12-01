@@ -1,5 +1,6 @@
 //! The private gateway opens account and shared-link web sessions over the canonical app RPC
 //! interfaces. The browser only receives an iframe URL and a shell lease.
+mod domains;
 use crate::{
     backend::Backend,
     repository::Repository,
@@ -11,12 +12,14 @@ use crate::{
     },
 };
 use capnp::traits::HasTypeId;
+pub(crate) use domains::PublishingDns;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub struct Router {
     pub repo: Arc<Repository>,
     pub backend: Backend,
     pub legacy: gateway_router::Client,
+    pub dns: PublishingDns,
 }
 
 // The gateway caches this capability. Dropping the last reference also closes
@@ -90,6 +93,30 @@ impl system_persistent::revocation_observer::Server for Observer {
     }
 }
 impl gateway_router::Server for Router {
+    async fn route_foreign_hostname(
+        self: Rc<Self>,
+        params: gateway_router::RouteForeignHostnameParams,
+        mut results: gateway_router::RouteForeignHostnameResults,
+    ) -> capnp::Result<()> {
+        let host = params.get()?.get_hostname()?.to_str()?;
+        let mut info = results.get().init_info();
+        if self
+            .repo
+            .is_standalone_domain(host)
+            .await
+            .map_err(public_error)?
+        {
+            info.set_standalone(());
+        } else if let Some(id) = self.dns.public_id(host).await? {
+            info.set_static_publishing(id);
+        } else {
+            info.set_unknown(());
+            return Ok(());
+        }
+        info.set_ttl_seconds(30);
+        Ok(())
+    }
+
     async fn get_static_publishing_host(
         self: Rc<Self>,
         params: gateway_router::GetStaticPublishingHostParams,

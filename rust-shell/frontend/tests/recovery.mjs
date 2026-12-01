@@ -2092,6 +2092,11 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     assert.equal(published.status(), 200);
     assert.match(await published.text(), /Success/);
     assert.equal((await page.request.get(publicUrls[0] + '/missing-public-file')).status(), 404);
+    const unregistered = await page.request.get(mainOrigin, {
+      headers: {Host:'unregistered.invalid'}, timeout:10000,
+    });
+    assert.equal(unregistered.status(), 404);
+    assert.match(await unregistered.text(), /Sandstorm doesn't recognize this host name/);
     await page.getByRole('button', {name:'Share', exact:true}).click();
     const sharing = page.getByRole('dialog', {name:'Sharing'});
     const linkLabel = 'Cold-open access check';

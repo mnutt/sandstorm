@@ -257,6 +257,7 @@ impl tls_key_source::Server for Source {
                 repo: self.0.clone(),
                 backend: self.1.clone(),
                 legacy: params.get()?.get_legacy()?,
+                dns: Default::default(),
             }));
         Ok(())
     }
