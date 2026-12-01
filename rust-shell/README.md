@@ -190,10 +190,14 @@ On a provisioned test installation with working HTTPS, `RUST_SHELL_ONLY=yes`
 starts Rust at `BASE_URL` and keeps Meteor stopped across restarts. An existing
 `RUST_SHELL_PORT` temporarily redirects bookmarks to the primary origin.
 Omitting the secondary port also works. The isolated `rust-only` recovery case
-checks sign-in, grain access, and restart in this configuration.
-Inbound SMTP, certificate acquisition and renewal, and standalone-domain
-viewing still require Meteor. Keep the dual-shell configuration on installations
-that use those services.
+checks sign-in, grain access, and restart in this configuration. A registered
+standalone domain opens its published grain anonymously when guests are allowed.
+Visitors can sign in on the primary Sandstorm origin and explicitly share their
+identity with that grain. Signing out on the custom domain ends those sessions
+and preserves the primary login.
+
+Inbound SMTP and certificate acquisition and renewal still require Meteor. Keep
+the dual-shell configuration on installations that use those services.
 
 **TLS terminates in Sandstorm's gateway.** Both HTTPS listeners share the existing
 `GatewayTlsManager`, including its live certificate-update subscription. Existing

@@ -211,7 +211,8 @@ function(sandstorm_add_packaging_targets)
         "${PROJECT_SOURCE_DIR}/src/sandstorm/tls.capnp"
         "${_rust_shell_dir}/Cargo.toml" "${_rust_shell_dir}/Cargo.lock"
         "${_rust_shell_dir}/frontend/package.json" "${_rust_shell_dir}/frontend/package-lock.json"
-        "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/vite.config.ts"
+        "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/standalone.html"
+        "${_rust_shell_dir}/frontend/vite.config.ts"
         "${_rust_shell_dir}/frontend/tsconfig.json"
       COMMENT "Building the experimental Rust shell" VERBATIM)
     set(_rust_shell_dependencies "${_rust_stamp}")

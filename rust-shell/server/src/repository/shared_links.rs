@@ -174,6 +174,12 @@ impl LinkRequirements {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SharedMount<'a> {
+    pub origin: &'a str,
+    pub domain: Option<&'a str>,
+    pub cookie: Option<&'a str>,
+}
 impl Repository {
     pub(super) fn sharing_token_fields() -> Document {
         doc! {
@@ -671,7 +677,7 @@ impl Repository {
         id: &str,
         scope: &str,
         hash: &str,
-        login: Option<&str>,
+        login_key: Option<&str>,
     ) -> Result<SharedRenewal, Error> {
         let mut snapshot = self
             .db
@@ -683,7 +689,7 @@ impl Repository {
         let Some(link) = self.shared_link(&mut snapshot, hash).await? else {
             return Ok(SharedRenewal::Denied);
         };
-        if login.is_none() && !link.guests_allowed {
+        if login_key.is_none() && !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
         }
         let refresh_storage = self.billing_enabled
@@ -701,10 +707,10 @@ impl Repository {
             "denied":{"$exists":false},
         };
         let mut expires = millis + 45000;
-        let visitor = if let Some(login) = login {
-            let account = self.authorize(login).await?;
+        let visitor = if let Some(key) = login_key {
+            let account = self.authorize_key(key).await?;
             expires = expires.min(account.expires);
-            selector.insert("rustSharedLogin", super::hash(login));
+            selector.insert("rustSharedLogin", key);
             selector.insert("identityId", doc! {"$type":"string"});
             selector.insert("userId", &account.account_id);
             Some(account.account_id)
@@ -779,12 +785,12 @@ impl Repository {
         &self,
         webkey: &str,
         scope: &str,
-        parent_origin: &str,
-        login: Option<&str>,
+        mount: SharedMount<'_>,
+        login_key: Option<&str>,
     ) -> Result<Option<crate::grain::View>, Error> {
         let hash = link_hash(webkey)?;
         super::writes::retry_aborted(|| {
-            self.try_issue_shared_session(webkey, &hash, scope, parent_origin, login)
+            Box::pin(self.try_issue_shared_session(webkey, &hash, scope, mount, login_key))
         })
         .await
     }
@@ -794,21 +800,14 @@ impl Repository {
         webkey: &str,
         hash: &str,
         scope: &str,
-        parent_origin: &str,
-        login: Option<&str>,
+        mount: SharedMount<'_>,
+        login_key: Option<&str>,
     ) -> Result<Option<crate::grain::View>, Error> {
-        if let Some(login) = login {
-            let mut write = self.begin_write(login).await?;
+        if let Some(key) = login_key {
+            let mut write = self.begin_write_with_key(key).await?;
             let (tx, account) = write.parts();
             let result = self
-                .insert_shared_session(
-                    tx,
-                    webkey,
-                    hash,
-                    scope,
-                    parent_origin,
-                    Some((account, login)),
-                )
+                .insert_shared_session(tx, webkey, hash, scope, mount, Some((account, key)))
                 .await;
             return if matches!(result, Ok(None)) {
                 write.abort(result).await
@@ -827,7 +826,7 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.begin"))?;
         let view = self
-            .insert_shared_session(&mut tx, webkey, hash, scope, parent_origin, None)
+            .insert_shared_session(&mut tx, webkey, hash, scope, mount, None)
             .await?;
         if view.is_some() {
             super::writes::commit_once_more_if_unknown(&mut tx).await?;
@@ -841,7 +840,7 @@ impl Repository {
         webkey: &str,
         hash: &str,
         scope: &str,
-        parent_origin: &str,
+        mount: SharedMount<'_>,
         visitor: Option<(&Account, &str)>,
     ) -> Result<Option<crate::grain::View>, Error> {
         let Some(link) = self.shared_link(tx, hash).await? else {
@@ -850,7 +849,28 @@ impl Repository {
         if visitor.is_none() && !link.guests_allowed {
             return Err(Error::GuestAccessDisabled);
         }
-        let id = format!("rs-{}", super::login::secret()?);
+        // Only a domain registered for this bearer link gets a cross-site frame cookie.
+        let external = if let Some(host) = mount.domain {
+            let linked = self
+                .db
+                .collection::<Document>("standaloneDomains")
+                .find_one(doc! {"_id":host,"token":webkey})
+                .projection(doc! {"_id":1})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("shared_links.domain"))?;
+            if linked.is_none() {
+                return Err(Error::SharedLinkUnavailable);
+            }
+            true
+        } else {
+            false
+        };
+        let id = format!(
+            "rs-{}{}",
+            if external { "standalone-" } else { "" },
+            super::login::secret()?
+        );
         let host = super::hash(&id);
         let tab = super::hash(&format!("tab:{id}"));
         let now = DateTime::now().timestamp_millis();
@@ -870,7 +890,7 @@ impl Repository {
         let expires = visitor.map_or(now + 45000, |(account, _)| account.expires.min(now + 45000));
         let mut row = doc! {
             "_id":&id,"grainId":&link.grain_id,"hashedToken":hash,"sharersTitle":&link.title,
-            "hostId":&host[..32],"tabId":&tab[..32],"timestamp":now,"hasLoaded":false,"parentOrigin":parent_origin,
+            "hostId":&host[..32],"tabId":&tab[..32],"timestamp":now,"hasLoaded":false,"parentOrigin":mount.origin,
             "rustShellSession":true,"rustSharedScope":scope,"rustShellLeaseExpires":expires,
             "rustNativeExpiresAt":DateTime::from_millis(expires),
         };
@@ -888,7 +908,25 @@ impl Repository {
                 )
                 .await?,
             );
-            row.insert("rustSharedLogin", super::hash(login));
+            if mount.domain.is_some() {
+                let cookie = super::hash(mount.cookie.ok_or(Error::Unauthorized)?);
+                let updated = self
+                    .db
+                    .collection::<Document>("rustShellStandaloneLogins")
+                    .update_one(
+                        doc! {"cookie":&cookie, "origin":mount.origin, "tokenHash":hash,
+                        "phase":"active", "loginKey":login, "expires":{"$gt":DateTime::now()}},
+                        doc! {"$inc":{"writeRevision":1}},
+                    )
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("standalone.issue"))?;
+                if updated.matched_count != 1 {
+                    return Err(Error::Unauthorized);
+                }
+                row.insert("rustStandaloneLogin", cookie);
+            }
+            row.insert("rustSharedLogin", login);
         }
         self.db
             .collection::<Document>("sessions")

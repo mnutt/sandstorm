@@ -18,9 +18,11 @@ impl Repository {
         {
             return Err(denied());
         }
-        let key = hash(token);
+        self.authorize_key(&hash(token)).await
+    }
+    pub(super) async fn authorize_key(&self, key: &str) -> Result<Account, Error> {
         let linked = self
-            .find("rustShellLinkedSessions", doc! {"_id":&key})
+            .find("rustShellLinkedSessions", doc! {"_id":key})
             .await?
             .ok_or_else(denied)?;
         let now = mongodb::bson::DateTime::now().timestamp_millis();

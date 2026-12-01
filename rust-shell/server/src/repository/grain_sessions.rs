@@ -646,6 +646,22 @@ impl Repository {
             .is_some())
     }
 
+    pub(crate) async fn standalone_token(&self, host: &str) -> Result<Option<String>, Error> {
+        let row = self
+            .db
+            .collection::<Document>("standaloneDomains")
+            .find_one(doc! {"_id":host})
+            .projection(doc! {"token":1})
+            .await
+            .map_err(storage_error("gateway.standalone_token"))?;
+        Ok(row.and_then(|r| {
+            r.get_str("token")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        }))
+    }
+
     pub(crate) async fn published_grain(&self, public_id: &str) -> Result<GrainStart, Error> {
         let mut tx = self.gateway_snapshot().await?;
         let grain = self

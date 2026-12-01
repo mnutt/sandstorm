@@ -71,15 +71,18 @@ pub async fn serve(
 
 pub async fn serve_shared(
     socket: WebSocket,
-    repository: std::sync::Arc<crate::repository::Repository>,
+    shared: crate::SharedConnection,
     storage_usage: Option<Rc<crate::storage_usage::StorageUsage>>,
     account: Option<crate::session::Session>,
-    origin: String,
 ) {
-    let Ok(service) = crate::shared::SharedShell::new(repository, storage_usage, account, origin)
+    let Ok(mut service) =
+        crate::shared::SharedShell::new(shared.repo, storage_usage, account, shared.origin)
     else {
         return;
     };
+    if let Some(domain) = shared.standalone {
+        service.bind_standalone(domain);
+    }
     let bootstrap: crate::shell_capnp::shared_shell::Client =
         capnp_rpc::new_client(service.clone());
     serve_rpc(

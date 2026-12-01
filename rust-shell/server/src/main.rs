@@ -34,6 +34,7 @@ mod service;
 mod session;
 mod shared;
 mod sharing;
+mod standalone;
 mod static_host;
 mod storage_usage;
 mod template;
@@ -76,8 +77,14 @@ use tower_http::{
 type Connection = (
     axum::extract::ws::WebSocket,
     Option<crate::session::Session>,
-    Option<std::sync::Arc<repository::Repository>>,
+    Option<SharedConnection>,
 );
+
+struct SharedConnection {
+    repo: std::sync::Arc<repository::Repository>,
+    origin: String,
+    standalone: Option<crate::shared::StandaloneBinding>,
+}
 
 enum Listener {
     Tcp(tokio::net::TcpListener),
@@ -159,7 +166,18 @@ async fn upgrade_shared(
     ws.max_message_size(transport::MAX_MESSAGE)
         .max_frame_size(transport::MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            let _ = state.sockets.send((socket, account, Some(repo))).await;
+            let _ = state
+                .sockets
+                .send((
+                    socket,
+                    account,
+                    Some(SharedConnection {
+                        repo,
+                        origin: state.origin,
+                        standalone: None,
+                    }),
+                ))
+                .await;
         })
 }
 
@@ -313,6 +331,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .fallback_service(ServeDir::new(assets.clone()))
     };
     let static_repository = state.auth.repository.clone();
+    let standalone = if state.origin == state.auth.main_origin {
+        standalone::viewer(&state, &assets)
+    } else {
+        None
+    };
     let file_jobs = state.auth.file_jobs.clone();
     let file_cleanup = state
         .auth
@@ -326,6 +349,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/healthz", get(move || async move { if fixture { "rust-shell fixture spike\n" } else { "rust-shell authenticated\n" } }))
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
+        .route("/_sandstorm/standalone/authorize", get(standalone::confirm).post(standalone::approve))
         .route("/auth/native", post(auth::native_login))
         // Match the legacy URL-encoded SAML POST limit before decoding XML.
         .route("/auth/saml/metadata", get(auth::saml_metadata))
@@ -378,6 +402,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"),
         ));
+    let app = if let Some(viewer) = standalone {
+        app.layer(axum::middleware::from_fn_with_state(
+            viewer,
+            standalone::dispatch,
+        ))
+    } else {
+        app
+    };
     let app = if let Some(repo) = static_repository {
         let authority = static_origin
             .parse::<Uri>()?
@@ -442,9 +474,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some((socket, session, shared_repo)) = receiver.recv() => {
                         let fixture_socket = fixture_socket.clone();
                         let storage_usage = storage_usage.clone();
-                        let origin = origin.clone();
                         connections.spawn_local(async move {
-                            if let Some(repo) = shared_repo { transport::serve_shared(socket,repo,storage_usage,session,origin).await; }
+                            if let Some(shared) = shared_repo { transport::serve_shared(socket,shared,storage_usage,session).await; }
                             else { transport::serve(socket, fixture_socket, session, storage_usage).await; }
                         });
                     }

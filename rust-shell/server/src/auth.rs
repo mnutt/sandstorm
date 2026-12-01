@@ -45,7 +45,7 @@ fn valid(value: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let mut values = headers
         .get_all(header::COOKIE)
         .iter()
@@ -61,7 +61,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     Some(value.to_owned())
 }
 
-fn set_cookie(response: &mut Response, name: &str, value: &str, age: u32) {
+pub(crate) fn set_cookie(response: &mut Response, name: &str, value: &str, age: u32) {
     response.headers_mut().append(
         header::SET_COOKIE,
         HeaderValue::from_str(&format!(

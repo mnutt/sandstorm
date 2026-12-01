@@ -3629,7 +3629,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   }
   const pin=createHash('sha256').update(new X509Certificate(keys.certChain).publicKey.export({type:'spki',format:'der'})).digest('base64');
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',headless:true,args:['--no-sandbox',`--ignore-certificate-errors-spki-list=${pin}`,
-    '--host-resolver-rules=MAP local.sandstorm.io 127.0.0.1,MAP *.local.sandstorm.io 127.0.0.1']});
+    '--host-resolver-rules=MAP local.sandstorm.io 127.0.0.1,MAP *.local.sandstorm.io 127.0.0.1,MAP standalone.test 127.0.0.1']});
   let page;
   try {
     const context=await browser.newContext({ignoreHTTPSErrors:true});
@@ -3667,7 +3667,37 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await page.reload();
       await expect(heading).toBeVisible({timeout:30000});
       await isolatedProcess(directory,'meteor',undefined,0);
-      console.log('Verified primary shell login, grain open and restart with no Meteor process');
+      const standalone = 'https://standalone.test:9443';
+      const secret = randomBytes(32).toString('hex');
+      const hash = createHash('sha256').update(secret).digest('base64');
+      await mongo(directory,`db.apiTokens.insertOne({_id:${JSON.stringify(hash)},grainId:${JSON.stringify(grainId)},accountId:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId,roleAssignment:{allAccess:null},forSharing:true,owner:{webkey:null}});db.standaloneDomains.insertOne({_id:'standalone.test',token:${JSON.stringify(secret)}})`);
+      console.log('Verified primary login and restart; opening custom domain as guest');
+      await page.goto(standalone + '/');
+      await expect(heading).toBeVisible({timeout:30000});
+      assert.equal(new URL(page.url()).origin,standalone);
+      assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:{$exists:false},hashedToken:${JSON.stringify(hash)}})`),1);
+      console.log('Verified custom-domain guest iframe; starting identity delegation');
+      const visitor = await browser.newContext({ignoreHTTPSErrors:true});
+      page = await visitor.newPage();
+      await page.goto(standalone + '/');
+      await page.getByRole('link',{name:'Sign in',exact:true}).click();
+      await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
+      await expect(page.getByRole('heading',{name:'Share your Sandstorm identity?'})).toBeVisible();
+      assert.equal(new URL(page.url()).origin,mainOrigin);
+      await page.getByRole('button',{name:'Continue to grain'}).click();
+      const visitorHeading = page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'});
+      await expect(visitorHeading).toBeVisible({timeout:30000});
+      console.log('Verified consent and signed-in iframe');
+      assert.equal(new URL(page.url()).origin,standalone);
+      const owner = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+      assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:${JSON.stringify(owner)},hashedToken:${JSON.stringify(hash)}})`),1);
+      await page.getByRole('button',{name:'Sign out'}).click();
+      await expect(page.getByRole('link',{name:'Sign in',exact:true})).toBeVisible();
+      assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:${JSON.stringify(owner)}})`),0);
+      await expect(visitorHeading).toBeVisible({timeout:30000});
+      await page.goto(mainOrigin);
+      await expect(page.locator('.account-name')).toHaveText(/Alice/);
+      console.log('Verified primary shell restart and guest and signed-in custom-domain grain sessions without Meteor');
       return;
     }
     await control('restart');

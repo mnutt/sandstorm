@@ -30,6 +30,10 @@
     })();
     return () => { lifetime.abort(); password = ''; code = ''; };
   });
+  function finishLogin() {
+    const attempt = new URLSearchParams(location.search).get('standalone');
+    location.assign(attempt && /^[0-9a-f]{64}$/.test(attempt) ? '/_sandstorm/standalone/authorize?id=' + attempt : '/');
+  }
   async function oauth(provider:SignInProviderName) {
     if (pending) return;
     pending = true; error = '';
@@ -45,7 +49,7 @@
         const result = await call('Finish',signal,request);
         return result.pending ? null : result;
       }, (request,signal) => call('Cancel',signal,request), lifetime.signal, provider);
-      location.assign('/');
+      finishLogin();
     } catch (failure) { if (!lifetime.signal.aborted) error = String(failure); }
     finally { if (!lifetime.signal.aborted) pending = false; }
   }
@@ -56,7 +60,7 @@
       const signal = AbortSignal.any([lifetime.signal,AbortSignal.timeout(25000)]);
       await refreshLoginFlow(signal);
       const result = await nativeLogin(operation,data,signal);
-      if (result.signedIn) location.assign('/');
+      if (result.signedIn) finishLogin();
       else if (result.sent) sent = true;
     } catch (failure) { if (!lifetime.signal.aborted) error = String(failure); }
     finally { if (!lifetime.signal.aborted) pending = false; }
