@@ -161,7 +161,7 @@ interface GatewayRouter {
   # sessions, where the Sandstorm shell keeps track of which grains are open in tabs and decides
   # whether their servers need to keep running.
 
-  keepaliveApiToken @8 (apiToken :Text, durationMs :UInt32);
+  keepaliveApiToken @8 (apiToken :Text, durationMs :UInt32) -> (valid :Bool);
   # Bumps the timer on a self-destructing API token.
 
   getApiHostResource @7 (hostId :Text, path :Text)

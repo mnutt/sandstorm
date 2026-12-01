@@ -1484,12 +1484,52 @@ async function verifyApiHostDiscovery(directory, context) {
   assert.equal(missing.headers().dav, undefined);
 }
 
-async function verifyIssuedDiscovery(legacy, page, grainId) {
+async function verifyOfferRenewal(browser, url, token, revoke) {
+  const page = await browser.newPage({ignoreHTTPSErrors:true});
+  const key = 'rustOfferTemplate:recovery';
+  try {
+    await page.clock.install();
+    await page.route(origin + '/test-offer', route => route.fulfill({contentType:'text/html', body:'<body></body>'}));
+    await page.goto(origin + '/test-offer');
+    const initial = await page.evaluate(({url, token, key}) => {
+      const expires = Date.now() + 300000;
+      sessionStorage.setItem(key, JSON.stringify({host:new URL(url).host, token, expires,
+        renderedTemplate:'Connect your client'}));
+      const iframe = document.createElement('iframe');
+      iframe.src = '/offer-template.html#recovery';
+      document.body.appendChild(iframe);
+      return expires;
+    }, {url, token, key});
+    const offer = page.frameLocator('iframe').locator('#text');
+    const deadline = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key))?.expires, key);
+    await expect(offer).toHaveText('Connect your client');
+    const tick = async status => {
+      const reply = page.waitForResponse(r => r.url() === url + '/' && r.request().method() === 'POST');
+      await page.clock.fastForward(60000);
+      assert.equal((await reply).status(), status);
+    };
+    await page.route(url + '/', route => route.fulfill({
+      status:503, headers:{'Access-Control-Allow-Origin':'*'}, body:'Temporarily unavailable',
+    }), {times:1});
+    await tick(503);
+    assert.equal(await deadline(), initial);
+    await tick(200);
+    await expect.poll(deadline).toBeGreaterThan(initial);
+    await revoke();
+    await tick(403);
+    await expect(offer).toContainText('expired');
+    assert.equal(await deadline(), undefined);
+  } finally {
+    await page.close();
+  }
+}
+
+async function verifyIssuedDiscovery(directory, legacy, page, grainId) {
   const path = '/client.status.json?$v=$next';
   const body = '{"client":"café"}';
   const result = await legacy.evaluate(async ({grainId, path, body}) => {
     return Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, grainId,
-      'Discovery lifecycle', {allAccess:null}, {webkey:{forSharing:true}},
+      'Discovery lifecycle', {allAccess:null}, {webkey:{forSharing:true, expiresIfUnusedDuration:60000}},
       {resources:{[path]:{type:'application/json', language:'fr', body}}, options:{dav:['1','calendar-access']}});
   }, {grainId,path,body});
   const hostId = createHash('sha256').update('x' + result.token).digest('hex').slice(0, 32);
@@ -1508,6 +1548,22 @@ async function verifyIssuedDiscovery(legacy, page, grainId) {
       assert.equal(get.headers()['access-control-allow-origin'], '*');
     }
   };
+  const keepalive = duration => request('POST', '/', {
+    Authorization:'Bearer ' + result.token, 'X-Sandstorm-Token-Keepalive':duration,
+  });
+  const meteor = await isolatedProcess(directory);
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    const invalid = await keepalive('4294967296');
+    assert.equal(invalid.status(), 400);
+    assert.equal(invalid.headers()['access-control-allow-origin'], '*');
+    assert.equal((await keepalive('300000')).status(), 200);
+    const remaining = await mongoValue(directory,
+      `db.apiTokens.findOne({_id:${JSON.stringify(result.id)}}).expiresIfUnused - Date.now()`);
+    assert.ok(remaining > 240000 && remaining <= 300000);
+  } finally {
+    process.kill(meteor, 'SIGCONT');
+  }
   await check(true);
   const head = await request('HEAD', path);
   assert.equal(head.status(), 200);
@@ -1520,7 +1576,8 @@ async function verifyIssuedDiscovery(legacy, page, grainId) {
   if (authenticated) assert.ok(authenticated.status() >= 400);
   const toggle = revoked => legacy.evaluate(({id,revoked}) => Meteor.callAsync('updateApiToken', id, {revoked}),
     {id:result.id,revoked});
-  await toggle(true);
+  await verifyOfferRenewal(page.context().browser(), url, result.token, () => toggle(true));
+  assert.equal((await keepalive('300000')).status(), 403);
   await check(false);
   await toggle(false);
   await check(true);
@@ -1539,7 +1596,12 @@ async function verifyDiscoveryRestart(directory, context) {
   const url = mainOrigin.replace('local.sandstorm.io', 'api-restart-check.local.sandstorm.io') + '/';
   const request = method => context.request.fetch(url, {method, timeout:5000});
   process.kill(await isolatedProcess(directory, 'rust'), 'SIGKILL');
-  for (const response of await Promise.all([request('GET'), request('OPTIONS')])) {
+  const [keepalive, ...discovery] = await Promise.all([context.request.post(url, {headers:{
+    Authorization:'Bearer restart-check', 'X-Sandstorm-Token-Keepalive':'300000',
+  }}), request('GET'), request('OPTIONS')]);
+  assert.equal(keepalive.status(), 503);
+  assert.equal(keepalive.headers()['access-control-allow-origin'], '*');
+  for (const response of discovery) {
     assert.equal(response.status(), 503);
     assert.equal(await response.text(), 'Discovery temporarily unavailable.');
   }
@@ -1743,7 +1805,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await legacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
       await legacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
       await legacy.waitForFunction(id => Meteor.userId() === id, recipient);
-      await verifyIssuedDiscovery(legacy, page, grainId);
+      await verifyIssuedDiscovery(directory, legacy, page, grainId);
       await legacy.goto(mainOrigin + '/grain/' + grainId);
       const frame = legacy.frameLocator('iframe.grain-frame');
       await expect(frame.getByRole('heading',{name:'Test App'})).toBeVisible();

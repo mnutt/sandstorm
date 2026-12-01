@@ -175,6 +175,38 @@ impl LinkRequirements {
 }
 
 impl Repository {
+    pub(crate) async fn keepalive_api_token(
+        &self,
+        secret: &str,
+        duration_ms: u32,
+    ) -> Result<bool, Error> {
+        // Check and renew in one indexed update, using the same Mongo clock for both deadlines.
+        let live = |field: &str| {
+            doc! {"$or":[
+                {"$in":[{"$type":field}, ["missing", "null"]]},
+                {"$and":[{"$eq":[{"$type":field}, "date"]}, {"$gt":[field, "$$NOW"]}]}
+            ]}
+        };
+        let filter = doc! {
+            "_id":token_hash(secret), "grainId":{"$type":"string"},
+            "$or":[{"owner":{"$exists":false}}, {"owner":{"webkey":Bson::Null}}],
+            "objectId":{"$exists":false}, "frontendRef":{"$exists":false},
+            "revoked":{"$ne":true}, "suspended":{"$ne":true}, "trashed":{"$exists":false},
+            "$expr":{"$and":[live("$expires"), live("$expiresIfUnused")]}
+        };
+        let update = doc! {"$set":{"expiresIfUnused":{"$cond":[
+            {"$eq":[{"$type":"$expiresIfUnused"}, "date"]},
+            {"$add":["$$NOW", i64::from(duration_ms)]}, "$expiresIfUnused"
+        ]}}};
+        let result = self
+            .db
+            .collection::<Document>("apiTokens")
+            .update_one(filter, vec![update])
+            .await
+            .map_err(storage_error("api_tokens.keepalive"))?;
+        Ok(result.matched_count == 1)
+    }
+
     pub(super) fn sharing_token_fields() -> Document {
         doc! {
             "grainId":1, "accountId":1, "owner":1, "revoked":1,

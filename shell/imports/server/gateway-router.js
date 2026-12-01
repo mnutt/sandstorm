@@ -136,10 +136,8 @@ function boolListToBuffer(bools) {
   return buf;
 }
 
-async function validateWebkey(apiToken, refreshedExpiration, markUsed = true) {
-  // Validates that `apiToken` is a valid UiView webkey, throwing an exception if it is not. If
-  // `refreshedExpiration` is set and if the token has an `expiresIfUnused` field, then the
-  // `expiresIfUnused` field is reset to `refreshedExpiration`.
+async function validateWebkey(apiToken, markUsed = true) {
+  // Validate a UiView webkey and clear its unused deadline on first use.
 
   // TODO(cleanup): Don't use 403, use a message code. Need to update grain-client.js.
   if (!apiToken) {
@@ -158,21 +156,18 @@ async function validateWebkey(apiToken, refreshedExpiration, markUsed = true) {
     throw new Meteor.Error(403, "Authorization token expired");
   }
 
+  if (apiToken.objectId || apiToken.frontendRef) {
+    throw new Meteor.Error(403, "ApiToken refers to a non-webview Capability.");
+  }
+
   if (apiToken.expiresIfUnused) {
     if (apiToken.expiresIfUnused.getTime() <= Date.now()) {
       throw new Meteor.Error(403, "Authorization token expired");
-    } else if (refreshedExpiration) {
-      await globalDb.collections.apiTokens.updateAsync(
-          apiToken._id, { $set: { expiresIfUnused: refreshedExpiration } });
     } else if (markUsed) {
       // It's getting used now, so clear the expiresIfUnused field.
       await globalDb.collections.apiTokens.updateAsync(
           apiToken._id, { $set: { expiresIfUnused: null } });
     }
-  }
-
-  if (apiToken.objectId || apiToken.frontendRef) {
-    throw new Meteor.Error(403, "ApiToken refers to a non-webview Capability.");
   }
 }
 
@@ -536,8 +531,22 @@ class GatewayRouterImpl {
   keepaliveApiToken(apiToken, durationMs) {
     return inMeteor(async () => {
       const hashedToken = Crypto.createHash("sha256").update(apiToken).digest("base64");
-      const tokenInfo = await globalDb.collections.apiTokens.findOneAsync(hashedToken);
-      await validateWebkey(tokenInfo, new Date(Date.now() + durationMs));
+      // Match the native router in one write so first use and revocation win races with renewal.
+      const live = field => ({ $or: [
+        { $in: [{ $type: field }, ["missing", "null"]] },
+        { $and: [{ $eq: [{ $type: field }, "date"] }, { $gt: [field, "$$NOW"] }] },
+      ] });
+      const result = await globalDb.collections.apiTokens.rawCollection().updateOne({
+        _id: hashedToken, grainId: { $type: "string" },
+        $or: [{ owner: { $exists: false } }, { owner: { webkey: null } }],
+        objectId: { $exists: false }, frontendRef: { $exists: false },
+        revoked: { $ne: true }, suspended: { $ne: true }, trashed: { $exists: false },
+        $expr: { $and: [live("$expires"), live("$expiresIfUnused")] },
+      }, [{ $set: { expiresIfUnused: { $cond: [
+        { $eq: [{ $type: "$expiresIfUnused" }, "date"] },
+        { $add: ["$$NOW", durationMs] }, "$expiresIfUnused",
+      ] } } }]);
+      return { valid: result.matchedCount === 1 };
     });
   }
 
@@ -965,7 +974,7 @@ async function rustSharedContextByHash(db, hashed) {
   const token = await db.collections.apiTokens.findOneAsync(hashed);
   // Inspection and lease checks must not consume an unused link. The gateway
   // marks it used only when the visitor actually opens the app.
-  await validateWebkey(token, undefined, false);
+  await validateWebkey(token, false);
   const grain = await db.collections.grains.findOneAsync(token.grainId);
   if (!grain || grain.trashed || grain.suspended ||
       !await SandstormPermissions.mayOpenGrainAsync(db, {token:{_id:hashed,grainId:token.grainId}})) {

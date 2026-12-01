@@ -258,6 +258,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     assert_eq!(launch.start.grain, "owned");
     assert_eq!(launch.start.command.argv, ["/app"]);
+    Box::pin(check_api_token_keepalive(&repo)).await;
     Box::pin(check_powerbox_webkeys(&repo, &cookie, &issued.lease)).await;
     Box::pin(check_direct_view(&repo, &cookie, &issued.lease)).await;
     Box::pin(check_provider_leases(
@@ -7346,6 +7347,36 @@ async fn check_network_choices(repo: &Repository, login: &str, lease: &str) {
             .update_one(doc! {"_id":"alice"}, doc! {"$set":{"isAdmin":value}})
             .await
             .unwrap();
+    }
+}
+
+async fn check_api_token_keepalive(repo: &Repository) {
+    let secret = "keepalive-test";
+    let key = doc! {"_id":token_hash(secret)};
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    assert!(!repo.keepalive_api_token(secret, 1000).await.unwrap());
+    for (fields, valid) in [
+        (doc! {}, true),
+        (doc! {"owner":{"webkey":null},"expiresIfUnused":null}, true),
+        (doc! {"owner":{"user":{"accountId":"alice"}}}, false),
+        (doc! {"revoked":true}, false),
+        (doc! {"suspended":true}, false),
+        (doc! {"trashed":DateTime::now()}, false),
+        (doc! {"objectId":"saved"}, false),
+        (doc! {"frontendRef":{"identity":"alice"}}, false),
+        (doc! {"expiresIfUnused":DateTime::now()}, false),
+        (doc! {"expires":DateTime::now()}, false),
+        (doc! {"expires":"invalid"}, false),
+    ] {
+        let mut row = key.clone();
+        row.insert("grainId", "owned");
+        row.extend(fields);
+        tokens.insert_one(&row).await.unwrap();
+        assert_eq!(repo.keepalive_api_token(secret, 1000).await.unwrap(), valid);
+        assert_eq!(
+            tokens.find_one_and_delete(key.clone()).await.unwrap(),
+            Some(row)
+        );
     }
 }
 
