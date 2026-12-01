@@ -138,19 +138,56 @@ impl Repository {
 }
 
 impl Repository {
-    async fn check_claimed_view(
+    pub(super) async fn check_claimed_view(
         &self,
         tx: &mut ClientSession,
         template: &Document,
-    ) -> Result<Document, Error> {
+    ) -> Result<(Document, Option<Vec<Bson>>), Error> {
         // The requester leaf is disposable after claim. Validate the captured leaf
         // and its live ancestors as a token vertex on every subsequent operation.
         let mut leaf = template.clone();
         leaf.insert("objectType", "missing");
         leaf.insert("owner", doc! {"frontend":Bson::Null});
+        if !leaf.contains_key("accountId") {
+            let target = template
+                .get_str("grainId")
+                .map_err(|_| Error::GrainUnavailable)?;
+            leaf.insert("_id", "");
+            let mut assignments = Vec::new();
+            let mut consistent = true;
+            let mut collect = |row: &Document| {
+                consistent &= row
+                    .get("grainId")
+                    .is_none_or(|id| id.as_str() == Some(target));
+                assignments.extend(row.get("roleAssignment").cloned());
+            };
+            let root = self
+                .authorized_capability_root(tx, leaf, &mut Vec::new(), &mut collect)
+                .await?
+                .filter(|r| {
+                    r.get_str("grainId").ok() == Some(target)
+                        && r.get_str("objectType").ok() == Some("missing")
+                        && !r.contains_key("frontendRef")
+                })
+                .ok_or(Error::GrainUnavailable)?;
+            collect(&root);
+            if !consistent {
+                return Err(Error::GrainUnavailable);
+            }
+            let grain = self
+                .db
+                .collection::<Document>("grains")
+                .find_one(doc! {"_id":target,"trashed":{"$exists":false},"suspended":{"$ne":true}})
+                .projection(doc! {"packageId":1,"userId":1,"title":1,"private":1,"identityId":1})
+                .session(tx)
+                .await
+                .map_err(storage_error("powerbox.raw_view"))?
+                .ok_or(Error::GrainUnavailable)?;
+            return Ok((grain, Some(assignments)));
+        }
         Box::pin(self.authorized_view_chain(tx, "", leaf, |_| {}))
             .await?
-            .map(|(grain, _, _)| grain)
+            .map(|(grain, _, _)| (grain, None))
             .ok_or(Error::GrainUnavailable)
     }
 
@@ -159,7 +196,7 @@ impl Repository {
         template: &Document,
     ) -> Result<(Document, String), Error> {
         let mut tx = self.gateway_snapshot().await?;
-        let target = self.check_claimed_view(&mut tx, template).await?;
+        let (target, assignments) = self.check_claimed_view(&mut tx, template).await?;
         let grain = self
             .db
             .collection::<Document>("grains")
@@ -176,37 +213,46 @@ impl Repository {
         let width = info.get_array("permissions").map_or(0, Vec::len);
         if width > 0 {
             use super::super::shared_links::{granted_bits, Principal};
-            let source = if let Ok(parent) = template.get_str("parentToken") {
-                Principal::Token(parent.into())
-            } else {
-                Principal::Account(
-                    template
-                        .get_str("accountId")
-                        .map_err(|_| Error::GrainUnavailable)?
-                        .into(),
-                )
-            };
-            let mut until = i64::MAX;
-            let inherited = self
-                .effective_permissions(
-                    &mut tx,
-                    target.get_str("_id").map_err(|_| Error::GrainUnavailable)?,
-                    source,
-                    width,
-                    &mut until,
-                )
-                .await?;
-            let bits = inherited
-                .iter()
-                .enumerate()
-                .filter_map(|(i, bit)| bit.then_some(i))
-                .collect();
             let roles = info
                 .get_array("roles")
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let allowed = granted_bits(template.get("roleAssignment"), roles, &bits)
-                .ok_or(Error::GrainUnavailable)?;
+            let allowed = if let Some(assignments) = assignments {
+                let mut bits = (0..width).collect();
+                for assignment in &assignments {
+                    bits = granted_bits(Some(assignment), roles, &bits)
+                        .ok_or(Error::GrainUnavailable)?;
+                }
+                bits
+            } else {
+                let source = if let Ok(parent) = template.get_str("parentToken") {
+                    Principal::Token(parent.into())
+                } else {
+                    Principal::Account(
+                        template
+                            .get_str("accountId")
+                            .map_err(|_| Error::GrainUnavailable)?
+                            .into(),
+                    )
+                };
+                let mut until = i64::MAX;
+                let inherited = self
+                    .effective_permissions(
+                        &mut tx,
+                        target.get_str("_id").map_err(|_| Error::GrainUnavailable)?,
+                        source,
+                        width,
+                        &mut until,
+                    )
+                    .await?;
+                let bits = inherited
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, bit)| bit.then_some(i))
+                    .collect();
+                granted_bits(template.get("roleAssignment"), roles, &bits)
+                    .ok_or(Error::GrainUnavailable)?
+            };
             let cached = info.get_array("deniedPermissions").ok();
             let denied: Vec<bool> = (0..width)
                 .map(|i| {
@@ -266,7 +312,7 @@ impl Repository {
         };
         let owner = super::super::package_manifest::structure(value)
             .map_err(|_| Error::Invalid("Invalid capability owner."))?;
-        if owner.len() != 1 {
+        if owner.len() != 1 || (owner.contains_key("user") && !template.contains_key("accountId")) {
             return Err(Error::Invalid("Invalid capability owner."));
         }
         let secret = super::super::new_sturdy_ref()?;
@@ -280,7 +326,7 @@ impl Repository {
             tx.start_transaction()
                 .await
                 .map_err(storage_error("powerbox.save_view_begin"))?;
-            let grain = self.check_claimed_view(&mut tx, template).await?;
+            let (grain, _) = self.check_claimed_view(&mut tx, template).await?;
             let owner = if let Ok(user) = owner.get_document("user") {
                 // Serialize identity assignment with other user-owned sharing writes.
                 self.db

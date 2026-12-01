@@ -140,10 +140,11 @@ impl LinkRequirements {
 
     fn record_permissions_held(&mut self, held: &Document) -> Option<()> {
         if held.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "grainId" | "accountId" | "tokenId" | "permissions"
-            )
+            !(k == "identityId" && held.contains_key("accountId"))
+                && !matches!(
+                    k.as_str(),
+                    "grainId" | "accountId" | "tokenId" | "permissions"
+                )
         }) {
             return None;
         }
@@ -511,6 +512,22 @@ impl Repository {
     pub(super) async fn authorized_object_root(
         &self,
         tx: &mut mongodb::ClientSession,
+        row: Document,
+        first_uses: &mut Vec<String>,
+        parent: impl FnMut(&Document),
+    ) -> Result<Option<Document>, Error> {
+        Ok(self
+            .authorized_capability_root(tx, row, first_uses, parent)
+            .await?
+            .filter(|root| {
+                root.contains_key("frontendRef")
+                    || root.get_str("objectType").ok() == Some("object")
+            }))
+    }
+
+    pub(super) async fn authorized_capability_root(
+        &self,
+        tx: &mut mongodb::ClientSession,
         mut row: Document,
         first_uses: &mut Vec<String>,
         mut parent: impl FnMut(&Document),
@@ -563,6 +580,12 @@ impl Repository {
                     && service
                         .and_then(Bson::as_document)
                         .is_some_and(|r| r.len() == 1) =>
+                {
+                    break
+                }
+                None if object == Some("missing")
+                    && service.is_none()
+                    && row.get_str("grainId").is_ok_and(|id| !id.is_empty()) =>
                 {
                     break
                 }

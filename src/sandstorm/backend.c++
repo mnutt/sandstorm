@@ -87,11 +87,11 @@ public:
       req.setToken(params.getAs<SandstormCore::RestoreParams>().getToken());
       return {req.send().then([this, context](auto response) mutable -> kj::Promise<void> {
         if (response.getRequiresLegacyDriver()) {
-          auto restore = legacyCore().restoreRequest();
-          restore.setToken(context.getParams().getAs<SandstormCore::RestoreParams>().getToken());
-          return restore.send().then([context](auto restored) mutable {
-            context.getResults().initAs<SandstormCore::RestoreResults>().setCap(restored.getCap());
-          });
+          auto params = context.getParams();
+          auto restore = legacyCore().typelessRequest(capnp::typeId<SandstormCore>(), 0,
+                                                      params.targetSize());
+          restore.set(params);
+          return context.tailCall(kj::mv(restore));
         }
         context.getResults().initAs<SandstormCore::RestoreResults>().setCap(response.getCap());
         return kj::READY_NOW;
