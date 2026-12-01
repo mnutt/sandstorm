@@ -11,7 +11,7 @@ const {publicKey} = new X509Certificate(readFileSync(certificate));
 const pin = createHash('sha256').update(publicKey.export({format:'der', type:'spki'})).digest('base64');
 const browser = await chromium.launch({
   executablePath:process.env.CHROMIUM || '/usr/bin/chromium',
-  args:['--no-sandbox', '--host-resolver-rules=MAP *.sandstorm.io 127.0.0.1', '--ignore-certificate-errors-spki-list='+pin],
+  args:['--no-sandbox', '--host-resolver-rules=MAP '+new URL(origin).hostname+' 127.0.0.1', '--ignore-certificate-errors-spki-list='+pin],
 });
 try {
   const smtp = await smtpFixture({});

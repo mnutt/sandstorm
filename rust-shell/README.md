@@ -186,7 +186,8 @@ must differ from the main HTTP/HTTPS, Mongo, and SMTP ports. `HTTPS_PORT` and an
 HTTPS `BASE_URL` are required. The secondary origin uses the `BASE_URL` hostname
 with the new port, so the existing hostname certificate covers it.
 
-On a provisioned test installation with working HTTPS, `RUST_SHELL_ONLY=yes`
+For a fresh installation, pass `-r HTTPS_PORT` to `install.sh` to select standalone
+mode before the server first starts. On an existing installation with working HTTPS, `RUST_SHELL_ONLY=yes`
 starts Rust at `BASE_URL` and keeps Meteor stopped across restarts. An existing
 `RUST_SHELL_PORT` temporarily redirects bookmarks to the primary origin.
 Omitting the secondary port also works. A standalone installation initializes its
