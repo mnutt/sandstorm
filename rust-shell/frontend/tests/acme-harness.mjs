@@ -9,6 +9,7 @@ const exec = promisify(execFile);
 const digest = (value) => createHash('sha256').update(value).digest('base64url');
 
 export function acmeFixture(directory) {
+  const awaitingDns = new Set();
   const nonces = new Set(),
     txt = new Set(),
     validated = new Set();
@@ -130,6 +131,11 @@ export function acmeFixture(directory) {
       const [, type, index] = match;
       const token = digest('fixture-challenge-' + orders + '-' + index);
       if (type === 'challenge') {
+        const { crv, kty, x, y } = key;
+        assert.equal(txt.size, 1);
+        assert.ok(txt.has(digest(token + '.' + digest(JSON.stringify({ crv, kty, x, y })))));
+        awaitingDns.add(index);
+      } else if (awaitingDns.delete(index)) {
         const { crv, kty, x, y } = key;
         assert.ok(txt.has(digest(token + '.' + digest(JSON.stringify({ crv, kty, x, y })))));
         validated.add(index);
