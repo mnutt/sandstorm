@@ -1,0 +1,358 @@
+//! Mongo invariants formerly installed by Sandstorm's Meteor collections.
+use super::{storage_error, Error, Repository};
+use mongodb::{
+    bson::{doc, Document},
+    options::IndexOptions,
+    IndexModel,
+};
+use std::time::Duration;
+
+fn index(keys: Document) -> IndexModel {
+    IndexModel::builder().keys(keys).build()
+}
+fn sparse(field: &str, unique: bool) -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! {(field):1})
+        .options(
+            IndexOptions::builder()
+                .sparse(true)
+                .unique(unique.then_some(true))
+                .build(),
+        )
+        .build()
+}
+
+impl Repository {
+    async fn standalone_indexes(&self) -> Result<(), Error> {
+        // Use the same keys, options and generated names as existing installations.
+        // A conflicting uniqueness constraint must stop startup before accepting sign-ins.
+        let users = [
+            "username",
+            "emails.address",
+            "services.resume.loginTokens.hashedToken",
+            "services.resume.loginTokens.token",
+            "services.email.email",
+            "loginCredentials.id",
+            "services.google.id",
+            "services.github.id",
+            "services.oidc.id",
+            "services.sandstorm.id",
+        ]
+        .into_iter()
+        .map(|field| sparse(field, true))
+        .chain(
+            [
+                "services.google.email",
+                "services.github.emails.email",
+                "services.oidc.email",
+                "nonloginCredentials.id",
+                "suspended.willDelete",
+                "services.resume.haveLoginTokensToDelete",
+                "services.resume.loginTokens.when",
+                "services.password.reset.when",
+                "services.password.enroll.when",
+            ]
+            .into_iter()
+            .map(|field| sparse(field, false)),
+        )
+        .collect();
+        for (collection, models) in [
+            ("users", users),
+            (
+                "meteor_accounts_loginServiceConfiguration",
+                vec![IndexModel::builder()
+                    .keys(doc! {"service":1})
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build()],
+            ),
+            (
+                "grains",
+                vec![
+                    index(doc! {"userId":1}),
+                    sparse("cachedViewInfo.matchRequests.tags.id", false),
+                ],
+            ),
+            (
+                "apiTokens",
+                [
+                    "grainId",
+                    "owner.user.accountId",
+                    "frontendRef.emailVerifier.id",
+                ]
+                .map(|field| sparse(field, false))
+                .into(),
+            ),
+            ("apiHosts", vec![index(doc! {"hash2":1})]),
+            (
+                "activitySubscriptions",
+                vec![
+                    index(doc! {"accountId":1}),
+                    index(doc! {"grainId":1,"threadPath":1}),
+                ],
+            ),
+            (
+                "incomingTransfers",
+                vec![sparse("userId", false), sparse("downloading", false)],
+            ),
+            ("outgoingTransfers", vec![sparse("userId", false)]),
+            (
+                "rustShellLinkedSessions",
+                vec![IndexModel::builder()
+                    .keys(doc! {"expiresAt":1})
+                    .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                    .build()],
+            ),
+        ] {
+            self.db
+                .collection::<Document>(collection)
+                .create_indexes(models)
+                .await
+                .map_err(storage_error("standalone.indexes"))?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) const PRIVATE_NETWORKS: &str = "10.0.0.0/8\n127.0.0.0/8\n169.254.0.0/16\n172.16.0.0/12\n192.168.0.0/16\n::1/128\nfc00::/7\nfe80::/10";
+const DEFAULT_APPS: [&str; 5] = [
+    "8aspz4sfjnp8u89000mh2v1xrdyx97ytn8hq71mdzv4p4d8n0n3h",
+    "h37dm17aa89yrd8zuqpdn36p6zntumtv08fjpu8a8zrte7q1cn60",
+    "a0n6hwm32zjsrzes8gnjg734dh6jwt7x83xdgytspe761pe2asw0",
+    "m86q05rdvj14yvn78ghaxynqz7u2svw6rnttptxx49g1785cdv1h",
+    "s3u2xgmqwznz2n3apf30sm3gw1d85y029enw5pymx734cnk5n78h",
+];
+
+fn default_apps() -> Document {
+    doc! {"_id":"preinstalledApps","value":DEFAULT_APPS.map(|app|doc!{"appId":app,"status":"notReady","packageId":""}).to_vec()}
+}
+
+impl Repository {
+    pub(crate) async fn initialize_schema(
+        &self,
+        testing: bool,
+        dev_accounts: bool,
+    ) -> Result<(), Error> {
+        let revisions = self.db.collection::<Document>("migrations");
+        let marker = self
+            .find("migrations", doc! {"_id":"migrations_applied"})
+            .await?;
+        let version = match marker {
+            None => None,
+            Some(row) => Some(super::app_updates::number(row.get("value")).ok_or(
+                Error::Invalid("Invalid Sandstorm database migration marker."),
+            )?),
+        };
+        if version.is_some_and(|v| v < 42) {
+            return Err(Error::Invalid("Upgrade this database to Sandstorm migration 42 before switching to standalone mode."));
+        }
+        if version.is_some_and(|v| v > 44) {
+            return Err(Error::Invalid(
+                "This database requires a newer version of the standalone shell.",
+            ));
+        }
+        if version.is_none() {
+            self.check_empty_database().await?;
+        }
+        self.standalone_indexes().await?;
+        let Some(mut version) = version else {
+            return self.initialize_empty_database(testing, dev_accounts).await;
+        };
+        if version == 42 {
+            self.db.collection::<Document>("users").update_many(
+                doc!{"dailySentMailCount":{"$exists":true},"dailySentMailDay":{"$exists":false}},
+                vec![doc!{"$set":{"dailySentMailDay":{"$dateTrunc":{"date":"$$NOW","unit":"day"}}}}])
+                .await.map_err(storage_error("schema.mail_quota"))?;
+            revisions
+                .update_one(
+                    doc! {"_id":"migrations_applied","value":42},
+                    doc! {"$set":{"value":43}},
+                )
+                .await
+                .map_err(storage_error("schema.progress"))?;
+            version = 43;
+        }
+        if version == 43 {
+            self.withdraw_revoked_discovery().await?;
+            revisions
+                .update_one(
+                    doc! {"_id":"migrations_applied","value":43},
+                    doc! {"$set":{"value":44}},
+                )
+                .await
+                .map_err(storage_error("schema.progress"))?;
+        }
+        if self
+            .find(
+                "migrations",
+                doc! {"_id":"new_server_migrations_applied","value":false},
+            )
+            .await?
+            .is_some()
+        {
+            if !testing && !dev_accounts {
+                self.db
+                    .collection::<Document>("settings")
+                    .update_one(
+                        doc! {"_id":"preinstalledApps"},
+                        doc! {"$setOnInsert":default_apps()},
+                    )
+                    .upsert(true)
+                    .await
+                    .map_err(storage_error("schema.preinstalled"))?;
+            }
+            revisions
+                .update_one(
+                    doc! {"_id":"new_server_migrations_applied","value":false},
+                    doc! {"$set":{"value":true}},
+                )
+                .await
+                .map_err(storage_error("schema.progress"))?;
+        }
+        Ok(())
+    }
+
+    async fn withdraw_revoked_discovery(&self) -> Result<(), Error> {
+        use futures::TryStreamExt;
+        let tokens = self.db.collection::<Document>("apiTokens");
+        let mut rows = tokens
+            .find(doc! {"hasApiHost":true,"revoked":true})
+            .projection(doc! {"_id":1})
+            .await
+            .map_err(storage_error("schema.revoked"))?;
+        while let Some(row) = rows
+            .try_next()
+            .await
+            .map_err(storage_error("schema.revoked"))?
+        {
+            let id = row.get_str("_id").map_err(|_| super::unavailable())?;
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("schema.transaction"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("schema.transaction"))?;
+            let touched = tokens
+                .update_one(
+                    doc! {"_id":id,"hasApiHost":true,"revoked":true},
+                    doc! {"$inc":{"rustShellRevision":1}},
+                )
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("schema.revoked"))?;
+            if touched.matched_count != 0 {
+                self.db
+                    .collection::<Document>("apiHosts")
+                    .update_one(
+                        doc! {"hash2":super::token_hash(id)},
+                        doc! {"$set":{"revoked":true}},
+                    )
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("schema.discovery"))?;
+            }
+            super::writes::commit_once_more_if_unknown(&mut tx).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_empty_database(&self) -> Result<(), Error> {
+        // Index creation may already have created empty collections. Existing account or
+        // grain data without migration history must never be stamped as a fresh installation.
+        for name in self
+            .db
+            .list_collection_names()
+            .await
+            .map_err(storage_error("schema.collections"))?
+        {
+            if name.starts_with("system.") {
+                continue;
+            }
+            let query = if name == "settings" {
+                // Provisioning scripts may install TLS keys before first startup.
+                doc! {"_id":{"$nin":["tlsKeys","acmeAccount","acmeChallenge","tlsStatus"]}}
+            } else {
+                doc! {}
+            };
+            if self
+                .db
+                .collection::<Document>(&name)
+                .find_one(query)
+                .projection(doc! {"_id":1})
+                .await
+                .map_err(storage_error("schema.empty"))?
+                .is_some()
+            {
+                return Err(Error::Invalid(
+                    "Existing Sandstorm data has no migration history.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn initialize_empty_database(
+        &self,
+        testing: bool,
+        dev_accounts: bool,
+    ) -> Result<(), Error> {
+        let host = self.main_url.host_str().ok_or_else(super::unavailable)?;
+        let mut smtp = doc! {"hostname":"","port":25,"returnAddress":format!("no-reply@{host}")};
+        if let Ok(url) = std::env::var("MAIL_URL") {
+            let config = crate::mail::configuration(Default::default(), Some(&url))
+                .map_err(|_| Error::Invalid("Invalid initial SMTP configuration."))?;
+            if config.hostname != "localhost" {
+                smtp.insert("hostname", config.hostname);
+            }
+            smtp.insert("port", i32::from(config.port));
+            if !config.username.is_empty() || !config.password.is_empty() {
+                smtp.insert("auth", doc! {"user":config.username,"pass":config.password});
+            }
+        }
+        let mut defaults = vec![
+            doc! {"_id":"serverTitle","value":host},
+            doc! {"_id":"appMarketUrl","value":"https://apps.sandstorm.io"},
+            doc! {"_id":"appIndexUrl","value":"https://app-index.sandstorm.io"},
+            doc! {"_id":"appUpdatesEnabled","value":true},
+            doc! {"_id":"smtpConfig","value":smtp},
+            doc! {"_id":"organizationMembership","value":{"google":{"enabled":false,"domain":""},"email":{"enabled":false,"domain":""},"ldap":{"enabled":false},"saml":{"enabled":false}}},
+            doc! {"_id":"ipBlacklist","value":if testing {"192.168.0.0/16"} else {PRIVATE_NETWORKS}},
+        ];
+        if !dev_accounts && !testing {
+            defaults.push(default_apps());
+        }
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("schema.transaction"))?;
+        tx.start_transaction()
+            .await
+            .map_err(storage_error("schema.transaction"))?;
+        let settings = self.db.collection::<Document>("settings");
+        for default in defaults {
+            settings
+                .update_one(
+                    doc! {"_id":default.get_str("_id").map_err(|_|super::unavailable())?},
+                    doc! {"$setOnInsert":&default},
+                )
+                .upsert(true)
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("schema.defaults"))?;
+        }
+        self.db
+            .collection::<Document>("migrations")
+            .insert_many([
+                doc! {"_id":"migrations_applied","value":44},
+                doc! {"_id":"new_server_migrations_applied","value":true},
+            ])
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("schema.progress"))?;
+        super::writes::commit_once_more_if_unknown(&mut tx).await
+    }
+}

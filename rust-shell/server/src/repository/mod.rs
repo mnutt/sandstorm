@@ -80,6 +80,7 @@ mod saml;
 mod saml_flow;
 mod saml_metadata;
 mod saml_slo;
+mod schema;
 mod sessions;
 mod snapshot;
 #[cfg(test)]

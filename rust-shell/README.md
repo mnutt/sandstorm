@@ -192,7 +192,13 @@ starts Rust at `BASE_URL` and keeps Meteor stopped across restarts. An existing
 Omitting the secondary port also works. A standalone installation initializes its
 Mongo replica set and service account with the Rust driver. The
 `test-standalone-bootstrap` target starts a new installation with both `node`
-and `mongosh` removed and exercises recovery across credential publication. The isolated `rust-only` recovery case
+and `mongosh` removed and exercises recovery across credential publication.
+Before serving requests, Rust establishes the database indexes for sign-in,
+grain ownership and sharing. On a fresh database it installs the initial server,
+mail, application catalog and network settings transactionally. It also applies
+the mail quota and revoked API discovery migrations to databases at revision 42
+or 43. For an older installation, run the existing shell through migration 42
+before enabling standalone mode. The isolated `rust-only` recovery case
 checks sign-in, grain access, and restart in this configuration. A registered
 standalone domain opens its published grain anonymously when guests are allowed.
 Visitors can sign in on the primary Sandstorm origin and explicitly share their
