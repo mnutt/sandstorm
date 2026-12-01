@@ -318,6 +318,15 @@ impl Connection {
     }
 }
 impl SessionBackend {
+    pub(crate) fn running_supervisor(
+        &self,
+        grain: &str,
+    ) -> crate::sandstorm_capnp::supervisor_capnp::supervisor::Client {
+        let mut request = self.0.get_grain_request();
+        request.get().set_grain_id(grain);
+        request.send().pipeline.get_supervisor()
+    }
+
     pub(crate) fn supervisor(
         &self,
         launch: &crate::repository::GrainStart,

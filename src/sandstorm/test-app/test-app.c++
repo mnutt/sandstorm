@@ -395,6 +395,22 @@ public:
         wakeLock = result.getHandle();
         context.getResults().initContent().getBody().initBytes(0);
       });
+    } else if (path == "restore-wake-callback") {
+      auto req = api.restoreRequest();
+      req.setToken(params.getContent().getContent());
+      return req.send().then([this, context](auto response) mutable {
+        wakeCallback = response.getCap().template castAs<sandstorm::OngoingNotification>();
+        context.getResults().initNoContent();
+      });
+    } else if (path == "offer-wake-callback") {
+      auto req = sessionContext.offerRequest();
+      req.setCap(wakeCallback);
+      req.setDescriptor(TEST_DESC);
+      return req.send().then([context](auto) mutable { context.getResults().initNoContent(); });
+    } else if (path == "cancel-wake-callback") {
+      return wakeCallback.cancelRequest().send().then([context](auto) mutable {
+        context.getResults().initNoContent();
+      });
     } else if (path == "wake-cancellations") {
       auto count = kj::str(wakeCancellations);
       context.getResults().initContent().getBody().setBytes(count.asBytes());
@@ -409,9 +425,11 @@ public:
       wakeLock = nullptr;
       context.getResults().initContent().getBody().initBytes(0);
       return kj::READY_NOW;
-    } else if (path == "save-session-identity" || path == "save-claimed-identity" || path == "save-app-object" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
+    } else if (path == "save-wake-callback" || path == "save-session-identity" || path == "save-claimed-identity" || path == "save-app-object" || path == "save-claimed-object" || path == "save-email-proof" || path == "save-verifier" || path == "save-view" || path == "save-http" || path == "save-network" || path == "save-interface") {
       auto req = api.saveRequest();
-      if (path == "save-interface") {
+      if (path == "save-wake-callback") {
+        req.setCap(wakeCallback);
+      } else if (path == "save-interface") {
         req.setCap(claimedInterface);
       } else if (path == "save-network") {
         req.setCap(claimedNetwork);
@@ -796,6 +814,7 @@ private:
   Handle::Client udpListener = nullptr;
   IpNetwork::Client claimedNetwork = nullptr;
   sandstorm::WebSession::Client claimedHttp = nullptr;
+  sandstorm::OngoingNotification::Client wakeCallback = nullptr;
   sandstorm::UiView::Client claimedView = nullptr;
   sandstorm::Identity::Client claimedIdentity = nullptr;
   sandstorm::SessionContext::Client sessionContext;
