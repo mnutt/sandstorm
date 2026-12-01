@@ -2265,6 +2265,9 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     const account = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
     assert.equal(token.frontendRef.identity, account);
     assert.deepEqual(token.requirements, [{permissionsHeld:{accountId:account, grainId}}]);
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(tokenId)}},{$set:{"requirements.0.permissionsHeld.identityId":"obsolete"},$unset:{"requirements.0.permissionsHeld.accountId":1}})`);
+    assert.ok((await postIdentity('/restore-session-identity', savedIdentity)).status() >= 400);
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(tokenId)}},{$set:{"requirements.0.permissionsHeld.accountId":${JSON.stringify(account)}}})`);
     const name = await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(account)}}).profile.name`);
     assert.equal(await identityCall('/restore-session-identity', savedIdentity), name);
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(tokenId)}},{$set:{"owner.grain.grainId":"other-test-grain"}})`);
@@ -2295,6 +2298,22 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     const source = randomBytes(32).toString('base64url');
     const hash = createHash('sha256').update(source).digest('base64');
     await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(hash)},grainId:${JSON.stringify(grainId)},accountId:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId,owner:{webkey:null},roleAssignment:{none:null}})`);
+    const raw = randomBytes(32).toString('base64url');
+    const rawChild = randomBytes(32).toString('base64url');
+    const rawId = createHash('sha256').update(raw).digest('base64');
+    const childId = createHash('sha256').update(rawChild).digest('base64');
+    await mongo(directory, `const owner = {grain:{grainId:${JSON.stringify(grainId)}}};
+      db.apiTokens.insertMany([
+        {_id:${JSON.stringify(rawId)}, grainId:owner.grain.grainId, owner},
+        {_id:${JSON.stringify(childId)}, parentToken:${JSON.stringify(rawId)}, owner, roleAssignment:{allAccess:null,removePermissions:[true]}}
+      ])`);
+    assert.equal(await identityCall('/restore-view', raw), 'full');
+    assert.equal(await identityCall('/restore-view', rawChild), 'restricted');
+    const rawSaved = await identityCall('/save-view', '');
+    assert.equal(await identityCall('/restore-view', rawSaved), 'restricted');
+    assert.ok((await postIdentity('/drop-grant', raw)).ok());
+    assert.ok((await postIdentity('/held-view', '')).status() >= 400);
+    assert.ok((await postIdentity('/restore-view', rawSaved)).status() >= 400);
     for (const mode of ['direct-view', 'webkey']) {
       await requester.locator('#do-powerbox-request').evaluate((_, rpcId) => {
         function receive(event) {

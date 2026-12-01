@@ -367,7 +367,7 @@ impl Repository {
             } else {
                 let mut parents = Vec::new();
                 let root = self
-                    .authorized_object_root(&mut tx, row, &mut first, |row| {
+                    .authorized_capability_root(&mut tx, row, &mut first, |row| {
                         parents.push(http::parent_link(row))
                     })
                     .await?
@@ -384,6 +384,16 @@ impl Repository {
                     }
                 } else if matches!(caller, RestoreOwner::Scheduler(_)) {
                     return Err(Error::GrainUnavailable);
+                } else if root.get_str("objectType").ok() == Some("missing")
+                    && !root.contains_key("frontendRef")
+                {
+                    template.insert(
+                        "grainId",
+                        root.get_str("grainId")
+                            .map_err(|_| Error::GrainUnavailable)?,
+                    );
+                    self.check_claimed_view(&mut tx, &template).await?;
+                    SavedDriver::View(template)
                 } else if let Some(kind) = network::from_root(&root)? {
                     SavedDriver::Network(kind, template)
                 } else if let Some(account) = at(&root, "frontendRef.identity") {

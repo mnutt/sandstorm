@@ -140,7 +140,7 @@ impl HttpGrant {
                 )
             } else if let Ok(value) = auth.get_str("refresh") {
                 HttpAuth::Refresh(value.into())
-            } else if let Ok(value) = auth.get_str("bearer") {
+            } else if let Some(value) = auth.get_str("bearer").ok().filter(|s| !s.is_empty()) {
                 HttpAuth::Bearer(value.into())
             } else {
                 HttpAuth::None
@@ -219,6 +219,18 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_bearer_omits_authorization() {
+        let grant = HttpGrant::open(
+            "unused",
+            &[],
+            doc! {"url":"https://example.test", "auth":{"bearer":""}},
+            Document::new(),
+        )
+        .unwrap();
+        assert!(matches!(grant.authorization, HttpAuth::None));
+    }
 
     #[test]
     fn root_credentials_survive_resaving_under_a_different_secret() {
