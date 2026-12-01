@@ -1,11 +1,18 @@
-import { AccountStateChange, OAuthProvider, type DirectAccess, type ManagedUser } from '../generated/shell';
+import { AccountStateChange, OAuthProvider, type DirectAccess, type ManagedUser, type UserDirectory_Sort } from '../generated/shell';
 import { unwrap, applicationErrorMessage } from './results';
 import type { ShellConnection } from './connection';
 
 function userRow(row: ManagedUser) {
   return {id:row.id, name:row.name, handle:row.handle, picture:row.picture, access:row.access,
+    effectiveAccess:row.effectiveAccess, createdAt:row.createdAt, lastActive:row.lastActive,
+    credentials:[...row.credentials].map(c=>({id:c.id,service:c.service,name:c.name,login:c.login,
+      organizationMember:c.organizationMember,createdAt:c.createdAt,lastActive:c.lastActive,
+      emails:[...c.emails].map(e=>({email:e.email,verified:e.verified,primary:e.primary}))})),
     purging:row.purging, deletionEligibleAt:row.deletionEligibleAt, suspensionInitiator:row.suspensionInitiator,
     deletionPending:row.deletionPending,suspended:row.suspended, demo:row.demo, own:row.ownAccount};
+}
+export interface DirectoryOptions {
+  sort: UserDirectory_Sort; descending: boolean; admins: boolean; members: boolean; visitors: boolean;
 }
 export type UserRow = ReturnType<typeof userRow>;
 
@@ -30,10 +37,10 @@ export class AccountService {
   constructor(private connection: ShellConnection, private changed: (state: AccountState) => void) {}
   private update(patch: Partial<AccountState>) { this.state = {...this.state, ...patch}; this.changed(this.state); }
   reset() { ++this.generation; this.state = emptyAccount(); this.changed(this.state); }
-  async listUsers(search: string, after: string, signal: AbortSignal) {
-    const request = this.connection.account.listUsers(p => { p.search = search; p.after = after; });
+  async listUsers(search: string, after: string, options: DirectoryOptions, signal: AbortSignal) {
+    const request = this.connection.account.listUsers(p => { p.search = search; p.after = after; Object.assign(p._initOptions(),options); });
     const result = unwrap((await this.connection.run(request.promise(), 'List users', {signal:AbortSignal.any([signal,this.connection.signal])})).result);
-    return {users:[...result.users].map(userRow), next:result.next};
+    return {users:[...result.users].map(userRow), next:result.next, counts:{admins:result.admins,members:result.members,visitors:result.visitors}};
   }
   async readUser(id: string, signal: AbortSignal) {
     const request = this.connection.account.readUser(p => { p.id = id; });

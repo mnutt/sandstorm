@@ -278,8 +278,36 @@ struct ManagedUser {
   suspended @5 :Bool;
   demo @6 :Bool;
   ownAccount @7 :Bool;
+  createdAt @12 :Text;
+  lastActive @13 :Text;
+  credentials @14 :List(Identity);
+  effectiveAccess @15 :DirectAccess;
+  struct Identity {
+    id @0 :Text;
+    service @1 :Text;
+    name @2 :Text;
+    emails @3 :List(EmailAddress);
+    createdAt @4 :Text;
+    lastActive @5 :Text;
+    login @6 :Bool;
+    organizationMember @7 :Bool;
+  }
 }
-struct UserDirectory { users @0 :List(ManagedUser); next @1 :Text; }
+struct UserDirectory {
+  users @0 :List(ManagedUser);
+  next @1 :Text;
+  admins @2 :UInt32;
+  members @3 :UInt32;
+  visitors @4 :UInt32;
+  enum Sort { id @0; created @1; lastActive @2; }
+  struct Options {
+    sort @0 :Sort;
+    descending @1 :Bool;
+    admins @2 :Bool = true;
+    members @3 :Bool = true;
+    visitors @4 :Bool = true;
+  }
+}
 
 interface AdminConfiguration {
   struct AppSources {
@@ -479,13 +507,13 @@ interface AdminResources {
 }
 
 interface Account {
-  adminResources @26 () -> (service :AdminResources);
-  adminMonitoring @25 () -> (service :AdminMonitoring);
-  adminCertificates @24 () -> (service :AdminCertificates);
-  adminIdentity @23 () -> (service :AdminIdentity);
-  adminConfiguration @22 () -> (service :AdminConfiguration);
   changeUserState @21 (id :Text, expected :AccountStateChange, change :AccountStateChange) -> (result :Result(ManagedUser));
-  listUsers @18 (search :Text, after :Text) -> (result :Result(UserDirectory));
+  adminConfiguration @22 () -> (service :AdminConfiguration);
+  adminIdentity @23 () -> (service :AdminIdentity);
+  adminCertificates @24 () -> (service :AdminCertificates);
+  adminMonitoring @25 () -> (service :AdminMonitoring);
+  adminResources @26 () -> (service :AdminResources);
+  listUsers @18 (search :Text, after :Text, options :UserDirectory.Options) -> (result :Result(UserDirectory));
   readUser @19 (id :Text) -> (result :Result(ManagedUser));
   setUserAccess @20 (id :Text, expected :DirectAccess, access :DirectAccess) -> (result :Result(ManagedUser));
   createInvitation @15 () -> (result :Result(Url));

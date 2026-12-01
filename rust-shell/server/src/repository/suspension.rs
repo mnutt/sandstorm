@@ -23,8 +23,8 @@ impl Repository {
             ));
         }
         let users = self.db.collection::<Document>("users");
-        let mut target = users.find_one(doc!{"_id":id,"type":"account"})
-            .projection(doc!{"loginCredentials":1,"nonloginCredentials":1,"suspended":1,"profile":1,"signupKey":1,"isAdmin":1,"expires":1})
+        let target = users.find_one(doc!{"_id":id,"type":"account"})
+            .projection(doc!{"loginCredentials":1,"nonloginCredentials":1,"suspended":1})
             .session(&mut *tx).await.map_err(storage_error("suspend.account"))?.ok_or(Error::Invalid("Account no longer exists."))?;
         let previous = target.get_document("suspended").ok();
         let state = if previous.is_some_and(|s| s.get_bool("willDelete").unwrap_or(false)) {
@@ -147,12 +147,7 @@ impl Repository {
                 .await
                 .map_err(storage_error("suspend.credential_sessions"))?;
         }
-        if activate {
-            target.remove("suspended");
-        } else {
-            target.insert("suspended", suspension);
-        }
-        let result = self.managed_user(&target, &admin.account_id);
+        let result = self.directory_detail(id, &admin.account_id, tx).await?;
         let admin_id = admin.account_id.clone();
         write.finish(Ok((result, admin_id))).await
     }
