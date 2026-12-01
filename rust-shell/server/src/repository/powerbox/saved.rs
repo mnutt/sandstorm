@@ -2,6 +2,7 @@
 use super::*;
 
 pub(crate) enum SavedDriver {
+    Legacy,
     Identity(super::super::IdentityGrant),
     Object {
         bytes: Vec<u8>,
@@ -400,6 +401,21 @@ impl Repository {
                     template.insert("parentTokenKey", token);
                     grant.template = template;
                     SavedDriver::Http(grant)
+                } else if root.get_str("wakeLockType").ok() != Some("missing")
+                    || root.get_document("frontendRef").is_ok_and(|reference| {
+                        reference.keys().any(|field| {
+                            matches!(
+                                field.as_str(),
+                                "notificationHandle"
+                                    | "stripePaymentSource"
+                                    | "stripePaymentAcceptor"
+                                    | "stripePayment"
+                            )
+                        })
+                    })
+                {
+                    // The legacy restorer consumes first use after it rechecks the presented token.
+                    return Ok(SavedDriver::Legacy);
                 } else {
                     return Err(Error::GrainUnavailable);
                 }

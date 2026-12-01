@@ -437,6 +437,17 @@ public:
         content.setMimeType("text/plain");
         content.getBody().setBytes(result.getToken());
       });
+    } else if (path == "resave-grant") {
+      auto restore = api.restoreRequest();
+      restore.setToken(params.getContent().getContent());
+      auto save = api.saveRequest();
+      save.setCap(restore.send().getCap());
+      save.initLabel().setDefaultText("Restored capability");
+      return save.send().then([context](auto result) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(result.getToken());
+      });
     } else if (path == "restore-claimed-object" || path == "held-object") {
       if (path == "restore-claimed-object") {
         auto req = api.restoreRequest();

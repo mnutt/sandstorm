@@ -75,7 +75,7 @@ impl Repository {
             .iter()
             .map(|r| document(r.into()))
             .collect::<Result<Vec<_>, _>>()?;
-        let secret = super::new_driver_token()?;
+        let secret = super::new_sturdy_ref()?;
         self.db.collection::<Document>("apiTokens").insert_one(doc! {
             "_id": super::token_hash(&secret), "grainId": grain, "objectId": object_id,
             "owner": owner, "requirements": conditions, "created": mongodb::bson::DateTime::now(),
@@ -111,7 +111,7 @@ impl Repository {
             template,
             owner,
             GrantSource::Powerbox,
-            super::new_driver_token()?,
+            super::new_sturdy_ref()?,
         )
         .await
     }
@@ -169,7 +169,7 @@ impl Repository {
             grant.template.clone(),
             owner,
             grant.source,
-            super::new_driver_token()?,
+            super::new_sturdy_ref()?,
         )
         .await
     }

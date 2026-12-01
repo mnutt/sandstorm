@@ -207,6 +207,10 @@ impl tls_key_source::Server for Source {
             .map_err(|_| capnp::Error::failed("Driver grant unavailable".into()))?;
         use crate::repository::SavedDriver;
         let client = match driver {
+            SavedDriver::Legacy => {
+                results.get().set_requires_legacy_driver(true);
+                return Ok(());
+            }
             SavedDriver::Identity(grant) => {
                 crate::app_services::identity_client(self.0.clone(), None, grant).client
             }

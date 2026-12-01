@@ -2365,7 +2365,6 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   try {
     await identityCall('/hold-wake-lock', '');
     const ongoing = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
-    assert.ok(ongoing.endsWith('RsCap'));
     const wakeId = createHash('sha256').update(ongoing).digest('base64');
     const wakeQuery = `db.apiTokens.findOne({_id:${JSON.stringify(wakeId)}})`;
     const wake = await mongoValue(directory, wakeQuery);
@@ -2436,9 +2435,20 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       const notice = db.notifications.findOne({_id:${JSON.stringify(key)}});
       db.notifications.insertOne({...notice, _id:${JSON.stringify(oldNotice)}, ongoing:${JSON.stringify(oldToken)}});
     `);
+    // Restore a driver that still lives in Meteor, then save and restore a derived grant.
+    const handle = randomBytes(32).toString('base64url');
+    const handleId = createHash('sha256').update(handle).digest('base64');
+    await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(handleId)},
+      owner:{grain:{grainId:${JSON.stringify(grainId)}}},frontendRef:{notificationHandle:${JSON.stringify(oldNotice)}},
+      expiresIfUnused:new Date(Date.now()+60000)})`);
+    const handleChild = await identityCall('/resave-grant', handle);
+    const handleGrandchild = await identityCall('/resave-grant', handleChild);
+    assert.ok(await mongoValue(directory, `!db.apiTokens.findOne({_id:${JSON.stringify(handleId)}}).expiresIfUnused`));
+    for (const derived of [handleGrandchild, handleChild]) assert.ok((await postIdentity('/drop-grant', derived)).ok());
     await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), oldNotice);
     assert.equal(await identityCall('/wake-cancellations', ''), '1');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(oldHash)}})`), 0);
+    assert.ok((await postIdentity('/drop-grant', handle)).ok());
     await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
     assert.equal(await identityCall('/wake-cancellations', ''), '2');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
@@ -2534,8 +2544,13 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       const direct = db.apiTokens.findOne({_id:${JSON.stringify(hash)}});
       db.apiTokens.insertOne({...direct, _id:${JSON.stringify(directId)}});
     `);
+    assert.equal(await identityCall('/restore-claimed-object', oldDirect), value);
+    const savedAgain = await identityCall('/save-claimed-object', '');
+    assert.equal(await identityCall('/restore-claimed-object', savedAgain), value);
     assert.ok((await postIdentity('/drop-grant', oldDirect)).ok());
     assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({_id:${JSON.stringify(directId)}})`), 0);
+    assert.ok((await postIdentity('/restore-claimed-object', savedAgain)).status() >= 400);
+    assert.equal(await identityCall('/restore-claimed-object', token), value);
     // A pre-Rust derived token and its API host can be released with Meteor stopped.
     const oldChild = randomBytes(32).toString('base64url');
     const childId = createHash('sha256').update(oldChild).digest('base64');

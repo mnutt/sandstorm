@@ -808,8 +808,7 @@ records the granting account in a persistent `userIsAdmin` requirement.
 Rust serves outbound TCP and UDP, including certificate-verified TCP for TLS grants.
 Each new connection checks the grant and its ancestors. Stream I/O reuses that
 authorization until a Mongo change or a permission deadline requires another check.
-Newly saved network and interface tokens retain 256 random bits and carry the `RsCap`
-routing suffix. On restore the backend supplies the supervisor's grain ID over
+Newly saved tokens contain 256 random bits. Mongo records identify the capability type. On restore the backend supplies the supervisor's grain ID over
 the private Rust RPC socket. Rust verifies the saved owner and grant requirements
 before returning the matching IP capability. A native interface listener owns
 its bound socket through the handle returned to the grain. Releasing the handle,
@@ -853,9 +852,11 @@ ref. Rust also serves outbound HTTP claims, including
 bearer, basic and refresh-token credentials. Each app request checks the grant
 and resolves its host against the server's IP policy. The HTTP client pins the
 approved address and returns redirects to the app. Saving a grant encrypts its
-credential or parent key with the newly issued sturdy ref. Grain-owned HTTP, IP, UiView, identity,
-email verifier, and verified-email proof tokens use the `RsCap` suffix. Rust
-restores and drops them through the private backend RPC. A restored email
+credential or parent key with the newly issued sturdy ref. Rust restores and drops grain-owned HTTP, IP, UiView, identity, email verifier,
+and verified-email proof tokens through the private backend RPC, including tokens issued by Meteor.
+For a saved notification handle, supervisor wake-lock capability, or payment driver, the backend
+delegates restore to the grain’s Meteor core after Rust checks ownership and the grant chain.
+A restored email
 verifier checks the tab, its verifier restriction, and both grant chains
 before disclosing the address. When an app first saves an object, its grain-bound
 core sends the object ID, owner and membrane requirements to Rust. Rust stores

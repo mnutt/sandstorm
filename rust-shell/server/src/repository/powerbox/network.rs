@@ -44,9 +44,7 @@ impl Repository {
         template: Document,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
     ) -> Result<String, Error> {
-        // A routing suffix after the usual 256 random bits retains the base64
-        // alphabet and the original first 32 bytes used for token-key encryption.
-        let secret = super::super::new_driver_token()?;
+        let secret = super::super::new_sturdy_ref()?;
         self.save_grant(
             template,
             owner,
