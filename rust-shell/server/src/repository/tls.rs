@@ -9,6 +9,43 @@ pub struct TlsKeys {
     pub cert_chain: String,
 }
 impl Repository {
+    pub(crate) async fn store_acme_challenge(
+        &self,
+        name: &str,
+        options: &serde_json::Value,
+    ) -> Result<(), Error> {
+        let options = mongodb::bson::serialize_to_document(options).map_err(|_| unavailable())?;
+        self.db
+            .collection::<mongodb::bson::Document>("settings")
+            .update_one(
+                doc! {"_id":"acmeChallenge"},
+                doc! {"$set":{"value":{"module":name,"options":options}}},
+            )
+            .upsert(true)
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(())
+    }
+    pub(crate) async fn acme_challenge(
+        &self,
+    ) -> Result<Option<(String, serde_json::Value)>, Error> {
+        self.find("settings", doc! {"_id":"acmeChallenge"})
+            .await?
+            .map(|row| {
+                let value = row.get_document("value").map_err(|_| unavailable())?;
+                let name = value
+                    .get_str("module")
+                    .map_err(|_| unavailable())?
+                    .to_owned();
+                let options = value.get_document("options").map_err(|_| unavailable())?;
+                Ok((
+                    name,
+                    serde_json::to_value(options).map_err(|_| unavailable())?,
+                ))
+            })
+            .transpose()
+    }
+
     pub(crate) async fn store_acme_account(
         &self,
         account: mongodb::bson::Document,
