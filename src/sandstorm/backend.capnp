@@ -162,8 +162,9 @@ interface GatewayRouter {
   # sessions, where the Sandstorm shell keeps track of which grains are open in tabs and decides
   # whether their servers need to keep running.
 
-  prepareApiSession @10 (tokenHash :Text) -> (launch :ApiSessionLaunch);
-  # Private router-to-router call. Authorize the bearer grant and observe its permissions.
+  prepareApiSession @10 (tokenHash :Text, grainId :Text, actingAccountId :Text, expiresMillis :Int64) -> (launch :ApiSessionLaunch);
+  # Trusted router only. The caller has consumed the bearer grant. Authorize its grain permissions
+  # and observe revocation. An absent actor means anonymous, and zero expiry means no deadline.
   struct ApiSessionLaunch {
     union {
       denied @0 :UInt16;

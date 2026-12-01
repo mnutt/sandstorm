@@ -453,25 +453,22 @@ class GatewayRouterImpl {
     });
   }
 
-  prepareApiSession(hashedToken) {
+  prepareApiSession(hashedToken, grainId, actingAccountId, expiresMillis) {
     const observer = new PermissionsObserver();
     return inMeteor(async () => {
       const tabId = Crypto.createHash("sha256").update("tab:").update(hashedToken)
           .digest("hex").slice(0, 32);
 
-      const tokenInfo = await consumeWebkey(hashedToken);
-
-      if (tokenInfo.expires) {
-        observer.whenRevoked(atDeadline(tokenInfo.expires.getTime(), observer.invalidate));
+      const deadline = Number(expiresMillis);
+      if (deadline) {
+        if (deadline <= Date.now()) throw new Meteor.Error(403, "Authorization token expired");
+        observer.whenRevoked(atDeadline(deadline, observer.invalidate));
       }
 
-      await awaitRateLimit("API", tabId, !tokenInfo.forSharing && tokenInfo.accountId);
-
-      const grainId = tokenInfo.grainId;
-      const actingAccountId = tokenInfo.forSharing ? null : tokenInfo.accountId;
+      await awaitRateLimit("API", tabId, actingAccountId);
 
       const { uiView, userInfo } = await getUiViewAndUserInfo(
-          grainId, { token: tokenInfo }, actingAccountId, null, null, observer);
+          grainId, { token: { _id: hashedToken, grainId } }, actingAccountId || null, null, null, observer);
 
       // Bound the view before newSession so both the context sent into the grain and
       // the session returned from it cross the same revocable supervisor membrane.
@@ -482,7 +479,7 @@ class GatewayRouterImpl {
       persistent.close();
       uiView.close();
       return { launch: { authorized: {
-        view, userInfo, context: makeHackSessionContext(grainId, null, actingAccountId, tabId),
+        view, userInfo, context: makeHackSessionContext(grainId, null, actingAccountId || null, tabId),
         tabId: Buffer.from(tabId, "hex"),
       } } };
     }).catch(err => {
@@ -495,15 +492,19 @@ class GatewayRouterImpl {
   openApiSession(apiToken, params) {
     return inMeteor(async () => {
       const hash = Crypto.createHash("sha256").update(apiToken).digest("base64");
-      const { launch } = await this.prepareApiSession(hash);
-      if (launch.denied) return { denialStatus: launch.denied };
+      let view;
       try {
+        const token = await consumeWebkey(hash);
+        const { launch } = await this.prepareApiSession(hash, token.grainId,
+            token.forSharing ? null : token.accountId, token.expires?.getTime() || 0);
+        if (launch.denied) return { denialStatus: launch.denied };
+        view = launch.authorized.view;
         const serializedParams = Capnp.serialize(ApiSession.Params, params);
 
         let rawSession;
-        const { view: uiView, userInfo, context: sessionContext, tabId } = launch.authorized;
+        const { userInfo, context: sessionContext, tabId } = launch.authorized;
         try {
-          rawSession = (await uiView.newSession(userInfo, sessionContext,
+          rawSession = (await view.newSession(userInfo, sessionContext,
              ApiSession.typeId, serializedParams, tabId)).session;
         } catch (err) {
           // If the app doesn't explicitly support ApiSession, fall back to WebSession for
@@ -514,7 +515,7 @@ class GatewayRouterImpl {
           const serializedWebParams = Capnp.serialize(WebSession.Params, {
             basePath: "https://sandbox"
           });
-          rawSession = (await uiView.newSession(userInfo, sessionContext,
+          rawSession = (await view.newSession(userInfo, sessionContext,
                WebSession.typeId, serializedWebParams, tabId)).session;
         }
 
@@ -525,7 +526,7 @@ class GatewayRouterImpl {
         if (err instanceof Meteor.Error) return { denialStatus: errorStatus(err) };
         throw err;
       } finally {
-        launch.authorized.view.close();
+        view?.close();
       }
     });
   }

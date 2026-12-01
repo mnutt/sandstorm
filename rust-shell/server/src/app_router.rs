@@ -139,10 +139,26 @@ impl gateway_router::Server for Router {
         use gateway_router::api_session_launch::{Authorized, Denied};
 
         let p = params.get()?;
+        let hash = crate::repository::token_hash(p.get_api_token()?.to_str()?);
+        let Some(grant) = self
+            .repo
+            .consume_api_token(&hash)
+            .await
+            .map_err(public_error)?
+        else {
+            results.get().set_denial_status(403);
+            return Ok(());
+        };
         let mut prepare = self.legacy.prepare_api_session_request();
-        prepare
-            .get()
-            .set_token_hash(crate::repository::token_hash(p.get_api_token()?.to_str()?));
+        let mut args = prepare.get();
+        args.set_token_hash(hash);
+        args.set_grain_id(grant.grain_id);
+        if let Some(actor) = grant.actor {
+            args.set_acting_account_id(actor);
+        }
+        if let Some(deadline) = grant.expires {
+            args.set_expires_millis(deadline.timestamp_millis());
+        }
         let prepared = prepare.send().promise.await?;
         let launch = match prepared.get()?.get_launch()?.which()? {
             Denied(status) => {
