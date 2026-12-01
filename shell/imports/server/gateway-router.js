@@ -543,7 +543,7 @@ class GatewayRouterImpl {
 
   getApiHostResource(hostId, path) {
     return inMeteor(async () => {
-      const host = await globalDb.collections.apiHosts.findOneAsync(hostId);
+      const host = await globalDb.collections.apiHosts.findOneAsync({ _id: hostId, revoked: { $ne: true } });
       if (!host) return {}
 
       const resource = (host.resources || {})[SandstormDb.escapeMongoKey(path)];
@@ -558,7 +558,7 @@ class GatewayRouterImpl {
 
   getApiHostOptions(hostId) {
     return inMeteor(async () => {
-      const host = await globalDb.collections.apiHosts.findOneAsync(hostId);
+      const host = await globalDb.collections.apiHosts.findOneAsync({ _id: hostId, revoked: { $ne: true } });
       return (host && host.options) || {};
     });
   }

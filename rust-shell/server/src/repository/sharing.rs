@@ -219,7 +219,7 @@ impl Repository {
             let filter = doc! {"_id":id, "grainId":grain.get_str("_id").map_err(|_|Error::GrainUnavailable)?,
                 "accountId":&account.account_id, "revoked":{"$ne":true}, "suspended":{"$ne":true}, "trashed":{"$exists":false},
                 "objectId":{"$exists":false},"frontendRef":{"$exists":false}};
-            tokens.find_one(filter.clone()).session(&mut *tx)
+            let token = tokens.find_one(filter.clone()).session(&mut *tx)
                 .await.map_err(storage_error("sharing.grant"))?
                 .filter(|r| editable(r, &account.account_id)).ok_or(Error::GrantNotEditable)?;
             let fields = match change {
@@ -230,7 +230,14 @@ impl Repository {
                     }
                     fields
                 }
-                GrantChange::Revoke => doc! {"revoked":true},
+                GrantChange::Revoke => {
+                    if truth(token.get("hasApiHost")) {
+                        self.db.collection::<Document>("apiHosts")
+                            .update_one(doc! {"hash2":super::token_hash(id)}, doc! {"$set":{"revoked":true}})
+                            .session(&mut *tx).await.map_err(storage_error("sharing.revoke_discovery"))?;
+                    }
+                    doc! {"revoked":true}
+                }
             };
             tokens.update_one(filter, doc! {"$set":fields}).session(&mut *tx)
                 .await.map_err(storage_error("sharing.update"))?;

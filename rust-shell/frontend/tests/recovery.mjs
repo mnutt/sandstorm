@@ -1460,6 +1460,92 @@ async function verifyDirectNotificationHandles(directory, context, appOrigin, gr
   }
 }
 
+async function verifyApiHostDiscovery(directory, context) {
+  const id = randomBytes(16).toString('hex');
+  const url = mainOrigin.replace('local.sandstorm.io', 'api-' + id + '.local.sandstorm.io');
+  // Binary bodies predate the current string-only discovery issuer.
+  await mongo(directory, `db.apiHosts.insertOne({_id:${JSON.stringify(id)},
+    resources:{'/binary':{type:'application/octet-stream', body:BinData(0, 'AP8=')},
+      '/malformed':{type:'bad\\r\\nheader',body:'invalid'}}, options:{dav:[5]}})`);
+  const request = (method, path) => context.request.fetch(url + path, {method, timeout:5000});
+  try {
+    assert.deepEqual(await (await request('GET', '/binary')).body(), Buffer.from([0,255]));
+    for (const [method, path] of [['GET','/malformed'], ['OPTIONS','/']]) {
+      const bad = await request(method, path);
+      assert.equal(bad.status(), 500);
+      assert.equal(await bad.text(), 'Discovery lookup failed.');
+    }
+  } finally {
+    await mongo(directory, `db.apiHosts.deleteOne({_id:${JSON.stringify(id)}})`);
+  }
+  assert.equal((await request('GET', '/binary')).status(), 401);
+  const missing = await request('OPTIONS', '/');
+  assert.equal(missing.status(), 200);
+  assert.equal(missing.headers().dav, undefined);
+}
+
+async function verifyIssuedDiscovery(legacy, page, grainId) {
+  const path = '/client.status.json?$v=$next';
+  const body = '{"client":"café"}';
+  const result = await legacy.evaluate(async ({grainId, path, body}) => {
+    return Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, grainId,
+      'Discovery lifecycle', {allAccess:null}, {webkey:{forSharing:true}},
+      {resources:{[path]:{type:'application/json', language:'fr', body}}, options:{dav:['1','calendar-access']}});
+  }, {grainId,path,body});
+  const hostId = createHash('sha256').update('x' + result.token).digest('hex').slice(0, 32);
+  const url = mainOrigin.replace('local.sandstorm.io', 'api-' + hostId + '.local.sandstorm.io');
+  const request = (method, path, headers) => page.request.fetch(url + path, {method, headers, timeout:5000});
+  const check = async active => {
+    const get = await request('GET', path);
+    assert.equal(get.status(), active ? 200 : 401);
+    const options = await request('OPTIONS', '/');
+    assert.equal(options.status(), 200);
+    assert.equal(options.headers().dav, active ? '1, calendar-access' : undefined);
+    if (active) {
+      assert.equal(await get.text(), body);
+      assert.equal(get.headers()['content-type'], 'application/json');
+      assert.equal(get.headers()['content-language'], 'fr');
+      assert.equal(get.headers()['access-control-allow-origin'], '*');
+    }
+  };
+  await check(true);
+  const head = await request('HEAD', path);
+  assert.equal(head.status(), 200);
+  assert.equal(Number(head.headers()['content-length']), Buffer.byteLength(body));
+  assert.equal((await head.body()).length, 0);
+  assert.equal((await request('GET','/client.status.json')).status(), 401);
+  // The authenticated API handler can close the connection when token restoration fails.
+  const authenticated = await request('GET', path, {Authorization:'Bearer invalid-test-credential'})
+    .catch(error => { assert.match(error.message, /socket hang up/); return undefined; });
+  if (authenticated) assert.ok(authenticated.status() >= 400);
+  const toggle = revoked => legacy.evaluate(({id,revoked}) => Meteor.callAsync('updateApiToken', id, {revoked}),
+    {id:result.id,revoked});
+  await toggle(true);
+  await check(false);
+  await toggle(false);
+  await check(true);
+
+  await page.getByRole('button',{name:'Share',exact:true}).click();
+  const dialog = page.getByRole('dialog',{name:'Sharing'});
+  await dialog.getByRole('tab',{name:'Who has access'}).click();
+  await dialog.getByRole('row').filter({hasText:'Discovery lifecycle'}).getByRole('button',{name:'Revoke'}).click();
+  await dialog.getByRole('button',{name:'Confirm revoke'}).click();
+  await expect(dialog.getByText('Discovery lifecycle')).toHaveCount(0);
+  await check(false);
+  await dialog.getByRole('button',{name:'Done'}).click();
+}
+
+async function verifyDiscoveryRestart(directory, context) {
+  const url = mainOrigin.replace('local.sandstorm.io', 'api-restart-check.local.sandstorm.io') + '/';
+  const request = method => context.request.fetch(url, {method, timeout:5000});
+  process.kill(await isolatedProcess(directory, 'rust'), 'SIGKILL');
+  for (const response of await Promise.all([request('GET'), request('OPTIONS')])) {
+    assert.equal(response.status(), 503);
+    assert.equal(await response.text(), 'Discovery temporarily unavailable.');
+  }
+  await expect.poll(async () => (await request('GET')).status(), {timeout:30000}).toBe(401);
+}
+
 async function verifySessionMail(directory, context, appOrigin, grainId) {
   const saved = await mongoValue(directory, 'db.settings.findOne({_id:"smtpConfig"})');
   const grain = `db.grains.findOne({_id:${JSON.stringify(grainId)}})`;
@@ -1644,6 +1730,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await dialog.getByRole('button',{name:'Done'}).click();
       await verifyClaimedNotificationHandle(directory, context, appOrigin, grainId, recipient);
       await verifyDirectNotificationHandles(directory, context, appOrigin, grainId, sessionId, recipient);
+      await verifyApiHostDiscovery(directory, context);
       await verifySessionMail(directory, context, appOrigin, grainId);
     } finally {
       process.kill(meteor,'SIGCONT');
@@ -1656,6 +1743,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await legacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
       await legacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
       await legacy.waitForFunction(id => Meteor.userId() === id, recipient);
+      await verifyIssuedDiscovery(legacy, page, grainId);
       await legacy.goto(mainOrigin + '/grain/' + grainId);
       const frame = legacy.frameLocator('iframe.grain-frame');
       await expect(frame.getByRole('heading',{name:'Test App'})).toBeVisible();
@@ -3360,6 +3448,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await coldOwnerOpen(directory, page, grainId, testReferral);
     console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
     await recipientListOpen(directory, browser, grainId, page);
+    await verifyDiscoveryRestart(directory, context);
     console.log('Verified native recipient sessions and sharing with Meteor paused, downstream app permissions and revocation');
     if (testReferral || process.env.RUST_RECOVERY_CASE === 'cold-owner-open') return;
     const cookie=()=>context.cookies().then(cookies=>cookies.find(c=>c.name==='__Host-sandstorm-rust-session')?.value);

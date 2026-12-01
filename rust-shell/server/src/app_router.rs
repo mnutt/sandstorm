@@ -65,6 +65,56 @@ impl system_persistent::revocation_observer::Server for Observer {
     }
 }
 impl gateway_router::Server for Router {
+    async fn get_api_host_resource(
+        self: Rc<Self>,
+        params: gateway_router::GetApiHostResourceParams,
+        mut results: gateway_router::GetApiHostResourceResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        if let Some(resource) = self
+            .repo
+            .api_host_resource(p.get_host_id()?.to_str()?, p.get_path()?.to_str()?)
+            .await
+            .map_err(public_error)?
+        {
+            let mut out = results.get().init_resource();
+            if let Some(value) = resource.mime_type {
+                out.set_type(header_value(&value)?);
+            }
+            if let Some(value) = resource.language {
+                out.set_language(header_value(&value)?);
+            }
+            if let Some(value) = resource.encoding {
+                out.set_encoding(header_value(&value)?);
+            }
+            match resource.body {
+                mongodb::bson::Bson::String(text) => out.set_body(text.as_bytes()),
+                mongodb::bson::Bson::Binary(data) => out.set_body(&data.bytes),
+                _ => return Err(public_error("Invalid discovery resource body")),
+            }
+        }
+        Ok(())
+    }
+
+    async fn get_api_host_options(
+        self: Rc<Self>,
+        params: gateway_router::GetApiHostOptionsParams,
+        mut results: gateway_router::GetApiHostOptionsResults,
+    ) -> capnp::Result<()> {
+        if let Some(classes) = self
+            .repo
+            .api_host_dav(params.get()?.get_host_id()?.to_str()?)
+            .await
+            .map_err(public_error)?
+        {
+            let mut dav = results.get().init_dav(classes.len() as u32);
+            for (i, class) in classes.iter().enumerate() {
+                dav.set(i as u32, header_value(class)?);
+            }
+        }
+        Ok(())
+    }
+
     async fn open_ui_session(
         self: Rc<Self>,
         params: gateway_router::OpenUiSessionParams,
@@ -239,6 +289,12 @@ impl gateway_router::Server for Router {
         Ok(())
     }
 }
+fn header_value(value: &str) -> capnp::Result<&str> {
+    axum::http::HeaderValue::from_str(value)
+        .map_err(|_| public_error("Invalid discovery response header"))?;
+    Ok(value)
+}
+
 fn public_error(e: impl std::fmt::Display) -> capnp::Error {
     capnp::Error::failed(e.to_string())
 }

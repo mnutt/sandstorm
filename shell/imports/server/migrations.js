@@ -1234,6 +1234,13 @@ async function dateExistingMailQuotas(db) {
       [{ $set: { dailySentMailDay: { $dateTrunc: { date: "$$NOW", unit: "day" } } } }]);
 }
 
+async function withdrawRevokedDiscovery(db) {
+  const tokens = db.collections.apiTokens.rawCollection();
+  for await (const token of tokens.find({ hasApiHost: true, revoked: true }, { projection: { _id: 1 } })) {
+    await db.setApiTokenFields({ _id: token._id, revoked: true }, { revoked: true });
+  }
+}
+
 // This must come after all the functions named within are defined.
 // Only append to this list!  Do not modify or remove list entries;
 // doing so is likely change the meaning and semantics of user databases.
@@ -1281,6 +1288,7 @@ const MIGRATIONS = [
   deleteHackSessionHttpSetting,
   reconcileOidcUsersIndex,
   dateExistingMailQuotas,
+  withdrawRevokedDiscovery,
 ];
 
 const NEW_SERVER_STARTUP = [

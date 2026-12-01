@@ -319,11 +319,7 @@ Meteor.methods({
     check(capId, String);
     check(value, Boolean);
 
-    if (value) {
-      await globalDb.collections.apiTokens.updateAsync({ _id: capId }, { $set: { revoked: true } });
-    } else {
-      await globalDb.collections.apiTokens.updateAsync({ _id: capId }, { $set: { revoked: false } });
-    }
+    await globalDb.setApiTokenFields({ _id: capId }, { revoked: value });
   },
 
   updateQuotas: async function (token, list, quota) {

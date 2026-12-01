@@ -17,7 +17,7 @@
 // This file defines the database schema.
 
 import { Meteor } from "meteor/meteor";
-import { Mongo } from "meteor/mongo";
+import { Mongo, MongoInternals } from "meteor/mongo";
 import { Match, check } from "meteor/check";
 import { Random } from "meteor/random";
 import { SHA256 } from "meteor/sha";
@@ -647,6 +647,7 @@ const ApiHosts = new Mongo.Collection("apiHosts", collectionOptions);
 //   _id:          apiHostIdHashForToken() of the corresponding API token.
 //   hash2:        hash(hash(token)), aka hash(ApiToken._id). Used to allow ApiHosts to be cleaned
 //                 up when ApiTokens are deleted.
+//   revoked:     Set together with ApiTokens.revoked to withdraw published resources and options.
 //   options:      Specifies how to respond to unauthenticated OPTIONS requests on this host.
 //                 This is an object containing fields:
 //     dav:        List of strings specifying DAV header `compliance-class`es, e.g. "1" or
@@ -660,6 +661,8 @@ const ApiHosts = new Mongo.Collection("apiHosts", collectionOptions);
 //     language:   Content-Language.
 //     encoding:   Content-Encoding.
 //     body:       Entity-body as a string or buffer.
+
+ApiHosts.ensureIndexOnServer("hash2");
 
 const Notifications = new Mongo.Collection("notifications", collectionOptions);
 // Notifications for a user.
@@ -1446,6 +1449,25 @@ if (Meteor.isServer) {
     } else {
       return protocol + "//*" + wildcardHost[1].slice(dotPos);
     }
+  };
+
+  SandstormDb.prototype.setApiTokenFields = async function (selector, fields) {
+    if (fields.revoked === undefined) {
+      return this.collections.apiTokens.updateAsync(selector, { $set: fields });
+    }
+
+    const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+    await client.withSession(session => session.withTransaction(async () => {
+      const tokens = this.collections.apiTokens.rawCollection();
+      const token = await tokens.findOne(selector, { session, projection: { hasApiHost: 1 } });
+      if (!token) return;
+      await tokens.updateOne(selector, { $set: fields }, { session });
+      if (token.hasApiHost) {
+        const hash2 = Crypto.createHash("sha256").update(token._id).digest("base64");
+        await this.collections.apiHosts.rawCollection().updateOne({ hash2 },
+            { $set: { revoked: fields.revoked } }, { session });
+      }
+    }));
   };
 
   SandstormDb.prototype.removeApiTokens = async function (query, saveOldUsers) {
