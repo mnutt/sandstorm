@@ -245,6 +245,9 @@ interface ShellCli {
 
   renewCertificateNow @2 ();
   # Renew HTTPs certs immediately.
+
+  installCertificate @3 (chain :Text, key :Text);
+  # Install operator-supplied PEM credentials on the standalone gateway.
 }
 
 interface SandstormCoreFactory {

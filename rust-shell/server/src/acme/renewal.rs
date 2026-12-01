@@ -57,11 +57,14 @@ fn names(base: &str, wildcard: &str) -> capnp::Result<Vec<String>> {
     let wildcard = pattern
         .domain()
         .ok_or_else(|| failed("Invalid WILDCARD_HOST"))?;
-    let suffix = wildcard
-        .strip_prefix("*.")
-        .filter(|s| !s.is_empty() && !s.contains('*'))
+    // TLS wildcards cover a whole leftmost label, including grain hosts with a fixed prefix.
+    let (_, suffix) = wildcard
+        .split_once('.')
+        .filter(|(label, suffix)| {
+            label.matches('*').count() == 1 && !suffix.is_empty() && !suffix.contains('*')
+        })
         .ok_or_else(|| failed("Certificate issuance requires a wildcard DNS domain"))?;
-    let mut names = vec![wildcard.to_owned()];
+    let mut names = vec![format!("*.{suffix}")];
     if !host.split_once('.').is_some_and(|(_, tail)| tail == suffix) {
         names.push(host.to_owned());
     }
@@ -161,12 +164,21 @@ async fn await_validation(order: &mut Order, url: &str) -> capnp::Result<()> {
 }
 
 fn validate(chain: &str, key: &str, names: &[String]) -> capnp::Result<()> {
-    let invalid = || failed("The ACME provider returned an invalid TLS certificate");
+    let invalid = || failed("Received an invalid TLS certificate or a mismatched private key");
     let certs: Vec<_> = CertificateDer::pem_slice_iter(chain.as_bytes())
         .collect::<Result<_, _>>()
         .map_err(|_| invalid())?;
     let leaf = certs.first().ok_or_else(invalid)?;
-    let (_, parsed) = X509Certificate::from_der(leaf).map_err(|_| invalid())?;
+    for cert in &certs[1..] {
+        let (remaining, _) = X509Certificate::from_der(cert).map_err(|_| invalid())?;
+        if !remaining.is_empty() {
+            return Err(invalid());
+        }
+    }
+    let (remaining, parsed) = X509Certificate::from_der(leaf).map_err(|_| invalid())?;
+    if !remaining.is_empty() {
+        return Err(invalid());
+    }
     let san = parsed
         .subject_alternative_name()
         .map_err(|_| invalid())?
@@ -227,17 +239,33 @@ fn csr(names: Vec<String>) -> capnp::Result<(Vec<u8>, String)> {
     Ok((csr.der().to_vec(), key.serialize_pem()))
 }
 
+fn configured_names() -> capnp::Result<(String, Vec<String>)> {
+    let base = std::env::var("RUST_SHELL_MAIN_URL").map_err(|_| failed("Missing BASE_URL"))?;
+    let wildcard =
+        std::env::var("RUST_SHELL_WILDCARD_HOST").map_err(|_| failed("Missing WILDCARD_HOST"))?;
+    let subjects = names(&base, &wildcard)?;
+    Ok((base, subjects))
+}
+
+pub(super) async fn install(repo: &Repository, chain: &str, key: &str) -> capnp::Result<()> {
+    let old = repo
+        .tls_keys("")
+        .await
+        .map_err(|_| failed("Could not read existing TLS certificate"))?;
+    let (_, names) = configured_names()?;
+    validate(chain, key, &names)?;
+    repo.publish_certificate(&old, key, chain)
+        .await
+        .map_err(|_| failed("Could not replace the current TLS certificate"))
+}
+
 async fn issue(repo: &Repository, old: &crate::repository::TlsKeys) -> capnp::Result<()> {
     let saved = repo
         .acme_account()
         .await
         .map_err(|_| failed("Could not read ACME account"))?
         .ok_or_else(|| failed("Configure an ACME account before renewing"))?;
-    let base = std::env::var("RUST_SHELL_MAIN_URL").map_err(|_| failed("Missing BASE_URL"))?;
-    let names = names(
-        &base,
-        &std::env::var("RUST_SHELL_WILDCARD_HOST").map_err(|_| failed("Missing WILDCARD_HOST"))?,
-    )?;
+    let (base, names) = configured_names()?;
     let mut dns = Dns::load(repo, &base).await?;
     let ids: Vec<_> = names.iter().cloned().map(Identifier::Dns).collect();
     let mut order = account(saved)
@@ -339,6 +367,11 @@ mod tests {
             names("https://example.test:443", "*.example.test:443").unwrap(),
             ["*.example.test", "example.test"]
         );
+        assert_eq!(
+            names("https://example.test", "ss-*.example.test").unwrap(),
+            ["*.example.test", "example.test"]
+        );
+        assert!(names("https://example.test", "grain.*.example.test").is_err());
         assert_eq!(
             names("https://www.example.test", "*.example.test").unwrap(),
             ["*.example.test"]

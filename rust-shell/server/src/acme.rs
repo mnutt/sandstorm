@@ -93,6 +93,15 @@ impl shell_cli::Server for Cli {
             .map_err(|_| failed("Could not save DNS provider configuration"))
     }
 
+    async fn install_certificate(
+        self: Rc<Self>,
+        params: shell_cli::InstallCertificateParams,
+        _: shell_cli::InstallCertificateResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        renewal::install(&self.0, p.get_chain()?.to_str()?, p.get_key()?.to_str()?).await
+    }
+
     async fn renew_certificate_now(
         self: Rc<Self>,
         _: shell_cli::RenewCertificateNowParams,
