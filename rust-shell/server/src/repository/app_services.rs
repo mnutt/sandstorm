@@ -204,7 +204,7 @@ impl Repository {
     pub async fn grain_owner_address(
         &self,
         launch: &AppLaunch,
-    ) -> Result<(String, Option<String>), Error> {
+    ) -> Result<(String, Option<crate::read_model::AccountEmail>), Error> {
         let mut tx = self
             .db
             .client()
@@ -232,7 +232,7 @@ impl Repository {
         );
         Ok((
             string(&user, "profile.name"),
-            emails.into_iter().find(|e| e.primary).map(|e| e.email),
+            emails.into_iter().find(|e| e.primary),
         ))
     }
     pub async fn grain_public_id(

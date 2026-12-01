@@ -68,7 +68,7 @@ pub struct CredentialProfile {
 }
 
 /// SMTP secrets stay inside the application/storage boundary, never browser projections.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct MailSettings {
     pub hostname: String,
     pub port: u16,

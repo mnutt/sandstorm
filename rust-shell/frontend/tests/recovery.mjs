@@ -1363,24 +1363,27 @@ async function withoutMeteor(directory, page, context, grainId, login) {
   } finally { process.kill(pid, 'SIGCONT'); }
 }
 
-async function verifySessionMail(directory, context, appOrigin, grainId, meteor) {
+async function verifySessionMail(directory, context, appOrigin, grainId) {
   const saved = await mongoValue(directory, 'db.settings.findOne({_id:"smtpConfig"})');
   const grain = `db.grains.findOne({_id:${JSON.stringify(grainId)}})`;
   const quota = () => mongoValue(directory, `db.users.findOne({_id:${grain}.userId}).dailySentMailCount ?? 0`);
   const before = await quota();
-  const smtp = await smtpFixture({}, {
-    // Lose the mail RPC response after the sink has received the complete second message.
-    beforeDataReply(count) { if (count === 2) process.kill(meteor, 'SIGKILL'); },
-  });
+  const smtp = await smtpFixture({});
   try {
     await mongo(directory, `db.settings.replaceOne({_id:"smtpConfig"},{_id:"smtpConfig",value:{
       hostname:"127.0.0.1",port:${smtp.port},returnAddress:"sandstorm@example.test"}},{upsert:true})`);
     const rejected = await context.request.post(appOrigin + '/session-mail-recipient-limit');
     assert.match(await rejected.text(), /only allows you to send an e-mail to 20 recipients/);
     assert.equal(await quota(), before);
-    const attachment = Buffer.from([0, 255, 1, 254, 2, 253, 3]);
+    const attachment = randomBytes(512 * 1024);
     const send = () => context.request.post(appOrigin + '/session-mail', {data:attachment});
-    const delivered = await send();
+    const started = performance.now();
+    const sending = send();
+    const probe = await context.request.get(appOrigin + '/editing-permission');
+    const probeMs = Math.round(performance.now() - started);
+    assert.ok(probe.ok());
+    const delivered = await sending;
+    console.log(`512 KiB grain mail took ${Math.round(performance.now() - started)} ms; concurrent grain request took ${probeMs} ms`);
     assert.ok(delivered.ok(), await delivered.text());
     assert.equal(await delivered.text(), '');
     assert.equal(smtp.messages.length, 1);
@@ -1391,13 +1394,33 @@ async function verifySessionMail(directory, context, appOrigin, grainId, meteor)
     assert.equal(raw.match(/^From: (.+)\r?$/mi)?.[1].trim(), sender);
     assert.match(raw, /^To: recipient@example\.test\r?$/mi);
     assert.match(raw, /^Content-Type: application\/octet-stream/mi);
-    assert.ok(raw.split('\r\n').includes(attachment.toString('base64')), 'Attachment bytes survive forwarding');
+    const encoded = raw.match(/Content-Transfer-Encoding: base64[^]*?\r\n\r\n([A-Za-z0-9+/=\r\n]+)\r\n--/i);
+    assert.ok(encoded, 'Binary attachment has a base64 MIME part');
+    assert.deepEqual(Buffer.from(encoded[1], 'base64'), attachment);
+    assert.match(raw, /^Message-ID: <[^>]+>/mi);
+    assert.equal(smtp.rejectedRecipients, 1, 'Remaining recipients receive the message');
     assert.equal(await quota(), before + 1);
 
+    await mongo(directory, `db.users.updateOne({_id:${grain}.userId},[{$set:{
+      dailySentMailCount:49,dailySentMailDay:{$dateTrunc:{date:"$$NOW",unit:"day"}}}}])`);
+    const outcomes = await Promise.all([send(), send()].map(async response => (await response).text()));
+    assert.equal(outcomes.filter(text => text === '').length, 1);
+    assert.equal(outcomes.filter(text => text.includes('e-mail sending limit for today')).length, 1);
+    assert.equal(await quota(), 50);
+    assert.equal(smtp.connections, 1, 'Successful deliveries reuse the SMTP connection');
+
+    // Even if Meteor misses midnight, the native sender starts a new UTC day.
+    await mongo(directory, `db.users.updateOne({_id:${grain}.userId},{$set:{dailySentMailDay:new Date(0)}})`);
+    smtp.reject = true;
+    assert.match(await (await send()).text(), /Could not send the email/i);
+    assert.equal(smtp.messages.at(-1).accepted, false);
+    assert.equal(await quota(), 1);
+    smtp.reject = false;
+    smtp.disconnectAfterData = true;
     const uncertain = await send();
-    assert.match(await uncertain.text(), /disconnect/i);
-    assert.equal(smtp.messages.length, 2, 'A disconnected send must not be replayed');
-    assert.equal(await quota(), before + 2);
+    assert.match(await uncertain.text(), /delivery could not be confirmed/i);
+    assert.equal(smtp.messages.length, 4, 'A disconnected send must not be replayed');
+    assert.equal(await quota(), 2);
   } finally {
     await smtp.close();
     if (saved) await mongo(directory, `db.settings.replaceOne({_id:"smtpConfig"},${JSON.stringify(saved)},{upsert:true})`);
@@ -1425,7 +1448,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
         petname:'Access for Bob',roleAssignment:{allAccess:null},owner:{user:{accountId:${JSON.stringify(recipient)},identityId:${JSON.stringify(identity)},
         title:'Recipient list test',denormalizedGrainMetadata:{appId:grain.appId,appTitle:{defaultText:'Test App'}}}}})`);
     const page = await context.newPage();
-    let meteor = await isolatedProcess(directory);
+    const meteor = await isolatedProcess(directory);
     let sessionId, shareUrl, appOrigin;
     process.kill(meteor,'SIGSTOP');
     try {
@@ -1522,18 +1545,14 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await dialog.getByRole('button',{name:'Save changes'}).click();
       await expect(dialog.getByRole('row').filter({hasText:'Carol’s link'})).toContainText('All permissions from sharer');
       await dialog.getByRole('button',{name:'Done'}).click();
+      await verifySessionMail(directory, context, appOrigin, grainId);
     } finally {
       process.kill(meteor,'SIGCONT');
     }
     await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
-    await verifySessionMail(directory, context, appOrigin, grainId, meteor);
     // Bob's threaded native bell and his unthreaded Meteor bell must stay independent.
     const legacy = await context.newPage();
     try {
-      await expect.poll(async () => {
-        try { return (await context.request.get(mainOrigin)).ok(); } catch { return false; }
-      }, {timeout:90000}).toBe(true);
-      meteor = await isolatedProcess(directory);
       await legacy.goto(mainOrigin);
       await legacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
       await legacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));

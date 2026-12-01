@@ -13,6 +13,27 @@ use mongodb::{
 };
 
 impl Repository {
+    pub async fn charge_grain_mail(&self, owner: &str) -> Result<MailSettings, Error> {
+        let smtp = self
+            .find("settings", doc! {"_id":"smtpConfig"})
+            .await?
+            .unwrap_or_default();
+        let settings = smtp_settings(smtp, String::new())?;
+        // Share the account's UTC day and count with Meteor invitation mail.
+        let today = doc! {"$dateTrunc":{"date":"$$NOW","unit":"day"}};
+        let previous_day = doc! {"$lt":[{"$ifNull":["$dailySentMailDay",&today]},&today]};
+        let used = doc! {"$cond":[previous_day,0,{"$ifNull":["$dailySentMailCount",0]}]};
+        let updated = self.db.collection::<Document>("users").update_one(
+            doc! {"_id":owner,"$expr":{"$lt":[&used,50]}},
+            vec![doc! {"$set":{"dailySentMailCount":{"$add":[used,1]},"dailySentMailDay":{"$max":["$dailySentMailDay",today]}}}],
+        ).await.map_err(storage_error("email.charge_grain"))?;
+        if updated.matched_count == 0 {
+            return Err(Error::Invalid(
+                "You have reached your e-mail sending limit for today (50 e-mails per account).",
+            ));
+        }
+        Ok(settings)
+    }
     pub async fn prepare_verification_email(
         &self,
         token: &str,
@@ -87,25 +108,7 @@ impl Repository {
             .await
             .map_err(storage_error("email.server_title"))?
             .unwrap_or_default();
-        let port = at(&smtp, "value.port")
-            .and_then(|v| {
-                v.as_i32()
-                    .map(i64::from)
-                    .or_else(|| v.as_i64())
-                    .or_else(|| v.as_str()?.parse().ok())
-            })
-            .unwrap_or(25);
-        let mail = MailSettings {
-            hostname: string(&smtp, "value.hostname"),
-            port: u16::try_from(port)
-                .ok()
-                .filter(|p| *p > 0)
-                .ok_or(Error::Invalid("Invalid SMTP port."))?,
-            username: string(&smtp, "value.auth.user"),
-            password: string(&smtp, "value.auth.pass"),
-            return_address: string(&smtp, "value.returnAddress"),
-            server_title: string(&title, "value"),
-        };
+        let mail = smtp_settings(smtp, string(&title, "value"))?;
         let users = self.db.collection::<Document>("users");
         let existing = users
             .find_one(doc! {"services.email.email":email})
@@ -191,5 +194,57 @@ impl Repository {
         self.db.collection::<Document>("users").update_one(doc!{"_id":&issued.credential_id},doc!{"$pull":{"services.email.tokens":{"algorithm":"sha-256","digest":&issued.digest}}})
             .await.map_err(storage_error("email.discard_failed_delivery"))?;
         Ok(())
+    }
+}
+
+fn smtp_settings(smtp: Document, server_title: String) -> Result<MailSettings, Error> {
+    let invalid = || Error::Invalid("Invalid SMTP port.");
+    let port = match at(&smtp, "value.port") {
+        None => 25,
+        Some(mongodb::bson::Bson::String(text)) => text.parse::<u16>().map_err(|_| invalid())?,
+        value => super::app_updates::number(value)
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or_else(invalid)?,
+    };
+    if port == 0 {
+        return Err(invalid());
+    }
+    Ok(MailSettings {
+        hostname: string(&smtp, "value.hostname"),
+        port,
+        username: string(&smtp, "value.auth.user"),
+        password: string(&smtp, "value.auth.pass"),
+        return_address: string(&smtp, "value.returnAddress"),
+        server_title,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn smtp_port_accepts_existing_numeric_encodings_and_rejects_malformed_settings() {
+        for port in [
+            doc! {"port":465.0},
+            doc! {"port":465_i64},
+            doc! {"port":"465"},
+        ] {
+            assert_eq!(
+                smtp_settings(doc! {"value":port}, String::new())
+                    .unwrap()
+                    .port,
+                465
+            );
+        }
+        for invalid in [
+            doc! {"port":465.5},
+            doc! {"port":65536},
+            doc! {"port":0},
+            doc! {"port":"bad"},
+            doc! {"port":null},
+        ] {
+            assert!(smtp_settings(doc! {"value":invalid}, String::new()).is_err());
+        }
+        assert_eq!(smtp_settings(doc! {}, String::new()).unwrap().port, 25);
     }
 }

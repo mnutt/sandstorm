@@ -31,7 +31,6 @@ import Capnp from "/imports/server/capnp";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 
-const EmailSendPort = Capnp.importSystem("sandstorm/email.capnp").EmailSendPort;
 const HackSessionContext = Capnp.importSystem("sandstorm/hack-session.capnp").HackSessionContext;
 const SystemPersistent = Capnp.importSystem("sandstorm/supervisor.capnp").SystemPersistent;
 const Grain = Capnp.importSystem("sandstorm/grain.capnp");
@@ -388,11 +387,6 @@ class HackSessionContextImpl extends SessionContextImpl {
   obsoleteGetUiViewForEndpoint(_url) {
     throw new Error("getUiViewForEndpoint() has been removed. Use the powerbox instead.");
   }
-}
-
-export function makeSessionMailPort(grainId) {
-  const session = new HackSessionContextImpl(grainId);
-  return new Capnp.Capability({ send: email => session.send(email) }, EmailSendPort);
 }
 
 export const makeHackSessionContext = (grainId, sessionId, accountId, tabId) => {

@@ -87,7 +87,7 @@ fn configuration(mut config: MailSettings, mail_url: Option<&str>) -> Result<Mai
             config.password = unescape(url.password().unwrap_or(""))?;
         }
     }
-    if config.hostname.is_empty() || !valid_email(&config.return_address) {
+    if config.hostname.is_empty() {
         return Err(failure());
     }
     Ok(config)
@@ -141,6 +141,9 @@ fn build_message(
     hostname: &str,
     body: String,
 ) -> Result<Message, Error> {
+    if !valid_email(&config.return_address) {
+        return Err(failure());
+    }
     Message::builder()
         .from(Mailbox::new(
             Some(config.server_title.clone()),
@@ -152,7 +155,10 @@ fn build_message(
         .body(body)
         .map_err(|_| failure())
 }
-async fn deliver(config: &MailSettings, message: Message) -> Result<(), Error> {
+fn transport(
+    config: &MailSettings,
+    partial_recipients: bool,
+) -> Result<AsyncSmtpTransport<Tokio1Executor>, Error> {
     // Match the existing server SMTP policy: implicit TLS on 465, opportunistic
     // STARTTLS otherwise, including its existing self-signed certificate support.
     let tls = TlsParameters::builder(config.hostname.clone())
@@ -161,6 +167,7 @@ async fn deliver(config: &MailSettings, message: Message) -> Result<(), Error> {
         .build()
         .map_err(|_| failure())?;
     let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.hostname)
+        .allow_partial_recipients(partial_recipients)
         .port(config.port)
         .timeout(Some(Duration::from_secs(600)))
         .tls(if config.port == 465 {
@@ -174,9 +181,47 @@ async fn deliver(config: &MailSettings, message: Message) -> Result<(), Error> {
             config.password.clone(),
         ));
     }
-    builder.build().send(message).await.map_err(|_| failure())?;
+    Ok(builder.build())
+}
+async fn deliver(config: &MailSettings, message: Message) -> Result<(), Error> {
+    transport(config, false)?
+        .send(message)
+        .await
+        .map_err(|_| failure())?;
     Ok(())
 }
+pub(crate) async fn deliver_grain(
+    settings: MailSettings,
+    envelope: &lettre::address::Envelope,
+    raw: &[u8],
+) -> Result<(), Error> {
+    type Pool = AsyncSmtpTransport<Tokio1Executor>;
+    static GRAIN_POOL: std::sync::Mutex<Option<(MailSettings, Pool)>> = std::sync::Mutex::new(None);
+    let config = configuration(settings, std::env::var("MAIL_URL").ok().as_deref())?;
+    let pool = {
+        let mut cached = GRAIN_POOL.lock().map_err(|_| failure())?;
+        if let Some((_, pool)) = cached.as_ref().filter(|(key, _)| key == &config) {
+            pool.clone()
+        } else {
+            let pool = transport(&config, true)?;
+            *cached = Some((config, pool.clone()));
+            pool
+        }
+    };
+    pool.send_raw(envelope, raw).await.map_err(|err| {
+        if err.is_transient() || err.is_permanent() || err.is_client() || err.is_tls() {
+            failure()
+        } else {
+            (
+                StatusCode::BAD_GATEWAY,
+                "Email delivery could not be confirmed. The relay may have accepted the message."
+                    .into(),
+            )
+        }
+    })?;
+    Ok(())
+}
+
 pub async fn send_verification(
     session: &Session,
     email: &str,

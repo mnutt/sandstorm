@@ -1218,11 +1218,11 @@ async function deleteHackSessionHttpSetting(db, _backend) {
   await db.collections.settings.removeAsync({_id: "allowLegacyHackSessionHttp"});
 }
 
-async function migrateAppSourceUrls(db) {
-  const settings = db.collections.settings;
-  const update = { $set: { value: DEFAULT_APP_SOURCE_URL } };
-  await settings.updateAsync({ _id: "appMarketUrl", value: "https://apps.sandstorm.io" }, update);
-  await settings.updateAsync({ _id: "appIndexUrl", value: "https://app-index.sandstorm.io" }, update);
+async function dateExistingMailQuotas(db) {
+  // Preserve today's used allowance when upgrading from the midnight reset timer.
+  await db.collections.users.rawCollection().updateMany(
+      { dailySentMailCount: { $exists: true }, dailySentMailDay: { $exists: false } },
+      [{ $set: { dailySentMailDay: { $dateTrunc: { date: "$$NOW", unit: "day" } } } }]);
 }
 
 // This must come after all the functions named within are defined.
@@ -1271,7 +1271,7 @@ const MIGRATIONS = [
   removeFeatureKeys,
   deleteHackSessionHttpSetting,
   reconcileOidcUsersIndex,
-  migrateAppSourceUrls,
+  dateExistingMailQuotas,
 ];
 
 const NEW_SERVER_STARTUP = [

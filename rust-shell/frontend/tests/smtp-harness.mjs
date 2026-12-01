@@ -3,11 +3,12 @@ import {TLSSocket,createSecureContext} from 'node:tls';
 import {once} from 'node:events';
 
 // Disposable local SMTP sink. Never forwards messages to an external recipient.
-export async function smtpFixture(tls, {beforeDataReply} = {}) {
-  const state={messages:[],errors:[],startTls:false,reject:false,authentications:0};
+export async function smtpFixture(tls) {
+  const state={messages:[],errors:[],startTls:false,reject:false,authentications:0,connections:0,rejectedRecipients:0};
   const sockets=new Set();
   const secureContext=createSecureContext(tls);
   function connection(socket,secure=false) {
+    if (!secure) state.connections++;
     sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.on('error',()=>{});
     let buffer='',data=null,authenticated=false,authChallenge=false;
     const authenticate=value=>{
@@ -23,7 +24,7 @@ export async function smtpFixture(tls, {beforeDataReply} = {}) {
           if(line==='.') {
             state.messages.push({raw:data.join('\r\n'),accepted:!state.reject});
             data=null;
-            beforeDataReply?.(state.messages.length);
+            if (state.disconnectAfterData) { socket.destroy(); return; }
             socket.write(state.reject?'550 Test rejection\r\n':'250 Queued\r\n');
           }
           else data.push(line.startsWith('..')?line.slice(1):line);
@@ -34,18 +35,21 @@ export async function smtpFixture(tls, {beforeDataReply} = {}) {
           connection(new TLSSocket(socket,{isServer:true,secureContext}),true);return;
         } else if(line.startsWith('AUTH PLAIN')) {
           const value=line.slice(10).trim();if(value)authenticate(value);else{authChallenge=true;socket.write('334 \r\n');}
+        } else if(line==='RCPT TO:<unavailable@example.test>') {
+          state.rejectedRecipients++;
+          socket.write('550 Unknown recipient\r\n');
         } else if(line.startsWith('MAIL FROM:')||line.startsWith('RCPT TO:')) socket.write(state.startTls&&!authenticated?'530 Authentication required\r\n':'250 OK\r\n');
         else if(line==='DATA') {data=[];socket.write('354 End with dot\r\n');}
         else if(line==='QUIT') socket.end('221 Bye\r\n');
-        else if(line==='RSET') socket.write('250 OK\r\n');
+        else if(line==='RSET'||line==='NOOP') socket.write('250 OK\r\n');
         else {state.errors.push('Unexpected SMTP command');socket.write('500 Unknown command\r\n');}
       }
     }
     socket.on('data',receive);if(!secure)socket.write('220 localhost test SMTP\r\n');
   }
   const server=createServer(socket=>connection(socket));server.listen(0,'127.0.0.1');await once(server,'listening');
-  return {...state,get messages(){return state.messages},get errors(){return state.errors},get authentications(){return state.authentications},
-    set startTls(value){state.startTls=value},set reject(value){state.reject=value},port:server.address().port,
+  return {...state,get connections(){return state.connections},get rejectedRecipients(){return state.rejectedRecipients},get messages(){return state.messages},get errors(){return state.errors},get authentications(){return state.authentications},
+    set disconnectAfterData(value){state.disconnectAfterData=value},set startTls(value){state.startTls=value},set reject(value){state.reject=value},port:server.address().port,
     async close(){for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));}};
 }
 export function textBody(message) {

@@ -141,10 +141,7 @@ interface GatewayRouter {
   # `parentOrigin` is the origin permitted to frame this UI session. E.g. Content-Security-Policy
   # frame-ancestors should be used to block clickjacking.
 
-  getSessionMailPort @9 (sessionCookie :Text) -> (port :import "email.capnp".EmailSendPort);
-  # Look up the platform mail driver for an authorized native grain session.
-
-  materializePowerboxDriver @10 (requestToken :Text, snapshot :Data) -> (cap :Capability);
+  materializePowerboxDriver @9 (requestToken :Text, snapshot :Data) -> (cap :Capability);
   # Trusted app router only. Instantiate the driver for an already-authorized claim.
   # The BSON snapshot contains the root, the encrypted parent keys, and the save template.
 
