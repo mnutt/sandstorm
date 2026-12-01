@@ -14,6 +14,7 @@ import {createSocket} from 'node:dgram';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {createServer as httpsServer} from 'node:https';
+import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
 import {serveProbe} from './harness.mjs';
 import {smtpFixture,textBody} from './smtp-harness.mjs';
@@ -3659,7 +3660,7 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
   await mkdir(privateDir, { recursive: true, mode: 0o700 });
   await writeFile(join(privateDir, 'id_rsa'), keys.key, { flag: 'wx', mode: 0o600 });
   const nonces = new Set();
-  let registeredKey;
+  const acme = acmeFixture(directory);
   let updated = false,
     failure,
     origin;
@@ -3668,32 +3669,7 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
       let body = '';
       for await (const chunk of req) body += chunk;
       if (req.url.startsWith('/acme/')) {
-        if (req.url === '/acme/directory') {
-          assert.equal(req.method, 'GET');
-          res.end(JSON.stringify({newNonce: origin + '/acme/nonce', newAccount: origin + '/acme/new-account',
-            newOrder: origin + '/acme/order'}));
-        } else if (req.url === '/acme/nonce') {
-          assert.equal(req.method, 'HEAD');
-          res.setHeader('Replay-Nonce', 'bm9uY2U');
-          res.end();
-        } else {
-          assert.equal(req.url, '/acme/new-account');
-          assert.equal(req.method, 'POST');
-          const jws = JSON.parse(body);
-          const header = JSON.parse(Buffer.from(jws.protected, 'base64url'));
-          assert.equal(header.url, origin + req.url);
-          assert.equal(header.nonce, 'bm9uY2U');
-          assert.equal(header.alg, 'ES256');
-          assert.ok(verify('sha256', Buffer.from(jws.protected + '.' + jws.payload),
-            {key:createPublicKey({key:header.jwk, format:'jwk'}), dsaEncoding:'ieee-p1363'},
-            Buffer.from(jws.signature, 'base64url')));
-          const payload = JSON.parse(Buffer.from(jws.payload, 'base64url'));
-          assert.deepEqual(payload.contact, ['mailto:fixture@example.test']);
-          assert.equal(payload.termsOfServiceAgreed, true);
-          registeredKey = header.jwk;
-          res.writeHead(201, {Location: origin + '/acme/account/1'});
-          res.end('{"status":"valid"}');
-        }
+        await acme.handle(req,res,body,origin);
         return;
       }
       assert.equal(req.headers.authorization, 'Bearer fixture-webkey');
@@ -3727,6 +3703,11 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
         assert.equal(fields.get('addressMode'), 'explicit');
         assert.equal(fields.get('ipAddress'), '100.64.1.2');
         updated = true;
+      } else if (req.url === '/acme-challenge') {
+        const value = fields.get('value');
+        assert.match(value,/^[A-Za-z0-9_-]{43}$/);
+        if (fields.get('action') === 'remove') assert.ok(acme.txt.delete(value));
+        else acme.txt.add(value);
       } else {
         assert.equal(req.url, '/status');
       }
@@ -3761,7 +3742,43 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
       // Compare only public coordinates across the test boundary.
       const account = await mongoValue(directory, `(() => { const a = db.settings.findOne({_id:'acmeAccount'}).value;
         return {kid:a.account.key.kid,x:a.key.x,y:a.key.y,hasSecret:a.key.d.length === 43}; })()`);
-      assert.deepEqual(account, {kid:origin+'/acme/account/1',x:registeredKey.x,y:registeredKey.y,hasSecret:true});
+      assert.deepEqual(account, {kid:origin+'/acme/account/1',x:acme.key.x,y:acme.key.y,hasSecret:true});
+    },
+    async renew(control) {
+      try { await control('renew-certificate'); } catch (error) { throw failure || error; }
+      assert.equal(acme.txt.size,0);
+      assert.equal(new X509Certificate(acme.certificate).publicKey.asymmetricKeyType,'rsa');
+      const issued = new X509Certificate(acme.certificate);
+      const served = () => new Promise((resolve,reject) => {
+        const s=connectTls({host:'127.0.0.1',port:9443,servername:'local.sandstorm.io',
+          ca:keys.certChain},()=>{resolve(s.getPeerCertificate().fingerprint256);s.end();});
+        s.on('error',reject);
+      });
+      await expect.poll(async()=>{try{return await served();}catch{return '';}}).toBe(issued.fingerprint256);
+
+      // Install a valid certificate already in its renewal window. The Mongo change stream
+      // should trigger another order and gateway rotation without a second CLI invocation.
+      const utc = ms => new Date(ms).toISOString().replace(/[-:]/g,'').replace('T','').slice(0,14)+'Z';
+      const now = Date.now();
+      const {stdout: expiring} = await exec('openssl',['x509','-req','-in',csr,
+        '-CA',join(directory,'recovery-cert.pem'),'-CAkey',join(directory,'recovery-key.pem'),
+        '-set_serial','88','-not_before',utc(now-10*86400000),'-not_after',utc(now+86400000),
+        '-extfile',extensions]);
+      const fixtureKey = await readFile(key,'utf8');
+      await mongo(directory,`db.settings.updateOne({_id:'tlsKeys'},{$set:{value:${JSON.stringify({key:fixtureKey,certChain:expiring})}}})`);
+      await expect.poll(()=>acme.orders,{timeout:30000}).toBe(2);
+      await expect.poll(async()=>{
+        if(failure) throw failure;
+        if(!acme.certificate) return false;
+        try { return (await served()) === new X509Certificate(acme.certificate).fingerprint256; }
+        catch { return false; }
+      },{timeout:30000}).toBe(true);
+      await expect.poll(()=>mongoValue(directory,"db.settings.findOne({_id:'tlsStatus'}).value.currentlyRenewing")).toBe(false);
+      const previous = await served();
+      acme.rejectNextCertificate();
+      await assert.rejects(control('renew-certificate'), /invalid TLS certificate/i);
+      assert.equal(await served(),previous);
+      assert.equal(acme.txt.size,0);
     },
     async verify() {
       await expect
@@ -3825,7 +3842,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       if(managedDns) {
         await managedDns.verify();
         await managedDns.register(control);
-        console.log('Verified signed Sandhost updates and ACME account registration through the CLI with Node disabled');
+        await managedDns.renew(control);
+        console.log('Verified signed Sandhost updates and ACME account registration and live certificate renewal with Node disabled');
         return;
       }
       page = await context.newPage();

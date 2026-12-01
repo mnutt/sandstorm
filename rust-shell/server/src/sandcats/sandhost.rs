@@ -150,6 +150,31 @@ impl Sandhost {
         Ok(state)
     }
 
+    pub(super) async fn challenge(
+        &self,
+        host: &str,
+        value: &str,
+        remove: bool,
+    ) -> Result<(), Error> {
+        if host != self.hostname {
+            return Err(Error::Config);
+        }
+        let mut fields = vec![("value", value)];
+        if remove {
+            fields.push(("action", "remove"));
+        }
+        tokio::time::timeout(Duration::from_secs(120), async {
+            let mut state = self.signed("/acme-challenge", &fields).await?;
+            while state.publication == Publication::Pending {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                state = self.signed("/status", &[]).await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| Error::Provider)?
+    }
+
     pub(super) async fn update(&mut self) -> Result<(), Error> {
         let (at, state) = match self.cached.take() {
             Some((at, state))

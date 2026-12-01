@@ -506,11 +506,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let cli_server = async move {
                 match cli_listener {
-                    Some((listener, repo)) => tls::serve_local(listener, move || {
-                        let cli: sandstorm_capnp::backend_capnp::shell_cli::Client =
-                            capnp_rpc::new_client(acme::Cli(repo.clone()));
-                        cli.client
-                    }).await,
+                    Some((listener, repo)) => {
+                        tokio::task::spawn_local(acme::schedule(repo.clone()));
+                        tls::serve_local(listener, move || {
+                            let cli: sandstorm_capnp::backend_capnp::shell_cli::Client =
+                                capnp_rpc::new_client(acme::Cli(repo.clone()));
+                            cli.client
+                        }).await
+                    },
                     None => std::future::pending().await,
                 }
             };

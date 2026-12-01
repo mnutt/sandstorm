@@ -3865,9 +3865,11 @@ dependencies = [
  "p256",
  "percent-encoding",
  "quick-xml",
+ "rcgen",
  "reqwest",
  "ring",
  "roxmltree",
+ "rsa 0.10.0",
  "rustls",
  "saml-rs",
  "serde",
@@ -3882,6 +3884,7 @@ dependencies = [
  "tower",
  "tower-http",
  "webpki-roots",
+ "x509-parser",
 ]
 
 [[package]]

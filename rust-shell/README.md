@@ -210,16 +210,17 @@ address update against a local HTTPS provider with the bundled Node binary remov
 
 The local `sandstorm create-acme-account` command registers an account with
 the configured HTTPS directory and stores the signing key in the existing Mongo
-account record. The isolated managed DNS test checks the registration signature
-and the saved public coordinates. Certificate issuance and renewal still require Meteor. Keep the dual-shell
-configuration on installations that use those services.
+account record. For a managed hostname, `sandstorm renew-certificate` places a
+DNS-01 order for the wildcard and primary hostname, then rotates the gateway key
+after checking the returned certificate. Rust watches the certificate in Mongo and
+renews two-thirds of the way through its validity period, using the last 90 days
+for longer-lived certificates. Other DNS challenge providers still require the
+dual-shell configuration.
 
 **TLS terminates in Sandstorm's gateway.** Both HTTPS listeners share the existing
-`GatewayTlsManager`, including its live certificate-update subscription. Existing
-Sandcats/ACME renewal remains the sole owner of certificate acquisition and
-renewal. Rust reads the persisted keys and supplies them only through the mode-0600
-`/var/sandstorm/socket/rust-shell-tls` RPC socket; no HTTP or browser capability
-exposes them. Rust has no separate ACME client. The gateway reconnects after Rust
+`GatewayTlsManager`, including its live certificate-update subscription. In
+dual-shell mode Meteor owns ACME. Rust supplies persisted keys through the mode-0600
+`/var/sandstorm/socket/rust-shell-tls` RPC socket. The gateway reconnects after Rust
 restarts and rejects malformed replacements without discarding its working context.
 There is no plaintext fallback on the secondary port. WebSockets use `wss:`.
 

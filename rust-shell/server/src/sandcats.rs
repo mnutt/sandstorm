@@ -4,7 +4,7 @@ use reqwest::{Client, ClientBuilder, Url};
 use std::{io::Read, net::Ipv4Addr, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
 
 #[derive(Debug)]
-enum Error {
+pub(crate) enum Error {
     Config,
     Provider,
 }
@@ -94,6 +94,8 @@ impl Legacy {
     }
 }
 
+pub(crate) struct ManagedDns(Provider);
+
 enum Provider {
     Sandhost(Box<sandhost::Sandhost>),
     Legacy(Legacy),
@@ -144,6 +146,46 @@ impl Provider {
         }
     }
 }
+impl ManagedDns {
+    pub(crate) fn load(url: &str, domain: &str) -> Result<Self, Error> {
+        Ok(Self(Provider::load(url, domain)?))
+    }
+
+    /// Only operate on the TXT record belonging to this installation.
+    pub(crate) async fn challenge(
+        &self,
+        host: &str,
+        value: &str,
+        remove: bool,
+    ) -> Result<(), Error> {
+        match &self.0 {
+            Provider::Sandhost(s) => s.challenge(host, value, remove).await,
+            Provider::Legacy(l) => {
+                if host != format!("{}.{}", l.label, l.domain) {
+                    return Err(Error::Config);
+                }
+                let mut fields = vec![("rawHostname", l.label.as_str())];
+                if !remove {
+                    fields.push(("value", value));
+                }
+                let response = l
+                    .client
+                    .post(format!("https://{}/acme-challenge", l.domain))
+                    .header("X-Sand", "cats")
+                    .form(&fields)
+                    .send()
+                    .await
+                    .map_err(|_| Error::Provider)?;
+                if response.status() == reqwest::StatusCode::OK {
+                    Ok(())
+                } else {
+                    Err(Error::Provider)
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn run(url: String, domain: String) {
     let mut provider = None;
     let mut delay = 60u64;
