@@ -20,6 +20,7 @@ use capnp::{
 };
 use std::{ops::Deref, rc::Rc, sync::Arc};
 
+pub(crate) mod activity;
 pub(crate) mod email;
 pub(crate) mod http;
 pub(crate) mod network;
@@ -121,7 +122,8 @@ impl Server for Dispatch {
         results: Results<any_pointer::Owned>,
     ) -> DispatchCallResult {
         // HackSessionContext ordinals 0 and 2 are getPublicId and getUserAddress.
-        let native = interface == session_context::Client::TYPE_ID && matches!(method, 2 | 4 | 7)
+        let native = interface == session_context::Client::TYPE_ID
+            && matches!(method, 2 | 4 | 7 | 8)
             || interface == hack_session_context::Client::TYPE_ID && matches!(method, 0 | 2);
         let promise = if native {
             self.native
@@ -282,4 +284,23 @@ impl static_asset::Server for Picture {
         out.set_host_path(host_path);
         Ok(())
     }
+}
+
+pub(crate) async fn stage_capability(
+    capability: capnp::capability::Client,
+) -> capnp::Result<(String, String)> {
+    use crate::sandstorm_capnp::{persistent_capnp::persistent, supervisor_capnp::api_token_owner};
+    let proof: persistent::Client<capnp::data::Owned, api_token_owner::Owned> =
+        capnp::capability::FromClientHook::new(capability.hook);
+    let stage = crate::powerbox::nonce()?;
+    let mut request = proof.save_request();
+    request
+        .get()
+        .init_seal_for()
+        .init_client_powerbox_offer()
+        .set_session_id(&stage);
+    let response = request.send().promise.await?;
+    let token = std::str::from_utf8(response.get()?.get_sturdy_ref()?)
+        .map_err(|_| capnp::Error::failed("Invalid staged capability".into()))?;
+    Ok((stage, token.into()))
 }

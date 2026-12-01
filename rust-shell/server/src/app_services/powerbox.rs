@@ -129,6 +129,14 @@ impl Services {
 }
 
 impl session_context::Server for Services {
+    async fn activity(
+        self: Rc<Self>,
+        params: session_context::ActivityParams,
+        _: session_context::ActivityResults,
+    ) -> capnp::Result<()> {
+        self.record_activity(params.get()?.get_event()?).await
+    }
+
     async fn offer(
         self: Rc<Self>,
         params: session_context::OfferParams,

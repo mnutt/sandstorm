@@ -50,7 +50,7 @@ mod installations;
 mod lists;
 mod notification_details;
 mod notifications;
-pub(crate) use activity::BackgroundActivity;
+pub(crate) use activity::{ActivitySession, GrainActivity};
 pub use notifications::WakeLock;
 mod account_settings;
 mod authentication_settings;
@@ -308,6 +308,10 @@ impl Repository {
         let group = doc! {"userId":1,"grainId":1,"eventType":1,"path":1,"threadPath":1};
         let mut lookup = group.clone();
         lookup.extend(doc! {"nativeBackgroundGroup":-1,"_id":1});
+        let mut session_group = group.clone();
+        session_group.extend(doc! {"initiatingAccount":1,"initiatorAnonymous":1});
+        let mut session_lookup = session_group.clone();
+        session_lookup.extend(doc! {"nativeSessionGroup":-1,"_id":1});
         self.db
             .collection::<Document>("notifications")
             .create_indexes([
@@ -317,6 +321,25 @@ impl Repository {
                         IndexOptions::builder()
                             .name("activity_group_lookup".to_owned())
                             .partial_filter_expression(doc! {"eventType":{"$exists":true}})
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(session_lookup)
+                    .options(
+                        IndexOptions::builder()
+                            .name("session_activity_group_lookup".to_owned())
+                            .partial_filter_expression(doc! {"eventType":{"$exists":true}})
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(session_group)
+                    .options(
+                        IndexOptions::builder()
+                            .name("unique_session_activity_group".to_owned())
+                            .unique(true)
+                            .partial_filter_expression(doc! {"nativeSessionGroup":true})
                             .build(),
                     )
                     .build(),

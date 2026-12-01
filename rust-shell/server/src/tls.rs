@@ -1,4 +1,5 @@
 //! Private local gateway RPC. Never mounted on the HTTP router.
+use crate::app_services::{activity::read_activity, stage_capability};
 use crate::{repository::Repository, sandstorm_capnp::tls_capnp::tls_key_source};
 use capnp_rpc::{rpc_twoparty_capnp, twoparty, RpcSystem};
 use std::{rc::Rc, sync::Arc};
@@ -43,25 +44,6 @@ impl wake_lock_registrar::Server for WakeLocks {
 }
 
 struct Source(Arc<Repository>, crate::backend::Backend);
-async fn stage_capability(
-    capability: capnp::capability::Client,
-) -> capnp::Result<(String, String)> {
-    use crate::sandstorm_capnp::{persistent_capnp::persistent, supervisor_capnp::api_token_owner};
-    let proof: persistent::Client<capnp::data::Owned, api_token_owner::Owned> =
-        capnp::capability::FromClientHook::new(capability.hook);
-    let stage = crate::powerbox::nonce()?;
-    let mut request = proof.save_request();
-    request
-        .get()
-        .init_seal_for()
-        .init_client_powerbox_offer()
-        .set_session_id(&stage);
-    let response = request.send().promise.await?;
-    let token = std::str::from_utf8(response.get()?.get_sturdy_ref()?)
-        .map_err(|_| capnp::Error::failed("Invalid staged capability".into()))?;
-    Ok((stage, token.into()))
-}
-
 impl tls_key_source::Server for Source {
     async fn background_activity(
         self: Rc<Self>,
@@ -71,34 +53,11 @@ impl tls_key_source::Server for Source {
         let p = params.get()?;
         let event = p.get_event()?;
         let grain = p.get_grain_id()?.to_str()?;
-        let users = event.get_users()?;
-        if !users.is_empty()
-            && !self
-                .0
-                .activity_type_is_current(grain, event.get_type())
-                .await
-                .map_err(|_| capnp::Error::failed("Invalid activity type".into()))?
-        {
+        let Some(activity) = read_activity(&self.0, grain, event, None).await? else {
             return Ok(());
-        }
-        let mut activity = crate::repository::BackgroundActivity::read(event)?;
-        for user in users {
-            if user.has_identity() {
-                let (stage, token) = stage_capability(user.get_identity()?.client).await?;
-                let leaf = self
-                    .0
-                    .consume_identity_proof(&stage, &token)
-                    .await
-                    .map_err(|_| capnp::Error::failed("Invalid activity identity".into()))?;
-                activity.add_user(
-                    leaf,
-                    user.get_mentioned() || user.get_subscribed(),
-                    user.get_can_view(),
-                );
-            }
-        }
+        };
         self.0
-            .record_background_activity(grain, &activity)
+            .record_activity(grain, &activity, None)
             .await
             .map_err(|_| capnp::Error::failed("Could not record background activity".into()))
     }

@@ -2536,7 +2536,7 @@ async fn exercise_background_activity(repo: &Repository) {
     let mut message = capnp::message::Builder::new_default();
     let event =
         message.init_root::<crate::sandstorm_capnp::activity_capnp::activity_event::Builder>();
-    let event = BackgroundActivity::read(event.into_reader()).unwrap();
+    let event = GrainActivity::read(event.into_reader()).unwrap();
     let legacy_group = doc! {"grainId":grain,"userId":"background-allowed","path":"","eventType":0};
     for id in ["old-notice-a", "old-notice-b"] {
         let mut notice = legacy_group.clone();
@@ -2546,8 +2546,7 @@ async fn exercise_background_activity(repo: &Repository) {
     }
     // First deliveries to the same group must converge even when they race.
     let results =
-        futures::future::join_all((0..4).map(|_| repo.record_background_activity(grain, &event)))
-            .await;
+        futures::future::join_all((0..4).map(|_| repo.record_activity(grain, &event, None))).await;
     for result in results {
         result.unwrap();
     }
@@ -2582,6 +2581,28 @@ async fn exercise_background_activity(repo: &Repository) {
     assert_eq!(stats.get_i32("nReturned").unwrap(), 1);
     assert!(stats.get_i32("totalKeysExamined").unwrap() > 0);
     assert!(stats.get_i32("totalDocsExamined").unwrap() <= 2);
+    let session_rows = (0..300).map(|i| {
+        let mut row = legacy_group.clone();
+        row.extend(doc! {"initiatingAccount":format!("actor-{i}"), "nativeSessionGroup":true});
+        row
+    });
+    notices.insert_many(session_rows).await.unwrap();
+    let mut session_filter = legacy_group.clone();
+    session_filter.extend(doc! {"initiatingAccount":"actor-100","initiatorAnonymous":{"$exists":false},"threadPath":{"$exists":false}});
+    let plan = repo
+        .db
+        .run_command(
+            doc! {"explain":{"find":"notifications","filter":session_filter,
+            "sort":{"nativeSessionGroup":-1,"_id":1},"limit":1},"verbosity":"executionStats"},
+        )
+        .await
+        .unwrap();
+    let stats = plan.get_document("executionStats").unwrap();
+    assert_eq!(stats.get_i32("nReturned").unwrap(), 1);
+    assert_eq!(stats.get_i32("totalDocsExamined").unwrap(), 1);
+    assert_eq!(stats.get_i32("totalKeysExamined").unwrap(), 1);
+    let stages = serde_json::to_string(&stats.get_document("executionStages").unwrap()).unwrap();
+    assert!(!stages.contains(r#""stage":"SORT""#));
     assert!(tokens
         .find_one(doc! {"_id":"background-allowed","owner.user.seenAllActivity":{"$exists":false}})
         .await
@@ -2599,9 +2620,7 @@ async fn exercise_background_activity(repo: &Repository) {
         )
         .await
         .unwrap();
-    repo.record_background_activity(grain, &event)
-        .await
-        .unwrap();
+    repo.record_activity(grain, &event, None).await.unwrap();
     assert_eq!(
         notices
             .count_documents(doc! {"grainId":grain,"count":4})
@@ -2622,9 +2641,7 @@ async fn exercise_background_activity(repo: &Repository) {
         .await
         .unwrap();
     let before = grains.find_one(doc! {"_id":grain}).await.unwrap();
-    repo.record_background_activity(grain, &event)
-        .await
-        .unwrap();
+    repo.record_activity(grain, &event, None).await.unwrap();
     assert_eq!(grains.find_one(doc! {"_id":grain}).await.unwrap(), before);
 }
 

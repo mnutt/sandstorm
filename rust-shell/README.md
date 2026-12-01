@@ -1185,6 +1185,8 @@ records the grain size and applies its change to the owner's storage usage in
 one transaction when quotas are enabled. The first measurement for an older
 grain without a recorded size establishes its baseline.
 
+App session activity uses the same delivery transaction as background events. Rust rechecks the session permissions before publication. Identified actors retain their read state and may be subscribed to the grain or thread by the event type. Anonymous sessions produce separately grouped notifications without an account identity.
+
 Background activity is also grain-bound. Rust resolves mentioned identity
 capabilities and reads the event definition from the grain’s cached ViewInfo.
 Subscriptions and mutes select recipients, and current grain permissions bound
