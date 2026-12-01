@@ -50,6 +50,7 @@ mod installation_upgrade;
 mod package_cleanup;
 pub use app_updates::AppIndexEntry;
 mod package_install;
+pub(crate) mod dev_packages;
 mod package_manifest;
 pub use package_install::PackageJob;
 mod activity;

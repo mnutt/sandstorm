@@ -82,6 +82,11 @@ fn admin(port: u16, secret: Option<&str>) -> io::Result<Database> {
         .map_err(|_| io::Error::other("Invalid Mongo connection options"))
 }
 
+pub(crate) fn bundled_database(port: u16) -> io::Result<Database> {
+    let secret = password(Path::new("/var/mongo/passwd"))?;
+    Ok(admin(port, Some(&secret))?.client().database("meteor"))
+}
+
 async fn writable(admin: &Database) -> io::Result<()> {
     loop {
         match admin.run_command(doc! {"hello":1}).await {
