@@ -38,6 +38,7 @@ miniz_oxide = "=0.9.1"
 quick-xml = "=0.42.0"
 saml-rs = { version = "=0.8.0", default-features = false, features = ["crypto-rustcrypto"] }
 roxmltree = "0.21"
+hickory-resolver = "=0.26.4"
 
 [build-dependencies]
 capnpc = "=0.25.3"

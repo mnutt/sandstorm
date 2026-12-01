@@ -626,6 +626,17 @@ impl Repository {
             .await
             .map_err(storage_error("gateway.snapshot"))
     }
+    pub(crate) async fn is_standalone_domain(&self, hostname: &str) -> Result<bool, Error> {
+        Ok(self
+            .db
+            .collection::<Document>("standaloneDomains")
+            .find_one(doc! {"_id":hostname})
+            .projection(doc! {"_id":1})
+            .await
+            .map_err(storage_error("gateway.standalone"))?
+            .is_some())
+    }
+
     pub(crate) async fn published_grain(&self, public_id: &str) -> Result<GrainStart, Error> {
         let mut tx = self.gateway_snapshot().await?;
         let grain = self
