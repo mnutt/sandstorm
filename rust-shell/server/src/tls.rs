@@ -8,6 +8,26 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::sandstorm_capnp::supervisor_capnp::wake_lock_registrar;
 
+/// Control-plane HTTPS clients also trust private roots installed in the bundle.
+pub(crate) fn certificate_client() -> std::io::Result<reqwest::ClientBuilder> {
+    let mut builder = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
+    match std::fs::read("/usr/lib/ssl/cert.pem") {
+        Ok(pem) => {
+            for cert in
+                reqwest::Certificate::from_pem_bundle(&pem).map_err(std::io::Error::other)?
+            {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    Ok(builder)
+}
+
 struct WakeLocks {
     grain: String,
     repo: Arc<Repository>,
@@ -285,17 +305,29 @@ pub async fn serve(
     repository: Arc<Repository>,
     backend: crate::backend::Backend,
 ) -> std::io::Result<()> {
+    serve_local(listener, move || {
+        let source: tls_key_source::Client =
+            capnp_rpc::new_client(Source(repository.clone(), backend.clone()));
+        source.client
+    })
+    .await
+}
+
+pub(crate) async fn serve_local(
+    listener: UnixListener,
+    bootstrap: impl Fn() -> capnp::capability::Client,
+) -> std::io::Result<()> {
     let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             stream = listener.accept() => {
                 let (stream, _) = stream?;
-                let source: tls_key_source::Client = capnp_rpc::new_client(Source(repository.clone(),backend.clone()));
+                let client = bootstrap();
                 let (read, write) = stream.into_split();
                 let network = twoparty::VatNetwork::new(read.compat(), write.compat_write(),
                     rpc_twoparty_capnp::Side::Server, crate::transport::options());
                 connections.spawn_local(async move {
-                    let _ = RpcSystem::new(Box::new(network), Some(source.client)).await;
+                    let _ = RpcSystem::new(Box::new(network), Some(client)).await;
                 });
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}

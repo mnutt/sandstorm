@@ -1,3 +1,4 @@
+mod acme;
 mod application_error;
 mod auth;
 mod backend;
@@ -260,6 +261,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let cli_listener = if let Some(path) = std::env::var_os("RUST_SHELL_CLI_SOCKET") {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = repository
+            .clone()
+            .ok_or("Certificate administration requires Mongo")?;
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o770))?;
+        Some((listener, repo))
+    } else {
+        None
+    };
     let smtp_listener = if let Some(path) = std::env::var_os("RUST_SHELL_SMTP_SOCKET") {
         use std::os::unix::fs::PermissionsExt;
         let listener = tokio::net::UnixListener::bind(&path)?;
@@ -492,10 +504,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None => std::future::pending().await,
                 }
             };
-            tokio::pin!(server, tls_server, smtp_server);
+            let cli_server = async move {
+                match cli_listener {
+                    Some((listener, repo)) => tls::serve_local(listener, move || {
+                        let cli: sandstorm_capnp::backend_capnp::shell_cli::Client =
+                            capnp_rpc::new_client(acme::Cli(repo.clone()));
+                        cli.client
+                    }).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(server, tls_server, smtp_server, cli_server);
             let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
+                    result = &mut cli_server => { result?; break; }
                     result = &mut smtp_server => { result?; break; }
                     result = &mut tls_server => { result?; break; }
                     result = &mut server => { result?; break; }

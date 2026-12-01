@@ -29,21 +29,10 @@ fn read_private(dir: &Path, name: &str, max: u64) -> Result<Vec<u8>, Error> {
 }
 
 fn client(bind: Ipv4Addr) -> Result<ClientBuilder, Error> {
-    let mut client = Client::builder()
+    Ok(crate::tls::certificate_client()
+        .map_err(|_| Error::Config)?
         .local_address(std::net::IpAddr::V4(bind))
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(Duration::from_secs(20));
-    match std::fs::read("/usr/lib/ssl/cert.pem") {
-        Ok(pem) => {
-            for cert in reqwest::Certificate::from_pem_bundle(&pem).map_err(|_| Error::Config)? {
-                client = client.add_root_certificate(cert);
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(_) => return Err(Error::Config),
-    }
-    Ok(client)
+        .timeout(Duration::from_secs(20)))
 }
 
 struct Legacy {

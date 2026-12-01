@@ -208,7 +208,10 @@ It uses the existing Sandhost webkey and signing key, or the legacy Sandcats UDP
 check and client certificate. The `managed-dns` recovery case verifies a signed
 address update against a local HTTPS provider with the bundled Node binary removed.
 
-Certificate acquisition and renewal still require Meteor. Keep the dual-shell
+The local `sandstorm create-acme-account` command registers an account with
+the configured HTTPS directory and stores the signing key in the existing Mongo
+account record. The isolated managed DNS test checks the registration signature
+and the saved public coordinates. Certificate issuance and renewal still require Meteor. Keep the dual-shell
 configuration on installations that use those services.
 
 **TLS terminates in Sandstorm's gateway.** Both HTTPS listeners share the existing

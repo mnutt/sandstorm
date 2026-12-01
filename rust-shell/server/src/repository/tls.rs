@@ -9,6 +9,19 @@ pub struct TlsKeys {
     pub cert_chain: String,
 }
 impl Repository {
+    pub(crate) async fn store_acme_account(
+        &self,
+        account: mongodb::bson::Document,
+    ) -> Result<(), Error> {
+        self.db
+            .collection::<mongodb::bson::Document>("settings")
+            .update_one(doc! {"_id":"acmeAccount"}, doc! {"$set":{"value":account}})
+            .upsert(true)
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(())
+    }
+
     pub async fn tls_keys(&self, after: &str) -> Result<TlsKeys, Error> {
         let mut changes = self.tls_changes.subscribe();
         loop {
