@@ -1,4 +1,4 @@
-//! Restored supervisor handles already have a saved parent. Only token drop releases the lock.
+//! Handles backed by a saved parent live until their durable token is dropped.
 use super::{error, Repository};
 use crate::sandstorm_capnp::{
     persistent_capnp::persistent,
@@ -13,9 +13,8 @@ struct SavedHandle {
     template: Document,
 }
 
-pub(crate) fn client(repo: Arc<Repository>, template: Document) -> capnp::capability::Client {
-    let client: persistent_handle::Client = capnp_rpc::new_client(SavedHandle { repo, template });
-    client.client
+pub(crate) fn client(repo: Arc<Repository>, template: Document) -> persistent_handle::Client {
+    capnp_rpc::new_client(SavedHandle { repo, template })
 }
 
 impl handle::Server for SavedHandle {}

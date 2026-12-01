@@ -318,6 +318,17 @@ impl Connection {
     }
 }
 impl SessionBackend {
+    pub(crate) async fn claimed_notification_handle(
+        &self,
+        template: &mongodb::bson::Document,
+    ) -> capnp::Result<capnp::capability::Client> {
+        let mut req = self.0.claimed_notification_handle_request();
+        let bytes = mongodb::bson::serialize_to_vec(template)
+            .map_err(|_| capnp::Error::failed("Invalid notification handle template".into()))?;
+        req.get().set_save_template(&bytes);
+        Ok(req.send().promise.await?.get()?.get_handle()?.client)
+    }
+
     pub(crate) fn running_supervisor(
         &self,
         grain: &str,
