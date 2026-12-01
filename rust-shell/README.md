@@ -198,7 +198,10 @@ grain ownership and sharing. On a fresh database it installs the initial server,
 mail, application catalog and network settings transactionally. It also applies
 the mail quota and revoked API discovery migrations to databases at revision 42
 or 43. For an older installation, run the existing shell through migration 42
-before enabling standalone mode. On a new standalone installation with HTTPS,
+before enabling standalone mode. To supply your own HTTPS credentials, run
+`sandstorm install-certificate fullchain.pem private-key.pem` on the host. The
+key must be unencrypted and the certificate must cover the shell and wildcard
+domains. The gateway picks up the change without a restart. With HTTPS ready,
 run `sandstorm admin-token` and open its link in the browser within 15 minutes.
 Begin setup to exchange the link for a 24-hour setup session. Configure a sign-in
 provider or use one already enabled, sign in, then confirm the displayed account

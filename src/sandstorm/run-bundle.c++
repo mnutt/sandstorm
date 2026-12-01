@@ -517,6 +517,18 @@ public:
                   .build();
             },
             "Configure DNS provider for ACME challenges.")
+        .addSubCommand("install-certificate",
+            [this]() {
+              return kj::MainBuilder(context, VERSION,
+                      "Install a PEM certificate chain and matching unencrypted private key "
+                      "in a standalone installation.")
+                  .expectArg("<fullchain.pem>", [this](kj::StringPtr path) {
+                    certificatePath = path;
+                    return true;
+                  })
+                  .expectArg("<private-key.pem>", KJ_BIND_METHOD(*this, installCertificate))
+                  .build();
+            }, "Install a TLS certificate for the standalone gateway.")
         .addSubCommand("renew-certificate",
             [this]() {
               return kj::MainBuilder(context, VERSION,
@@ -1277,6 +1289,19 @@ public:
       req.setOptions(options);
       return req.send().ignoreResult();
     })).wait(io.waitScope);
+    KJ_UNREACHABLE;
+  }
+
+  kj::StringPtr certificatePath;
+  bool installCertificate(kj::StringPtr keyPath) {
+    auto chain = readAll(certificatePath);
+    auto key = readAll(keyPath);
+    auto io = kj::setupAsyncIo();
+    ShellCliClient client(*this, io.provider->getNetwork());
+    auto req = client.getCap().installCertificateRequest();
+    req.setChain(chain);
+    req.setKey(key);
+    client.finish(req.send().ignoreResult()).wait(io.waitScope);
     KJ_UNREACHABLE;
   }
 
