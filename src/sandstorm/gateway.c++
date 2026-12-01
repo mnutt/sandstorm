@@ -437,8 +437,10 @@ kj::Promise<void> GatewayService::send401Unauthorized(Response& response) {
 }
 
 kj::Promise<void> GatewayService::sendError(
-    uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message) {
+    uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message,
+    bool allowCrossOrigin) {
   kj::HttpHeaders respHeaders(tables.headerTable);
+  if (allowCrossOrigin) respHeaders.set(tables.hAccessControlAllowOrigin, "*");
   respHeaders.set(kj::HttpHeaderId::CONTENT_TYPE, "text/plain; charset=UTF-8");
   auto stream = response.send(statusCode, statusText, respHeaders, message.size());
   auto promise = stream->write(message.begin(), message.size());
@@ -630,14 +632,24 @@ kj::Promise<void> GatewayService::handleApiRequest(kj::StringPtr token,
     kj::AsyncInputStream& requestBody, Response& response) {
   KJ_IF_MAYBE(ka, headers.get(tables.hXSandstormTokenKeepalive)) {
     // Oh, it's a keepalive request.
-    auto req = router.keepaliveApiTokenRequest();
+    auto duration = ka->tryParseAs<uint32_t>();
+    if (duration == nullptr) {
+      return sendError(400, "Bad Request", response, "Invalid keepalive duration.", true);
+    }
+    auto req = (rustOAuth != nullptr ? appRouter : router).keepaliveApiTokenRequest();
     req.setApiToken(token);
-    req.setDurationMs(ka->parseAs<uint64_t>());
-    return req.send().then([this,&response](auto) {
+    req.setDurationMs(KJ_ASSERT_NONNULL(duration));
+    return req.send().then([this,&response](auto result) -> kj::Promise<void> {
+      if (!result.getValid()) {
+        return sendError(403, "Forbidden", response, "Invalid API token.", true);
+      }
       kj::HttpHeaders respHeaders(tables.headerTable);
       respHeaders.set(tables.hAccessControlAllowOrigin, "*");
       // TODO(cleanup): Should be 204 no content, but offer-template.html expects a 200.
       response.send(200, "OK", respHeaders, uint64_t(0));
+      return kj::READY_NOW;
+    }, [this,&response](kj::Exception&&) {
+      return sendError(503, "Service Unavailable", response, "Token keepalive unavailable.", true);
     });
   } else {
     auto bridge = getApiBridge(token, headers);

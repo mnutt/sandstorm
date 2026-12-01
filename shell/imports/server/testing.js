@@ -2623,11 +2623,23 @@ if(isTesting) {
               row.expiresIfUnused <= new Date() || row.expiresIfUnused > new Date(Date.now() + 300000)) {
             throw new Error("Invalid template token authority or expiry");
           }
-          const response = await fetch(new URL(process.env.ROOT_URL).protocol + "//" + result.host,
-              { method: "POST", headers: { Authorization: "Bearer " + result.token,
-                "X-Sandstorm-Token-Keepalive": "300000" } });
-          if (response.status !== 200) throw new Error("Template token keepalive failed: " + response.status);
           const base = new URL(process.env.ROOT_URL).protocol + "//" + result.host;
+          const renew = () => fetch(base, { method: "POST", headers: {
+            Authorization: "Bearer " + result.token, "X-Sandstorm-Token-Keepalive": "300000",
+          } });
+          const response = await renew();
+          if (response.status !== 200) throw new Error("Template token keepalive failed: " + response.status);
+          const tokens = globalDb.collections.apiTokens;
+          const deadline = new Date(Date.now() + 60000);
+          await tokens.updateAsync(result.id, { $set: { expiresIfUnused: deadline, objectId: {} } });
+          if ((await renew()).status !== 403 ||
+              (await tokens.findOneAsync(result.id)).expiresIfUnused.getTime() !== deadline.getTime()) {
+            throw new Error("Rejected keepalive changed the capability deadline");
+          }
+          await tokens.updateAsync(result.id, { $unset: { objectId: 1 }, $set: { expiresIfUnused: null } });
+          if ((await renew()).status !== 200 || (await tokens.findOneAsync(result.id)).expiresIfUnused !== null) {
+            throw new Error("Keepalive reinstated the unused deadline after first use");
+          }
           const status = await fetch(base + "/status.php");
           if (status.status !== 200 || !(await status.json()).installed) throw new Error("Davros public discovery failed");
           const options = await fetch(base, { method: "OPTIONS" });

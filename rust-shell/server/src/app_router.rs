@@ -65,6 +65,21 @@ impl system_persistent::revocation_observer::Server for Observer {
     }
 }
 impl gateway_router::Server for Router {
+    async fn keepalive_api_token(
+        self: Rc<Self>,
+        params: gateway_router::KeepaliveApiTokenParams,
+        mut results: gateway_router::KeepaliveApiTokenResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let valid = self
+            .repo
+            .keepalive_api_token(p.get_api_token()?.to_str()?, p.get_duration_ms())
+            .await
+            .map_err(public_error)?;
+        results.get().set_valid(valid);
+        Ok(())
+    }
+
     async fn get_api_host_resource(
         self: Rc<Self>,
         params: gateway_router::GetApiHostResourceParams,

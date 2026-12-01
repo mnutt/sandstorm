@@ -83,11 +83,15 @@ function showOffer() {
         headers: { Authorization: 'Bearer ' + record.token, 'X-Sandstorm-Token-Keepalive': '300000' },
         signal: AbortSignal.timeout(10000) });
       // Expiration/removal while this request was in flight must not revive it.
-      if (response.ok && available()) {
+      if (!available() || response.status === 401 || response.status === 403) {
+        expire();
+      } else if (response.ok) {
         record.expires = Date.now() + 300000;
         sessionStorage.setItem(key, JSON.stringify(record));
-      } else expire();
-    } catch { expire(); }
+      }
+    } catch {
+      // Network and preflight failures leave the last confirmed deadline in force.
+    }
     finally { refreshing = false; }
   }, 1000);
 }

@@ -169,7 +169,8 @@ private:
 
   kj::Promise<void> send401Unauthorized(Response& response);
   kj::Promise<void> sendError(
-      uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message);
+      uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message,
+      bool allowCrossOrigin = false);
 
   kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers, bool& nativeSession);
 
