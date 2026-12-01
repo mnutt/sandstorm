@@ -2014,6 +2014,45 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   const editedLabel = 'Renamed access check';
   process.kill(meteor, 'SIGSTOP');
   try {
+    const staticHost = mainOrigin.replace('local.sandstorm.io', 'static.local.sandstorm.io');
+    const asset = staticHost + '/native-public-asset';
+    await mongo(directory, "db.staticAssets.insertOne({_id:'native-public-asset',refcount:1,mimeType:'text/plain',content:BinData(0,'dGVzdA==')})");
+    try {
+      const response = await page.request.get(asset,{timeout:5000});
+      assert.equal(response.status(),200);
+      assert.equal(await response.text(),'test');
+      assert.equal(response.headers()['access-control-allow-origin'],'*');
+      assert.match(response.headers()['content-security-policy'],/sandbox/);
+      assert.equal(response.headers()['x-content-type-options'],'nosniff');
+      const head = await page.request.head(asset);
+      assert.equal(head.headers()['content-length'],'4');
+      assert.equal((await head.body()).length,0);
+      assert.equal((await page.request.get(asset,{headers:{'If-None-Match':response.headers().etag}})).status(),304);
+      assert.equal((await page.request.get(staticHost+'/auth/options')).status(),404);
+      const icon = await page.request.get(staticHost+'/identicon/0123456789abcdef0123456789abcdef?s=24');
+      assert.equal(icon.headers()['content-type'],'image/svg+xml');
+      assert.match(await icon.text(),/viewBox="0 0 24 24"/);
+      const preflight = await page.request.fetch(asset, {method:'OPTIONS',headers:{'Access-Control-Request-Headers':'content-type'}});
+      assert.equal(preflight.status(),204);
+      assert.equal(preflight.headers()['access-control-allow-headers'],'content-type');
+      const token = randomBytes(20).toString('hex');
+      const target = 'asset-upload-' + token;
+      await mongo(directory,`db.users.insertOne({_id:${JSON.stringify(target)},profile:{}});db.assetUploadTokens.insertOne({_id:${JSON.stringify(token)},purpose:{profilePicture:{userId:${JSON.stringify(target)}}},expires:new Date(Date.now()+60000)})`);
+      const bytes = Buffer.concat([Buffer.from([255,216,255]),Buffer.from(token)]);
+      const send = () => page.request.post(staticHost + '/' + token, {data:bytes});
+      const uploads = await Promise.all([send(),send()]);
+      assert.deepEqual(uploads.map(r=>r.status()).sort(),[204,404]);
+      const picture = await mongoValue(directory,`db.users.findOne({_id:${JSON.stringify(target)}}).profile.picture`);
+      assert.deepEqual(await (await page.request.get(staticHost + '/' + picture)).body(),bytes);
+      await mongo(directory,`db.assetUploadTokens.insertOne({_id:${JSON.stringify(token)},purpose:{loginLogo:{}},expires:new Date(1)})`);
+      assert.equal((await send()).status(),404);
+      await mongo(directory,`db.assetUploadTokens.insertOne({_id:${JSON.stringify(token)},purpose:{loginLogo:{}},expires:new Date(Date.now()+60000)})`);
+      assert.equal((await page.request.post(staticHost + '/' + token, {data:'invalid'})).status(),400);
+      assert.equal((await send()).status(),404);
+      await mongo(directory,`db.users.deleteOne({_id:${JSON.stringify(target)}});db.staticAssets.deleteOne({_id:${JSON.stringify(picture)}})`);
+    } finally {
+      await mongo(directory,"db.staticAssets.deleteOne({_id:'native-public-asset'})");
+    }
     await page.locator(`.grain-name[href="/grain/${grainId}"]`).click();
     await expect(iframe).toBeAttached({timeout:30000});
     const init = new URL(await iframe.getAttribute('src'));

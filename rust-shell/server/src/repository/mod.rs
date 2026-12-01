@@ -4,6 +4,7 @@
 mod observation;
 pub(crate) use observation::{NetworkWatch, Observation};
 mod assets;
+pub(crate) use presentation::public_identicon;
 mod records;
 pub use records::BackupState;
 mod error;

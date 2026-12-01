@@ -24,6 +24,11 @@ fn image_type(content: &[u8]) -> Result<&'static str, Error> {
     }
 }
 
+pub(crate) enum PictureTarget {
+    Profile(String),
+    LoginLogo,
+}
+
 impl Repository {
     pub(super) fn profile_projection(&self, user: &Document) -> Profile {
         let canonical_picture = self.canonical_picture(user, 256);
@@ -99,66 +104,149 @@ impl Repository {
     }
 
     pub async fn update_picture(&self, token: &str, content: Vec<u8>) -> Result<(), Error> {
-        let mime_type = image_type(&content)?;
+        let mut write = self.begin_write(token).await?;
+        let (transaction, account) = write.parts();
+        let result = self
+            .replace_picture(
+                transaction,
+                &PictureTarget::Profile(account.account_id.clone()),
+                &content,
+            )
+            .await;
+        write.finish(result).await
+    }
+
+    pub(crate) async fn consume_picture_upload(
+        &self,
+        id: &str,
+    ) -> Result<Option<PictureTarget>, Error> {
+        let Some(token) = self
+            .db
+            .collection::<Document>("assetUploadTokens")
+            .find_one_and_delete(doc! {"_id":id})
+            .projection(doc! {"purpose":1,"expires":1})
+            .await
+            .map_err(storage_error("assets.upload_token"))?
+        else {
+            return Ok(None);
+        };
+        if !token
+            .get_datetime("expires")
+            .is_ok_and(|e| *e >= mongodb::bson::DateTime::now())
+        {
+            return Ok(None);
+        }
+        let purpose = token.get_document("purpose").map_err(|_| unavailable())?;
+        if purpose.len() != 1 {
+            return Err(unavailable());
+        }
+        match (
+            at(purpose, "profilePicture.userId").and_then(Bson::as_str),
+            purpose.get_document("loginLogo").is_ok(),
+        ) {
+            (Some(id), false) if !id.is_empty() => Ok(Some(PictureTarget::Profile(id.to_owned()))),
+            (None, true) => Ok(Some(PictureTarget::LoginLogo)),
+            _ => Err(unavailable()),
+        }
+    }
+
+    pub(crate) async fn finish_picture_upload(
+        &self,
+        target: &PictureTarget,
+        content: &[u8],
+    ) -> Result<(), Error> {
+        super::writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("assets.upload"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("assets.upload"))?;
+            self.replace_picture(&mut tx, target, content).await?;
+            super::writes::commit_once_more_if_unknown(&mut tx).await
+        })
+        .await
+    }
+
+    async fn replace_picture(
+        &self,
+        transaction: &mut mongodb::ClientSession,
+        target: &PictureTarget,
+        content: &[u8],
+    ) -> Result<(), Error> {
+        let mime_type = image_type(content)?;
         // Match addStaticAsset's hash (undefined encoding is literally "undefined").
         let mut digest = Sha256::new();
         digest.update(format!("{mime_type}\nundefined\n"));
-        digest.update(&content);
+        digest.update(content);
         let hash = STANDARD.encode(digest.finalize());
-        let mut write = self.begin_write(token).await?;
-        let (transaction, account) = write.parts();
-        let outcome = async {
-            let assets = self.db.collection::<Document>("staticAssets");
-            let existing = assets
-                .find_one_and_update(
-                    doc! {"hash":&hash,"refcount":{"$gte":1}},
-                    doc! {"$inc":{"refcount":1}},
-                )
-                .session(&mut *transaction)
-                .await
-                .map_err(storage_error("profile.update_picture"))?;
-            let id = match existing {
-                Some(asset) => string(&asset, "_id"),
-                None => {
-                    let mut random = [0u8; 16];
-                    getrandom::fill(&mut random).map_err(|_| unavailable())?;
-                    let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
-                    assets
-                        .insert_one(
-                            doc! {"_id":&id,"hash":hash,"refcount":1,"mimeType":mime_type,
-                            "content":Binary{subtype:BinarySubtype::Generic,bytes:content}},
-                        )
-                        .session(&mut *transaction)
-                        .await
-                        .map_err(storage_error("profile.update_picture"))?;
-                    id
-                }
-            };
-            self.db
-                .collection::<Document>("users")
-                .update_one(
-                    doc! {"_id":&account.account_id},
-                    doc! {"$set":{"profile.picture":&id}},
-                )
-                .session(&mut *transaction)
-                .await
-                .map_err(storage_error("profile.update_picture"))?;
-            let old = string(&account.user, "profile.picture");
-            if !old.is_empty() {
+        let assets = self.db.collection::<Document>("staticAssets");
+        let existing = assets
+            .find_one_and_update(
+                doc! {"hash":&hash,"refcount":{"$gte":1}},
+                doc! {"$inc":{"refcount":1}},
+            )
+            .projection(doc! {"_id":1})
+            .session(&mut *transaction)
+            .await
+            .map_err(storage_error("profile.update_picture"))?;
+        let id = match existing {
+            Some(asset) => string(&asset, "_id"),
+            None => {
+                let mut random = [0u8; 16];
+                getrandom::fill(&mut random).map_err(|_| unavailable())?;
+                let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
                 assets
-                    .update_one(doc! {"_id":&old}, doc! {"$inc":{"refcount":-1}})
+                    .insert_one(
+                        doc! {"_id":&id,"hash":hash,"refcount":1,"mimeType":mime_type,
+                        "content":Binary{subtype:BinarySubtype::Generic,bytes:content.to_vec()}},
+                    )
                     .session(&mut *transaction)
                     .await
                     .map_err(storage_error("profile.update_picture"))?;
-                assets
-                    .delete_one(doc! {"_id":old,"refcount":{"$lte":0}})
-                    .session(&mut *transaction)
-                    .await
-                    .map_err(storage_error("profile.update_picture"))?;
+                id
             }
-            Ok(())
+        };
+        let (collection, selector, field, upsert) = match target {
+            PictureTarget::Profile(user) => ("users", doc! {"_id":user}, "profile.picture", false),
+            PictureTarget::LoginLogo => (
+                "settings",
+                doc! {"_id":"whitelabelCustomLogoAssetId"},
+                "value",
+                true,
+            ),
+        };
+        let previous = self
+            .db
+            .collection::<Document>(collection)
+            .find_one_and_update(selector, doc! {"$set": {field:&id}})
+            .upsert(upsert)
+            .projection(doc! {field:1})
+            .session(&mut *transaction)
+            .await
+            .map_err(storage_error("profile.update_picture"))?;
+        if previous.is_none() && !upsert {
+            return Err(unavailable());
         }
-        .await;
-        write.finish(outcome).await
+        let old = previous
+            .as_ref()
+            .map(|row| string(row, field))
+            .unwrap_or_default();
+        if !old.is_empty() {
+            assets
+                .update_one(doc! {"_id":&old}, doc! {"$inc":{"refcount":-1}})
+                .session(&mut *transaction)
+                .await
+                .map_err(storage_error("profile.update_picture"))?;
+            assets
+                .delete_one(doc! {"_id":old,"refcount":{"$lte":0}})
+                .session(&mut *transaction)
+                .await
+                .map_err(storage_error("profile.update_picture"))?;
+        }
+        Ok(())
     }
 }

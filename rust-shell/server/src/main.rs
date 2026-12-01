@@ -34,6 +34,7 @@ mod service;
 mod session;
 mod shared;
 mod sharing;
+mod static_host;
 mod storage_usage;
 mod template;
 mod tls;
@@ -311,6 +312,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/shared/{token}/{*path}", index)
             .fallback_service(ServeDir::new(assets.clone()))
     };
+    let static_repository = state.auth.repository.clone();
     let file_jobs = state.auth.file_jobs.clone();
     let file_cleanup = state
         .auth
@@ -376,6 +378,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"),
         ));
+    let app = if let Some(repo) = static_repository {
+        let authority = static_origin
+            .parse::<Uri>()?
+            .authority()
+            .ok_or("Missing static host")?
+            .as_str()
+            .to_owned();
+        app.layer(axum::middleware::from_fn_with_state(
+            (std::sync::Arc::<str>::from(authority), repo),
+            static_host::dispatch,
+        ))
+    } else {
+        app
+    };
     eprintln!(
         "Rust shell: {origin} ({}; Ctrl-C to stop)",
         if fixture {
