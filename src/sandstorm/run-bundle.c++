@@ -2938,6 +2938,15 @@ private:
       } else {
         KJ_SYSCALL(unsetenv("RUST_SHELL_SMTP_SOCKET"));
       }
+      if (config.rustShellOnly && config.sandcatsHostname.size() > 0) {
+        KJ_SYSCALL(setenv("RUST_SHELL_SANDCATS_DOMAIN", config.sandcatsHostname.cStr(), true));
+        KJ_SYSCALL(setenv("SANDCATS_BACKEND", config.sandcatsBackend.cStr(), true));
+        KJ_SYSCALL(setenv("SANDCATS_ADDRESS_MODE", config.sandcatsAddressMode.cStr(), true));
+        KJ_SYSCALL(setenv("SANDCATS_IP_ADDRESS", config.sandcatsIpAddress.cStr(), true));
+        KJ_SYSCALL(setenv("BIND_IP", config.bindIp.cStr(), true));
+      } else {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_SANDCATS_DOMAIN"));
+      }
       auto origin = rustShellOrigin(config);
       KJ_SYSCALL(setenv("RUST_SHELL_ORIGIN", origin.cStr(), true));
       KJ_IF_MAYBE(port, config.rustShellDevPort) {

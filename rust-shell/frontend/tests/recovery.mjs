@@ -13,6 +13,7 @@ import {createServer as tcpServer, connect as tcpConnect} from 'node:net';
 import {createSocket} from 'node:dgram';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
+import {createServer as httpsServer} from 'node:https';
 import {ldapFixture} from './ldap-harness.mjs';
 import {serveProbe} from './harness.mjs';
 import {smtpFixture,textBody} from './smtp-harness.mjs';
@@ -3611,6 +3612,134 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
 
 }
 
+async function managedDnsFixture(directory, bundleRoot, keys) {
+  const key = join(directory, 'dns-key.pem'),
+    csr = join(directory, 'dns.csr');
+  const cert = join(directory, 'dns-cert.pem'),
+    extensions = join(directory, 'dns.cnf');
+  await writeFile(
+    extensions,
+    'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n',
+  );
+  await exec('openssl', [
+    'req',
+    '-new',
+    '-newkey',
+    'rsa:2048',
+    '-nodes',
+    '-subj',
+    '/CN=Managed DNS',
+    '-keyout',
+    key,
+    '-out',
+    csr,
+  ]);
+  await exec('openssl', [
+    'x509',
+    '-req',
+    '-in',
+    csr,
+    '-CA',
+    join(directory, 'recovery-cert.pem'),
+    '-CAkey',
+    join(directory, 'recovery-key.pem'),
+    '-set_serial',
+    '7',
+    '-days',
+    '1',
+    '-extfile',
+    extensions,
+    '-out',
+    cert,
+  ]);
+  const roots = join(bundleRoot, 'usr/lib/ssl');
+  await mkdir(roots, { recursive: true });
+  await writeFile(join(roots, 'cert.pem'), keys.certChain, { flag: 'wx' });
+  const privateDir = join(directory, 'var/sandcats');
+  await mkdir(privateDir, { recursive: true, mode: 0o700 });
+  await writeFile(join(privateDir, 'id_rsa'), keys.key, { flag: 'wx', mode: 0o600 });
+  const nonces = new Set();
+  let updated = false,
+    failure,
+    origin;
+  const server = httpsServer({ key: await readFile(key), cert: await readFile(cert) }, async (req, res) => {
+    try {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      assert.equal(req.headers.authorization, 'Bearer fixture-webkey');
+      assert.equal(req.headers['x-sandstorm-passthrough'], 'address');
+      assert.equal(req.headers['x-sandstorm-app-sandhost'], 'cats');
+      const nonce = req.headers['x-sandstorm-app-sandhost-nonce'];
+      assert.ok(!nonces.has(nonce));
+      nonces.add(nonce);
+      const timestamp = req.headers['x-sandstorm-app-sandhost-timestamp'];
+      assert.ok(Math.abs(Date.now() - Number(timestamp)) < 300_000);
+      const signed = [
+        'sandhost-v1',
+        origin,
+        'POST',
+        req.url,
+        timestamp,
+        nonce,
+        createHash('sha256').update(body).digest('base64url'),
+      ].join('\n');
+      assert.ok(
+        verify(
+          'RSA-SHA256',
+          Buffer.from(signed),
+          createPublicKey(keys.key),
+          Buffer.from(req.headers['x-sandstorm-app-sandhost-signature'], 'base64url'),
+        ),
+      );
+      const fields = new URLSearchParams(body);
+      assert.equal(fields.get('rawHostname'), 'local');
+      if (req.url === '/set-address-mode') {
+        assert.equal(fields.get('addressMode'), 'explicit');
+        assert.equal(fields.get('ipAddress'), '100.64.1.2');
+        updated = true;
+      } else {
+        assert.equal(req.url, '/status');
+      }
+      res.end(
+        JSON.stringify({
+          hostname: 'local.sandstorm.io',
+          publication: 'synced',
+          addressMode: updated ? 'explicit' : 'observed',
+          ipAddress: updated ? '100.64.1.2' : '8.8.8.8',
+        }),
+      );
+    } catch (e) {
+      failure = e;
+      res.writeHead(403);
+      res.end('{}');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  origin = 'https://127.0.0.1:' + server.address().port;
+  await writeFile(join(privateDir, 'api-webkey'), origin + '/#fixture-webkey', { flag: 'wx', mode: 0o600 });
+  await appendFile(
+    join(directory, 'sandstorm.conf'),
+    'SANDCATS_BASE_DOMAIN=sandstorm.io\nSANDCATS_BACKEND=sandhost\nSANDCATS_ADDRESS_MODE=explicit\nSANDCATS_IP_ADDRESS=100.64.1.2\n',
+  );
+  return {
+    async verify() {
+      await expect
+        .poll(
+          () => {
+            if (failure) throw failure;
+            return updated;
+          },
+          { timeout: 30000 },
+        )
+        .toBe(true);
+    },
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
   assert.ok(bundle && grainId && meteorToken);
@@ -3632,16 +3761,17 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',headless:true,args:['--no-sandbox',`--ignore-certificate-errors-spki-list=${pin}`,
     '--host-resolver-rules=MAP local.sandstorm.io 127.0.0.1,MAP *.local.sandstorm.io 127.0.0.1,MAP standalone.test 127.0.0.1']});
   let page;
-  let disabledNode;
+  let disabledNode, managedDns;
   try {
     const context=await browser.newContext({ignoreHTTPSErrors:true});
     if (process.env.RUST_RECOVERY_CASE === 'api-sessions') {
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
-    if (process.env.RUST_RECOVERY_CASE === 'rust-only') {
+    if (['rust-only','managed-dns'].includes(process.env.RUST_RECOVERY_CASE)) {
       const bundleRoot = await realpath(join(directory,'latest'));
       assert.ok(bundleRoot.startsWith(directory+'/'));
+      if(process.env.RUST_RECOVERY_CASE==='managed-dns') managedDns=await managedDnsFixture(directory,bundleRoot,keys);
       const node = join(bundleRoot,'bin/node');
       await rename(node,node+'.disabled');
       disabledNode = node;
@@ -3651,6 +3781,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
       },{timeout:90000}).toBe(200);
       await isolatedProcess(directory,'meteor',undefined,0);
+      if(managedDns) {
+        await managedDns.verify();
+        console.log('Verified signed Sandhost status and explicit IP update with Node disabled');
+        return;
+      }
       page = await context.newPage();
       const alias = await context.request.get(origin+'/login',{maxRedirects:0});
       assert.equal(alias.status(),307);
@@ -3870,6 +4005,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));
     throw error;
   } finally {
+    managedDns?.close();
     try {await browser.close();}
     finally {if (disabledNode) await rename(disabledNode+'.disabled',disabledNode);}
   }
