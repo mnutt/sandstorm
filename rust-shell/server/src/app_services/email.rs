@@ -72,7 +72,7 @@ impl<T: 'static> persistent::Server<capnp::data::Owned, api_token_owner::Owned> 
         }
         let token = self
             .repo
-            .save_email_grant(self.template.clone(), params.get_seal_for()?)
+            .save_powerbox_grant(self.template.clone(), params.get_seal_for()?)
             .await
             .map_err(error)?;
         results.get().set_sturdy_ref(token.as_bytes())

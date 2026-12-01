@@ -231,6 +231,9 @@ impl tls_key_source::Server for Source {
                 .0
                 .client
             }
+            SavedDriver::NotificationHandle(template) => {
+                crate::app_services::notification_handle::client(self.0.clone(), template)
+            }
             SavedDriver::View(template) => {
                 crate::app_services::view::client(self.0.clone(), None, template)
             }

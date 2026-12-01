@@ -32,20 +32,6 @@ impl EmailCapability {
     }
 }
 impl Repository {
-    pub(crate) async fn save_email_grant(
-        &self,
-        template: Document,
-        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
-    ) -> Result<String, Error> {
-        self.save_grant(
-            template,
-            owner,
-            super::super::app_services::GrantSource::Powerbox,
-            super::super::new_sturdy_ref()?,
-        )
-        .await
-    }
-
     pub(crate) async fn verify_email_proof(
         &self,
         verifier: &Document,

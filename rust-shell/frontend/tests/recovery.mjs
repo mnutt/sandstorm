@@ -2454,16 +2454,24 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       const notice = db.notifications.findOne({_id:${JSON.stringify(key)}});
       db.notifications.insertOne({...notice, _id:${JSON.stringify(oldNotice)}, ongoing:${JSON.stringify(oldToken)}});
     `);
-    // Restore a driver that still lives in Meteor, then save and restore a derived grant.
+    // Restore and derive historical supervisor notification handles with Meteor paused.
     const handle = randomBytes(32).toString('base64url');
     const handleId = createHash('sha256').update(handle).digest('base64');
     await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(handleId)},
       owner:{grain:{grainId:${JSON.stringify(grainId)}}},frontendRef:{notificationHandle:${JSON.stringify(oldNotice)}},
       expiresIfUnused:new Date(Date.now()+60000)})`);
-    const handleChild = await identityCall('/resave-grant', handle);
-    const handleGrandchild = await identityCall('/resave-grant', handleChild);
-    assert.ok(await mongoValue(directory, `!db.apiTokens.findOne({_id:${JSON.stringify(handleId)}}).expiresIfUnused`));
-    for (const derived of [handleGrandchild, handleChild]) assert.ok((await postIdentity('/drop-grant', derived)).ok());
+    process.kill(meteor, 'SIGSTOP');
+    try {
+      const handleChild = await identityCall('/resave-grant', handle);
+      const handleGrandchild = await identityCall('/resave-grant', handleChild);
+      assert.ok(await mongoValue(directory, `!db.apiTokens.findOne({_id:${JSON.stringify(handleId)}}).expiresIfUnused`));
+      assert.ok((await postIdentity('/drop-grant', handleChild)).ok());
+      assert.ok((await postIdentity('/resave-grant', handleGrandchild)).status() >= 400);
+      assert.ok((await postIdentity('/drop-grant', handleGrandchild)).ok());
+      assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}})`), 1);
+    } finally {
+      process.kill(meteor, 'SIGCONT');
+    }
     await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), oldNotice);
     assert.equal(await identityCall('/wake-cancellations', ''), '1');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(oldHash)}})`), 0);
@@ -2725,7 +2733,9 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   const http = createServer(async (req, res) => {
     sockets.add(req.socket);
     received.push([req.method, req.url]);
-    if (req.headers.authorization !== 'Bearer ' + bearer) {
+    if (req.url === '/public/echo') {
+      res.end(req.headers.authorization === undefined ? 'anonymous echo' : 'unexpected authorization');
+    } else if (req.headers.authorization !== 'Bearer ' + bearer) {
       res.writeHead(403).end();
     } else if (req.method === 'HEAD' && req.url === '/api/metadata') {
       res.writeHead(200, {ETag:'"metadata"'}).end();
@@ -2803,6 +2813,11 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       assert.equal(await identityCall('/accept-http', grant.token), 'authenticated echo');
       const root = await identityCall('/save-http', '');
       assert.equal(await identityCall('/restore-http', root), 'authenticated echo');
+      const publicGrant = randomBytes(32).toString('base64url');
+      await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(idOf(publicGrant))},
+        owner:{grain:{grainId:${JSON.stringify(grainId)}}},frontendRef:{http:{
+          url:'http://127.0.0.1:${http.address().port}/public',auth:{bearer:''}}}})`);
+      assert.equal(await identityCall('/restore-http', publicGrant), 'anonymous echo');
       // ApiSession.PowerboxTag with canonicalUrl=https://example.test/api.
       await button.evaluate(() => {
         window.newHttpGrant = sendRpc('powerboxRequest', {query:['EA1QAQEAABEBF1EEAQH_x80lxnnjecgAQAMRCcoAAf9odHRwczovLwJleGFtcGxlLnRlc3QvYXBpAAA=']});
