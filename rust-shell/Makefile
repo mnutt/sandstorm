@@ -1,4 +1,8 @@
-.PHONY: build check test test-package test-recovery run dev cpp-fixture
+.PHONY: build check test test-all test-package test-recovery run dev cpp-fixture
+
+PACKAGE_TEST ?= tests/rust-grain-session.js
+package_tests := $(patsubst ../tests/%,%,$(filter-out ../tests/tests/rust-recovery.js,$(wildcard ../tests/tests/rust-*.js)))
+recovery_cases := cold-owner-open guest-referral powerbox powerbox-disabled-billing inbound-network outbound-network
 
 cpp-fixture: target/cpp-fixture
 
@@ -21,10 +25,18 @@ test: build check cpp-fixture
 	cargo test --locked
 	cd frontend && npm test
 
+# The installed suites share tests/tmp-sandstorm and must run one at a time.
+test-all:
+	$(MAKE) -j1 -C .. fast test-app.spk CMAKE_PRESET=dev BUILD=0
+	$(MAKE) -j1 test test-mongo
+	set -e; for file in $(package_tests); do $(MAKE) test-package PACKAGE_TEST=$$file; done
+	$(MAKE) test-recovery RUST_RECOVERY_CASE=
+	set -e; for scenario in $(recovery_cases); do $(MAKE) test-recovery RUST_RECOVERY_CASE=$$scenario; done
+
 # Tests the fast bundle in an isolated server, not the user's running install.
 # Build the bundle with `make fast` at the repository root first.
 test-package:
-	cd .. && TESTCASE=tests/rust-grain-session.js tests/run-local.sh build/dev/packages/sandstorm-0-fast.tar.xz build/dev/packages/test-app.spk
+	cd .. && TESTCASE="$(PACKAGE_TEST)" tests/run-local.sh build/dev/packages/sandstorm-0-fast.tar.xz build/dev/packages/test-app.spk
 
 run:
 	cargo run --locked

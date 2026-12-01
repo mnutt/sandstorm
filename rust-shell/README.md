@@ -153,7 +153,7 @@ focused hot-reload and authenticated-development checks:
 ```sh
 cd rust-shell/frontend
 node --test tests/dev.test.mjs
-RUST_SHELL_TEST_DEV=1 node --test tests/auth.test.mjs
+node --test --test-name-pattern='Vite sign-in' tests/auth.test.mjs
 ```
 
 ## Install alongside the main shell, with HTTPS
@@ -1392,6 +1392,12 @@ checking is not account authentication. There are no extra Rust-shell admission
 quotas or claims of a formal upper bound on RPC allocations.
 
 ## Validation
+
+From the repository root, run the complete Rust shell suite with
+`make -C rust-shell test-all`. It builds the dev bundle and test app, runs the
+Rust, frontend, Mongo, and Vite-auth checks, then runs the installed Rust tests
+and each recovery scenario in sequence. For the standard Rust and frontend
+checks alone, use:
 
 ```sh
 make -C rust-shell test

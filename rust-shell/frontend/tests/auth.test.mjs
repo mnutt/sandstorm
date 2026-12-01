@@ -16,12 +16,31 @@ import { createRustShellBridge, bridgeHandler } from '../../../shell/imports/ser
 
 // Uses the production bridge authority/HTTP implementation with an in-memory DB
 // adapter. No test writes or login tokens touch the installed Meteor/Mongo server.
-test('authenticated notifications: handoff, shared writes, account switching and revocation', { timeout: 180000 }, async () => {
+test('authenticated shell browser workflows', { concurrency: 2 }, async t => {
+  await Promise.all([
+    'Workspace and Powerbox',
+    'Recovery and revocation',
+    'Sign-in, account and apps',
+    'Grain management',
+  ].map(name => t.test(name, { timeout: 180000 }, () => runWorkflow(name))));
+});
+
+const viteSmoke = 'Vite sign-in, private notifications, and reload';
+test(viteSmoke, { timeout: 60000 }, () => runWorkflow(viteSmoke));
+
+async function runWorkflow(name) {
+  const started = performance.now();
+  function progress(message) {
+    const elapsed = ((performance.now() - started) / 1000).toFixed(1);
+    console.log(`[${name} +${elapsed}s] ${message}`);
+  }
+  progress('Starting the bridge, Rust shell, and browser');
   const directory = await mkdtemp(join(tmpdir(), 'rust-shell-auth-'));
   const socket = join(directory, 'rust.sock');
   const bridgeSocket = join(directory, 'meteor.sock');
   let proxy, main, grainServer, bridgeServer, browser, rust, vite;
-  let vitePort;
+  let vitePort, context, page;
+  let receivedFrames = 0;
   const liveGrains = new Set();
   const grainStates=new Map(), grainSessions=new Map();
   let restarts=0, backups=0;
@@ -260,7 +279,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
   };
   let bridge = createRustShellBridge(bridgeOptions);
   try {
-    if (process.env.RUST_SHELL_TEST_DEV === '1') {
+    if (name === viteSmoke) {
       const root=fileURLToPath(new URL('..',import.meta.url));
       vite=await createViteServer({root,cacheDir:join(directory,'vite'),configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port:await availablePort(),fs:{allow:[root,join(directory,'vite')]}}});
       await vite.listen(); vitePort=vite.httpServer.address().port;
@@ -334,16 +353,61 @@ test('authenticated notifications: handoff, shared writes, account switching and
     }, /Rust shell: (https:\/\/\S+)/)).child;
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
       headless: true, args: [`--ignore-certificate-errors-spki-list=${proxy.pin}`] });
-    const context = await browser.newContext();
+    context = await browser.newContext();
     await context.route('https://identity.example.test/saml**', async route => { oauthReady.saml=true; await route.fulfill({contentType:'text/html',body:'Authorization complete'}); });
     await context.route('https://identity.example.test/authorize**', async route => { oauthReady.oidc=true; await route.fulfill({contentType:'text/html',body:'Authorization complete'}); });
     await context.route('https://github.com/login/oauth/authorize**', async route => { oauthReady.github=true; await route.fulfill({contentType:'text/html',body:'Authorization complete'}); });
     await context.route('https://accounts.google.com/o/oauth2/auth**', async route => { oauthReady.google=true; await route.fulfill({contentType:'text/html',body:'Authorization complete'}); });
-    const page = await context.newPage();
+    page = await context.newPage();
+    await page.clock.install();
     const errors = [];
-    let receivedFrames = 0;
     page.on('websocket', (socket) => socket.on('framereceived', () => { ++receivedFrames; }));
     page.on('pageerror', (error) => errors.push(error.message));
+    if (name !== 'Sign-in, account and apps') {
+      await page.goto(proxy.origin + '/login');
+      await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+      await page.getByRole('heading', {name:/Alice notification/}).waitFor();
+      if (name !== viteSmoke) {
+        await page.getByRole('link', {name:'Grains', exact:true}).click();
+        await page.getByRole('link', {name:'Alice grain', exact:true}).waitFor();
+      }
+    }
+    const workflows = {
+      'Workspace and Powerbox': workspaceAndPowerbox,
+      'Recovery and revocation': recoveryAndRevocation,
+      'Sign-in, account and apps': signInAccountAndApps,
+      'Grain management': grainManagement,
+      [viteSmoke]: verifyViteReload,
+    };
+    await workflows[name]();
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    console.error("Grain browser test failed:", error.message);
+    throw error;
+  } finally {
+    await browser?.close();
+    await vite?.close(); await stop(rust);
+    leaseClockOffset += 46000;
+    await bridge.sweepGrains();
+    await expect.poll(() => observers.size).toBe(0);
+    await expect.poll(() => liveGrains.size).toBe(0);
+    for (const server of [main, grainServer, bridgeServer]) if (server) { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+    await proxy?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  async function verifyViteReload() {
+    await expect(page.locator('script[src="/@vite/client"]')).toHaveCount(1);
+    await expect(page.getByRole('heading', {name:'Bob notification'})).toHaveCount(0);
+    // Change the fixture without notifying the browser so reload must read it over RPC.
+    rows.get('alice-real-id').title = 'Private notification after reload';
+    await page.reload();
+    await expect(page.getByRole('heading', {name:'Private notification after reload'})).toBeVisible();
+    await expect(page.getByRole('button', {name:'Account: Alice', exact:true})).toBeVisible();
+  }
+
+  async function signInAccountAndApps() {
+    progress('Sign-in and provider handoffs');
     await page.goto(proxy.origin);
     await page.getByRole('link', { name: 'Sign in with Sandstorm' }).waitFor();
 
@@ -385,6 +449,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await expect(page.locator('.notification-item .avatar img')).toHaveAttribute('src',fixtureAvatar);
     paginated = true; changed();
     await page.getByRole('heading',{name:'First page',exact:true}).waitFor();
+    progress('Notification paging and actions');
     const pager = page.getByRole('navigation',{name:'Notifications pages'});
     await pager.getByRole('button',{name:'Next',exact:true}).click();
     await page.getByRole('heading',{name:'Older notification',exact:true}).waitFor();
@@ -457,6 +522,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
 
     await page.getByRole('button', {name:'Account: Alice',exact:true}).click();
     await page.getByRole('link', {name:'Account',exact:true}).click();
+    progress('Credentials and profile edits');
     await expect(page).toHaveTitle('Account · Sandstorm');
     await expect(page.locator('.route-content')).toBeFocused();
     const settings = page.getByRole('region',{name:'Login methods'});
@@ -557,6 +623,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await expect(page.getByRole('link', {name:'Apps',exact:true})).toHaveAttribute('aria-current','page');
     await expect(page.getByRole('heading',{name:'Most used',exact:true})).toBeVisible();
     await expect(page.locator('[aria-labelledby=installed-apps-title] .app-tile').first()).toHaveAttribute('aria-label','Install from App Market');
+    progress('Apps, installation, and grain creation');
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-apps.png',fullPage:true});
     await page.getByRole('link',{name:'Install from App Market',exact:true}).click();
     await expect(page).toHaveTitle('Install app · Sandstorm');
@@ -688,7 +755,10 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await warningDialog.getByRole('button',{name:'Close',exact:true}).click();
     assert.equal(backups,0);
     await collection.close();
+  }
 
+  async function grainManagement() {
+    progress('Grain management and backups');
     // Bulk management, explicit permanent deletion, partial failure, and a
     // legacy-side change arriving through the existing list subscription.
     const management=await context.newPage();
@@ -772,7 +842,10 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await management.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
     await expect(management.locator('iframe')).toHaveCount(0);
     await management.close();
+  }
 
+  async function workspaceAndPowerbox() {
+    progress('Workspace restoration and iframe loading');
     // Each browser tab owns its reload workspace; shared authentication does
     // not share the open-grain list.
     const workspacePage=await context.newPage();
@@ -813,6 +886,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await page.getByRole('link',{name:'Grains',exact:true}).click();
     await page.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
 
+    progress('Slow-grain message and manual reveal');
     let releaseFrame;
     const frameGate = new Promise(resolve => { releaseFrame = resolve; });
     await page.route(grainOrigin+'/**', async route => { await frameGate; await route.continue(); });
@@ -820,7 +894,8 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await page.getByRole('status').filter({hasText:'Loading app…'}).waitFor();
     await expect(page.locator('iframe')).toHaveAttribute('aria-busy','true');
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-grain-loading.png'});
-    await page.getByText('Still loading this app…', {exact:true}).waitFor({timeout:20000});
+    await page.clock.fastForward(15_000);
+    await page.getByText('Still loading this app…', {exact:true}).waitFor();
     await page.getByRole('button', {name:'Show app',exact:true}).click();
     await expect(page.locator('.frame-loading')).toHaveCount(0);
     releaseFrame();
@@ -984,6 +1059,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await expect.poll(() => app.evaluate(() => window.reply?.grainTitle)).toBe('Owner rename');
     grainTitles.alice = 'Alice grain'; changed();
     await expect.poll(() => app.evaluate(() => window.reply?.grainTitle)).toBe('Alice grain');
+    progress('App messages and API templates');
     await app.evaluate(() => parent.postMessage({ renderTemplate: { rpcId: 'template',
       template: '<script>window.injected=true</script> $API_TOKEN $API_HOST $GRAIN_TITLE_SLUG',
       clipboardButton: 'right', style: { color: '#123456' } } }, '*'));
@@ -1058,6 +1134,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     assert.equal(new Set(records.map(record => record.token)).size, 1);
     assert.equal(new Set(records.map(record => record.host)).size, 1);
 
+    progress('Sharing grants and access');
     // Native sharing stays in the trusted shell, including app-supplied paths.
     const pageCount = context.pages().length;
     await app.evaluate(() => { window.sharingMessages = []; addEventListener('message', event => window.sharingMessages.push(event.data));
@@ -1114,6 +1191,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await sharingDialog.getByRole('button', {name:'Done',exact:true}).click();
     await expect(sharingDialog).toHaveCount(0);
 
+    progress('Powerbox selection, nested providers, and cancellation');
     // Native selection and embedded provider completion do not open a popup.
     const nativeDialog = page.getByRole('dialog',{name:'Connect an app',exact:true});
     for (const kind of ['identity','url']) {
@@ -1255,8 +1333,12 @@ test('authenticated notifications: handoff, shared writes, account switching and
     await expect.poll(() => grainClosePopup.isClosed()).toBe(true);
     assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter(k => k.startsWith('rustOfferTemplate:')).length), 0);
     await expect.poll(() => liveGrains.size).toBe(0);
+  }
+
+  async function recoveryAndRevocation() {
     await page.getByRole('link', { name: 'Alice grain', exact: true }).click();
     await page.frameLocator('iframe').getByRole('heading', { name: 'Embedded test grain' }).waitFor();
+    progress('Rust restart and bridge reconnect');
     // A Rust crash closes the browser view; Meteor's bounded lease survives only
     // until expiry. The independent grain host stays alive throughout.
     rust.kill('SIGKILL'); await stop(rust);
@@ -1311,6 +1393,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
       {pages:{grains:0,notifications:0},query:undefined},
     ]));
     await expect.poll(() => [...observers.values()]).toHaveLength(2);
+    progress('Idle subscription across the five-second transport timeout');
     const starts = observationStarts;
     await new Promise((resolve) => setTimeout(resolve, 6000));
     assert.equal(observationStarts, starts, 'idle watch must survive the ordinary five-second HTTP timeout');
@@ -1348,6 +1431,7 @@ test('authenticated notifications: handoff, shared writes, account switching and
     assert.equal(await racing.evaluate(async () => (await fetch('/auth/unknown')).status), 404);
     assert.equal(await racing.evaluate(async () => (await fetch('/missing.js')).status), 404);
     await racing.close();
+    progress('Account switching, revocation, and logout');
     const other = await context.newPage();
     await other.goto(proxy.origin);
     await other.getByRole('heading', { name: /Alice notification/ }).waitFor();
@@ -1409,19 +1493,5 @@ test('authenticated notifications: handoff, shared writes, account switching and
     }
     logoutMode='none';
     await freshContext.close();
-    assert.deepEqual(errors, []);
-  } catch (error) {
-    console.error("Grain browser test failed:", error.message);
-    throw error;
-  } finally {
-    await browser?.close();
-    await vite?.close(); await stop(rust);
-    leaseClockOffset += 46000;
-    await bridge.sweepGrains();
-    await expect.poll(() => observers.size).toBe(0);
-    await expect.poll(() => liveGrains.size).toBe(0);
-    for (const server of [main, grainServer, bridgeServer]) if (server) { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
-    await proxy?.close();
-    await rm(directory, { recursive: true, force: true });
   }
-});
+}
