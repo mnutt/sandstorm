@@ -1,4 +1,5 @@
 mod account_purge;
+mod admin_appsnet;
 mod admin_monitor;
 mod admin_certs;
 mod admin_identity;

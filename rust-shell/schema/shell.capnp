@@ -434,7 +434,52 @@ interface AdminMonitoring {
   rotateStatsToken @5 () -> (result :Result(Empty));
 }
 
+interface AdminResources {
+  struct App {
+    id @0 :Text;
+    name @1 :Text;
+    description @2 :Text;
+    packageId @3 :Text;
+    selected @4 :Bool;
+    selectedPackage @5 :Text;
+    suite @6 :Text;
+    status @7 :Text;
+    progress @8 :Float64;
+  }
+  struct AppChange {
+    id @0 :Text;
+    expectedSelected @1 :Bool;
+    expectedPackage @2 :Text;
+    select @3 :Bool;
+    packageId @4 :Text;
+  }
+  enum Kind { outbound @0; tls @1; inbound @2; }
+  struct Grant {
+    id @0 :Text;
+    kind @1 :Kind;
+    revoked @2 :Bool;
+    created @3 :Text;
+    introducer @4 :Text;
+    introducerId @5 :Text;
+    recipient @6 :Text;
+    owner @7 :Text;
+    grainId @8 :Text;
+    appId @9 :Text;
+    appTitle @10 :Text;
+    icon @11 :Text;
+    introducerPicture @12 :Text;
+    ownerPicture @13 :Text;
+  }
+  struct Link { url @0 :Text; }
+  apps @0 () -> (result :Result(List(App)));
+  saveApps @1 (changes :List(AppChange)) -> (result :Result(Empty));
+  grants @2 () -> (result :Result(List(Grant)));
+  grant @3 (kind :Kind) -> (result :Result(Link));
+  revoke @4 (id :Text) -> (result :Result(Empty));
+}
+
 interface Account {
+  adminResources @26 () -> (service :AdminResources);
   adminMonitoring @25 () -> (service :AdminMonitoring);
   adminCertificates @24 () -> (service :AdminCertificates);
   adminIdentity @23 () -> (service :AdminIdentity);

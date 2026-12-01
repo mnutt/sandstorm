@@ -221,6 +221,18 @@ fn write_managed_user(
 }
 
 impl api::account::Server for Account {
+    async fn admin_resources(
+        self: Rc<Self>,
+        _: api::account::AdminResourcesParams,
+        mut results: api::account::AdminResourcesResults,
+    ) -> capnp::Result<()> {
+        results
+            .get()
+            .set_service(capnp_rpc::new_client(crate::admin_appsnet::Service(
+                self.0.clone(),
+            )));
+        Ok(())
+    }
     async fn admin_monitoring(
         self: Rc<Self>,
         _: api::account::AdminMonitoringParams,
