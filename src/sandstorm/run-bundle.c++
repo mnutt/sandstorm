@@ -1978,7 +1978,7 @@ private:
         : // STDERR + 1 (fd after STDERR) + SHELL_HTTP + SHELL_BACKEND + SHELL_SMTP
           minFd(STDERR_FILENO + 4) {
       int targetFd = STDERR_FILENO + 1;
-      if (!config.rustShellOnly) openPort(config, config.smtpListenPort, targetFd++, inherited);
+      openPort(config, config.smtpListenPort, targetFd++, inherited);
       for (auto& port: config.ports) {
         openPort(config, port, targetFd++, inherited);
       }
@@ -2838,7 +2838,12 @@ private:
         rustServer = kj::heap<kj::HttpServer>(io.provider->getTimer(), *headerTable, *rustService);
       }
 
-      GatewayTlsManager tlsManager(server, shellSmtpAddr, config.privateKeyPassword
+      kj::Own<kj::NetworkAddress> rustSmtp;
+      if (config.rustShellOnly) {
+        rustSmtp = io.provider->getNetwork().parseAddress(
+            "unix:/var/sandstorm/socket/rust-shell-smtp").wait(io.waitScope);
+      }
+      GatewayTlsManager tlsManager(server, config.rustShellOnly ? *rustSmtp : shellSmtpAddr, config.privateKeyPassword
           .map([](const kj::String& str) -> kj::StringPtr { return str; }));
 
       kj::Promise<void> keys = kj::NEVER_DONE;
@@ -2890,8 +2895,7 @@ private:
         promises = promises.attach(kj::mv(altPortServer));
       }
 
-      // The inbound SMTP server currently runs in Meteor.
-      if (!config.rustShellOnly) {
+      {
         auto port = config.smtpListenPort;
         auto listener = fdBundle.consume(port, *io.lowLevelProvider);
         auto promise = tlsManager.listenSmtp(*listener);
@@ -2927,6 +2931,13 @@ private:
         KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust TLS socket");
       }
       KJ_SYSCALL(setenv("RUST_SHELL_TLS_SOCKET", tlsSocket, true));
+      if (config.rustShellOnly) {
+        const char* smtpSocket = "/var/sandstorm/socket/rust-shell-smtp";
+        if (unlink(smtpSocket) < 0) KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust SMTP socket");
+        KJ_SYSCALL(setenv("RUST_SHELL_SMTP_SOCKET", smtpSocket, true));
+      } else {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_SMTP_SOCKET"));
+      }
       auto origin = rustShellOrigin(config);
       KJ_SYSCALL(setenv("RUST_SHELL_ORIGIN", origin.cStr(), true));
       KJ_IF_MAYBE(port, config.rustShellDevPort) {

@@ -1,7 +1,7 @@
 //! Metadata exposed by capabilities on an open app session.
 use super::{
     presentation::{at, string, truth},
-    storage_error, AppLaunch, Error, Repository,
+    storage_error, Error, Repository,
 };
 use crate::sandstorm_capnp::supervisor_capnp::supervisor_object_id;
 use mongodb::bson::{doc, Document};
@@ -216,7 +216,7 @@ impl Repository {
     }
     pub async fn grain_owner_address(
         &self,
-        launch: &AppLaunch,
+        grain: &super::GrainStart,
     ) -> Result<(String, Option<crate::read_model::AccountEmail>), Error> {
         let mut tx = self
             .db
@@ -228,7 +228,7 @@ impl Repository {
         let user = self
             .db
             .collection::<Document>("users")
-            .find_one(doc! {"_id":&launch.start.owner})
+            .find_one(doc! {"_id":&grain.owner})
             .session(&mut tx)
             .await
             .map_err(storage_error("context.owner"))?
@@ -250,10 +250,10 @@ impl Repository {
     }
     pub async fn grain_public_id(
         &self,
-        launch: &AppLaunch,
+        grain: &super::GrainStart,
     ) -> Result<(String, String, String, bool), Error> {
         let grains = self.db.collection::<Document>("grains");
-        let filter = doc! {"_id":&launch.start.grain,"userId":&launch.start.owner,"trashed":{"$exists":false},"suspended":{"$ne":true}};
+        let filter = doc! {"_id":&grain.grain,"userId":&grain.owner,"trashed":{"$exists":false},"suspended":{"$ne":true}};
         let id = loop {
             let grain = grains
                 .find_one(filter.clone())
@@ -289,7 +289,7 @@ impl Repository {
             }
         };
         let owner = self
-            .find("users", doc! {"_id":&launch.start.owner})
+            .find("users", doc! {"_id":&grain.owner})
             .await?
             .ok_or(Error::GrainUnavailable)?;
         let url = format!(

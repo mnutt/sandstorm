@@ -890,6 +890,26 @@ private:
 
 // =======================================================================================
 
+class IncomingEmail final: public HackEmailSession::Server {
+public:
+  explicit IncomingEmail(HackSessionContext::Client context): context(kj::mv(context)) {}
+
+  kj::Promise<void> send(SendContext call) override {
+    auto mail = call.getParams().getEmail();
+    KJ_REQUIRE(mail.getSubject() == "Incoming mail");
+    KJ_REQUIRE(mail.getFrom().getAddress() == "sender@example.test");
+    KJ_REQUIRE(mail.getTo().size() == 1);
+    KJ_REQUIRE(mail.getText().startsWith(".First line"_kj));
+    KJ_REQUIRE(mail.getAttachments().size() == 1);
+    KJ_REQUIRE(mail.getAttachments()[0].getContent().asChars() == "attachment contents"_kj);
+    return context.getPublicIdRequest().send().then([](auto result) {
+      KJ_REQUIRE(result.getPublicId().size() > 0);
+    });
+  }
+private:
+  HackSessionContext::Client context;
+};
+
 class UiViewImpl final: public sandstorm::MainView<ObjectId>::Server {
 public:
 
@@ -930,6 +950,10 @@ public:
   kj::Promise<void> newSession(NewSessionContext context) override {
     auto params = context.getParams();
 
+    if (params.getSessionType() == capnp::typeId<HackEmailSession>()) {
+      context.getResults().setSession(kj::heap<IncomingEmail>(params.getContext().castAs<HackSessionContext>()));
+      return kj::READY_NOW;
+    }
     kj::String apiDetails;
     if (params.getSessionType() == capnp::typeId<ApiSession>()) {
       // Exercise native API parameters when the client opts into address passthrough.

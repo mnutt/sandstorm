@@ -12,6 +12,7 @@ mod github;
 mod google;
 mod grain;
 mod image;
+mod inbound_mail;
 mod interop;
 mod list_delta;
 mod mail;
@@ -255,6 +256,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let smtp_listener = if let Some(path) = std::env::var_os("RUST_SHELL_SMTP_SOCKET") {
+        use std::os::unix::fs::PermissionsExt;
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Some((
+            listener,
+            repository.clone().ok_or("SMTP requires Mongo")?,
+            backend.clone().ok_or("SMTP requires backend")?,
+            reqwest::Url::parse(&main_url)?
+                .host_str()
+                .ok_or("Missing SMTP host")?
+                .to_owned(),
+        ))
+    } else {
+        None
+    };
     let (package_uploads, package_requests) = mpsc::unbounded_channel();
     let package_worker = repository.clone().zip(backend.clone());
     let state = AppState {
@@ -465,10 +482,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None => std::future::pending().await,
                 }
             };
-            tokio::pin!(server, tls_server);
+            let smtp_server = async move {
+                match smtp_listener {
+                    Some((listener,repo,backend,host)) => inbound_mail::serve(listener,repo,backend,host).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(server, tls_server, smtp_server);
             let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
+                    result = &mut smtp_server => { result?; break; }
                     result = &mut tls_server => { result?; break; }
                     result = &mut server => { result?; break; }
                     Some((socket, session, shared_repo)) = receiver.recv() => {

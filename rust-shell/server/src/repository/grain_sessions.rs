@@ -662,6 +662,28 @@ impl Repository {
         }))
     }
 
+    /// Resolve a public mailbox without loading the grain command or starting a supervisor.
+    pub(crate) async fn mailbox_grain(&self, public_id: &str) -> Result<(String, String), Error> {
+        let row = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(
+                doc! {"publicId":public_id,"trashed":{"$exists":false},"suspended":{"$ne":true}},
+            )
+            .projection(doc! {"userId":1})
+            .await
+            .map_err(storage_error("mail.recipient"))?
+            .ok_or(Error::GrainUnavailable)?;
+        Ok((
+            row.get_str("_id")
+                .map_err(|_| Error::GrainUnavailable)?
+                .to_owned(),
+            row.get_str("userId")
+                .map_err(|_| Error::GrainUnavailable)?
+                .to_owned(),
+        ))
+    }
+
     pub(crate) async fn published_grain(&self, public_id: &str) -> Result<GrainStart, Error> {
         let mut tx = self.gateway_snapshot().await?;
         let grain = self

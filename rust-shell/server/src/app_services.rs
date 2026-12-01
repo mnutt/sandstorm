@@ -21,7 +21,7 @@ pub(crate) mod http;
 pub(crate) mod network;
 pub(crate) mod notification_handle;
 mod powerbox;
-mod session_mail;
+pub(crate) mod session_mail;
 pub(crate) use powerbox::restore_saved_object;
 pub(crate) mod view;
 pub(crate) mod wake_lock;
@@ -139,7 +139,7 @@ impl hack_session_context::Server for Services {
         self.authorize().await?;
         let (id, host, url, demo) = self
             .repo
-            .grain_public_id(&self.launch)
+            .grain_public_id(&self.launch.start)
             .await
             .map_err(error)?;
         self.authorize().await?;
@@ -158,7 +158,7 @@ impl hack_session_context::Server for Services {
         self.authorize().await?;
         let (name, email) = self
             .repo
-            .grain_owner_address(&self.launch)
+            .grain_owner_address(&self.launch.start)
             .await
             .map_err(error)?;
         self.authorize().await?;
