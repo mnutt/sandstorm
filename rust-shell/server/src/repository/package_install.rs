@@ -138,8 +138,13 @@ impl Repository {
         Ok(self
             .find("settings", doc! {"_id":"ipBlacklist"})
             .await?
-            .map(|row| string(&row, "value"))
-            .unwrap_or_default())
+            .map(|row| {
+                row.get_str("value")
+                    .map(str::to_owned)
+                    .map_err(|_| super::unavailable())
+            })
+            .transpose()?
+            .unwrap_or_else(|| super::schema::PRIVATE_NETWORKS.to_owned()))
     }
 }
 fn safe_demo_url(url: &str) -> bool {

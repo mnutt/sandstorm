@@ -102,6 +102,115 @@ async fn session_without_bridge(repo: Arc<Repository>, token: &str) -> crate::se
     session.expect("authenticated RPC bootstrap")
 }
 
+async fn exercise_standalone_schema(port: u16) {
+    let repo = Repository::connect(
+        &format!("mongodb://127.0.0.1:{port}/fresh?replicaSet=test"),
+        "https://example.test",
+        "*.example.test",
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    let col = |name| repo.db.collection::<Document>(name);
+    assert!(repo.ip_blacklist().await.unwrap().contains("127.0.0.0/8"));
+    repo.initialize_schema(false, false).await.unwrap();
+    assert!(repo.ip_blacklist().await.unwrap().contains("127.0.0.0/8"));
+    assert_eq!(
+        repo.find("settings", doc! {"_id":"serverTitle"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("value")
+            .unwrap(),
+        "example.test"
+    );
+    assert_eq!(
+        repo.find("settings", doc! {"_id":"preinstalledApps"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_array("value")
+            .unwrap()
+            .len(),
+        5
+    );
+    col("settings")
+        .update_one(
+            doc! {"_id":"serverTitle"},
+            doc! {"$set":{"value":"My server"}},
+        )
+        .await
+        .unwrap();
+    col("users")
+        .insert_one(
+            doc! {"_id":"a","loginCredentials":[{"id":"credential"}],"dailySentMailCount":7},
+        )
+        .await
+        .unwrap();
+    assert!(col("users")
+        .insert_one(doc! {"_id":"b","loginCredentials":[{"id":"credential"}]})
+        .await
+        .is_err());
+    col("apiTokens")
+        .insert_one(doc! {"_id":"revoked","revoked":true,"hasApiHost":true})
+        .await
+        .unwrap();
+    col("apiHosts")
+        .insert_one(doc! {"_id":"dav","hash2":token_hash("revoked")})
+        .await
+        .unwrap();
+    col("migrations")
+        .update_one(
+            doc! {"_id":"migrations_applied"},
+            doc! {"$set":{"value":42}},
+        )
+        .await
+        .unwrap();
+    repo.initialize_schema(false, false).await.unwrap();
+    repo.initialize_schema(false, false).await.unwrap();
+    let user = repo.find("users", doc! {"_id":"a"}).await.unwrap().unwrap();
+    assert_eq!(user.get_i32("dailySentMailCount").unwrap(), 7);
+    assert!(user.get_datetime("dailySentMailDay").is_ok());
+    assert!(repo
+        .find("apiHosts", doc! {"_id":"dav"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("revoked")
+        .unwrap());
+    assert_eq!(
+        repo.find("settings", doc! {"_id":"serverTitle"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("value")
+            .unwrap(),
+        "My server"
+    );
+    for unsupported in [41, 45] {
+        let marker = doc! {"_id":"migrations_applied"};
+        col("migrations")
+            .update_one(marker.clone(), doc! {"$set":{"value":unsupported}})
+            .await
+            .unwrap();
+        assert!(repo.initialize_schema(false, false).await.is_err());
+        assert_eq!(
+            col("migrations")
+                .find_one(marker)
+                .await
+                .unwrap()
+                .unwrap()
+                .get_i32("value")
+                .unwrap(),
+            unsupported
+        );
+    }
+    col("migrations").delete_many(doc! {}).await.unwrap();
+    assert!(repo.initialize_schema(false, false).await.is_err());
+    assert_eq!(col("migrations").count_documents(doc! {}).await.unwrap(), 0);
+}
+
 #[tokio::test]
 #[ignore = "requires bundled mongod7; run make -C rust-shell test-mongo"]
 async fn native_reads_and_session_revocation_without_meteor() {
@@ -163,6 +272,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     })
     .await
     .unwrap();
+    exercise_standalone_schema(port).await;
     let repo = Repository::connect(
         &format!("mongodb://127.0.0.1:{port}/meteor?replicaSet=test"),
         "https://example.test",
@@ -181,6 +291,11 @@ async fn native_reads_and_session_revocation_without_meteor() {
     .await
     .unwrap();
     let collection = |name| repo.db.collection::<Document>(name);
+    // The isolated package/index fixtures listen on loopback, as in an IS_TESTING installation.
+    collection("settings")
+        .insert_one(doc! {"_id":"ipBlacklist","value":"192.168.0.0/16"})
+        .await
+        .unwrap();
     let now = DateTime::now();
     let cookie = "a".repeat(64);
     collection("users").insert_one(doc!{"_id":"alice","type":"account","signupKey":"test-invite","profile":{"name":"Alice","handle":"alice","pronoun":"female"},
@@ -4558,7 +4673,7 @@ async fn exercise_invalidation(repo: &Repository) {
     let settings = repo.db.collection::<Document>("settings");
     let mut tls = repo.tls_changes.subscribe();
     settings
-        .insert_one(doc! {"_id":"invalidation-probe","value":1})
+        .insert_one(doc! {"_id":"tlsKeys","value":{"key":"key1","certChain":"cert1"}})
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), tls.changed())
@@ -4573,7 +4688,7 @@ async fn exercise_invalidation(repo: &Repository) {
         .await
         .unwrap();
     settings
-        .update_one(doc! {"_id":"invalidation-probe"}, doc! {"$set":{"value":2}})
+        .update_one(doc! {"_id":"tlsKeys"}, doc! {"$set":{"value.key":"key2"}})
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), tls.changed())
@@ -4584,6 +4699,10 @@ async fn exercise_invalidation(repo: &Repository) {
         !shell.has_changed().unwrap(),
         "session and settings writes must not wake shell projections"
     );
+    settings
+        .insert_one(doc! {"_id":"unrelated-tls-setting","value":1})
+        .await
+        .unwrap();
     repo.db
         .collection::<Document>("notifications")
         .insert_one(doc! {"_id":"invalidation-probe","userId":"other-account"})
@@ -4595,12 +4714,9 @@ async fn exercise_invalidation(repo: &Repository) {
         .unwrap();
     assert!(
         !tls.has_changed().unwrap(),
-        "notifications must not wake TLS lookups"
+        "unrelated settings and notifications must not wake TLS lookups"
     );
-    settings
-        .delete_one(doc! {"_id":"invalidation-probe"})
-        .await
-        .unwrap();
+    settings.delete_one(doc! {"_id":"tlsKeys"}).await.unwrap();
 }
 
 async fn exercise_rename(repo: &Repository, session: &crate::session::Session) {

@@ -255,6 +255,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    if std::env::var_os("RUST_SHELL_CLI_SOCKET").is_some() {
+        let repo = repository
+            .as_ref()
+            .ok_or("Standalone mode requires Mongo")?;
+        repo.initialize_schema(
+            std::env::var("RUST_SHELL_IS_TESTING").as_deref() == Ok("true"),
+            std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref() == Ok("true"),
+        )
+        .await?;
+    }
     if let Ok(domain) = std::env::var("RUST_SHELL_SANDCATS_DOMAIN") {
         tokio::spawn(sandcats::run(main_url.clone(), domain));
     }

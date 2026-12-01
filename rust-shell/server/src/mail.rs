@@ -69,7 +69,10 @@ fn unescape(value: &str) -> Result<String, Error> {
     }
     String::from_utf8(result).map_err(|_| failure())
 }
-fn configuration(mut config: MailSettings, mail_url: Option<&str>) -> Result<MailSettings, Error> {
+pub(crate) fn configuration(
+    mut config: MailSettings,
+    mail_url: Option<&str>,
+) -> Result<MailSettings, Error> {
     let legacy_default = config.hostname == "localhost"
         && config.port == 25
         && config.username.is_empty()

@@ -2975,6 +2975,7 @@ private:
       KJ_SYSCALL(setenv("RUST_SHELL_MONGO_URL", getenv("MONGO_URL"), true));
       // makeMeteorSettings() does not enable allowUninvited in bundled installs.
       KJ_SYSCALL(setenv("RUST_SHELL_ALLOW_UNINVITED", "false", true));
+      KJ_SYSCALL(setenv("RUST_SHELL_IS_TESTING", config.isTesting ? "true" : "false", true));
       KJ_SYSCALL(setenv("RUST_SHELL_ALLOW_DEV_ACCOUNTS",
           config.allowDevAccounts ? "true" : "false", true));
       // Same referral flag as Meteor.settings.public.quotaEnabled.
