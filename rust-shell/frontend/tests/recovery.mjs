@@ -1524,6 +1524,59 @@ async function verifyOfferRenewal(browser, url, token, revoke) {
   }
 }
 
+async function verifyApiSessions(directory, context, grainId, meteorToken, shellOrigin = mainOrigin) {
+  const issuer = await context.newPage();
+  try {
+    await issuer.goto(shellOrigin);
+    await issuer.waitForFunction(() => globalThis.Meteor?.status?.().connected);
+    await issuer.evaluate(token => new Promise((resolve, reject) =>
+      Meteor.loginWithToken(token, error => error ? reject(error) : resolve())), meteorToken);
+    for (const forSharing of [true, false]) {
+      const issued = await issuer.evaluate(({grainId, forSharing}) => Meteor.callAsync('newApiToken',
+        {accountId:Meteor.userId()}, grainId, 'API session test',
+        forSharing ? {allAccess:null} : {none:null}, {webkey:{forSharing, expiresIfUnusedDuration:60000}}),
+        {grainId, forSharing});
+      const host = forSharing ? 'api-' + createHash('sha256').update('x' + issued.token).digest('hex').slice(0,32) : 'api';
+      const url = shellOrigin.replace('local.sandstorm.io', host + '.local.sandstorm.io');
+      const headers = {Authorization:'Bearer ' + issued.token};
+      if (!forSharing) Object.assign(headers, {'X-Sandstorm-Passthrough':'address', 'X-Real-Ip':'192.0.2.1'});
+      const get = path => context.request.get(url + path, {headers, timeout:10000});
+      assert.equal((await context.request.get(url + '/visitor', {headers:{Authorization:'Bearer invalid-test-credential'}})).status(), 403);
+      const websocket = authorization => context.request.get(url + '/visitor', {headers:{
+        ...headers, Authorization:authorization, Connection:'Upgrade', Upgrade:'websocket',
+        'Sec-WebSocket-Version':'13', 'Sec-WebSocket-Key':randomBytes(16).toString('base64'),
+      }});
+      assert.equal((await websocket('Bearer invalid-test-credential')).status(), 403);
+      const row = `db.apiTokens.findOne({_id:${JSON.stringify(issued.id)}})`;
+      const setDeadlines = fields => mongo(directory,
+        `db.apiTokens.updateOne({_id:${JSON.stringify(issued.id)}},{$set:${fields}})`);
+      await setDeadlines('{expiresIfUnused:new Date(1)}');
+      assert.equal((await get('/visitor')).status(), 403);
+      assert.equal(await mongoValue(directory, `Number(${row}.expiresIfUnused)`), 1);
+      await setDeadlines('{expiresIfUnused:new Date(Date.now()+60000),expires:new Date(Date.now()+30*86400000)}');
+      const visitor = await get('/visitor');
+      assert.equal(visitor.status(), 200, 'open authenticated API session: ' + await visitor.text());
+      assert.match(await visitor.text(), forSharing ? /^Anonymous User$/ : /^Alice.*\/id\/cap$/);
+      const tab = createHash('sha256').update('tab:' + issued.id).digest('hex').slice(0, 32);
+      assert.equal(await (await get('/api-details')).text(), forSharing ? '' : '0/' + 0xffffc0000201 + '/' + tab);
+      assert.equal(await (await get('/editing-permission')).text(), forSharing ? 'editor' : 'viewer');
+      assert.equal(await mongoValue(directory,
+        `db.apiTokens.findOne({_id:${JSON.stringify(issued.id)}}).expiresIfUnused`), null);
+      const post = path => context.request.post(url + path, {headers});
+      assert.ok((await post('/retain-session-context')).ok());
+      assert.equal(await (await post('/check-retained-context')).text(), 'live');
+      await issuer.evaluate(id => Meteor.callAsync('updateApiToken', id, {revoked:true}), issued.id);
+      await expect.poll(async () => (await get('/visitor')).status()).toBe(403);
+      assert.equal((await websocket(headers.Authorization)).status(), 403);
+      await issuer.evaluate(id => Meteor.callAsync('updateApiToken', id, {revoked:false}), issued.id);
+      assert.equal((await get('/visitor')).status(), 200);
+      assert.equal(await (await post('/check-retained-context')).text(), 'revoked');
+    }
+  } finally {
+    await issuer.close();
+  }
+}
+
 async function verifyIssuedDiscovery(directory, legacy, page, grainId) {
   const path = '/client.status.json?$v=$next';
   const body = '{"client":"café"}';
@@ -1574,6 +1627,9 @@ async function verifyIssuedDiscovery(directory, legacy, page, grainId) {
   const authenticated = await request('GET', path, {Authorization:'Bearer invalid-test-credential'})
     .catch(error => { assert.match(error.message, /socket hang up/); return undefined; });
   if (authenticated) assert.ok(authenticated.status() >= 400);
+  const recipient = await request('GET', '/visitor', {Authorization:'Bearer ' + result.token});
+  assert.equal(recipient.status(), 200);
+  assert.equal(await recipient.text(), 'Anonymous User');
   const toggle = revoked => legacy.evaluate(({id,revoked}) => Meteor.callAsync('updateApiToken', id, {revoked}),
     {id:result.id,revoked});
   await verifyOfferRenewal(page.context().browser(), url, result.token, () => toggle(true));
@@ -3473,13 +3529,17 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await mkdir(trusted,{recursive:true});
     await writeFile(join(trusted,'cert.pem'),keys.certChain,{flag:'wx'});
   }
-  await control('restart');
   const pin=createHash('sha256').update(new X509Certificate(keys.certChain).publicKey.export({type:'spki',format:'der'})).digest('base64');
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',headless:true,args:['--no-sandbox',`--ignore-certificate-errors-spki-list=${pin}`,
     '--host-resolver-rules=MAP local.sandstorm.io 127.0.0.1,MAP *.local.sandstorm.io 127.0.0.1']});
   let page;
   try {
     const context=await browser.newContext({ignoreHTTPSErrors:true});
+    if (process.env.RUST_RECOVERY_CASE === 'api-sessions') {
+      await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
+      console.log('Verified API-session authorization on the Meteor-only gateway');
+    }
+    await control('restart');
     const ready=async()=>expect.poll(async()=>{
       try {return (await context.request.get(origin+'/auth/options',{timeout:2000})).status();} catch {return 0;}
     },{timeout:90000,intervals:[500,1000]}).toBe(200);
@@ -3492,6 +3552,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
+    if (!recoveryCase || recoveryCase === 'api-sessions') {
+      await verifyApiSessions(directory, context, grainId, meteorToken);
+      console.log('Verified authenticated API sessions, WebSession fallback, and cached-session revocation');
+      if (recoveryCase) return;
+    }
     if (recoveryCase === 'inbound-network') {
       await inboundNetwork(directory,page,grainId);
       console.log('Verified inbound TCP/UDP and listener cleanup on release, restart and demotion');

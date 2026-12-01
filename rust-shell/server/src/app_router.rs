@@ -130,6 +130,66 @@ impl gateway_router::Server for Router {
         Ok(())
     }
 
+    async fn open_api_session(
+        self: Rc<Self>,
+        params: gateway_router::OpenApiSessionParams,
+        mut results: gateway_router::OpenApiSessionResults,
+    ) -> capnp::Result<()> {
+        use crate::sandstorm_capnp::api_session_capnp::api_session;
+        use gateway_router::api_session_launch::{Authorized, Denied};
+
+        let p = params.get()?;
+        let mut prepare = self.legacy.prepare_api_session_request();
+        prepare
+            .get()
+            .set_token_hash(crate::repository::token_hash(p.get_api_token()?.to_str()?));
+        let prepared = prepare.send().promise.await?;
+        let launch = match prepared.get()?.get_launch()?.which()? {
+            Denied(status) => {
+                results.get().set_denial_status(status);
+                return Ok(());
+            }
+            Authorized(launch) => launch,
+        };
+
+        let view = launch.get_view()?;
+        let new_session = |session_type| -> capnp::Result<_> {
+            let mut call = view.new_session_request();
+            let mut args = call.get();
+            args.set_session_type(session_type);
+            args.set_context(launch.get_context()?);
+            args.set_tab_id(launch.get_tab_id()?);
+            args.set_user_info(launch.get_user_info()?)?;
+            Ok(call)
+        };
+        let mut call = new_session(api_session::Client::TYPE_ID)?;
+        call.get()
+            .get_session_params()
+            .set_as::<api_session::params::Owned>(p.get_params()?)?;
+        let raw = match call.send().promise.await {
+            Ok(response) => response.get()?.get_session()?,
+            Err(e)
+                if matches!(
+                    e.kind,
+                    capnp::ErrorKind::Unimplemented | capnp::ErrorKind::Failed
+                ) =>
+            {
+                // Older apps only implement WebSession and expect a parseable base path.
+                let mut call = new_session(web_session::Client::TYPE_ID)?;
+                call.get()
+                    .get_session_params()
+                    .init_as::<web_session::params::Builder>()
+                    .set_base_path("https://sandbox");
+                call.send().promise.await?.get()?.get_session()?
+            }
+            Err(e) => return Err(e),
+        };
+        results
+            .get()
+            .set_session(api_session::Client { client: raw.client });
+        Ok(())
+    }
+
     async fn open_ui_session(
         self: Rc<Self>,
         params: gateway_router::OpenUiSessionParams,

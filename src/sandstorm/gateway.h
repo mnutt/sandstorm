@@ -105,7 +105,7 @@ private:
   WildcardMatcher wildcardHost;
   kj::Maybe<kj::StringPtr> termsPublicId;
 
-  uint64_t nextUiGeneration = 0;
+  uint64_t nextSessionGeneration = 0;
   struct UiHostEntry {
     uint64_t generation;
     kj::String host;
@@ -116,11 +116,13 @@ private:
   std::map<kj::StringPtr, UiHostEntry> uiHosts;
 
   struct ApiHostEntry {
+    uint64_t generation;
     kj::TimePoint lastUsed;
     kj::Own<WebSessionBridge> bridge;
+    kj::ForkedPromise<uint> status;
   };
 
-  std::map<kj::StringPtr, ApiHostEntry> apiHosts;
+  std::map<kj::String, ApiHostEntry, std::less<>> apiHosts;
 
   struct StaticPublisherEntry {
     kj::String id;
@@ -178,8 +180,10 @@ private:
       const kj::HttpHeaders& headers, kj::StringPtr& path, bool isDedicatedHost);
   kj::Promise<void> handleApiRequest(kj::StringPtr token,
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody, Response& response);
-  kj::Own<kj::HttpService> getApiBridge(kj::StringPtr token, const kj::HttpHeaders& headers);
+      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response);
+  kj::Promise<void> requestApiSession(kj::StringPtr token, kj::HttpMethod method, kj::StringPtr url,
+      const kj::HttpHeaders& headers, kj::AsyncInputStream& requestBody,
+      util::http::ExtraHeadersResponse& response);
 
   kj::Promise<void> getStaticPublished(
       kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
