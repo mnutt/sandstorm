@@ -103,6 +103,7 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Ok(info) => {
             let mut value = json!(info);
             value["fixture"] = json!(false);
+            value["hasMainShell"] = json!(state.origin != state.auth.main_origin);
             Json(value).into_response()
         }
         Err(err) => error(err),
@@ -140,6 +141,8 @@ pub async fn options(State(state): State<AppState>, headers: HeaderMap) -> Respo
     };
     match options {
         Ok(value) => {
+            let mut value = json!(value);
+            value["hasMainShell"] = json!(state.origin != state.auth.main_origin);
             let mut response = Json(value).into_response();
             response
                 .headers_mut()
@@ -527,6 +530,9 @@ pub async fn oauth_callback(
 }
 
 pub async fn start(State(state): State<AppState>) -> Response {
+    if state.origin == state.auth.main_origin {
+        return Redirect::to("/login").into_response();
+    }
     if state.auth.is_fixture() {
         return Redirect::to("/").into_response();
     }
@@ -554,8 +560,9 @@ pub async fn login(
     headers: HeaderMap,
     Form(form): Form<Login>,
 ) -> Response {
-    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
-        != Some(state.auth.main_origin.as_str())
+    if state.origin == state.auth.main_origin
+        || headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
+            != Some(state.auth.main_origin.as_str())
         || !valid(&form.code)
         || !valid(&form.state)
         || cookie(&headers, FLOW).as_deref() != Some(form.state.as_str())

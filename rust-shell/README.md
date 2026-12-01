@@ -186,6 +186,15 @@ must differ from the main HTTP/HTTPS, Mongo, and SMTP ports. `HTTPS_PORT` and an
 HTTPS `BASE_URL` are required. The secondary origin uses the `BASE_URL` hostname
 with the new port, so the existing hostname certificate covers it.
 
+On a provisioned test installation with working HTTPS, `RUST_SHELL_ONLY=yes`
+starts Rust at `BASE_URL` and keeps Meteor stopped across restarts. An existing
+`RUST_SHELL_PORT` temporarily redirects bookmarks to the primary origin.
+Omitting the secondary port also works. The isolated `rust-only` recovery case
+checks sign-in, grain access, and restart in this configuration.
+Inbound SMTP, certificate acquisition and renewal, and standalone-domain
+viewing still require Meteor. Keep the dual-shell configuration on installations
+that use those services.
+
 **TLS terminates in Sandstorm's gateway.** Both HTTPS listeners share the existing
 `GatewayTlsManager`, including its live certificate-update subscription. Existing
 Sandcats/ACME renewal remains the sole owner of certificate acquisition and

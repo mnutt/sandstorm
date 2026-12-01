@@ -15,6 +15,8 @@ struct UserIds {
 struct Config {
   kj::Maybe<uint> httpsPort;
   kj::Maybe<uint> rustShellPort;
+  bool rustShellOnly = false;
+  bool usesRustShell() const { return rustShellOnly || rustShellPort != nullptr; }
   kj::Maybe<uint> rustShellDevPort;
   kj::String rustShellBindIp = nullptr;
   kj::Array<uint> ports;

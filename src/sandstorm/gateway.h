@@ -84,7 +84,10 @@ public:
                  kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP);
 
   void connectAppRouter(TlsKeySource::Client source);
-  void setRustShellService(kj::HttpService& service) { rustShellHttp = service; }
+  void setRustShellService(kj::HttpService& service, bool primary) {
+    rustShellHttp = service;
+    rustShellOnly = primary;
+  }
 
   kj::Promise<void> cleanupLoop();
   // Must run this to purge expired capabilities.
@@ -97,6 +100,7 @@ private:
   kj::Timer& timer;
   kj::Own<kj::HttpService> shellHttp;
   kj::Maybe<kj::HttpService&> rustShellHttp;
+  bool rustShellOnly = false;
   GatewayRouter::Client router;
   GatewayRouter::Client appRouter = nullptr;
   Tables& tables;
@@ -283,7 +287,7 @@ class AltPortService final: public kj::HttpService {
 
 public:
   AltPortService(kj::HttpService& inner, kj::HttpHeaderTable& headerTable,
-                 kj::StringPtr baseUrl, kj::StringPtr wildcardHost);
+                 kj::StringPtr baseUrl, kj::StringPtr wildcardHost, bool permanent = true);
 
   kj::Promise<void> request(
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
@@ -296,6 +300,7 @@ private:
   kj::String baseHostWithoutPort;
   WildcardMatcher wildcardHost;
   WildcardMatcher wildcardHostWithoutPort;
+  bool permanent;
 
   bool maybeRedirect(kj::StringPtr url, const kj::HttpHeaders& headers, Response& response);
 };

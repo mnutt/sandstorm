@@ -1,4 +1,5 @@
 export interface LoginOptions {
+  hasMainShell: boolean;
   email: boolean; dev: boolean; ldap: boolean; github: boolean; google: boolean; oidc: boolean; saml: boolean;
 }
 

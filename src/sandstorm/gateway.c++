@@ -242,6 +242,8 @@ kj::Promise<void> GatewayService::requestHelper(
 
     // TODO(perf): Serve Meteor static assets directly, *unless* the server is in dev mode.
 
+    if (rustShellOnly) return KJ_ASSERT_NONNULL(rustShellHttp).request(method, url, headers, requestBody, response);
+
     // Fall back to shell.
     return shellHttp->request(method, url, headers, requestBody, response);
   } else KJ_IF_MAYBE(hostId, wildcardHost.match(host)) {
@@ -251,6 +253,7 @@ kj::Promise<void> GatewayService::requestHelper(
       }
     }
     if (*hostId == "ddp" || *hostId == "static" || *hostId == "payments") {
+      if (rustShellOnly) return response.sendError(404, "Not Found", tables.headerTable);
       // Specific hosts handled by shell.
       return shellHttp->request(method, url, headers, requestBody, response);
     } else if (*hostId == "api") {
@@ -917,6 +920,7 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
       }
 
       case GatewayRouter::ForeignHostnameInfo::STANDALONE:
+        if (rustShellOnly) return response.sendError(503, "Standalone viewer unavailable", tables.headerTable);
         // Serve Meteor shell app on standalone host.
         return shellHttp->request(method, url, headers, requestBody, response);
     }
@@ -1255,12 +1259,12 @@ kj::Promise<void> RealIpService::request(
 // =======================================================================================
 
 AltPortService::AltPortService(kj::HttpService& inner, kj::HttpHeaderTable& headerTable,
-                               kj::StringPtr baseUrlParam, kj::StringPtr wildcardHost)
+                               kj::StringPtr baseUrlParam, kj::StringPtr wildcardHost, bool permanent)
     : inner(inner), headerTable(headerTable),
       baseUrl(kj::Url::parse(baseUrlParam)),
       baseHostWithoutPort(stripPort(baseUrl.host)),
       wildcardHost(kj::str(wildcardHost)),
-      wildcardHostWithoutPort(stripPort(wildcardHost)) {}
+      wildcardHostWithoutPort(stripPort(wildcardHost)), permanent(permanent) {}
 
 kj::Promise<void> AltPortService::request(
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
@@ -1281,14 +1285,16 @@ bool AltPortService::maybeRedirect(kj::StringPtr url, const kj::HttpHeaders& hea
       kj::HttpHeaders responseHeaders(headerTable);
       responseHeaders.set(kj::HttpHeaderId::LOCATION,
           kj::str(baseUrl.scheme, "://", baseUrl.host, url));
-      response.send(301, "Moved Permanently", responseHeaders, uint64_t(0));
+      response.send(permanent ? 301 : 307, permanent ? "Moved Permanently" : "Temporary Redirect",
+                    responseHeaders, uint64_t(0));
       return true;
     } else KJ_IF_MAYBE(hostId, wildcardHostWithoutPort.match(stripped)) {
       KJ_ASSERT(url.startsWith("/"));
       kj::HttpHeaders responseHeaders(headerTable);
       responseHeaders.set(kj::HttpHeaderId::LOCATION,
           kj::str(baseUrl.scheme, "://", wildcardHost.makeHost(*hostId), url));
-      response.send(301, "Moved Permanently", responseHeaders, uint64_t(0));
+      response.send(permanent ? 301 : 307, permanent ? "Moved Permanently" : "Temporary Redirect",
+                    responseHeaders, uint64_t(0));
       return true;
     }
   }

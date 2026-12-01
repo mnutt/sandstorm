@@ -55,7 +55,7 @@ export class ShellService {
         }
         this.grains.selectAccount(key);
         this.apps.selectAccount(key);
-        this.update({ fixture: session.fixture, account: session.account?.name ?? null, accountKey:key, accountPictureUrl:session.account?.pictureUrl || '' });
+        this.update({ hasMainShell: session.hasMainShell === true, fixture: session.fixture, account: session.account?.name ?? null, accountKey:key, accountPictureUrl:session.account?.pictureUrl || '' });
       },
       status: (status, connectionError) => this.update({
         status, connectionError, entries: [], grains: [], grainsLimited: false, total: 0,

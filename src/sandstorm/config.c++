@@ -205,6 +205,10 @@ Config readConfig(const char *path, bool parseUids) {
       }
     } else if (key == "RUST_SHELL_BIND_IP") {
       config.rustShellBindIp = kj::mv(value);
+    } else if (key == "RUST_SHELL_ONLY") {
+      KJ_REQUIRE(value == "true" || value == "yes" || value == "false" || value == "no",
+          "invalid RUST_SHELL_ONLY", value);
+      config.rustShellOnly = value == "true" || value == "yes";
     } else if (key == "RUST_SHELL_PORT") {
       KJ_IF_MAYBE(p, parseUInt(value, 10)) {
         KJ_REQUIRE(*p > 0 && *p <= 65535, "invalid RUST_SHELL_PORT", value);
@@ -332,9 +336,11 @@ Config readConfig(const char *path, bool parseUids) {
         "SANDCATS_IP_ADDRESS requires SANDCATS_ADDRESS_MODE=explicit");
   }
 
-  KJ_IF_MAYBE(port, config.rustShellPort) {
+  if (config.usesRustShell()) {
     KJ_REQUIRE(config.httpsPort != nullptr && config.rootUrl.startsWith("https://"),
-        "RUST_SHELL_PORT requires HTTPS_PORT and an https BASE_URL");
+        "Rust shell requires HTTPS_PORT and an https BASE_URL");
+  }
+  KJ_IF_MAYBE(port, config.rustShellPort) {
     KJ_REQUIRE(*port != config.mongoPort && *port != config.smtpListenPort,
         "RUST_SHELL_PORT conflicts with another service");
     for (auto existing: config.ports) {
@@ -342,8 +348,8 @@ Config readConfig(const char *path, bool parseUids) {
     }
   }
   KJ_IF_MAYBE(port, config.rustShellDevPort) {
-    KJ_REQUIRE(config.rustShellPort != nullptr, "RUST_SHELL_DEV_PORT requires RUST_SHELL_PORT");
-    KJ_REQUIRE(*port != KJ_REQUIRE_NONNULL(config.rustShellPort) &&
+    KJ_REQUIRE(config.usesRustShell(), "RUST_SHELL_DEV_PORT requires the Rust shell");
+    KJ_REQUIRE(config.rustShellPort != *port &&
         *port != config.mongoPort && *port != config.smtpListenPort,
         "RUST_SHELL_DEV_PORT conflicts with another service");
     for (auto existing: config.ports) {
@@ -354,6 +360,7 @@ Config readConfig(const char *path, bool parseUids) {
 }
 
 kj::String rustShellOrigin(const Config& config) {
+  if (config.rustShellOnly) return kj::str(config.rootUrl);
   auto host = kj::str(config.rootUrl.asPtr().slice(8));
   KJ_IF_MAYBE(slash, host.findFirst('/')) { host = kj::str(host.slice(0, *slash)); }
   if (host.startsWith("[")) {
