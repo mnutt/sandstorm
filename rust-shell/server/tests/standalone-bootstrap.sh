@@ -17,7 +17,6 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-OVERRIDE_SANDSTORM_DEFAULT_DIR="$instance" REPORT=no "$project/install.sh" -d -u "$bundle" >/dev/null
 read -r http https mongo smtp < <(python3 - <<'PY'
 import socket
 sockets = [socket.socket() for _ in range(4)]
@@ -25,17 +24,15 @@ for s in sockets: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in sockets))
 PY
 )
+OVERRIDE_SANDSTORM_DEFAULT_DIR="$instance" REPORT=no MONGO_PORT="$mongo" \
+  "$project/install.sh" -d -u -p "$http" -r "$https" "$bundle" >/dev/null
+grep -Fxq RUST_SHELL_ONLY=yes "$instance/sandstorm.conf"
+grep -Fxq "BASE_URL=https://local.sandstorm.org:$https" "$instance/sandstorm.conf"
+grep -Fxq "WILDCARD_HOST=*.local.sandstorm.org:$https" "$instance/sandstorm.conf"
 cat >> "$instance/sandstorm.conf" <<CONF
-PORT=$http
-HTTPS_PORT=$https
-BASE_URL=https://local.sandstorm.io:$https
-WILDCARD_HOST=*.local.sandstorm.io:$https
-MONGO_PORT=$mongo
 SMTP_LISTEN_PORT=$smtp
-BIND_IP=127.0.0.1
 ALLOW_DEV_ACCOUNTS=no
 UPDATE_CHANNEL=none
-RUST_SHELL_ONLY=yes
 CONF
 for tool in node mongosh; do mv "$instance/latest/bin/$tool" "$instance/latest/bin/$tool.disabled"; done
 mv "$instance/latest/programs" "$work/meteor-programs"
@@ -43,7 +40,7 @@ start() {
   "$instance/sandstorm" start
   for ((i=0; i<240; i++)); do
     if curl -fsS --max-time 2 --unix-socket "$instance/var/sandstorm/socket/rust-shell-http" \
-        -H "Host: local.sandstorm.io:$https" http://localhost/auth/options > "$work/options" 2>/dev/null; then
+        -H "Host: local.sandstorm.org:$https" http://localhost/auth/options > "$work/options" 2>/dev/null; then
       python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin), dict)' < "$work/options"
       return
     fi
@@ -52,16 +49,16 @@ start() {
   return 1
 }
 start
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=local.sandstorm.io' \
-  -addext 'subjectAltName=DNS:local.sandstorm.io,DNS:*.local.sandstorm.io' \
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=local.sandstorm.org' \
+  -addext 'subjectAltName=DNS:local.sandstorm.org,DNS:*.local.sandstorm.org' \
   -keyout "$work/key.pem" -out "$work/fullchain.pem" 2>/dev/null
 (cd "$work" && "$instance/sandstorm" install-certificate fullchain.pem key.pem)
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/wrong.pem"
 if "$instance/sandstorm" install-certificate "$work/fullchain.pem" "$work/wrong.pem"; then exit 1; fi
-origin="https://local.sandstorm.io:$https"
+origin="https://local.sandstorm.org:$https"
 check_https() {
   curl --silent --show-error --fail --retry 10 --retry-all-errors --retry-delay 1 \
-    --noproxy '*' --resolve "local.sandstorm.io:$https:127.0.0.1" --cacert "$work/fullchain.pem" \
+    --noproxy '*' --resolve "local.sandstorm.org:$https:127.0.0.1" --cacert "$work/fullchain.pem" \
     "$origin/auth/options" >/dev/null
 }
 check_https
