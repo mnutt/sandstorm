@@ -1,4 +1,5 @@
 mod account_purge;
+mod admin_identity;
 mod admin_config;
 mod acme;
 mod application_error;

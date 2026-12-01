@@ -143,7 +143,7 @@ fn message(
     )
 }
 
-fn build_message(
+pub(crate) fn build_message(
     config: &MailSettings,
     to: &str,
     subject: &str,
@@ -191,7 +191,7 @@ fn transport(
     }
     Ok(builder.build())
 }
-async fn deliver(config: &MailSettings, message: Message) -> Result<(), Error> {
+pub(crate) async fn deliver(config: &MailSettings, message: Message) -> Result<(), Error> {
     transport(config, false)?
         .send(message)
         .await

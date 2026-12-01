@@ -51,7 +51,7 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
-    fn configuration(&self) -> Result<(&'static str, Document, Option<Document>), Error> {
+    pub(super) fn configuration(&self) -> Result<(&'static str, Document, Option<Document>), Error> {
         let invalid = Error::Invalid("Complete the required provider fields.");
         let https = |s: &str| {
             reqwest::Url::parse(s).is_ok_and(|u| {
