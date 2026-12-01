@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { presentation } from './lib/shell-configuration';
   import Avatar from './components/ui/Avatar.svelte';
   import { Popover } from 'bits-ui';
   import Button from './components/ui/Button.svelte';
@@ -31,6 +32,7 @@
         <div {...props} class="account-menu" aria-label="Account controls">
           <div class="identity"><Avatar name={model.account || ''} src={model.accountPictureUrl} size={28} /><strong>{model.account ? `Connected as ${model.account}` : label}</strong></div>
           <a href="/account" onclick={event => { navigating = isPlainNavigation(event); navigate(event, '/account'); open = false; }}>Account</a>
+          {#if $presentation.status==='ready' && !$presentation.whitelabelHideSendFeedback}<a href="https://github.com/sandstorm-io/sandstorm/issues" target="_blank" rel="noreferrer">Send feedback</a>{/if}
           {#if model.account}
             <a href="/login" onclick={rememberRoute}>Switch account</a>
             <Button variant="secondary" onclick={() => { open = false; disconnect(); }}>Disconnect</Button>

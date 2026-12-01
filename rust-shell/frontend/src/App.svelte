@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { presentation } from './lib/shell-configuration';
   import { readTabs, saveTabs } from './lib/workspace-storage';
+  import MaintenanceBanner from './components/configuration/MaintenanceBanner.svelte';
   import Users from './Users.svelte';
   import InviteUsers from './InviteUsers.svelte';
   import Invitation from './Invitation.svelte';
@@ -32,6 +34,14 @@
   let toolbarTarget = $state<HTMLDivElement>();
   let headerHeight = $state(44);
   let focusVersion = 0;
+  let presentationAccount: string | null | undefined;
+  $effect(() => {
+    const account = model.accountKey;
+    if (presentationAccount !== undefined && presentationAccount !== account) {
+      window.dispatchEvent(new Event('sandstorm-presentation-viewer-changed'));
+    }
+    presentationAccount = account;
+  });
   let sharedAccount = $state<string>();
   let sharedTabs = $state<{webkey:string;path:string;title:string;iconSrc:string}[]>([]);
   $effect(() => {
@@ -85,6 +95,8 @@
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
   const pageTitle = $derived(model.activeGrain?.title || ({'oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', shared:'Shared grain', missing:'Page not found'}[route.page]));
   $effect(() => { route; navigation.sync(model); });
+  const bannerApp = $derived(model.grains.find(grain => grain.key===model.activeGrain?.grainId)?.appTitle || '');
+  const homeLabel = $derived($presentation.whitelabelUseServerTitleForHomeText && $presentation.serverTitle || 'Sandstorm');
   const navigate = (path: string) => navigation.navigate(path);
   onMount(() => {
     const observer = new ResizeObserver(() => { headerHeight = header.getBoundingClientRect().height; });
@@ -103,14 +115,15 @@
 </script>
 
 <svelte:window onpopstate={() => navigation.navigate(location.pathname + location.search + location.hash, true)} />
-<svelte:head><title>{pageTitle} · Sandstorm</title><meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." /></svelte:head>
+<svelte:head><title>{pageTitle} · {$presentation.serverTitle || 'Sandstorm'}</title><meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." /></svelte:head>
 
 <div class="shell" style:--ss-header-height={`${headerHeight}px`}>
 <header bind:this={header} class:has-grain={!!model.activeGrain}>
   <div class="brand-group">
-    <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>Sandstorm</span></a>
+    <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>{homeLabel}</span></a>
   </div>
   <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || route.page === 'grains' || route.page === 'trash' || route.page === 'install'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
+  <MaintenanceBanner appName={bannerApp} />
   <div class="topbar-actions">
     <a class="notifications" href="/notifications" aria-label="Notifications" title="Notifications" aria-current={view === 'notifications' ? 'page' : undefined}
       onclick={event => navigation.link(event, '/notifications')}>
@@ -177,7 +190,7 @@
     <Panel><h2>Page not found</h2><Button onclick={() => navigate('/grains')}>Go to grains</Button></Panel>
   {:else if route.page === 'oauth-complete'}
     <OAuthComplete />
-  {:else if route.page === 'login'}
+  {:else if route.page === 'login' || (model.status === 'signed-out' && route.page==='notifications' && location.pathname==='/' && $presentation.splashUrl)}
     <SignIn />
   {:else if route.page === 'users'}
     {#key [model.accountKey, route.id].join(':')}<Users id={route.id} settings={service.accountSettings} ready={model.status === 'ready' && !model.fixture} signedOut={model.status === 'signed-out'} link={(event,path)=>navigation.link(event,path)} />{/key}
@@ -241,9 +254,11 @@
     min-width: 0;
   }
 
-  .brand img { filter: brightness(0) invert(1); }
+  .brand span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .brand img {flex-shrink:0; filter: brightness(0) invert(1); }
 
   .brand {
+    min-width:0;
     display: flex;
     align-items: center;
     gap: var(--ss-space-2);
@@ -461,7 +476,7 @@
     aside { z-index: var(--ss-layer-chrome); }
     .shell-layout:not(.collapsed) aside { position: fixed; width: 13rem; bottom: 0; }
     header { padding: 0 var(--ss-space-2); }
-    .brand-group { flex-basis: auto; }
+    .brand-group { flex: 0 1 auto; max-width:40vw; }
     .brand { font-size: 1rem; }
     .route-content:not(.workspace) { padding: var(--ss-space-2); }
   }

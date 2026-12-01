@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { presentation } from './lib/shell-configuration';
+  import PolicyLinks from './components/configuration/PolicyLinks.svelte';
   import AccountCredentials from './AccountCredentials.svelte';
   import ProfilePicture from './ProfilePicture.svelte';
   import Button from './components/ui/Button.svelte';
@@ -12,6 +14,8 @@
   let handle = $state('');
   let pronoun = $state('neutral');
   let dirty = $state(false);
+  let acceptedPolicy = $state<string>();
+  const policy = $derived(JSON.stringify([model.accountKey,$presentation.termsUrl,$presentation.privacyUrl]));
   const profile = $derived(model.profile);
   const status = $derived(model.status);
   const fixture = $derived(model.fixture);
@@ -27,11 +31,20 @@
       pronoun = profile.value.pronoun;
     }
   });
+  const canSave = $derived($presentation.status !== 'loading' && !profile.saving && !!name.trim() &&
+    ($presentation.needsPolicyAgreement ? acceptedPolicy === policy : dirty));
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    if (!canSave) return;
     await service.saveProfile({ name, handle, pronoun });
     // Failed saves keep the draft visible; no automatic retries.
-    if (!profile.error) dirty = false;
+    if (!profile.error) {
+      dirty = false;
+      if ($presentation.needsPolicyAgreement) {
+        acceptedPolicy = undefined;
+        window.dispatchEvent(new Event('sandstorm-configuration-changed'));
+      }
+    }
   }
 </script>
 
@@ -51,18 +64,22 @@
       {#key model.accountKey}
         <ProfilePicture {profile} upload={image => service.uploadProfilePicture(image)} />
       {/key}
-      <form onsubmit={save} oninput={() => { dirty = true; }}>
+      <form onsubmit={save}>
         <label for="profile-name">Display name</label>
-        <TextInput id="profile-name" bind:value={name} required disabled={profile.saving} />
+        <TextInput id="profile-name" bind:value={name} oninput={()=>dirty=true} required disabled={profile.saving} />
         <label for="profile-handle">Handle</label>
-        <TextInput id="profile-handle" bind:value={handle} pattern="[a-z_][a-z0-9_]*" required disabled={profile.saving} aria-describedby="handle-help" />
+        <TextInput id="profile-handle" bind:value={handle} oninput={()=>dirty=true} pattern="[a-z_][a-z0-9_]*" required disabled={profile.saving} aria-describedby="handle-help" />
         <p id="handle-help">Start with a lowercase letter or underscore. Use lowercase letters, numbers, and underscores.</p>
         <label for="profile-pronoun">Pronouns</label>
-        <NativeSelect id="profile-pronoun" bind:value={pronoun} disabled={profile.saving}>
+        <NativeSelect id="profile-pronoun" bind:value={pronoun} onchange={()=>dirty=true} disabled={profile.saving}>
           <option value="male">He / him</option><option value="female">She / her</option>
           <option value="neutral">They / them</option><option value="robot">It / its</option>
         </NativeSelect>
-        <Button type="submit" disabled={profile.saving || !dirty || !name.trim()}>{profile.saving ? 'Saving profile…' : 'Save profile'}</Button>
+        {#if $presentation.needsPolicyAgreement}
+          <label><input type="checkbox" name="agreedToTerms" required checked={acceptedPolicy===policy}
+            onchange={event=>acceptedPolicy=event.currentTarget.checked ? policy : undefined} /> I agree to the <PolicyLinks />.</label>
+        {/if}
+        <Button type="submit" disabled={!canSave}>{profile.saving ? 'Saving profile…' : 'Save profile'}</Button>
       </form>
       {#if model.accountSettings.value?.canInvite}<p><a href="/admin/users" onclick={event => link(event, '/admin/users')}>Manage users</a> · <a href="/admin/users/invite" onclick={event => link(event, '/admin/users/invite')}>Invite users</a></p>{/if}
       {#key model.accountKey}<AccountCredentials accountKey={model.accountKey} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}

@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { presentation } from './lib/shell-configuration';
   import { authorizePopup, providerRequest, signInProviders, type SignInProviderName } from './lib/oauth';
   import { refreshLoginFlow, nativeLogin, type LoginOptions } from './lib/native-auth';
   import { onMount } from 'svelte';
+  import PolicyLinks from './components/configuration/PolicyLinks.svelte';
   import Panel from './components/ui/Panel.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
@@ -69,11 +71,17 @@
   }
 </script>
 <svelte:window onhashchange={consumeEmailLink} />
+<div class="login" class:splash={!!$presentation.splashUrl}>
+  {#if $presentation.splashUrl}
+    <iframe src={$presentation.splashUrl} sandbox="" title="Server welcome page" referrerpolicy="no-referrer"></iframe>
+  {/if}
+  <div class="dialog">
 <Panel aria-labelledby="sign-in-title">
-  <h2 id="sign-in-title">Sign in to Sandstorm</h2>
+  <img class="login-logo" src={$presentation.logoUrl || '/sandstorm-logo.svg'} alt={$presentation.logoUrl ? $presentation.serverTitle || 'Server logo' : ''} />
+  <h2 id="sign-in-title">Sign in to {$presentation.serverTitle || 'Sandstorm'}</h2>
   {#if !options && !error}<LoadingStatus label="Loading sign-in methods…" />{/if}
   {#each signInProviders as provider}
-    {#if options?.[provider.key]}<Button disabled={pending} onclick={() => oauth(provider.key)}>Sign in with {provider.label}</Button>{/if}
+    {#if options?.[provider.key]}<Button disabled={pending} onclick={() => oauth(provider.key)}>{provider.key==='saml' && $presentation.whitelabelCustomLoginProviderName ? 'Sign in '+$presentation.whitelabelCustomLoginProviderName : 'Sign in with '+provider.label}</Button>{/if}
   {/each}
   {#if options?.dev}
     <h3>Development accounts</h3>
@@ -92,14 +100,26 @@
       <h3>Directory account</h3>
       <label for="directory-username">Username</label><TextInput id="directory-username" bind:value={username} required autocomplete="username" disabled={pending} />
       <label for="directory-password">Password</label><TextInput id="directory-password" type="password" bind:value={password} required autocomplete="current-password" disabled={pending} />
-      <Button type="submit" disabled={pending}>Sign in with directory account</Button>
+      <Button type="submit" disabled={pending}>{$presentation.whitelabelCustomLoginProviderName ? 'Sign in '+$presentation.whitelabelCustomLoginProviderName : 'Sign in with directory account'}</Button>
     </form>
   {/if}
   {#if pending}<p role="status">Working…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if options?.hasMainShell}<p><a href="/auth/start">Use main shell sign-in</a> to reuse an existing session.</p>{/if}
+  <nav aria-label="Sign-in help">
+    {#if $presentation.status==='ready' && !$presentation.whitelabelHideTroubleshooting}<a href="https://docs.sandstorm.org/en/latest/administering/faq/" target="_blank" rel="noreferrer">Troubleshooting</a>{/if}
+    {#if $presentation.status==='ready' && !$presentation.whiteLabelHideAbout}<a href="https://sandstorm.io/" target="_blank" rel="noreferrer">About Sandstorm</a>{/if}
+    <PolicyLinks />
+  </nav>
 </Panel>
+  </div>
+</div>
 <style>
+  .login.splash {position:relative; min-height:calc(100dvh - var(--ss-header-height) - 2rem); display:grid; place-items:center; padding:1rem}
+  .splash iframe {position:absolute; inset:0; width:100%; height:100%; border:0}
+  .splash .dialog {position:relative; width:min(28rem,100%); z-index:1}
+  .login-logo {display:block; max-width:min(18rem,100%); max-height:5rem; margin-bottom:.5rem}
+  nav {display:flex; gap:.65rem; flex-wrap:wrap; margin-top:1rem}
   h2 { font-size: var(--ss-text-title); }
   h3 { font-size: var(--ss-text-small); margin: .75rem 0 .25rem; }
   form { display:grid; gap:.5rem; max-width:28rem; margin-block:1rem; }

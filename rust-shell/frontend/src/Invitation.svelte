@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { presentation } from './lib/shell-configuration';
   import type { AccountService } from './lib/account';
   import { rememberRoute } from './lib/router';
   import { applicationErrorMessage } from './lib/results';
@@ -30,6 +31,7 @@
 <section>
   {#if invitationKey}
     <h2>Server invitation</h2>
+    {#if !accepted && $presentation.signupDialog}<p>{$presentation.signupDialog}</p>{/if}
     {#if accepted}<p role="status">Your account has access.</p><a href="/apps">Browse apps</a>
     {:else if signedIn}<p>Accept this invitation to install apps and create grains on this server.</p><Button onclick={submit} disabled={pending}>Accept invitation</Button>
     {:else}<a href="/login" onclick={rememberRoute}>Sign in to accept this invitation</a>{/if}

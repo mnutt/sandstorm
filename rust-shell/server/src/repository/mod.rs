@@ -57,6 +57,7 @@ mod activity;
 mod installations;
 mod invitations;
 mod admin_users;
+mod admin_config;
 mod suspension;
 mod account_purge;
 pub(crate) use admin_users::ManagedUser;
