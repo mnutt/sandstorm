@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Invitation from './Invitation.svelte';
   import AccountCredentials from './AccountCredentials.svelte';
   import ProfilePicture from './ProfilePicture.svelte';
   import Button from './components/ui/Button.svelte';
@@ -8,7 +7,7 @@
   import Panel from './components/ui/Panel.svelte';
   import { rememberRoute } from './lib/router';
   import type { ShellService, ShellState } from './lib/shell';
-  let { model, service }: { model: ShellState; service: ShellService } = $props();
+  let { model, service, link }: { model: ShellState; service: ShellService; link:(event:MouseEvent,path:string)=>void } = $props();
   let name = $state('');
   let handle = $state('');
   let pronoun = $state('neutral');
@@ -65,7 +64,7 @@
         </NativeSelect>
         <Button type="submit" disabled={profile.saving || !dirty || !name.trim()}>{profile.saving ? 'Saving profile…' : 'Save profile'}</Button>
       </form>
-      {#if model.accountSettings.value?.canInvite}{#key model.accountKey}<Invitation settings={service.accountSettings} />{/key}{/if}
+      {#if model.accountSettings.value?.canInvite}<p><a href="/admin/users/invite" onclick={event => link(event, '/admin/users/invite')}>Invite users</a></p>{/if}
       {#key model.accountKey}<AccountCredentials accountKey={model.accountKey} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
     {/if}
   {/if}

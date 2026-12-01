@@ -13,6 +13,25 @@ use mongodb::{
 };
 
 impl Repository {
+    pub(super) async fn mail_settings(
+        &self,
+        tx: &mut mongodb::ClientSession,
+    ) -> Result<MailSettings, Error> {
+        let settings = self.db.collection::<Document>("settings");
+        let smtp = settings
+            .find_one(doc! {"_id":"smtpConfig"})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("email.smtp_settings"))?
+            .unwrap_or_default();
+        let title = settings
+            .find_one(doc! {"_id":"serverTitle"})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("email.server_title"))?
+            .unwrap_or_default();
+        smtp_settings(smtp, string(&title, "value"))
+    }
     pub async fn charge_grain_mail(&self, owner: &str) -> Result<MailSettings, Error> {
         let smtp = self
             .find("settings", doc! {"_id":"smtpConfig"})
@@ -96,19 +115,7 @@ impl Repository {
         {
             return Err(Error::Invalid("Email login is disabled."));
         }
-        let smtp = settings
-            .find_one(doc! {"_id":"smtpConfig"})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("email.smtp_settings"))?
-            .unwrap_or_default();
-        let title = settings
-            .find_one(doc! {"_id":"serverTitle"})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("email.server_title"))?
-            .unwrap_or_default();
-        let mail = smtp_settings(smtp, string(&title, "value"))?;
+        let mail = self.mail_settings(tx).await?;
         let users = self.db.collection::<Document>("users");
         let existing = users
             .find_one(doc! {"services.email.email":email})
