@@ -1,5 +1,6 @@
+use super::dns::Dns;
 use super::{builder, failed, https_url, jwk};
-use crate::{repository::Repository, sandcats::ManagedDns};
+use crate::repository::Repository;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use instant_acme::{
     AuthorizationStatus, ChallengeType, Identifier, NewOrder, Order, OrderStatus, RetryPolicy,
@@ -67,7 +68,7 @@ fn names(base: &str, wildcard: &str) -> capnp::Result<Vec<String>> {
     Ok(names)
 }
 
-async fn authorize(order: &mut Order, dns: &ManagedDns, names: &[String]) -> capnp::Result<()> {
+async fn authorize(order: &mut Order, dns: &mut Dns, names: &[String]) -> capnp::Result<()> {
     // Challenge handles borrow their authorization until they are dropped. Re-open the
     // cached authorization by URL for polling after notifying the CA.
     loop {
@@ -237,17 +238,14 @@ async fn issue(repo: &Repository, old: &crate::repository::TlsKeys) -> capnp::Re
         &base,
         &std::env::var("RUST_SHELL_WILDCARD_HOST").map_err(|_| failed("Missing WILDCARD_HOST"))?,
     )?;
-    let domain = std::env::var("RUST_SHELL_SANDCATS_DOMAIN")
-        .map_err(|_| failed("No managed DNS provider configured"))?;
-    let dns = ManagedDns::load(&base, &domain)
-        .map_err(|_| failed("Could not load managed DNS credentials"))?;
+    let mut dns = Dns::load(repo, &base).await?;
     let ids: Vec<_> = names.iter().cloned().map(Identifier::Dns).collect();
     let mut order = account(saved)
         .await?
         .new_order(&NewOrder::new(&ids))
         .await
         .map_err(|_| failed("Could not create ACME certificate order"))?;
-    authorize(&mut order, &dns, &names).await?;
+    authorize(&mut order, &mut dns, &names).await?;
     let subjects = names.clone();
     let (csr, key) = tokio::task::spawn_blocking(move || csr(subjects))
         .await

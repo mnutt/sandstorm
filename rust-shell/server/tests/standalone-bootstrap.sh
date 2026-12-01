@@ -50,6 +50,10 @@ start() {
   return 1
 }
 start
+# The local CLI validates the provider via the Rust capability, even without npm.
+"$instance/sandstorm" configure-acme-challenge cloudflare '{"token":"fixture-only"}'
+if "$instance/sandstorm" configure-acme-challenge arbitrary '{}'; then exit 1; fi
+if "$instance/sandstorm" configure-acme-challenge cloudflare '{}'; then exit 1; fi
 test -s "$instance/var/mongo/passwd"
 test ! -e "$instance/var/mongo/passwd.pending"
 # The real FUSE mount requires host root. Run the same unprivileged database command

@@ -507,8 +507,8 @@ public:
               return kj::MainBuilder(context, VERSION,
                       "Configures Sandstorm with information about your DNS provider to be "
                       "used to pass ACME challenges in order to issue TLS certificates. "
-                      "The npm module `acme-dns-01-<module>` shall be used to pass challenges, "
-                      "with <json> (a JSON string) parsed and passed to the module's constructor. "
+                      "Select a bundled DNS provider by name, "
+                      "with <json> containing its provider-specific configuration. "
                       "Only certain modules are supported; see the documentation for info. "
                       "This command is not necessary for sandcats.io users.")
                   .expectArg("<module>", KJ_BIND_METHOD(*this, setAcmeChallengeModule))
@@ -1250,6 +1250,11 @@ public:
 
   kj::StringPtr acmeChallengeModule;
   kj::MainBuilder::Validity setAcmeChallengeModule(kj::StringPtr module) {
+    changeToInstallDir();
+    if (readConfig().rustShellOnly) {
+      acmeChallengeModule = module;
+      return true;  // Validated by the native shell-cli capability.
+    }
     auto path = kj::str(getInstallDir(), "/programs/server/npm/node_modules/acme-dns-01-", module);
     if (access(path.cStr(), F_OK) < 0) {
       return kj::str("unknown module: ", module);

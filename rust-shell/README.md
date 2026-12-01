@@ -223,8 +223,19 @@ account record. For a managed hostname, `sandstorm renew-certificate` places a
 DNS-01 order for the wildcard and primary hostname, then rotates the gateway key
 after checking the returned certificate. Rust watches the certificate in Mongo and
 renews two-thirds of the way through its validity period, using the last 90 days
-for longer-lived certificates. Other DNS challenge providers still require the
-dual-shell configuration.
+for longer-lived certificates. For other domains, configure the DNS provider
+through the local CLI, for example `sandstorm configure-acme-challenge cloudflare
+'{"token":"…"}'`. This command stores provider credentials in the installation's
+private settings. Supply a token with DNS edit and zone read access. Standalone
+renewal supports the bundled Cloudflare, deSEC, DigitalOcean, DNSimple, DuckDNS,
+Gandi LiveDNS, Google Cloud DNS, GoDaddy, Namecheap, Name.com, PowerDNS, Route 53
+and Vultr providers. The provider names and JSON option keys match the legacy CLI.
+Route 53 takes `accessKeyId` and `secretAccessKey`, plus optional `region`,
+`sessionToken` and `hostedZoneId`. Gandi requires a personal access token.
+PowerDNS takes an HTTPS server URL ending in `/api/v1/servers/<server>`.
+DuckDNS accepts a custom HTTPS endpoint. Other hosted providers use their
+official API endpoints. A renewal waits for the challenge TXT value to become
+visible through the installation's DNS resolver before notifying the CA.
 
 **TLS terminates in Sandstorm's gateway.** Both HTTPS listeners share the existing
 `GatewayTlsManager`, including its live certificate-update subscription. In

@@ -1,4 +1,6 @@
 //! Certificate administration through the existing local shell-cli capability.
+mod dns;
+mod dns_http;
 mod renewal;
 use crate::{repository::Repository, sandstorm_capnp::backend_capnp::shell_cli};
 use axum::{
@@ -75,6 +77,22 @@ fn https_url(value: &str) -> bool {
 }
 
 impl shell_cli::Server for Cli {
+    async fn set_acme_challenge(
+        self: Rc<Self>,
+        params: shell_cli::SetAcmeChallengeParams,
+        _: shell_cli::SetAcmeChallengeResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let name = p.get_module()?.to_str()?.to_owned();
+        let options: serde_json::Value = serde_json::from_str(p.get_options()?.to_str()?)
+            .map_err(|_| failed("Invalid JSON for DNS provider options"))?;
+        dns::configured_provider(name.clone(), options.clone()).await?;
+        self.0
+            .store_acme_challenge(&name, &options)
+            .await
+            .map_err(|_| failed("Could not save DNS provider configuration"))
+    }
+
     async fn renew_certificate_now(
         self: Rc<Self>,
         _: shell_cli::RenewCertificateNowParams,
