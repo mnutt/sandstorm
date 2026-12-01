@@ -358,97 +358,8 @@ impl Repository {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_replica::fixture;
     use super::*;
-    use std::{
-        net::TcpListener,
-        process::{Child, Command, Stdio},
-        time::Duration,
-    };
-
-    struct Fixture(Child);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    // Own a fresh replica set. Never accept a connection string to an existing installation.
-    async fn fixture() -> (tempfile::TempDir, Fixture, std::sync::Arc<Repository>) {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let process = Fixture(
-            Command::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../build/dev/bundle/bin/mongod7"
-            ))
-            .args([
-                "--replSet",
-                "purge",
-                "--bind_ip",
-                "127.0.0.1",
-                "--nounixsocket",
-                "--port",
-                &port.to_string(),
-                "--dbpath",
-            ])
-            .arg(dir.path())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        );
-        let host = format!("127.0.0.1:{port}");
-        let client = mongodb::Client::with_uri_str(format!(
-            "mongodb://{host}/?directConnection=true&serverSelectionTimeoutMS=1000"
-        ))
-        .await
-        .unwrap();
-        let admin = client.database("admin");
-        tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                if let Ok(status) = admin.run_command(doc! {"serverStatus":1}).await {
-                    assert_eq!(
-                        status.get("pid").and_then(|v| {
-                            mongodb::bson::deserialize_from_bson::<u32>(v.clone()).ok()
-                        }),
-                        Some(process.0.id())
-                    );
-                    break;
-                }
-            }
-            admin
-                .run_command(
-                    doc! {"replSetInitiate":{"_id":"purge","members":[{"_id":0,"host":&host}]}},
-                )
-                .await
-                .unwrap();
-            while !admin
-                .run_command(doc! {"hello":1})
-                .await
-                .unwrap()
-                .get_bool("isWritablePrimary")
-                .unwrap_or(false)
-            {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let repo = Repository::connect(
-            &format!("mongodb://{host}/fixture?replicaSet=purge"),
-            "https://example.org",
-            "*.example.org",
-            false,
-            false,
-        )
-        .await
-        .unwrap();
-        (dir, process, repo)
-    }
-
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]
     async fn scheduling_projects_deadline_and_claim_blocks_cancellation() {
@@ -465,16 +376,18 @@ mod tests {
             ])
             .await
             .unwrap();
-        repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {
-            "_id":super::super::hash(&cookie),"accountId":"operator","loginHash":"login",
-            "expires":now.timestamp_millis()+3600000
-        }).await.unwrap();
+        repo.db
+            .collection::<Document>("rustShellLinkedSessions")
+            .insert_one(doc! {
+                "_id":super::super::hash(&cookie),"accountId":"operator","loginHash":"login",
+                "expires":now.timestamp_millis()+3600000
+            })
+            .await
+            .unwrap();
         let requirement = doc! {"requirements":[{"userIsAdmin":"subject"}]};
         assert!(repo.network_deadline(&requirement).await.is_ok());
-        let schedule =
-            || repo.change_user_state(&cookie, "subject", Activate, ScheduleDeletion);
-        let cancel =
-            || repo.change_user_state(&cookie, "subject", ScheduleDeletion, Activate);
+        let schedule = || repo.change_user_state(&cookie, "subject", Activate, ScheduleDeletion);
+        let cancel = || repo.change_user_state(&cookie, "subject", ScheduleDeletion, Activate);
         let (row, _) = schedule().await.unwrap();
         assert!(row.suspended && row.deletion_pending && !row.purging);
         assert_eq!(row.suspension_initiator, "operator");
@@ -498,12 +411,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repo.claim_due_accounts().await.unwrap(), ["subject"]);
-        assert!(
-            repo.read_user(&cookie, "subject")
-                .await
-                .unwrap()
-                .purging
-        );
+        assert!(repo.read_user(&cookie, "subject").await.unwrap().purging);
         assert!(cancel().await.is_err());
     }
 

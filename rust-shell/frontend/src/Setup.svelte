@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ServerLog from './admin/ServerLog.svelte';
   import { onMount } from 'svelte';
   import Button from './components/ui/Button.svelte';
   import Panel from './components/ui/Panel.svelte';
@@ -23,6 +24,7 @@
   let token = $state('');
   let provider = $state('github');
   let busy = $state(true);
+  let showLog = $state(false);
   let message = $state('');
   let problem = $state('');
   let enabled = $derived(Object.entries(setup?.providers || {}).filter(([,on])=>on).map(([key])=>methods[key]?.label || (key==='dev'?'Development accounts':key)));
@@ -98,6 +100,10 @@
       </form>{/key}
     </Panel>
   {:else if busy}<LoadingStatus label="Loading setup…" />{/if}
+  <details bind:open={showLog}>
+    <summary>Setup diagnostics</summary>
+    {#if showLog}<ServerLog {token}/>{/if}
+  </details>
 </main>
 <style>
   main {max-width:38rem;margin:2rem auto;padding:0 1rem;display:grid;gap:1rem}

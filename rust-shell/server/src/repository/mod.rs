@@ -57,9 +57,12 @@ mod activity;
 mod installations;
 mod invitations;
 mod admin_users;
+mod admin_monitor;
 mod admin_certs;
 mod admin_identity;
 mod admin_config;
+#[cfg(test)]
+mod test_replica;
 mod suspension;
 mod account_purge;
 pub(crate) use admin_users::ManagedUser;

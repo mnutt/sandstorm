@@ -416,7 +416,26 @@ interface AdminCertificates {
   renew @7 () -> (result :Result(Empty));
 }
 
+interface AdminMonitoring {
+  struct Counts { users @0 :Float64; grains @1 :Float64; }
+  struct Status { active @0 :Counts; wildcardUrl @1 :Text; }
+  struct Usage { reporting @0 :Reporting; recent @1 :Counts; today @2 :Counts; statsToken @3 :Text; }
+  enum Reporting { undecided @0; enabled @1; disabled @2; }
+  struct Sample { id @0 :Text; timestamp @1 :Text; periods @2 :List(Counts); }
+  struct History { samples @0 :List(Sample); hasMore @1 :Bool; }
+  struct AppCounts { owners @0 :Float64; sharedUsers @1 :Float64; grains @2 :Float64; }
+  struct App { id @0 :Text; title @1 :Text; periods @2 :List(AppCounts); }
+  struct Apps { rows @0 :List(App); }
+  status @0 () -> (result :Result(Status));
+  usage @1 () -> (result :Result(Usage));
+  history @2 (beforeId :Text) -> (result :Result(History));
+  apps @3 (sampleId :Text) -> (result :Result(Apps));
+  setReporting @4 (enabled :Bool) -> (result :Result(Empty));
+  rotateStatsToken @5 () -> (result :Result(Empty));
+}
+
 interface Account {
+  adminMonitoring @25 () -> (service :AdminMonitoring);
   adminCertificates @24 () -> (service :AdminCertificates);
   adminIdentity @23 () -> (service :AdminIdentity);
   adminConfiguration @22 () -> (service :AdminConfiguration);
