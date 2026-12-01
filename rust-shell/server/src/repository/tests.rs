@@ -1,5 +1,8 @@
 //! Exercises the adapter against a disposable replica set. Never accepts a URI
 //! for an existing database: the test owns both the process and all its data.
+#[path = "admin_appsnet_mongo.rs"]
+mod admin_appsnet_mongo;
+
 use super::*;
 use mongodb::bson::{Bson, DateTime};
 use std::{
@@ -272,6 +275,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     })
     .await
     .unwrap();
+    Box::pin(admin_appsnet_mongo::exercise(port)).await;
     exercise_standalone_schema(port).await;
     let repo = Repository::connect(
         &format!("mongodb://127.0.0.1:{port}/meteor?replicaSet=test"),
