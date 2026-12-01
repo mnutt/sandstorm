@@ -1,4 +1,5 @@
 mod account_purge;
+mod admin_monitor;
 mod admin_certs;
 mod admin_identity;
 mod admin_config;
@@ -347,21 +348,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sockets,
     };
     let fixture = state.auth.is_fixture();
-    let static_origin = match std::env::var("RUST_SHELL_WILDCARD_HOST") {
-        Ok(host) if !host.is_empty() => {
-            let url = reqwest::Url::parse(&format!(
-                "{}://{}",
-                reqwest::Url::parse(&main_url)?.scheme(),
-                host.replace('*', "static")
-            ))?;
-            url.origin().ascii_serialization()
+    let wildcard = std::env::var("RUST_SHELL_WILDCARD_HOST").unwrap_or_default();
+    let main = reqwest::Url::parse(&main_url)?;
+    let wildcard_origin = |id: &str| -> Result<String, Box<dyn std::error::Error>> {
+        if wildcard.is_empty() {
+            return Ok(String::new());
         }
-        _ => String::new(),
+        let url = reqwest::Url::parse(&format!("{}://{}", main.scheme(), wildcard.replace('*', id)))?;
+        Ok(url.origin().ascii_serialization())
     };
-    // Package uploads are same-origin. Keep the configured static host for picture flows.
+    let static_origin = wildcard_origin("static")?;
     let shell_policy = HeaderValue::from_str(&format!(
-        "default-src 'self'; img-src 'self' data: https:; connect-src 'self' {}; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'none'",
-        static_origin
+        "default-src 'self'; img-src 'self' data: https:; connect-src 'self' {} {}; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'none'",
+        static_origin, wildcard_origin("selftest-monitor")?
     ))?;
     let dev_port = std::env::var("RUST_SHELL_DEV_PORT")
         .ok()
@@ -421,6 +420,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route_service("/offer-template.js", ServeFile::new(assets.join("offer-template.js")))
         .route("/healthz", get(move || async move { if fixture { "rust-shell fixture spike\n" } else { "rust-shell authenticated\n" } }))
         .merge(setup::routes(&state))
+        .merge(admin_monitor::routes(&state))
         .route("/api/shell-configuration", get(admin_config::public_configuration))
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
@@ -519,6 +519,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some((repo, backend)) = file_cleanup {
                 if standalone_admin {
+                    tokio::task::spawn_local(admin_monitor::run(repo.clone()));
                     tokio::task::spawn_local(account_purge::run(repo.clone(), backend.clone()));
                 }
                 tokio::task::spawn_local(cleanup::run(repo, backend, file_jobs));
