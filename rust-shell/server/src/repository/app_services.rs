@@ -158,6 +158,19 @@ impl Repository {
         if let Some(grain) = wake_provider {
             self.active_callback_grain(&mut tx, grain).await?;
         }
+        if let Some(key) = super::presentation::at(token, "frontendRef.notificationHandle") {
+            let key = key.as_str().ok_or(Error::GrainUnavailable)?;
+            let notice = self
+                .db
+                .collection::<Document>("notifications")
+                .update_one(doc! {"_id":key}, doc! {"$inc":{"handleDropRevision":1}})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("context.save_notification"))?;
+            if notice.matched_count == 0 {
+                return Err(Error::GrainUnavailable);
+            }
+        }
         self.check_grant_conditions(&mut tx, token).await?;
         self.db
             .collection::<Document>("apiTokens")

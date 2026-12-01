@@ -16,6 +16,20 @@ pub struct StorageFailure {
     pub kind: StorageFailureKind,
     source: Arc<DriverError>,
 }
+impl StorageFailure {
+    pub(super) fn is_retryable_cleanup(&self) -> bool {
+        use mongodb::error::ErrorKind;
+        self.kind != StorageFailureKind::Operation
+            || self.source.contains_label("RetryableWriteError")
+            || matches!(
+                self.source.kind.as_ref(),
+                ErrorKind::Io(_)
+                    | ErrorKind::ServerSelection { .. }
+                    | ErrorKind::ConnectionPoolCleared { .. }
+                    | ErrorKind::DnsResolve { .. }
+            )
+    }
+}
 impl std::fmt::Debug for StorageFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StorageFailure")

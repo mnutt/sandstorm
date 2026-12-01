@@ -2726,6 +2726,95 @@ async fn exercise_interrupted_handle_drop(repo: &Repository) {
         .await
         .unwrap()
         .is_none());
+
+    // An unsaved live handle releases an ongoing notice through the same durable queue.
+    let unsaved = WakeLock {
+        grain: "source".into(),
+        id: 8,
+        token: "unsaved-wake-token".into(),
+    };
+    let id = token_hash(&unsaved.token);
+    tokens
+        .insert_one(
+            doc! {"_id":&id,"grainId":&unsaved.grain,"owner":{"frontend":Bson::Null},
+            "objectId":{"wakeLockNotification":8}},
+        )
+        .await
+        .unwrap();
+    notices
+        .insert_one(doc! {"_id":"unsaved-notice","grainId":&unsaved.grain,"ongoing":&unsaved.token})
+        .await
+        .unwrap();
+    let admin = repo.db.client().database("admin");
+    // Lose a release attempt before the wake can be queued. No caller remains to retry it.
+    admin
+        .run_command(
+            doc! {"configureFailPoint":"failCommand","mode":{"times":1},"data":{
+                "failCommands":["findAndModify"],"errorCode":1,"errorLabels":["RetryableWriteError"]
+            }},
+        )
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        repo.release_unsaved_notification("unsaved-notice")
+            .await
+            .unwrap();
+    }
+    assert!(repo
+        .pending_wake_releases()
+        .await
+        .unwrap()
+        .contains(&unsaved));
+    assert_eq!(tokens.count_documents(doc! {"_id":id}).await.unwrap(), 0);
+    assert_eq!(
+        notices
+            .count_documents(doc! {"_id":"unsaved-notice"})
+            .await
+            .unwrap(),
+        0
+    );
+    repo.finish_wake_release(&unsaved).await.unwrap();
+
+    // The commit runs, but neither acknowledgement tells the live handle it succeeded.
+    let key = "uncertain-handle";
+    notices.insert_one(doc! {"_id":key}).await.unwrap();
+    let request = "uncertain-request";
+    tokens
+        .insert_one(
+            doc! {"_id":token_hash(request),"frontendRef":{"notificationHandle":key},
+            "owner":{"clientPowerboxRequest":{"sessionId":"requester"}}},
+        )
+        .await
+        .unwrap();
+    let token = doc! {"_id":token_hash("uncertain-save"),"frontendRef":{"notificationHandle":key},
+    "owner":{"grain":{"grainId":"holder"}}};
+    admin.run_command(doc! {"configureFailPoint":"failCommand","mode":"alwaysOn","data":{
+        "failCommands":["commitTransaction"],"writeConcernError":{"code":64,"errmsg":"uncertain acknowledgement"},
+        "errorLabels":["UnknownTransactionCommitResult"]
+    }}).await.unwrap();
+    let outcome = repo.insert_checked_grant(&token, None).await;
+    admin
+        .run_command(doc! {"configureFailPoint":"failCommand","mode":"off"})
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, Err(Error::Storage(e)) if e.kind == super::error::StorageFailureKind::CommitUnknown)
+    );
+    assert_eq!(
+        tokens
+            .count_documents(doc! {"_id":token_hash("uncertain-save")})
+            .await
+            .unwrap(),
+        1
+    );
+    repo.release_unsaved_notification(key).await.unwrap();
+    assert_eq!(notices.count_documents(doc! {"_id":key}).await.unwrap(), 1);
+    repo.drop_driver("holder", "uncertain-save").await.unwrap();
+    repo.discard_powerbox_grant("requester", request)
+        .await
+        .unwrap();
+    assert_eq!(notices.count_documents(doc! {"_id":key}).await.unwrap(), 0);
+    assert!(repo.insert_checked_grant(&token, None).await.is_err());
 }
 
 async fn exercise_notifications(repo: &Repository, session: &crate::session::Session) {
@@ -7516,7 +7605,7 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         tokens.count_documents(doc! {"_id":&child}).await.unwrap(),
         0
     );
-    // A direct handle needs the driver's unsaved-close behavior.
+    // A direct claim carries the notification ID until the first durable save.
     tokens
         .insert_one(
             doc! {"_id":&child, "owner":{"clientPowerboxRequest":{"sessionId":lease}},
@@ -7524,10 +7613,13 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(matches!(
-        Box::pin(claim()).await.unwrap(),
-        Claim::Platform { .. }
-    ));
+    let Claim::NotificationHandle(template) = Box::pin(claim()).await.unwrap() else {
+        panic!("expected native direct handle");
+    };
+    assert_eq!(
+        template,
+        doc! {"frontendRef":{"notificationHandle":"notice"}, "requirements":[&requirement]}
+    );
     repo.discard_powerbox_grant(lease, child_key).await.unwrap();
     // A directly issued Identity has no parent. Its durable copy still carries
     // the issuer's conditions, absolute expiration and the requester's condition.

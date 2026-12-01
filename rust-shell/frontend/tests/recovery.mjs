@@ -1418,6 +1418,48 @@ async function verifyClaimedNotificationHandle(directory, context, appOrigin, gr
   assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(notice)}})`), 0);
 }
 
+async function verifyDirectNotificationHandles(directory, context, appOrigin, grainId, sessionId, recipient) {
+  const post = (path, data = '') => context.request.post(appOrigin + path, {data, timeout:15000});
+  for (const action of ['release', 'save', 'failed-save']) {
+    const request = randomBytes(32).toString('base64url');
+    const requestId = createHash('sha256').update(request).digest('base64');
+    const notice = 'direct-' + requestId;
+    const dependency = 'condition-' + requestId;
+    const noticeCount = () => mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(notice)}})`);
+    await mongo(directory, `db.notifications.insertOne(${JSON.stringify({_id:notice, grainId, userId:recipient})});
+      db.apiTokens.insertMany(${JSON.stringify([
+        {_id:dependency, owner:{grain:{grainId}}, frontendRef:{identity:recipient}},
+        {_id:requestId, frontendRef:{notificationHandle:notice}, owner:{clientPowerboxRequest:{sessionId,grainId}},
+          requirements:[{tokenValid:dependency}]},
+      ])});`);
+    assert.ok((await post('/claim-handle', request)).ok());
+    let saved;
+    if (action === 'save') {
+      const response = await post('/save-held-handle');
+      assert.equal(response.status(), 200);
+      saved = await response.text();
+      // A second live claim of the same request has never been saved.
+      assert.ok((await post('/claim-handle', request)).ok());
+    } else if (action === 'failed-save') {
+      await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(dependency)}})`);
+      assert.ok(!(await post('/save-held-handle')).ok());
+    }
+    assert.equal(await noticeCount(), 1);
+    const revision = () => mongoValue(directory, `db.notifications.findOne({_id:${JSON.stringify(notice)}})?.handleDropRevision ?? 0`);
+    const before = await revision();
+    assert.ok((await post('/release-held-handle')).ok());
+    if (saved) {
+      await expect.poll(revision).toBeGreaterThan(before);
+      assert.equal(await noticeCount(), 1);
+      assert.ok((await post('/drop-grant', saved)).ok());
+    }
+    // The requester token is still present when the last durable reference goes away.
+    await expect.poll(noticeCount).toBe(0);
+    await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(requestId)}})`);
+    await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(dependency)}})`);
+  }
+}
+
 async function verifySessionMail(directory, context, appOrigin, grainId) {
   const saved = await mongoValue(directory, 'db.settings.findOne({_id:"smtpConfig"})');
   const grain = `db.grains.findOne({_id:${JSON.stringify(grainId)}})`;
@@ -1601,6 +1643,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await expect(dialog.getByRole('row').filter({hasText:'Carol’s link'})).toContainText('All permissions from sharer');
       await dialog.getByRole('button',{name:'Done'}).click();
       await verifyClaimedNotificationHandle(directory, context, appOrigin, grainId, recipient);
+      await verifyDirectNotificationHandles(directory, context, appOrigin, grainId, sessionId, recipient);
       await verifySessionMail(directory, context, appOrigin, grainId);
     } finally {
       process.kill(meteor,'SIGCONT');
