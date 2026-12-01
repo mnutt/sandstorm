@@ -1403,6 +1403,23 @@ async function recipientListOpen(directory, browser, grainId, alice) {
         return response.text();
       };
       const owner = await mongoValue(directory,`db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{'profile.name':1,primaryEmail:1})`);
+      const actor = JSON.stringify(recipient);
+      const gid = JSON.stringify(grainId);
+      const emptyThread = await context.request.post(appOrigin + '/empty-thread-event');
+      assert.ok(emptyThread.ok(), await emptyThread.text());
+      assert.equal(await mongoValue(directory, `db.activitySubscriptions.countDocuments({grainId:${gid},accountId:${actor}})`), 0);
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(grant)}},{$set:{"owner.user.seenAllActivity":true}});
+        db.activitySubscriptions.insertOne({grainId:${gid},accountId:${actor},threadPath:"messages",mute:true})`);
+      for (const response of await Promise.all([1,2].map(() => context.request.post(appOrigin + '/session-event')))) {
+        assert.ok(response.ok(), await response.text());
+      }
+      const notice = await mongoValue(directory, `db.notifications.findOne({grainId:${gid},userId:${JSON.stringify(owner._id)},initiatingAccount:${actor},threadPath:"messages"})`);
+      assert.equal(notice.count, 2);
+      assert.equal(await mongoValue(directory, `db.desktopNotifications.countDocuments({notificationId:${JSON.stringify(notice._id)},"appActivity.user.accountId":${actor}})`), 2);
+      assert.equal(await mongoValue(directory, `db.activitySubscriptions.countDocuments({grainId:${gid},accountId:${actor}})`), 2);
+      assert.equal(await mongoValue(directory, `db.activitySubscriptions.countDocuments({grainId:${gid},accountId:${actor},threadPath:"messages",mute:true})`), 1);
+      assert.equal(await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(grant)}}).owner.user.seenAllActivity`), true);
+      assert.equal(await mongoValue(directory, `db.notifications.countDocuments({grainId:${gid},userId:${actor},initiatingAccount:${actor}})`), 0);
       const credential = randomBytes(32).toString('hex');
       const address = 'owner@example.test';
       try {
@@ -1420,6 +1437,9 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       try {
         await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(recipient)}},{$set:{'profile.name':'Updated Bob'}})`);
         assert.equal((await appText('/identity-profile')).split('\n')[0],'Updated Bob');
+        const renamedEvent = await context.request.post(appOrigin + '/session-event');
+        assert.ok(renamedEvent.ok(), await renamedEvent.text());
+        assert.equal(await mongoValue(directory, `db.desktopNotifications.countDocuments({notificationId:${JSON.stringify(notice._id)},"appActivity.user.name":"Updated Bob"})`), 1);
       } finally {
         await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(recipient)}},{$set:{'profile.name':${JSON.stringify(visitorName)}}})`);
       }
@@ -1464,6 +1484,26 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       process.kill(meteor,'SIGCONT');
     }
     await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
+    // Bob's threaded native bell and his unthreaded Meteor bell must stay independent.
+    const legacy = await context.newPage();
+    try {
+      await legacy.goto(mainOrigin);
+      await legacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
+      await legacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
+      await legacy.waitForFunction(id => Meteor.userId() === id, recipient);
+      await legacy.goto(mainOrigin + '/grain/' + grainId);
+      const frame = legacy.frameLocator('iframe.grain-frame');
+      await expect(frame.getByRole('heading',{name:'Test App'})).toBeVisible();
+      const response = await frame.locator('body').evaluate(async () => (await doPost('/unthreaded-event', '')).status);
+      assert.ok(response >= 200 && response < 300);
+      const native = await context.request.post(appOrigin + '/unthreaded-event');
+      assert.ok(native.ok(), await native.text());
+      const counts = await mongoValue(directory, `db.notifications.find({grainId:${JSON.stringify(grainId)},
+        initiatingAccount:${JSON.stringify(recipient)},eventType:0,path:"messages/1"}).sort({threadPath:1}).toArray().map(n=>[n.threadPath || null,n.count])`);
+      assert.deepEqual(counts, [[null,2],['messages',3]]);
+    } finally {
+      await legacy.close();
+    }
     // getIdentityId unwraps a persistent identity through the platform core.
     const persisted = await context.request.get(appOrigin + '/identity-id');
     assert.equal(persisted.status(),200,persisted.ok() ? '' : await persisted.text());
@@ -1744,6 +1784,15 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
         assert.equal(anonymous.hashedToken, reshareId);
         assert.equal(anonymous.userId, undefined);
         assert.ok(anonymous.rustNativeExpiresAt);
+        const guestFrame = preview.locator('.shared-view:not([hidden]) iframe');
+        await expect(preview.frameLocator('.shared-view:not([hidden]) iframe').getByRole('heading',{name:'Test App'})).toBeVisible();
+        const guestOrigin = new URL(await guestFrame.getAttribute('src')).origin;
+        const guestEvent = await preview.request.post(guestOrigin + '/session-event');
+        assert.ok(guestEvent.ok(), await guestEvent.text());
+        const guestNotice = await mongoValue(directory, `db.notifications.findOne({grainId:${grain},userId:${owner},initiatorAnonymous:true})`);
+        assert.equal(guestNotice.initiatingAccount, undefined);
+        assert.equal(guestNotice.count, 1);
+        assert.deepEqual(await mongoValue(directory, `db.desktopNotifications.findOne({notificationId:${JSON.stringify(guestNotice._id)}}).appActivity.user`), {anonymous:true});
       } finally {
         await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([reshareId,reshareId + '-grant'])}}})`);
       }

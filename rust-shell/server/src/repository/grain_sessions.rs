@@ -752,10 +752,24 @@ impl Repository {
         width: usize,
     ) -> Result<(Vec<bool>, i64), Error> {
         let mut tx = self.gateway_snapshot().await?;
+        let (mask, until, _) = self
+            .gateway_permissions_in(&mut tx, id, launch, info, width)
+            .await?;
+        Ok((mask, until))
+    }
+
+    pub(super) async fn gateway_permissions_in(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        id: &str,
+        launch: &AppLaunch,
+        info: &Document,
+        width: usize,
+    ) -> Result<(Vec<bool>, i64, Option<super::sessions::Account>), Error> {
         if !self.grain_session_changes.borrow().ready {
             return Err(Error::Unavailable);
         }
-        let authority = self.session_authority(&mut tx, id).await?;
+        let authority = self.session_authority(tx, id).await?;
         let identity = authority.identity()?;
         let Authority {
             grain,
@@ -781,7 +795,7 @@ impl Repository {
                 }
             }
             Box::pin(self.effective_permissions(
-                &mut tx,
+                tx,
                 &launch.start.grain,
                 principal,
                 width,
@@ -792,7 +806,7 @@ impl Repository {
         if until <= DateTime::now().timestamp_millis() {
             return Err(Error::GrainUnavailable);
         }
-        Ok((mask, until))
+        Ok((mask, until, account))
     }
     pub async fn app_revoked(
         &self,

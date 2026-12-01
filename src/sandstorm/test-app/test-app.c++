@@ -365,6 +365,16 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
+    } else if (path == "session-event" || path == "unthreaded-event" || path == "empty-thread-event") {
+      auto req = sessionContext.activityRequest();
+      auto event = req.initEvent();
+      event.setType(path == "empty-thread-event" ? 3 : 0);
+      event.setPath("messages/1");
+      if (path != "unthreaded-event") {
+        event.initThread().setPath(path == "empty-thread-event" ? "" : "messages");
+      }
+      event.initNotification().initCaption().setDefaultText("Session message");
+      return req.send().then([context](auto) mutable { context.getResults().initNoContent(); });
     } else if (path == "background-event" || path == "background-mention" ||
                path == "unknown-event" || path == "obsolete-event") {
       auto req = api.backgroundActivityRequest();
@@ -842,15 +852,19 @@ public:
     edit.setName("edit");
     edit.initTitle().setDefaultText("Edit");
 
-    auto events = viewInfo.initEventTypes(3);
+    auto events = viewInfo.initEventTypes(4);
     events[0].setName("backgroundMessage");
     events[0].initVerbPhrase().setDefaultText("posted a message");
     events[0].setNotifySubscribers(true);
+    events[0].setAutoSubscribeToGrain(true);
+    events[0].setAutoSubscribeToThread(true);
     events[1].setName("backgroundMention");
     events[1].initVerbPhrase().setDefaultText("mentioned someone");
     events[1].initRequiredPermission().setExplicitList();
     events[1].setSuppressUnread(true);
     events[2].setObsolete(true);
+    events[3].setName("threadOnly");
+    events[3].setAutoSubscribeToThread(true);
 
     auto descriptor = viewInfo.initMatchRequests(1)[0];
     auto tag = descriptor.initTags(1)[0];

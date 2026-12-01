@@ -1,4 +1,4 @@
-//! Grain-originated activity has no acting account. Its subscribers, mentions and
+//! Grain and session activity share delivery. Subscribers, mentions and
 //! permission checks are evaluated together with publication in a Mongo transaction.
 use super::{
     presentation::{string, truth},
@@ -12,12 +12,20 @@ use mongodb::{
 };
 use std::collections::{BTreeMap, HashSet};
 
-pub(crate) struct BackgroundActivity {
+pub(crate) struct GrainActivity {
     kind: i32,
     path: String,
     thread: Option<String>,
     caption: Document,
     users: Vec<ActivityUser>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ActivitySession<'a> {
+    pub id: &'a str,
+    pub launch: &'a super::AppLaunch,
+    pub info: &'a Document,
+    pub mask: &'a [bool],
 }
 
 struct ActivityUser {
@@ -26,7 +34,7 @@ struct ActivityUser {
     can_view: bool,
 }
 
-impl BackgroundActivity {
+impl GrainActivity {
     pub(crate) fn read(event: activity_event::Reader<'_>) -> capnp::Result<Self> {
         let display = event.get_notification()?;
         let capnp::dynamic_value::Reader::Struct(caption) = display.get_caption()?.into() else {
@@ -93,12 +101,13 @@ impl Visibility {
 }
 
 impl Repository {
-    pub(crate) async fn record_background_activity(
+    pub(crate) async fn record_activity(
         &self,
         grain: &str,
-        event: &BackgroundActivity,
+        event: &GrainActivity,
+        session: Option<ActivitySession<'_>>,
     ) -> Result<(), Error> {
-        writes::retry_aborted(|| self.publish_background_activity(grain, event)).await
+        writes::retry_aborted(|| self.publish_activity(grain, event, session)).await
     }
 
     pub(crate) async fn activity_type_is_current(
@@ -142,10 +151,11 @@ impl Repository {
         Ok(Some((owner.into(), kind.clone())))
     }
 
-    async fn publish_background_activity(
+    async fn publish_activity(
         &self,
         grain: &str,
-        event: &BackgroundActivity,
+        event: &GrainActivity,
+        session: Option<ActivitySession<'_>>,
     ) -> Result<(), Error> {
         let mut tx = self
             .db
@@ -156,6 +166,24 @@ impl Repository {
         tx.start_transaction()
             .await
             .map_err(storage_error("activity.begin"))?;
+        let account = if let Some(session) = session {
+            let (mask, _, account) = self
+                .gateway_permissions_in(
+                    &mut tx,
+                    session.id,
+                    session.launch,
+                    session.info,
+                    session.mask.len(),
+                )
+                .await?;
+            if mask != session.mask || session.launch.start.grain != grain {
+                return Err(Error::GrainUnavailable);
+            }
+            account
+        } else {
+            None
+        };
+        let actor = account.as_ref().map(|a| a.account_id.as_str());
         let grains = self.db.collection::<Document>("grains");
         let Some((owner, kind)) = self.activity_type(grain, event.kind, Some(&mut tx)).await?
         else {
@@ -187,8 +215,43 @@ impl Repository {
             )
             .await?;
         }
+        if let Some(account) = actor {
+            // Grain-wide and thread subscriptions are distinct. An existing mute wins.
+            let grain_wide = truth(kind.get("autoSubscribeToGrain"));
+            let thread = event
+                .thread
+                .as_deref()
+                .filter(|path| !path.is_empty() && truth(kind.get("autoSubscribeToThread")));
+            let subscriptions = self.db.collection::<Document>("activitySubscriptions");
+            for path in [grain_wide.then_some(""), thread].into_iter().flatten() {
+                let mut filter = doc! {"grainId":grain, "accountId":account};
+                // Concurrent first subscriptions choose the same ID. A duplicate retries the transaction.
+                let key = serde_json::to_string(&(grain, account, path))
+                    .map_err(|_| Error::Unavailable)?;
+                filter.insert(
+                    "threadPath",
+                    if path.is_empty() {
+                        Bson::Document(doc! {"$exists":false})
+                    } else {
+                        path.into()
+                    },
+                );
+                subscriptions
+                    .update_one(
+                        filter,
+                        doc! {"$setOnInsert":{"_id":super::token_hash(&key)}},
+                    )
+                    .upsert(true)
+                    .session(&mut tx)
+                    .await
+                    .map_err(super::error::activity_upsert_error)?;
+            }
+        }
         let tokens = self.db.collection::<Document>("apiTokens");
-        let seen = doc! {"grainId":grain, "owner.user.seenAllActivity":true};
+        let mut seen = doc! {"grainId":grain, "owner.user.seenAllActivity":true};
+        if let Some(account) = actor {
+            seen.insert("owner.user.accountId", doc! {"$ne":account});
+        }
         if mark_unread && !matches!(visibility, Visibility::Everyone) {
             recipients.entry(owner.into()).or_default();
             for id in tokens
@@ -203,8 +266,22 @@ impl Repository {
             }
         }
         let mut readers = Vec::new();
-        let now = DateTime::now();
+        let delivery = ActivityDelivery {
+            event,
+            kind: &kind,
+            grain,
+            now: DateTime::now(),
+            user: match (session, account.as_ref()) {
+                (_, Some(account)) => Some(doc! {"accountId":&account.account_id,
+                "name":string(&account.user,"profile.name"),"avatarUrl":self.canonical_picture(&account.user,256)}),
+                (Some(_), None) => Some(doc! {"anonymous":true}),
+                _ => None,
+            },
+        };
         for (account, r) in recipients {
+            if Some(account.as_str()) == actor {
+                continue;
+            }
             if !r.notify && (!mark_unread || matches!(visibility, Visibility::Everyone)) {
                 continue;
             }
@@ -225,8 +302,7 @@ impl Repository {
                 Err(e) => return Err(e),
             }
             if r.notify && !r.muted {
-                self.deliver_activity(&mut tx, grain, event, &kind, &account, now)
-                    .await?;
+                self.deliver_activity(&mut tx, &delivery, &account).await?;
             }
             if mark_unread && !matches!(visibility, Visibility::Everyone) {
                 readers.push(account);
@@ -234,7 +310,7 @@ impl Repository {
         }
         if mark_unread {
             let all = matches!(visibility, Visibility::Everyone);
-            if all || readers.iter().any(|a| a == owner) {
+            if Some(owner) != actor && (all || readers.iter().any(|a| a == owner)) {
                 grains
                     .update_one(
                         doc! {"_id":grain,"ownerSeenAllActivity":true},
@@ -314,18 +390,32 @@ impl Repository {
     async fn deliver_activity(
         &self,
         tx: &mut ClientSession,
-        grain: &str,
-        event: &BackgroundActivity,
-        kind: &Document,
+        delivery: &ActivityDelivery<'_>,
         account: &str,
-        now: DateTime,
     ) -> Result<(), Error> {
+        let ActivityDelivery {
+            grain,
+            event,
+            kind,
+            now,
+            user,
+        } = delivery;
         let text = kind
             .get_document("verbPhrase")
             .cloned()
             .unwrap_or_else(|_| doc! {"defaultText":""});
-        let mut group = doc! {"userId":account,"grainId":grain,"path":&event.path,"eventType":event.kind,
+        let mut group = doc! {"userId":account,"grainId":*grain,"path":&event.path,"eventType":event.kind,
         "initiatingAccount":{"$exists":false},"initiatorAnonymous":{"$exists":false}};
+        let marker = if let Some(user) = user {
+            if let Ok(id) = user.get_str("accountId") {
+                group.insert("initiatingAccount", id);
+            } else {
+                group.insert("initiatorAnonymous", true);
+            }
+            "nativeSessionGroup"
+        } else {
+            "nativeBackgroundGroup"
+        };
         group.insert(
             "threadPath",
             event.thread.as_ref().map_or_else(
@@ -339,11 +429,11 @@ impl Repository {
             .find_one_and_update(
                 group,
                 doc! {
-                    "$inc":{"count":1},"$set":{"nativeBackgroundGroup":true,"isUnread":true,"timestamp":now,"text":&text},
+                    "$inc":{"count":1},"$set":{marker:true,"isUnread":true,"timestamp":now,"text":&text},
                     "$setOnInsert":{"_id":ObjectId::new().to_hex()}
                 },
             )
-            .sort(doc! {"nativeBackgroundGroup":-1,"_id":1})
+            .sort(doc! {marker:-1,"_id":1})
             .upsert(true)
             .return_document(mongodb::options::ReturnDocument::After)
             .projection(doc! {"_id":1})
@@ -351,10 +441,23 @@ impl Repository {
             .await
             .map_err(super::error::activity_upsert_error)?
             .ok_or(Error::Unavailable)?;
+        let mut activity =
+            doc! {"grainId":*grain,"path":&event.path,"body":&event.caption,"actionText":text};
+        if let Some(user) = user {
+            activity.insert("user", user);
+        }
         self.db.collection::<Document>("desktopNotifications").insert_one(doc!{
             "_id":ObjectId::new().to_hex(),"userId":account,"notificationId":string(&row,"_id"),"creationDate":now,
-            "appActivity":{"grainId":grain,"path":&event.path,"body":&event.caption,"actionText":text}
+            "appActivity":activity
         }).session(tx).await.map_err(storage_error("activity.desktop"))?;
         Ok(())
     }
+}
+
+struct ActivityDelivery<'a> {
+    event: &'a GrainActivity,
+    kind: &'a Document,
+    grain: &'a str,
+    now: DateTime,
+    user: Option<Document>,
 }
