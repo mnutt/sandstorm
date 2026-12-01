@@ -3,6 +3,7 @@ import { unwrap, applicationErrorMessage } from './results';
 import type { ShellConnection } from './connection';
 
 export interface AccountSettings {
+  canInvite?: boolean;
   emailEnabled: boolean;
   githubEnabled?: boolean;
   googleEnabled?: boolean;
@@ -22,6 +23,14 @@ export class AccountService {
   constructor(private connection: ShellConnection, private changed: (state: AccountState) => void) {}
   private update(patch: Partial<AccountState>) { this.state = {...this.state, ...patch}; this.changed(this.state); }
   reset() { ++this.generation; this.state = emptyAccount(); this.changed(this.state); }
+  async createInvitation() {
+    const response = await this.connection.run(this.connection.account.createInvitation().promise(), 'Create invitation', {signal:this.connection.signal});
+    return new URL(unwrap(response.result).url, location.origin).href;
+  }
+  async acceptInvitation(key: string) {
+    const response = await this.connection.run(this.connection.account.acceptInvitation(p => { p.key = key; }).promise(), 'Accept invitation', {signal:this.connection.signal});
+    unwrap(response.result);
+  }
   async call(operation: AccountOperation = 'state', input: Record<string, string | boolean> = {}, signal?:AbortSignal) {
     if (this.state.pending) return false;
     const generation = this.generation;
@@ -46,7 +55,7 @@ export class AccountService {
       const result = await this.connection.run(request.promise(), 'Account settings', {signal: signal ? AbortSignal.any([this.connection.signal,signal]) : this.connection.signal});
       if (generation !== this.generation) return false;
       const data = unwrap(result.result);
-      const value: AccountSettings = {emailEnabled:data.emailEnabled,githubEnabled:data.githubEnabled,googleEnabled:data.googleEnabled,oidcEnabled:data.oidcEnabled,samlEnabled:data.samlEnabled,
+      const value: AccountSettings = {canInvite:data.canInvite,emailEnabled:data.emailEnabled,githubEnabled:data.githubEnabled,googleEnabled:data.googleEnabled,oidcEnabled:data.oidcEnabled,samlEnabled:data.samlEnabled,
         emails:[...data.emails].map(item=>({email:item.email,verified:item.verified,primary:item.primary})),
         credentials:[...data.credentials].map(item=>({id:item.id,service:item.service,name:item.name,pictureUrl:item.pictureUrl,login:item.login})),
         authorization:data._hasAuthorization() ? {request:data.authorization.request,url:data.authorization.url,pending:data.authorization.pending} : undefined};

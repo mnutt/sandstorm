@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Invitation from './Invitation.svelte';
   import AccountCredentials from './AccountCredentials.svelte';
   import ProfilePicture from './ProfilePicture.svelte';
   import Button from './components/ui/Button.svelte';
@@ -64,6 +65,7 @@
         </NativeSelect>
         <Button type="submit" disabled={profile.saving || !dirty || !name.trim()}>{profile.saving ? 'Saving profile…' : 'Save profile'}</Button>
       </form>
+      {#if model.accountSettings.value?.canInvite}{#key model.accountKey}<Invitation settings={service.accountSettings} />{/key}{/if}
       {#key model.accountKey}<AccountCredentials accountKey={model.accountKey} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
     {/if}
   {/if}

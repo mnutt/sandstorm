@@ -261,8 +261,11 @@ struct AccountState {
   googleEnabled @5 :Bool;
   oidcEnabled @6 :Bool;
   samlEnabled @7 :Bool;
+  canInvite @8 :Bool;
 }
 interface Account {
+  createInvitation @15 () -> (result :Result(Url));
+  acceptInvitation @16 (key :Text) -> (result :Result(Empty));
   readProfile @9 () -> (result :Result(AccountProfile));
   updateProfile @10 (profile :ProfileEdit) -> (result :Result(AccountProfile));
   preparePictureUpload @11 () -> (result :Result(Url));

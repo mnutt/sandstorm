@@ -13,6 +13,21 @@ const browser = await chromium.launch({
   executablePath:process.env.CHROMIUM || '/usr/bin/chromium',
   args:['--no-sandbox', '--host-resolver-rules=MAP '+new URL(origin).hostname+' 127.0.0.1', '--ignore-certificate-errors-spki-list='+pin],
 });
+async function signIn(page, smtp, address) {
+  const before = smtp.messages.length;
+  await page.getByLabel('Email address').fill(address);
+  await page.getByRole('button', {name:'Send sign-in code'}).click();
+  const input = page.getByLabel('One-time code');
+  await expect(input).toBeVisible();
+  assert.equal(smtp.messages.length, before + 1);
+  const link = new URL(textBody(smtp.messages.at(-1).raw).match(/https:\/\/[^\s]+/)[0]);
+  const code = new URLSearchParams(link.hash.slice(1)).get('code');
+  assert.equal(link.origin, origin);
+  assert.match(code, /^[a-zA-Z0-9]{12}$/);
+  await input.fill(code);
+  await page.getByRole('button', {name:'Sign in', exact:true}).click();
+}
+
 try {
   const smtp = await smtpFixture({});
   try {
@@ -26,19 +41,28 @@ try {
     await page.getByLabel('Sender email address').fill('sandstorm@example.test');
     await page.getByRole('button', {name:'Enable Email sign-in'}).click();
     await page.getByRole('link', {name:'Sign in to Sandstorm'}).click();
-    await page.getByLabel('Email address').fill('operator@example.test');
-    await page.getByRole('button', {name:'Send sign-in code'}).click();
-    const input = page.getByLabel('One-time code');
-    await expect(input).toBeVisible();
-    assert.equal(smtp.messages.length, 1);
-    const link = new URL(textBody(smtp.messages[0].raw).match(/https:\/\/[^\s]+/)[0]);
-    const code = new URLSearchParams(link.hash.slice(1)).get('code');
-    assert.equal(link.origin, origin);
-    assert.match(code, /^[a-zA-Z0-9]{12}$/);
-    await input.fill(code);
-    await page.getByRole('button', {name:'Sign in', exact:true}).click();
+    await signIn(page, smtp, 'operator@example.test');
     await page.getByRole('button', {name:/Grant administrator access to/}).click();
     await expect(page).toHaveURL(origin+'/account');
     console.log('Verified fresh administrator setup using email sign-in without Meteor.');
+    await page.getByRole('button', {name:'Create invitation link'}).click();
+    const field = page.getByLabel('Invitation link');
+    await expect(field).toBeVisible();
+    const invitation = await field.inputValue();
+    for (const [address, accepted] of [['invitee@example.test', true], ['second@example.test', false]]) {
+      const guest = await browser.newPage();
+      await guest.goto(invitation);
+      await guest.getByRole('link', {name:'Sign in to accept this invitation'}).click();
+      await signIn(guest, smtp, address);
+      await expect(guest).toHaveURL(invitation);
+      await guest.getByRole('button', {name:'Accept invitation'}).click();
+      await expect(accepted ? guest.getByText('Your account has access.') : guest.getByRole('alert')).toHaveText(
+        accepted ? 'Your account has access.' : 'This invitation is invalid or has already been used.');
+      await guest.goto(origin+'/install');
+      if (accepted) await expect(guest.getByLabel('Upload an SPK')).toBeEnabled();
+      else await expect(guest.getByText(/Your account needs an invitation/)).toBeVisible();
+      await guest.close();
+    }
+    console.log('Verified administrator invitation creation, signed-out return, redemption and rejection of reuse.');
   } finally { await smtp.close(); }
 } finally { await browser.close(); }

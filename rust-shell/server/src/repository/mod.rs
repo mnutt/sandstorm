@@ -55,6 +55,7 @@ mod package_manifest;
 pub use package_install::PackageJob;
 mod activity;
 mod installations;
+mod invitations;
 mod lists;
 mod notification_details;
 mod notifications;

@@ -1657,6 +1657,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_oauth_login(&repo, &session, crate::oauth::Provider::Google).await;
     super::oidc_tests::exercise(&repo, &session).await;
     exercise_email_credentials(&repo, &session).await;
+    Box::pin(exercise_invitations(&repo)).await;
     exercise_account_settings(&repo, &session).await;
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
@@ -5772,6 +5773,75 @@ async fn exercise_app_maintenance(repo: &Repository) {
         .delete_one(doc! {"_id":"maintenance-user"})
         .await
         .unwrap();
+}
+
+async fn exercise_invitations(repo: &Repository) {
+    let users = repo.db.collection::<Document>("users");
+    let invitations = repo.db.collection::<Document>("signupKeys");
+    let sessions = repo.db.collection::<Document>("rustShellLinkedSessions");
+    let now = DateTime::now();
+    for name in ["invite-admin", "invite-first", "invite-second"] {
+        users
+            .insert_one(
+                doc! {"_id":name, "type":"account", "isAdmin":name == "invite-admin",
+                "loginCredentials":[{"id":format!("{name}-credential")}],
+                "services":{"resume":{"loginTokens":[{"hashedToken":name,"when":now}]}}},
+            )
+            .await
+            .unwrap();
+        sessions.insert_one(doc!{"_id":hash(name),"accountId":name,"loginHash":name,"expires":now.timestamp_millis()+3_600_000}).await.unwrap();
+    }
+    assert_eq!(
+        repo.create_invitation("invite-first").await.unwrap_err(),
+        Error::AdminRequired
+    );
+    let key = repo.create_invitation("invite-admin").await.unwrap();
+    let key = key.as_str();
+    invitations
+        .update_one(
+            doc! {"_id":key},
+            doc! {"$set":{"quota":0,"note":"team","email":"invite@example.test"}},
+        )
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(
+        repo.accept_invitation("invite-first", key),
+        repo.accept_invitation("invite-second", key)
+    );
+    assert_ne!(first.is_ok(), second.is_ok());
+    assert!(matches!(
+        first.as_ref().err().or(second.as_ref().err()),
+        Some(Error::Invalid(_))
+    ));
+    let (winner, other) = if first.is_ok() {
+        ("invite-first", "invite-second")
+    } else {
+        ("invite-second", "invite-first")
+    };
+    let user = users.find_one(doc! {"_id":winner}).await.unwrap().unwrap();
+    assert_eq!(user.get_str("signupKey").unwrap(), key);
+    assert_eq!(user.get_str("signupEmail").unwrap(), "invite@example.test");
+    assert_eq!(user.get_str("signupNote").unwrap(), "team");
+    assert_eq!(user.get_i32("quota").unwrap(), 0);
+    assert!(repo.accept_invitation(other, key).await.is_err());
+    let fresh = repo.create_invitation("invite-admin").await.unwrap();
+    let fresh = fresh.as_str();
+    repo.accept_invitation(winner, fresh).await.unwrap();
+    users
+        .update_one(
+            doc! {"_id":other},
+            doc! {"$set":{"expires":DateTime::from_millis(now.timestamp_millis()+60_000)}},
+        )
+        .await
+        .unwrap();
+    assert!(repo.accept_invitation(other, fresh).await.is_err());
+    assert!(!invitations
+        .find_one(doc! {"_id":fresh})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_bool("used")
+        .unwrap());
 }
 
 async fn exercise_account_settings(repo: &Repository, session: &crate::session::Session) {

@@ -248,6 +248,8 @@ pub struct InstallationState {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSettings {
+    #[serde(default)]
+    pub can_invite: bool,
     pub email_enabled: bool,
     pub github_enabled: bool,
     pub google_enabled: bool,

@@ -207,7 +207,12 @@ run `sandstorm admin-token` and open its link in the browser within 15 minutes.
 Begin setup to exchange the link for a 24-hour setup session. Configure a sign-in
 provider or use one already enabled, sign in, then confirm the displayed account
 to grant administrator access. The grant consumes the setup session. If the
-exchange is interrupted, generate a new link. The isolated `rust-only` recovery case
+exchange is interrupted, generate a new link.
+
+An administrator can open **Account → Invite a user** to create a single-use
+server invitation. Its recipient can sign in at the link and accept it to install
+apps and create grains. Existing non-billing signup links also work, including
+their quota and signup metadata. The isolated `rust-only` recovery case
 checks sign-in, grain access, and restart in this configuration. A registered
 standalone domain opens its published grain anonymously when guests are allowed.
 Visitors can sign in on the primary Sandstorm origin and explicitly share their
