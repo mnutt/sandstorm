@@ -68,55 +68,95 @@ fn names(base: &str, wildcard: &str) -> capnp::Result<Vec<String>> {
 }
 
 async fn authorize(order: &mut Order, dns: &ManagedDns, names: &[String]) -> capnp::Result<()> {
-    let mut published = Vec::new();
-    let result = async {
+    // Challenge handles borrow their authorization until they are dropped. Re-open the
+    // cached authorization by URL for polling after notifying the CA.
+    loop {
+        let mut current = None;
         let mut authorizations = order.authorizations();
         while let Some(response) = authorizations.next().await {
             let mut auth = response.map_err(|_| failed("Could not fetch ACME authorization"))?;
             if !names.contains(&auth.identifier().to_string()) {
                 return Err(failed("Unexpected challenge hostname"));
             }
-            if auth.status == AuthorizationStatus::Valid {
-                continue;
+            match auth.status {
+                AuthorizationStatus::Valid => continue,
+                AuthorizationStatus::Pending => (),
+                _ => return Err(failed("ACME authorization is unavailable")),
             }
-            if auth.status != AuthorizationStatus::Pending {
-                return Err(failed("ACME authorization is unavailable"));
-            }
+            let url = auth.url().to_owned();
             let mut challenge = auth
                 .challenge(ChallengeType::Dns01)
                 .ok_or_else(|| failed("ACME DNS challenge is unavailable"))?;
             let Identifier::Dns(host) = challenge.identifier().identifier else {
                 return Err(failed("Unexpected challenge identifier"));
             };
+            let host = host.clone();
             let value = challenge.key_authorization().dns_value();
-            // Track the mutation before sending it: a lost reply may follow a successful update.
-            published.push((host.clone(), value.clone()));
-            dns.challenge(host, &value, false)
-                .await
-                .map_err(|_| failed("Could not publish ACME DNS challenge"))?;
-            challenge
-                .set_ready()
-                .await
-                .map_err(|_| failed("ACME challenge validation failed"))?;
+            let result = async {
+                dns.challenge(&host, &value, false)
+                    .await
+                    .map_err(|_| failed("Could not publish ACME DNS challenge"))?;
+                challenge
+                    .set_ready()
+                    .await
+                    .map_err(|_| failed("ACME challenge validation failed"))
+            }
+            .await;
+            current = Some((url, host, value, result));
+            break;
         }
-        let retry = RetryPolicy::new().timeout(Duration::from_secs(300));
-        if order
-            .poll_ready(&retry)
-            .await
-            .map_err(|_| failed("ACME order authorization failed"))?
-            != OrderStatus::Ready
-        {
-            return Err(failed("ACME order is not ready"));
-        }
-        Ok(())
-    }
-    .await;
-    for (host, value) in published {
+        let Some((url, host, value, started)) = current else {
+            break;
+        };
+        // Wildcard and apex can share one TXT name. Hold this value until the CA verifies it.
+        let result = match started {
+            Ok(()) => tokio::time::timeout(Duration::from_secs(300), await_validation(order, &url))
+                .await
+                .unwrap_or_else(|_| Err(failed("ACME authorization timed out"))),
+            Err(e) => Err(e),
+        };
+        // A provider may apply the write even if its reply was lost.
         if dns.challenge(&host, &value, true).await.is_err() {
             eprintln!("Could not remove ACME DNS challenge for {host}");
         }
+        result?;
     }
-    result
+    let retry = RetryPolicy::new().timeout(Duration::from_secs(300));
+    if order
+        .poll_ready(&retry)
+        .await
+        .map_err(|_| failed("ACME order authorization failed"))?
+        != OrderStatus::Ready
+    {
+        return Err(failed("ACME order is not ready"));
+    }
+    Ok(())
+}
+
+async fn await_validation(order: &mut Order, url: &str) -> capnp::Result<()> {
+    let mut authorizations = order.authorizations();
+    while let Some(response) = authorizations.next().await {
+        let mut auth = response.map_err(|_| failed("Could not fetch ACME authorization"))?;
+        if auth.url() != url {
+            continue;
+        }
+        let mut delay = Duration::from_secs(1);
+        loop {
+            match auth
+                .refresh()
+                .await
+                .map_err(|_| failed("Could not refresh ACME authorization"))?
+                .status
+            {
+                AuthorizationStatus::Valid => return Ok(()),
+                AuthorizationStatus::Pending => (),
+                _ => return Err(failed("ACME authorization failed")),
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(10));
+        }
+    }
+    Err(failed("ACME authorization disappeared"))
 }
 
 fn validate(chain: &str, key: &str, names: &[String]) -> capnp::Result<()> {
