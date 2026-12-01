@@ -150,7 +150,8 @@ const collectionOptions = { defineMutationMethods: Meteor.isClient };
 //              TODO(cleanup): Use for referral bonus too.
 //   storageUsage: Number of bytes this user is currently storing.
 //   payments: Object defined by payments module, if loaded.
-//   dailySentMailCount: Number of emails sent by this user today; used to limit spam.
+//   dailySentMailCount: Number of messages charged to this account for dailySentMailDay.
+//   dailySentMailDay: UTC midnight at the start of the quota day.
 //   accessRequests: Object containing the following fields; used to limit spam.
 //       count: Number of "request access" emails during sent during the current interval.
 //       resetOn: Date when the count should be reset.
@@ -1869,27 +1870,29 @@ Object.assign(SandstormDb.prototype, {
   async incrementDailySentMailCount(accountId) {
     check(accountId, String);
 
-    const DAILY_LIMIT = 50;
-    const updated = await Meteor.users.updateAsync({
+    const limit = 50;
+    // Use Mongo's clock for both admission and rollover. Concurrent senders compete
+    // for the last slot on the same account document, including across midnight.
+    const today = { $dateTrunc: { date: "$$NOW", unit: "day" } };
+    const previousDay = { $lt: [{ $ifNull: ["$dailySentMailDay", today] }, today] };
+    const count = { $ifNull: ["$dailySentMailCount", 0] };
+    const used = { $cond: [previousDay, 0, count] };
+    const updated = await Meteor.users.rawCollection().updateOne({
       _id: accountId,
-      $or: [
-        { dailySentMailCount: { $exists: false } },
-        { dailySentMailCount: { $lt: DAILY_LIMIT } },
-      ],
-    }, {
-      $inc: {
-        dailySentMailCount: 1,
-      },
-    });
+      $expr: { $lt: [used, limit] },
+    }, [{ $set: {
+      dailySentMailDay: { $max: ["$dailySentMailDay", today] },
+      dailySentMailCount: { $add: [used, 1] },
+    } }]);
 
-    if (updated === 0) {
+    if (updated.matchedCount === 0) {
       if (!await Meteor.users.findOneAsync({ _id: accountId })) {
         throw new Error("Couldn't update daily sent mail count.");
       }
 
       throw new Error(
           "Sorry, you've reached your e-mail sending limit for today. Currently, Sandstorm " +
-          "limits each user to " + DAILY_LIMIT + " e-mails per day for spam control reasons. " +
+          "limits each user to " + limit + " e-mails per day for spam control reasons. " +
           "Please feel free to contact us if this is a problem.");
     }
   },

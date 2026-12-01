@@ -370,6 +370,7 @@ public:
       auto email = req.initEmail();
       auto recipients = email.initTo(path == "session-mail" ? 1 : 21);
       for (auto recipient: recipients) recipient.setAddress("recipient@example.test");
+      if (path == "session-mail") email.initCc(1)[0].setAddress("unavailable@example.test");
       email.setSubject("Session mail");
       email.setText("Sent by the test grain");
       auto attachment = email.initAttachments(1)[0];

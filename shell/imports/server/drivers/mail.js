@@ -83,20 +83,6 @@ try {
   console.warn("Failed applying SMTPStream.closed compatibility shim:", err && err.message);
 }
 
-// Every day, reset all per-user sent counts to zero.
-// TODO(cleanup): Consider a more granular approach. For example, each user could have a timer
-//   after which their count will reset. We'd only check the timer when that user is trying to
-//   send a new message. This avoids a global query.
-if (!Meteor.settings.replicaNumber) {  // only first replica
-  SandstormDb.periodicCleanup(86400000, () => {
-    Meteor.users.updateAsync({ dailySentMailCount: { $exists: true } },
-                             { $unset: { dailySentMailCount: "" } },
-                             { multi: true }).catch((err) => {
-      console.error("Failed resetting dailySentMailCount:", err);
-    });
-  });
-}
-
 if (process.env.HTTP_GATEWAY === "local" &&
     !global.sandstormListenCapabilityStream) {
   // TODO(cleanup): This is supposed to come from meteor-bundle-main.js but that doesn't actually

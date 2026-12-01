@@ -3,7 +3,6 @@ use crate::{
     repository::{AppLaunch, IdentityGrant, Repository},
     sandstorm_capnp::{
         backend_capnp::gateway_router,
-        email_capnp::email_send_port,
         grain_capnp::session_context,
         hack_session_capnp::hack_session_context,
         identity_capnp::{identity, profile::Pronouns},
@@ -22,6 +21,7 @@ pub(crate) mod http;
 pub(crate) mod network;
 pub(crate) mod notification_handle;
 mod powerbox;
+mod session_mail;
 pub(crate) use powerbox::restore_saved_object;
 pub(crate) mod view;
 pub(crate) mod wake_lock;
@@ -84,31 +84,6 @@ struct Identity {
 }
 fn error(e: impl std::fmt::Display) -> capnp::Error {
     capnp::Error::failed(e.to_string())
-}
-impl email_send_port::Server for Services {
-    async fn send(
-        self: Rc<Self>,
-        params: email_send_port::SendParams,
-        _: email_send_port::SendResults,
-    ) -> capnp::Result<()> {
-        self.authorize().await?;
-        let lookup = || {
-            let mut request = self.legacy.get_session_mail_port_request();
-            request.get().set_session_cookie(&self.id);
-            request.send().promise
-        };
-        // The gateway may still reference the previous Meteor process after a restart.
-        // Retry only the read-only lookup. A disconnected send has an uncertain outcome.
-        let reply = match lookup().await {
-            Err(e) if e.kind == capnp::ErrorKind::Disconnected => lookup().await?,
-            result => result?,
-        };
-        let mut request = reply.get()?.get_port()?.send_request();
-        request.get().set_email(params.get()?.get_email()?)?;
-        drop(params);
-        request.send().promise.await?;
-        Ok(())
-    }
 }
 impl hack_session_context::Server for Services {
     async fn obsolete_revoke_api_token(
@@ -192,7 +167,7 @@ impl hack_session_context::Server for Services {
             out.set_name(&name);
         }
         if let Some(email) = email {
-            out.set_address(&email);
+            out.set_address(&email.email);
         }
         Ok(())
     }

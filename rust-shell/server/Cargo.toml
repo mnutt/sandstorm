@@ -9,6 +9,7 @@ license = "Apache-2.0"
 tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["connect"] }
 axum = { version = "=0.8.9", features = ["ws"] }
 chacha20 = { version = "=0.10.2", features = ["legacy"] }
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 capnp = "=0.25.4"
 capnp-rpc = "=0.25.1"
 capnp-futures = "=0.25.2"
@@ -24,7 +25,7 @@ tower-http = { version = "0.6", features = ["fs", "set-header"] }
 mongodb = { version = "=3.10.2", default-features = false, features = ["rustls-tls", "bson-3", "compat-3-3-0"] }
 sha2 = "=0.11.1"
 base64 = "=0.23.1"
-lettre = { version = "=0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+lettre = { version = "=0.11.24", default-features = false, features = ["builder", "pool", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
 
 openidconnect = { version = "=4.1.0", default-features = false, features = ["reqwest", "rustls-tls"] }
 

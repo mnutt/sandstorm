@@ -1227,6 +1227,13 @@ async function deleteHackSessionHttpSetting(db, _backend) {
   await db.collections.settings.removeAsync({_id: "allowLegacyHackSessionHttp"});
 }
 
+async function dateExistingMailQuotas(db) {
+  // Preserve today's used allowance when upgrading from the midnight reset timer.
+  await db.collections.users.rawCollection().updateMany(
+      { dailySentMailCount: { $exists: true }, dailySentMailDay: { $exists: false } },
+      [{ $set: { dailySentMailDay: { $dateTrunc: { date: "$$NOW", unit: "day" } } } }]);
+}
+
 // This must come after all the functions named within are defined.
 // Only append to this list!  Do not modify or remove list entries;
 // doing so is likely change the meaning and semantics of user databases.
@@ -1273,6 +1280,7 @@ const MIGRATIONS = [
   removeFeatureKeys,
   deleteHackSessionHttpSetting,
   reconcileOidcUsersIndex,
+  dateExistingMailQuotas,
 ];
 
 const NEW_SERVER_STARTUP = [
