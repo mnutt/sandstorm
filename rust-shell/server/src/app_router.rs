@@ -149,6 +149,15 @@ impl gateway_router::Server for Router {
             results.get().set_denial_status(403);
             return Ok(());
         };
+        if let Some(status) = self
+            .repo
+            .api_open_denial(&hash, &grant)
+            .await
+            .map_err(public_error)?
+        {
+            results.get().set_denial_status(status);
+            return Ok(());
+        }
         let mut prepare = self.legacy.prepare_api_session_request();
         let mut args = prepare.get();
         args.set_token_hash(hash);

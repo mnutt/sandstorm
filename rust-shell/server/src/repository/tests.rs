@@ -7385,6 +7385,21 @@ async fn check_api_token_keepalive(repo: &Repository) {
             Some(row)
         );
     }
+    for (grain, parent, denial) in [
+        ("owned", None, None),
+        ("owned", Some("missing-parent"), Some(403)),
+        ("trash", None, Some(410)),
+        ("missing-grain", None, Some(401)),
+    ] {
+        let mut row = doc! {"_id":&hash,"grainId":grain,"accountId":"alice","roleAssignment":{"allAccess":null}};
+        if let Some(parent) = parent {
+            row.insert("parentToken", parent);
+        }
+        tokens.insert_one(row).await.unwrap();
+        let grant = repo.consume_api_token(&hash).await.unwrap().unwrap();
+        assert_eq!(repo.api_open_denial(&hash, &grant).await.unwrap(), denial);
+        tokens.delete_one(key.clone()).await.unwrap();
+    }
     for sharing in [false, true] {
         let mut row = key.clone();
         row.extend(

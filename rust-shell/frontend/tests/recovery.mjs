@@ -1556,6 +1556,11 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
         await setTokenFields('{expiresIfUnused:new Date(1)}');
         assert.equal((await get('/visitor')).status(), 403);
         assert.equal(await mongoValue(directory, `Number(${row}.expiresIfUnused)`), 1);
+        if (meteor) {
+          await setTokenFields('{expiresIfUnused:null,parentToken:"absent-api-session-parent"}');
+          assert.equal((await get('/visitor')).status(), 403, 'unprovable grant is denied with Meteor paused');
+          await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(issued.id)}},{$unset:{parentToken:1}})`);
+        }
         await setTokenFields('{expiresIfUnused:new Date(Date.now()+60000),expires:new Date(Date.now()+30*86400000)}');
         if (meteor) {
           // Revoke after Rust admits the request, before Meteor can authorize it.

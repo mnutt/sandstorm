@@ -539,13 +539,7 @@ impl Repository {
             if row.contains_key("identityId") || row.contains_key(field) {
                 return Err(Error::GrainUnavailable);
             }
-            if self
-                .policy_setting(tx, "organizationSettings")
-                .await?
-                .as_ref()
-                .and_then(|s| s.as_document())
-                .is_some_and(|s| truth(s.get("disallowGuests")))
-            {
+            if !self.guests_allowed(tx).await? {
                 return Err(Error::GuestAccessDisabled);
             }
             None
