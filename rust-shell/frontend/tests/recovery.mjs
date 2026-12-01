@@ -3613,6 +3613,45 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
 
 }
 
+async function verifyBrowserSetup(browser, directory, control) {
+  const context = await browser.newContext({ignoreHTTPSErrors:true});
+  try {
+    const token = (await control('admin-token', '--quiet')).stdout.trim();
+    assert.match(token, /^[0-9a-f]{40}$/);
+    const page = await context.newPage();
+    await page.goto(mainOrigin + '/setup/token/' + token);
+    await expect(page).toHaveURL(mainOrigin + '/setup');
+    await page.getByRole('button', {name:'Begin setup'}).click();
+    await expect(page.getByRole('heading', {name:'Sign-in methods'})).toBeVisible();
+    const options = {headers:{Origin:mainOrigin}};
+    const used = await context.request.post(mainOrigin+'/setup/redeem', {...options, data:{token}});
+    assert.equal(used.status(),401);
+    await page.getByLabel('Client ID').fill('setup-client');
+    await page.getByLabel('Client secret').fill('setup-secret');
+    await page.getByRole('button', {name:'Enable GitHub sign-in'}).click();
+    await expect(page.getByRole('status')).toHaveText('GitHub sign-in enabled.');
+    assert.equal(await mongoValue(directory, "db.meteor_accounts_loginServiceConfiguration.findOne({service:'github'}).clientId"), 'setup-client');
+    await page.getByRole('link',{name:'Sign in to Sandstorm'}).click();
+    await page.getByRole('button',{name:'Bob',exact:true}).click();
+    const grant = page.getByRole('button',{name:/Grant administrator access to Bob/});
+    await expect(grant).toBeVisible();
+    const before = await (await context.request.post(mainOrigin+'/setup/status', options)).json();
+    const account = JSON.stringify(before.account.id);
+    assert.notEqual(await mongoValue(directory, '!!db.users.findOne({_id:'+account+'}).isAdmin'), true);
+    const wrong = await context.request.post(mainOrigin+'/setup/claim', {...options,data:{account:'different'}});
+    assert.equal(wrong.status(),401);
+    const cookies = await context.cookies(mainOrigin);
+    const denied = await context.request.post(mainOrigin+'/setup/claim',{headers:{Origin:'https://other.invalid'},data:{account:before.account.id}});
+    assert.equal(denied.status(),403);
+    await grant.click();
+    await expect(page).toHaveURL(mainOrigin+'/account');
+    assert.equal(await mongoValue(directory,'db.users.findOne({_id:'+account+'}).isAdmin'),true);
+    // Restoring the old cookie must not restore setup authority.
+    await context.addCookies(cookies);
+    assert.equal((await context.request.post(mainOrigin+'/setup/status', options)).status(),401);
+  } finally { await context.close(); }
+}
+
 async function managedDnsFixture(directory, bundleRoot, keys) {
   const key = join(directory, 'dns-key.pem'),
     csr = join(directory, 'dns.csr');
@@ -3847,6 +3886,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         return;
       }
       page = await context.newPage();
+      await verifyBrowserSetup(browser, directory, control);
+      console.log('Verified single-use browser setup, provider configuration and promotion of the confirmed account');
       const alias = await context.request.get(origin+'/login',{maxRedirects:0});
       assert.equal(alias.status(),307);
       await page.goto(origin+'/login');

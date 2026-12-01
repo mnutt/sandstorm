@@ -31,7 +31,9 @@
     return () => { lifetime.abort(); password = ''; code = ''; };
   });
   function finishLogin() {
-    const attempt = new URLSearchParams(location.search).get('standalone');
+    const query = new URLSearchParams(location.search);
+    if (query.get('setup') === '1') { location.assign('/setup'); return; }
+    const attempt = query.get('standalone');
     location.assign(attempt && /^[0-9a-f]{64}$/.test(attempt) ? '/_sandstorm/standalone/authorize?id=' + attempt : '/');
   }
   async function oauth(provider:SignInProviderName) {

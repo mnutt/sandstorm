@@ -82,6 +82,7 @@ mod saml_flow;
 mod saml_metadata;
 mod saml_slo;
 mod schema;
+pub(crate) mod setup;
 mod sessions;
 mod snapshot;
 #[cfg(test)]

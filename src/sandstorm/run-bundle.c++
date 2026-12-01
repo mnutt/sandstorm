@@ -35,6 +35,7 @@
 #include <sys/mount.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/signalfd.h>
 #include <sys/wait.h>
 #include <sys/sendfile.h>
@@ -882,6 +883,10 @@ public:
     auto hexString = kj::encodeHex(bytes);
 
     auto config = readConfig();
+
+    // Serialize rotation with a native browser redemption of the previous token.
+    auto tokenDirectory = raiiOpen("../var/sandstorm", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    KJ_SYSCALL(flock(tokenDirectory, LOCK_EX));
 
     // Remove old token if present.
     unlink("../var/sandstorm/adminToken");

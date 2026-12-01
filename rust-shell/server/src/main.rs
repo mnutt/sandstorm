@@ -36,6 +36,7 @@ mod rpc_protocol;
 mod sandcats;
 mod service;
 mod session;
+mod setup;
 mod shared;
 mod sharing;
 mod standalone;
@@ -381,6 +382,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/apps/{id}", index.clone())
             .route_service("/apps/{id}/", index.clone())
             .route_service("/account", index.clone())
+            .route_service("/setup", index.clone())
+            .route_service("/setup/token/{token}", index.clone())
             .route_service("/login", index.clone())
             .route_service("/oauth-complete", index.clone())
             .route_service("/grain/{id}", index.clone())
@@ -408,6 +411,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))
         .route_service("/offer-template.js", ServeFile::new(assets.join("offer-template.js")))
         .route("/healthz", get(move || async move { if fixture { "rust-shell fixture spike\n" } else { "rust-shell authenticated\n" } }))
+        .merge(setup::routes(&state))
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
         .route("/_sandstorm/standalone/authorize", get(standalone::confirm).post(standalone::approve))
