@@ -52,6 +52,25 @@ start() {
 start
 test -s "$instance/var/mongo/passwd"
 test ! -e "$instance/var/mongo/passwd.pending"
+# The real FUSE mount requires host root. Run the same unprivileged database command
+# against the live installation in a private mount namespace with its normal paths.
+dev_package() {
+  unshare --user --map-root-user --mount sh -eu -c '
+    mount --make-rprivate /
+    mount --bind "$1/var" "$1/latest/var"
+    chroot "$1/latest" /bin/sandstorm-rust-shell --dev-package "$2" "$3" "$4" "$5" "$6"
+  ' sh "$instance" "$mongo" "$1" "${2:-}" "${3:-}" "${4:-false}"
+}
+capnp encode "$project/src/sandstorm/package.capnp" Manifest <<<'(appVersion = 1)' > "$work/manifest"
+dev_package insert dev-test app true < "$work/manifest"
+if dev_package insert dev-test app true < "$work/manifest"; then exit 1; fi
+dev_package update dev-test < "$work/manifest"
+dev_package remove dev-test
+if dev_package update dev-test < "$work/manifest"; then exit 1; fi
+dev_package insert dev-test app false < "$work/manifest"
+dev_package clear
+if dev_package update dev-test < "$work/manifest"; then exit 1; fi
+echo 'Verified development package insert, update, removal and startup cleanup without mongosh.'
 cp "$instance/var/mongo/passwd" "$work/original"
 "$instance/sandstorm" stop
 mv "$instance/var/mongo/passwd" "$instance/var/mongo/passwd.pending"

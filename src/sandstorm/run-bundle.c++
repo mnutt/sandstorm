@@ -3693,17 +3693,24 @@ private:
       sendFd(fd, fuseFd);
       fuseFd = nullptr;
 
-      capnp::ReaderOptions manifestLimits;
-      manifestLimits.traversalLimitInWords = spk::Manifest::SIZE_LIMIT_IN_WORDS;
-
-      {
-        // Read the manifest.
-        capnp::StreamFdMessageReader reader(
-            raiiOpen(kj::str(dir, "/sandstorm-manifest"), O_RDONLY), manifestLimits);
-
-        // Notify the front-end that the app exists.
-        insertDevPackage(config, appId, mountProc, pkgId, reader.getRoot<spk::Manifest>());
-      }
+      auto publish = [&](bool initial) {
+        auto fd = raiiOpen(kj::str(dir, "/sandstorm-manifest"), O_RDONLY);
+        if (config.rustShellOnly) {
+          devPackageCommand(config, initial ? "insert" : "update", pkgId, appId,
+                            mountProc, fd);
+        } else {
+          capnp::ReaderOptions limits;
+          limits.traversalLimitInWords = spk::Manifest::SIZE_LIMIT_IN_WORDS;
+          capnp::StreamFdMessageReader reader(kj::mv(fd), limits);
+          auto manifest = reader.getRoot<spk::Manifest>();
+          if (initial) {
+            insertDevPackage(config, appId, mountProc, pkgId, manifest);
+          } else {
+            updateDevPackage(config, pkgId, manifest);
+          }
+        }
+      };
+      publish(true);
 
       {
         KJ_DEFER(removeDevPackage(config, pkgId));
@@ -3711,12 +3718,7 @@ private:
         for (;;) {
           KJ_IF_MAYBE(line, readLine(input)) {
             if (*line == "restart") {
-              // Re-read the manifest.
-              capnp::StreamFdMessageReader reader(
-                  raiiOpen(kj::str(dir, "/sandstorm-manifest"), O_RDONLY), manifestLimits);
-
-              // Notify front-end that the app changed.
-              updateDevPackage(config, pkgId, reader.getRoot<spk::Manifest>());
+              publish(false);
             }
           } else {
             break;
@@ -3758,6 +3760,21 @@ private:
     return json.encode(kj::fwd<T>(value));
   }
 
+  void devPackageCommand(const Config& config, const char* operation, kj::StringPtr pkgId = "",
+                         kj::StringPtr appId = "", bool mountProc = false, int manifestFd = -1) {
+    Subprocess child([&]() -> int {
+      dropPrivs(config.uids);
+      clearSignalMask();
+      if (manifestFd >= 0) { KJ_SYSCALL(dup2(manifestFd, STDIN_FILENO)); }
+      auto port = kj::str(config.mongoPort);
+      KJ_SYSCALL(execl("/bin/sandstorm-rust-shell", "/bin/sandstorm-rust-shell", "--dev-package",
+                       port.cStr(), operation, pkgId.cStr(), appId.cStr(),
+                       mountProc ? "true" : "false", EXEC_END_ARGS));
+      KJ_UNREACHABLE;
+    });
+    child.waitForSuccess();
+  }
+
   void insertDevPackage(const Config& config, kj::StringPtr appId, bool mountProc,
                         kj::StringPtr pkgId, spk::Manifest::Reader manifest) {
     FdBundle fakeBundle(nullptr);
@@ -3781,12 +3798,14 @@ private:
   }
 
   void removeDevPackage(const Config& config, kj::StringPtr pkgId) {
+    if (config.rustShellOnly) return devPackageCommand(config, "remove", pkgId);
     FdBundle fakeBundle(nullptr);
     mongoCommand(config, fakeBundle, kj::str(
         "db.devpackages.remove({_id:\"", pkgId, "\"})"));
   }
 
   void clearDevPackages(const Config& config) {
+    if (config.rustShellOnly) return devPackageCommand(config, "clear");
     FdBundle fakeBundle(nullptr);
     mongoCommand(config, fakeBundle, kj::str("db.devpackages.remove({})"));
   }

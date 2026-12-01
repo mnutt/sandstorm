@@ -189,13 +189,16 @@ async fn upgrade_shared(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     if let Some(command) = args.next() {
-        if command != "--initialize-mongo" {
-            return Err("Unknown Rust shell command".into());
-        }
         let port = args
             .next()
             .ok_or("Mongo port is required")?
             .parse::<std::num::NonZeroU16>()?;
+        if command == "--dev-package" {
+            return repository::dev_packages::run(port.get(), args).await;
+        }
+        if command != "--initialize-mongo" {
+            return Err("Unknown Rust shell command".into());
+        }
         if args.next().is_some() {
             return Err("Unexpected Mongo initialization argument".into());
         }
