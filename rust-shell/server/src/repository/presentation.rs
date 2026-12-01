@@ -113,14 +113,7 @@ impl Repository {
         if identicon.is_empty() {
             return String::new();
         }
-        let digits: Vec<usize> = identicon
-            .chars()
-            .take(32)
-            .map(|c| c.to_digit(16).unwrap_or(0) as usize)
-            .chain(std::iter::repeat(0))
-            .take(32)
-            .collect();
-        render_identicon(&digits, 256.0)
+        svg_data_url(&public_identicon(&identicon, 256))
     }
     pub(super) fn icon(&self, app_id: &str, icon: Option<&Document>, grid: bool) -> String {
         if let Some(icon) = icon {
@@ -142,7 +135,10 @@ impl Repository {
                 return format!("data:image/png;base64,{}", STANDARD.encode(&bytes.bytes));
             }
         }
-        identicon(app_id, if grid { 128.0 } else { 24.0 })
+        svg_data_url(&public_identicon(
+            &app_icon_hash(app_id),
+            if grid { 128 } else { 24 },
+        ))
     }
     pub(super) fn package_icon(&self, package: Option<&Document>, grid: bool) -> String {
         let Some(package) = package else {
@@ -177,16 +173,27 @@ pub(super) fn app_icon_hash(app_id: &str) -> String {
         .collect()
 }
 
-fn identicon(app_id: &str, size: f64) -> String {
-    let digits: Vec<_> = app_icon_hash(app_id)
-        .chars()
-        .map(|c| c.to_digit(16).unwrap() as usize)
-        .collect();
-    render_identicon(&digits, size)
+fn svg_data_url(svg: &str) -> String {
+    format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg))
 }
 
-fn render_identicon(digits: &[usize], size: f64) -> String {
-    let hue = digits[25..].iter().fold(0, |v, d| v * 16 + d) as f64 / 0xfffffff as f64 * 6.0;
+pub(crate) fn public_identicon(hash: &str, size: u32) -> String {
+    let mut digits = [0; 15];
+    for (digit, ch) in digits.iter_mut().zip(hash.chars()) {
+        *digit = ch.to_digit(16).unwrap_or(0);
+    }
+    let tail = hash
+        .char_indices()
+        .rev()
+        .nth(6)
+        .map_or(0, |(offset, _)| offset);
+    let hue = hash[tail..]
+        .chars()
+        .map_while(|c| c.to_digit(16))
+        .fold(0, |value, digit| value * 16 + digit) as f64
+        / 0xfffffff as f64
+        * 6.0;
+    let size = f64::from(size);
     let sat = [
         0.85,
         0.85 - hue.fract() * 0.3,
@@ -204,7 +211,7 @@ fn render_identicon(digits: &[usize], size: f64) -> String {
     let margin = size * 0.08;
     let cell = (size - 2.0 * margin) / 5.0;
     let mut rects = String::new();
-    for (i, digit) in digits.iter().take(15).enumerate() {
+    for (i, digit) in digits.iter().enumerate() {
         if digit % 2 == 0 {
             let columns: &[usize] = match i / 5 {
                 0 => &[2],
@@ -221,6 +228,5 @@ fn render_identicon(digits: &[usize], size: f64) -> String {
         }
     }
     let color = format!("rgb({},{},{})", rgb[0], rgb[1], rgb[2]);
-    let svg=format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\"><rect fill=\"rgb(240,240,240)\" width=\"{size}\" height=\"{size}\"/><g fill=\"{color}\" stroke=\"{color}\" stroke-width=\"{}\">{rects}</g></svg>",size*0.005);
-    format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg))
+    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\"><rect fill=\"rgb(240,240,240)\" width=\"{size}\" height=\"{size}\"/><g fill=\"{color}\" stroke=\"{color}\" stroke-width=\"{}\">{rects}</g></svg>",size*0.005)
 }

@@ -2822,7 +2822,7 @@ private:
         rustClient = kj::newHttpClient(io.provider->getTimer(), *headerTable,
             *rustAddress, clientSettings);
         rustService = kj::newHttpService(*rustClient);
-        service.setRustOAuthService(*rustService);
+        service.setRustShellService(*rustService);
         rustServer = kj::heap<kj::HttpServer>(io.provider->getTimer(), *headerTable, *rustService);
       }
 

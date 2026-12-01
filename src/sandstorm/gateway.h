@@ -84,7 +84,7 @@ public:
                  kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP);
 
   void connectAppRouter(TlsKeySource::Client source);
-  void setRustOAuthService(kj::HttpService& service) { rustOAuth = service; }
+  void setRustShellService(kj::HttpService& service) { rustShellHttp = service; }
 
   kj::Promise<void> cleanupLoop();
   // Must run this to purge expired capabilities.
@@ -96,7 +96,7 @@ public:
 private:
   kj::Timer& timer;
   kj::Own<kj::HttpService> shellHttp;
-  kj::Maybe<kj::HttpService&> rustOAuth;
+  kj::Maybe<kj::HttpService&> rustShellHttp;
   GatewayRouter::Client router;
   GatewayRouter::Client appRouter = nullptr;
   Tables& tables;

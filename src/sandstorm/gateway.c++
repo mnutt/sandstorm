@@ -208,7 +208,7 @@ kj::Promise<void> GatewayService::requestHelper(
     if (method == kj::HttpMethod::GET &&
         (url.startsWith("/_oauth/github?") || url.startsWith("/_oauth/google?") ||
          url.startsWith("/_oauth/oidc?"))) {
-      KJ_IF_MAYBE(native, rustOAuth) {
+      KJ_IF_MAYBE(native, rustShellHttp) {
         auto parsed = kj::Url::parse(url, kj::Url::HTTP_REQUEST);
         for (auto& parameter: parsed.query) {
           if (parameter.name == "state" &&
@@ -245,6 +245,11 @@ kj::Promise<void> GatewayService::requestHelper(
     // Fall back to shell.
     return shellHttp->request(method, url, headers, requestBody, response);
   } else KJ_IF_MAYBE(hostId, wildcardHost.match(host)) {
+    if (*hostId == "static") {
+      KJ_IF_MAYBE(native, rustShellHttp) {
+        return native->request(method, url, headers, requestBody, response);
+      }
+    }
     if (*hostId == "ddp" || *hostId == "static" || *hostId == "payments") {
       // Specific hosts handled by shell.
       return shellHttp->request(method, url, headers, requestBody, response);
@@ -269,7 +274,7 @@ kj::Promise<void> GatewayService::requestHelper(
         return handleApiRequest(*token, method, url, headers, requestBody, response);
       } else {
         // The Rust HTTP service and app router are configured together.
-        auto& discoveryRouter = rustOAuth != nullptr ? appRouter : router;
+        auto& discoveryRouter = rustShellHttp != nullptr ? appRouter : router;
         auto discoveryError = [this, &response](kj::Exception&& e) -> kj::Promise<void> {
           if (response.hasStarted()) return kj::mv(e);
           if (e.getType() == kj::Exception::Type::DISCONNECTED ||
@@ -640,7 +645,7 @@ kj::Promise<void> GatewayService::handleApiRequest(kj::StringPtr token,
     if (duration == nullptr) {
       return sendError(400, "Bad Request", response, "Invalid keepalive duration.", true);
     }
-    auto req = (rustOAuth != nullptr ? appRouter : router).keepaliveApiTokenRequest();
+    auto req = (rustShellHttp != nullptr ? appRouter : router).keepaliveApiTokenRequest();
     req.setApiToken(token);
     req.setDurationMs(KJ_ASSERT_NONNULL(duration));
     return req.send().then([this,&response](auto result) -> kj::Promise<void> {
@@ -681,7 +686,7 @@ kj::Promise<void> GatewayService::requestApiSession(kj::StringPtr token,
 
   auto iter = apiHosts.find(ownKey);
   if (iter == apiHosts.end()) {
-    auto req = (rustOAuth != nullptr ? appRouter : router).openApiSessionRequest();
+    auto req = (rustShellHttp != nullptr ? appRouter : router).openApiSessionRequest();
     req.setApiToken(token);
     auto params = req.initParams();
 
@@ -756,7 +761,7 @@ kj::Promise<void> GatewayService::getStaticPublished(
   auto iter = staticPublishers.find(publicId);
 
   if (iter == staticPublishers.end()) {
-    auto req = (rustOAuth != nullptr ? appRouter : router).getStaticPublishingHostRequest();
+    auto req = (rustShellHttp != nullptr ? appRouter : router).getStaticPublishingHostRequest();
     req.setPublicId(publicId);
 
     StaticPublisherEntry entry {
@@ -936,7 +941,7 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
     }
   }
 
-  auto req = (rustOAuth != nullptr ? appRouter : router).routeForeignHostnameRequest();
+  auto req = (rustShellHttp != nullptr ? appRouter : router).routeForeignHostnameRequest();
   req.setHostname(hostname);
   auto promise = req.send()
       .then([this,id=kj::str(hostname),now,handleEntry]

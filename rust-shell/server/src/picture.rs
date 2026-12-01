@@ -48,7 +48,7 @@ pub async fn upload(
     }
 }
 
-async fn read_picture(body: Body) -> Result<Vec<u8>, &'static str> {
+pub(crate) async fn read_picture(body: Body) -> Result<Vec<u8>, &'static str> {
     let mut stream = body.into_data_stream();
     let mut content = Vec::new();
     let mut oversized = false;
