@@ -34,7 +34,7 @@ export async function prepareRecovery(directory) {
 }
 // Select by ancestry under this installation's supervisor. Sandstorm's user
 // namespace may prevent /proc/<pid>/root inspection even for its owning user.
-async function isolatedProcess(directory, kind = 'meteor', grainId) {
+async function isolatedProcess(directory, kind = 'meteor', grainId, expected = 1) {
   const supervisor = Number((await readFile(join(directory, 'var/pid/sandstorm.pid'), 'utf8')).trim());
   assert.ok(Number.isSafeInteger(supervisor) && supervisor > 1);
   const processes = new Map();
@@ -57,7 +57,7 @@ async function isolatedProcess(directory, kind = 'meteor', grainId) {
     while (parent > 1 && parent !== supervisor) parent = processes.get(parent)?.parent;
     if (parent === supervisor) matches.push(pid);
   }
-  assert.equal(matches.length, 1, `one ${kind} descendant of the isolated supervisor`);
+  assert.equal(matches.length, expected, `expected ${expected} ${kind} descendants of the isolated supervisor`);
   return matches[0];
 }
 
@@ -3636,6 +3636,39 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     if (process.env.RUST_RECOVERY_CASE === 'api-sessions') {
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
+    }
+    if (process.env.RUST_RECOVERY_CASE === 'rust-only') {
+      await appendFile(join(directory,'sandstorm.conf'), 'RUST_SHELL_ONLY=yes\n');
+      await control('restart');
+      await expect.poll(async () => {
+        try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
+      },{timeout:90000}).toBe(200);
+      await isolatedProcess(directory,'meteor',undefined,0);
+      page = await context.newPage();
+      const alias = await context.request.get(origin+'/login',{maxRedirects:0});
+      assert.equal(alias.status(),307);
+      await page.goto(origin+'/login');
+      await expect(page).toHaveURL(mainOrigin+'/login');
+      await expect(page.getByRole('link',{name:'Use main shell sign-in'})).toHaveCount(0);
+      await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
+      await expect(page.locator('.account-name')).toHaveText(/Alice/);
+      await expect(page.getByRole('link',{name:'Main shell',exact:true})).toHaveCount(0);
+      await page.goto(mainOrigin+'/grain/'+grainId);
+      const heading = page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'});
+      await expect(heading).toBeVisible({timeout:30000});
+      // Boot again with only the primary port configured.
+      const configPath = join(directory,'sandstorm.conf');
+      const config = await readFile(configPath,'utf8');
+      await writeFile(configPath,config.replace(/^RUST_SHELL_PORT=.*$/gm,''));
+      await control('restart');
+      await expect.poll(async () => {
+        try { return (await context.request.get(mainOrigin+'/healthz',{timeout:2000})).status(); } catch { return 0; }
+      },{timeout:90000}).toBe(200);
+      await page.reload();
+      await expect(heading).toBeVisible({timeout:30000});
+      await isolatedProcess(directory,'meteor',undefined,0);
+      console.log('Verified primary shell login, grain open and restart with no Meteor process');
+      return;
     }
     await control('restart');
     const ready=async()=>expect.poll(async()=>{

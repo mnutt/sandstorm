@@ -91,7 +91,7 @@
   {/if}
   {#if pending}<p role="status">Working…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
-  <p><a href="/auth/start">Use main shell sign-in</a> to reuse an existing session.</p>
+  {#if options?.hasMainShell}<p><a href="/auth/start">Use main shell sign-in</a> to reuse an existing session.</p>{/if}
 </Panel>
 <style>
   h2 { font-size: var(--ss-text-title); }

@@ -1978,7 +1978,7 @@ private:
         : // STDERR + 1 (fd after STDERR) + SHELL_HTTP + SHELL_BACKEND + SHELL_SMTP
           minFd(STDERR_FILENO + 4) {
       int targetFd = STDERR_FILENO + 1;
-      openPort(config, config.smtpListenPort, targetFd++, inherited);
+      if (!config.rustShellOnly) openPort(config, config.smtpListenPort, targetFd++, inherited);
       for (auto& port: config.ports) {
         openPort(config, port, targetFd++, inherited);
       }
@@ -2352,12 +2352,12 @@ private:
       context.warning("Note: Not accepting \"spk dev\" connections because not running as root.");
     }
 
-    pid_t nodePid = startNode(config, fdBundle);
+    pid_t nodePid = config.rustShellOnly ? 0 : startNode(config, fdBundle);
     int64_t nodeStartTime = getTime();
 
     pid_t rustShellPid = 0;
     int64_t rustShellStartTime = getTime();
-    if (config.rustShellPort != nullptr) {
+    if (config.usesRustShell()) {
       context.warning("** Starting experimental Rust shell...");
       rustShellPid = startRustShell(config, fdBundle);
     }
@@ -2433,7 +2433,7 @@ private:
           rustShellStartTime = getTime();
         }
 
-        if (mongoDied && !nodeDied) {
+        if (mongoDied && nodePid != 0 && !nodeDied) {
           // If the back-end died then we unfortunately need to restart node as well.
           context.warning("** Restarting front-end due to back-end failure");
           killChild("Front-end", nodePid);
@@ -2443,6 +2443,7 @@ private:
       } else if (siginfo.ssi_signo == SIGINT) {
         if (siginfo.ssi_int) {
           // Requested startup of front-end after previous shutdown.
+          if (config.rustShellOnly) continue;
           if (nodePid == 0) {
             context.warning("** Starting front-end after dev-shell disconnected");
             nodePid = startNode(config, fdBundle);
@@ -2692,24 +2693,28 @@ private:
         grainsCgroup = Cgroup("/run/cgroup2").getOrMakeChild("grains");
       });
 
+      auto legacyFactory = [&]() {
+        return config.rustShellOnly
+            ? SandstormCoreFactory::Client(KJ_EXCEPTION(UNIMPLEMENTED, "Meteor shell disabled"))
+            : server.getBootstrap().castAs<SandstormCoreFactory>();
+      };
       Backend::Client backend = kj::heap<BackendImpl>(
         *io.lowLevelProvider,
         network,
-        server.getBootstrap().castAs<SandstormCoreFactory>(),
+        legacyFactory(),
         kj::mv(grainsCgroup),
         sandboxUid,
         config.useExperimentalSeccompFilter,
-        config.logSeccompViolations, config.rustShellPort != nullptr);
+        config.logSeccompViolations, config.usesRustShell());
       paf.fulfiller->fulfill(kj::cp(backend));
 
       auto gatewayServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
-        return server.getBootstrap().castAs<SandstormCoreFactory>()
-            .getGatewayRouterRequest().send().getRouter();
+        return legacyFactory().getGatewayRouterRequest().send().getRouter();
       }));
 
       // Only the local shell service account may obtain the privileged backend.
       kj::Promise<void> rustBackend = kj::NEVER_DONE;
-      if (config.rustShellPort != nullptr) {
+      if (config.usesRustShell()) {
         const char* path = "/var/sandstorm/socket/rust-shell-backend";
         if (unlink(path) < 0) KJ_REQUIRE(errno == ENOENT, "unlink backend socket", errno);
         auto oldMask = umask(0077);
@@ -2729,8 +2734,7 @@ private:
       auto shellCliListener = network.parseAddress(kj::str("unix:/", ShellCli::SOCKET_PATH))
           .wait(io.waitScope)->listen();
       auto shellCliServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
-        return server.getBootstrap().castAs<SandstormCoreFactory>()
-            .getShellCliRequest().send().getShellCli();
+        return legacyFactory().getShellCliRequest().send().getShellCli();
       }));
 
       // Signal readiness.
@@ -2783,7 +2787,9 @@ private:
       kj::CapabilityStreamNetworkAddress backendAddr(*io.provider, *backendCapStream);
       auto backendConn = backendAddr.connect().wait(io.waitScope);
       capnp::TwoPartyClient backendClient(*backendConn);
-      auto router = backendClient.bootstrap().castAs<GatewayRouter>();
+      auto router = config.rustShellOnly
+          ? GatewayRouter::Client(KJ_EXCEPTION(UNIMPLEMENTED, "Meteor router disabled"))
+          : backendClient.bootstrap().castAs<GatewayRouter>();
 
       auto shellHttpConn = fdBundle.consumeClient(FdBundle::SHELL_HTTP, *io.lowLevelProvider);
       kj::CapabilityStreamNetworkAddress shellHttpAddr(*io.provider, *shellHttpConn);
@@ -2816,13 +2822,19 @@ private:
       kj::Own<kj::HttpClient> rustClient;
       kj::Own<kj::HttpService> rustService;
       kj::Own<kj::HttpServer> rustServer;
-      if (config.rustShellPort != nullptr) {
+      if (config.usesRustShell()) {
         rustAddress = io.provider->getNetwork().parseAddress(
             "unix:/var/sandstorm/socket/rust-shell-http").wait(io.waitScope);
         rustClient = kj::newHttpClient(io.provider->getTimer(), *headerTable,
             *rustAddress, clientSettings);
         rustService = kj::newHttpService(*rustClient);
-        service.setRustShellService(*rustService);
+        service.setRustShellService(*rustService, config.rustShellOnly);
+        if (config.rustShellOnly && config.rustShellPort != nullptr) {
+          // Existing secondary-port bookmarks follow the shell to its primary origin.
+          rustService = kj::heap<AltPortService>(service, *headerTable, config.rootUrl,
+                                                 config.wildcardHost, false)
+              .attach(kj::mv(rustService));
+        }
         rustServer = kj::heap<kj::HttpServer>(io.provider->getTimer(), *headerTable, *rustService);
       }
 
@@ -2830,7 +2842,7 @@ private:
           .map([](const kj::String& str) -> kj::StringPtr { return str; }));
 
       kj::Promise<void> keys = kj::NEVER_DONE;
-      if (config.rustShellPort != nullptr) {
+      if (config.usesRustShell()) {
         tlsAddress = io.provider->getNetwork().parseAddress(
             "unix:/var/sandstorm/socket/rust-shell-tls").wait(io.waitScope);
         keys = tlsManager.subscribeKeys(*tlsAddress, io.provider->getTimer(), service);
@@ -2878,8 +2890,8 @@ private:
         promises = promises.attach(kj::mv(altPortServer));
       }
 
-      // Listen on SMTP port.
-      {
+      // The inbound SMTP server currently runs in Meteor.
+      if (!config.rustShellOnly) {
         auto port = config.smtpListenPort;
         auto listener = fdBundle.consume(port, *io.lowLevelProvider);
         auto promise = tlsManager.listenSmtp(*listener);
@@ -2943,7 +2955,11 @@ private:
       } else {
         KJ_SYSCALL(unsetenv("RUST_SHELL_WILDCARD_HOST"));
       }
-      KJ_SYSCALL(setenv("RUST_SHELL_BRIDGE_SOCKET", "/var/sandstorm/socket/rust-shell-bridge", true));
+      if (config.rustShellOnly) {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_BRIDGE_SOCKET"));
+      } else {
+        KJ_SYSCALL(setenv("RUST_SHELL_BRIDGE_SOCKET", "/var/sandstorm/socket/rust-shell-bridge", true));
+      }
       KJ_SYSCALL(unsetenv("RUST_SHELL_FIXTURE_SOCKET"));
       KJ_SYSCALL(execl("/bin/sandstorm-rust-shell", "/bin/sandstorm-rust-shell", EXEC_END_ARGS));
       KJ_UNREACHABLE;
@@ -2967,7 +2983,7 @@ private:
         KJ_SYSCALL(unsetenv("SANDSTORM_PRIVATE_KEY_PASSWORD"));
       }
 
-      if (config.rustShellPort != nullptr) {
+      if (config.usesRustShell()) {
         const char* bridgeSocket = "/var/sandstorm/socket/rust-shell-bridge";
         if (unlink(bridgeSocket) < 0) {
           KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust shell bridge socket");
