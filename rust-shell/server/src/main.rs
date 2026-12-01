@@ -31,6 +31,7 @@ mod repository;
 mod resources;
 mod restore;
 mod rpc_protocol;
+mod sandcats;
 mod service;
 mod session;
 mod shared;
@@ -238,6 +239,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    if let Ok(domain) = std::env::var("RUST_SHELL_SANDCATS_DOMAIN") {
+        tokio::spawn(sandcats::run(main_url.clone(), domain));
+    }
     let backend = std::env::var_os("RUST_SHELL_BACKEND_SOCKET")
         .map(|path| backend::Backend::new(path.into()));
     let tls_listener = if let Some(path) = std::env::var_os("RUST_SHELL_TLS_SOCKET") {

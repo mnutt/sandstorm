@@ -43,6 +43,9 @@ hickory-resolver = "=0.26.4"
 mail-parser = { version = "=1.0.3", features = ["full_encoding"] }
 mailin = "=0.6.5"
 tempfile = "3.27.0"
+ring = "=0.17.14"
+libc = "0.2"
+serde_urlencoded = "0.7"
 
 [build-dependencies]
 capnpc = "=0.25.3"

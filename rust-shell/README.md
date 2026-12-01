@@ -203,6 +203,11 @@ receiver spools DATA to disk and applies the grain RPC reader's 64 MiB bound
 to both the unstuffed message and its encoded representation. SMTP replies
 with 552 for oversized mail and 451 for temporary delivery failures.
 
+In primary-shell mode Rust maintains the installation's managed DNS address.
+It uses the existing Sandhost webkey and signing key, or the legacy Sandcats UDP
+check and client certificate. The `managed-dns` recovery case verifies a signed
+address update against a local HTTPS provider with the bundled Node binary removed.
+
 Certificate acquisition and renewal still require Meteor. Keep the dual-shell
 configuration on installations that use those services.
 
