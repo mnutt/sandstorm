@@ -352,7 +352,51 @@ interface AdminConfiguration {
   resetLogo @8 () -> (result :Result(Empty));
 }
 
+interface AdminIdentity {
+  enum Kind { emailToken @0; google @1; github @2; ldap @3; oidc @4; saml @5; smtp @6; }
+
+  struct Configuration {
+    kind @0 :Kind;
+    clientId @1 :Text;
+    serverUrl @2 :Text;
+    clientAuthMethod @3 :Text;
+    ldapUrl @4 :Text;
+    ldapBase @5 :Text;
+    ldapSearchUsername @6 :Text;
+    ldapFilter @7 :Text;
+    ldapNameField @8 :Text;
+    ldapEmailField @9 :Text;
+    ldapSearchBindDn @10 :Text;
+    ldapCaCert @11 :Text;
+    samlEntryPoint @12 :Text;
+    samlLogout @13 :Text;
+    samlEntityId @14 :Text;
+    samlPublicCert @15 :Text;
+    hostname @16 :Text;
+    port @17 :UInt16 = 25;
+    username @18 :Text;
+    returnAddress @19 :Text;
+  }
+  struct Saved {
+    config @0 :Configuration;
+    enabled @1 :Bool;
+    hasSecret @2 :Bool;
+    resetFrom @3 :Text;
+  }
+  struct State { entries @0 :List(Saved); mainUrl @1 :Text; }
+  struct Edit {
+    config @0 :Configuration;
+    union { keepSecret @1 :Void; replaceSecret @2 :Text; }
+    refreshDiscovery @3 :Bool;
+  }
+  read @0 () -> (result :Result(State));
+  save @1 (edit :Edit) -> (result :Result(Empty));
+  disable @2 (kind :Kind) -> (result :Result(Empty));
+  testSend @3 (edit :Edit, recipient :Text) -> (result :Result(Empty));
+}
+
 interface Account {
+  adminIdentity @23 () -> (service :AdminIdentity);
   adminConfiguration @22 () -> (service :AdminConfiguration);
   changeUserState @21 (id :Text, expected :AccountStateChange, change :AccountStateChange) -> (result :Result(ManagedUser));
   listUsers @18 (search :Text, after :Text) -> (result :Result(UserDirectory));
