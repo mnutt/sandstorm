@@ -1,5 +1,7 @@
 //! Admission and renewal of HTTP API webkeys.
-use super::{storage_error, token_hash, Error, Repository};
+use super::{
+    presentation::truth, shared_links::Principal, storage_error, token_hash, Error, Repository,
+};
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde::Deserialize;
 
@@ -48,6 +50,49 @@ impl Repository {
             "actor":{"$cond":["$forSharing", Bson::Null, "$accountId"]}})
             .await
             .map_err(storage_error("api_tokens.consume"))
+    }
+
+    /// Check the grant chain before asking any service to start the grain.
+    pub(crate) async fn api_open_denial(
+        &self,
+        hash: &str,
+        grant: &ApiSessionGrant,
+    ) -> Result<Option<u16>, Error> {
+        let mut tx = self.gateway_snapshot().await?;
+        if grant.actor.as_deref().unwrap_or_default().is_empty()
+            && !self.guests_allowed(&mut tx).await?
+        {
+            return Ok(Some(403));
+        }
+        match self
+            .check_permissions_held(
+                &mut tx,
+                &grant.grain_id,
+                Principal::Token(hash.to_owned()),
+                Default::default(),
+            )
+            .await
+        {
+            Ok(true) => return Ok(None),
+            Ok(false) | Err(Error::SharedLinkUnavailable) => (),
+            Err(e) => return Err(e),
+        }
+        // Distinguish unavailable grains only on denial, in the same snapshot as the proof.
+        let grain = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(doc! {"_id": &grant.grain_id})
+            .projection(doc! {"trashed":1, "suspended":1})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("api_tokens.grain"))?;
+        let Some(grain) = grain else {
+            return Ok(Some(401));
+        };
+        if truth(grain.get("trashed")) || truth(grain.get("suspended")) {
+            return Ok(Some(410));
+        }
+        Ok(Some(403))
     }
 
     pub(crate) async fn keepalive_api_token(

@@ -606,6 +606,18 @@ impl Repository {
         }
     }
 
+    pub(super) async fn guests_allowed(
+        &self,
+        tx: &mut mongodb::ClientSession,
+    ) -> Result<bool, Error> {
+        Ok(!self
+            .policy_setting(tx, "organizationSettings")
+            .await?
+            .as_ref()
+            .and_then(Bson::as_document)
+            .is_some_and(|s| truth(s.get("disallowGuests"))))
+    }
+
     async fn shared_link(
         &self,
         snapshot: &mut mongodb::ClientSession,
@@ -620,15 +632,7 @@ impl Repository {
         let owner = grain
             .get_str("userId")
             .map_err(|_| Error::SharedLinkUnavailable)?;
-        let setting = self
-            .db
-            .collection::<Document>("settings")
-            .find_one(doc! {"_id":"organizationSettings"})
-            .projection(doc! {"value.disallowGuests":1})
-            .session(&mut *snapshot)
-            .await
-            .map_err(storage_error("shared_links.guests"))?;
-        let guests_allowed = !truth(setting.as_ref().and_then(|s| at(s, "value.disallowGuests")));
+        let guests_allowed = self.guests_allowed(snapshot).await?;
         let title = if sharer.as_deref() == Some(owner) {
             grain.get_str("title").unwrap_or("Shared grain").to_owned()
         } else if let Some(sharer) = &sharer {
