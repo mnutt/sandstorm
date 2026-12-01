@@ -43,6 +43,7 @@
 #include <sandstorm/email.capnp.h>
 #include <sandstorm/ip.capnp.h>
 #include <sandstorm/web-session.capnp.h>
+#include <sandstorm/api-session.capnp.h>
 #include <sandstorm/hack-session.capnp.h>
 #include <sandstorm/test-app/test-app.capnp.h>
 
@@ -241,18 +242,19 @@ class WebSessionImpl final: public sandstorm::WebSession::Server {
 public:
   WebSessionImpl(sandstorm::UserInfo::Reader userInfo,
                  sandstorm::SessionContext::Client context,
-                 sandstorm::WebSession::Params::Reader params,
                  sandstorm::SandstormApi<>::Client& api,
                  capnp::TwoPartyVatNetwork::Connection& conn,
-                 kj::Timer& timer, Handle::Client& claimedHandle, bool isPowerboxRequest = false)
-      : isPowerboxRequest(isPowerboxRequest),
+                 kj::Timer& timer, Handle::Client& claimedHandle, SessionContext::Client& retainedContext,
+                 bool isPowerboxRequest = false,
+                 kj::String apiDetails = nullptr)
+      : isPowerboxRequest(isPowerboxRequest), apiDetails(kj::mv(apiDetails)),
         canEdit(userInfo.getPermissions().size() > 0 && userInfo.getPermissions()[0]),
         visitor(kj::str(userInfo.getDisplayName().getDefaultText(),
             userInfo.hasIdentityId() ? "/id" : "", userInfo.hasIdentity() ? "/cap" : "")),
         identity(userInfo.getIdentity()),
         sessionContext(kj::mv(context)),
         api(api),
-        conn(conn), timer(timer), claimedHandle(claimedHandle) {}
+        conn(conn), timer(timer), claimedHandle(claimedHandle), retainedContext(retainedContext) {}
 
   kj::Promise<void> get(GetContext context) override {
     // HTTP GET request.
@@ -263,6 +265,11 @@ public:
       auto response = context.getResults().initContent();
       response.setMimeType("text/html");
       response.initBody().setBytes(isPowerboxRequest ? *TEST_POWERBOX_HTML : *TEST_APP_HTML);
+      return kj::READY_NOW;
+    } else if (path == "api-details") {
+      auto content = context.getResults().initContent();
+      content.setMimeType("text/plain");
+      content.getBody().setBytes(apiDetails.asBytes());
       return kj::READY_NOW;
     } else if (path == "visitor") {
       auto content = context.getResults().initContent();
@@ -355,7 +362,19 @@ public:
     auto params = context.getParams();
     auto path = params.getPath();
 
-    if (path == "fulfill") {
+    if (path == "retain-session-context") {
+      retainedContext = sessionContext;
+      context.getResults().initNoContent();
+      return kj::READY_NOW;
+    } else if (path == "check-retained-context") {
+      return retainedContext.castAs<HackSessionContext>().getUserAddressRequest().send().then(
+          [context](auto) mutable {
+        context.getResults().initContent().initBody().setBytes(kj::StringPtr("live").asBytes());
+      }, [context](kj::Exception&& e) mutable {
+        KJ_REQUIRE(e.getType() == kj::Exception::Type::DISCONNECTED);
+        context.getResults().initContent().initBody().setBytes(kj::StringPtr("revoked").asBytes());
+      });
+    } else if (path == "fulfill") {
       // Fulfill powerbox request by creating a new capability with the input text.
       context.getResults().initNoContent();
 
@@ -845,6 +864,7 @@ public:
 
 private:
   bool isPowerboxRequest;
+  kj::String apiDetails;
   bool canEdit;
   kj::String visitor;
   sandstorm::Identity::Client identity;
@@ -865,6 +885,7 @@ private:
   capnp::TwoPartyVatNetwork::Connection& conn;
   kj::Timer& timer;
   Handle::Client& claimedHandle;
+  SessionContext::Client& retainedContext;
 };
 
 // =======================================================================================
@@ -909,13 +930,21 @@ public:
   kj::Promise<void> newSession(NewSessionContext context) override {
     auto params = context.getParams();
 
-    KJ_REQUIRE(params.getSessionType() == capnp::typeId<sandstorm::WebSession>(),
-               "Unsupported session type.");
-
+    kj::String apiDetails;
+    if (params.getSessionType() == capnp::typeId<ApiSession>()) {
+      // Exercise native API parameters when the client opts into address passthrough.
+      // Otherwise exercise fallback for an app which only speaks WebSession.
+      auto apiParams = params.getSessionParams().getAs<ApiSession::Params>();
+      KJ_REQUIRE(apiParams.hasRemoteAddress(), "Unsupported session type.");
+      auto address = apiParams.getRemoteAddress();
+      apiDetails = kj::str(address.getUpper64(), "/", address.getLower64(), "/",
+                           kj::encodeHex(params.getTabId()));
+    } else {
+      KJ_REQUIRE(params.getSessionType() == capnp::typeId<WebSession>(), "Unsupported session type.");
+    }
     context.getResults().setSession(
-        kj::heap<WebSessionImpl>(params.getUserInfo(), params.getContext(),
-                                 params.getSessionParams().getAs<sandstorm::WebSession::Params>(),
-                                 api, conn, timer, claimedHandle));
+        kj::heap<WebSessionImpl>(params.getUserInfo(), params.getContext(), api, conn,
+                                 timer, claimedHandle, retainedContext, false, kj::mv(apiDetails)));
 
     return kj::READY_NOW;
   }
@@ -928,8 +957,7 @@ public:
 
     context.getResults().setSession(
         kj::heap<WebSessionImpl>(params.getUserInfo(), params.getContext(),
-                                 params.getSessionParams().getAs<sandstorm::WebSession::Params>(),
-                                 api, conn, timer, claimedHandle,
+                                 api, conn, timer, claimedHandle, retainedContext,
                                  true));
 
     return kj::READY_NOW;
@@ -960,6 +988,7 @@ public:
   }
 private:
   Handle::Client claimedHandle = nullptr;
+  SessionContext::Client retainedContext = nullptr;
   sandstorm::SandstormApi<>::Client api;
   capnp::TwoPartyVatNetwork::Connection& conn;
   kj::Timer& timer;

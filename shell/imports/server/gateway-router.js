@@ -28,12 +28,13 @@ import { Random } from "meteor/random";
 import Capnp from "/imports/server/capnp";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
-import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
+import { atDeadline, SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
 import { responseCodes } from "/imports/server/web-session";
 import { makeHackSessionContext } from "/imports/server/hack-session";
 
 const GatewayRouter = Capnp.importSystem("sandstorm/backend.capnp").GatewayRouter;
+const UiView = Capnp.importSystem("sandstorm/grain.capnp").UiView;
 const ApiSession = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
 const WebSession = Capnp.importSystem("sandstorm/web-session.capnp").WebSession;
 const SystemPersistent = Capnp.importSystem("sandstorm/supervisor.capnp").SystemPersistent;
@@ -136,39 +137,32 @@ function boolListToBuffer(bools) {
   return buf;
 }
 
-async function validateWebkey(apiToken, markUsed = true) {
-  // Validate a UiView webkey and clear its unused deadline on first use.
+function liveWebkey(hashedToken) {
+  const live = field => ({ $or: [
+    { $in: [{ $type: field }, ["missing", "null"]] },
+    { $and: [{ $eq: [{ $type: field }, "date"] }, { $gt: [field, "$$NOW"] }] },
+  ] });
+  return {
+    _id: hashedToken, grainId: { $type: "string" },
+    $or: [{ owner: { $exists: false } }, { owner: { webkey: null } }],
+    objectId: { $exists: false }, frontendRef: { $exists: false },
+    revoked: { $ne: true }, suspended: { $ne: true }, trashed: { $exists: false },
+    $expr: { $and: [live("$expires"), live("$expiresIfUnused")] },
+  };
+}
 
-  // TODO(cleanup): Don't use 403, use a message code. Need to update grain-client.js.
-  if (!apiToken) {
-    throw new Meteor.Error(403, "Invalid authorization token");
-  }
+function unusedDeadlineUpdate(replacement) {
+  return [{ $set: { expiresIfUnused: { $cond: [
+    { $eq: [{ $type: "$expiresIfUnused" }, "date"] }, replacement, "$expiresIfUnused",
+  ] } } }];
+}
 
-  if (apiToken.revoked) {
-    throw new Meteor.Error(403, "Authorization token has been revoked");
-  }
-
-  if (apiToken.owner && !("webkey" in apiToken.owner)) {
-    throw new Meteor.Error(403, "Unauthorized to open non-webkey token.");
-  }
-
-  if (apiToken.expires && apiToken.expires.getTime() <= Date.now()) {
-    throw new Meteor.Error(403, "Authorization token expired");
-  }
-
-  if (apiToken.objectId || apiToken.frontendRef) {
-    throw new Meteor.Error(403, "ApiToken refers to a non-webview Capability.");
-  }
-
-  if (apiToken.expiresIfUnused) {
-    if (apiToken.expiresIfUnused.getTime() <= Date.now()) {
-      throw new Meteor.Error(403, "Authorization token expired");
-    } else if (markUsed) {
-      // It's getting used now, so clear the expiresIfUnused field.
-      await globalDb.collections.apiTokens.updateAsync(
-          apiToken._id, { $set: { expiresIfUnused: null } });
-    }
-  }
+async function consumeWebkey(hashedToken) {
+  const token = await globalDb.collections.apiTokens.rawCollection().findOneAndUpdate(
+      liveWebkey(hashedToken), unusedDeadlineUpdate(null),
+      { returnDocument: "after", includeResultMetadata: false });
+  if (!token) throw new Meteor.Error(403, "Invalid or expired authorization token");
+  return token;
 }
 
 async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sessionId, observer) {
@@ -374,8 +368,7 @@ class GatewayRouterImpl {
 
       let vertex;
       if (session.hashedToken) {
-        const tokenInfo = await globalDb.collections.apiTokens.findOneAsync(session.hashedToken);
-        await validateWebkey(tokenInfo);
+        await consumeWebkey(session.hashedToken);
         vertex = { token: { _id: session.hashedToken, grainId: session.grainId } };
       } else {
         vertex = { grain: { _id: session.grainId, accountId: actingAccountId } };
@@ -460,20 +453,16 @@ class GatewayRouterImpl {
     });
   }
 
-  openApiSession(apiToken, params) {
+  prepareApiSession(hashedToken) {
     const observer = new PermissionsObserver();
     return inMeteor(async () => {
-      const hashedToken = Crypto.createHash("sha256").update(apiToken).digest("base64");
       const tabId = Crypto.createHash("sha256").update("tab:").update(hashedToken)
           .digest("hex").slice(0, 32);
 
-      const tokenInfo = await globalDb.collections.apiTokens.findOneAsync(hashedToken);
-      await validateWebkey(tokenInfo);
+      const tokenInfo = await consumeWebkey(hashedToken);
 
       if (tokenInfo.expires) {
-        const timer = setTimeout(() => observer.invalidate(),
-            tokenInfo.expires.getTime() - Date.now());
-        observer.whenRevoked(() => clearTimeout(timer));
+        observer.whenRevoked(atDeadline(tokenInfo.expires.getTime(), observer.invalidate));
       }
 
       await awaitRateLimit("API", tabId, !tokenInfo.forSharing && tokenInfo.accountId);
@@ -484,47 +473,60 @@ class GatewayRouterImpl {
       const { uiView, userInfo } = await getUiViewAndUserInfo(
           grainId, { token: tokenInfo }, actingAccountId, null, null, observer);
 
-      const serializedParams = Capnp.serialize(ApiSession.Params, params);
-
-      let rawSession;
-      const sessionContext = makeHackSessionContext(grainId, null, actingAccountId, tabId);
-      try {
-        rawSession = (await uiView.newSession(userInfo, sessionContext,
-           ApiSession.typeId, serializedParams, new Buffer(tabId, "hex"))).session;
-      } catch (err) {
-        // If the app doesn't explicitly support ApiSession, fall back to WebSession for
-        // backwards compatibility. Some really old apps require a parseable basePath, so we supply
-        // them with a fake one.
-        //
-        // TODO(apibump): Move this fallback into the compat layer and remove it from here.
-        const serializedWebParams = Capnp.serialize(WebSession.Params, {
-          basePath: "https://sandbox"
-        });
-        rawSession = (await uiView.newSession(userInfo, sessionContext,
-             WebSession.typeId, serializedWebParams, new Buffer(tabId, "hex"))).session;
-      }
-
-      // TODO(security): List the token's validity as a requirement here, in case save()
-      //   is called. Currently nothing obtained through a WebSession can be saved anyway, so
-      //   this is not relevant.
-      let persistent = rawSession.castAs(SystemPersistent);
-      let cap = persistent.addRequirements([], observer).cap;
-      let session = cap.castAs(ApiSession)
-
-      rawSession.close();
+      // Bound the view before newSession so both the context sent into the grain and
+      // the session returned from it cross the same revocable supervisor membrane.
+      const persistent = uiView.castAs(SystemPersistent);
+      const wrapped = persistent.addRequirements([{ tokenValid: hashedToken }], observer).cap;
+      const view = wrapped.castAs(UiView);
+      wrapped.close();
       persistent.close();
-      cap.close();
       uiView.close();
-
-      return { session };
+      return { launch: { authorized: {
+        view, userInfo, context: makeHackSessionContext(grainId, null, actingAccountId, tabId),
+        tabId: Buffer.from(tabId, "hex"),
+      } } };
     }).catch(err => {
       observer.invalidate();
-      if (err instanceof Meteor.Error) {
-        return { session: makeErrorSession(err) };
-      } else {
-        console.error(err.stack);
-      }
+      if (err instanceof Meteor.Error) return { launch: { denied: errorStatus(err) } };
       throw err;
+    });
+  }
+
+  openApiSession(apiToken, params) {
+    return inMeteor(async () => {
+      const hash = Crypto.createHash("sha256").update(apiToken).digest("base64");
+      const { launch } = await this.prepareApiSession(hash);
+      if (launch.denied) return { denialStatus: launch.denied };
+      try {
+        const serializedParams = Capnp.serialize(ApiSession.Params, params);
+
+        let rawSession;
+        const { view: uiView, userInfo, context: sessionContext, tabId } = launch.authorized;
+        try {
+          rawSession = (await uiView.newSession(userInfo, sessionContext,
+             ApiSession.typeId, serializedParams, tabId)).session;
+        } catch (err) {
+          // If the app doesn't explicitly support ApiSession, fall back to WebSession for
+          // backwards compatibility. Some really old apps require a parseable basePath, so we supply
+          // them with a fake one.
+          //
+          // TODO(apibump): Move this fallback into the compat layer and remove it from here.
+          const serializedWebParams = Capnp.serialize(WebSession.Params, {
+            basePath: "https://sandbox"
+          });
+          rawSession = (await uiView.newSession(userInfo, sessionContext,
+               WebSession.typeId, serializedWebParams, tabId)).session;
+        }
+
+        const session = rawSession.castAs(ApiSession);
+        rawSession.close();
+        return { session };
+      } catch (err) {
+        if (err instanceof Meteor.Error) return { denialStatus: errorStatus(err) };
+        throw err;
+      } finally {
+        launch.authorized.view.close();
+      }
     });
   }
 
@@ -532,20 +534,8 @@ class GatewayRouterImpl {
     return inMeteor(async () => {
       const hashedToken = Crypto.createHash("sha256").update(apiToken).digest("base64");
       // Match the native router in one write so first use and revocation win races with renewal.
-      const live = field => ({ $or: [
-        { $in: [{ $type: field }, ["missing", "null"]] },
-        { $and: [{ $eq: [{ $type: field }, "date"] }, { $gt: [field, "$$NOW"] }] },
-      ] });
-      const result = await globalDb.collections.apiTokens.rawCollection().updateOne({
-        _id: hashedToken, grainId: { $type: "string" },
-        $or: [{ owner: { $exists: false } }, { owner: { webkey: null } }],
-        objectId: { $exists: false }, frontendRef: { $exists: false },
-        revoked: { $ne: true }, suspended: { $ne: true }, trashed: { $exists: false },
-        $expr: { $and: [live("$expires"), live("$expiresIfUnused")] },
-      }, [{ $set: { expiresIfUnused: { $cond: [
-        { $eq: [{ $type: "$expiresIfUnused" }, "date"] },
-        { $add: ["$$NOW", durationMs] }, "$expiresIfUnused",
-      ] } } }]);
+      const result = await globalDb.collections.apiTokens.rawCollection().updateOne(
+          liveWebkey(hashedToken), unusedDeadlineUpdate({ $add: ["$$NOW", durationMs] }));
       return { valid: result.matchedCount === 1 };
     });
   }
@@ -682,31 +672,20 @@ export function makeGatewayRouter(materializeDriver) {
   return new Capnp.Capability(new GatewayRouterImpl(materializeDriver), GatewayRouter);
 }
 
-function makeErrorSession(err) {
-  // Return an implementation of WebSession/ApiSession that always returns
-  // the specified error. `err` should be a Meteor.Error. Its `error` field
-  // can either a numeric error code >= 400, or a string message code. If
-  // the latter is unrecognized, a 500 error is returned.
-
-  let code;
-  if(typeof(err.error) === "number") {
-    code = err.error;
-  } else if(typeof(err.error) === "string") {
-    const knownCodes = {
-      "no-guests": 403,
-      "no-such-grain": 401,
-      "grain-is-in-trash": 410,
-      "grain-owner-suspended": 410,
-      "missing-package": 500,
-      "access-denied": 403,
-    }
-    code = knownCodes[err.error]
-    if(code === undefined) {
-      code = 500;
-    }
+function errorStatus(err) {
+  if (typeof err.error === "number" && responseCodes[err.error]) return err.error;
+  switch (err.error) {
+    case "no-guests":
+    case "access-denied": return 403;
+    case "no-such-grain": return 401;
+    case "grain-is-in-trash":
+    case "grain-owner-suspended": return 410;
+    default: return 500;
   }
+}
 
-
+function makeErrorSession(err) {
+  const code = errorStatus(err);
   const responseCodeInfo = responseCodes[code];
   let response;
   if(responseCodeInfo !== undefined && responseCodeInfo.type === "clientError") {
@@ -971,10 +950,10 @@ async function rustSharedContext(db, webkey) {
 }
 
 async function rustSharedContextByHash(db, hashed) {
-  const token = await db.collections.apiTokens.findOneAsync(hashed);
+  const token = await db.collections.apiTokens.rawCollection().findOne(liveWebkey(hashed));
   // Inspection and lease checks must not consume an unused link. The gateway
   // marks it used only when the visitor actually opens the app.
-  await validateWebkey(token, false);
+  if (!token) throw new Meteor.Error(403, "Invalid or expired authorization token");
   const grain = await db.collections.grains.findOneAsync(token.grainId);
   if (!grain || grain.trashed || grain.suspended ||
       !await SandstormPermissions.mayOpenGrainAsync(db, {token:{_id:hashed,grainId:token.grainId}})) {

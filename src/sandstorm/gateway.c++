@@ -108,8 +108,8 @@ GatewayService::GatewayService(
   defaultHeaders.set(tables.hPermissionsPolicy, "interest-cohort=()");
 }
 
-template <typename Key, typename Value>
-static void removeExpired(std::map<Key, Value>& m, kj::TimePoint now, kj::Duration period) {
+template <typename Map>
+static void removeExpired(Map& m, kj::TimePoint now, kj::Duration period) {
   auto iter = m.begin();
   while (iter != m.end()) {
     auto next = iter;
@@ -440,7 +440,11 @@ kj::Promise<void> GatewayService::sendError(
     uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message,
     bool allowCrossOrigin) {
   kj::HttpHeaders respHeaders(tables.headerTable);
-  if (allowCrossOrigin) respHeaders.set(tables.hAccessControlAllowOrigin, "*");
+  if (allowCrossOrigin) {
+    respHeaders.set(tables.hAccessControlAllowOrigin, "*");
+    respHeaders.add("Vary", "Authorization");
+    respHeaders.add("Cache-Control", "no-store");
+  }
   respHeaders.set(kj::HttpHeaderId::CONTENT_TYPE, "text/plain; charset=UTF-8");
   auto stream = response.send(statusCode, statusText, respHeaders, message.size());
   auto promise = stream->write(message.begin(), message.size());
@@ -534,7 +538,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
 
     kj::StringPtr key = sessionId;
 
-    auto generation = ++nextUiGeneration;
+    auto generation = ++nextSessionGeneration;
     auto loadingPaf = kj::newPromiseAndFulfiller<Handle::Client>();
 
     // Use a CapRedirector to re-establish the session on disconenct.
@@ -629,7 +633,7 @@ kj::Maybe<kj::String> GatewayService::getAuthToken(
 
 kj::Promise<void> GatewayService::handleApiRequest(kj::StringPtr token,
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-    kj::AsyncInputStream& requestBody, Response& response) {
+    kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response) {
   KJ_IF_MAYBE(ka, headers.get(tables.hXSandstormTokenKeepalive)) {
     // Oh, it's a keepalive request.
     auto duration = ka->tryParseAs<uint32_t>();
@@ -652,14 +656,13 @@ kj::Promise<void> GatewayService::handleApiRequest(kj::StringPtr token,
       return sendError(503, "Service Unavailable", response, "Token keepalive unavailable.", true);
     });
   } else {
-    auto bridge = getApiBridge(token, headers);
-    auto promise = bridge->request(method, url, headers, requestBody, response);
-    return promise.attach(kj::mv(bridge));
+    return requestApiSession(token, method, url, headers, requestBody, response);
   }
 }
 
-kj::Own<kj::HttpService> GatewayService::getApiBridge(
-    kj::StringPtr token, const kj::HttpHeaders& headers) {
+kj::Promise<void> GatewayService::requestApiSession(kj::StringPtr token,
+    kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
+    kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response) {
   kj::StringPtr ip = nullptr;
   KJ_IF_MAYBE(passthrough, headers.get(tables.hXSandstormPassthrough)) {
     bool allowAddress = false;
@@ -675,12 +678,12 @@ kj::Own<kj::HttpService> GatewayService::getApiBridge(
   }
 
   auto ownKey = kj::str(ip, '/', token);
-  token = ownKey.slice(ip.size() + 1);
 
   auto iter = apiHosts.find(ownKey);
   if (iter == apiHosts.end()) {
-    capnp::MallocMessageBuilder requestMessage(128);
-    auto params = requestMessage.getRoot<ApiSession::Params>();
+    auto req = (rustOAuth != nullptr ? appRouter : router).openApiSessionRequest();
+    req.setApiToken(token);
+    auto params = req.initParams();
 
     if (ip != nullptr) {
       if (ip.findFirst(':') != nullptr) {
@@ -708,48 +711,39 @@ kj::Own<kj::HttpService> GatewayService::getApiBridge(
       }
     }
 
-    auto ownParams = newOwnCapnp(params.asReader());
-
     WebSessionBridge::Options options;
-    options.allowCookies = false;
     options.isHttps = baseUrl.scheme == "https";
     options.isApi = true;
 
-    kj::StringPtr key = ownKey;
-
-    // Use a CapRedirector to re-establish the session on disconenct.
-    //
-    // TODO(perf): This forces excessive copying of RPC requests and responses. We should add a
-    //   ClientHook-based library to Cap'n Proto implementing the CapRedirector pattern more
-    //   efficiently.
-    capnp::Capability::Client sessionRedirector = kj::heap<CapRedirector>(
-        [this,router = this->router,KJ_MVCAP(ownParams),KJ_MVCAP(ownKey),token]() mutable
-        -> capnp::Capability::Client {
-      auto req = router.openApiSessionRequest();
-      req.setApiToken(token);
-      req.setParams(ownParams);
-      auto sent = req.send();
-      auto result = sent.getSession();
-      tasks.add(sent.then([](auto) {}, [this,key = kj::str(ownKey)](kj::Exception&& e) {
-        // On error, invalidate the cached session immediately.
-        apiHosts.erase(key);
-      }));
-      return kj::mv(result);
-    });
-
-    ApiHostEntry entry {
-      timer.now(),
-      kj::refcounted<WebSessionBridge>(timer, sessionRedirector.castAs<WebSession>(), nullptr,
-                                       tables.bridgeTables, options)
-    };
-    auto insertResult = apiHosts.insert(std::make_pair(key, kj::mv(entry)));
-    KJ_ASSERT(insertResult.second);
-    iter = insertResult.first;
+    auto sent = req.send();
+    auto bridge = kj::refcounted<WebSessionBridge>(timer, sent.getSession().castAs<WebSession>(),
+        nullptr, tables.bridgeTables, options);
+    auto status = sent.then([](auto result) -> uint { return result.getDenialStatus(); }).fork();
+    iter = apiHosts.emplace(kj::str(ownKey), ApiHostEntry {
+      ++nextSessionGeneration, timer.now(), kj::mv(bridge), kj::mv(status)
+    }).first;
   } else {
     iter->second.lastUsed = timer.now();
   }
 
-  return kj::addRef(*iter->second.bridge);
+  auto evict = [this, generation = iter->second.generation, key = ownKey.asPtr()]() {
+    auto entry = apiHosts.find(key);
+    if (entry != apiHosts.end() && entry->second.generation == generation) apiHosts.erase(entry);
+  };
+  // All requests sharing this open must observe its authorization decision, including upgrades.
+  return iter->second.status.addBranch().then(
+      [this, method, url, &headers, &requestBody, &response, evict,
+       bridge = kj::addRef(*iter->second.bridge)](uint status) mutable -> kj::Promise<void> {
+    if (status != 0) {
+      evict();
+      return sendError(status, "Session denied", response, "Cannot open this grain API session.", true);
+    }
+    return bridge->request(method, url, headers, requestBody, response).attach(kj::mv(bridge));
+  }).catch_([this, &response, evict](kj::Exception&& e) -> kj::Promise<void> {
+    evict();
+    if (response.hasStarted()) return kj::mv(e);
+    return sendError(502, "Bad Gateway", response, "Grain API unavailable.", true);
+  }).attach(kj::mv(ownKey));
 }
 
 kj::Promise<void> GatewayService::getStaticPublished(

@@ -1391,6 +1391,18 @@ class CompoundObserveHandle {
   }
 }
 
+// Node timers accept signed 32-bit delays. Recheck the absolute deadline on each wake.
+export function atDeadline(deadline, callback) {
+  let timer;
+  function schedule() {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) callback();
+    else timer = setTimeout(schedule, Math.min(remaining, 0x7fffffff));
+  }
+  schedule();
+  return () => clearTimeout(timer);
+}
+
 // Mongo observers report document changes, but a deadline can pass without a write.
 function observeProofTokens(cursor, handles, invalidate) {
   const timers = new Map();
@@ -1401,24 +1413,14 @@ function observeProofTokens(cursor, handles, invalidate) {
   };
   function watchDeadline(token) {
     if (stopped) return;
-    clearTimeout(timers.get(token._id));
+    timers.get(token._id)?.();
     timers.delete(token._id);
     const deadline = tokenDeadline(token);
-    if (deadline === Infinity) return;
-    function schedule() {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        stop();
-      } else {
-        // Node timers take a signed 32-bit delay.
-        timers.set(token._id, setTimeout(schedule, Math.min(remaining, 0x7fffffff)));
-      }
-    }
-    schedule();
+    if (deadline !== Infinity) timers.set(token._id, atDeadline(deadline, stop));
   }
   handles.push(() => {
     stopped = true;
-    timers.forEach(timer => clearTimeout(timer));
+    timers.forEach(cancel => cancel());
     timers.clear();
   });
   const observer = cursor.observe({

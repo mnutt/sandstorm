@@ -149,9 +149,10 @@ interface GatewayRouter {
   # Trusted app router only. Instantiate the driver for an already-authorized claim.
   # The BSON snapshot contains the root, the encrypted parent keys, and the save template.
 
-  openApiSession @1 (apiToken :Text, params :ApiSession.Params) -> (session :ApiSession);
+  openApiSession @1 (apiToken :Text, params :ApiSession.Params) -> (session :ApiSession, denialStatus :UInt16);
   # Given a token from an `Authorization` header, find the ApiSession to handle requests.
   #
+  # A nonzero denialStatus is the HTTP error for this request and must not be cached.
   # The gateway may cache the session capability, associated with this token, for as long as it
   # wants. However,  session will become disconnected if the grain shuts down or if the user's
   # privileges are revoked. In that case, the gateway will need to discard the capability and
@@ -160,6 +161,20 @@ interface GatewayRouter {
   # Generally, traffic on an ApiSession will force the grain to stay running. This differs from UI
   # sessions, where the Sandstorm shell keeps track of which grains are open in tabs and decides
   # whether their servers need to keep running.
+
+  prepareApiSession @10 (tokenHash :Text) -> (launch :ApiSessionLaunch);
+  # Private router-to-router call. Authorize the bearer grant and observe its permissions.
+  struct ApiSessionLaunch {
+    union {
+      denied @0 :UInt16;
+      authorized :group {
+        view @1 :import "grain.capnp".UiView;  # Carries the grant revocation membrane.
+        userInfo @2 :import "identity.capnp".UserInfo;
+        context @3 :import "grain.capnp".SessionContext;
+        tabId @4 :Data;
+      }
+    }
+  }
 
   keepaliveApiToken @8 (apiToken :Text, durationMs :UInt32) -> (valid :Bool);
   # Bumps the timer on a self-destructing API token.
