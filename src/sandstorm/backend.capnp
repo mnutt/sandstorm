@@ -141,9 +141,8 @@ interface GatewayRouter {
   # `parentOrigin` is the origin permitted to frame this UI session. E.g. Content-Security-Policy
   # frame-ancestors should be used to block clickjacking.
 
-  appSessionServices @9 (sessionCookie :Text) -> (context :import "grain.capnp".SessionContext);
-  # Legacy platform services for a native app session. These capabilities
-  # can be pipelined into newSession without waiting for a Meteor round trip.
+  getSessionMailPort @9 (sessionCookie :Text) -> (port :import "email.capnp".EmailSendPort);
+  # Look up the platform mail driver for an authorized native grain session.
 
   materializePowerboxDriver @10 (requestToken :Text, snapshot :Data) -> (cap :Capability);
   # Trusted app router only. Instantiate the driver for an already-authorized claim.

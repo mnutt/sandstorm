@@ -365,6 +365,23 @@ public:
       req.setDescriptor(TEST_DESC);
 
       return req.send().ignoreResult();
+    } else if (path == "session-mail-recipient-limit" || path == "session-mail") {
+      auto req = sessionContext.castAs<sandstorm::EmailSendPort>().sendRequest();
+      auto email = req.initEmail();
+      auto recipients = email.initTo(path == "session-mail" ? 1 : 21);
+      for (auto recipient: recipients) recipient.setAddress("recipient@example.test");
+      email.setSubject("Session mail");
+      email.setText("Sent by the test grain");
+      auto attachment = email.initAttachments(1)[0];
+      attachment.setContentType("application/octet-stream");
+      attachment.setContent(context.getParams().getContent().getContent());
+      return req.send().then([context](auto) mutable {
+        context.getResults().initNoContent();
+      }, [context](kj::Exception&& error) mutable {
+        auto content = context.getResults().initContent();
+        content.setMimeType("text/plain");
+        content.getBody().setBytes(error.getDescription().asBytes());
+      });
     } else if (path == "session-event" || path == "unthreaded-event" || path == "empty-thread-event") {
       auto req = sessionContext.activityRequest();
       auto event = req.initEvent();
