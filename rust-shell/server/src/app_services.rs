@@ -13,12 +13,8 @@ use crate::{
         util_capnp::static_asset,
     },
 };
-use capnp::{
-    any_pointer,
-    capability::{Client, DispatchCallResult, FromServer, Params, Results, Server},
-    traits::HasTypeId,
-};
-use std::{ops::Deref, rc::Rc, sync::Arc};
+use capnp::capability::{Params, Results};
+use std::{rc::Rc, sync::Arc};
 
 pub(crate) mod activity;
 pub(crate) mod email;
@@ -55,26 +51,11 @@ impl Services {
         }
         Ok(until)
     }
-    async fn inherited_context(&self) -> capnp::Result<Client> {
-        let obtain = || {
-            let mut request = self.legacy.app_session_services_request();
-            request.get().set_session_cookie(&self.id);
-            request.send().promise
-        };
-        // A Meteor restart can disconnect the gateway's previous target. Only
-        // the read-only capability lookup is repeatable, never the app's call.
-        let response = match obtain().await {
-            Err(e) if e.kind == capnp::ErrorKind::Disconnected => obtain().await?,
-            result => result?,
-        };
-        Ok(response.get()?.get_context()?.client)
-    }
     pub fn context(self: &Rc<Self>) -> session_context::Client {
         let native: hack_session_context::Client = capnp_rpc::new_client_from_rc(self.clone());
-        capnp_rpc::new_client(Endpoint {
-            native: native.client,
-            services: self.clone(),
-        })
+        session_context::Client {
+            client: native.client,
+        }
     }
     pub fn identity(self: &Rc<Self>, grant: IdentityGrant) -> identity::Client {
         identity_client(self.repo.clone(), Some(self.clone()), grant)
@@ -101,60 +82,80 @@ struct Identity {
     services: Option<Rc<Services>>,
     grant: IdentityGrant,
 }
-struct Endpoint {
-    native: Client,
-    services: Rc<Services>,
-}
-#[derive(Clone)]
-struct Dispatch(Rc<Endpoint>);
-impl Deref for Dispatch {
-    type Target = Endpoint;
-    fn deref(&self) -> &Endpoint {
-        &self.0
-    }
-}
-impl Server for Dispatch {
-    fn dispatch_call(
-        self,
-        interface: u64,
-        method: u16,
-        params: Params<any_pointer::Owned>,
-        results: Results<any_pointer::Owned>,
-    ) -> DispatchCallResult {
-        // HackSessionContext ordinals 0 and 2 are getPublicId and getUserAddress.
-        let native = interface == session_context::Client::TYPE_ID
-            && matches!(method, 2 | 4 | 7 | 8)
-            || interface == hack_session_context::Client::TYPE_ID && matches!(method, 0 | 2);
-        let promise = if native {
-            self.native
-                .hook
-                .call(interface, method, params.hook, results.hook)
-        } else {
-            capnp::capability::Promise::from_future(async move {
-                let target = self.services.inherited_context().await?;
-                target
-                    .hook
-                    .call(interface, method, params.hook, results.hook)
-                    .await
-            })
-        };
-        DispatchCallResult::new(promise, false)
-    }
-    fn as_ptr(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
-    }
-}
-impl FromServer<Endpoint> for session_context::Client {
-    type Dispatch = Dispatch;
-    fn from_server(server: Rc<Endpoint>) -> Dispatch {
-        Dispatch(server)
-    }
-}
 fn error(e: impl std::fmt::Display) -> capnp::Error {
     capnp::Error::failed(e.to_string())
 }
-impl email_send_port::Server for Services {}
+impl email_send_port::Server for Services {
+    async fn send(
+        self: Rc<Self>,
+        params: email_send_port::SendParams,
+        _: email_send_port::SendResults,
+    ) -> capnp::Result<()> {
+        self.authorize().await?;
+        let lookup = || {
+            let mut request = self.legacy.get_session_mail_port_request();
+            request.get().set_session_cookie(&self.id);
+            request.send().promise
+        };
+        // The gateway may still reference the previous Meteor process after a restart.
+        // Retry only the read-only lookup. A disconnected send has an uncertain outcome.
+        let reply = match lookup().await {
+            Err(e) if e.kind == capnp::ErrorKind::Disconnected => lookup().await?,
+            result => result?,
+        };
+        let mut request = reply.get()?.get_port()?.send_request();
+        request.get().set_email(params.get()?.get_email()?)?;
+        drop(params);
+        request.send().promise.await?;
+        Ok(())
+    }
+}
 impl hack_session_context::Server for Services {
+    async fn obsolete_revoke_api_token(
+        self: Rc<Self>,
+        _: hack_session_context::ObsoleteRevokeApiTokenParams,
+        _: hack_session_context::ObsoleteRevokeApiTokenResults,
+    ) -> capnp::Result<()> {
+        Err(error(
+            "revokeApiToken() has been removed. Use offer templates instead.",
+        ))
+    }
+    async fn obsolete_list_api_tokens(
+        self: Rc<Self>,
+        _: hack_session_context::ObsoleteListApiTokensParams,
+        _: hack_session_context::ObsoleteListApiTokensResults,
+    ) -> capnp::Result<()> {
+        Err(error(
+            "listApiTokens() has been removed. Use offer templates instead.",
+        ))
+    }
+    async fn obsolete_generate_api_token(
+        self: Rc<Self>,
+        _: hack_session_context::ObsoleteGenerateApiTokenParams,
+        _: hack_session_context::ObsoleteGenerateApiTokenResults,
+    ) -> capnp::Result<()> {
+        Err(error(
+            "generateApiToken() has been removed. Use offer templates instead.",
+        ))
+    }
+    async fn obsolete_get_ui_view_for_endpoint(
+        self: Rc<Self>,
+        _: hack_session_context::ObsoleteGetUiViewForEndpointParams,
+        _: hack_session_context::ObsoleteGetUiViewForEndpointResults,
+    ) -> capnp::Result<()> {
+        Err(error(
+            "getUiViewForEndpoint() has been removed. Use the powerbox instead.",
+        ))
+    }
+    async fn obsolete_http_get(
+        self: Rc<Self>,
+        _: hack_session_context::ObsoleteHttpGetParams,
+        _: hack_session_context::ObsoleteHttpGetResults,
+    ) -> capnp::Result<()> {
+        Err(error(
+            "httpGet() has been removed. Use the powerbox instead.",
+        ))
+    }
     async fn get_public_id(
         self: Rc<Self>,
         _: hack_session_context::GetPublicIdParams,

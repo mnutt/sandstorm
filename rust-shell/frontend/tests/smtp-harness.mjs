@@ -3,7 +3,7 @@ import {TLSSocket,createSecureContext} from 'node:tls';
 import {once} from 'node:events';
 
 // Disposable local SMTP sink. Never forwards messages to an external recipient.
-export async function smtpFixture(tls) {
+export async function smtpFixture(tls, {beforeDataReply} = {}) {
   const state={messages:[],errors:[],startTls:false,reject:false,authentications:0};
   const sockets=new Set();
   const secureContext=createSecureContext(tls);
@@ -20,7 +20,12 @@ export async function smtpFixture(tls) {
       while(buffer.includes('\r\n')) {
         const end=buffer.indexOf('\r\n'),line=buffer.slice(0,end);buffer=buffer.slice(end+2);
         if(data!==null) {
-          if(line==='.') {state.messages.push({raw:data.join('\r\n'),accepted:!state.reject});data=null;socket.write(state.reject?'550 Test rejection\r\n':'250 Queued\r\n');}
+          if(line==='.') {
+            state.messages.push({raw:data.join('\r\n'),accepted:!state.reject});
+            data=null;
+            beforeDataReply?.(state.messages.length);
+            socket.write(state.reject?'550 Test rejection\r\n':'250 Queued\r\n');
+          }
           else data.push(line.startsWith('..')?line.slice(1):line);
         } else if(authChallenge) {authChallenge=false;authenticate(line);}
         else if(/^EHLO |^HELO /.test(line)) socket.write('250-localhost\r\n250-8BITMIME\r\n'+(state.startTls&&!secure?'250 STARTTLS\r\n':secure?'250 AUTH PLAIN\r\n':'250 OK\r\n'));

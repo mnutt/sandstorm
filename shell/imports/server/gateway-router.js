@@ -31,7 +31,7 @@ import { globalDb } from "/imports/db-deprecated";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
 import { responseCodes } from "/imports/server/web-session";
-import { makeHackSessionContext } from "/imports/server/hack-session";
+import { makeHackSessionContext, makeSessionMailPort } from "/imports/server/hack-session";
 
 const GatewayRouter = Capnp.importSystem("sandstorm/backend.capnp").GatewayRouter;
 const ApiSession = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
@@ -316,7 +316,7 @@ class GatewayRouterImpl {
     });
   }
 
-  appSessionServices(sessionId) {
+  getSessionMailPort(sessionId) {
     return inMeteor(async () => {
       const row = await globalDb.collections.sessions.findOneAsync({
         _id: sessionId, rustShellSession: true, denied: {$exists: false}, $or: [{rustSharedScope: {$type: "string"}}, {rustOwnerLogin: {$type: "string"}}, {rustRecipientLogin: {$type: "string"}}], rustShellLeaseExpires: { $gt: Date.now() },
@@ -330,9 +330,7 @@ class GatewayRouterImpl {
       } else {
         await rustGrainPowerboxContext(globalDb, row.userId, sessionId);
       }
-      return {
-        context: makeHackSessionContext(row.grainId, sessionId, row.userId || null, row.tabId),
-      };
+      return { port: makeSessionMailPort(row.grainId) };
     });
   }
   openUiSession(sessionId, params) {
