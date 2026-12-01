@@ -3659,6 +3659,7 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
   await mkdir(privateDir, { recursive: true, mode: 0o700 });
   await writeFile(join(privateDir, 'id_rsa'), keys.key, { flag: 'wx', mode: 0o600 });
   const nonces = new Set();
+  let registeredKey;
   let updated = false,
     failure,
     origin;
@@ -3666,6 +3667,35 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
     try {
       let body = '';
       for await (const chunk of req) body += chunk;
+      if (req.url.startsWith('/acme/')) {
+        if (req.url === '/acme/directory') {
+          assert.equal(req.method, 'GET');
+          res.end(JSON.stringify({newNonce: origin + '/acme/nonce', newAccount: origin + '/acme/new-account',
+            newOrder: origin + '/acme/order'}));
+        } else if (req.url === '/acme/nonce') {
+          assert.equal(req.method, 'HEAD');
+          res.setHeader('Replay-Nonce', 'bm9uY2U');
+          res.end();
+        } else {
+          assert.equal(req.url, '/acme/new-account');
+          assert.equal(req.method, 'POST');
+          const jws = JSON.parse(body);
+          const header = JSON.parse(Buffer.from(jws.protected, 'base64url'));
+          assert.equal(header.url, origin + req.url);
+          assert.equal(header.nonce, 'bm9uY2U');
+          assert.equal(header.alg, 'ES256');
+          assert.ok(verify('sha256', Buffer.from(jws.protected + '.' + jws.payload),
+            {key:createPublicKey({key:header.jwk, format:'jwk'}), dsaEncoding:'ieee-p1363'},
+            Buffer.from(jws.signature, 'base64url')));
+          const payload = JSON.parse(Buffer.from(jws.payload, 'base64url'));
+          assert.deepEqual(payload.contact, ['mailto:fixture@example.test']);
+          assert.equal(payload.termsOfServiceAgreed, true);
+          registeredKey = header.jwk;
+          res.writeHead(201, {Location: origin + '/acme/account/1'});
+          res.end('{"status":"valid"}');
+        }
+        return;
+      }
       assert.equal(req.headers.authorization, 'Bearer fixture-webkey');
       assert.equal(req.headers['x-sandstorm-passthrough'], 'address');
       assert.equal(req.headers['x-sandstorm-app-sandhost'], 'cats');
@@ -3722,6 +3752,17 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
     'SANDCATS_BASE_DOMAIN=sandstorm.io\nSANDCATS_BACKEND=sandhost\nSANDCATS_ADDRESS_MODE=explicit\nSANDCATS_IP_ADDRESS=100.64.1.2\n',
   );
   return {
+    async register(control) {
+      const args = ['create-acme-account', 'fixture@example.test', '--directory', origin + '/acme/directory'];
+      await assert.rejects(control(...args), /accept/i);
+      await control(...args, '--accept-terms');
+      await assert.rejects(control('create-acme-account', 'fixture@example.test', '--accept-terms',
+        '--directory', 'http://127.0.0.1/acme/directory'), /HTTPS/);
+      // Compare only public coordinates across the test boundary.
+      const account = await mongoValue(directory, `(() => { const a = db.settings.findOne({_id:'acmeAccount'}).value;
+        return {kid:a.account.key.kid,x:a.key.x,y:a.key.y,hasSecret:a.key.d.length === 43}; })()`);
+      assert.deepEqual(account, {kid:origin+'/acme/account/1',x:registeredKey.x,y:registeredKey.y,hasSecret:true});
+    },
     async verify() {
       await expect
         .poll(
@@ -3783,7 +3824,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await isolatedProcess(directory,'meteor',undefined,0);
       if(managedDns) {
         await managedDns.verify();
-        console.log('Verified signed Sandhost status and explicit IP update with Node disabled');
+        await managedDns.register(control);
+        console.log('Verified signed Sandhost updates and ACME account registration through the CLI with Node disabled');
         return;
       }
       page = await context.newPage();

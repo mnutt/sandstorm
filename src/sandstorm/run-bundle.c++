@@ -1240,13 +1240,11 @@ public:
     auto io = kj::setupAsyncIo();
     ShellCliClient client(*this, io.provider->getNetwork());
 
-    client.finish(kj::retryOnDisconnect([&]() {
-      auto req = client.getCap().createAcmeAccountRequest();
-      req.setDirectory(acmeDirectory);
-      req.setEmail(email);
-      req.setAgreeToTerms(acceptedAcmeTos);
-      return req.send().ignoreResult();
-    })).wait(io.waitScope);
+    auto req = client.getCap().createAcmeAccountRequest();
+    req.setDirectory(acmeDirectory);
+    req.setEmail(email);
+    req.setAgreeToTerms(acceptedAcmeTos);
+    client.finish(req.send().ignoreResult()).wait(io.waitScope);
     KJ_UNREACHABLE;
   }
 
@@ -2730,12 +2728,16 @@ private:
       // Listen for connections on the shell CLI socket and forward them to the shell. We do this
       // in the backend, rather than in the shell itself, mainly because node-capnp lacks support
       // for creating listen sockets.
-      unlink(kj::str("/", ShellCli::SOCKET_PATH).cStr());
-      auto shellCliListener = network.parseAddress(kj::str("unix:/", ShellCli::SOCKET_PATH))
-          .wait(io.waitScope)->listen();
-      auto shellCliServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
-        return legacyFactory().getShellCliRequest().send().getShellCli();
-      }));
+      kj::Promise<void> shellCli = kj::NEVER_DONE;
+      if (!config.rustShellOnly) {
+        unlink(kj::str("/", ShellCli::SOCKET_PATH).cStr());
+        auto listener = network.parseAddress(kj::str("unix:/", ShellCli::SOCKET_PATH))
+            .wait(io.waitScope)->listen();
+        auto cli = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
+          return legacyFactory().getShellCliRequest().send().getShellCli();
+        }));
+        shellCli = cli->listen(*listener).attach(kj::mv(listener), kj::mv(cli));
+      }
 
       // Signal readiness.
       write(outPipe, "ready", 5);
@@ -2743,7 +2745,7 @@ private:
 
       server.listen(kj::mv(listener))
           .exclusiveJoin(gatewayServer->listen(*gatewayListener))
-          .exclusiveJoin(shellCliServer->listen(*shellCliListener))
+          .exclusiveJoin(kj::mv(shellCli))
           .exclusiveJoin(kj::mv(rustBackend))
           // Rotate logs, keeping 1-2MB worth. We do this in the backend process mainly because
           // it is the only asynchronous process in run-bundle.c++.
@@ -2932,10 +2934,14 @@ private:
       }
       KJ_SYSCALL(setenv("RUST_SHELL_TLS_SOCKET", tlsSocket, true));
       if (config.rustShellOnly) {
+        auto cliSocket = kj::str("/", ShellCli::SOCKET_PATH);
+        if (unlink(cliSocket.cStr()) < 0) KJ_REQUIRE(errno == ENOENT, "cannot remove stale shell CLI socket");
+        KJ_SYSCALL(setenv("RUST_SHELL_CLI_SOCKET", cliSocket.cStr(), true));
         const char* smtpSocket = "/var/sandstorm/socket/rust-shell-smtp";
         if (unlink(smtpSocket) < 0) KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust SMTP socket");
         KJ_SYSCALL(setenv("RUST_SHELL_SMTP_SOCKET", smtpSocket, true));
       } else {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_CLI_SOCKET"));
         KJ_SYSCALL(unsetenv("RUST_SHELL_SMTP_SOCKET"));
       }
       if (config.rustShellOnly && config.sandcatsHostname.size() > 0) {
