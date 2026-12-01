@@ -3783,7 +3783,30 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
         return {kid:a.account.key.kid,x:a.key.x,y:a.key.y,hasSecret:a.key.d.length === 43}; })()`);
       assert.deepEqual(account, {kid:origin+'/acme/account/1',x:acme.key.x,y:acme.key.y,hasSecret:true});
     },
-    async renew(control) {
+    async registerInBrowser(page) {
+      await page.goto(mainOrigin + '/login');
+      await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+      await expect(page.locator('.account-name')).toHaveText(/Alice/);
+      await page.goto(mainOrigin + '/admin/certificates');
+      await expect(page.getByText('DNS is managed by Sandcats (sandstorm.io).')).toBeVisible();
+      await expect(page.getByRole('button', {name:'Forget DNS provider'})).toHaveCount(0);
+      await page.getByRole('button', {name:'Forget ACME account'}).click();
+      await expect(page.getByText('No ACME account configured.')).toBeVisible();
+      const directoryUrl = origin + '/acme/directory';
+      const previousKey = acme.key.x;
+      await page.getByLabel('ACME directory URL').fill(directoryUrl);
+      await page.getByLabel('Contact email').fill('fixture@example.test');
+      await page.getByRole('button', {name:'Review provider terms'}).click();
+      await expect(page.getByRole('link', {name:'terms of service'})).toHaveAttribute('href', origin + '/acme/terms');
+      assert.equal(acme.key.x, previousKey, 'terms lookup must not register an account');
+      await page.getByRole('button', {name:'Agree and create account'}).click();
+      await expect(page.getByRole('status').filter({hasText:'ACME account created.'})).toBeVisible();
+      assert.notEqual(acme.key.x, previousKey);
+      await page.reload();
+      await expect(page.getByText(directoryUrl, {exact:true})).toBeVisible();
+      await expect(page.getByText('fixture@example.test', {exact:true})).toBeVisible();
+    },
+    async renew(control, page) {
       try { await control('renew-certificate'); } catch (error) { throw failure || error; }
       assert.equal(acme.txt.size,0);
       assert.equal(new X509Certificate(acme.certificate).publicKey.asymmetricKeyType,'rsa');
@@ -3813,6 +3836,16 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
         catch { return false; }
       },{timeout:30000}).toBe(true);
       await expect.poll(()=>mongoValue(directory,"db.settings.findOne({_id:'tlsStatus'}).value.currentlyRenewing")).toBe(false);
+      // Exercise the browser capability against the same CA and signed managed-DNS fixture.
+      await page.getByRole('button', {name:'Fetch certificate now'}).click();
+      await expect(page.getByRole('status').filter({hasText:'Certificate renewed.'})).toBeVisible({timeout:60000});
+      if (failure) throw failure;
+      assert.equal(acme.orders, 3);
+      assert.equal(acme.txt.size, 0);
+      const browserIssued = new X509Certificate(acme.certificate);
+      await expect.poll(served, {timeout:30000}).toBe(browserIssued.fingerprint256);
+      const expires = await page.evaluate(end => new Date(end).toLocaleString(), Date.parse(browserIssued.validTo));
+      await expect(page.getByText('Expires', {exact:true}).locator('+ dd')).toHaveText(expires, {timeout:30000});
       const previous = await served();
       acme.rejectNextCertificate();
       await assert.rejects(control('renew-certificate'), /invalid TLS certificate/i);
@@ -3881,8 +3914,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       if(managedDns) {
         await managedDns.verify();
         await managedDns.register(control);
-        await managedDns.renew(control);
-        console.log('Verified signed Sandhost updates and ACME account registration and live certificate renewal with Node disabled');
+        page = await context.newPage();
+        await managedDns.registerInBrowser(page);
+        await managedDns.renew(control, page);
+        console.log('Verified signed Sandhost updates, CLI and browser registration and renewal, and live certificate rotation with Node disabled');
         return;
       }
       page = await context.newPage();

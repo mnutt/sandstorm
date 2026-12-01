@@ -57,6 +57,7 @@ mod activity;
 mod installations;
 mod invitations;
 mod admin_users;
+mod admin_certs;
 mod admin_identity;
 mod admin_config;
 mod suspension;

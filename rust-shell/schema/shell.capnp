@@ -395,7 +395,29 @@ interface AdminIdentity {
   testSend @3 (edit :Edit, recipient :Text) -> (result :Result(Empty));
 }
 
+interface AdminCertificates {
+  struct Status {
+    expiresMillis @0 :Int64;
+    renewAtMillis @1 :Int64;
+    currentlyRenewing @2 :Bool;
+    hasAccount @3 :Bool;
+    directory @4 :Text;
+    email @5 :Text;
+    provider @6 :Text;
+    managedDomain @7 :Text;
+  }
+  read @0 () -> (result :Result(Status));
+  terms @1 (directory :Text) -> (result :Result(Url));
+  createAccount @2 (directory :Text, email :Text, agreeToTerms :Bool) -> (result :Result(Empty));
+  forgetAccount @3 () -> (result :Result(Empty));
+  configureProvider @4 (provider :Text, options :Text) -> (result :Result(Empty));
+  forgetProvider @5 () -> (result :Result(Empty));
+  upload @6 (chain :Text, key :Text) -> (result :Result(Empty));
+  renew @7 () -> (result :Result(Empty));
+}
+
 interface Account {
+  adminCertificates @24 () -> (service :AdminCertificates);
   adminIdentity @23 () -> (service :AdminIdentity);
   adminConfiguration @22 () -> (service :AdminConfiguration);
   changeUserState @21 (id :Text, expected :AccountStateChange, change :AccountStateChange) -> (result :Result(ManagedUser));
