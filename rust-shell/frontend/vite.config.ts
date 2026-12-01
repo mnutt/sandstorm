@@ -9,6 +9,7 @@ export default defineConfig({
   // outside that tree so packaging/test installs cannot invalidate its URLs.
   cacheDir,
   plugins: [svelte()],
+  build: { assetsDir: '_sandstorm/viewer/assets', rollupOptions: { input: { shell: 'index.html', standalone: 'standalone.html' } } },
   server: {
     host: '127.0.0.1',
     port: Number(process.env.RUST_SHELL_DEV_PORT || 5173),

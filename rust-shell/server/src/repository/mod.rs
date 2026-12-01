@@ -33,6 +33,8 @@ mod grain_storage;
 mod scheduled_jobs;
 pub(crate) use scheduled_jobs::{JobOutcome, JobRegistration, JobRun};
 mod shared_links;
+mod standalone;
+pub(crate) use shared_links::SharedMount;
 pub use shared_links::SharedRenewal;
 mod sharing;
 pub(crate) use grain_sessions::SessionProof;
@@ -259,6 +261,7 @@ impl Repository {
             ),
             ("rustShellSamlAttempts", "expires", Duration::ZERO),
             ("rustShellLoginGrants", "expires", Duration::ZERO),
+            ("rustShellStandaloneLogins", "expires", Duration::ZERO),
             ("sessions", "rustNativeExpiresAt", Duration::ZERO),
         ] {
             self.db
@@ -274,10 +277,12 @@ impl Repository {
         }
         for (collection, field) in [
             ("scheduledJobs", "grainId"),
+            ("rustShellStandaloneLogins", "cookie"),
             ("apiTokens", "frontendRef.notificationHandle"),
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellSamlAttempts", "samlSubject"),
             ("sessions", "rustSharedLogin"),
+            ("sessions", "rustStandaloneLogin"),
             ("sessions", "rustRecipientLogin"),
             ("sessions", "powerboxRequest.requestingSession"),
         ] {
@@ -428,7 +433,10 @@ impl Repository {
     }
 
     pub async fn session(&self, token: &str) -> Result<SessionInfo, Error> {
-        let account = self.authorize(token).await?;
+        self.session_by_key(&hash(token)).await
+    }
+    pub(crate) async fn session_by_key(&self, key: &str) -> Result<SessionInfo, Error> {
+        let account = self.authorize_key(key).await?;
         Ok(SessionInfo {
             account: AccountInfo {
                 name: account.name,

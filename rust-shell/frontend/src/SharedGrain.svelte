@@ -12,8 +12,8 @@
   import GrainFrame from './GrainFrame.svelte';
   import Panel from './components/ui/Panel.svelte';
   import Button from './components/ui/Button.svelte';
-  let { webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
-    {webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
+  let { accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
+    {accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
       pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string)=>void} = $props();
   let phase = $state<'loading'|'choice'|'opening'|'open'|'error'>('loading');
   let info = $state({title:'Shared grain',signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
@@ -46,7 +46,7 @@
   async function start() {
     clear(); phase = 'loading'; error = '';
     const current = generation;
-    const url = new URL('/shared-rpc',location.href); url.protocol = 'wss:';
+    const url = new URL(standalone ? '/_sandstorm/viewer/rpc' : '/shared-rpc',location.href); url.protocol = 'wss:';
     const ws = socket = new WebSocket(url);
     const failed = () => { if (generation === current) fail('Shared session ended or access was revoked. Reopen to check access again.'); };
     ws.onerror = ws.onclose = failed;
@@ -63,9 +63,11 @@
       if (current !== generation) return;
       const result = unwrap(response.result);
       info = {title:result.title,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
+      accountChanged?.(info.signedIn);
       metadataChanged(info.title, '');
       phase = 'choice';
-      if (!info.signedIn && info.guestsAllowed) await open(false);
+      if (standalone && info.signedIn) await open(true);
+      else if (!info.signedIn && info.guestsAllowed) await open(false);
     } catch (err) { if (current === generation) fail(applicationErrorMessage(err, 'Could not load this sharing link. Reopen it to check access again.')); }
   }
   async function open(revealIdentity:boolean) {
@@ -108,7 +110,7 @@
           <p>Choose whether this app can see your Sandstorm identity. Access remains limited to this sharing link.</p>
           <div class="choices"><Button onclick={() => open(true)}><Avatar name={info.accountName} src={info.accountPictureUrl} /> Open as {info.accountName}</Button>
             {#if info.guestsAllowed}<Button variant="secondary" onclick={() => open(false)}>Open anonymously</Button>{/if}</div>
-        {:else}<p>This server requires you to sign in before viewing shared grains.</p><a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a>{/if}
+        {:else}<p>This server requires you to sign in before viewing shared grains.</p>{#if !standalone}<a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a>{/if}{/if}
       {/if}
     </Panel></div>
   {/if}

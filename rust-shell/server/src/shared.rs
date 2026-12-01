@@ -20,12 +20,20 @@ struct LinkInfo {
 }
 
 #[derive(Clone)]
+pub(crate) struct StandaloneBinding {
+    pub domain: String,
+    pub token_hash: String,
+    pub cookie: Option<String>,
+    pub login_key: Option<String>,
+}
+#[derive(Clone)]
 pub struct SharedShell {
     repository: Arc<Repository>,
     storage_usage: Option<Rc<crate::storage_usage::StorageUsage>>,
-    account: Option<Session>,
+    login_key: Option<String>,
     key: String,
     origin: String,
+    standalone: Option<StandaloneBinding>,
     busy: Rc<Cell<bool>>,
     session_row: Rc<OnceCell<SharedRow>>,
     phase: Rc<Cell<Phase>>,
@@ -50,16 +58,14 @@ impl SharedRow {
     async fn authorize(
         &self,
         repo: &Repository,
-        account: Option<&Session>,
+        login_key: Option<&str>,
     ) -> Result<(), crate::application_error::Error> {
         let (_, guests_allowed) = repo
             .inspect_shared_link_hash(&self.webkey_hash)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
         if self.reveal_identity {
-            account
-                .ok_or(crate::repository::Error::Unauthorized)?
-                .info()
+            repo.session_by_key(login_key.ok_or(Error::Unauthorized)?)
                 .await?;
         } else if !guests_allowed {
             return Err(crate::repository::Error::SharedLinkUnavailable.into());
@@ -85,9 +91,10 @@ impl SharedShell {
             .map_err(|_| capnp::Error::failed("Cannot create shared scope".into()))?;
         Ok(Self {
             origin,
+            standalone: None,
             storage_usage,
             repository,
-            account,
+            login_key: account.map(|s| crate::repository::hash(&s.token)),
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             busy: Rc::new(Cell::new(false)),
             session_row: Default::default(),
@@ -96,6 +103,37 @@ impl SharedShell {
             ended: tokio::sync::watch::channel(false).0,
         })
     }
+    pub(crate) fn bind_standalone(&mut self, binding: StandaloneBinding) {
+        self.login_key = binding.login_key.clone();
+        self.standalone = Some(binding);
+    }
+    async fn webkey(&self, supplied: &str) -> Result<String, Error> {
+        match &self.standalone {
+            Some(binding) if supplied.is_empty() => {
+                let key = self
+                    .repository
+                    .standalone_token(&binding.domain)
+                    .await?
+                    .filter(|key| crate::repository::token_hash(key) == binding.token_hash)
+                    .ok_or(Error::SharedLinkUnavailable)?;
+                if let (Some(cookie), Some(login)) = (&binding.cookie, &binding.login_key) {
+                    if self
+                        .repository
+                        .standalone_login_key(&self.origin, cookie, &key)
+                        .await?
+                        .as_ref()
+                        != Some(login)
+                    {
+                        return Err(Error::Unauthorized);
+                    }
+                }
+                Ok(key)
+            }
+            Some(_) => Err(Error::SharedLinkUnavailable),
+            None => Ok(supplied.to_owned()),
+        }
+    }
+
     async fn inspect_link(
         &self,
         webkey: &str,
@@ -105,11 +143,11 @@ impl SharedShell {
             .inspect_shared_link(webkey)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
-        let account = match &self.account {
-            Some(session) => match session.info().await {
+        let account = match &self.login_key {
+            Some(key) => match self.repository.session_by_key(key).await {
                 Ok(info) => Some(info.account),
-                Err((axum::http::StatusCode::UNAUTHORIZED, _)) => None,
-                Err(error) => return Err(error),
+                Err(Error::Unauthorized) => None,
+                Err(error) => return Err(error.into()),
             },
             None => None,
         };
@@ -127,13 +165,7 @@ impl SharedShell {
 
     fn revealed_login(&self, reveal: bool) -> Result<Option<&str>, Error> {
         if reveal {
-            Ok(Some(
-                &self
-                    .account
-                    .as_ref()
-                    .ok_or(crate::repository::Error::Unauthorized)?
-                    .token,
-            ))
+            Ok(Some(self.login_key.as_deref().ok_or(Error::Unauthorized)?))
         } else {
             Ok(None)
         }
@@ -168,7 +200,11 @@ impl SharedShell {
                 .issue_shared_session(
                     &webkey,
                     &self.key,
-                    &self.origin,
+                    crate::repository::SharedMount {
+                        origin: &self.origin,
+                        domain: self.standalone.as_ref().map(|s| s.domain.as_str()),
+                        cookie: self.standalone.as_ref().and_then(|s| s.cookie.as_deref()),
+                    },
                     self.revealed_login(reveal)?,
                 )
                 .await?
@@ -198,6 +234,11 @@ impl SharedShell {
 
     async fn renew(&self) -> Result<(), crate::application_error::Error> {
         let row = self.session_row.get().ok_or(Error::GrainUnavailable)?;
+        if self.standalone.is_some()
+            && crate::repository::token_hash(&self.webkey("").await?) != row.webkey_hash
+        {
+            return Err(Error::SharedLinkUnavailable.into());
+        }
         match self
             .repository
             .try_renew_shared_session(
@@ -251,7 +292,12 @@ impl shared_shell::Server for SharedShell {
         }
         let _busy = Busy(&self.busy);
         let webkey = params.get()?.get_webkey()?.to_str()?;
-        let info = match self.inspect_link(webkey).await {
+        let info = match async {
+            let key = self.webkey(webkey).await?;
+            self.inspect_link(&key).await
+        }
+        .await
+        {
             Ok(value) => value,
             Err(error) => {
                 return crate::workflow::failure(error, results.get().init_result().init_failure())
@@ -291,13 +337,21 @@ impl shared_shell::Server for SharedShell {
             );
         }
         let input = params.get()?;
-        let webkey = input.get_webkey()?.to_str()?;
+        let webkey = match self.webkey(input.get_webkey()?.to_str()?).await {
+            Ok(key) => key,
+            Err(e) => {
+                return crate::workflow::failure(
+                    e.into(),
+                    results.get().init_result().init_failure(),
+                )
+            }
+        };
         self.phase.set(Phase::Opening);
         // The session write can commit after the RPC is cancelled. Let it finish
         // and give the task result a lease whose Drop handles an abandoned reply.
         let opening = tokio::task::spawn_local(
             self.clone()
-                .finish_open(webkey.to_owned(), input.get_reveal_identity()),
+                .finish_open(webkey, input.get_reveal_identity()),
         );
         let (view, lease) = match opening
             .await
@@ -316,7 +370,11 @@ impl shared_shell::Server for SharedShell {
         out.set_url(&view.url);
         out.set_title(&view.title);
         out.set_owner_title(&view.owner_title);
-        out.set_main_href(&view.main_href);
+        out.set_main_href(if self.standalone.is_some() {
+            &self.origin
+        } else {
+            &view.main_href
+        });
         out.set_icon_src(&view.icon_src);
         Ok(())
     }
@@ -331,14 +389,14 @@ impl shared_session::Server for SharedLease {
         let mut closed = self.0.ended.subscribe();
         let repo = self.0.repository.clone();
         let row = self.0.session_row.get().cloned();
-        let account = self.0.account.clone();
+        let key = self.0.login_key.clone();
         drop(self);
         let wait = async {
             let row = row.ok_or(Error::GrainUnavailable)?;
-            row.authorize(&repo, account.as_ref()).await?;
+            row.authorize(&repo, key.as_deref()).await?;
             repo.session_response(&row.id, Some(&row.webkey_hash))
                 .await?;
-            row.authorize(&repo, account.as_ref()).await
+            row.authorize(&repo, key.as_deref()).await
         };
         let result = tokio::select! {
             biased;

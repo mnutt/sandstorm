@@ -370,7 +370,9 @@ kj::Promise<void> GatewayService::requestHelper(
         // We avoid registering a header ID for Set-Cookie. See comments in web-session-bridge.c++.
         responseHeaders.add("Set-Cookie", kj::str(
             "sandstorm-sid=", parsed.query[0].value, "; HttpOnly",
-            baseUrl.scheme == "https" ? "; Secure" : ""));
+            baseUrl.scheme == "https" ? "; Secure" : "",
+            baseUrl.scheme == "https" && cookie.startsWith("rs-standalone-")
+                ? "; SameSite=None; Partitioned" : ""));
         responseHeaders.set(tables.hLocation, kj::mv(path));
 
         response.send(303, "See Other", responseHeaders, uint64_t(0));
@@ -920,7 +922,7 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
       }
 
       case GatewayRouter::ForeignHostnameInfo::STANDALONE:
-        if (rustShellOnly) return response.sendError(503, "Standalone viewer unavailable", tables.headerTable);
+        if (rustShellOnly) return KJ_ASSERT_NONNULL(rustShellHttp).request(method, url, headers, requestBody, response);
         // Serve Meteor shell app on standalone host.
         return shellHttp->request(method, url, headers, requestBody, response);
     }

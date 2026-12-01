@@ -33,6 +33,13 @@ pub(super) async fn retry_aborted<T, F: std::future::Future<Output = Result<T, E
 
 impl Repository {
     pub(super) async fn begin_write(&self, token: &str) -> Result<AuthorizedTransaction, Error> {
+        self.begin_write_with_key(&hash(token)).await
+    }
+
+    pub(super) async fn begin_write_with_key(
+        &self,
+        key: &str,
+    ) -> Result<AuthorizedTransaction, Error> {
         let mut transaction = self
             .db
             .client()
@@ -49,7 +56,7 @@ impl Repository {
                 .db
                 .collection::<Document>("rustShellLinkedSessions")
                 .find_one_and_update(
-                    doc! {"_id":hash(token),"expires":{"$gt":DateTime::now().timestamp_millis()}},
+                    doc! {"_id":key,"expires":{"$gt":DateTime::now().timestamp_millis()}},
                     doc! {"$inc":{"writeRevision":1}},
                 )
                 .return_document(ReturnDocument::After)

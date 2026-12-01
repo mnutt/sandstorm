@@ -211,6 +211,11 @@ async fn native_reads_and_session_revocation_without_meteor() {
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
     let session = session_without_bridge(repo.clone(), &cookie).await;
+    let primary_mount = SharedMount {
+        origin: &session.origin,
+        domain: None,
+        cookie: None,
+    };
     assert_eq!(
         session
             .call("openGrain", serde_json::json!({}))
@@ -413,7 +418,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
     assert!(!repo.inspect_shared_link(&secret).await.unwrap().unwrap().1);
     assert!(matches!(
         guest_repo
-            .issue_shared_session(&secret, &scope, &session.origin, None)
+            .issue_shared_session(&secret, &scope, primary_mount, None)
             .await,
         Err(Error::GuestAccessDisabled)
     ));
@@ -445,8 +450,14 @@ async fn native_reads_and_session_revocation_without_meteor() {
         })
         .await
         .unwrap();
+    Box::pin(exercise_standalone_login(
+        &guest_repo,
+        &secret,
+        &visitor_login,
+    ))
+    .await;
     let revealed = guest_repo
-        .issue_shared_session(&secret, &scope, &session.origin, Some(&visitor_login))
+        .issue_shared_session(&secret, &scope, primary_mount, Some(&hash(&visitor_login)))
         .await
         .unwrap()
         .unwrap();
@@ -475,7 +486,12 @@ async fn native_reads_and_session_revocation_without_meteor() {
     );
     assert!(matches!(
         guest_repo
-            .try_renew_shared_session(&revealed.lease, &scope, &token_hash(&secret), Some(&cookie))
+            .try_renew_shared_session(
+                &revealed.lease,
+                &scope,
+                &token_hash(&secret),
+                Some(&hash(&cookie))
+            )
             .await,
         Err(Error::SharedLinkUnavailable)
     ));
@@ -484,7 +500,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             &revealed.lease,
             &scope,
             &token_hash(&secret),
-            Some(&visitor_login),
+            Some(&hash(&visitor_login)),
         )
         .await
         .unwrap();
@@ -516,7 +532,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .unwrap();
     Box::pin(exercise_recipient_link(&repo, &session.origin)).await;
     let guest = guest_repo
-        .issue_shared_session(&secret, &scope, &session.origin, None)
+        .issue_shared_session(&secret, &scope, primary_mount, None)
         .await
         .unwrap()
         .unwrap();
@@ -530,7 +546,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert!(matches!(
-        repo.issue_shared_session(&secret, &scope, &session.origin, None)
+        repo.issue_shared_session(&secret, &scope, primary_mount, None)
             .await,
         Err(Error::GuestAccessDisabled)
     ));
@@ -552,7 +568,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     assert!(matches!(
-        repo.issue_shared_session(&secret, "rollback-scope", &session.origin, None)
+        repo.issue_shared_session(&secret, "rollback-scope", primary_mount, None)
             .await,
         Err(Error::Storage(_))
     ));
@@ -574,7 +590,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     for result in futures::future::join_all(
-        (0..4).map(|_| repo.issue_shared_session(&secret, &scope, &session.origin, None)),
+        (0..4).map(|_| repo.issue_shared_session(&secret, &scope, primary_mount, None)),
     )
     .await
     {
@@ -696,7 +712,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     let stale_shared = repo
-        .issue_shared_session(&secret, &scope, &session.origin, None)
+        .issue_shared_session(&secret, &scope, primary_mount, None)
         .await
         .unwrap()
         .unwrap();
@@ -781,7 +797,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             Err(Error::SharedLinkUnavailable)
         ));
         assert!(matches!(
-            repo.issue_shared_session(&secret, &scope, &session.origin, None)
+            repo.issue_shared_session(&secret, &scope, primary_mount, None)
                 .await,
             Err(Error::SharedLinkUnavailable)
         ));
@@ -809,7 +825,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         .await
         .unwrap();
     let gated = guest_repo
-        .issue_shared_session(&secret, &scope, &session.origin, None)
+        .issue_shared_session(&secret, &scope, primary_mount, None)
         .await
         .unwrap()
         .unwrap();
@@ -825,7 +841,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         ));
         assert!(matches!(
             guest_repo
-                .issue_shared_session(&secret, &scope, &session.origin, None)
+                .issue_shared_session(&secret, &scope, primary_mount, None)
                 .await,
             Err(Error::SharedLinkUnavailable)
         ));
@@ -2016,7 +2032,74 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
     grains.delete_one(required_grain).await.unwrap();
 }
 
+async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str) {
+    let domain = "viewer.test";
+    let origin = "https://viewer.test";
+    repo.db
+        .collection::<Document>("standaloneDomains")
+        .insert_one(doc! {"_id":domain, "token":webkey})
+        .await
+        .unwrap();
+    let nonce = repo
+        .start_standalone_login(domain, origin, "/folder")
+        .await
+        .unwrap();
+    let id = hash(&nonce);
+    let (approved_origin, code) = repo.approve_standalone(&id, login).await.unwrap();
+    assert_eq!(approved_origin, origin);
+    assert!(repo.approve_standalone(&id, login).await.is_err());
+    assert!(repo
+        .complete_standalone("https://other.test", &nonce, &code)
+        .await
+        .is_err());
+    assert!(repo
+        .complete_standalone(origin, "different-browser", &code)
+        .await
+        .is_err());
+    let (cookie, path) = repo
+        .complete_standalone(origin, &nonce, &code)
+        .await
+        .unwrap();
+    assert_eq!(path, "/folder");
+    assert!(repo
+        .complete_standalone(origin, &nonce, &code)
+        .await
+        .is_err());
+    assert!(repo.session_by_key(&hash(&cookie)).await.is_err());
+    assert_eq!(
+        repo.standalone_login_key(origin, &cookie, webkey)
+            .await
+            .unwrap(),
+        Some(hash(login))
+    );
+    assert_eq!(
+        repo.standalone_login_key(origin, &cookie, "different-link")
+            .await
+            .unwrap(),
+        None
+    );
+    repo.end_standalone_login(origin, &cookie).await.unwrap();
+    assert!(repo
+        .issue_shared_session(
+            webkey,
+            "expired-grant",
+            SharedMount {
+                origin,
+                domain: Some(domain),
+                cookie: Some(&cookie)
+            },
+            Some(&hash(login))
+        )
+        .await
+        .is_err());
+}
+
 async fn exercise_recipient_link(repo: &Repository, origin: &str) {
+    let primary_mount = SharedMount {
+        origin,
+        domain: None,
+        cookie: None,
+    };
     let users = repo.db.collection::<Document>("users");
     let tokens = repo.db.collection::<Document>("apiTokens");
     let key = "recipient-issued-webkey";
@@ -2045,7 +2128,7 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
         .unwrap()
         .is_some());
     let view = repo
-        .issue_shared_session(key, "reshare", origin, None)
+        .issue_shared_session(key, "reshare", primary_mount, None)
         .await
         .unwrap()
         .unwrap();
@@ -2070,7 +2153,7 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
         .unwrap();
     assert!(repo.inspect_shared_link(key).await.unwrap().is_none());
     assert!(repo
-        .issue_shared_session(key, "reshare-denied", origin, None)
+        .issue_shared_session(key, "reshare-denied", primary_mount, None)
         .await
         .unwrap()
         .is_none());
