@@ -281,7 +281,79 @@ struct ManagedUser {
 }
 struct UserDirectory { users @0 :List(ManagedUser); next @1 :Text; }
 
+interface AdminConfiguration {
+  struct AppSources {
+    appMarketUrl @0 :Text;
+    appUpdatesEnabled @1 :Bool;
+    appIndexUrl @2 :Text;
+  }
+  struct Maintenance {
+    adminAlert @0 :Text;
+    adminAlertTime @1 :Text;
+    adminAlertUrl @2 :Text;
+  }
+  struct Networking {
+    ipBlacklist @0 :Text;
+  }
+  struct Personalization {
+    serverTitle @0 :Text;
+    splashUrl @1 :Text;
+    signupDialog @2 :Text;
+    termsUrl @3 :Text;
+    privacyUrl @4 :Text;
+    whitelabelCustomLoginProviderName @5 :Text;
+    whitelabelHideSendFeedback @6 :Bool;
+    whitelabelHideTroubleshooting @7 :Bool;
+    whiteLabelHideAbout @8 :Bool;
+    whitelabelUseServerTitleForHomeText @9 :Bool;
+  }
+  struct Organization {
+    emailEnabled @0 :Bool;
+    emailDomain @1 :Text;
+    googleEnabled @2 :Bool;
+    googleDomain @3 :Text;
+    ldapEnabled @4 :Bool;
+    samlEnabled @5 :Bool;
+    oidcEnabled @6 :Bool;
+    disallowGuests @7 :Bool;
+    shareContacts @8 :Bool;
+  }
+  struct HostingManagement {
+    quotaEnabled @0 :Bool;
+    quotaLdapAttribute @1 :Text;
+    billingPromptUrl @2 :Text;
+  }
+  struct Providers {
+    emailToken @0 :Bool;
+    google @1 :Bool;
+    ldap @2 :Bool;
+    saml @3 :Bool;
+    oidc @4 :Bool;
+  }
+  struct State {
+    appSources @0 :AppSources;
+    maintenance @1 :Maintenance;
+    networking @2 :Networking;
+    personalization @3 :Personalization;
+    organization @4 :Organization;
+    hostingManagement @5 :HostingManagement;
+    providers @6 :Providers;
+    logoUrl @7 :Text;
+    defaultIpBlacklist @8 :Text;
+  }
+  read @0 () -> (result :Result(State));
+  saveAppSources @1 (settings :AppSources) -> (result :Result(Empty));
+  saveMaintenance @2 (settings :Maintenance) -> (result :Result(Empty));
+  saveNetworking @3 (settings :Networking) -> (result :Result(Empty));
+  savePersonalization @4 (settings :Personalization) -> (result :Result(Empty));
+  saveOrganization @5 (settings :Organization) -> (result :Result(Empty));
+  saveHostingManagement @6 (settings :HostingManagement) -> (result :Result(Empty));
+  uploadLogo @7 (content :Data) -> (result :Result(Empty));
+  resetLogo @8 () -> (result :Result(Empty));
+}
+
 interface Account {
+  adminConfiguration @22 () -> (service :AdminConfiguration);
   changeUserState @21 (id :Text, expected :AccountStateChange, change :AccountStateChange) -> (result :Result(ManagedUser));
   listUsers @18 (search :Text, after :Text) -> (result :Result(UserDirectory));
   readUser @19 (id :Text) -> (result :Result(ManagedUser));

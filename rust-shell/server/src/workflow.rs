@@ -221,6 +221,18 @@ fn write_managed_user(
 }
 
 impl api::account::Server for Account {
+    async fn admin_configuration(
+        self: Rc<Self>,
+        _: api::account::AdminConfigurationParams,
+        mut results: api::account::AdminConfigurationResults,
+    ) -> capnp::Result<()> {
+        results
+            .get()
+            .set_service(capnp_rpc::new_client(crate::admin_config::Service(
+                self.0.clone(),
+            )));
+        Ok(())
+    }
     async fn read_profile(
         self: Rc<Self>,
         _: api::account::ReadProfileParams,

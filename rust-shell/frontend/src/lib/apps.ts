@@ -1,5 +1,5 @@
 import type { ShellConnection } from './connection';
-import type { AppActionHandle$Client } from '../generated/shell';
+import { FailureCode, type AppActionHandle$Client } from '../generated/shell';
 import type { AppAction } from './model';
 import { ApplicationError, unwrap, applicationErrorMessage } from './results';
 
@@ -7,7 +7,7 @@ export type CreationState =
   | { status: 'idle' }
   | { status: 'pending' }
   | { status: 'unknown'; error: string }
-  | { status: 'rejected'; error: string }
+  | { status: 'rejected'; error: string; quotaExceeded?: boolean }
   | { status: 'created'; grainId: string };
 
 // Route components do not own mutation outcomes. Keep them scoped to account
@@ -76,9 +76,15 @@ export class AppService {
       if (this.account !== account || version !== this.accountVersion) throw new Error('Account changed.');
       return result.grainId;
     } catch (error) {
-      if (this.attempts.get(account) === attempt && this.outcomes.get(account)?.status !== 'created') this.set(account,
-        error instanceof ApplicationError ? {status:'rejected',error:error.message}
-          : {status:'unknown',error:'Could not confirm grain creation. The request was not retried.'});
+      if (this.attempts.get(account) === attempt && this.outcomes.get(account)?.status !== 'created') {
+        if (error instanceof ApplicationError) {
+          const rejected: CreationState = {status:'rejected', error:error.message};
+          if (error.code === FailureCode.QUOTA_EXCEEDED) rejected.quotaExceeded = true;
+          this.set(account, rejected);
+        } else {
+          this.set(account, {status:'unknown', error:'Could not confirm grain creation. The request was not retried.'});
+        }
+      }
       throw error;
     } finally { action?.client.close(); }
   }

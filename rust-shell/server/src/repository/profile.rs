@@ -171,7 +171,7 @@ impl Repository {
         .await
     }
 
-    async fn replace_picture(
+    pub(super) async fn replace_picture(
         &self,
         transaction: &mut mongodb::ClientSession,
         target: &PictureTarget,

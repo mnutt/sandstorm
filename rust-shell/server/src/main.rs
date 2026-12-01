@@ -1,4 +1,5 @@
 mod account_purge;
+mod admin_config;
 mod acme;
 mod application_error;
 mod auth;
@@ -418,6 +419,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route_service("/offer-template.js", ServeFile::new(assets.join("offer-template.js")))
         .route("/healthz", get(move || async move { if fixture { "rust-shell fixture spike\n" } else { "rust-shell authenticated\n" } }))
         .merge(setup::routes(&state))
+        .route("/api/shell-configuration", get(admin_config::public_configuration))
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
         .route("/_sandstorm/standalone/authorize", get(standalone::confirm).post(standalone::approve))

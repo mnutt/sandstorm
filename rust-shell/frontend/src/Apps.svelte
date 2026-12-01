@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { presentation } from './lib/shell-configuration';
   import Pagination from './components/ui/Pagination.svelte';
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
   import Grains from './Grains.svelte';
@@ -142,7 +143,7 @@
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if creation.status === 'created'}<p>Grain created.</p><Button onclick={() => created(creation.grainId)}>Open created grain</Button><Button onclick={() => service.acknowledgeCreation()}>Create another grain</Button>{/if}
-  {#if creation.status === 'rejected'}<p role="alert">{creation.error}</p><Button onclick={() => service.acknowledgeCreation()}>Dismiss</Button>{/if}
+  {#if creation.status === 'rejected'}<p role="alert">{creation.error}</p>{#if creation.quotaExceeded && $presentation.billingPromptUrl}<a href={$presentation.billingPromptUrl}>Manage hosting quota</a>{/if}<Button onclick={() => service.acknowledgeCreation()}>Dismiss</Button>{/if}
   {#if uncertain}<p role="alert">{creation.status === 'unknown' ? creation.error : ''}</p><p>The request was not retried. Check your grains before creating another.</p><Button onclick={checkGrains}>Check grains</Button><Button onclick={() => service.acknowledgeCreation()}>I checked my grains</Button>{/if}
 </Panel>
 <style>
