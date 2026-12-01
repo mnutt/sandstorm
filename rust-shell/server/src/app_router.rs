@@ -215,7 +215,6 @@ impl gateway_router::Server for Router {
         mut results: gateway_router::OpenApiSessionResults,
     ) -> capnp::Result<()> {
         use crate::sandstorm_capnp::api_session_capnp::api_session;
-        use gateway_router::api_session_launch::{Authorized, Denied};
 
         let p = params.get()?;
         let hash = crate::repository::token_hash(p.get_api_token()?.to_str()?);
@@ -228,50 +227,38 @@ impl gateway_router::Server for Router {
             results.get().set_denial_status(403);
             return Ok(());
         };
-        if let Some(status) = self
-            .repo
-            .api_open_denial(&hash, &grant)
-            .await
-            .map_err(public_error)?
-        {
-            results.get().set_denial_status(status);
-            return Ok(());
-        }
-        let prepare = || {
-            let mut request = self.legacy.prepare_api_session_request();
-            let mut args = request.get();
-            args.set_token_hash(&hash);
-            args.set_grain_id(&grant.grain_id);
-            if let Some(actor) = &grant.actor {
-                args.set_acting_account_id(actor);
-            }
-            if let Some(deadline) = grant.expires {
-                args.set_expires_millis(deadline.timestamp_millis());
-            }
-            request.send().promise
-        };
-        // After Meteor restarts, CapRedirector refreshes its target on the first
-        // disconnect. Preparation rechecks authorization before newSession or any HTTP request.
-        let prepared = match prepare().await {
-            Err(e) if e.kind == capnp::ErrorKind::Disconnected => prepare().await?,
-            result => result?,
-        };
-        let launch = match prepared.get()?.get_launch()?.which()? {
-            Denied(status) => {
+        let launch = match self.repo.api_launch(&hash, grant).await {
+            Ok(launch) => launch,
+            Err(crate::repository::ApiOpenError::Denied(status)) => {
                 results.get().set_denial_status(status);
                 return Ok(());
             }
-            Authorized(launch) => launch,
+            Err(crate::repository::ApiOpenError::Repository(e)) => return Err(public_error(e)),
         };
-
-        let view = launch.get_view()?;
+        let prepared = match self.prepare(&hash, launch).await {
+            Ok(prepared) => prepared,
+            Err(e) => return deny_api(e, results),
+        };
+        let persistent = system_persistent::Client {
+            client: prepared.view.client.clone(),
+        };
+        let mut wrap = persistent.add_requirements_request();
+        wrap.get()
+            .init_requirements(1)
+            .get(0)
+            .set_token_valid(&hash);
+        wrap.get()
+            .set_observer(capnp_rpc::new_client_from_rc(prepared.observer.clone()));
+        let view = crate::sandstorm_capnp::grain_capnp::ui_view::Client {
+            client: wrap.send().promise.await?.get()?.get_cap()?.client,
+        };
         let new_session = |session_type| -> capnp::Result<_> {
             let mut call = view.new_session_request();
             let mut args = call.get();
             args.set_session_type(session_type);
-            args.set_context(launch.get_context()?);
-            args.set_tab_id(launch.get_tab_id()?);
-            args.set_user_info(launch.get_user_info()?)?;
+            args.set_context(prepared.services.context());
+            args.set_tab_id(&prepared.services.launch.tab);
+            prepared.fill_user(args.init_user_info());
             Ok(call)
         };
         let mut call = new_session(api_session::Client::TYPE_ID)?;
@@ -296,6 +283,9 @@ impl gateway_router::Server for Router {
             }
             Err(e) => return Err(e),
         };
+        let repo = self.repo.clone();
+        let launch = prepared.services.launch.clone();
+        tokio::task::spawn_local(async move { repo.api_last_active(&launch).await });
         results
             .get()
             .set_session(api_session::Client { client: raw.client });
@@ -315,9 +305,153 @@ impl gateway_router::Server for Router {
             .app_launch(&id, web.get_base_path()?.to_str()?)
             .await
             .map_err(public_error)?;
+        let prepared = self
+            .prepare(&id, launch)
+            .await
+            .map_err(PrepareError::into_rpc)?;
+        let services = &prepared.services;
+        let launch = &services.launch;
+        let view = &prepared.view;
+        let raw = if let Some(provider) = &launch.request {
+            use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor;
+            let mut call = view.new_request_session_request();
+            let mut p = call.get();
+            p.set_context(services.context());
+            prepared.fill_user(p.reborrow().init_user_info());
+            p.set_session_type(web_session::Client::TYPE_ID);
+            p.reborrow()
+                .get_session_params()
+                .set_as::<web_session::params::Owned>(web)?;
+            p.set_tab_id(&launch.tab);
+            let mut list = p.init_request_info(provider.descriptors.len() as u32);
+            for (i, packed) in provider.descriptors.iter().enumerate() {
+                let message = crate::powerbox::descriptor::decode_descriptor(packed)?;
+                list.set_with_caveats(
+                    i as u32,
+                    message.get_root::<powerbox_descriptor::Reader>()?,
+                )?;
+            }
+            call.send().promise.await?.get()?.get_session()?
+        } else {
+            let mut call = view.new_session_request();
+            let mut p = call.get();
+            p.set_context(services.context());
+            prepared.fill_user(p.reborrow().init_user_info());
+            p.set_session_type(web_session::Client::TYPE_ID);
+            p.reborrow()
+                .get_session_params()
+                .set_as::<web_session::params::Owned>(web)?;
+            p.set_tab_id(&launch.tab);
+            call.send().promise.await?.get()?.get_session()?
+        };
+        let persistent = system_persistent::Client { client: raw.client };
+        let mut wrap = persistent.add_requirements_request();
+        wrap.get()
+            .set_observer(capnp_rpc::new_client_from_rc(prepared.observer));
+        let session = wrap.send().promise.await?.get()?.get_cap()?;
+        let mut out = results.get();
+        out.set_session(web_session::Client {
+            client: session.client,
+        });
+        out.set_parent_origin(
+            launch
+                .parent
+                .as_deref()
+                .ok_or_else(|| public_error("Missing browser session origin"))?,
+        );
+        out.set_loading_indicator(capnp_rpc::new_client(FirstResponse(self.repo.clone(), id)));
+        Ok(())
+    }
+}
+enum PrepareError {
+    Rpc(capnp::Error),
+    Denied,
+}
+impl From<capnp::Error> for PrepareError {
+    fn from(e: capnp::Error) -> Self {
+        Self::Rpc(e)
+    }
+}
+impl From<crate::repository::Error> for PrepareError {
+    fn from(e: crate::repository::Error) -> Self {
+        use crate::repository::Error::*;
+        match e {
+            Unauthorized | GuestAccessDisabled | SharedLinkUnavailable | GrainUnavailable => {
+                Self::Denied
+            }
+            other => Self::Rpc(public_error(other)),
+        }
+    }
+}
+impl PrepareError {
+    fn into_rpc(self) -> capnp::Error {
+        match self {
+            Self::Rpc(e) => e,
+            Self::Denied => public_error("Grain session denied"),
+        }
+    }
+}
+fn deny_api(
+    e: PrepareError,
+    mut results: gateway_router::OpenApiSessionResults,
+) -> capnp::Result<()> {
+    match e {
+        PrepareError::Rpc(e) => Err(e),
+        PrepareError::Denied => {
+            results.get().set_denial_status(403);
+            Ok(())
+        }
+    }
+}
+
+struct PreparedSession {
+    view: crate::sandstorm_capnp::grain_capnp::ui_view::Client,
+    observer: Rc<Observer>,
+    services: Rc<crate::app_services::Services>,
+}
+impl PreparedSession {
+    fn fill_user(&self, mut user: crate::sandstorm_capnp::identity_capnp::user_info::Builder<'_>) {
+        let services = &self.services;
+        let n = services.mask.len() as u32;
+        if let (Some(profile), Some(identity), Some(grant)) = (
+            &services.launch.profile,
+            &services.launch.identity,
+            services.launch.session_identity(),
+        ) {
+            user.reborrow()
+                .init_display_name()
+                .set_default_text(&profile.name);
+            user.set_preferred_handle(&profile.handle);
+            user.set_picture_url(&profile.picture_url);
+            user.set_pronouns(crate::app_services::pronouns(&profile.pronoun));
+            user.set_identity_id(identity);
+            user.set_identity(services.identity(grant));
+        } else {
+            user.reborrow()
+                .init_display_name()
+                .set_default_text("Anonymous User");
+            user.set_preferred_handle("anonymous");
+        }
+        let mut permissions = user.reborrow().init_permissions(n);
+        let mut blob = vec![0; n.div_ceil(8) as usize];
+        for (i, &allowed) in services.mask.iter().enumerate() {
+            permissions.set(i as u32, allowed);
+            if allowed {
+                blob[i / 8] |= 1 << (i % 8);
+            }
+        }
+        user.set_deprecated_permissions_blob(&blob);
+    }
+}
+impl Router {
+    async fn prepare(
+        &self,
+        id: &str,
+        launch: crate::repository::AppLaunch,
+    ) -> Result<PreparedSession, PrepareError> {
         let connection = self.backend.connect().await.map_err(public_error)?;
         let repo = self.repo.clone();
-        let ticket = id.clone();
+        let ticket = id.to_owned();
         let (live, released) = tokio::sync::oneshot::channel();
         let observer = Rc::new(Observer {
             handles: Default::default(),
@@ -326,22 +460,20 @@ impl gateway_router::Server for Router {
         let handles = Rc::downgrade(&observer);
         let launch = Rc::new(launch);
         let subject = launch.clone();
-        let (bound, binding) =
-            tokio::sync::oneshot::channel::<(mongodb::bson::Document, Vec<bool>, i64)>();
+        let (bound, binding) = tokio::sync::oneshot::channel::<crate::repository::SessionProof>();
         let backend = connection.bind_session(async move {
             let observe = async {
                 let remaining = subject
                     .expires
                     .saturating_sub(mongodb::bson::DateTime::now().timestamp_millis())
                     .max(0);
-                if let Ok(Ok((info, mask, until))) = tokio::time::timeout(
+                if let Ok(Ok(proof)) = tokio::time::timeout(
                     std::time::Duration::from_millis(remaining as u64),
                     binding,
                 )
                 .await
                 {
-                    repo.app_revoked(&ticket, &subject, &info, &mask, until)
-                        .await;
+                    repo.app_revoked(&ticket, &subject, proof).await;
                 }
                 if let Some(observer) = handles.upgrade() {
                     observer.handles.borrow_mut().clear();
@@ -377,103 +509,37 @@ impl gateway_router::Server for Router {
             {
                 (mongodb::bson::Document::new(), 0)
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         };
-        let (mask, until) = self
+        let proof = self
             .repo
-            .gateway_permissions(&id, &launch, &info, n as usize)
-            .await
-            .map_err(public_error)?;
-        self.repo
-            .store_session_view(&id, &info, &mask)
-            .await
-            .map_err(public_error)?;
+            .session_proof(id, &launch, info, n as usize)
+            .await?;
+        if launch.parent.is_some() {
+            self.repo
+                .store_session_view(id, &proof.info, &proof.mask)
+                .await?;
+        }
+        let info = proof.info.clone();
+        let mask = proof.mask.clone();
         bound
-            .send((info.clone(), mask.clone(), until))
+            .send(proof)
             .map_err(|_| public_error("Grain session ended"))?;
         let services = Rc::new(crate::app_services::Services {
             repo: self.repo.clone(),
             launch: launch.clone(),
-            id: id.clone(),
+            id: id.to_owned(),
             info,
             mask,
             legacy: self.legacy.clone(),
             backend,
             supervisor,
         });
-        let fill_user =
-            |mut user: crate::sandstorm_capnp::identity_capnp::user_info::Builder<'_>| {
-                if let (Some(profile), Some(identity), Some(grant)) =
-                    (&launch.profile, &launch.identity, launch.session_identity())
-                {
-                    user.reborrow()
-                        .init_display_name()
-                        .set_default_text(&profile.name);
-                    user.set_preferred_handle(&profile.handle);
-                    user.set_picture_url(&profile.picture_url);
-                    user.set_pronouns(crate::app_services::pronouns(&profile.pronoun));
-                    user.set_identity_id(identity);
-                    user.set_identity(services.identity(grant));
-                } else {
-                    user.reborrow()
-                        .init_display_name()
-                        .set_default_text("Anonymous User");
-                    user.set_preferred_handle("anonymous");
-                }
-                let mut permissions = user.reborrow().init_permissions(n);
-                let mut blob = vec![0; n.div_ceil(8) as usize];
-                for (i, &allowed) in services.mask.iter().enumerate() {
-                    permissions.set(i as u32, allowed);
-                    if allowed {
-                        blob[i / 8] |= 1 << (i % 8);
-                    }
-                }
-                user.set_deprecated_permissions_blob(&blob);
-            };
-        let raw = if let Some(provider) = &launch.request {
-            use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor;
-            let mut call = view.new_request_session_request();
-            let mut p = call.get();
-            p.set_context(services.context());
-            fill_user(p.reborrow().init_user_info());
-            p.set_session_type(web_session::Client::TYPE_ID);
-            p.reborrow()
-                .get_session_params()
-                .set_as::<web_session::params::Owned>(web)?;
-            p.set_tab_id(&launch.tab);
-            let mut list = p.init_request_info(provider.descriptors.len() as u32);
-            for (i, packed) in provider.descriptors.iter().enumerate() {
-                let message = crate::powerbox::descriptor::decode_descriptor(packed)?;
-                list.set_with_caveats(
-                    i as u32,
-                    message.get_root::<powerbox_descriptor::Reader>()?,
-                )?;
-            }
-            call.send().promise.await?.get()?.get_session()?
-        } else {
-            let mut call = view.new_session_request();
-            let mut p = call.get();
-            p.set_context(services.context());
-            fill_user(p.reborrow().init_user_info());
-            p.set_session_type(web_session::Client::TYPE_ID);
-            p.reborrow()
-                .get_session_params()
-                .set_as::<web_session::params::Owned>(web)?;
-            p.set_tab_id(&launch.tab);
-            call.send().promise.await?.get()?.get_session()?
-        };
-        let persistent = system_persistent::Client { client: raw.client };
-        let mut wrap = persistent.add_requirements_request();
-        wrap.get()
-            .set_observer(capnp_rpc::new_client_from_rc(observer));
-        let session = wrap.send().promise.await?.get()?.get_cap()?;
-        let mut out = results.get();
-        out.set_session(web_session::Client {
-            client: session.client,
-        });
-        out.set_parent_origin(&launch.parent);
-        out.set_loading_indicator(capnp_rpc::new_client(FirstResponse(self.repo.clone(), id)));
-        Ok(())
+        Ok(PreparedSession {
+            view,
+            observer,
+            services,
+        })
     }
 }
 fn header_value(value: &str) -> capnp::Result<&str> {

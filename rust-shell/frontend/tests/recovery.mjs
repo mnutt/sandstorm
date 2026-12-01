@@ -1531,6 +1531,10 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
     await issuer.waitForFunction(() => globalThis.Meteor?.status?.().connected);
     await issuer.evaluate(token => new Promise((resolve, reject) =>
       Meteor.loginWithToken(token, error => error ? reject(error) : resolve())), meteorToken);
+    if (shellOrigin === mainOrigin) {
+      await issuer.goto(shellOrigin + '/grain/' + grainId);
+      await issuer.frameLocator('iframe.grain-frame').getByRole('heading', {name:'Test App'}).waitFor();
+    }
     for (const forSharing of [true, false]) {
       const issued = await issuer.evaluate(({grainId, forSharing}) => Meteor.callAsync('newApiToken',
         {accountId:Meteor.userId()}, grainId, 'API session test',
@@ -1563,18 +1567,27 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
         }
         await setTokenFields('{expiresIfUnused:new Date(Date.now()+60000),expires:new Date(Date.now()+30*86400000)}');
         if (meteor) {
-          // Revoke after Rust admits the request, before Meteor can authorize it.
-          const [pending] = await Promise.all([
-            get('/visitor'),
-            (async () => {
-              await expect.poll(() => mongoValue(directory, `${row}.expiresIfUnused`)).toBe(null);
-              await setTokenFields('{revoked:true}');
-              process.kill(meteor, 'SIGCONT');
-            })(),
-          ]);
-          assert.equal(pending.status(), 403, 'in-flight open must observe revocation');
+          // Block getViewInfo so the grant changes between admission and final authorization.
+          const supervisor = await isolatedProcess(directory, 'grain', grainId);
+          process.kill(supervisor, 'SIGSTOP');
+          try {
+            const [pending] = await Promise.all([
+              get('/visitor'),
+              (async () => {
+                await expect.poll(() => mongoValue(directory, `${row}.expiresIfUnused`)).toBe(null);
+                await setTokenFields('{revoked:true}');
+                process.kill(supervisor, 'SIGCONT');
+              })(),
+            ]);
+            assert.equal(pending.status(), 403, 'in-flight open must observe revocation');
+          } finally {
+            process.kill(supervisor, 'SIGCONT');
+          }
           assert.equal((await get('/visitor')).status(), 403, 'fresh open must observe revocation');
           await setTokenFields('{revoked:false}');
+          const native = await get('/visitor');
+          assert.equal(native.status(), 200, 'authorized session opens with Meteor paused');
+          assert.match(await native.text(), forSharing ? /^Anonymous User$/ : /^Alice.*\/id\/cap$/);
         }
       } finally {
         if (meteor) process.kill(meteor, 'SIGCONT');
@@ -1596,6 +1609,18 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
       await issuer.evaluate(id => Meteor.callAsync('updateApiToken', id, {revoked:false}), issued.id);
       assert.equal((await get('/visitor')).status(), 200);
       assert.equal(await (await post('/check-retained-context')).text(), 'revoked');
+      if (meteor) {
+        assert.ok((await post('/retain-session-context')).ok());
+        const rust = await isolatedProcess(directory, 'rust');
+        process.kill(rust, 'SIGSTOP');
+        try {
+          await setTokenFields('{revoked:true}');
+          await setTokenFields('{revoked:false}');
+        } finally {
+          process.kill(rust, 'SIGCONT');
+        }
+        await expect.poll(async () => (await post('/check-retained-context')).text()).toBe('revoked');
+      }
     }
   } finally {
     await issuer.close();

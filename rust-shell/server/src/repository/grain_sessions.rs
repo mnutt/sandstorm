@@ -427,15 +427,24 @@ pub struct GrainStart {
     pub mount_proc: bool,
     pub command: Command,
 }
+pub(crate) struct SessionProof {
+    pub info: Document,
+    pub mask: Vec<bool>,
+    until: i64,
+    watch: std::sync::Arc<super::NetworkWatch>,
+    changes: tokio::sync::watch::Receiver<super::Observation>,
+    epoch: u64,
+}
+
 pub struct AppLaunch {
     pub start: GrainStart,
     pub request: Option<ProviderRequest>,
     pub(super) account: Option<String>,
-    principal: Principal,
+    pub(super) principal: Principal,
     pub identity: Option<Vec<u8>>,
     pub tab: Vec<u8>,
     pub profile: Option<crate::read_model::Profile>,
-    pub parent: String,
+    pub parent: Option<String>,
     pub expires: i64,
 }
 pub(super) fn unhex(value: &str, bytes: usize) -> Result<Vec<u8>, Error> {
@@ -761,7 +770,7 @@ impl Repository {
                 picture_url: self.canonical_picture(&account.user, 256),
                 ..self.profile_projection(&account.user)
             }),
-            parent: string(&row, "parentOrigin"),
+            parent: Some(string(&row, "parentOrigin")),
             expires,
         })
     }
@@ -786,28 +795,38 @@ impl Repository {
         launch: &AppLaunch,
         info: &Document,
         width: usize,
-    ) -> Result<(Vec<bool>, i64, Option<super::sessions::Account>), Error> {
+    ) -> Result<(Vec<bool>, i64, Option<Document>), Error> {
         if !self.grain_session_changes.borrow().ready {
             return Err(Error::Unavailable);
         }
-        let authority = self.session_authority(tx, id).await?;
-        let identity = authority.identity()?;
-        let Authority {
-            grain,
-            account,
-            principal,
-            mut until,
-            ..
-        } = authority;
+        let (grain, account, principal, mut until) = if launch.parent.is_some() {
+            let authority = self.session_authority(tx, id).await?;
+            if authority.identity()? != launch.identity {
+                return Err(Error::GrainUnavailable);
+            }
+            (
+                authority.grain,
+                authority.account.map(|a| a.user),
+                authority.principal,
+                authority.until,
+            )
+        } else {
+            let (grant, grain, user) = self.api_authority(tx, id).await?;
+            (
+                grain,
+                user,
+                Principal::Token(id.to_owned()),
+                grant.deadline().min(launch.expires),
+            )
+        };
         if string(&grain, "_id") != launch.start.grain
             || string(&grain, "userId") != launch.start.owner
-            || account.as_ref().map(|a| &a.account_id) != launch.account.as_ref()
+            || account.as_ref().and_then(|a| a.get_str("_id").ok()) != launch.account.as_deref()
             || principal != launch.principal
-            || identity != launch.identity
         {
             return Err(Error::GrainUnavailable);
         }
-        let mask = if id.starts_with("ro-") {
+        let mask = if launch.parent.is_some() && id.starts_with("ro-") {
             vec![true; width]
         } else {
             for key in ["permissions", "roles"] {
@@ -829,44 +848,62 @@ impl Repository {
         }
         Ok((mask, until, account))
     }
-    pub async fn app_revoked(
+    pub(crate) async fn session_proof(
         &self,
         id: &str,
         launch: &AppLaunch,
-        info: &Document,
-        mask: &[bool],
-        mut until: i64,
-    ) {
-        let mut changes = self.grain_session_changes.subscribe();
+        info: Document,
+        width: usize,
+    ) -> Result<SessionProof, Error> {
+        let watch = self.network_watch(Some(id));
+        let changes = watch.changes.subscribe();
         let epoch = changes.borrow().epoch;
+        let (mask, until) = watch
+            .track(Box::pin(self.gateway_permissions(id, launch, &info, width)))
+            .await?;
+        if changes.borrow().epoch != epoch {
+            return Err(Error::GrainUnavailable);
+        }
+        Ok(SessionProof {
+            info,
+            mask,
+            until,
+            watch,
+            changes,
+            epoch,
+        })
+    }
+
+    pub(crate) async fn app_revoked(&self, id: &str, launch: &AppLaunch, mut proof: SessionProof) {
         loop {
-            let state = *changes.borrow_and_update();
-            if !state.ready || state.epoch != epoch {
-                return;
-            }
-            let remaining = until - DateTime::now().timestamp_millis();
+            let remaining = proof
+                .until
+                .saturating_sub(DateTime::now().timestamp_millis());
             if remaining <= 0 {
                 return;
             }
-            let Ok(Ok((current, deadline))) = tokio::time::timeout(
-                std::time::Duration::from_millis(remaining as u64),
-                self.gateway_permissions(id, launch, info, mask.len()),
-            )
-            .await
-            else {
-                return;
+            let deadline = tokio::time::Duration::from_millis(remaining as u64);
+            let verify_change = async {
+                proof.changes.changed().await.ok()?;
+                let state = *proof.changes.borrow_and_update();
+                if !state.ready || state.epoch != proof.epoch {
+                    return None;
+                }
+                let (current, until) = proof
+                    .watch
+                    .track(Box::pin(self.gateway_permissions(
+                        id,
+                        launch,
+                        &proof.info,
+                        proof.mask.len(),
+                    )))
+                    .await
+                    .ok()?;
+                (current == proof.mask).then_some(until)
             };
-            if mask != current {
-                return;
-            }
-            until = deadline;
-            let millis = until - DateTime::now().timestamp_millis();
-            if millis <= 0 {
-                return;
-            }
-            tokio::select! {
-                _=tokio::time::sleep(std::time::Duration::from_millis(millis as u64))=>return,
-                result=changes.changed()=>if result.is_err(){return},
+            match tokio::time::timeout(deadline, verify_change).await {
+                Ok(Some(until)) => proof.until = until,
+                _ => return,
             }
         }
     }

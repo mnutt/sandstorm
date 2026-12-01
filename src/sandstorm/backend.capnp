@@ -162,21 +162,6 @@ interface GatewayRouter {
   # sessions, where the Sandstorm shell keeps track of which grains are open in tabs and decides
   # whether their servers need to keep running.
 
-  prepareApiSession @10 (tokenHash :Text, grainId :Text, actingAccountId :Text, expiresMillis :Int64) -> (launch :ApiSessionLaunch);
-  # Trusted router only. The caller has consumed the bearer grant. Authorize its grain permissions
-  # and observe revocation. An absent actor means anonymous, and zero expiry means no deadline.
-  struct ApiSessionLaunch {
-    union {
-      denied @0 :UInt16;
-      authorized :group {
-        view @1 :import "grain.capnp".UiView;  # Carries the grant revocation membrane.
-        userInfo @2 :import "identity.capnp".UserInfo;
-        context @3 :import "grain.capnp".SessionContext;
-        tabId @4 :Data;
-      }
-    }
-  }
-
   keepaliveApiToken @8 (apiToken :Text, durationMs :UInt32) -> (valid :Bool);
   # Bumps the timer on a self-destructing API token.
 
