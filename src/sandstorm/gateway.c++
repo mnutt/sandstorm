@@ -99,6 +99,7 @@ GatewayService::GatewayService(
     Tables& tables, kj::StringPtr baseUrl, kj::StringPtr wildcardHost,
     kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP)
     : timer(timer), shellHttp(kj::newHttpService(shellHttp)), router(kj::mv(router)),
+      appRouter(KJ_EXCEPTION(DISCONNECTED, "Rust app router unavailable")),
       tables(tables), baseUrl(kj::Url::parse(baseUrl, kj::Url::HTTP_PROXY_REQUEST)),
       wildcardHost(wildcardHost), termsPublicId(termsPublicId), tasks(*this),
       allowLegacyRelaxedCSP(allowLegacyRelaxedCSP),
@@ -267,13 +268,22 @@ kj::Promise<void> GatewayService::requestHelper(
         // API session.
         return handleApiRequest(*token, method, url, headers, requestBody, response);
       } else {
-        // Unauthenticated API host.
+        // The Rust HTTP service and app router are configured together.
+        auto& discoveryRouter = rustOAuth != nullptr ? appRouter : router;
+        auto discoveryError = [this, &response](kj::Exception&& e) -> kj::Promise<void> {
+          if (response.hasStarted()) return kj::mv(e);
+          if (e.getType() == kj::Exception::Type::DISCONNECTED ||
+              e.getType() == kj::Exception::Type::OVERLOADED) {
+            return sendError(503, "Service Unavailable", response, "Discovery temporarily unavailable.");
+          }
+          return sendError(500, "Internal Server Error", response, "Discovery lookup failed.");
+        };
         if (method == kj::HttpMethod::GET || method == kj::HttpMethod::HEAD) {
-          auto req = router.getApiHostResourceRequest();
+          auto req = discoveryRouter.getApiHostResourceRequest();
           req.setHostId(hostId->slice(4));
           req.setPath(url);
           return req.send().then(
-              [this,&response](capnp::Response<GatewayRouter::GetApiHostResourceResults> result) {
+              [this,&response,method](capnp::Response<GatewayRouter::GetApiHostResourceResults> result) {
             if (result.hasResource()) {
               kj::HttpHeaders respHeaders(tables.headerTable);
               auto resource = result.getResource();
@@ -290,14 +300,15 @@ kj::Promise<void> GatewayService::requestHelper(
 
               auto body = resource.getBody();
               auto stream = response.send(200, "OK", respHeaders, body.size());
+              if (method == kj::HttpMethod::HEAD) return kj::Promise<void>(kj::READY_NOW);
               auto promise = stream->write(body.begin(), body.size());
               return promise.attach(kj::mv(stream), kj::mv(result));
             } else {
               return send401Unauthorized(response);
             }
-          });
+          }).catch_(kj::mv(discoveryError));
         } else if (method == kj::HttpMethod::OPTIONS) {
-          auto req = router.getApiHostOptionsRequest();
+          auto req = discoveryRouter.getApiHostOptionsRequest();
           req.setHostId(hostId->slice(4));
           return req.send().then([this,&headers,&response]
                 (capnp::Response<GatewayRouter::GetApiHostOptionsResults> result) {
@@ -308,7 +319,7 @@ kj::Promise<void> GatewayService::requestHelper(
               respHeaders.set(tables.hAccessControlExposeHeaders, "DAV");
             }
             response.send(200, "OK", respHeaders, uint64_t(0));
-          });
+          }).catch_(kj::mv(discoveryError));
         } else {
           // Anything else requires authentication.
           return send401Unauthorized(response);
@@ -429,7 +440,7 @@ kj::Promise<void> GatewayService::sendError(
     uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message) {
   kj::HttpHeaders respHeaders(tables.headerTable);
   respHeaders.set(kj::HttpHeaderId::CONTENT_TYPE, "text/plain; charset=UTF-8");
-  auto stream = response.send(403, "Unauthorized", respHeaders, message.size());
+  auto stream = response.send(statusCode, statusText, respHeaders, message.size());
   auto promise = stream->write(message.begin(), message.size());
   return promise.attach(kj::mv(stream));
 }

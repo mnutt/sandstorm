@@ -2107,5 +2107,9 @@ export async function updateApiTokenForAccount(db, accountId, token, newFields, 
   if (!apiToken) throw new Meteor.Error(404, "No such token found.");
   if (apiToken.accountId !== accountId) throw new Meteor.Error(403, "User not authorized to modify this token.");
   await beforeWrite();
-  await db.collections.apiTokens.updateAsync({ _id: token, accountId }, { $set: newFields });
+  if (Meteor.isServer) {
+    await db.setApiTokenFields({ _id: token, accountId }, newFields);
+  } else {
+    await db.collections.apiTokens.updateAsync({ _id: token, accountId }, { $set: newFields });
+  }
 }
