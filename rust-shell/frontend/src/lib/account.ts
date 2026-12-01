@@ -1,6 +1,12 @@
-import { OAuthProvider } from '../generated/shell';
+import { OAuthProvider, type DirectAccess, type ManagedUser } from '../generated/shell';
 import { unwrap, applicationErrorMessage } from './results';
 import type { ShellConnection } from './connection';
+
+function userRow(row: ManagedUser) {
+  return {id:row.id, name:row.name, handle:row.handle, picture:row.picture, access:row.access,
+    suspended:row.suspended, demo:row.demo, own:row.ownAccount};
+}
+export type UserRow = ReturnType<typeof userRow>;
 
 export interface AccountSettings {
   canInvite?: boolean;
@@ -23,6 +29,19 @@ export class AccountService {
   constructor(private connection: ShellConnection, private changed: (state: AccountState) => void) {}
   private update(patch: Partial<AccountState>) { this.state = {...this.state, ...patch}; this.changed(this.state); }
   reset() { ++this.generation; this.state = emptyAccount(); this.changed(this.state); }
+  async listUsers(search: string, after: string, signal: AbortSignal) {
+    const request = this.connection.account.listUsers(p => { p.search = search; p.after = after; });
+    const result = unwrap((await this.connection.run(request.promise(), 'List users', {signal:AbortSignal.any([signal,this.connection.signal])})).result);
+    return {users:[...result.users].map(userRow), next:result.next};
+  }
+  async readUser(id: string, signal: AbortSignal) {
+    const request = this.connection.account.readUser(p => { p.id = id; });
+    return userRow(unwrap((await this.connection.run(request.promise(), 'Read user', {signal:AbortSignal.any([signal,this.connection.signal])})).result));
+  }
+  async setUserAccess(user: UserRow, access: DirectAccess) {
+    const request = this.connection.account.setUserAccess(p => { p.id = user.id; p.expected = user.access; p.access = access; });
+    return userRow(unwrap((await this.connection.run(request.promise(), 'Update user access')).result));
+  }
   async createInvitation() {
     const response = await this.connection.run(this.connection.account.createInvitation().promise(), 'Create invitation', {signal:this.connection.signal});
     return new URL(unwrap(response.result).url, location.origin).href;

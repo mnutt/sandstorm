@@ -209,6 +209,10 @@ provider or use one already enabled, sign in, then confirm the displayed account
 to grant administrator access. The grant consumes the setup session. If the
 exchange is interrupted, generate a new link.
 
+An administrator can open **Account → Manage users** to search accounts by name,
+handle or exact ID and change another active account’s direct grant. Removing a
+direct grant preserves independent organization and server-wide access.
+
 An administrator can open **Account → Invite users** (`/admin/users/invite`) to create a single-use
 server invitation or email individual links using the configured mail relay. Its recipient can sign in at the link and accept it to install
 apps and create grains. Existing non-billing signup links also work, including

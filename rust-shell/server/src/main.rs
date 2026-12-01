@@ -381,6 +381,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/apps", index.clone())
             .route_service("/apps/{id}", index.clone())
             .route_service("/apps/{id}/", index.clone())
+            .route_service("/admin/users", index.clone())
+            .route_service("/admin/users/{id}", index.clone())
             .route_service("/admin/users/invite", index.clone())
             .route_service("/signup/{key}", index.clone())
             .route_service("/account", index.clone())

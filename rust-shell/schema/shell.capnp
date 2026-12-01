@@ -263,7 +263,23 @@ struct AccountState {
   samlEnabled @7 :Bool;
   canInvite @8 :Bool;
 }
+enum DirectAccess { none @0; member @1; administrator @2; }
+struct ManagedUser {
+  id @0 :Text;
+  name @1 :Text;
+  handle @2 :Text;
+  picture @3 :Text;
+  access @4 :DirectAccess;
+  suspended @5 :Bool;
+  demo @6 :Bool;
+  ownAccount @7 :Bool;
+}
+struct UserDirectory { users @0 :List(ManagedUser); next @1 :Text; }
+
 interface Account {
+  listUsers @18 (search :Text, after :Text) -> (result :Result(UserDirectory));
+  readUser @19 (id :Text) -> (result :Result(ManagedUser));
+  setUserAccess @20 (id :Text, expected :DirectAccess, access :DirectAccess) -> (result :Result(ManagedUser));
   createInvitation @15 () -> (result :Result(Url));
   emailInvitation @17 (recipient :Text, subject :Text, message :Text) -> (result :Result(Empty));
   acceptInvitation @16 (key :Text) -> (result :Result(Empty));

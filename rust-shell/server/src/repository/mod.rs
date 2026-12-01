@@ -56,6 +56,8 @@ pub use package_install::PackageJob;
 mod activity;
 mod installations;
 mod invitations;
+mod admin_users;
+pub(crate) use admin_users::ManagedUser;
 mod lists;
 mod notification_details;
 mod notifications;

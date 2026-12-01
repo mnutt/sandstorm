@@ -5800,6 +5800,65 @@ async fn exercise_invitations(repo: &Repository) {
             .await,
         Err(Error::AdminRequired)
     ));
+    use crate::shell_capnp::DirectAccess::{Administrator, Member, None as NoGrant};
+    // Read authority normally uses a 64-character session cookie.
+    let admin_cookie = hash("directory administrator");
+    sessions.insert_one(doc!{"_id":hash(&admin_cookie),"accountId":"invite-admin","loginHash":"invite-admin","expires":now.timestamp_millis()+3_600_000}).await.unwrap();
+    users.insert_many((0..51).map(|i|doc!{"_id":format!("directory-{i:02}"),"profile":{"name":"Directory pagination fixture"},"type":"account"})).await.unwrap();
+    let (first, next) = repo
+        .list_users(&admin_cookie, "Directory pagination fixture", "")
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 50);
+    assert_eq!(next, first.last().unwrap().id);
+    let (last, next) = repo
+        .list_users(&admin_cookie, "Directory pagination fixture", &next)
+        .await
+        .unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].id, "directory-50");
+    assert!(next.is_empty());
+    users
+        .delete_many(doc! {"profile.name":"Directory pagination fixture"})
+        .await
+        .unwrap();
+    assert!(
+        repo.read_user(&admin_cookie, "invite-admin")
+            .await
+            .unwrap()
+            .own
+    );
+    assert!(repo
+        .list_users(&admin_cookie, ".*", "")
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+    assert!(repo
+        .set_user_access(&admin_cookie, "invite-admin", Administrator, NoGrant)
+        .await
+        .is_err());
+    assert!(matches!(
+        repo.set_user_access("invite-first", "invite-second", NoGrant, Administrator)
+            .await,
+        Err(Error::AdminRequired)
+    ));
+    assert!(repo
+        .set_user_access(&admin_cookie, "invite-second", Member, Administrator)
+        .await
+        .is_err());
+    let target = repo
+        .set_user_access(&admin_cookie, "invite-second", NoGrant, Member)
+        .await
+        .unwrap();
+    assert_eq!(target.access, Member);
+    assert_eq!(
+        repo.set_user_access(&admin_cookie, "invite-second", Member, NoGrant)
+            .await
+            .unwrap()
+            .access,
+        NoGrant
+    );
     let (mail_key, _) = repo
         .prepare_email_invitation("invite-admin", "fixture@example.test")
         .await
