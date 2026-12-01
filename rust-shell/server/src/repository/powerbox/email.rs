@@ -41,7 +41,7 @@ impl Repository {
             template,
             owner,
             super::super::app_services::GrantSource::Powerbox,
-            super::super::new_driver_token()?,
+            super::super::new_sturdy_ref()?,
         )
         .await
     }

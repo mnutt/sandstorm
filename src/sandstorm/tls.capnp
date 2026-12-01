@@ -9,8 +9,8 @@ interface TlsKeySource {
   appRouter @1 (legacy :Router) -> (router :Router);
   # The returned capability implements openUiSession for native app tickets.
 
-  restoreDriver @2 (grainId :Text, token :Data) -> (cap :Capability);
-  # Private backend entry point. The supervisor supplies the owner grain.
+  restoreDriver @2 (grainId :Text, token :Data) -> (cap :Capability, requiresLegacyDriver :Bool);
+  # True only for a recognized legacy driver. Authorization errors fail the call.
 
   dropDriver @3 (grainId :Text, token :Data);
 

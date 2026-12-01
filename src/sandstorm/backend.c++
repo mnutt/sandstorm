@@ -82,15 +82,20 @@ public:
       return {req.send().ignoreResult(), false};
     }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 0) {
-      auto token = params.getAs<SandstormCore::RestoreParams>().getToken();
-      if (token.size() == 48 && memcmp(token.begin() + 43, "RsCap", 5) == 0) {
-        auto req = backend.driverSource().restoreDriverRequest();
-        req.setGrainId(grainId);
-        req.setToken(token);
-        return {req.send().then([context](auto response) mutable {
-          context.getResults().initAs<SandstormCore::RestoreResults>().setCap(response.getCap());
-        }), false};
-      }
+      auto req = backend.driverSource().restoreDriverRequest();
+      req.setGrainId(grainId);
+      req.setToken(params.getAs<SandstormCore::RestoreParams>().getToken());
+      return {req.send().then([this, context](auto response) mutable -> kj::Promise<void> {
+        if (response.getRequiresLegacyDriver()) {
+          auto restore = legacyCore().restoreRequest();
+          restore.setToken(context.getParams().getAs<SandstormCore::RestoreParams>().getToken());
+          return restore.send().then([context](auto restored) mutable {
+            context.getResults().initAs<SandstormCore::RestoreResults>().setCap(restored.getCap());
+          });
+        }
+        context.getResults().initAs<SandstormCore::RestoreResults>().setCap(response.getCap());
+        return kj::READY_NOW;
+      }), false};
     }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 1) {
       auto save = params.getAs<SandstormCore::MakeTokenParams>();

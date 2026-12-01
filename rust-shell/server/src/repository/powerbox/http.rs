@@ -182,7 +182,7 @@ impl Repository {
         grant: &HttpGrant,
         owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
     ) -> Result<String, Error> {
-        let secret = super::super::new_driver_token()?;
+        let secret = super::super::new_sturdy_ref()?;
         let mut template = grant.template.clone();
         seal_http_template(&mut template, &secret)?;
         self.save_grant(

@@ -177,7 +177,7 @@ impl Repository {
     pub(super) fn sharing_token_fields() -> Document {
         doc! {
             "grainId":1, "accountId":1, "owner":1, "revoked":1,
-            "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
+            "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "wakeLockType":{"$type":"$objectId.wakeLockNotification"}, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
             "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
         }
     }
@@ -501,6 +501,7 @@ impl Repository {
         }
         self.authorized_object_root(tx, row, first_uses, |_| {})
             .await?
+            .filter(|root| root.get_str("wakeLockType").ok() == Some("missing"))
             .ok_or(Error::SharedLinkUnavailable)?;
         Ok(())
     }
@@ -548,7 +549,11 @@ impl Repository {
                     row = self.sharing_token(tx, id).await?;
                 }
                 None if object == Some("object")
-                    && row.get_str("appRefType").ok() == Some("binData")
+                    && matches!(
+                        (row.get_str("appRefType"), row.get_str("wakeLockType")),
+                        (Ok("binData"), Ok("missing"))
+                            | (Ok("missing"), Ok("int" | "long" | "double"))
+                    )
                     && service.is_none()
                     && row.get_str("grainId").is_ok() =>
                 {
