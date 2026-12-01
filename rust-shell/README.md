@@ -198,7 +198,12 @@ grain ownership and sharing. On a fresh database it installs the initial server,
 mail, application catalog and network settings transactionally. It also applies
 the mail quota and revoked API discovery migrations to databases at revision 42
 or 43. For an older installation, run the existing shell through migration 42
-before enabling standalone mode. The isolated `rust-only` recovery case
+before enabling standalone mode. On a new standalone installation with HTTPS,
+run `sandstorm admin-token` and open its link in the browser within 15 minutes.
+Begin setup to exchange the link for a 24-hour setup session. Configure a sign-in
+provider or use one already enabled, sign in, then confirm the displayed account
+to grant administrator access. The grant consumes the setup session. If the
+exchange is interrupted, generate a new link. The isolated `rust-only` recovery case
 checks sign-in, grain access, and restart in this configuration. A registered
 standalone domain opens its published grain anonymously when guests are allowed.
 Visitors can sign in on the primary Sandstorm origin and explicitly share their

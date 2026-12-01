@@ -8,7 +8,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-const SESSION: &str = "__Host-sandstorm-rust-session";
+pub(crate) const SESSION: &str = "__Host-sandstorm-rust-session";
 const FLOW: &str = "__Host-sandstorm-rust-flow";
 
 #[derive(Clone)]
