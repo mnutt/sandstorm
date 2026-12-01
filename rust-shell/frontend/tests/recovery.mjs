@@ -1548,12 +1548,32 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
       }});
       assert.equal((await websocket('Bearer invalid-test-credential')).status(), 403);
       const row = `db.apiTokens.findOne({_id:${JSON.stringify(issued.id)}})`;
-      const setDeadlines = fields => mongo(directory,
+      const setTokenFields = fields => mongo(directory,
         `db.apiTokens.updateOne({_id:${JSON.stringify(issued.id)}},{$set:${fields}})`);
-      await setDeadlines('{expiresIfUnused:new Date(1)}');
-      assert.equal((await get('/visitor')).status(), 403);
-      assert.equal(await mongoValue(directory, `Number(${row}.expiresIfUnused)`), 1);
-      await setDeadlines('{expiresIfUnused:new Date(Date.now()+60000),expires:new Date(Date.now()+30*86400000)}');
+      const meteor = shellOrigin === mainOrigin ? await isolatedProcess(directory) : undefined;
+      if (meteor) process.kill(meteor, 'SIGSTOP');
+      try {
+        await setTokenFields('{expiresIfUnused:new Date(1)}');
+        assert.equal((await get('/visitor')).status(), 403);
+        assert.equal(await mongoValue(directory, `Number(${row}.expiresIfUnused)`), 1);
+        await setTokenFields('{expiresIfUnused:new Date(Date.now()+60000),expires:new Date(Date.now()+30*86400000)}');
+        if (meteor) {
+          // Revoke after Rust admits the request, before Meteor can authorize it.
+          const [pending] = await Promise.all([
+            get('/visitor'),
+            (async () => {
+              await expect.poll(() => mongoValue(directory, `${row}.expiresIfUnused`)).toBe(null);
+              await setTokenFields('{revoked:true}');
+              process.kill(meteor, 'SIGCONT');
+            })(),
+          ]);
+          assert.equal(pending.status(), 403, 'in-flight open must observe revocation');
+          assert.equal((await get('/visitor')).status(), 403, 'fresh open must observe revocation');
+          await setTokenFields('{revoked:false}');
+        }
+      } finally {
+        if (meteor) process.kill(meteor, 'SIGCONT');
+      }
       const visitor = await get('/visitor');
       assert.equal(visitor.status(), 200, 'open authenticated API session: ' + await visitor.text());
       assert.match(await visitor.text(), forSharing ? /^Anonymous User$/ : /^Alice.*\/id\/cap$/);

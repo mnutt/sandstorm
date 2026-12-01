@@ -7352,11 +7352,14 @@ async fn check_network_choices(repo: &Repository, login: &str, lease: &str) {
 
 async fn check_api_token_keepalive(repo: &Repository) {
     let secret = "keepalive-test";
-    let key = doc! {"_id":token_hash(secret)};
+    let hash = token_hash(secret);
+    let key = doc! {"_id":&hash};
     let tokens = repo.db.collection::<Document>("apiTokens");
     assert!(!repo.keepalive_api_token(secret, 1000).await.unwrap());
+    let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000);
     for (fields, valid) in [
         (doc! {}, true),
+        (doc! {"grainId":["owned"],"expiresIfUnused":expires}, false),
         (doc! {"owner":{"webkey":null},"expiresIfUnused":null}, true),
         (doc! {"owner":{"user":{"accountId":"alice"}}}, false),
         (doc! {"revoked":true}, false),
@@ -7374,9 +7377,36 @@ async fn check_api_token_keepalive(repo: &Repository) {
         tokens.insert_one(&row).await.unwrap();
         assert_eq!(repo.keepalive_api_token(secret, 1000).await.unwrap(), valid);
         assert_eq!(
+            repo.consume_api_token(&hash).await.unwrap().is_some(),
+            valid
+        );
+        assert_eq!(
             tokens.find_one_and_delete(key.clone()).await.unwrap(),
             Some(row)
         );
+    }
+    for sharing in [false, true] {
+        let mut row = key.clone();
+        row.extend(
+            doc! {"grainId":"owned","accountId":"alice","forSharing":sharing,
+            "expires":expires,"expiresIfUnused":expires},
+        );
+        tokens.insert_one(row).await.unwrap();
+        let (grant, renewed) = tokio::join!(
+            repo.consume_api_token(&hash),
+            repo.keepalive_api_token(secret, 60_000)
+        );
+        let grant = grant.unwrap().unwrap();
+        assert!(renewed.unwrap());
+        assert_eq!(grant.grain_id, "owned");
+        assert_eq!(grant.actor.as_deref(), (!sharing).then_some("alice"));
+        assert_eq!(grant.expires, Some(expires));
+        let row = tokens
+            .find_one_and_delete(key.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get("expiresIfUnused"), Some(&Bson::Null));
     }
 }
 
