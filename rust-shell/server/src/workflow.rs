@@ -221,6 +221,18 @@ fn write_managed_user(
 }
 
 impl api::account::Server for Account {
+    async fn admin_certificates(
+        self: Rc<Self>,
+        _: api::account::AdminCertificatesParams,
+        mut results: api::account::AdminCertificatesResults,
+    ) -> capnp::Result<()> {
+        results
+            .get()
+            .set_service(capnp_rpc::new_client(crate::admin_certs::Service(
+                self.0.clone(),
+            )));
+        Ok(())
+    }
     async fn admin_identity(
         self: Rc<Self>,
         _: api::account::AdminIdentityParams,

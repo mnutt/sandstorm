@@ -46,7 +46,14 @@ export function acmeFixture(directory) {
           newNonce: origin + '/acme/nonce',
           newAccount: origin + '/acme/register',
           newOrder: origin + '/acme/order',
+          meta: {termsOfService: origin + '/acme/terms'},
         });
+      }
+      if (path === '/acme/terms') {
+        assert.equal(req.method, 'GET');
+        res.writeHead(200, {'Content-Type':'text/plain'});
+        res.end('Local test CA terms');
+        return;
       }
       if (path === '/acme/nonce') {
         assert.equal(req.method, 'HEAD');
