@@ -8751,18 +8751,17 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
         choices.view_revisions.get("view-target"),
         Some(&(revision, title.to_owned()))
     );
-    assert!(repo
-        .issue_powerbox_view(
-            login,
-            &chain,
-            "view-target",
-            "0",
-            secret,
-            "Previous title",
-            &revision
-        )
-        .await
-        .is_err());
+    assert!(Box::pin(repo.issue_powerbox_view(
+        login,
+        &chain,
+        "view-target",
+        "0",
+        secret,
+        "Previous title",
+        &revision
+    ))
+    .await
+    .is_err());
     grains
         .update_one(
             doc! {"_id":"view-target"},
@@ -8770,10 +8769,17 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(repo
-        .issue_powerbox_view(login, &chain, "view-target", "0", secret, title, &revision)
-        .await
-        .is_err());
+    assert!(Box::pin(repo.issue_powerbox_view(
+        login,
+        &chain,
+        "view-target",
+        "0",
+        secret,
+        title,
+        &revision
+    ))
+    .await
+    .is_err());
     assert_eq!(
         tokens
             .count_documents(doc! {"_id":token_hash(secret)})
