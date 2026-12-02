@@ -32,3 +32,30 @@ test('countdowns honor date, expiration and stale boundaries',()=>{
   assert.equal(maintenanceBanner({...defaults,adminAlert:'Expires $ACCOUNT_EXPIRES_IN'},'',now),undefined);
   assert.equal(maintenanceBanner({...defaults,adminAlert:'Expires $ACCOUNT_EXPIRES_IN',accountExpires:time},'',now-10000).text,'Expires in 10 seconds');
 });
+
+test('root updates preserve an admin draft and demotion closes the editor', async t=>{
+  const {createServer} = await import('vite');
+  const {chromium,expect} = await import('@playwright/test');
+  const {availablePort} = await import('./harness.mjs');
+  const port = await availablePort();
+  const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),
+    server:{port,hmr:false}, logLevel:'error'});
+  await server.listen();
+  t.after(()=>server.close());
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.route('**/draft-fixture',route=>route.fulfill({contentType:'text/html',
+    body:'<!doctype html><body><script type="module" src="/tests/admin-draft-fixture.js"></script></body>'}));
+  await page.goto('http://127.0.0.1:'+port+'/draft-fixture');
+  const input = page.locator('[name=ipBlacklist]');
+  await input.fill('192.0.2.0/24');
+  await page.evaluate(async ()=>{
+    window.replaceSnapshot();
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  });
+  await expect(input).toHaveValue('192.0.2.0/24');
+  await page.evaluate(()=>window.demote());
+  await expect(page.getByRole('alert')).toHaveText('Administrator access is required.');
+  await expect(input).toHaveCount(0);
+});

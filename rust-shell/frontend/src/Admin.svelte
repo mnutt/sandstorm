@@ -17,7 +17,10 @@
     Monitoring: () => import('./admin/Monitoring.svelte'),
     Certificates: () => import('./admin/Certificates.svelte'),
   };
-  const screen = $derived(ready && isAdmin && section ? screens[adminPages[section][1]]() : undefined);
+  // A root snapshot may replace the model while the same editor is open.
+  // Keep its import promise and draft until the selected screen actually changes.
+  const loadScreen = $derived(ready && isAdmin && section ? screens[adminPages[section][1]] : undefined);
+  const screen = $derived(loadScreen?.());
 </script>
 
 {#if signedOut}
