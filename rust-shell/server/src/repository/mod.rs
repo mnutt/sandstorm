@@ -612,6 +612,7 @@ impl Repository {
                 doc! {"accountId":1,"expires":1},
             ),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),
+            ("rust_backup_account_state", doc! {"accountId":1,"state":1}),
         ]
         .into_iter()
         .map(|(name, keys)| {
