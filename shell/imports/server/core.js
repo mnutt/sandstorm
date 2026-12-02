@@ -23,7 +23,7 @@ import Crypto from "crypto";
 import { inMeteor } from "/imports/server/async-helpers";
 import { globalFrontendRefRegistry } from "/imports/server/frontend-ref";
 import { StaticAssetImpl, IdenticonStaticAssetImpl } from "/imports/server/static-asset";
-import { PersistentImpl, hashSturdyRef, generateSturdyRef, checkRequirements,
+import { PersistentImpl, hashSturdyRef, generateSturdyRef, resolveRestoreToken,
          decryptApiToken, fetchApiToken, insertApiToken } from "/imports/server/persistent";
 import { SandstormBackend } from "/imports/server/backend";
 import { hashAppIdForIdenticon } from "/imports/sandstorm-identicons/helpers";
@@ -51,15 +51,8 @@ class SandstormCoreImpl {
   restore(sturdyRef) {
     return inMeteor(async () => {
       sturdyRef = sturdyRef.toString("utf8");
-      const token = await fetchApiToken(this.db, sturdyRef,
-          { "owner.grain.grainId": this.grainId });
-      if (!token) {
-        throw new Error("no such token");
-      }
-
       return await globalThis.restoreInternal(this.db, sturdyRef,
-          { grain: Match.ObjectIncluding({ grainId: this.grainId }) },
-          [], token);
+          { grain: Match.ObjectIncluding({ grainId: this.grainId }) });
     });
   }
 
@@ -544,75 +537,9 @@ class DummyObserver {
   }
 }
 
-globalThis.restoreInternal = async (db, originalToken, ownerPattern, requirements, originalTokenInfo,
-                         currentTokenId, currentTokenKey) => {
-  // Restores the token `originalToken`, which is a Buffer.
-  //
-  // `ownerPattern` is a match pattern (i.e. used with check()) that the token's owner must match.
-  // This is used to enforce than an entity can't use tokens owned by some other entity.
-  //
-  // `requirements` is a list of additional MembraneRequirements to add to the returned capability,
-  // beyond what's already stored in ApiTokens. This is often an empty list.
-  //
-  // `originalTokenInfo` is optional. If specified, it should be the ApiToken record associated
-  // with `originalToken`. Provide this if you happen to have looked it up already.
-  //
-  // `currentTokenId` is only provided when this function calls itself recursively. It is the
-  // _id (hashed token) of an ancestor of originalToken. The function recurses until it gets to
-  // the top-level token.
-
-  requirements = requirements || [];
-
-  if (!originalTokenInfo) {
-    originalTokenInfo = await fetchApiToken(db, originalToken);
-    if (!originalTokenInfo) {
-      throw new Meteor.Error(403, "No token found to restore");
-    }
-  }
-
-  const token = !currentTokenId ? originalTokenInfo :
-      typeof currentTokenKey === "string" ? await fetchApiToken(db, currentTokenKey) :
-      await db.collections.apiTokens.findOneAsync(currentTokenId);
-  if (!token) {
-    if (!originalTokenInfo) {
-      throw new Meteor.Error(403, "Couldn't restore token because parent token has been deleted");
-    }
-  }
-
-  if (token.revoked) {
-    throw new Meteor.Error(403, "Token has been revoked");
-  }
-
-  // The ownerPattern should specify the appropriate user or grain involved, if appropriate.
-  check(token.owner, ownerPattern);
-
-  // Check requirements on the token.
-  await checkRequirements(db, token.requirements);
-
-  // Check expiration.
-  if (token.expires && token.expires.getTime() <= Date.now()) {
-    throw new Meteor.Error(403, "Authorization token expired");
-  }
-
-  if (token.expiresIfUnused) {
-    if (token.expiresIfUnused.getTime() <= Date.now()) {
-      throw new Meteor.Error(403, "Authorization token expired");
-    } else {
-      // It's getting used now, so clear the expiresIfUnused field.
-      await db.collections.apiTokens.updateAsync(token._id, { $unset: { expiresIfUnused: "" } });
-    }
-  }
-
-  // If this token has a parent, go ahead and recurse to it now.
-  if (token.parentToken) {
-    // A token which chains to some parent token.  Restore the parent token (possibly recursively),
-    // checking requirements on the way up.
-    return globalThis.restoreInternal(db, originalToken, Match.Any, requirements,
-                           originalTokenInfo, token.parentToken, token.parentTokenKey);
-  }
-
-  // Check the passed-in `requirements`.
-  await checkRequirements(db, requirements);
+globalThis.restoreInternal = async (db, originalToken, ownerPattern, requirements = []) => {
+  const { leaf: originalTokenInfo, root: token } =
+      await resolveRestoreToken(db, originalToken, ownerPattern, requirements);
 
   if (token.objectId) {
     // A token which represents a specific capability exported by a grain.
