@@ -126,6 +126,7 @@ pub struct Repository {
     static_prefix: String,
     wildcard: String,
     network_watches: Arc<observation::NetworkWatches>,
+    observation_owner: watch::Sender<()>,
     grain_session_changes: watch::Sender<Observation>,
     grain_list_changes: watch::Sender<Observation>,
     notification_list_changes: watch::Sender<Observation>,
@@ -302,7 +303,9 @@ impl Repository {
         let (tls_changes, _) = watch::channel(Observation::default());
         let (file_changes, _) = watch::channel(false);
         let (installation_changes, _) = watch::channel(Observation::default());
+        let (observation_owner, _) = watch::channel(());
         let repo = Arc::new(Self {
+            observation_owner,
             db: client.database(&db_name),
             main_url,
             billing_enabled,
@@ -323,7 +326,15 @@ impl Repository {
                 .await?;
         }
         repo.ensure_indexes().await?;
-        tokio::spawn(repo.clone().observe());
+        let observer = Arc::downgrade(&repo);
+        let mut lifetime = repo.observation_owner.subscribe();
+        let db = repo.db.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = lifetime.changed() => {},
+                _ = Self::observe(observer, db) => {},
+            }
+        });
         Ok(repo)
     }
 
