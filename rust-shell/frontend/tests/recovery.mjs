@@ -1613,22 +1613,26 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
         }
         await setTokenFields('{expiresIfUnused:new Date(Date.now()+60000),expires:new Date(Date.now()+30*86400000)}');
         if (meteor) {
-          // Block getViewInfo so the grant changes between admission and final authorization.
-          const supervisor = await isolatedProcess(directory, 'grain', grainId);
-          process.kill(supervisor, 'SIGSTOP');
+          const barrier = join(directory, 'var/sandstorm/grains', grainId, 'sandbox/stall-next-view-info');
+          const unusedDeadline = await mongoValue(directory, `Number(${row}.expiresIfUnused)`);
+          await writeFile(barrier, '', {flag:'wx'});
           try {
             const [pending] = await Promise.all([
               get('/visitor'),
               (async () => {
-                await expect.poll(() => mongoValue(directory, `${row}.expiresIfUnused`)).toBe(null);
+                await expect.poll(async () => {
+                  try { await stat(barrier); return false; }
+                  catch (error) { if (error.code === 'ENOENT') return true; throw error; }
+                }).toBe(true);
+                assert.ok(await mongoValue(directory, `Number(${row}.expiresIfUnused) > Date.now()`));
                 await setTokenFields('{revoked:true}');
-                process.kill(supervisor, 'SIGCONT');
               })(),
             ]);
-            assert.equal(pending.status(), 403, 'in-flight open must observe revocation');
+            assert.equal(pending.status(), 403, 'stalled open ends before the backend replies');
           } finally {
-            process.kill(supervisor, 'SIGCONT');
+            await unlink(barrier).catch(error => { if (error.code !== 'ENOENT') throw error; });
           }
+          assert.equal(await mongoValue(directory, `Number(${row}.expiresIfUnused)`), unusedDeadline);
           assert.equal((await get('/visitor')).status(), 403, 'fresh open must observe revocation');
           await setTokenFields('{revoked:false}');
           const native = await get('/visitor');
@@ -1645,7 +1649,7 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
       assert.equal(await (await get('/api-details')).text(), forSharing ? '' : '0/' + 0xffffc0000201 + '/' + tab);
       assert.equal(await (await get('/editing-permission')).text(), forSharing ? 'editor' : 'viewer');
       assert.equal(await mongoValue(directory,
-        `db.apiTokens.findOne({_id:${JSON.stringify(issued.id)}}).expiresIfUnused`), null);
+        `Object.prototype.hasOwnProperty.call(${row}, "expiresIfUnused")`), false);
       const post = path => context.request.post(url + path, {headers});
       assert.ok((await post('/retain-session-context')).ok());
       assert.equal(await (await post('/check-retained-context')).text(), 'live');
