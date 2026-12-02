@@ -77,7 +77,7 @@ pub(super) async fn session_without_bridge(
         host: host.clone(),
         sockets,
         backup_dir: None,
-        package_uploads: tokio::sync::mpsc::unbounded_channel().0,
+        package_uploads: tokio::sync::mpsc::channel(crate::package_install::UPLOAD_QUEUE).0,
     };
     let router = Router::new()
         .route("/auth/session", get(crate::auth::status))

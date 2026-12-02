@@ -345,6 +345,7 @@ impl Repository {
         if let Some(schema) = standalone {
             repo.initialize_schema(schema.testing, schema.dev_accounts)
                 .await?;
+            repo.adopt_classic_package_jobs().await?;
         }
         repo.ensure_indexes().await?;
         // Earlier native issuers stored only milliseconds. The existing TTL
@@ -372,6 +373,7 @@ impl Repository {
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
         self.ensure_file_cleanup_indexes().await?;
+        self.ensure_package_job_indexes().await?;
         self.ensure_inbound_mail_indexes().await?;
         for (name, field, ttl) in [
             (
