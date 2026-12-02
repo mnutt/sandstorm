@@ -42,6 +42,16 @@ support special DNS records that improve email deliverability, we recommend you 
 Then, be sure to use an SMTP provider to configure that domain and your DNS provider to configure
 SPF/DKIM records.
 
+### Relay TLS and private certificate authorities
+
+Set the relay hostname to a name on its certificate. Sandstorm verifies the certificate chain and hostname for both implicit TLS and STARTTLS. For a relay that uses a private certificate authority, paste its public CA certificate in PEM format into the SMTP configuration. This adds trust for the outgoing relay. Keep the CA private key on the signing system.
+
+With automatic transport selection, port 465 uses implicit TLS and other ports use STARTTLS when the relay advertises it. Select implicit TLS explicitly for a TLS-only relay on another port. Sandstorm requires STARTTLS before sending when the relay has a username, password or private CA configured. An anonymous relay using default trust can still accept an unencrypted connection when it does not advertise STARTTLS.
+
+**Upgrading a private relay.** Older releases accepted untrusted certificates and hostname mismatches. Before upgrading, check the relay certificate name, expiry and chain. For uninterrupted delivery, install a certificate from a publicly trusted CA before the upgrade. If you keep your private CA, save its PEM in the admin email configuration after upgrading. Send a test message before relying on verification codes or grain mail. Re-enter the relay password when changing its trust settings.
+
+For installations using the legacy `MAIL_URL`, `smtps://relay.example:2465` selects implicit TLS on port 2465. An old stored relay configuration may contain only a hostname and port. If the original URL is unavailable, select the intended transport explicitly in the admin panel and send a test message.
+
 ## Receiving email into Sandstorm grains
 
 To allow Sandstorm grains to receive email, you need to do the following.
