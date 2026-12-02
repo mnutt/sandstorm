@@ -8637,6 +8637,15 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
         .await
         .unwrap();
     let chain = [lease.to_owned()];
+    let title = "Target title";
+    let revision = Repository::powerbox_view_revision(
+        &grains
+            .find_one(doc! {"_id":"view-target"})
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     let secret = "direct-view-test";
     let tokens = repo.db.collection::<Document>("apiTokens");
     let filter = doc! {"_id":token_hash(secret)};
@@ -8647,25 +8656,35 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
         ("private", "all"),
         ("trash", "all"),
     ] {
-        assert!(
-            Box::pin(repo.issue_powerbox_view(login, &chain, target, role, secret))
-                .await
-                .is_err()
-        );
+        assert!(Box::pin(
+            repo.issue_powerbox_view(login, &chain, target, role, secret, title, &revision)
+        )
+        .await
+        .is_err());
     }
     assert!(Box::pin(repo.issue_powerbox_view(
         login,
         &["missing".into(), lease.into()],
         "view-target",
         "all",
-        secret
+        secret,
+        title,
+        &revision
     ))
     .await
     .is_err());
     assert_eq!(tokens.count_documents(filter.clone()).await.unwrap(), 0);
-    let encoded = Box::pin(repo.issue_powerbox_view(login, &chain, "view-target", "0", secret))
-        .await
-        .unwrap();
+    let encoded = Box::pin(repo.issue_powerbox_view(
+        login,
+        &chain,
+        "view-target",
+        "0",
+        secret,
+        title,
+        &revision,
+    ))
+    .await
+    .unwrap();
     use crate::sandstorm_capnp::{grain_capnp::ui_view, powerbox_capnp::powerbox_descriptor};
     use capnp::traits::HasTypeId;
     let message = crate::powerbox::descriptor::decode_descriptor(&encoded).unwrap();
@@ -8711,6 +8730,40 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
     .await
     .unwrap();
     assert!(choices.cards.iter().any(|(id, _)| id == "view-target"));
+    assert_eq!(
+        choices.view_revisions.get("view-target"),
+        Some(&(revision, title.to_owned()))
+    );
+    assert!(repo
+        .issue_powerbox_view(
+            login,
+            &chain,
+            "view-target",
+            "0",
+            secret,
+            "Previous title",
+            &revision
+        )
+        .await
+        .is_err());
+    grains
+        .update_one(
+            doc! {"_id":"view-target"},
+            doc! {"$set":{"cachedViewInfo.roles.0.permissions":[true]}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .issue_powerbox_view(login, &chain, "view-target", "0", secret, title, &revision)
+        .await
+        .is_err());
+    assert_eq!(
+        tokens
+            .count_documents(doc! {"_id":token_hash(secret)})
+            .await
+            .unwrap(),
+        0
+    );
     grains
         .update_one(
             doc! {"_id":"view-target"},
@@ -8718,11 +8771,17 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(
-        Box::pin(repo.issue_powerbox_view(login, &chain, "view-target", "0", secret))
-            .await
-            .is_err()
-    );
+    assert!(Box::pin(repo.issue_powerbox_view(
+        login,
+        &chain,
+        "view-target",
+        "0",
+        secret,
+        title,
+        &revision
+    ))
+    .await
+    .is_err());
     grains
         .update_one(
             doc! {"_id":"view-target"},
@@ -8730,11 +8789,17 @@ async fn check_direct_view(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(
-        Box::pin(repo.issue_powerbox_view(login, &chain, "view-target", "all", secret))
-            .await
-            .is_err()
-    );
+    assert!(Box::pin(repo.issue_powerbox_view(
+        login,
+        &chain,
+        "view-target",
+        "all",
+        secret,
+        title,
+        &revision
+    ))
+    .await
+    .is_err());
     grains.delete_one(doc! {"_id":"view-target"}).await.unwrap();
 }
 
@@ -8753,7 +8818,7 @@ async fn check_provider_leases(
     grains
         .update_many(
             selected.clone(),
-            doc! {"$set":{"cachedViewInfo.matchRequests":[{"tags":[{"id":tag.id}]}]}},
+            doc! {"$set":{"cachedViewInfo.matchRequests":[{"tags":[{"id":&tag.id}]}]}},
         )
         .await
         .unwrap();
@@ -8779,6 +8844,17 @@ async fn check_provider_leases(
     let unknown = ["rr-unknown".to_owned()];
     assert!(open(&unknown, "owned").await.is_err());
     assert!(open(root, "trash").await.is_err());
+    assert!(
+        open(root, "owned").await.is_err(),
+        "a withdrawn advertisement must not open a provider"
+    );
+    grains
+        .update_one(
+            doc! {"_id":"owned"},
+            doc! {"$set":{"cachedViewInfo.matchRequests":[{"tags":[{"id":&tag.id}]}]}},
+        )
+        .await
+        .unwrap();
     let provider = open(root, "owned").await.unwrap();
     let launch = repo
         .app_launch(&provider.lease, &provider.origin)
@@ -8936,6 +9012,10 @@ async fn check_provider_leases(
             .deleted_count,
         1
     );
+    grains
+        .update_one(doc! {"_id":"owned"}, doc! {"$unset":{"cachedViewInfo.matchRequests":""}})
+        .await
+        .unwrap();
 }
 
 async fn check_powerbox_publication(repo: &Repository, session: &str, launch: &AppLaunch) {

@@ -1,9 +1,9 @@
 //! Direct UiView grants belong to the requesting app session until claimed.
-use super::super::presentation::shared_title;
 use super::*;
 use crate::sandstorm_capnp::{grain_capnp::ui_view, powerbox_capnp::powerbox_descriptor};
 use base64::{engine::general_purpose::URL_SAFE, Engine};
 use capnp::traits::HasTypeId;
+use sha2::{Digest, Sha256};
 
 fn descriptor(title: &str) -> Result<String, Error> {
     let mut message = capnp::message::Builder::new_default();
@@ -56,6 +56,23 @@ impl Repository {
         )
     }
 
+    pub(crate) fn powerbox_view_revision(grain: &Document) -> Result<[u8; 32], Error> {
+        let mut definition = Document::new();
+        for key in [
+            "packageId",
+            "packageSalt",
+            "rustUpgradeGeneration",
+            "cachedViewInfo.permissions",
+            "cachedViewInfo.roles",
+        ] {
+            if let Some(value) = at(grain, key) {
+                definition.insert(key, value.clone());
+            }
+        }
+        let bytes = mongodb::bson::serialize_to_vec(&definition).map_err(|_| Error::Unavailable)?;
+        Ok(Sha256::digest(bytes).into())
+    }
+
     pub(crate) async fn issue_powerbox_view(
         &self,
         login: &str,
@@ -63,6 +80,8 @@ impl Repository {
         target: &str,
         role: &str,
         token: &str,
+        expected_title: &str,
+        expected_revision: &[u8; 32],
     ) -> Result<String, Error> {
         writes::retry_aborted(|| async {
             let mut write = self.begin_write(login).await?;
@@ -75,37 +94,21 @@ impl Repository {
                     .db
                     .collection::<Document>("grains")
                     .find_one_and_update(
-                        doc! {"_id":target,"trashed":{"$exists":false},"suspended":{"$ne":true}},
+                        doc! {"_id":target,"trashed":{"$exists":false},"suspended":{"$ne":true},"rustPendingUpgrade":{"$exists":false}},
                         doc! {"$inc":{"rustSharingRevision":1}},
                     )
-                    .projection(doc! {"title":1,"userId":1,"cachedViewInfo.roles":1})
+                    .projection(doc! {"title":1,"userId":1,"packageId":1,"packageSalt":1,"rustUpgradeGeneration":1,"cachedViewInfo.roles":1,"cachedViewInfo.permissions":1})
                     .session(&mut *tx)
                     .await
                     .map_err(storage_error("powerbox.view_grain"))?
                     .ok_or(Error::GrainUnavailable)?;
-                let title = if grain.get_str("userId").ok() == Some(&account.account_id) {
-                    string(&grain, "title")
-                } else {
-                    Box::pin(self.require_account_grain_access(tx, target, &account.account_id))
-                        .await?;
-                    let mut filter = visible_view_grants(&account.account_id);
-                    filter.insert("grainId", target);
-                    let saved = self
-                        .db
-                        .collection::<Document>("apiTokens")
-                        .find_one(filter)
-                        .sort(doc! {"created":1,"_id":1})
-                        .projection(doc! {"owner.user":1})
-                        .session(&mut *tx)
-                        .await
-                        .map_err(storage_error("powerbox.view_title"))?
-                        .ok_or(Error::GrainUnavailable)?;
-                    shared_title(
-                        at(&saved, "owner.user")
-                            .and_then(Bson::as_document)
-                            .ok_or(Error::GrainUnavailable)?,
-                    )
-                };
+                if &Self::powerbox_view_revision(&grain)? != expected_revision {
+                    return Err(Error::Invalid("The grain’s permissions have changed. Choose the grain again."));
+                }
+                let (title, _, _) = self.account_grain_display(tx, &account.account_id, &grain).await?;
+                if title != expected_title {
+                    return Err(Error::Invalid("The grain’s title has changed. Choose the grain again."));
+                }
                 let descriptor = descriptor(&title)?;
                 self.db.collection::<Document>("apiTokens").insert_one(doc! {
                     "_id":token_hash(token),"grainId":target,"accountId":&account.account_id,
