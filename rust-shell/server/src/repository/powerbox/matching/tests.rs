@@ -118,4 +118,63 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
         .await
         .unwrap();
     assert_eq!(packages, 3, "one package lookup per page");
+
+    // More than a page of duplicate grants for an owned grain must not hide
+    // the following received grain, even when the first page has no cards.
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    tokens
+        .insert_many((0..PAGE + 2).map(|i| {
+            doc! {
+                "_id":format!("edge-{i}"), "grainId":&ids[0], "accountId":"owner",
+                "owner":{"user":{"accountId":"owner"}}
+            }
+        }))
+        .await
+        .unwrap();
+    let shared = "shared-provider";
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {
+            "_id":shared, "userId":"sender", "private":true, "title":"Sender title"
+        })
+        .await
+        .unwrap();
+    tokens
+        .insert_one(doc! {
+            "_id":"shared-edge", "grainId":shared, "accountId":"sender", "created":now,
+            "roleAssignment":{"allAccess": Bson::Null},
+            "owner":{"user":{"accountId":"owner","title":"Received title"}}
+        })
+        .await
+        .unwrap();
+    let received = CandidateCursor {
+        first_page_read: true,
+        people: Position::Done,
+        owned: Position::Done,
+        received: Position::Start,
+    };
+    let (empty, next) = repo
+        .powerbox_page(&login, &chain, clauses.clone(), &received, cancel.clone())
+        .await
+        .unwrap();
+    assert!(empty.cards.is_empty() && next.has_more());
+    let (last, done) = repo
+        .powerbox_page(&login, &chain, clauses.clone(), &next, cancel.clone())
+        .await
+        .unwrap();
+    assert_eq!(last.cards.len(), 1);
+    assert_eq!(last.cards[0].0, shared);
+    assert!(!done.has_more());
+
+    // A cursor cannot outlive its original requesting grain lease.
+    repo.db
+        .collection::<Document>("sessions")
+        .delete_one(doc! {"_id": &chain[0]})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.powerbox_page(&login, &chain, clauses, &next, cancel)
+            .await,
+        Err(Error::GrainUnavailable)
+    ));
 }
