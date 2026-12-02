@@ -15,6 +15,8 @@
 // limitations under the License.
 
 #include "backup.h"
+#include "sandstorm/grain.capnp.h"
+#include <capnp/serialize.h>
 #include "util.h"
 #include "sandbox.h"
 #include "version.h"
@@ -93,6 +95,40 @@ void BackupMain::bind(kj::StringPtr src, kj::StringPtr dst, unsigned long flags)
   KJ_SYSCALL(mount(src.cStr(), dst.cStr(), nullptr,
                    MS_BIND | MS_REC | MS_REMOUNT | flags, nullptr),
       src, dst);
+}
+
+bool writeRestoreMetadata(kj::StringPtr path, kj::OutputStream& out) {
+  // unzip has exited and this directory is private to the extractor. Inspect
+  // the entry before opening, then enforce all bounds on the actual descriptor.
+  struct stat st;
+  KJ_SYSCALL_HANDLE_ERRORS(lstat(path.cStr(), &st)) {
+    case ENOENT: return false;
+    default: KJ_FAIL_SYSCALL("lstat", error, path);
+  }
+  if (!S_ISREG(st.st_mode)) return false;
+  auto fd = raiiOpen(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  KJ_SYSCALL(fstat(fd, &st));
+  // Metadata already shares an 8 MiB tmpfs with the extractor's temporary files.
+  constexpr off_t MAX_BYTES = 8 * 1024 * 1024;
+  if (!S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_BYTES ||
+      st.st_size % sizeof(capnp::word) != 0) return false;
+
+  auto words = kj::heapArray<capnp::word>(st.st_size / sizeof(capnp::word));
+  auto bytes = words.asBytes();
+  kj::FdInputStream input(kj::mv(fd));
+  input.read(bytes.begin(), bytes.size());
+  bool valid = false;
+  KJ_IF_MAYBE(error, kj::runCatchingExceptions([&]() {
+    capnp::FlatArrayMessageReader message(words);
+    auto info = message.getRoot<GrainInfo>();
+    valid = message.getEnd() == words.end() && info.totalSize().capCount == 0;
+  })) {
+    if (error->getType() != kj::Exception::Type::FAILED) kj::throwRecoverableException(kj::mv(*error));
+    return false;
+  }
+  if (!valid) return false;
+  out.write(bytes.begin(), bytes.size());
+  return true;
 }
 
 bool BackupMain::run(kj::StringPtr grainDir) {
@@ -214,12 +250,16 @@ bool BackupMain::run(kj::StringPtr grainDir) {
   // TODO(someday): Find a zip library that doesn't suck and use it instead of shelling out
   //   to zip/unzip.
   if (restore) {
-    Subprocess({"unzip", "-q", "file.zip", "data/*", "metadata"}).waitForSuccess();
-
-    // Read metadata file to stdout.
-    kj::FdInputStream in(raiiOpen("metadata", O_RDONLY | O_CLOEXEC));
+    int status = Subprocess({"unzip", "-q", "file.zip", "data/*", "metadata"}).waitForExit();
+    // Info-ZIP distinguishes archive format, missing members, truncated data,
+    // unsupported compression and encryption from system and execution errors.
+    switch (status) {
+      case 2: case 3: case 11: case 12: case 51: case 81: case 82:
+        _exit(INVALID_BACKUP_EXIT);
+    }
+    KJ_REQUIRE(status == 0, "backup extractor failed", status);
     kj::FdOutputStream out(STDOUT_FILENO);
-    pump(in, out);
+    if (!writeRestoreMetadata("metadata", out)) _exit(INVALID_BACKUP_EXIT);
   } else {
     Subprocess::Options zipOptions({"zip", "-qy@", "-"});
     auto inPipe = Pipe::make();
