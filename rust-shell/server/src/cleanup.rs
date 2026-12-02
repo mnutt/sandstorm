@@ -53,6 +53,24 @@ pub async fn delete_grain(
     repo.finish_grain_delete(job).await?;
     Ok(())
 }
+pub async fn shutdown_upgraded_grain(
+    repo: &Repository,
+    backend: &Backend,
+    job: &crate::repository::UpgradeShutdown,
+) -> Result<(), Error> {
+    let mut connection = backend.connect().await?;
+    let target = connection.pin_grain_shutdown(&job.grain, job.generation).await?;
+    // Another worker may have finished during the lookup. The marker gates
+    // fresh launches, and the pinned capability cannot follow a replacement.
+    if repo.upgrade_pending(job).await? {
+        if let Some(target) = target {
+            connection.stop_pinned_grain(target).await?;
+        }
+        repo.finish_upgrade_shutdown(job).await?;
+    }
+    Ok(())
+}
+
 async fn delete_backup(
     repo: &Repository,
     backend: &Backend,
@@ -69,6 +87,7 @@ async fn delete_backup(
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Job {
+    Upgrade(String, u32),
     GrainCreation(String),
     Grain(String),
     Backup(String),
@@ -125,6 +144,21 @@ pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) 
     let mut retry = None;
     loop {
         changes.borrow_and_update();
+        match repo.pending_upgrades(None).await {
+            Ok(pending) => {
+                for job in pending {
+                    let (repo, backend) = (repo.clone(), backend.clone());
+                    jobs.start(
+                        Job::Upgrade(job.grain.clone(), job.generation),
+                        async move { shutdown_upgraded_grain(&repo, &backend, &job).await },
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!("Rust shell upgrade shutdown scan: {error}");
+                retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
         match repo.unfinished_grain_creations().await {
             Ok(pending) => {
                 for job in pending {

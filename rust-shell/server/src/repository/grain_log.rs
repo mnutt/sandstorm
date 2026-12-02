@@ -50,7 +50,7 @@ impl Repository {
             .db
             .collection::<Document>("grains")
             .find_one(grain_filter)
-            .projection(doc! {"userId":1,"packageId":1,"appId":1})
+            .projection(doc! {"userId":1,"packageId":1,"appId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1})
             .session(tx)
             .await
             .map_err(storage_error("grain_log.grain"))?

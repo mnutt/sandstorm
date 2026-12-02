@@ -7,6 +7,27 @@ use mongodb::{
     options::ReturnDocument,
 };
 
+#[derive(Debug)]
+pub(crate) struct UpgradeShutdown {
+    pub grain: String,
+    pub generation: u32,
+}
+
+pub(super) fn upgrade_generation(row: &Document) -> Result<u32, Error> {
+    match row.get("rustUpgradeGeneration") {
+        None => Ok(0),
+        Some(Bson::Int32(v)) => u32::try_from(*v).map_err(|_| unavailable()),
+        Some(Bson::Int64(v)) => u32::try_from(*v).map_err(|_| unavailable()),
+        _ => Err(unavailable()),
+    }
+}
+
+impl UpgradeShutdown {
+    fn filter(&self) -> Document {
+        doc! {"_id":&self.grain,"rustPendingUpgrade":true,"rustUpgradeGeneration":i64::from(self.generation)}
+    }
+}
+
 pub struct GrainUpgrade {
     pub owner_id: String,
     pub grain_ids: Vec<String>,
@@ -51,12 +72,62 @@ impl Repository {
             let mut salt = [0u8;32];
             getrandom::fill(&mut salt).map_err(|_| unavailable())?;
             let salt: String = salt.iter().map(|b| format!("{b:02x}")).collect();
-            grains.update_many(selector,doc! {"$set":{"packageId":id,"appVersion":version,"packageSalt":salt}})
+            grains.update_many(selector,doc! {"$set":{"packageId":id,"appVersion":version,"packageSalt":&salt,"rustPendingUpgrade":true},"$inc":{"rustUpgradeGeneration":1}})
                 .session(&mut *tx).await.map_err(storage_error("installation.upgrade_grains"))?;
             self.delete_views(tx, doc! {"grainId":{"$in":&grain_ids}}).await?;
             Ok(GrainUpgrade {owner_id:account.account_id.clone(),grain_ids})
         }.await;
-        write.finish(outcome).await
+        let result = write.finish(outcome).await?;
+        if !result.grain_ids.is_empty() {
+            self.file_changes.send_replace(true);
+        }
+        Ok(result)
+    }
+
+    pub(crate) async fn pending_upgrades(
+        &self,
+        installation: Option<(&str, &str)>,
+    ) -> Result<Vec<UpgradeShutdown>, Error> {
+        let mut query = doc! {"rustPendingUpgrade":{"$exists":true}};
+        if let Some((owner, package)) = installation {
+            query.extend(doc! {"userId":owner,"packageId":package});
+        }
+        self.aggregate(
+            "grains",
+            vec![
+                doc! {"$match":query},
+                doc! {"$project":{"rustUpgradeGeneration":1}},
+            ],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(UpgradeShutdown {
+                grain: row.get_str("_id").map_err(|_| unavailable())?.into(),
+                generation: upgrade_generation(row)?,
+            })
+        })
+        .collect()
+    }
+
+    pub(crate) async fn upgrade_pending(&self, job: &UpgradeShutdown) -> Result<bool, Error> {
+        Ok(self
+            .db
+            .collection::<Document>("grains")
+            .find_one(job.filter())
+            .projection(doc! {"_id":1})
+            .await
+            .map_err(storage_error("installation.pending_shutdown"))?
+            .is_some())
+    }
+
+    pub(crate) async fn finish_upgrade_shutdown(&self, job: &UpgradeShutdown) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("grains")
+            .update_one(job.filter(), doc! {"$unset":{"rustPendingUpgrade":1}})
+            .await
+            .map_err(storage_error("installation.finish_shutdown"))?;
+        Ok(())
     }
 }
 

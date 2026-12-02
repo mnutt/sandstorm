@@ -404,7 +404,10 @@ impl Repository {
                                 | "userActions"
                                 | "notifications"
                         )
-                    ) {
+                    ) || (collection == Some("grains")
+                        && (matches!(event.operation_type, mongodb::change_stream::event::OperationType::Replace)
+                            || event.update_description.as_ref().is_some_and(|u|
+                                u.updated_fields.contains_key("rustUpgradeGeneration")))) {
                         repo.file_changes.send_replace(true);
                     }
                 }

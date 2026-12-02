@@ -147,7 +147,7 @@ impl Repository {
             .db
             .collection::<Document>("grains")
             .find_one(doc! {"_id":&grant.grain_id})
-            .projection(doc! {"userId":1,"appId":1,"packageId":1,"identityId":1,"private":1,"suspended":1,"trashed":1})
+            .projection(doc! {"userId":1,"appId":1,"packageId":1,"identityId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1,"private":1,"suspended":1,"trashed":1})
             .session(&mut tx)
             .await
             .map_err(storage_error("api_tokens.target"))?

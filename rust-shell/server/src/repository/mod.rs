@@ -49,6 +49,7 @@ mod maintenance;
 pub use maintenance::MaintenanceJob;
 mod installation_confirmation;
 mod installation_upgrade;
+pub(crate) use installation_upgrade::UpgradeShutdown;
 mod package_cleanup;
 pub use app_updates::AppIndexEntry;
 pub(crate) mod dev_packages;
@@ -366,6 +367,7 @@ impl Repository {
         }
         for (collection, field) in [
             ("scheduledJobs", "grainId"),
+            ("grains", "rustPendingUpgrade"),
             ("rustShellStandaloneLogins", "cookie"),
             ("apiTokens", "frontendRef.notificationHandle"),
             ("rustShellLinkedSessions", "saml.subject"),

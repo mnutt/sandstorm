@@ -421,6 +421,7 @@ pub struct ProviderRequest {
 }
 #[derive(PartialEq, Eq)]
 pub struct GrainStart {
+    pub generation: u32,
     pub grain: String,
     pub owner: String,
     pub package: String,
@@ -693,7 +694,7 @@ impl Repository {
             .find_one(
                 doc! {"publicId":public_id,"trashed":{"$exists":false},"suspended":{"$ne":true}},
             )
-            .projection(doc! {"userId":1,"appId":1,"packageId":1})
+            .projection(doc! {"userId":1,"appId":1,"packageId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1})
             .session(&mut tx)
             .await
             .map_err(storage_error("gateway.published_grain"))?
@@ -706,6 +707,9 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         grain: &Document,
     ) -> Result<GrainStart, Error> {
+        if grain.contains_key("rustPendingUpgrade") {
+            return Err(Error::Invalid("The grain is being upgraded. Try again shortly."));
+        }
         let owner = grain
             .get_str("userId")
             .map_err(|_| Error::GrainUnavailable)?;
@@ -741,6 +745,7 @@ impl Repository {
             .and_then(|m| m.get_document("continueCommand"))
             .map_err(|_| Error::Invalid("Package has no continue command."))?;
         Ok(GrainStart {
+            generation: super::installation_upgrade::upgrade_generation(grain)?,
             grain: string(grain, "_id"),
             owner: owner.to_owned(),
             package: super::dev_packages::package_id(&pkg)?.to_owned(),
