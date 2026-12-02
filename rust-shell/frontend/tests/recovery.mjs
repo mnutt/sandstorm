@@ -3021,7 +3021,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await expect.poll(() => identityCall('/wake-cancellations', '')).toBe('1');
     // The supervisor can retire the release while the app still owns its cancellation reply.
     await expect.poll(() => mongoValue(directory, `db.rustShellWakeReleases.countDocuments({_id:${JSON.stringify(key)}})`)).toBe(0);
-    await identityCall('/finish-wake-cancel', '');
+    assert.equal((await postIdentity('/finish-wake-cancel', '')).status(), 204);
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
     await identityCall('/release-wake-lock', '');
     assert.equal(await identityCall('/wake-cancellations', ''), '1');
