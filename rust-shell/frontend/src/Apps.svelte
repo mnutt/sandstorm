@@ -26,7 +26,7 @@
   }
   $effect(() => { appId; selected = ''; page = 0; });
   let actions: AppAction[] = $state([]);
-  let limited = $state(false);
+  const pageSize = 100;
   let page = $state(0);
   let loading = $state(false);
   const creating = $derived(creation.status === 'pending');
@@ -46,7 +46,9 @@
     }
     return [...grouped.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   });
-  const visibleApps = $derived(apps.filter(app => app.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
+  const matchingApps = $derived(apps.filter(app => app.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
+  const visibleApps = $derived(matchingApps.slice(page * pageSize, (page + 1) * pageSize));
+  $effect(() => { search; page = 0; });
   const mostUsedApps = $derived(apps.filter(app => app.grainCount > 0).sort((a, b) => b.grainCount - a.grainCount || a.title.localeCompare(b.title)).slice(0, 6));
   const selectedApp = $derived(apps.find(app => app.id === appId));
   function choose(app: typeof apps[number]) {
@@ -57,21 +59,27 @@
   }
   let epoch = 0;
   let alive = true;
-  async function load(nextPage = 0) {
+  async function load() {
     const current = ++epoch;
     loading = actions.length === 0;
     error = '';
     try {
-      const result = await service.listApps(nextPage, appId || '');
-      if (current !== epoch) return;
-      actions = result.actions; limited = result.limited; page = nextPage;
+      const catalog = new Map<string, AppAction>();
+      for (let chunk = 0; ; chunk++) {
+        const result = await service.listApps(chunk, appId);
+        if (current !== epoch) return;
+        for (const action of result.actions) catalog.set(action.key, action);
+        if (!result.limited) break;
+      }
+      actions = [...catalog.values()];
+      page = Math.min(page, Math.max(0, Math.ceil(matchingApps.length / pageSize) - 1));
     } catch (failure) { if (current === epoch) error = String(failure); }
     finally { if (current === epoch) loading = false; }
   }
   $effect(() => {
     appsVersion;
     appId;
-    if (status === 'ready' && !fixture) untrack(() => { void load(page); });
+    if (status === 'ready' && !fixture) untrack(() => { void load(); });
     else { ++epoch; actions = []; selected = ''; title = 'New grain'; loading = false; }
   });
   onDestroy(() => { alive = false; ++epoch; });
@@ -139,7 +147,7 @@
       {/if}
     {/if}
     {#if appId && selectedApp}<div class="app-grains"><Grains model={appGrains} {service} {navigate} {appId} /></div>{/if}
-    <Pagination {page} more={limited} busy={loading} label="Apps" change={load} />
+    {#if !appId}<Pagination {page} more={(page + 1) * pageSize < matchingApps.length} busy={loading} label="Apps" change={next => { page = next; }} />{/if}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if creation.status === 'created'}<p>Grain created.</p><Button onclick={() => created(creation.grainId)}>Open created grain</Button><Button onclick={() => service.acknowledgeCreation()}>Create another grain</Button>{/if}

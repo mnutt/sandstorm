@@ -141,7 +141,7 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
     loads.push([url.searchParams.get('sessionid'),url.searchParams.get('path')]);
     return route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'});
   });
-  await page.routeWebSocket('**/rpc', socket => rpcConnection(socket).initMain(Shell,{
+  await page.routeWebSocket(url => url.pathname === '/rpc', socket => rpcConnection(socket).initMain(Shell,{
     async watch({observer},results) {
       results.subscription = new Subscription.Server({whenClosed:lifetime,async cancel(){}}).client();
       await snapshot.promise;
@@ -228,7 +228,7 @@ test('account chooser pages matches, corrects rejected selections and reports in
   await page.route(origin+'/auth/session', route => route.fulfill({json:{fixture:true,account:{key:'alice',name:'Alice'}}}));
   await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
   await page.route(app+'/**', route => route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'}));
-  await page.routeWebSocket('**/rpc', socket => rpcConnection(socket).initMain(Shell,{
+  await page.routeWebSocket(url => url.pathname === '/rpc', socket => rpcConnection(socket).initMain(Shell,{
     async watch({observer},out) {
       out.subscription = new Subscription.Server({whenClosed:forever,async cancel(){}}).client();
       await observer.replace(p=>{

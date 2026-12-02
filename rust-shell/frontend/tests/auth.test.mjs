@@ -179,7 +179,14 @@ async function runWorkflow(name) {
     },
     updateProfile: async (id, profile, beforeWrite) => { await beforeWrite(); if (profile.handle === 'reserved_handle') throw Object.assign(new Error('That handle cannot be used.'), {status:400}); profiles[id] = {...profiles[id],...profile}; users[id].name = profile.name; changed(); },
     sessionStore,
-    listApps: async (id, _page, appId) => { if(appId==='denied-test') throw Object.assign(new Error('App list denied.'),{status:403}); return {actions:[{key:id+'-action',title:'New document',appTitle:'Test app',appId:'test-app',grainCount:3,shortDescription:'A simple editor for notes and documents',iconSrc:'',lastUsed:'2026-01-01T00:00:00.000Z'}],limited:false}; },
+    listApps: async (id, page, appId) => {
+      if (appId === 'denied-test') throw Object.assign(new Error('App list denied.'),{status:403});
+      const action = {key:id+'-action',title:'New document',appTitle:'Test app',appId:'test-app',grainCount:3,shortDescription:'A simple editor for notes and documents',iconSrc:'',lastUsed:'2026-01-01T00:00:00.000Z'};
+      const late = {...action,key:'late',appId:'popular',appTitle:'Popular editor',grainCount:20};
+      if (appId) return {actions:appId === 'popular' ? [late] : [action], limited:false};
+      if (page === 0) return {actions:[action], limited:true};
+      return {actions:[{...action,key:'extra-action'},late], limited:false};
+    },
     createGrain: async (id, action, title, beforeCreate) => {
       if (action !== id+'-action') throw Object.assign(new Error('Action not available to this account.'), {status:403});
       if (title === 'Denied creation') throw Object.assign(new Error('You must be invited to create grains.'), {status:403});
@@ -784,6 +791,11 @@ async function runWorkflow(name) {
     await page.getByRole('button', {name:'Save profile',exact:true}).click();
     await page.getByText('Profile saved.', {exact:true}).waitFor();
     await page.getByRole('button', {name:'Account: Alice renamed',exact:true}).waitFor();
+    assert.equal(await page.evaluate(() => new Promise(resolve => {
+      const socket = new WebSocket('wss://' + location.host + '/rpc?account=different-viewer');
+      socket.onopen = () => { socket.close(); resolve(false); };
+      socket.onerror = () => resolve(true);
+    })), true, 'a changed principal cannot complete the checked workspace handshake');
     assert.equal(profiles.bob.name,'Bob');
     assert.equal(profiles.alice.pronoun,'female', 'typed pronouns map to the canonical profile option');
     await page.reload();
@@ -793,6 +805,7 @@ async function runWorkflow(name) {
     profiles.alice = {name:'Legacy edit',handle:'alice',pronoun:'neutral'}; changed();
     await page.getByText('The profile was updated by someone else.',{exact:true}).waitFor();
     await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Unsaved draft');
+    await expect(page.getByRole('button',{name:'Save profile',exact:true})).toBeDisabled();
     await page.getByRole('button', {name:'Refresh',exact:true}).click();
     await expect(page.getByLabel('Display name', {exact:true})).toHaveValue('Legacy edit');
     await page.getByLabel('Display name', {exact:true}).fill('Alice');
@@ -806,6 +819,11 @@ async function runWorkflow(name) {
     await expect(page.getByRole('link', {name:'Apps',exact:true})).toHaveAttribute('aria-current','page');
     await expect(page.getByRole('heading',{name:'Most used',exact:true})).toBeVisible();
     await expect(page.locator('[aria-labelledby=installed-apps-title] .app-tile').first()).toHaveAttribute('aria-label','Install from App Market');
+    await expect(page.locator('[aria-labelledby=most-used-apps-title] .app-tile').first()).toHaveAttribute('aria-label','Open Popular editor');
+    await expect(page.locator('#installed-apps-title .count')).toHaveText('2');
+    await page.getByRole('searchbox',{name:'Search apps'}).fill('popular');
+    await expect(page.locator('[aria-labelledby=installed-apps-title]').getByRole('link',{name:'Open Popular editor'})).toBeVisible();
+    await page.getByRole('searchbox',{name:'Search apps'}).fill('');
     progress('Apps, installation, and grain creation');
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-apps.png',fullPage:true});
     await page.getByRole('link',{name:'Install from App Market',exact:true}).click();
