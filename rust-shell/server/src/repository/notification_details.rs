@@ -1,5 +1,5 @@
 //! Notice IDs select owned records; they never confer administrator authority.
-use super::error::storage_error;
+use super::{admin_users::require_admin, error::storage_error};
 use super::{
     presentation::{at, date, string, truth},
     unavailable, Error, Repository,
@@ -27,13 +27,6 @@ fn kind(notice: &Document) -> Result<Kind, Error> {
         }
     }
     Err(Error::Invalid("This notification has no native action."))
-}
-fn admin(user: &Document) -> Result<(), Error> {
-    if truth(user.get("isAdmin")) {
-        Ok(())
-    } else {
-        Err(Error::AdminRequired)
-    }
 }
 // Meteor JSON.stringify turns BSON dates into ISO strings, not Extended JSON.
 fn sample_json(value: Bson) -> Result<serde_json::Value, Error> {
@@ -93,7 +86,7 @@ impl Repository {
         let result = match notice_kind {
             Kind::Identity => NotificationDetails::Identity,
             Kind::Statistics => {
-                admin(&account.user)?;
+                require_admin(&account.user)?;
                 let preference = self.find("settings", doc! {"_id":"reportStats"}).await?;
                 let enabled = preference.and_then(|v| v.get_bool("value").ok());
                 NotificationDetails::Statistics {
@@ -144,7 +137,7 @@ impl Repository {
         };
         let current = self.authorize(token).await?;
         if notice_kind == Kind::Statistics {
-            admin(&current.user)?;
+            require_admin(&current.user)?;
         }
         Ok(result)
     }
@@ -171,7 +164,7 @@ impl Repository {
                     "This notification cannot change reporting preferences.",
                 ));
             }
-            admin(&account.user)?;
+            require_admin(&account.user)?;
             self.db
                 .collection::<Document>("settings")
                 .update_one(doc! {"_id":"reportStats"}, doc! {"$set":{"value":enabled}})

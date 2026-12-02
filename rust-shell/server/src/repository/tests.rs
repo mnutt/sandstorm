@@ -3418,6 +3418,11 @@ async fn exercise_notification_details(repo: &Repository, session: &crate::sessi
             .await,
         Err(Error::NotFound)
     ));
+    // Imported BSON values must pass the same strict admin check as the admin console.
+    users
+        .update_one(doc! {"_id":"alice"}, doc! {"$set":{"isAdmin":"false"}})
+        .await
+        .unwrap();
     assert!(matches!(
         repo.notification_details(&session.token, "native-stats")
             .await,
