@@ -465,15 +465,12 @@ impl Repository {
                     .ok_or(Error::GrainUnavailable)?;
                 let mut share = doc! {"_id":token_hash(&super::super::new_sturdy_ref()?),"accountId":&account.account_id,"grainId":&grain,"roleAssignment":selected.assignment,"created":DateTime::now(),"petname":"selected via Powerbox"};
                 let (user, _) = self
-                    .save_offered_view(tx, &share, &person, &string(&title, "title"))
+                    .save_offered_view(
+                        tx, &share, &person, &string(&title, "title"),
+                        current_revision.is_some() && current_revision == *revision,
+                    )
                     .await?;
                 if let Some(user) = user {
-                    // Only a new recipient share relies on the displayed role definition.
-                    if current_revision.is_none() || current_revision != *revision {
-                        return Err(Error::Invalid(
-                            "The grain’s permissions have changed. Choose the person again.",
-                        ));
-                    }
                     share.insert("owner", user);
                     tokens
                         .insert_one(share)
