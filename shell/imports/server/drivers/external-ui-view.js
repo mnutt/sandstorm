@@ -18,6 +18,7 @@ import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 
 import { httpAuthorization } from "./http-authorization.mjs";
+import { RPC_BYTES } from "./http-limits.mjs";
 import { httpCallAsync } from "/imports/server/http-helpers";
 import { PersistentImpl } from "/imports/server/persistent";
 import { makePinnedLookup, ssrfSafeLookup } from "/imports/server/networking";
@@ -72,6 +73,7 @@ async function refreshOAuth(url, refreshToken) {
   const response = await httpCallAsync("POST", serviceInfo.endpoint, {
     ssrfSafeDb: globalDb,
     redirect: "error",
+    maxResponseBytes: RPC_BYTES,
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json",

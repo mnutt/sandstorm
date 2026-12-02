@@ -69,8 +69,8 @@ test("malformed refresh responses can be retried and static authorization needs 
   }
 });
 
-test("a credential POST rejects redirects before issuing another request", async t => {
-  // Feed redirect responses to the real pinned-fetch loop without opening a socket.
+// Exercise the pinned-fetch loop without opening a socket.
+async function fixtureHttp(t) {
   const modules = {
     "meteor/meteor": "export const Meteor = {};",
     "/imports/constants": "export const SPECIAL_IPV4_ADDRESSES = [], SPECIAL_IPV6_ADDRESSES = [];",
@@ -100,6 +100,13 @@ test("a credential POST rejects redirects before issuing another request", async
     delete globalThis.fixtureTokenFetch;
   });
   const { httpCallAsync } = await import("../shell/imports/server/http-helpers.js");
+  return options => httpCallAsync("POST", "https://provider.example/token", {
+    ssrfSafeDb: {}, redirect: "error", content: "fixture", ...options,
+  });
+}
+
+test("a credential POST rejects redirects before issuing another request", async t => {
+  const post = await fixtureHttp(t);
   for (const status of [301, 302, 303, 307, 308]) {
     let calls = 0;
     globalThis.fixtureTokenFetch = async (url, init) => {
@@ -109,9 +116,45 @@ test("a credential POST rejects redirects before issuing another request", async
       assert.equal(init.redirect, "manual");
       return new Response(null, { status, headers: { location: "/next" } });
     };
-    await assert.rejects(httpCallAsync("POST", "https://provider.example/token", {
-      ssrfSafeDb: {}, redirect: "error", content: "fixture",
-    }), /redirect disallowed/);
+    await assert.rejects(post(), /redirect disallowed/);
     assert.equal(calls, 1);
   }
+});
+
+test("limited token responses reject at headers or as soon as streamed bytes exceed the limit", async t => {
+  const post = await fixtureHttp(t);
+  let pulls = 0, canceled = false;
+  function response(chunks, init) {
+    pulls = 0;
+    canceled = false;
+    globalThis.fixtureTokenFetch = async () => new Response(new ReadableStream({
+      pull(controller) {
+        ++pulls;
+        if (chunks.length) controller.enqueue(Buffer.from(chunks.shift()));
+        else controller.close();
+      },
+      cancel() { canceled = true; },
+    }, { highWaterMark: 0 }), init);
+  }
+
+  response(["irrelevant"], { status: 401 });
+  await assert.rejects(post({ maxResponseBytes: 2 }), /status 401/);
+  assert.equal(pulls, 0);
+  assert.equal(canceled, true);
+
+  response(["irrelevant"], { headers: { "content-length": "3" } });
+  await assert.rejects(post({ maxResponseBytes: 2 }), /byte limit/);
+  assert.equal(pulls, 0);
+  assert.equal(canceled, true);
+
+  response(["{", "}", "!", "unread"], {});
+  await assert.rejects(post({ maxResponseBytes: 2 }), /byte limit/);
+  assert.equal(canceled, true);
+  assert.equal(pulls, 3);
+
+  response(["{", "}"], {});
+  assert.deepEqual((await post({ maxResponseBytes: 2 })).data, {});
+
+  response(["legacy error detail"], { status: 401 });
+  await assert.rejects(post(), err => err.response.content === "legacy error detail");
 });
