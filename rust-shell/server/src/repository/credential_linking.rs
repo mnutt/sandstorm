@@ -52,7 +52,10 @@ impl Repository {
         }
         for (collection, query) in [
             ("grains", doc! {"userId":&id}),
-            ("apiTokens", doc! {"accountId":&id}),
+            (
+                "apiTokens",
+                doc! {"$or":[{"accountId":&id},{"owner.user.accountId":&id}]},
+            ),
             ("contacts", doc! {"ownerId":&id}),
         ] {
             if self
@@ -205,5 +208,42 @@ impl Repository {
             // sendReferralProgramNotification() in the existing shell is obsolete/no-op.
         }
         self.account_settings_projection(&user, tx).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn received_share_prevents_retirement_of_free_account() {
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let users = repo.db.collection::<Document>("users");
+        users.insert_one(doc! {"_id":"old","plan":"free","loginCredentials":[{"id":"cred"}],"nonloginCredentials":[]}).await.unwrap();
+        let grants = repo.db.collection::<Document>("apiTokens");
+        grants
+            .insert_one(
+                doc! {"_id":"share","accountId":"issuer","owner":{"user":{"accountId":"old"}}},
+            )
+            .await
+            .unwrap();
+        let mut tx = repo.db.client().start_session().await.unwrap();
+        tx.start_transaction().await.unwrap();
+        assert!(matches!(
+            repo.retire_unused_credential_account("cred", "new", &mut tx)
+                .await,
+            Err(Error::Invalid(_))
+        ));
+        // Commit even on rejection to verify the guard preceded any deletion.
+        tx.commit_transaction().await.unwrap();
+        assert!(users.find_one(doc! {"_id":"old"}).await.unwrap().is_some());
+        grants.delete_one(doc! {"_id":"share"}).await.unwrap();
+        tx.start_transaction().await.unwrap();
+        repo.retire_unused_credential_account("cred", "new", &mut tx)
+            .await
+            .unwrap();
+        tx.commit_transaction().await.unwrap();
+        assert!(users.find_one(doc! {"_id":"old"}).await.unwrap().is_none());
     }
 }
