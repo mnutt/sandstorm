@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Default)]
 pub(super) struct EmailFilter {
+    typed: bool,
     verifier: Option<Vec<u8>>,
     address: String,
     domain: String,
@@ -20,13 +21,17 @@ impl EmailFilter {
             return Ok(None);
         }
         let Some(bytes) = &tag.value else {
-            return Ok(Some(Self::default()));
+            return Ok(Some(Self {
+                typed: true,
+                ..Default::default()
+            }));
         };
         let parse = || -> capnp::Result<Self> {
             let msg =
                 capnp::serialize::read_message(bytes.as_slice(), crate::transport::options())?;
             let tag = msg.get_root::<verified_email::powerbox_tag::Reader>()?;
             Ok(Self {
+                typed: true,
                 verifier: tag
                     .has_verifier_id()
                     .then(|| tag.get_verifier_id().map(Vec::from))
@@ -66,10 +71,19 @@ impl EmailFilter {
 
 // Tags in one clause must describe the same proof and therefore the same verifier.
 impl EmailFilter {
+    fn covers(&self, other: &Self) -> bool {
+        (!self.typed || other.typed)
+            && (self.verifier.is_none() || self.verifier == other.verifier)
+            && (self.address.is_empty() || self.address == other.address)
+            && (self.domain.is_empty()
+                || self.domain.eq_ignore_ascii_case(&other.domain)
+                || (!other.address.is_empty() && self.matches(&other.address)))
+    }
     fn intersect(mut self, other: Self) -> Option<Self> {
         if self.verifier.is_some() && other.verifier.is_some() && self.verifier != other.verifier {
             return None;
         }
+        self.typed |= other.typed;
         self.verifier = self.verifier.or(other.verifier);
         if !other.address.is_empty() {
             if !self.address.is_empty() && self.address != other.address {
@@ -85,6 +99,12 @@ impl EmailFilter {
         }
         (self.address.is_empty() || self.matches(&self.address)).then_some(self)
     }
+}
+
+fn best_email_rule<'a>(
+    rules: impl Iterator<Item = &'a (Quality, EmailFilter)>,
+) -> Option<&'a (Quality, EmailFilter)> {
+    crate::powerbox::descriptor::best_rule(rules, |a, b| a.1.covers(&b.1), |r| r.0)
 }
 
 #[derive(Clone, Default)]
@@ -123,6 +143,8 @@ impl EmailQuery {
 #[derive(Default)]
 pub(crate) struct EmailChoices {
     pub addresses: BTreeSet<String>,
+    pub preferred_addresses: BTreeSet<String>,
+    pub prefer_add: bool,
     pub add: bool,
     pub enabled: bool,
 }
@@ -145,6 +167,8 @@ impl EmailSources {
         };
         let allowed = |name: &str| services.is_none_or(|s| s.contains(name));
         EmailChoices {
+            preferred_addresses: Default::default(),
+            prefer_add: false,
             enabled: self.enabled,
             add: allowed("email"),
             addresses: self
@@ -236,21 +260,41 @@ impl Repository {
     ) -> Result<EmailChoices, Error> {
         let sources = self.email_sources(tx, account, query).await?;
         let mut choices = EmailChoices::default();
-        let mut excluded = BTreeSet::new();
-        let mut exclude_new = false;
-        for (quality, filter) in &query.0 {
-            let found = sources.choices(filter);
-            if *quality == super::Quality::Unacceptable {
-                excluded.extend(found.addresses);
-                exclude_new |= found.add && filter.domain.is_empty() && filter.address.is_empty();
-            } else {
-                choices.addresses.extend(found.addresses);
-                choices.add |= found.add;
-                choices.enabled |= found.enabled;
+        let found: Vec<_> = query
+            .0
+            .iter()
+            .map(|rule| (rule, sources.choices(&rule.1)))
+            .collect();
+        let addresses: BTreeSet<_> = found.iter().flat_map(|(_, c)| c.addresses.iter()).collect();
+        for address in addresses {
+            if let Some((quality, _)) = best_email_rule(
+                found
+                    .iter()
+                    .filter(|(_, c)| c.addresses.contains(address))
+                    .map(|(rule, _)| *rule),
+            ) {
+                if *quality == Quality::Preferred {
+                    choices.preferred_addresses.insert(address.clone());
+                }
+                choices.addresses.insert(address.clone());
             }
         }
-        choices.addresses.retain(|a| !excluded.contains(a));
-        choices.add &= !exclude_new;
+        for ((quality, candidate), possible) in &found {
+            if *quality != Quality::Unacceptable
+                && possible.add
+                && best_email_rule(
+                    found
+                        .iter()
+                        .filter(|((_, f), c)| c.add && f.covers(candidate))
+                        .map(|(rule, _)| *rule),
+                )
+                .is_some()
+            {
+                choices.prefer_add |= *quality == Quality::Preferred;
+                choices.add = true;
+                choices.enabled |= possible.enabled;
+            }
+        }
         Ok(choices)
     }
 
@@ -263,26 +307,19 @@ impl Repository {
         new: bool,
     ) -> Result<&'a EmailFilter, Error> {
         let sources = self.email_sources(tx, account, query).await?;
-        let mut selected = None;
-        for (quality, filter) in &query.0 {
+        best_email_rule(query.0.iter().filter(|(_, filter)| {
             if !filter.matches(address) {
-                continue;
+                return false;
             }
             let choices = sources.choices(filter);
-            if if new {
+            if new {
                 choices.add && choices.enabled
             } else {
                 choices.addresses.contains(address)
-            } {
-                if *quality == super::Quality::Unacceptable {
-                    return Err(Error::GrainUnavailable);
-                }
-                selected.get_or_insert(filter);
             }
-        }
-        selected.ok_or(Error::Invalid(
-            "This address is unavailable for the request.",
-        ))
+        }))
+        .map(|(_, f)| f)
+        .ok_or(Error::GrainUnavailable)
     }
 
     pub(crate) async fn prepare_powerbox_email(

@@ -3,8 +3,8 @@ use super::*;
 use crate::{powerbox::descriptor::Clause, sandstorm_capnp::api_session_capnp::api_session};
 use capnp::traits::HasTypeId;
 use reqwest::Url;
-use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use crate::powerbox::candidate::Candidate;
+use std::collections::BTreeSet;
 
 use crate::oauth::{HttpCredential, Provider};
 #[derive(Clone)]
@@ -16,6 +16,15 @@ pub(crate) enum HttpChoice {
         provider: Provider,
         scopes: Vec<String>,
     },
+}
+
+impl HttpChoice {
+    fn url(&self) -> Option<&str> {
+        match self {
+            Self::Direct(url) | Self::OAuth { url, .. } => Some(url),
+            Self::Custom => None,
+        }
+    }
 }
 
 fn suggestion(value: Option<&[u8]>) -> capnp::Result<Option<HttpChoice>> {
@@ -63,89 +72,143 @@ fn suggestion(value: Option<&[u8]>) -> capnp::Result<Option<HttpChoice>> {
 
 // All tags in one clause must offer the same card. OAuth scopes in a conjunction
 // are cumulative. Across alternatives retain the preferred match for each card.
-fn choices(clauses: &[Clause]) -> Result<Vec<HttpChoice>, Error> {
-    let mut options = BTreeMap::new();
-    let mut excluded = std::collections::BTreeSet::new();
+#[derive(Clone)]
+struct HttpRule {
+    typed: bool,
+    suggested: Option<HttpChoice>,
+    quality: Quality,
+}
+
+impl HttpRule {
+    fn covers(&self, other: &Self) -> bool {
+        if self.typed && !other.typed {
+            return false;
+        }
+        match (&self.suggested, &other.suggested) {
+            (None, _) => true,
+            (
+                Some(HttpChoice::Direct(a)),
+                Some(HttpChoice::Direct(b) | HttpChoice::OAuth { url: b, .. }),
+            ) => a == b,
+            (
+                Some(HttpChoice::OAuth {
+                    url: a, scopes: aa, ..
+                }),
+                Some(HttpChoice::OAuth {
+                    url: b, scopes: bb, ..
+                }),
+            ) => a == b && aa.iter().all(|scope| bb.binary_search(scope).is_ok()),
+            _ => false,
+        }
+    }
+}
+
+fn choices(clauses: &[Clause]) -> Result<Vec<(HttpChoice, Quality)>, Error> {
+    use crate::powerbox::descriptor::best_rule;
+    let mut rules = Vec::new();
+    let mut keys = BTreeSet::new();
     for c in clauses
         .iter()
         .filter(|c| c.only(api_session::Client::TYPE_ID))
     {
-        let mut tags = c
-            .tags
-            .iter()
-            .map(|t| suggestion(t.value.as_deref()))
-            .collect::<capnp::Result<Vec<_>>>()
-            .map_err(|_| Error::Invalid("Invalid HTTP service query."))?
-            .into_iter();
-        let mut suggested = tags.next().flatten();
-        for tag in tags {
-            let agrees = match (suggested.as_mut(), tag) {
-                (Some(HttpChoice::Direct(a)), Some(HttpChoice::Direct(b))) => *a == b,
-                (
-                    Some(HttpChoice::OAuth { url, scopes, .. }),
-                    Some(HttpChoice::OAuth {
-                        url: b,
-                        scopes: other,
-                        ..
-                    }),
-                ) if *url == b => {
-                    scopes.extend(other);
-                    true
-                }
-                _ => false,
+        let mut suggested: Option<HttpChoice> = None;
+        let mut conflict = false;
+        for tag in &c.tags {
+            let Some(next) = suggestion(tag.value.as_deref())
+                .map_err(|_| Error::Invalid("Invalid HTTP service query."))?
+            else {
+                continue;
             };
-            if !agrees {
-                suggested = None;
+            if suggested
+                .as_ref()
+                .is_some_and(|prior| prior.url() != next.url())
+            {
+                conflict = true;
                 break;
             }
+            match (&mut suggested, next) {
+                (
+                    Some(HttpChoice::OAuth { scopes, .. }),
+                    HttpChoice::OAuth {
+                        scopes: additional, ..
+                    },
+                ) => scopes.extend(additional),
+                (Some(HttpChoice::OAuth { .. }), HttpChoice::Direct(_)) => (),
+                (slot, next) => *slot = Some(next),
+            }
         }
-        for mut choice in std::iter::once(HttpChoice::Custom).chain(suggested) {
-            let key = match &mut choice {
-                HttpChoice::Custom => (0, String::new()),
-                HttpChoice::Direct(url) => (1, url.clone()),
-                HttpChoice::OAuth { url, scopes, .. } => {
-                    scopes.sort();
-                    scopes.dedup();
-                    (2, url.clone())
-                }
-            };
-            match c.quality {
-                Quality::Unacceptable => {
-                    excluded.insert(key);
-                }
-                Quality::Preferred => {
-                    options.insert(key, choice);
-                }
-                Quality::Acceptable => {
-                    options.entry(key).or_insert(choice);
+        if conflict {
+            continue;
+        }
+        if let Some(HttpChoice::OAuth { scopes, .. }) = &mut suggested {
+            scopes.sort();
+            scopes.dedup();
+        }
+        match &suggested {
+            Some(HttpChoice::Direct(url)) => {
+                keys.insert((false, url.clone()));
+            }
+            Some(HttpChoice::OAuth { url, .. }) => {
+                keys.insert((true, url.clone()));
+            }
+            _ => {}
+        }
+        rules.push(HttpRule {
+            typed: !c.tags.is_empty(),
+            suggested,
+            quality: c.quality,
+        });
+    }
+    let mut result = Vec::new();
+    let best = |rules: Vec<&HttpRule>| best_rule(rules, HttpRule::covers, |r| r.quality).cloned();
+    if let Some(rule) = best(rules.iter().collect()) {
+        result.push((HttpChoice::Custom, rule.quality));
+    }
+    for (oauth, url) in keys {
+        let candidates = rules
+            .iter()
+            .filter(|r| match &r.suggested {
+                None => true,
+                Some(HttpChoice::Direct(u)) => u == &url,
+                Some(HttpChoice::OAuth { url: u, .. }) => oauth && u == &url,
+                _ => false,
+            })
+            .collect();
+        if let Some(rule) = best(candidates) {
+            if let Some(choice) = rule.suggested {
+                if matches!(choice, HttpChoice::OAuth { .. }) == oauth {
+                    result.push((choice, rule.quality));
                 }
             }
         }
     }
-    Ok(options
-        .into_iter()
-        .filter_map(|(k, v)| (!excluded.contains(&k)).then_some(v))
-        .collect())
+    Ok(result)
 }
 impl Repository {
     pub(super) async fn http_choices(
         &self,
         tx: &mut ClientSession,
         clauses: &[Clause],
-    ) -> Result<Vec<(HttpChoice, Value)>, Error> {
+    ) -> Result<Vec<(HttpChoice, Candidate)>, Error> {
         let mut result = Vec::new();
-        for choice in choices(clauses)? {
-            let card = match &choice {
-                HttpChoice::Custom => json!({"title":"Connect to a URL","urlInput":true}),
-                HttpChoice::Direct(url) => json!({"title":url}),
+        for (choice, quality) in choices(clauses)? {
+            let mut card = match &choice {
+                HttpChoice::Custom => Candidate {url_input:true,..Candidate::titled("Connect to a URL")},
+                HttpChoice::Direct(url) => Candidate::titled(url),
                 HttpChoice::OAuth {
                     provider, scopes, ..
                 } => {
                     let enabled = self.policy_setting(tx, provider.name()).await?
                         == Some(Bson::Boolean(true));
-                    json!({"title":if *provider==Provider::Github{"Connect to GitHub"}else{"Connect to Google"},"oauthProvider":provider.name(),"detail":scopes.join(", "),"disabledReason":if enabled{""}else{"An administrator must enable this sign-in provider before it can be used."}})
+                    let (title, kind) = match provider {
+                        Provider::Github => ("Connect to GitHub", crate::shell_capnp::HttpOAuthProvider::Github),
+                        Provider::Google => ("Connect to Google", crate::shell_capnp::HttpOAuthProvider::Google),
+                        Provider::Oidc => return Err(Error::Invalid("Unsupported HTTP authorization provider.")),
+                    };
+                    Candidate { oauth_provider:Some(kind), detail:scopes.join(", "), disabled_reason:if enabled {""} else {"An administrator must enable this sign-in provider before it can be used."}.into(), ..Candidate::titled(title) }
                 }
             };
+            card.preferred = quality == Quality::Preferred;
             result.push((choice, card));
         }
         Ok(result)
@@ -229,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn compounds_merge_scopes_and_exclusions_win() {
+    fn compounds_merge_scopes_and_equal_specificity_prefers_best_quality() {
         let url = "https://api.github.com";
         let clauses = [
             Clause {
@@ -249,8 +312,12 @@ mod tests {
             },
         ];
         let choices = choices(&clauses).unwrap();
+        assert!(choices.iter().any(
+            |(choice, q)| matches!(choice,HttpChoice::Direct(url) if url=="https://example.test")
+                && *q == Quality::Preferred
+        ));
         assert!(
-            matches!(choices.as_slice(),[HttpChoice::OAuth{provider:Provider::Github,scopes,..}] if scopes==&["read:user","repo"])
+            choices.iter().any(|(choice,_)|matches!(choice,HttpChoice::OAuth{provider:Provider::Github,scopes,..} if scopes==&["read:user","repo"]))
         );
     }
 
