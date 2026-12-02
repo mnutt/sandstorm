@@ -11,13 +11,17 @@ use std::collections::HashMap;
 pub(crate) struct ProjectionWatch {
     changes: watch::Receiver<Observation>,
     expires: Option<i64>,
+    follows_notices: bool,
+    notices: Option<observation::NoticeSubscription>,
 }
 
 impl ProjectionWatch {
-    fn new(changes: &watch::Sender<Observation>) -> Self {
+    fn new(changes: &watch::Sender<Observation>, follows_notices: bool) -> Self {
         Self {
             changes: changes.subscribe(),
             expires: None,
+            follows_notices,
+            notices: None,
         }
     }
 
@@ -32,6 +36,13 @@ impl ProjectionWatch {
             let remaining = Duration::from_millis(expires.saturating_sub(now).max(0) as u64);
             tokio::select! {
                 changed = self.changes.changed() => changed.map_err(|_| unavailable())?,
+                _ = async {
+                    if let Some(sub) = &mut self.notices {
+                        sub.changes.changed().await.expect("subscription owns its sender");
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {},
                 _ = tokio::time::sleep(remaining) => {}
             }
         }
@@ -41,6 +52,17 @@ impl ProjectionWatch {
                 return Err(unavailable());
             }
             let account = repo.authorize(token).await?;
+            if self.follows_notices
+                && self
+                    .notices
+                    .as_ref()
+                    .is_none_or(|sub| sub.account != account.account_id)
+            {
+                self.notices = Some(repo.account_notices.subscribe(&account.account_id));
+            }
+            if let Some(sub) = &mut self.notices {
+                sub.changes.borrow_and_update();
+            }
             let value = project(repo, &account).await?;
             let current = repo.authorize(token).await?;
             let observed = *self.changes.borrow();
@@ -104,15 +126,15 @@ impl ProjectionWatch {
 
 impl Repository {
     pub(crate) fn shell_watch(&self) -> ProjectionWatch {
-        ProjectionWatch::new(&self.changes)
+        ProjectionWatch::new(&self.changes, true)
     }
 
     pub(crate) fn grain_list_watch(&self) -> ProjectionWatch {
-        ProjectionWatch::new(&self.grain_list_changes)
+        ProjectionWatch::new(&self.grain_list_changes, false)
     }
 
     pub(crate) fn notification_list_watch(&self) -> ProjectionWatch {
-        ProjectionWatch::new(&self.notification_list_changes)
+        ProjectionWatch::new(&self.notification_list_changes, true)
     }
 
     pub(super) async fn snapshot(

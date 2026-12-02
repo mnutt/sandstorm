@@ -127,6 +127,7 @@ pub struct Repository {
     wildcard: String,
     network_watches: Arc<observation::NetworkWatches>,
     observation_owner: watch::Sender<()>,
+    account_notices: Arc<observation::AccountNotices>,
     grain_session_changes: watch::Sender<Observation>,
     grain_list_changes: watch::Sender<Observation>,
     notification_list_changes: watch::Sender<Observation>,
@@ -306,6 +307,7 @@ impl Repository {
         let (observation_owner, _) = watch::channel(());
         let repo = Arc::new(Self {
             observation_owner,
+            account_notices: Default::default(),
             db: client.database(&db_name),
             main_url,
             billing_enabled,
