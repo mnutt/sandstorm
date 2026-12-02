@@ -6,6 +6,7 @@ import { WebSocketTransport } from './transport';
 
 interface SessionInfo { hasMainShell?: boolean; fixture: boolean; account: { name: string; key: string; pictureUrl?: string } | null }
 interface ConnectionEvents {
+  updateAvailable: (available: boolean) => void;
   reset: () => void;
   connected: () => void;
   session: (session: SessionInfo) => void;
@@ -83,6 +84,9 @@ export class ShellConnection {
       const signal = AbortSignal.any([this.signal, AbortSignal.timeout(10000)]);
       const response = await fetch('/auth/session', { cache: 'no-store', signal });
       if (generation !== this.generation || this.stopped) return;
+      const servedBuild = response.headers.get('sandstorm-ui-build');
+      const loadedBuild = document.querySelector<HTMLMetaElement>('meta[name="sandstorm-ui-build"]')?.content;
+      if (servedBuild && loadedBuild) this.events.updateAvailable(servedBuild !== loadedBuild);
       if (response.status === 401) {
         this.events.session({ fixture: false, account: null });
         this.events.status('signed-out', '');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -14,10 +14,11 @@ import { start, stop } from './harness.mjs';
 
 // Exercises the installed transport arrangement (HTTPS -> private Unix HTTP ->
 // Axum, including WSS). The actual Sandstorm TLS manager is checked on deployment.
-test('HTTPS origin and WSS through a private Unix socket', { timeout: 30000 }, async () => {
+test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'rust-shell-https-'));
   const socketPath = join(directory, 'http.sock');
   let proxy, browser, rust;
+  let blockRpc = false;
   const connections = new Set();
   try {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -33,6 +34,7 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 30000 }, a
     });
     proxy.on('connection', (socket) => { connections.add(socket); socket.on('close', () => connections.delete(socket)); });
     proxy.on('upgrade', (req, downstream, head) => {
+      if (blockRpc) { downstream.destroy(); return; }
       const upstream = createConnection(socketPath, () => {
         upstream.write(`${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`);
         for (let i = 0; i < req.rawHeaders.length; i += 2) upstream.write(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`);
@@ -45,10 +47,12 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 30000 }, a
     });
     proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
     const origin = `https://localhost:${proxy.address().port}`;
-    rust = (await start('debug/sandstorm-rust-shell', [], {
+    const startShell = async assets => (await start('debug/sandstorm-rust-shell', [], {
+      ...(assets ? {RUST_SHELL_ASSETS:assets} : {}),
       RUST_SHELL_SOCKET: socketPath, RUST_SHELL_ORIGIN: origin,
       RUST_SHELL_MAIN_URL: 'https://main.example.test', RUST_SHELL_FIXTURE_SOCKET: '',
     }, /Rust shell: (https:\/\/\S+)/)).child;
+    rust = await startShell();
     assert.equal((await stat(socketPath)).mode & 0o777, 0o600);
     // Verify TLS with an explicit test CA; do not disable certificate validation.
     const status = await new Promise((resolve, reject) => {
@@ -78,6 +82,57 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 30000 }, a
     assert.equal(wrongHost.status(),403,'ordinary auth endpoints reject a foreign Host too');
     const redirect = await page.request.get(`${origin}/main-shell`, { maxRedirects: 0, ignoreHTTPSErrors: true });
     assert.equal(redirect.headers().location, 'https://main.example.test');
+    const build = await page.locator('meta[name="sandstorm-ui-build"]').getAttribute('content');
+    assert.match(build, /^[a-f0-9]{64}$/);
+    const session = await page.request.get(origin+'/auth/session',{ignoreHTTPSErrors:true});
+    assert.equal(session.headers()['sandstorm-ui-build'], build);
+    const reload = page.getByRole('button', {name:'Reload page',exact:true});
+    const restart = async assets => {
+      await stop(rust);
+      await rm(socketPath, {force:true});
+      rust = await startShell(assets);
+    };
+    await page.evaluate(() => { window.originalShellDocument = true; });
+    await restart();
+    // The fixture counter resets in the replacement process. A new snapshot
+    // proves this document completed the reconnect to the same bundle.
+    await page.getByRole('heading', {name:'Test notification 2'}).waitFor({state:'detached'});
+    await page.getByRole('status').filter({hasText:/^ready$/}).waitFor();
+    assert.equal(await reload.count(), 0);
+    assert.equal(await page.evaluate(() => window.originalShellDocument), true);
+
+    const assets = join(directory, 'updated-dist');
+    await cp(new URL('../dist/', import.meta.url), assets, {recursive:true});
+    const next = createHash('sha256').update(build + '-fixture-update').digest('hex');
+    const index = await readFile(join(assets,'index.html'), 'utf8');
+    await writeFile(join(assets,'index.html'), index.replace(build,next));
+    await writeFile(join(assets,'shell-build-id.txt'), next);
+    blockRpc = true;
+    await restart(assets);
+    await reload.waitFor();
+    const notice = page.locator('.update-notice');
+    const geometry = await notice.evaluate(el => {
+      const style = getComputedStyle(el);
+      const main = document.querySelector('main');
+      const before = main.getBoundingClientRect().toJSON();
+      const width = el.getBoundingClientRect().width;
+      el.style.display = 'none';
+      const after = main.getBoundingClientRect().toJSON();
+      el.style.removeProperty('display');
+      return {position:style.position, duration:style.animationDuration, compact:width < innerWidth, before, after};
+    });
+    assert.equal(geometry.position,'fixed');
+    assert.equal(geometry.duration,'0.1s');
+    assert.ok(geometry.compact);
+    assert.deepEqual(geometry.after,geometry.before);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await notice.evaluate(el => getComputedStyle(el).animationName), 'none');
+    assert.equal(await page.evaluate(() => window.originalShellDocument), true);
+    blockRpc = false;
+    await Promise.all([page.waitForEvent('domcontentloaded'), reload.click()]);
+    await page.getByRole('status').filter({hasText:/^ready$/}).waitFor();
+    assert.equal(await page.locator('meta[name="sandstorm-ui-build"]').getAttribute('content'), next);
+    assert.equal(await reload.count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

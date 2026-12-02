@@ -53,6 +53,7 @@ export interface ActiveGrain {
 }
 export type ConnectionStatus = 'waiting' | 'connecting' | 'ready' | 'reconnecting' | 'stopped' | 'signed-out';
 export interface ShellState {
+  updateAvailable: boolean;
   activeGrain: ActiveGrain | null;
   openGrains: ActiveGrain[];
   retryTabs: {grainId:string; path:string}[];
@@ -82,7 +83,7 @@ export interface ShellState {
 }
 export function initialShellState(): ShellState {
   return {
-    accountSettings: emptyAccount(), profile: emptyProfile(), hasUnread:false, status: 'connecting', entries: [], grains: [], grainsLimited: false,
+    updateAvailable: false, accountSettings: emptyAccount(), profile: emptyProfile(), hasUnread:false, status: 'connecting', entries: [], grains: [], grainsLimited: false,
     activeGrain: null, openGrains: [], retryTabs: [], openingGrain: false, rpcReady: false, revision: 0, appsVersion: '',
     connectionError: '', notificationError: '', grainError: '', pending: false,
     isAdmin: false, hasMainShell: false, fixture: true, accountPictureUrl: '', account: null, accountKey:null, total: 0, creation: { status: 'idle' },

@@ -434,6 +434,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .repository
         .clone()
         .zip(state.auth.backend.clone());
+    let ui_build = match std::fs::read_to_string(assets.join("shell-build-id.txt")) {
+        Ok(id) if dev_port.is_none() => Some(HeaderValue::from_str(id.trim())?),
+        Ok(_) => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    let session_status = get(auth::status).layer::<_, std::convert::Infallible>(
+        SetResponseHeaderLayer::overriding(header::HeaderName::from_static("sandstorm-ui-build"), ui_build),
+    );
     let app = frontend
         // Keep the isolated offer-template document out of Vite's HTML transforms.
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))
@@ -443,7 +452,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(admin_monitor::routes(&state))
         .merge(grain_log::routes(&state.auth, log_requests))
         .route("/api/shell-configuration", get(admin_config::public_configuration))
-        .route("/auth/session", get(auth::status))
+        .route("/auth/session", session_status)
         .route("/auth/options", get(auth::options))
         .route("/_sandstorm/standalone/authorize", get(standalone::confirm).post(standalone::approve))
         .route("/auth/native", post(auth::native_login))
