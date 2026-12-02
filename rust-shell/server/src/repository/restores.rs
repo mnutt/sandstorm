@@ -80,23 +80,42 @@ impl Repository {
         plan: &RestorePlan,
         info: &BackupInfo,
     ) -> Result<(), Error> {
+        super::writes::retry_aborted(|| self.try_publish_restore(token, plan, info)).await
+    }
+
+    async fn try_publish_restore(
+        &self,
+        token: &str,
+        plan: &RestorePlan,
+        info: &BackupInfo,
+    ) -> Result<(), Error> {
         if info.app_id.is_empty() {
             return Err(Error::Invalid("The backup has no app identifier."));
         }
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let result = async {
-            self.check_restore_policy(&mut *tx, account).await?;
             if account.account_id != plan.owner_id { return Err(Error::Unauthorized); }
+            // Consume this slot before counting other reservations. Any failure rolls back both writes.
+            let changed = self.db.collection::<Document>("rustShellBackups").update_one(doc! {
+                "_id": &plan.id, "accountId": &account.account_id, "state": BackupState::Restoring,
+                "restoreGrainId": &plan.grain_id, "expires": {"$gt": DateTime::now()},
+            }, doc! {"$set": {"state": BackupState::Cleanup}, "$unset": {"restoreGrainId": ""}})
+                .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
+            if changed.modified_count != 1 { return Err(Error::BackupUnavailable); }
+            self.check_restore_policy(tx, account).await?;
+            super::dev_packages::fence_publication(&self.db, tx, &info.app_id).await?;
             let dev = self.db.collection::<Document>("devpackages")
                 .find_one(doc! {"appId": &info.app_id})
+                .sort(doc! {"_id":1})
                 .projection(doc! {"manifest.appVersion":1})
                 .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
             let (package, version) = if let Some(dev) = dev {
                 (super::dev_packages::package_id(&dev)?.to_owned(), number(&dev, "manifest.appVersion")?)
             } else {
                 let action = self.db.collection::<Document>("userActions")
-                    .find_one(doc! {"appId": &info.app_id, "userId": &account.account_id})
+                    .find_one_and_update(doc! {"appId": &info.app_id, "userId": &account.account_id},
+                        doc! {"$inc":{"rustShellCreateRevision":1}})
                     .projection(doc! {"packageId":1, "appVersion":1})
                     .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?
                     .ok_or(Error::Invalid("Install this backup's app before restoring it."))?;
@@ -105,12 +124,6 @@ impl Repository {
                 (id.to_owned(), number(&action, "appVersion")?)
             };
             if version < info.app_version { return Err(Error::Invalid("Update the installed app before restoring this backup.")); }
-            let changed = self.db.collection::<Document>("rustShellBackups").update_one(doc! {
-                "_id": &plan.id, "accountId": &account.account_id, "state": BackupState::Restoring,
-                "restoreGrainId": &plan.grain_id, "expires": {"$gt": DateTime::now()},
-            }, doc! {"$set": {"state": BackupState::Cleanup}, "$unset": {"restoreGrainId": ""}})
-                .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
-            if changed.modified_count != 1 { return Err(Error::BackupUnavailable); }
             let identity = if !info.owner_identity_id.is_empty() { info.owner_identity_id.clone() }
                 else { let old = string(&account.user, "profile.identicon"); if old.is_empty() { random_id()? } else { old } };
             let users = info.users.iter().map(|user| doc! {
@@ -128,6 +141,21 @@ impl Repository {
         }.await;
         write.finish(result).await
     }
+    pub(crate) async fn abandon_restore_claim(&self, plan: &RestorePlan) -> Result<(), Error> {
+        // A missing commit acknowledgment is ambiguous. A published grain no
+        // longer has a cleanup target and must never be deleted on this path.
+        self.db
+            .collection::<Document>("rustShellBackups")
+            .update_one(
+                doc! {"_id":&plan.id,"accountId":&plan.owner_id,
+                "state":BackupState::Restoring,"restoreGrainId":&plan.grain_id},
+                doc! {"$set":{"state":BackupState::Cleanup}},
+            )
+            .await
+            .map_err(storage_error("restores.abandon_claim"))?;
+        Ok(())
+    }
+
     pub async fn restore_cleanup_target(&self, id: &str) -> Result<Option<RestorePlan>, Error> {
         let row = self
             .db

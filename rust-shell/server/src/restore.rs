@@ -99,7 +99,7 @@ async fn restore(session: Session, id: String) -> Result<String, Error> {
     }
     .await;
     if result.is_err() {
-        let _ = repo.abandon_backup(&id).await;
+        let _ = repo.abandon_restore_claim(&plan).await;
     }
     result
 }
