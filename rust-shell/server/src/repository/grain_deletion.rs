@@ -95,16 +95,7 @@ impl Repository {
                 self.db.collection::<Document>("packages")
                     .update_many(doc! {"appId":string(&grain,"appId"),"status":"ready"},doc! {"$set":{"shouldCleanup":true}})
                     .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                let decrement = match grain.get("size") {
-                    Some(Bson::Int32(n)) if *n > 0 => Some(Bson::Int32(-n)),
-                    Some(Bson::Int64(n)) if *n > 0 => Some(Bson::Int64(-n)),
-                    Some(Bson::Double(n)) if n.is_finite() && *n > 0.0 => Some(Bson::Double(-n)),
-                    _ => None,
-                };
-                if let Some(size) = decrement {
-                    self.db.collection::<Document>("users").update_one(doc! {"_id":&account.account_id},doc! {"$inc":{"storageUsage":size}})
-                        .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                }
+                self.account_grain_size(tx, &account.account_id, grain.get("size"), &Bson::Int32(0)).await?;
                 self.db.collection::<GrainDeletionRecord>("rustShellPendingGrainDeletes")
                     .insert_one(GrainDeletionRecord {id:id.into(),owner_id:account.account_id.clone(),created:DateTime::now()})
                     .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;

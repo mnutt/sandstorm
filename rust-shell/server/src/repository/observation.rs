@@ -394,7 +394,9 @@ impl Repository {
                     if collection == Some("notifications") && notifications::read_state_only(&event) {
                         continue;
                     }
-                    if matches!(
+                    let storage_recount = collection == Some("users") && event.update_description
+                        .as_ref().is_some_and(|u| u.updated_fields.get_bool("rustShellStoragePending").unwrap_or(false));
+                    if storage_recount || matches!(
                         collection,
                         None | Some(
                             "rustShellBackups"

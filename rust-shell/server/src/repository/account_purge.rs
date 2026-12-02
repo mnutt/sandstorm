@@ -174,19 +174,8 @@ impl Repository {
             .session(&mut *tx)
             .await
             .map_err(db_error)?;
-        let size = match grain.get("size") {
-            Some(Bson::Int32(n)) if *n > 0 => Some(Bson::Int32(-n)),
-            Some(Bson::Int64(n)) if *n > 0 => Some(Bson::Int64(-n)),
-            Some(Bson::Double(n)) if n.is_finite() && *n > 0.0 => Some(Bson::Double(-n)),
-            _ => None,
-        };
-        if let Some(size) = size {
-            users
-                .update_one(claimed(owner), doc! {"$inc":{"storageUsage":size}})
-                .session(&mut *tx)
-                .await
-                .map_err(db_error)?;
-        }
+        // A claimed account cannot reactivate. Its balance disappears at the end
+        // of the purge, so it needs no quota reconciliation or per-grain debit.
         pending
             .insert_one(GrainDeletionRecord {
                 id: id.into(),

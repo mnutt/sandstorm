@@ -366,6 +366,8 @@ impl Repository {
                 .map_err(storage_error("indexes.expiry"))?;
         }
         for (collection, field) in [
+            ("users", "rustShellStoragePending"),
+            ("rustShellPendingGrainDeletes", "ownerId"),
             ("scheduledJobs", "grainId"),
             ("grains", "rustPendingUpgrade"),
             ("rustShellStandaloneLogins", "cookie"),

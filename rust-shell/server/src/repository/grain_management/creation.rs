@@ -197,17 +197,8 @@ impl Repository {
                     .ok_or(Error::GrainUnavailable)?;
 
                 let size = reservation.get("size").cloned().unwrap_or(0.into());
-                if reservation.contains_key("size") && self.quotas_configured(tx).await? {
-                    self.db
-                        .collection::<Document>("users")
-                        .update_one(
-                            doc! { "_id": owner },
-                            doc! { "$inc": { "storageUsage": &size } },
-                        )
-                        .session(&mut *tx)
-                        .await
-                        .map_err(storage_error("grain.publish_size"))?;
-                }
+                self.account_grain_size(tx, owner, Some(&mongodb::bson::Bson::Int32(0)), &size)
+                    .await?;
                 self.db
                     .collection::<Document>("grains")
                     .insert_one(doc! {
