@@ -884,12 +884,12 @@ suite covers GitHub and Google capability issuance, target/session ownership,
 provider mismatch, and cancellation with synthetic OAuth responses.
 
 
-`GrainSession.powerbox` exposes only begin/select/poll/cancel operations. Each
-request is bound to its account, grain lease, and random request ID, expires in
-five minutes, and serializes operations. Rust discovers account-visible grains in Mongo and matches the app's
-descriptor tags against each grain's advertised requests. Rust builds one card
-per matching grain, combining UiView and hosted choices. The browser chooses a key on
-its request capability. Rust offers IP network and interface cards only to
+Each chooser request is bound to its account, grain lease, and random request
+ID. The browser can fetch more candidates on the same request capability. Rust
+pages through account-visible grains and contacts, loads package icons in batches,
+and combines direct UiView and hosted choices on one card per matching grain.
+When the user selects a card, Rust rechecks the offered role or provider
+advertisement before issuing the grant or opening the provider. Rust offers IP network and interface cards only to
 administrators. It rechecks administrator status when issuing the grant and
 records the granting account in a persistent `userIsAdmin` requirement.
 Rust serves outbound TCP and UDP, including certificate-verified TCP for TLS grants.
@@ -915,12 +915,13 @@ the choices are displayed, Rust resolves the selected key and returns the
 provider iframe URL directly. Nested grain choosers also open directly in Rust. A direct UiView choice creates a grant without opening an iframe or
 allocating a provider lease. Each hosted provider has its own session ID and
 grain permissions under the same login. Rust starts it
-with `UiView.newRequestSession` and the descriptors from the requesting app. The trusted shell polls Rust once a second. Waiting polls use a Mongo snapshot;
-Rust renews the provider chain when its lease needs extending. Delivery consumes
-the provider session in a transaction, so concurrent polls can return its token
-only once. Cancellation closes nested providers and revokes any waiting tokens
-in the same transaction. The browser posts the result only to the requesting
-iframe, preserving its rpcId. No
+with `UiView.newRequestSession`. The browser waits on its request capability.
+Rust watches the provider session for fulfillment and renews the chain when its
+lease needs extending. If a reply is lost, the same request can retrieve the
+same token again. Acknowledging the token retires the provider and leaves a
+receipt for a retried acknowledgment. Cancellation closes nested providers and
+revokes unacknowledged results. The browser sends the result to the requesting
+frame only while that frame is still current, preserving its rpcId. No
 provider `postMessage` can inject a result. The provider closes after completion,
 cancellation, expiry, disconnect, or parent-lease revocation. Undelivered tokens
 are removed. Rust saves the offered capability to a temporary owner. A Mongo
