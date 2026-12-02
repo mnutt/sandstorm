@@ -471,6 +471,23 @@ if(isTesting) {
           throw new Meteor.Error("ldap-quota-not-cached", "LDAP quota was not cached on the user.");
         }
 
+        const loseVerification = () => Meteor.users.updateAsync(credentialId, {
+          $unset: { "services.email": 1 },
+          $set: { "services.dev": { name: "Quota test" }, unverifiedEmail: "ldap-quota-test@example.com" },
+        });
+        let lookups = 0;
+        ldap.ldapCheck = async () => {
+          ++lookups;
+          await loseVerification();
+          return { searchResults: { quotaBytes: "999999" } };
+        };
+        for (let i = 0; i < 2; ++i) {
+          const fallback = await ldap.updateUserQuota(globalDb, updatedUser);
+          if (fallback.storage !== 123456 || (await Meteor.users.findOneAsync(userId)).cachedStorageQuota !== 123456) {
+            throw new Error("Losing verification must retain the cached LDAP quota.");
+          }
+        }
+        if (lookups !== 1) throw new Error("LDAP consulted an unverified primary address.");
         return true;
       } finally {
         await Meteor.users.removeAsync({ _id: { $in: [userId, credentialId] } });
