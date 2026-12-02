@@ -387,18 +387,7 @@ impl Session {
             .as_ref()
             .ok_or_else(crate::backend::unavailable)?;
         drop(backend.connect().await?);
-        let upgrade = repo.upgrade_installation(&self.token, id).await?;
-        // Include work from interrupted requests that already changed the package.
-        let pending = repo.pending_upgrades(Some((&upgrade.owner_id, id))).await?;
-        let results = futures::future::join_all(
-            pending
-                .iter()
-                .map(|job| crate::cleanup::shutdown_upgraded_grain(repo, backend, job)),
-        )
-        .await;
-        for result in results {
-            result?;
-        }
+        repo.upgrade_installation(&self.token, id).await?;
         Ok(())
     }
     pub async fn restart_grain(&self, id: &str) -> Result<(), Error> {

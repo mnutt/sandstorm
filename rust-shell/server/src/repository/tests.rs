@@ -5422,11 +5422,8 @@ async fn exercise_upgrades(repo: &Repository) {
             .unwrap(),
         5
     );
-    let mut upgraded = repo.upgrade_installation(&token, &id).await.unwrap();
-    upgraded.grain_ids.sort();
-    assert_eq!(upgraded.owner_id, "upgrade-test");
-    assert_eq!(upgraded.grain_ids, vec!["upgrade-equal", "upgrade-old"]);
-    for name in &upgraded.grain_ids {
+    assert_eq!(repo.upgrade_installation(&token, &id).await.unwrap(), 2);
+    for name in ["upgrade-equal", "upgrade-old"] {
         let grain = grains.find_one(doc! {"_id":name}).await.unwrap().unwrap();
         assert_eq!(grain.get_str("packageId").unwrap(), id);
         assert_eq!(grain.get_i32("appVersion").unwrap(), 2);
@@ -5460,12 +5457,7 @@ async fn exercise_upgrades(repo: &Repository) {
         .unwrap()
         .unwrap()
         .contains_key("shouldCleanup"));
-    assert!(repo
-        .upgrade_installation(&token, &id)
-        .await
-        .unwrap()
-        .grain_ids
-        .is_empty());
+    assert_eq!(repo.upgrade_installation(&token, &id).await.unwrap(), 0);
     actions
         .update_one(
             doc! {"_id":"upgrade-action"},
