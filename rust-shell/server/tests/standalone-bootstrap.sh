@@ -112,3 +112,35 @@ cmp --silent "$work/original" "$instance/var/mongo/passwd"
 check_https
 cmp --silent "$work/original-keyfile" "$instance/var/mongo/keyfile"
 echo 'Verified fresh Mongo setup, interrupted credential publication, and restart without node or mongosh.'
+
+# Keep the active bundle through either kind of incomplete local update.
+original_bundle=$(readlink "$instance/latest")
+candidate="$work/sandstorm-999999"
+mkdir -p "$candidate/bin" "$candidate/rust-shell/dist"
+touch "$candidate/rust-shell/dist/"{index,standalone}.html
+for missing in executable entrypoint; do
+  if [[ $missing == entrypoint ]]; then
+    touch "$candidate/bin/sandstorm-rust-shell"
+    chmod +x "$candidate/bin/sandstorm-rust-shell"
+    rm "$candidate/rust-shell/dist/index.html"
+  fi
+  tar -C "$work" -cJf "$work/incomplete.tar.xz" sandstorm-999999
+  if "$instance/sandstorm" update "$work/incomplete.tar.xz" >"$work/update.log" 2>&1; then exit 1; fi
+  grep -Fq 'Update lacks a required Rust shell component' "$work/update.log"
+  test "$(readlink "$instance/latest")" = "$original_bundle"
+done
+
+# Switch mode at the same crash boundary. Secondary startup must use the
+# staged password and serve authenticated requests against the existing DB.
+"$instance/sandstorm" stop
+mv "$instance/var/mongo/passwd" "$instance/var/mongo/passwd.pending"
+for tool in node mongosh; do mv "$instance/latest/bin/$tool.disabled" "$instance/latest/bin/$tool"; done
+mv "$work/meteor-programs" "$instance/latest/programs"
+extra_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+sed -i 's/^RUST_SHELL_ONLY=yes$/RUST_SHELL_ONLY=no/' "$instance/sandstorm.conf"
+echo "RUST_SHELL_PORT=$extra_port" >> "$instance/sandstorm.conf"
+https=$extra_port
+start
+cmp --silent "$work/original" "$instance/var/mongo/passwd"
+test ! -e "$instance/var/mongo/passwd.pending"
+echo 'Verified incomplete update rejection and interrupted credential publication across mode switch.'

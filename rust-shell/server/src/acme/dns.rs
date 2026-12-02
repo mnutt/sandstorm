@@ -15,33 +15,80 @@ pub(super) enum Dns {
 }
 
 impl Dns {
-    pub(super) async fn load(repo: &Repository, base: &str) -> capnp::Result<Self> {
+    pub(super) async fn configuration(
+        repo: &Repository,
+        base: &str,
+    ) -> capnp::Result<mongodb::bson::Document> {
+        use mongodb::bson::{doc, serialize_to_document};
         if let Ok(domain) = std::env::var("RUST_SHELL_SANDCATS_DOMAIN") {
-            return ManagedDns::load(base, &domain)
-                .map(Self::Managed)
-                .map_err(|_| failed("Could not load managed DNS credentials"));
+            return Ok(
+                doc! {"base":base, "domain":domain, "backend":std::env::var("SANDCATS_BACKEND").unwrap_or_default()},
+            );
         }
         let (name, options) = repo
             .acme_challenge()
             .await
             .map_err(|_| failed("Could not read DNS challenge configuration"))?
             .ok_or_else(|| failed("Configure a DNS challenge provider before renewing"))?;
-        let adapter = configured_provider(name, options).await?;
-        let resolver = tokio::task::spawn_blocking(|| {
-            let mut builder = TokioResolver::builder_tokio()?;
-            builder.options_mut().cache_size = 0; // Check the newly published value on each poll.
-            builder.build()
-        })
-        .await
-        .map_err(|_| failed("Could not initialize the system DNS resolver"))?
-        .map_err(|_| failed("Could not initialize the system DNS resolver"))?;
+        Ok(
+            doc! {"name":name,"options":serialize_to_document(&options).map_err(|_| failed("Invalid DNS provider options"))?},
+        )
+    }
+
+    pub(super) async fn load(config: &mongodb::bson::Document) -> capnp::Result<Self> {
+        let invalid = || failed("Invalid stored DNS configuration");
+        if let Ok(domain) = config.get_str("domain") {
+            return ManagedDns::load(
+                config.get_str("base").map_err(|_| invalid())?,
+                domain,
+                config.get_str("backend").map_err(|_| invalid())?,
+            )
+            .map(Self::Managed)
+            .map_err(|_| failed("Could not load managed DNS credentials"));
+        }
+        let name = config.get_str("name").map_err(|_| invalid())?;
+        let options = serde_json::to_value(config.get_document("options").map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
+        let adapter = configured_provider(name.to_owned(), options).await?;
         Ok(Self::External(Box::new(External {
             adapter,
-            resolver,
+            resolver: resolver().await?,
             zones: HashMap::new(),
         })))
     }
 
+    // Resolve once before recording the obligation. Recovery must address the original zone.
+    pub(super) async fn zone(&mut self, host: &str) -> capnp::Result<String> {
+        match self {
+            Self::External(dns) => dns.zone(&format!("_acme-challenge.{host}.")).await,
+            Self::Managed(_) => Ok(String::new()),
+        }
+    }
+
+    pub(super) fn restore_zone(&mut self, host: &str, zone: &str) {
+        if let Self::External(dns) = self {
+            dns.zones
+                .insert(format!("_acme-challenge.{host}."), zone.to_owned());
+        }
+    }
+
+    pub(super) async fn retry_removal(&mut self, host: &str, value: &str) -> capnp::Result<()> {
+        // These providers can only clear the whole slot. A delayed cleanup must
+        // not clear a replacement that is already visible to DNS.
+        let single_slot = match self {
+            Self::Managed(dns) => dns.is_legacy(),
+            Self::External(dns) => matches!(dns.adapter, Adapter::Http(HttpDns::Duck { .. })),
+        };
+        if single_slot {
+            let owner = format!("_acme-challenge.{host}.");
+            match resolver().await?.txt_lookup(owner).await {
+                Ok(answer) if answer.answers().iter().any(|r| matches!(&r.data, RData::TXT(txt) if txt.txt_data.concat() != value.as_bytes())) => return Ok(()),
+                Err(e) if !e.is_no_records_found() => return Err(failed("Could not check the current DNS challenge")),
+                _ => (),
+            }
+        }
+        self.challenge(host, value, true).await
+    }
     pub(super) async fn challenge(
         &mut self,
         host: &str,
@@ -49,10 +96,20 @@ impl Dns {
         remove: bool,
     ) -> capnp::Result<()> {
         match self {
-            Self::Managed(dns) => dns
-                .challenge(host, value, remove)
-                .await
-                .map_err(|_| failed("Managed DNS update failed")),
+            Self::Managed(dns) => {
+                dns.challenge(host, value, remove)
+                    .await
+                    .map_err(|_| failed("Managed DNS update failed"))?;
+                if !remove && dns.is_legacy() {
+                    wait_visible(
+                        &resolver().await?,
+                        &format!("_acme-challenge.{host}."),
+                        value,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
             Self::External(dns) => dns.challenge(host, value, remove).await,
         }
     }
@@ -70,14 +127,9 @@ pub(super) enum Adapter {
 }
 
 impl External {
-    async fn challenge(&mut self, host: &str, value: &str, remove: bool) -> capnp::Result<()> {
-        let owner = format!("_acme-challenge.{host}.");
-        if !self.zones.contains_key(&owner) {
-            // A failed zone lookup cannot have written anything. Never guess a cleanup target.
-            if remove {
-                return Ok(());
-            }
-            let zone = match self.resolver.soa_lookup(owner.clone()).await {
+    async fn zone(&mut self, owner: &str) -> capnp::Result<String> {
+        if !self.zones.contains_key(owner) {
+            let zone = match self.resolver.soa_lookup(owner.to_owned()).await {
                 Ok(answer) => answer
                     .answers()
                     .iter()
@@ -91,9 +143,13 @@ impl External {
             if zone.is_empty() || !(name == zone || name.ends_with(&format!(".{zone}"))) {
                 return Err(failed("DNS returned an unrelated challenge zone"));
             }
-            self.zones.insert(owner.clone(), zone);
+            self.zones.insert(owner.to_owned(), zone);
         }
-        let zone = &self.zones[&owner];
+        Ok(self.zones[owner].clone())
+    }
+    async fn challenge(&mut self, host: &str, value: &str, remove: bool) -> capnp::Result<()> {
+        let owner = format!("_acme-challenge.{host}.");
+        let zone = &self.zone(&owner).await?;
         let records = vec![DnsRecord::TXT(value.to_owned())];
         let ty = DnsRecordType::TXT;
         let change = async {
@@ -113,25 +169,41 @@ impl External {
             .await
             .map_err(|_| failed("DNS provider timed out"))??;
         if !remove {
-            tokio::time::timeout(Duration::from_secs(300), async {
-                loop {
-                    if let Ok(answer) = self.resolver.txt_lookup(&owner).await {
-                        let visible = answer.answers().iter().any(|r| match &r.data {
-                            RData::TXT(txt) => txt.txt_data.concat() == value.as_bytes(),
-                            _ => false,
-                        });
-                        if visible {
-                            break;
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            })
-            .await
-            .map_err(|_| failed("Timed out waiting for the DNS challenge to propagate"))?;
+            wait_visible(&self.resolver, &owner, value).await?;
         }
         Ok(())
     }
+}
+
+async fn resolver() -> capnp::Result<TokioResolver> {
+    tokio::task::spawn_blocking(|| {
+        let mut builder = TokioResolver::builder_tokio()?;
+        builder.options_mut().cache_size = 0;
+        builder.build()
+    })
+    .await
+    .map_err(|_| failed("DNS resolver task failed"))?
+    .map_err(|_| failed("Could not initialize DNS resolver"))
+}
+
+async fn wait_visible(resolver: &TokioResolver, owner: &str, value: &str) -> capnp::Result<()> {
+    tokio::time::timeout(Duration::from_secs(300), async {
+        loop {
+            if let Ok(answer) = resolver.txt_lookup(owner).await {
+                let visible = answer.answers().iter().any(|r| match &r.data {
+                    RData::TXT(txt) => txt.txt_data.concat() == value.as_bytes(),
+                    _ => false,
+                });
+                if visible {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    })
+    .await
+    .map_err(|_| failed("Timed out waiting for the DNS challenge to propagate"))?;
+    Ok(())
 }
 
 // Certificate files and the system trust store may be on a slow filesystem.
@@ -375,6 +447,7 @@ mod tests {
         .unwrap();
         let observed = txt.clone();
         let dns = tokio::spawn(async move {
+            let mut first_txt = true;
             let mut buf = [0; 4096];
             loop {
                 let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
@@ -397,7 +470,11 @@ mod tests {
                     res.add_authority(Record::from_rdata(zone, 1, RData::SOA(soa)));
                 } else {
                     assert_eq!(q.query_type(), RecordType::TXT);
-                    let value = observed.lock().unwrap().clone().unwrap();
+                    let value = if std::mem::take(&mut first_txt) {
+                        "previous-value".to_owned()
+                    } else {
+                        observed.lock().unwrap().clone().unwrap()
+                    };
                     res.add_answer(Record::from_rdata(
                         q.name().clone(),
                         1,
@@ -416,7 +493,7 @@ mod tests {
             resolver,
             zones: HashMap::new(),
         };
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             external
                 .challenge("site.example.test", "fixture-value", false)
                 .await

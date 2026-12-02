@@ -71,7 +71,13 @@ fn names(base: &str, wildcard: &str) -> capnp::Result<Vec<String>> {
     Ok(names)
 }
 
-async fn authorize(order: &mut Order, dns: &mut Dns, names: &[String]) -> capnp::Result<()> {
+async fn authorize(
+    repo: &Repository,
+    provider: &Document,
+    order: &mut Order,
+    dns: &mut Dns,
+    names: &[String],
+) -> capnp::Result<()> {
     // Challenge handles borrow their authorization until they are dropped. Re-open the
     // cached authorization by URL for polling after notifying the CA.
     loop {
@@ -96,6 +102,10 @@ async fn authorize(order: &mut Order, dns: &mut Dns, names: &[String]) -> capnp:
             };
             let host = host.clone();
             let value = challenge.key_authorization().dns_value();
+            let zone = dns.zone(&host).await?;
+            repo.record_dns_cleanup(provider, &zone, &host, &value)
+                .await
+                .map_err(|_| failed("Could not reserve DNS challenge cleanup"))?;
             let result = async {
                 dns.challenge(&host, &value, false)
                     .await
@@ -121,7 +131,11 @@ async fn authorize(order: &mut Order, dns: &mut Dns, names: &[String]) -> capnp:
         };
         // A provider may apply the write even if its reply was lost.
         if dns.challenge(&host, &value, true).await.is_err() {
-            eprintln!("Could not remove ACME DNS challenge for {host}");
+            eprintln!("DNS challenge cleanup is pending for {host}");
+        } else {
+            repo.finish_dns_cleanup(&host, &value)
+                .await
+                .map_err(|_| failed("Could not acknowledge DNS cleanup"))?;
         }
         result?;
     }
@@ -169,15 +183,22 @@ fn validate(chain: &str, key: &str, names: &[String]) -> capnp::Result<()> {
         .collect::<Result<_, _>>()
         .map_err(|_| invalid())?;
     let leaf = certs.first().ok_or_else(invalid)?;
-    for cert in &certs[1..] {
-        let (remaining, _) = X509Certificate::from_der(cert).map_err(|_| invalid())?;
-        if !remaining.is_empty() {
-            return Err(invalid());
-        }
-    }
     let (remaining, parsed) = X509Certificate::from_der(leaf).map_err(|_| invalid())?;
     if !remaining.is_empty() {
         return Err(invalid());
+    }
+    let mut child = parsed.clone();
+    for der in certs.iter().skip(1) {
+        let (remaining, issuer) = X509Certificate::from_der(der).map_err(|_| invalid())?;
+        if !remaining.is_empty()
+            || !issuer.validity().is_valid()
+            || !issuer.is_ca()
+            || child.issuer() != issuer.subject()
+            || child.verify_signature(Some(issuer.public_key())).is_err()
+        {
+            return Err(invalid());
+        }
+        child = issuer;
     }
     let san = parsed
         .subject_alternative_name()
@@ -199,6 +220,25 @@ fn validate(chain: &str, key: &str, names: &[String]) -> capnp::Result<()> {
     Ok(())
 }
 
+async fn recover_dns(repo: &Repository) -> capnp::Result<()> {
+    let invalid = || failed("Invalid DNS cleanup record");
+    if let Some(job) = repo
+        .pending_dns_cleanup()
+        .await
+        .map_err(|_| failed("Could not read DNS cleanup record"))?
+    {
+        let host = job.get_str("host").map_err(|_| invalid())?;
+        let value = job.get_str("txt").map_err(|_| invalid())?;
+        let mut dns = Dns::load(job.get_document("provider").map_err(|_| invalid())?).await?;
+        dns.restore_zone(host, job.get_str("zone").map_err(|_| invalid())?);
+        dns.retry_removal(host, value).await?;
+        repo.finish_dns_cleanup(host, value)
+            .await
+            .map_err(|_| failed("Could not acknowledge DNS cleanup"))?;
+    }
+    Ok(())
+}
+
 pub(super) async fn renew(repo: Arc<Repository>, expected: Option<&str>) -> capnp::Result<()> {
     let _lock = RENEWAL
         .try_lock()
@@ -213,7 +253,11 @@ pub(super) async fn renew(repo: Arc<Repository>, expected: Option<&str>) -> capn
     repo.tls_status(doc! {"value.currentlyRenewing":true})
         .await
         .map_err(|_| failed("Could not set TLS renewal status"))?;
-    let result = issue(&repo, &old).await;
+    let result = async {
+        recover_dns(&repo).await?;
+        issue(&repo, &old).await
+    }
+    .await;
     let cleared = repo
         .tls_status(doc! {"value.currentlyRenewing":false})
         .await;
@@ -249,12 +293,12 @@ fn configured_names() -> capnp::Result<(String, Vec<String>)> {
 
 pub(super) async fn install(repo: &Repository, chain: &str, key: &str) -> capnp::Result<()> {
     let old = repo
-        .tls_keys("")
+        .certificate_record()
         .await
         .map_err(|_| failed("Could not read existing TLS certificate"))?;
     let (_, names) = configured_names()?;
     validate(chain, key, &names)?;
-    repo.publish_certificate(&old, key, chain)
+    repo.install_certificate(old, key, chain)
         .await
         .map_err(|_| failed("Could not replace the current TLS certificate"))
 }
@@ -290,14 +334,15 @@ async fn issue(repo: &Repository, old: &crate::repository::TlsKeys) -> capnp::Re
         .ok_or_else(|| failed("Configure an ACME account before renewing"))?;
     let (base, configured) = configured_names()?;
     let names = renewal_names(configured, &old.cert_chain)?;
-    let mut dns = Dns::load(repo, &base).await?;
+    let provider = Dns::configuration(repo, &base).await?;
+    let mut dns = Dns::load(&provider).await?;
     let ids: Vec<_> = names.iter().cloned().map(Identifier::Dns).collect();
     let mut order = account(saved)
         .await?
         .new_order(&NewOrder::new(&ids))
         .await
         .map_err(|_| failed("Could not create ACME certificate order"))?;
-    authorize(&mut order, &mut dns, &names).await?;
+    authorize(repo, &provider, &mut order, &mut dns, &names).await?;
     let subjects = names.clone();
     let (csr, key) = tokio::task::spawn_blocking(move || csr(subjects))
         .await
@@ -316,7 +361,7 @@ async fn issue(repo: &Repository, old: &crate::repository::TlsKeys) -> capnp::Re
         .map_err(|_| failed("Could not replace the current TLS certificate"))
 }
 
-fn renewal_time(chain: &str) -> capnp::Result<(DateTime, DateTime)> {
+pub(crate) fn renewal_time(chain: &str) -> capnp::Result<(DateTime, DateTime)> {
     let invalid = || failed("Could not read TLS certificate validity");
     let leaf = CertificateDer::from_pem_slice(chain.as_bytes()).map_err(|_| invalid())?;
     let (_, cert) = X509Certificate::from_der(&leaf).map_err(|_| invalid())?;
@@ -330,6 +375,18 @@ fn renewal_time(chain: &str) -> capnp::Result<(DateTime, DateTime)> {
 
 pub(crate) async fn schedule(repo: Arc<Repository>) {
     const RETRY: Duration = Duration::from_secs(6 * 3600);
+    let cleanup_repo = repo.clone();
+    tokio::task::spawn_local(async move {
+        loop {
+            {
+                let _lock = RENEWAL.lock().await;
+                if recover_dns(&cleanup_repo).await.is_err() {
+                    eprintln!("Could not finish pending DNS challenge cleanup; will retry");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    });
     // Recover the status left by an interrupted process without racing a manual renewal.
     {
         let _lock = RENEWAL.lock().await;
@@ -366,7 +423,13 @@ pub(crate) async fn schedule(repo: Arc<Repository>) {
                     RETRY
                 }
             }
-            Err(_) if keys.cert_chain.is_empty() => Duration::from_secs(7 * 86400),
+            Err(_) if keys.cert_chain.is_empty() => {
+                if repo.clear_certificate_dates().await.is_err() {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::from_secs(7 * 86400)
+                }
+            }
             Err(_) => {
                 eprintln!("Could not read TLS certificate validity");
                 RETRY
@@ -385,6 +448,32 @@ pub(crate) async fn schedule(repo: Arc<Repository>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn validates_supplied_certificate_issuers() {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let ca = || {
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let key = KeyPair::generate().unwrap();
+            (
+                params.self_signed(&key).unwrap().pem(),
+                Issuer::new(params, key),
+            )
+        };
+        let (root, issuer) = ca();
+        let names = vec!["private.test".to_string()];
+        let key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(names.clone())
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap()
+            .pem();
+        let key = key.serialize_pem();
+        validate(&format!("{leaf}{root}"), &key, &names).unwrap();
+        assert!(validate(&format!("{leaf}{}", ca().0), &key, &names).is_err());
+        assert!(validate(&format!("{root}{leaf}"), &key, &names).is_err());
+    }
+
     #[test]
     fn renewal_preserves_additional_dns_names_from_the_installed_leaf() {
         let installed = rcgen::generate_simple_self_signed(vec![

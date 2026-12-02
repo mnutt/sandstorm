@@ -11,7 +11,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use instant_acme::{Account, BodyWrapper, BytesResponse, HttpClient, NewAccount};
 use mongodb::bson::doc;
 use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePrivateKey, SecretKey};
-pub(crate) use renewal::schedule;
+pub(crate) use renewal::{renewal_time, schedule};
 use std::{future::Future, pin::Pin, rc::Rc, sync::Arc, time::Duration};
 
 pub(crate) struct Cli(pub Arc<Repository>);

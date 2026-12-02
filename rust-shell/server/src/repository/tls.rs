@@ -9,6 +9,37 @@ pub struct TlsKeys {
     pub cert_chain: String,
 }
 impl Repository {
+    pub(crate) async fn pending_dns_cleanup(
+        &self,
+    ) -> Result<Option<mongodb::bson::Document>, Error> {
+        self.find("rustShellAcmeCleanup", doc! {"_id":"pending"})
+            .await
+    }
+    pub(crate) async fn record_dns_cleanup(
+        &self,
+        provider: &mongodb::bson::Document,
+        zone: &str,
+        host: &str,
+        value: &str,
+    ) -> Result<(), Error> {
+        self.db
+            .collection("rustShellAcmeCleanup")
+            .insert_one(
+                doc! {"_id":"pending","provider":provider,"zone":zone,"host":host,"txt":value},
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(())
+    }
+    pub(crate) async fn finish_dns_cleanup(&self, host: &str, value: &str) -> Result<(), Error> {
+        self.db
+            .collection::<mongodb::bson::Document>("rustShellAcmeCleanup")
+            .delete_one(doc! {"_id":"pending","host":host,"txt":value})
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(())
+    }
+
     pub(crate) async fn store_acme_challenge(
         &self,
         name: &str,
@@ -70,6 +101,47 @@ impl Repository {
             .transpose()
     }
 
+    pub(crate) async fn certificate_record(
+        &self,
+    ) -> Result<Option<mongodb::bson::Document>, Error> {
+        self.find("settings", doc! {"_id":"tlsKeys"}).await
+    }
+
+    pub(crate) async fn install_certificate(
+        &self,
+        old: Option<mongodb::bson::Document>,
+        key: &str,
+        chain: &str,
+    ) -> Result<(), Error> {
+        let settings = self.db.collection::<mongodb::bson::Document>("settings");
+        let value = doc! {"key":key, "certChain":chain};
+        match old {
+            None => {
+                settings
+                    .insert_one(doc! {"_id":"tlsKeys","value":value})
+                    .await
+                    .map_err(|_| unavailable())?;
+            }
+            Some(row) => {
+                let expected = match row.get("value") {
+                    Some(value) => doc! {"$exists":true, "$eq":value.clone()},
+                    None => doc! {"$exists":false},
+                };
+                let changed = settings
+                    .update_one(
+                        doc! {"_id":"tlsKeys","value":expected},
+                        doc! {"$set":{"value":value}},
+                    )
+                    .await
+                    .map_err(|_| unavailable())?;
+                if changed.matched_count != 1 {
+                    return Err(unavailable());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn publish_certificate(
         &self,
         old: &TlsKeys,
@@ -95,6 +167,18 @@ impl Repository {
                 return Err(unavailable());
             }
         }
+        Ok(())
+    }
+
+    pub(crate) async fn clear_certificate_dates(&self) -> Result<(), Error> {
+        self.db
+            .collection::<mongodb::bson::Document>("settings")
+            .update_one(
+                doc! {"_id":"tlsStatus"},
+                doc! {"$unset":{"value.expires":"","value.renewAt":""}},
+            )
+            .await
+            .map_err(|_| unavailable())?;
         Ok(())
     }
 
@@ -184,6 +268,33 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires bundled mongod7"]
+    async fn dns_cleanup_retains_original_provider_and_fences_acknowledgment() {
+        let (_directory, _db, repo) = super::super::test_replica::fixture().await;
+        let original = doc! {"name":"cloudflare","options":{"token":"fixture"}};
+        repo.record_dns_cleanup(&original, "example.test", "one.example.test", "first")
+            .await
+            .unwrap();
+        repo.store_acme_challenge("duckdns", &serde_json::json!({"token":"new"}))
+            .await
+            .unwrap();
+        assert!(repo
+            .record_dns_cleanup(&original, "example.test", "two.example.test", "second")
+            .await
+            .is_err());
+        repo.finish_dns_cleanup("one.example.test", "other")
+            .await
+            .unwrap();
+        let job = repo.pending_dns_cleanup().await.unwrap().unwrap();
+        assert_eq!(job.get_document("provider").unwrap(), &original);
+        assert_eq!(job.get_str("zone").unwrap(), "example.test");
+        repo.finish_dns_cleanup("one.example.test", "first")
+            .await
+            .unwrap();
+        assert!(repo.pending_dns_cleanup().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
     async fn malformed_tls_revision_preserves_the_live_gateway_rpc_watch() {
         let (directory, _db, repo) = super::super::test_replica::fixture().await;
         let settings = repo.db.collection::<Document>("settings");
@@ -207,7 +318,7 @@ mod tests {
             .run_until(async {
                 tokio::task::spawn_local(crate::tls::serve(
                     listener,
-                    repo,
+                    repo.clone(),
                     crate::backend::Backend::new(directory.path().join("unused")),
                 ));
                 let (read, write) = tokio::net::UnixStream::connect(path)
@@ -267,13 +378,14 @@ mod tests {
                         .unwrap(),
                     gateway_router::foreign_hostname_info::Standalone(())
                 ));
-                settings
-                    .update_one(
-                        doc! {"_id":"tlsKeys"},
-                        doc! {"$set":{"value.key":"repaired"}},
-                    )
+                let damaged = repo.certificate_record().await.unwrap();
+                repo.install_certificate(damaged.clone(), "repaired", "replacement")
                     .await
                     .unwrap();
+                assert!(repo
+                    .install_certificate(damaged, "stale", "other")
+                    .await
+                    .is_err());
                 let repaired = tokio::time::timeout(Duration::from_secs(5), pending)
                     .await
                     .unwrap()

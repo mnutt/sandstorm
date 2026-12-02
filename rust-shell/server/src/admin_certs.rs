@@ -22,6 +22,13 @@ pub(crate) struct Status {
     pub provider: String,
 }
 
+pub(crate) fn managed_domain() -> Option<String> {
+    std::env::var("RUST_SHELL_MANAGED_DOMAIN")
+        .or_else(|_| std::env::var("RUST_SHELL_SANDCATS_DOMAIN"))
+        .ok()
+        .filter(|d| !d.is_empty())
+}
+
 fn invalid(message: &str) -> Error {
     (StatusCode::BAD_REQUEST, message.into())
 }
@@ -83,6 +90,25 @@ async fn terms_url(directory: &str) -> Result<String, Error> {
     directory_terms(&bytes)
 }
 
+struct CertificateCli {
+    client: shell_cli::Client,
+    connection: Option<capnp_rpc::RpcSystem<capnp_rpc::rpc_twoparty_capnp::Side>>,
+}
+impl CertificateCli {
+    async fn call<T>(
+        self,
+        response: impl std::future::Future<Output = capnp::Result<T>>,
+    ) -> capnp::Result<T> {
+        match self.connection {
+            Some(rpc) => tokio::select! {
+                result = response => result,
+                _ = rpc => Err(capnp::Error::disconnected("Primary certificate service disconnected".into())),
+            },
+            None => response.await,
+        }
+    }
+}
+
 impl Service {
     fn repo(&self) -> Result<&Arc<Repository>, Error> {
         self.0.repository.as_ref().ok_or_else(|| {
@@ -92,10 +118,36 @@ impl Service {
             )
         })
     }
-    async fn cli(&self) -> Result<shell_cli::Client, Error> {
+    async fn cli(&self) -> Result<CertificateCli, Error> {
         let repo = self.repo()?;
         repo.authorize_certificate_job(&self.0.token).await?;
-        Ok(capnp_rpc::new_client(crate::acme::Cli(repo.clone())))
+        if let Some(path) = std::env::var_os("RUST_SHELL_PRIMARY_CLI") {
+            use capnp_rpc::{rpc_twoparty_capnp::Side, twoparty, RpcSystem};
+            use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+            let stream = tokio::net::UnixStream::connect(path).await.map_err(|_| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Primary certificate service is unavailable.".into(),
+                )
+            })?;
+            let (reader, writer) = stream.into_split();
+            let network = twoparty::VatNetwork::new(
+                reader.compat(),
+                writer.compat_write(),
+                Side::Client,
+                crate::transport::options(),
+            );
+            let mut rpc = RpcSystem::new(Box::new(network), None);
+            let client = rpc.bootstrap(Side::Server);
+            return Ok(CertificateCli {
+                client,
+                connection: Some(rpc),
+            });
+        }
+        Ok(CertificateCli {
+            client: capnp_rpc::new_client(crate::acme::Cli(repo.clone())),
+            connection: None,
+        })
     }
     async fn forget(&self, account: bool) -> Result<(), Error> {
         Ok(self
@@ -134,7 +186,7 @@ impl rpc::Server for Service {
                 v.set_directory(status.directory);
                 v.set_email(status.email);
                 v.set_provider(status.provider);
-                if let Ok(domain) = std::env::var("RUST_SHELL_SANDCATS_DOMAIN") {
+                if let Some(domain) = managed_domain() {
                     v.set_managed_domain(domain);
                 }
                 Ok(())
@@ -174,12 +226,13 @@ impl rpc::Server for Service {
         let directory = p.get_directory()?.to_str()?;
         let email = p.get_email()?.to_str()?;
         let res = async {
-            let mut req = self.cli().await?.create_acme_account_request();
+            let cli = self.cli().await?;
+            let mut req = cli.client.create_acme_account_request();
             let mut args = req.get();
             args.set_directory(directory);
             args.set_email(email);
             args.set_agree_to_terms(p.get_agree_to_terms());
-            req.send().promise.await.map_err(|_| (
+            cli.call(req.send().promise).await.map_err(|_| (
                 StatusCode::FAILED_DEPENDENCY,
                 "ACME registration failed. Check the directory, contact address and terms agreement.".into(),
             ))?;
@@ -206,13 +259,13 @@ impl rpc::Server for Service {
         let options = p.get_options()?.to_str()?;
         let res = async {
             let cli = self.cli().await?;
-            if std::env::var("RUST_SHELL_SANDCATS_DOMAIN").is_ok() {
+            if managed_domain().is_some() {
                 return Err(invalid("DNS is managed by Sandcats."));
             }
-            let mut req = cli.set_acme_challenge_request();
+            let mut req = cli.client.set_acme_challenge_request();
             req.get().set_module(provider);
             req.get().set_options(options);
-            req.send().promise.await.map_err(|_| {
+            cli.call(req.send().promise).await.map_err(|_| {
                 invalid("Could not configure the DNS provider. Check the provider and its JSON options.")
             })?;
             Ok(())
@@ -237,7 +290,10 @@ impl rpc::Server for Service {
         let chain = p.get_chain()?.to_str()?;
         let key = p.get_key()?.to_str()?;
         let res = async {
-            let mut req = self.cli().await?.install_certificate_request();
+            let repo = self.repo()?;
+            repo.authorize_certificate_job(&self.0.token).await?;
+            let cli: shell_cli::Client = capnp_rpc::new_client(crate::acme::Cli(repo.clone()));
+            let mut req = cli.install_certificate_request();
             req.get().set_chain(chain);
             req.get().set_key(key);
             req.send().promise.await.map_err(|_| {
@@ -254,8 +310,9 @@ impl rpc::Server for Service {
         mut results: rpc::RenewResults,
     ) -> capnp::Result<()> {
         let res = async {
-            let req = self.cli().await?.renew_certificate_now_request();
-            req.send().promise.await.map_err(|_| (
+            let cli = self.cli().await?;
+            let req = cli.client.renew_certificate_now_request();
+            cli.call(req.send().promise).await.map_err(|_| (
                 StatusCode::FAILED_DEPENDENCY,
                 "Could not renew the certificate. Check renewal status, the ACME account and DNS provider.".into(),
             ))?;
