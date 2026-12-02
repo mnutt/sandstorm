@@ -355,7 +355,7 @@ pub(crate) async fn serve_local(
     let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
-            stream = listener.accept() => {
+            stream = crate::transport::accept_with_retry(|| listener.accept()) => {
                 let (stream, _) = stream?;
                 let client = bootstrap();
                 let (read, write) = stream.into_split();
