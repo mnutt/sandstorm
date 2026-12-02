@@ -1,6 +1,6 @@
 import { EJSON } from "meteor/ejson";
 import crypto from "crypto";
-import Url from "url";
+import { canonicalLoginOrigin } from "/imports/server/login-origin.mjs";
 
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
@@ -201,7 +201,7 @@ const sendTokenEmail = async function (db, email, token, options, accountId, pow
   let subject;
   let text;
 
-  const rootHostname = Url.parse(options.rootUrl).hostname;
+  const rootHostname = new URL(options.rootUrl).hostname;
 
   if (!options.linking) {
     subject = "Log in to " + rootHostname;
@@ -231,7 +231,7 @@ const sendTokenEmail = async function (db, email, token, options, accountId, pow
   await tokenEmailSender(sendOptions);
 };
 
-const parsedRootUrl = Url.parse(process.env.ROOT_URL);
+
 ///
 /// CREATING USERS
 ///
@@ -245,15 +245,10 @@ export const createAndEmailTokenForUser = async function (db, email, options, ac
     rootUrl: String,
   });
 
-  const parsedUrl = Url.parse(options.rootUrl);
-  const standaloneHost = await db.collections.standaloneDomains.findOneAsync({ _id: parsedUrl.hostname });
-  if ((parsedUrl.hostname !== parsedRootUrl.hostname ||
-       parsedUrl.protocol !== parsedRootUrl.protocol) &&
-      !standaloneHost) {
-    // Ignore port and only check hostname/protocol since IE will differ from other browsers and
-    // sometimes include port 80/443 and sometimes won't
-    throw new Meteor.Error(400, "rootUrl is not valid");
-  }
+  const rootUrl = await canonicalLoginOrigin(options.rootUrl, process.env.ROOT_URL,
+      db.collections.standaloneDomains, true);
+  if (!rootUrl) throw new Meteor.Error(400, "rootUrl is not valid");
+  options = { ...options, rootUrl };
 
   const atIndex = email.indexOf("@");
   if (atIndex === -1) {
