@@ -17,6 +17,60 @@ fn grant(code: &str, account: &str, login: &str, expiry: DateTime) -> Document {
 
 #[tokio::test]
 #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn native_login_and_handoff_use_the_original_ninety_day_deadline() {
+    let (_dir, _process, repo) = fixture().await;
+    let first = repo
+        .login_with_dev_account("Bob", true, None)
+        .await
+        .unwrap();
+    let account = repo.authorize(&first.token).await.unwrap();
+    let ninety_days = 90_i64 * 24 * 60 * 60 * 1000;
+    assert_eq!(
+        account.expires,
+        account.login_issued_at.timestamp_millis() + ninety_days
+    );
+
+    // Confirm a handoff from a Meteor login that is already one day old.
+    let issued = DateTime::from_millis(DateTime::now().timestamp_millis() - 86_400_000);
+    repo.db
+        .collection::<Document>("users")
+        .update_one(
+            doc! {"_id":&account.account_id},
+            doc! {"$push":{"services.resume.loginTokens":resume("meteor", issued)}},
+        )
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("rustShellLoginGrants")
+        .insert_one(grant(
+            "handoff",
+            &account.account_id,
+            "meteor",
+            DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000),
+        ))
+        .await
+        .unwrap();
+    let linked = repo
+        .exchange_login_grant("handoff", "confirmed", None)
+        .await
+        .unwrap();
+    let expected = issued.timestamp_millis() + ninety_days;
+    assert_eq!(repo.authorize(&linked).await.unwrap().expires, expected);
+    let row = repo
+        .db
+        .collection::<Document>("rustShellLinkedSessions")
+        .find_one(doc! {"_id":hash(&linked)})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.get_datetime("expiresAt").unwrap().timestamp_millis(),
+        expected
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
 async fn logout_other_sessions_rotates_only_the_surviving_login() {
     let (_dir, _process, repo) = fixture().await;
     let users = repo.db.collection::<Document>("users");

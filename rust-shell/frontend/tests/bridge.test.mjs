@@ -54,7 +54,10 @@ test('bridge authority: one-use handoff, account scoping, expiry and logout', as
   accounts.get('alice').hash = 'new-login';
   await assert.rejects(bridge.handle('snapshot', { token: revoked.token }), { status: 401 });
   const expired = await signIn();
+  assert.equal(expired.expires, accounts.get('alice').expires);
   now += 12 * 60 * 60 * 1000;
+  await bridge.handle('session', { token: expired.token });
+  now = expired.expires;
   await assert.rejects(bridge.handle('session', { token: expired.token }), { status: 401 });
 });
 

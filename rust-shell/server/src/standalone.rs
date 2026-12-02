@@ -1,4 +1,5 @@
 //! The custom origin gets a grain viewer and one domain-bound shared capability.
+use crate::repository::LOGIN_LIFETIME_SECONDS;
 use crate::{repository::Repository, transport, AppState};
 use axum::{
     extract::{ws::WebSocketUpgrade, Extension, Request, State},
@@ -153,7 +154,6 @@ async fn upgrade(
         })
 }
 
-pub(crate) const COOKIE_AGE: u32 = 12 * 3600;
 const COOKIE: &str = "__Host-sandstorm-standalone";
 const FLOW: &str = "__Host-sandstorm-standalone-flow";
 fn flow_cookie(id: &str) -> String {
@@ -249,7 +249,7 @@ async fn start(
                 &nonce,
                 300,
             );
-            crate::auth::set_cookie(&mut r, COOKIE, &browser, COOKIE_AGE);
+            crate::auth::set_cookie(&mut r, COOKIE, &browser, LOGIN_LIFETIME_SECONDS);
             r
         }
         Err(e) => crate::auth::error(e.into()),
@@ -382,9 +382,9 @@ async fn complete(
                 axum::response::Redirect::to(&format!("{}{path}", domain.origin)).into_response();
             clear_attempt_cookies(&mut r, &headers, GRANT);
             if flow == FLOW {
-                crate::auth::set_cookie(&mut r, COOKIE, &browser, COOKIE_AGE);
+                crate::auth::set_cookie(&mut r, COOKIE, &browser, LOGIN_LIFETIME_SECONDS);
             }
-            crate::auth::set_cookie(&mut r, &grant_cookie(&id), &cookie, COOKIE_AGE);
+            crate::auth::set_cookie(&mut r, &grant_cookie(&id), &cookie, LOGIN_LIFETIME_SECONDS);
             crate::auth::set_cookie(&mut r, &flow, "", 0);
             r
         }
