@@ -135,7 +135,7 @@ impl Repository {
             PowerboxDelivery::SaveView(title) => {
                 let account = authority.account.as_ref().ok_or(Error::Unauthorized)?;
                 let (owner, view_id) = self
-                    .save_offered_view(&mut tx, &staged, &account.user, title)
+                    .save_offered_view(&mut tx, &staged, &account.user, title, true)
                     .await?;
                 (owner, doc! {"offer":{"uiView":{"tokenId":view_id}}})
             }
@@ -180,6 +180,7 @@ impl Repository {
         staged: &Document,
         user_doc: &Document,
         title: &str,
+        allow_new_grant: bool,
     ) -> Result<(Option<Document>, String), Error> {
         // A descriptor is supplied by the app. Only an actual persistent UiView
         // grant can be promoted to an account-owned entry in the grain list.
@@ -236,6 +237,12 @@ impl Repository {
             }) {
                 return Ok((None, string(&other, "_id")));
             }
+        }
+        // An equivalent recipient entry above needs no new grant.
+        if !allow_new_grant {
+            return Err(Error::Invalid(
+                "The grain’s permissions have changed. Choose the person again.",
+            ));
         }
         let owner = self.view_user_owner(tx, &grain, user_doc, title).await?;
         Ok((Some(owner), string(staged, "_id")))

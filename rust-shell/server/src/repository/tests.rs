@@ -7976,7 +7976,8 @@ async fn check_identity_choices(repo: &Repository, login: &str, lease: &str) {
         )
         .await
         .unwrap();
-    assert!(matches!(Box::pin(issue("1")).await, Err(Error::Invalid(_))));
+    let stale = Box::pin(issue("1")).await;
+    assert!(matches!(stale, Err(Error::Invalid("The grain’s permissions have changed. Choose the person again."))), "{stale:?}");
     grains
         .update_one(
             doc! {"_id":"owned"},
