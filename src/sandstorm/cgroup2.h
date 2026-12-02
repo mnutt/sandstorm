@@ -3,6 +3,7 @@
 
 #include <sys/types.h>  // For pid_t
 #include <kj/io.h>
+#include <kj/timer.h>
 
 namespace sandstorm {
 class Cgroup {
@@ -20,10 +21,14 @@ class Cgroup {
         FreezeHandle(FreezeHandle&&) noexcept = default;
 
         ~FreezeHandle() noexcept(false);
+        kj::Promise<void> whenFrozen(kj::Timer& timer);
       private:
         kj::AutoCloseFd fd;
+        kj::AutoCloseFd events;
+        kj::String marker;
+        kj::UnwindDetector unwindDetector;
 
-        FreezeHandle(kj::AutoCloseFd&& fd);
+        FreezeHandle(kj::AutoCloseFd fd, kj::AutoCloseFd events, kj::String marker);
     };
 
     Cgroup() = delete;
@@ -48,16 +53,21 @@ class Cgroup {
     void addPid(pid_t pid);
     // Add the given process to the cgroup.
 
-    kj::Maybe<FreezeHandle> freeze();
+    kj::Maybe<FreezeHandle> freezeChild(kj::StringPtr grainId);
     // Freeze the cgroup, suspending all processes within it. The cgroup will
     // be unfrozen when the returned handle is dropped.
     //
     // This may return nullptr if the 'cgroup.freeze' file does not exist,
     // which can happen if the feature is not compiled into the running
     // kernel.
+
+    kj::Promise<void> recoverBackupFreezes(kj::Timer& timer);
+    // Called on the grains parent before a restarted backend serves requests.
+
   private:
     Cgroup(kj::AutoCloseFd&& dirfd);
     kj::AutoCloseFd dirfd;
+    bool freezeInventoryReady = true;
 };
 };
 
