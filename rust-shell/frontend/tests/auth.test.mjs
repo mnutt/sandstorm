@@ -28,6 +28,8 @@ test('authenticated shell browser workflows', { concurrency: 2 }, async t => {
 });
 
 const viteSmoke = 'Vite sign-in, private notifications, and reload';
+const notices = 'Notification page clamp and delayed fallback navigation';
+test(notices, {timeout:60000}, () => runWorkflow(notices));
 test(viteSmoke, { timeout: 60000 }, () => runWorkflow(viteSmoke));
 
 async function runWorkflow(name) {
@@ -107,6 +109,8 @@ async function runWorkflow(name) {
   const accountCalls = [];
   const oauthReady = {github:false,google:false,oidc:false,saml:false};
   const oauthUrl = provider => provider === 'saml' ? 'https://identity.example.test/saml?SAMLRequest=fixture' : provider === 'oidc' ? 'https://identity.example.test/authorize?state=fixture' : provider === 'google' ? 'https://accounts.google.com/o/oauth2/auth?state=fixture' : 'https://github.com/login/oauth/authorize?state=fixture';
+  let paginatedTotal = 101;
+  let heldRead;
   let paginated = false, laterTitle = 'Older notification';
   const bridgeOptions = {
     logoutDestination: async () => {
@@ -288,7 +292,7 @@ async function runWorkflow(name) {
     observe: async (_id, notify, pages, query) => { ++observationStarts; observers.set(notify, {pages, query}); return () => observers.delete(notify); },
     snapshot: async (id, pages = {}, query) => {
       if (query?.search === 'denied-test' || pages.notifications===99) throw Object.assign(new Error('List access denied.'),{status:403});
-      if (paginated) return {entries:[{key:'paged-'+(pages.notifications || 0),title:pages.notifications ? laterTitle : 'First page',body:'',href:'',unread:false,ongoing:false,timestamp:''}],total:101,notificationPage:pages.notifications || 0,grainPage:pages.grains || 0,hasUnread:true};
+      if (paginated) return {entries:(pages.notifications || 0)*100 >= paginatedTotal ? [] : [{key:'paged-'+(pages.notifications || 0),title:pages.notifications ? laterTitle : 'First page',body:'',href:'',unread:false,ongoing:false,timestamp:''}],total:paginatedTotal,notificationPage:pages.notifications || 0,grainPage:pages.grains || 0,hasUnread:true};
       const entries = [...rows.values()].filter((row) => row.user === id).map(({ user, ...entry }) => entry);
       const snapshot = { hasUnread:entries.some(entry=>entry.unread), accountPictureUrl:profiles[id].pictureUrl || '', profileVersion:profileVersion(id), entries, total: entries.length, grains: [{ key: `${id}-grain`, title: grainTitles[id] || `${users[id].name} grain`, ownerTitle: grainTitles[id] || (id === 'alice' ? 'Alice grain' : 'Owner title'),
         href: `${mainOrigin}/grain/${id}-grain`, appTitle: 'Text Editor', appId: 'test-app', owned: id === 'alice', lastUsed: new Date(0).toISOString() },
@@ -309,11 +313,11 @@ async function runWorkflow(name) {
       if (rows.get(key)?.user !== id) throw Object.assign(new Error('Not your notification'), { status: 403 });
       rows.delete(key); changed();
     },
-    markRead: async (id,key) => { for (const row of rows.values()) if (row.user === id && (key === undefined || row.key === key)) row.unread = false; changed(); },
+    markRead: async (id,key) => { if (key === "held-fallback" && heldRead) await heldRead(); for (const row of rows.values()) if (row.user === id && (key === undefined || row.key === key)) row.unread = false; changed(); },
   };
   let bridge = createRustShellBridge(bridgeOptions);
   try {
-    if (name === viteSmoke) {
+    if (name === viteSmoke || name === notices) {
       const root=fileURLToPath(new URL('..',import.meta.url));
       vite=await createViteServer({root,cacheDir:join(directory,'vite'),configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port:await availablePort(),fs:{allow:[root,join(directory,'vite')]}}});
       await vite.listen(); vitePort=vite.httpServer.address().port;
@@ -401,7 +405,7 @@ async function runWorkflow(name) {
       await page.goto(proxy.origin + '/login');
       await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
       await page.getByRole('heading', {name:/Alice notification/}).waitFor();
-      if (name !== viteSmoke) {
+      if (name !== viteSmoke && name !== notices) {
         await page.getByRole('link', {name:'Grains', exact:true}).click();
         await page.getByRole('link', {name:'Alice grain', exact:true}).waitFor();
       }
@@ -412,6 +416,7 @@ async function runWorkflow(name) {
       'Sign-in, account and apps': signInAccountAndApps,
       'Grain management': grainManagement,
       [viteSmoke]: verifyViteReload,
+      [notices]: verifyNotifications,
     };
     await workflows[name]();
     assert.deepEqual(errors, []);
@@ -428,6 +433,44 @@ async function runWorkflow(name) {
     for (const server of [main, grainServer, bridgeServer]) if (server) { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
     await proxy?.close();
     await rm(directory, { recursive: true, force: true });
+  }
+
+  async function verifyNotifications() {
+    paginated = true; changed();
+    const pager = page.getByRole('navigation',{name:'Notifications pages'});
+    await pager.getByRole('button',{name:'Next'}).click();
+    await expect(page.getByRole('heading',{name:laterTitle})).toBeVisible();
+    paginatedTotal = 100; changed();
+    await expect(page.getByRole('heading',{name:'First page'})).toBeVisible();
+    await expect(pager).toHaveCount(0);
+    paginated = false;
+    add('held-fallback','alice','Main shell target');
+    rows.get('held-fallback').href = mainOrigin + '/admin';
+    add('action','alice','Update reporting');
+    rows.get('action').nativeAction = 'stats'; changed();
+    await page.route(mainOrigin + '/admin', route => route.fulfill({body:'Main shell target'}));
+    const link = page.getByRole('link',{name:'Open in main shell ↗'});
+    async function startRead() {
+      let release, started;
+      const pending = new Promise(resolve => { release = resolve; });
+      const ready = new Promise(resolve => { started = resolve; });
+      heldRead = () => { started(); return pending; };
+      await link.click(); await ready;
+      return () => { heldRead = undefined; release(); };
+    }
+    let finish = await startRead();
+    await page.getByRole('button',{name:'Update reporting',exact:true}).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    finish();
+    await expect(page.locator('.notification-item').filter({has:link}).getByLabel('Unread',{exact:true})).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    finish = await startRead();
+    await page.getByRole('link',{name:'Grains',exact:true}).click();
+    finish();
+    await expect(page.getByRole('link',{name:'Alice grain',exact:true})).toBeVisible();
+    await page.getByRole('link',{name:'Notifications',exact:true}).click();
+    await link.click();
+    await page.waitForURL(mainOrigin + '/admin');
   }
 
   async function verifyViteReload() {

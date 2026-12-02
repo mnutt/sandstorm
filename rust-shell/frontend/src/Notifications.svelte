@@ -19,6 +19,19 @@
   let pending=$state(false);
   let queryError=$state('');
   let selected = $state<{key:string; title:string; trigger:HTMLElement}>();
+  let navigationAttempt = 0;
+  async function openFallback(event: MouseEvent, entry: Notification) {
+    const attempt = ++navigationAttempt;
+    const plain = isPlainNavigation(event);
+    if (plain) event.preventDefault();
+    const route = window.location.href;
+    const account = accountKey;
+    const connection = service.connection.signal;
+    const href = entry.href;
+    await service.readNotification(entry.id);
+    if (plain && attempt === navigationAttempt && !connection.aborted && account === accountKey &&
+        status === 'ready' && route === window.location.href) window.location.assign(href);
+  }
   const model=$derived({...base,entries:fixture?base.entries:entries,total:fixture?base.total:total,notificationPage:page,paging:pending});
   $effect(()=>{accountKey;page=0;});
   $effect(()=>{
@@ -27,15 +40,18 @@
     pending=status==='ready' && !fixture;
     if(status!=='ready' || fixture) return;
     let active=true;
-    const stop=service.watchNotifications(page,(value,count)=>{
+    const requestedPage = page;
+    const stop=service.watchNotifications(requestedPage,(value,count)=>{
       if (!active) return;
+      const lastPage = Math.max(0, Math.ceil(count / 100) - 1);
+      if (requestedPage > lastPage) { page = lastPage; return; }
       entries=value; total=count; pending=false;
     },error=>{
       if (!active) return;
       entries=[]; total=0; selected=undefined; pending=false;
       queryError=error instanceof Error ? error.message : 'Could not update notifications.';
     });
-    return ()=>{active=false;stop();};
+    return ()=>{active=false;++navigationAttempt;stop();};
   });
 </script>
   <Panel aria-labelledby="notifications-title">
@@ -68,9 +84,9 @@
           <li class="notification-item">
             <div class="copy">
               <h3 class="notification-title">
-                {#if destination}<a href={destination.path} aria-label={destination.label} title={entry.title} onclick={event => { void service.readNotification(entry.id); if (isPlainNavigation(event)) { event.preventDefault(); navigate(destination.path); } }} onauxclick={event => { if (event.button === 1) void service.readNotification(entry.id); }}>{entry.title}</a>
-                {:else if entry.nativeAction}<button class="title-action" title={entry.title} onclick={event => { void service.readNotification(entry.id); selected = {key:entry.id,title:entry.title,trigger:event.currentTarget}; }}>{entry.title}</button>
-                {:else if entry.href}<a href={entry.href} aria-label="Open in main shell ↗" title={entry.title} onclick={async event => { const plain = isPlainNavigation(event); if (plain) event.preventDefault(); await service.readNotification(entry.id); if (plain) window.location.assign(entry.href); }} onauxclick={event => { if (event.button === 1) void service.readNotification(entry.id); }}>{entry.title} ↗</a>
+                {#if destination}<a href={destination.path} aria-label={destination.label} title={entry.title} onclick={event => { ++navigationAttempt; void service.readNotification(entry.id); if (isPlainNavigation(event)) { event.preventDefault(); navigate(destination.path); } }} onauxclick={event => { if (event.button === 1) void service.readNotification(entry.id); }}>{entry.title}</a>
+                {:else if entry.nativeAction}<button class="title-action" title={entry.title} onclick={event => { ++navigationAttempt; void service.readNotification(entry.id); selected = {key:entry.id,title:entry.title,trigger:event.currentTarget}; }}>{entry.title}</button>
+                {:else if entry.href}<a href={entry.href} aria-label="Open in main shell ↗" title={entry.title} onclick={event => openFallback(event, entry)} onauxclick={event => { if (event.button === 1) void service.readNotification(entry.id); }}>{entry.title} ↗</a>
                 {:else}<span title={entry.title}>{entry.title}</span>{/if}
                 {#if entry.unread}<small aria-label="Unread" title="Unread">●</small>{/if}
               </h3>
