@@ -346,10 +346,9 @@ Template.powerboxRequest.events({
     // Legacy support for the webkey workflow.
     event.preventDefault();
     const ref = Template.instance().data.get();
-    const saveLabel = ref._requestInfo.saveLabel;
     const grainId = ref._requestInfo.grainId;
     const sessionId = ref._requestInfo.sessionId;
-    Meteor.call("finishPowerboxRequest", sessionId, event.target.token.value, saveLabel,
+    Meteor.call("finishPowerboxRequest", sessionId, event.target.token.value, null /*obsolete saveLabel*/,
                 null /*obsolete*/, grainId, function (err, token) {
         if (err) {
           ref._error.set(err.toString());
