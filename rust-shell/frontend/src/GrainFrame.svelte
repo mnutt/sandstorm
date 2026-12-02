@@ -21,7 +21,7 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, unread, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; unread?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, unread, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -42,6 +42,7 @@
   let reloadDocument = $state.raw<{url: string; restarted: boolean} | null>(null);
   let reloadState = $state<'idle' | 'loading' | 'timed-out'>('idle');
   function reloadFrame(restarted: boolean) {
+    retireDocument();
     cancelPowerbox();
     onFrameReload?.();
     const url = new URL(grain.url);
@@ -70,7 +71,7 @@
   const frameUrl = $derived(reloadDocument?.url ?? grain.url);
   let frameLoaded = $state(false);
   let focused = $state(document.hasFocus());
-  const shouldAcknowledge = $derived(active && visible && focused && frameLoaded && unread !== false);
+  const shouldAcknowledge = $derived(activityReady && active && visible && focused && frameLoaded && unread !== false);
   $effect(() => {
     if (shouldAcknowledge) untrack(() => {
       // The marker stays unread on failure. A later foreground transition can retry.
@@ -165,7 +166,13 @@
     if (!powerboxActions) startLegacy(owner);
   }
   $effect(() => { if (!active) cancelPowerbox(); });
-  onMount(() => () => { titles.clear(); cancelPowerbox(); });
+  let documentGeneration = 0;
+  function retireDocument() {
+    ++documentGeneration;
+    titles.clear();
+    frameTitle = '';
+  }
+  onMount(() => () => { retireDocument(); cancelPowerbox(); });
   function message(event: MessageEvent) {
     if (active) pending?.chooser?.message(event);
     if (event.origin !== grain.origin || event.source !== frame?.contentWindow) return;
@@ -183,8 +190,13 @@
       const source = event.source as Window;
       const rpcId = template.rpcId;
       const origin = grain.origin;
-      renderTemplate(template).then(uri => source.postMessage({ rpcId, uri }, origin),
-        error => source.postMessage({ rpcId, error: String(error) }, origin));
+      const generation = documentGeneration;
+      const reply = (result: {uri: string} | {error: string}) => {
+        if (generation === documentGeneration && source === frame?.contentWindow) {
+          source.postMessage({ rpcId, ...result }, origin);
+        }
+      };
+      renderTemplate(template).then(uri => reply({uri}), error => reply({error: String(error)}));
     }
     if (data.startSharing && canManage) showSharing('share', data.startSharing);
     if (data.showConnectionGraph && canManage) showSharing('access');
@@ -255,7 +267,12 @@
   <div class="frame-stage">
     {#key reloadDocument}
       <iframe bind:this={frame} title={grain.title} src={frameUrl} referrerpolicy="no-referrer" aria-busy={loading} onload={event => {
-        if (event.currentTarget === frame) { cancelPowerbox(true); frameLoaded = true; reloadState = 'idle'; }
+        if (event.currentTarget === frame) {
+          if (frameLoaded) retireDocument();
+          cancelPowerbox(true);
+          frameLoaded = true;
+          reloadState = 'idle';
+        }
       }}></iframe>
     {/key}
     {#if reloadState === 'timed-out'}
