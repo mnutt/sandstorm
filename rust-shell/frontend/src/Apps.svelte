@@ -26,6 +26,7 @@
   }
   $effect(() => { appId; selected = ''; page = 0; });
   let actions: AppAction[] = $state([]);
+  let tilesPage: AppAction[] = $state([]);
   let popular: AppAction[] = $state([]);
   let total = $state(0);
   let more = $state(false);
@@ -40,23 +41,11 @@
   let title = $state('New grain');
   let search = $state('');
   let createForm = $state<HTMLFormElement>();
-  function group(items: AppAction[]) {
-    const grouped = new Map<string, { id: string; title: string; description: string; iconSrc: string; grainCount: number; actions: AppAction[] }>();
-    for (const action of items) {
-      const id = action.appId || action.key;
-      const app = grouped.get(id);
-      if (app) app.actions.push(action);
-      else grouped.set(id, { id, title: action.appTitle, description: action.shortDescription, iconSrc: action.iconSrc, grainCount: action.grainCount, actions: [action] });
-    }
-    return [...grouped.values()];
-  }
-  const apps = $derived(group(actions));
-  const mostUsedApps = $derived(group(popular));
-  const selectedApp = $derived(apps.find(app => app.id === appId));
-  function choose(app: typeof apps[number]) {
+  const selectedApp = $derived(actions.find(action => (action.appId || action.key) === appId));
+  function choose(app: AppAction) {
     if (creation.status !== 'idle') return;
-    selected = app.actions[0].key;
-    title = app.actions[0].title || 'New grain';
+    selected = app.key;
+    title = app.title || 'New grain';
     void tick().then(() => createForm?.querySelector<HTMLInputElement>('input')?.focus());
   }
   let epoch = 0;
@@ -71,7 +60,7 @@
         if (current !== epoch) return;
         if (!result.actions.length && page > 0) { page--; return; }
         displayedPage = page;
-        actions = result.actions;
+        tilesPage = result.actions;
         popular = result.mostUsed;
         total = result.total;
         more = result.limited;
@@ -93,7 +82,7 @@
     appsVersion;
     appId; page; search;
     if (status === 'ready' && !fixture) untrack(() => { void load(); });
-    else { ++epoch; loaded = false; actions = []; popular = []; total = 0; more = false; selected = ''; title = 'New grain'; loading = false; }
+    else { ++epoch; loaded = false; actions = []; tilesPage = []; popular = []; total = 0; more = false; selected = ''; title = 'New grain'; loading = false; }
   });
   onDestroy(() => { alive = false; ++epoch; });
   async function create(event: SubmitEvent) {
@@ -115,7 +104,7 @@
   {:else}
     {#if loading && !loaded}<LoadingStatus label="Loading apps…" />
     {:else}
-      {#snippet tiles(items: typeof apps, install = false)}
+      {#snippet tiles(items: AppAction[], install = false)}
         <div class="app-grid">
           {#if install}
             <a class="app-tile" href="/install" aria-label="Install from App Market" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/install'); } }}>
@@ -123,34 +112,34 @@
               <span class="app-name">Install</span><span class="app-hint">from App Market</span>
             </a>
           {/if}
-          {#each items as app (app.id)}
-            <a class="app-tile" href={appRoute(app.id)} aria-label={`Open ${app.title}`} onclick={event => openApp(event, app.id)}>
-              <AppIcon src={app.iconSrc} /><span class="app-name" title={app.title}>{app.title}</span>
-              <span class="app-hint" title={app.description}>{app.description}</span>
+          {#each items as app (app.appId || app.key)}
+            <a class="app-tile" href={appRoute(app.appId || app.key)} aria-label={`Open ${app.appTitle}`} onclick={event => openApp(event, app.appId || app.key)}>
+              <AppIcon src={app.iconSrc} /><span class="app-name" title={app.appTitle}>{app.appTitle}</span>
+              <span class="app-hint" title={app.shortDescription}>{app.shortDescription}</span>
             </a>
           {/each}
         </div>
       {/snippet}
       {#if !appId}
-      {#if mostUsedApps.length}<section aria-labelledby="most-used-apps-title"><h2 id="most-used-apps-title">Most used</h2>{@render tiles(mostUsedApps)}</section>{/if}
+      {#if popular.length}<section aria-labelledby="most-used-apps-title"><h2 id="most-used-apps-title">Most used</h2>{@render tiles(popular)}</section>{/if}
       <section aria-labelledby="installed-apps-title">
         <div class="app-controls"><h2 id="installed-apps-title">All apps <span class="count">{total}</span></h2><div class="search"><label class="sr-only" for="app-search">Search apps</label><TextInput id="app-search" type="search" bind:value={() => search, value => { search = value; page = 0; }} placeholder="Search installed apps" /></div></div>
-        {@render tiles(apps, true)}
-        {#if !apps.length && search.trim()}<p>No apps match your search.</p>{/if}
+        {@render tiles(tilesPage, true)}
+        {#if !tilesPage.length && search.trim()}<p>No apps match your search.</p>{/if}
       </section>
       {:else if selectedApp}
         <div class="app-detail-heading">
-          <div class="app-summary"><AppIcon src={selectedApp.iconSrc} /><div><h2>{selectedApp.title}</h2><p>{selectedApp.description}</p></div></div>
+          <div class="app-summary"><AppIcon src={selectedApp.iconSrc} /><div><h2>{selectedApp.appTitle}</h2><p>{selectedApp.shortDescription}</p></div></div>
           <Button disabled={loading || creation.status !== 'idle'} onclick={() => choose(selectedApp)}>New grain</Button>
         </div>
       {:else}<p>This app is not in the loaded installed-app list.</p><Button variant="secondary" onclick={() => navigate('/apps')}>Back to apps</Button>{/if}
       {#if appId && (selected || uncertain)}
       <form bind:this={createForm} onsubmit={create} aria-label="Create a grain">
-        <h2>{selectedApp ? `Create with ${selectedApp.title}` : 'Create a grain'}</h2>
+        <h2>{selectedApp ? `Create with ${selectedApp.appTitle}` : 'Create a grain'}</h2>
         <label for="app-action">Installed app action</label>
         <NativeSelect id="app-action" bind:value={selected} disabled={creating || uncertain} required>
           <option value="">Choose an action</option>
-          {#each selectedApp?.actions || actions as action (action.key)}<option value={action.key}>{action.title}</option>{/each}
+          {#each actions as action (action.key)}<option value={action.key}>{action.title}</option>{/each}
         </NativeSelect>
         <label for="new-grain-title">Grain title</label>
         <TextInput id="new-grain-title" bind:value={title} required disabled={creating || uncertain} />
