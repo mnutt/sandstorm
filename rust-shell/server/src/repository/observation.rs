@@ -432,9 +432,18 @@ impl Repository {
                                         matches!(
                                             (collection, k.as_str()),
                                             (Some("grains"), "lastUsed" | "title")
-                                                | (Some("sessions"), "timestamp" | "hasLoaded" | "rustOpenAttempt" | "rustOpenFailed")
+                                                | (
+                                                    Some("sessions"),
+                                                    "timestamp"
+                                                        | "hasLoaded"
+                                                        | "rustOpenAttempt"
+                                                        | "rustOpenFailed"
+                                                )
                                         ) || (collection == Some("sessions")
-                                            && matches!(k.split('.').next(), Some("viewInfo" | "permissions")))
+                                            && matches!(
+                                                k.split('.').next(),
+                                                Some("viewInfo" | "permissions")
+                                            ))
                                     })
                             });
                         let lost_grant = collection == Some("apiTokens")
@@ -713,20 +722,30 @@ mod tests {
     #[tokio::test]
     async fn hard_revocation_interrupts_a_pending_reproof() {
         let watch = NetworkWatch {
-            changes: tokio::sync::watch::channel(Observation { ready: true, epoch: 0 }).0,
+            changes: tokio::sync::watch::channel(Observation {
+                ready: true,
+                epoch: 0,
+            })
+            .0,
             reads: Default::default(),
         };
         let mut changes = watch.changes.subscribe();
-        watch.stable_proof(&mut changes, || async {
-            network_read("apiTokens", "accepted");
-            Ok(())
-        }).await.unwrap();
+        watch
+            .stable_proof(&mut changes, || async {
+                network_read("apiTokens", "accepted");
+                Ok(())
+            })
+            .await
+            .unwrap();
         watch.observe_change(Some("apiTokens"), Some("accepted"), false);
         let read = std::future::pending::<Result<(), super::super::Error>>;
         let mut reproof = Box::pin(watch.stable_read(&mut changes, 0, read));
         assert!(futures::poll!(&mut reproof).is_pending());
         watch.observe_change(Some("apiTokens"), Some("accepted"), true);
-        assert_eq!(futures::poll!(&mut reproof), std::task::Poll::Ready(Err(super::super::Error::GrainUnavailable)));
+        assert_eq!(
+            futures::poll!(&mut reproof),
+            std::task::Poll::Ready(Err(super::super::Error::GrainUnavailable))
+        );
         assert!(watch.reads.lock().unwrap().pending.is_none());
     }
 
