@@ -39,9 +39,6 @@ fn assets(value: &Bson, ids: &mut Vec<String>) {
     }
 }
 impl Repository {
-    pub async fn package_cleanup_candidates(&self) -> Result<Vec<String>, Error> {
-        Ok(self.aggregate("packages",vec![doc! {"$match":{"$or":[{"status":"delete"},{"status":"ready","shouldCleanup":true}]}},doc! {"$project":{"_id":1}}]).await?.iter().map(|row|string(row,"_id")).collect())
-    }
     pub async fn claim_package_delete(&self, id: &str) -> Result<Option<PackageDeletion>, Error> {
         let mut tx = self
             .db

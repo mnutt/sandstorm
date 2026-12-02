@@ -29,7 +29,7 @@ async fn installed(repo: &Repository) -> (String, String, String) {
     repo.db
         .collection::<Document>("grains")
         .insert_one(doc! {
-            "_id":"upgrade","userId":&owner,"appId":"app","packageId":"old","appVersion":1
+            "_id":"upgrade-grain","userId":&owner,"appId":"app","packageId":"old","appVersion":1
         })
         .await
         .unwrap();
@@ -54,7 +54,7 @@ async fn bulk_invalidation_revokes_only_matching_pending_results() {
     let views = repo.db.collection::<Document>("sessions");
     let grants = repo.db.collection::<Document>("apiTokens");
     for (id, user) in [
-        ("upgrade", "viewer"),
+        ("upgrade-grain", "viewer"),
         ("trash", "viewer"),
         ("suspend", &owner),
         ("keep", "viewer"),
@@ -73,7 +73,7 @@ async fn bulk_invalidation_revokes_only_matching_pending_results() {
     )
     .await
     .unwrap();
-    for id in ["upgrade", "trash", "suspend", "keep"] {
+    for id in ["upgrade-grain", "trash", "suspend", "keep"] {
         assert_eq!(
             views.find_one(doc! {"_id":id}).await.unwrap().is_some(),
             id == "keep",
@@ -120,7 +120,7 @@ impl backend::Server for Stub {
         params: backend::PinGrainShutdownParams,
         mut result: backend::PinGrainShutdownResults,
     ) -> capnp::Result<()> {
-        assert_eq!(params.get()?.get_grain_id()?.to_str()?, "upgrade");
+        assert_eq!(params.get()?.get_grain_id()?.to_str()?, "upgrade-grain");
         assert_eq!(params.get()?.get_generation(), 1);
         let (send, wait) = oneshot::channel();
         self.0.send(send).ok().unwrap();
@@ -134,7 +134,7 @@ impl backend::Server for Stub {
 async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
     let exercise = async {
         let (dir, _process, repo) = fixture().await;
-        let (login, owner, pkg) = installed(&repo).await;
+        let (login, _owner, pkg) = installed(&repo).await;
         repo.upgrade_installation(&login, &pkg).await.unwrap(); // process stops before shutdown
         assert!(repo
             .upgrade_installation(&login, &pkg)
@@ -142,7 +142,7 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
             .unwrap()
             .grain_ids
             .is_empty());
-        let mut pending = repo.pending_upgrades(Some((&owner, &pkg))).await.unwrap();
+        let mut pending = repo.upgrade_shutdown_page(None).await.unwrap().jobs;
         assert_eq!(pending.len(), 1);
         let job = pending.pop().unwrap();
         let backend = Backend::new(dir.path().join("backend.sock"));
@@ -159,7 +159,7 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
             .unwrap();
         repo.db
             .collection::<Document>("grains")
-            .update_one(doc! {"_id":"upgrade"}, doc! {"$set":{"publicId":"example"}})
+            .update_one(doc! {"_id":"upgrade-grain"}, doc! {"$set":{"publicId":"example"}})
             .await
             .unwrap();
         assert!(matches!(
@@ -211,7 +211,7 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
             .unwrap();
         timeout(duration, stopped.recv()).await.unwrap().unwrap();
         timeout(duration, async {
-            while !repo.pending_upgrades(None).await.unwrap().is_empty() {
+            while !repo.upgrade_shutdown_page(None).await.unwrap().jobs.is_empty() {
                 tokio::task::yield_now().await;
             }
         })
@@ -244,7 +244,7 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
             doc! {"rustUpgradeGeneration":2},
         ] {
             grains
-                .update_one(doc! {"_id":"upgrade"}, doc! {"$set":&change})
+                .update_one(doc! {"_id":"upgrade-grain"}, doc! {"$set":&change})
                 .await
                 .unwrap();
             assert!(!repo.publisher_current("example", &launch).await.unwrap());
@@ -255,12 +255,12 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
                 ));
             }
             grains
-                .update_one(doc! {"_id":"upgrade"}, doc! {"$unset":change})
+                .update_one(doc! {"_id":"upgrade-grain"}, doc! {"$unset":change})
                 .await
                 .unwrap();
             grains
                 .update_one(
-                    doc! {"_id":"upgrade"},
+                    doc! {"_id":"upgrade-grain"},
                     doc! {"$set":{"publicId":"example","rustUpgradeGeneration":1}},
                 )
                 .await

@@ -4051,7 +4051,7 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
         repo.remove_grain(&session.token, "../delete-owned").await,
         Err(Error::Invalid(_))
     ));
-    assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
+    assert!(repo.grain_deletion_page(None).await.unwrap().jobs.is_empty());
     grains
         .update_one(doc! {"_id":"delete-owned"}, doc! {"$set":{"trashed":now}})
         .await
@@ -4129,7 +4129,7 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
             .unwrap(),
         "group"
     );
-    let pending = repo.pending_grain_deletes().await.unwrap();
+    let pending = repo.grain_deletion_page(None).await.unwrap().jobs;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].grain_id, "delete-owned");
     assert_eq!(pending[0].owner_id, "alice");
@@ -4185,10 +4185,10 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
         .await
         .unwrap()
         .is_some());
-    assert_eq!(repo.pending_grain_deletes().await.unwrap().len(), 1);
+    assert_eq!(repo.grain_deletion_page(None).await.unwrap().jobs.len(), 1);
     repo.finish_grain_delete(&pending[0]).await.unwrap();
     repo.finish_grain_delete(&pending[0]).await.unwrap();
-    assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
+    assert!(repo.grain_deletion_page(None).await.unwrap().jobs.is_empty());
 }
 
 async fn exercise_backups(repo: &Repository, session: &crate::session::Session) {
