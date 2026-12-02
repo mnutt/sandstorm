@@ -30,10 +30,12 @@ export class NavigationController {
   }
   sync(model: ShellState) {
     const route = this.route;
-    if (route.page === 'grain' && model.activeGrain?.grainId === route.grainId) this.attempt = routeKey(route);
-    if (route.page !== 'grain' || model.status !== 'ready' || model.activeGrain || model.openingGrain || this.attempt === routeKey(route)) return;
+    if (route.page !== 'grain' || (!model.rpcReady && model.status !== 'ready') ||
+        this.attempt === routeKey(route)) return;
     this.attempt = routeKey(route);
-    void this.hooks.open(route.grainId, route.path);
+    if (model.activeGrain?.grainId !== route.grainId || model.activeGrain.path !== route.path) {
+      void this.hooks.open(route.grainId, route.path);
+    }
   }
   reopen() {
     this.attempt = '';

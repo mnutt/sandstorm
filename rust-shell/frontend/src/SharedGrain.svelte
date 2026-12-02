@@ -7,7 +7,7 @@
   import { WebSocketTransport } from './lib/transport';
   import { ViewOffers } from './lib/view-offers';
   import { runOperation } from './lib/operations';
-  import { unwrap, applicationErrorMessage } from './lib/results';
+  import { ApplicationError, unwrap, applicationErrorMessage } from './lib/results';
   import type { ActiveGrain } from './lib/model';
   import { rememberRoute } from './lib/router';
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
@@ -36,6 +36,7 @@
     }
   });
   let frameRevision = $state(0);
+  let initialDocument = true;
   $effect(() => {
     const destination = path;
     if (standalone) return;
@@ -43,8 +44,9 @@
       if (!grain || grain.path === destination) return;
       const url = new URL(grain.url);
       url.searchParams.set('path',destination);
-      grain = {...grain,path:destination,url:url.href};
+      grain = {...grain,path:destination,url:url.href,ready:false};
       // The app may have moved away from the iframe's original src using its own router.
+      initialDocument = false;
       ++frameRevision;
     });
   });
@@ -112,10 +114,13 @@
         backupWarning:'',owned:false,ownerTitle:result.view.ownerTitle,iconSrc:result.view.iconSrc,mainHref:result.view.mainHref};
       metadataChanged(grain.title, grain.iconSrc);
       phase = 'open';
+      initialDocument = true;
       void session.whenReady().promise().then(response => {
         unwrap(response.result);
-        if (current === generation && grain) grain = {...grain, ready:true};
-      }).catch(() => { /* Iframe load can still reveal gateway error documents. */ });
+        if (current === generation && grain && initialDocument) grain = {...grain, ready:true};
+      }).catch(err => {
+        if (current === generation && initialDocument && err instanceof ApplicationError) fail(err.message);
+      });
     } catch (err) {if (current === generation) fail(applicationErrorMessage(err, 'Could not load this sharing link. Reopen it to check access again.'));}
   }
   onMount(() => {void start();return clear;});
@@ -123,7 +128,7 @@
 <div class="shared-view" hidden={!active}>
   {#if grain}
     {#key frameRevision}
-      <GrainFrame {grain} {active} {toolbarTarget} pathChanged={appPathChanged} canManage={false} {viewOffers}
+      <GrainFrame {grain} {active} {toolbarTarget} pathChanged={appPathChanged} onFrameReload={() => { initialDocument = false; }} canManage={false} {viewOffers}
         openOffer={(target, mainHref) => { if (accountKey === selectedAccount && active) return openOffer(target, mainHref); }}
         rename={async () => {throw new Error('Shared-link views cannot rename grains.');}}
         renderTemplate={async () => {throw new Error('API templates are not available in shared-link views.');}} />
