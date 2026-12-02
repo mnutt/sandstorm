@@ -61,17 +61,22 @@ impl udp_port::Server for Destination {
         p: udp_port::SendParams,
         _: udp_port::SendResults,
     ) -> capnp::Result<()> {
-        self.host.grant.check(false).await?;
-        let peer = match self.resolved.get() {
-            Some((addr, used)) if used.elapsed() < IDLE => addr,
-            _ => tokio::net::lookup_host((self.host.address.as_str(), self.port))
-                .await
-                .map_err(error)?
-                .next()
-                .ok_or_else(|| error("No destination address"))?,
-        };
-        self.resolved.set(Some((peer, Instant::now())));
-        send_from(&self.host.grant, peer, p.get()?).await
+        self.host.grant.authority.check(false).await?;
+        self.host
+            .grant
+            .run(async {
+                let peer = match self.resolved.get() {
+                    Some((addr, used)) if used.elapsed() < IDLE => addr,
+                    _ => tokio::net::lookup_host((self.host.address.as_str(), self.port))
+                        .await
+                        .map_err(error)?
+                        .next()
+                        .ok_or_else(|| error("No destination address"))?,
+                };
+                self.resolved.set(Some((peer, Instant::now())));
+                send_from(&self.host.grant, peer, p.get()?).await
+            })
+            .await
     }
 }
 async fn send_from(
@@ -132,13 +137,30 @@ async fn send_from(
         });
         (b.socket.clone(), b.activity.clone())
     };
-    grant.check(false).await?;
-    activity.sent(peer);
-    socket
-        .send_to(p.get_message()?, peer)
-        .await
-        .map_err(error)?;
-    Ok(())
+    send_datagram(grant, &socket, peer, p.get_message()?, Some(&activity)).await
+}
+
+async fn send_datagram(
+    grant: &Grant,
+    socket: &UdpSocket,
+    peer: SocketAddr,
+    message: &[u8],
+    activity: Option<&Activity>,
+) -> capnp::Result<()> {
+    loop {
+        socket.writable().await.map_err(error)?;
+        grant.authority.check(false).await?;
+        match socket.try_send_to(message, peer) {
+            Ok(_) => {
+                if let Some(activity) = activity {
+                    activity.sent(peer);
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(error(e)),
+        }
+    }
 }
 
 async fn ephemeral(
@@ -178,6 +200,11 @@ pub(super) async fn receive(
     target: udp_port::Client,
     activity: Option<&Rc<Activity>>,
 ) {
+    // A listener owns its borrowed reply socket, including sends waiting for I/O.
+    let listener_closed = activity
+        .is_none()
+        .then(tokio_util::sync::CancellationToken::new);
+    let _listening = listener_closed.clone().map(|token| token.drop_guard());
     let mut buf = vec![0; 65536];
     let mut pending = FuturesUnordered::new();
     loop {
@@ -190,11 +217,11 @@ pub(super) async fn receive(
                 let Ok((n, peer)) = result else { return; };
                 if activity.is_some_and(|a| !a.received(peer)) { continue; }
                 let Some(grant) = grant.upgrade() else { return; };
-                if grant.check(false).await.is_err() { return; }
+                if grant.authority.check(false).await.is_err() { return; }
                 let mut req = target.send_request();
                 req.get().set_message(&buf[..n]);
                 req.get().set_return_port(capnp_rpc::new_client(Reply {
-                    socket: Rc::downgrade(socket), peer, grant, receiver: target.client.hook.get_ptr(), activity: activity.map(Rc::downgrade),
+                    socket: Rc::downgrade(socket), peer, grant, receiver: target.client.hook.get_ptr(), listener_closed: listener_closed.clone(), activity: activity.map(Rc::downgrade),
                 }));
                 pending.push(req.send().promise);
             }
@@ -207,6 +234,7 @@ struct Reply {
     peer: SocketAddr,
     grant: Rc<Grant>,
     receiver: usize,
+    listener_closed: Option<tokio_util::sync::CancellationToken>,
     activity: Option<Weak<Activity>>,
 }
 impl udp_port::Server for Reply {
@@ -215,25 +243,48 @@ impl udp_port::Server for Reply {
         p: udp_port::SendParams,
         _: udp_port::SendResults,
     ) -> capnp::Result<()> {
-        self.grant.check(false).await?;
-        let p = p.get()?;
-        let socket = self.socket.upgrade();
-        if self.activity.is_none() && socket.is_none() {
-            return Err(error("UDP listener closed"));
-        }
-        if socket.is_none()
-            || (p.has_return_port() && p.get_return_port()?.client.hook.get_ptr() != self.receiver)
-        {
-            return send_from(&self.grant, self.peer, p).await;
-        }
-        if let Some(activity) = self.activity.as_ref().and_then(Weak::upgrade) {
-            activity.sent(self.peer);
-        }
-        let socket = socket.ok_or_else(|| error("UDP binding closed"))?;
-        socket
-            .send_to(p.get_message()?, self.peer)
+        let send = self.grant.run(async {
+            self.grant.authority.check(false).await?;
+            let p = p.get()?;
+            let socket = self.socket.upgrade();
+            if self.activity.is_none() && socket.is_none() {
+                return Err(error("UDP listener closed"));
+            }
+            if socket.is_none()
+                || (p.has_return_port()
+                    && p.get_return_port()?.client.hook.get_ptr() != self.receiver)
+            {
+                return send_from(&self.grant, self.peer, p).await;
+            }
+            let socket = socket.ok_or_else(|| error("UDP binding closed"))?;
+            let activity = self.activity.as_ref().and_then(Weak::upgrade);
+            send_datagram(
+                &self.grant,
+                &socket,
+                self.peer,
+                p.get_message()?,
+                activity.as_deref(),
+            )
             .await
-            .map_err(error)?;
-        Ok(())
+        });
+        if let Some(closed) = &self.listener_closed {
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => Err(error("UDP listener closed")),
+                result = send => result,
+            }
+        } else {
+            send.await
+        }
     }
+}
+
+#[cfg(test)]
+pub(super) fn has_peer(grant: &Grant, peer: SocketAddr) -> bool {
+    grant
+        .udp
+        .0
+        .borrow()
+        .values()
+        .any(|binding| binding.activity.peers.borrow().contains_key(&peer))
 }

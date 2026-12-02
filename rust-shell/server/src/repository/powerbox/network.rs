@@ -34,6 +34,15 @@ pub(super) fn from_root(root: &Document) -> Result<Option<NetworkChoice>, Error>
 }
 
 impl Repository {
+    pub(crate) async fn discard_unpublished_network_grant(&self, token: &str) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("apiTokens")
+            .delete_one(doc! {"_id":token_hash(token)})
+            .await
+            .map_err(storage_error("discard unpublished network grant"))?;
+        Ok(())
+    }
+
     pub(crate) async fn network_deadline(&self, template: &Document) -> Result<i64, Error> {
         self.grant_deadline(&mut self.gateway_snapshot().await?, template)
             .await
@@ -148,6 +157,19 @@ pub(super) fn choices(clauses: &[Clause]) -> Result<Vec<(ServiceChoice, Candidat
 mod tests {
     use super::*;
     use crate::powerbox::descriptor::{query_clause, Tag};
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn ip_grant_lifetime_and_udp_bindings() {
+        let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+        tokio::task::LocalSet::new()
+            .run_until(tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                crate::app_services::network::tests::exercise(repo),
+            ))
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn network_filters_apply_to_each_encryption_mode() {

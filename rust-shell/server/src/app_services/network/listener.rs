@@ -31,21 +31,27 @@ impl ip_interface::Server for Network {
         let p = p.get()?;
         let port = p.get_port_num();
         let target = p.get_port()?;
-        self.0.check(true).await?;
+        self.0.authority.check(true).await?;
         // Linux dual-stack listeners serve IPv4 and IPv6. Fall back on IPv4
         // when IPv6 is unavailable, while preserving bind failures such as EADDRINUSE.
-        let listener = match TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, port)).await {
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
-                ) || e.raw_os_error() == Some(97) =>
-            {
-                TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await
-            }
-            result => result,
-        }
-        .map_err(error)?;
+        let listener = self
+            .0
+            .run(async {
+                match TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, port)).await {
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
+                        ) || e.raw_os_error() == Some(97) =>
+                    {
+                        TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await
+                    }
+                    result => result,
+                }
+                .map_err(error)
+            })
+            .await?;
+        self.0.authority.check(false).await?;
         let grant = self.0.clone();
         r.get().set_handle(listen(grant.clone(), async move {
             loop {
@@ -61,7 +67,7 @@ impl ip_interface::Server for Network {
                     }
                     Err(_) => break,
                 };
-                if grant.check(false).await.is_err() {
+                if grant.authority.check(false).await.is_err() {
                     break;
                 }
                 accept(stream, &target, grant.clone());
@@ -76,12 +82,17 @@ impl ip_interface::Server for Network {
     ) -> capnp::Result<()> {
         let p = p.get()?;
         let target = p.get_port()?;
-        self.0.check(true).await?;
+        self.0.authority.check(true).await?;
         let socket = Rc::new(
-            UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, p.get_port_num()))
-                .await
-                .map_err(error)?,
+            self.0
+                .run(async {
+                    UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, p.get_port_num()))
+                        .await
+                        .map_err(error)
+                })
+                .await?,
         );
+        self.0.authority.check(false).await?;
         let grant = self.0.clone();
         r.get().set_handle(listen(grant.clone(), async move {
             super::udp::receive(&socket, Rc::downgrade(&grant), target, None).await;

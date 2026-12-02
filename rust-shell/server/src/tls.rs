@@ -259,6 +259,7 @@ impl tls_key_source::Server for Source {
             ),
             SavedDriver::Network(kind, template) => {
                 crate::app_services::network::client(self.0.clone(), template.clone(), *kind, None)
+                    .await?
             }
             SavedDriver::Http(grant) => {
                 crate::app_services::http::client(self.0.clone(), None, grant.clone())

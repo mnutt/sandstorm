@@ -220,12 +220,15 @@ impl session_context::Server for Services {
             Claim::View { template } => {
                 super::view::client(self.repo.clone(), Some(self.clone()), template.clone())
             }
-            Claim::Network { kind, template } => super::network::client(
-                self.repo.clone(),
-                template.clone(),
-                *kind,
-                Some(self.clone()),
-            ),
+            Claim::Network { kind, template } => {
+                super::network::client(
+                    self.repo.clone(),
+                    template.clone(),
+                    *kind,
+                    Some(self.clone()),
+                )
+                .await?
+            }
             Claim::Http(grant) => {
                 super::http::client(self.repo.clone(), Some(self.clone()), grant.clone())
             }
