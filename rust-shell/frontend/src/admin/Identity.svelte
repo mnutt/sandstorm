@@ -10,7 +10,7 @@
   let { section, connection }: {section:string; connection:ShellConnection} = $props();
   const labels = {
     clientId:'Client ID', serverUrl:'Issuer URL', clientAuthMethod:'Client authentication',
-    ldapUrl:'Directory URL (ldaps://)', ldapBase:'Search base DN', ldapSearchUsername:'Username attribute',
+    ldapNamespace:'Directory identity namespace', ldapUrl:'Directory URL (ldaps://)', ldapBase:'Search base DN', ldapSearchUsername:'Username attribute',
     ldapFilter:'Search filter', ldapNameField:'Name attribute', ldapEmailField:'Email attribute',
     ldapSearchBindDn:'Search account bind DN', ldapCaCert:'CA certificates (PEM)',
     samlEntryPoint:'Sign-in URL', samlLogout:'Logout URL', samlEntityId:'Service provider entity ID',
@@ -26,7 +26,7 @@
   const fields:Record<Kind,Key[]> = {
     [Kind.EMAIL_TOKEN]:[], [Kind.GOOGLE]:['clientId'], [Kind.GITHUB]:['clientId'],
     [Kind.OIDC]:['serverUrl','clientId','clientAuthMethod'],
-    [Kind.LDAP]:['ldapUrl','ldapSearchBindDn','ldapBase','ldapSearchUsername','ldapNameField','ldapEmailField','ldapFilter','ldapCaCert'],
+    [Kind.LDAP]:['ldapNamespace','ldapUrl','ldapSearchBindDn','ldapBase','ldapSearchUsername','ldapNameField','ldapEmailField','ldapFilter','ldapCaCert'],
     [Kind.SAML]:['samlEntityId','samlEntryPoint','samlLogout','samlPublicCert'],
     [Kind.SMTP]:['hostname','username','returnAddress']
   };
@@ -148,7 +148,9 @@
               <dt>Assertion consumer URL</dt><dd><code>{location.origin}/auth/saml/callback</code></dd>
               <dt>Single logout URL</dt><dd><code>{location.origin}/auth/saml/logout</code></dd>
             </dl>
-          {:else if draft.kind!==Kind.LDAP}
+          {:else if draft.kind===Kind.LDAP}
+            <p>Keep the same namespace when moving this directory. Choose a new namespace when replacing it with a different directory.</p>
+          {:else}
             {#if draft.kind===Kind.GOOGLE}<p>Authorized JavaScript origin <code>{mainUrl}</code></p>{/if}
             <p>Register this callback URL with the provider <code>{mainUrl}/_oauth/{draft.kind===Kind.GOOGLE?'google':draft.kind===Kind.GITHUB?'github':'oidc'}</code></p>
           {/if}
@@ -163,7 +165,7 @@
               {:else if key==='ldapCaCert' || key==='samlPublicCert'}
                 <textarea required={key==='samlPublicCert'} rows="5" spellcheck="false" bind:value={draft.values[key]}></textarea>
               {:else}
-                <input type={key==='returnAddress'?'email':'text'} required={!['username','ldapFilter','samlLogout'].includes(key)} bind:value={draft.values[key]} />
+                <input type={key==='returnAddress'?'email':'text'} required={!['username','ldapNamespace','ldapFilter','samlLogout'].includes(key)} bind:value={draft.values[key]} />
               {/if}
             </label>
             {#if key==='hostname'}<label>SMTP port<input type="number" min="1" max="65535" required bind:value={draft.port} /></label>{/if}

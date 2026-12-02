@@ -1,4 +1,5 @@
 /* global Settings */
+import { SHA256 } from "meteor/sha";
 import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
 import { ReactiveVar } from "meteor/reactive-var";
@@ -410,6 +411,7 @@ Template.adminLoginProviderConfigureGitHub.events({
 Template.adminLoginProviderConfigureLdap.onCreated(function () {
   const ldap = getClientLdapSettings(globalDb);
 
+  this.ldapNamespace = new ReactiveVar(ldap.namespace || (ldap.url ? SHA256(ldap.url + "\0" + ldap.base) : ""));
   this.ldapUrl = new ReactiveVar(ldap.url);
   this.ldapSearchBindDn = new ReactiveVar(ldap.searchBindDn);
   this.ldapSearchBindPassword = new ReactiveVar(ldap.searchBindPassword);
@@ -433,6 +435,8 @@ Template.adminLoginProviderConfigureLdap.helpers({
   ldapEnabled() {
     return globalDb.getSettingWithFallback("ldap", false);
   },
+
+  ldapNamespace() { return Template.instance().ldapNamespace.get(); },
 
   ldapUrl() {
     const instance = Template.instance();
@@ -488,7 +492,9 @@ Template.adminLoginProviderConfigureLdap.helpers({
     // * a nonempty email attribute
     const ldapEnabled = globalDb.getSettingWithFallback("ldap", false);
     return ((ldapEnabled && !instance.formChanged.get()) ||
-        !instance.ldapUrl.get() ||
+        !instance.ldapUrl.get().trim().startsWith("ldaps://") ||
+        !instance.ldapSearchBindDn.get().trim() ||
+        !instance.ldapSearchBindPassword.get() ||
         !instance.ldapSearchUsername.get() ||
         !instance.ldapNameField.get() ||
         !instance.ldapEmailField.get());
@@ -501,6 +507,12 @@ Template.adminLoginProviderConfigureLdap.helpers({
 });
 
 Template.adminLoginProviderConfigureLdap.events({
+  "input input[name=ldapNamespace]"(evt) {
+    const instance = Template.instance();
+    instance.ldapNamespace.set(evt.currentTarget.value);
+    instance.formChanged.set(true);
+  },
+
   "input input[name=ldapUrl]"(evt) {
     const instance = Template.instance();
     instance.ldapUrl.set(evt.currentTarget.value);
@@ -568,47 +580,15 @@ Template.adminLoginProviderConfigureLdap.events({
   },
 
   "click .idp-modal-save"(evt) {
-    // TODO(soon): refactor the backend to make this a single Meteor call, and an atomic DB write.
     const instance = Template.instance();
     const token = Iron.controller().state.get("token");
-
-    // A list of settings to save with the setSetting method, in order.
-    const settingsToSave = [
-      { name: "ldapUrl",                value: instance.ldapUrl.get().trim() },
-      { name: "ldapSearchBindDn",       value: instance.ldapSearchBindDn.get().trim() },
-      { name: "ldapSearchBindPassword", value: instance.ldapSearchBindPassword.get().trim() },
-      { name: "ldapBase",               value: instance.ldapBase.get().trim() },
-      { name: "ldapSearchUsername",     value: instance.ldapSearchUsername.get().trim() },
-      { name: "ldapNameField",          value: instance.ldapNameField.get().trim() },
-      { name: "ldapEmailField",         value: instance.ldapEmailField.get().trim() },
-      { name: "ldapFilter",             value: instance.ldapFilter.get().trim() },
-      { name: "ldapCaCert",             value: instance.ldapCaCert.get().trim() },
-    ];
-
-    const saveSettings = function (settingList, errback, callback) {
-      const setting = settingList[0];
-      Meteor.call("setSetting", token, setting.name, setting.value, (err) => {
-        if (err) {
-          errback(err);
-        } else {
-          settingList.shift();
-          if (settingList.length === 0) {
-            callback();
-          } else {
-            saveSettings(settingList, errback, callback);
-          }
-        }
-      });
-    };
-
-    saveSettings(settingsToSave,
-      (err) => { instance.errorMessage.set(err.message); },
-
-      () => {
-        // ldap requires the "setAccountSetting" method, so it's separated out here.
-        Meteor.call("setAccountSetting", token, "ldap", true, instance.setAccountSettingCallback);
-      }
-    );
+    const fields = {};
+    for (const key of ["ldapNamespace", "ldapUrl", "ldapSearchBindDn", "ldapBase", "ldapSearchUsername",
+        "ldapNameField", "ldapEmailField", "ldapFilter", "ldapCaCert"]) {
+      fields[key] = instance[key].get().trim();
+    }
+    fields.ldapSearchBindPassword = instance.ldapSearchBindPassword.get();
+    Meteor.call("saveLdapConfiguration", token, fields, instance.setAccountSettingCallback);
   },
 
   "click .idp-modal-cancel"(evt) {

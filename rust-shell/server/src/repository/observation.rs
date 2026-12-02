@@ -45,7 +45,7 @@ fn shell_collection(collection: Option<&str>) -> bool {
 
 mod keyed;
 mod notifications;
-pub(super) use keyed::{KeyedSignals, KeySubscription};
+pub(super) use keyed::{KeySubscription, KeyedSignals};
 
 type Dependencies = std::collections::HashMap<&'static str, std::collections::HashSet<String>>;
 tokio::task_local! { static NETWORK_READS: std::cell::RefCell<Dependencies>; }
@@ -455,29 +455,40 @@ impl Repository {
                     {
                         repo.tls_changes.send_modify(|state| state.epoch += 1);
                     }
-                    if collection == Some("notifications") && notifications::read_state_only(&event) {
+                    if collection == Some("notifications") && notifications::read_state_only(&event)
+                    {
                         continue;
                     }
-                    let storage_recount = collection == Some("users") && event.update_description
-                        .as_ref().is_some_and(|u| u.updated_fields.get_bool("rustShellStoragePending").unwrap_or(false));
-                    if storage_recount || matches!(
-                        collection,
-                        None | Some(
-                            "rustShellBackups"
-                                | "rustShellPendingGrainDeletes"
-                                | "rustShellWakeReleases"
-                                | "rustShellPendingPowerboxResults"
-                                | "packages"
-                                | "settings"
-                                | "rustShellMaintenance"
-                                | "appIndex"
-                                | "userActions"
-                                | "notifications"
+                    let storage_recount = collection == Some("users")
+                        && event.update_description.as_ref().is_some_and(|u| {
+                            u.updated_fields
+                                .get_bool("rustShellStoragePending")
+                                .unwrap_or(false)
+                        });
+                    if storage_recount
+                        || matches!(
+                            collection,
+                            None | Some(
+                                "rustShellBackups"
+                                    | "rustShellPendingGrainDeletes"
+                                    | "rustShellWakeReleases"
+                                    | "rustShellPendingPowerboxResults"
+                                    | "packages"
+                                    | "settings"
+                                    | "rustShellMaintenance"
+                                    | "appIndex"
+                                    | "userActions"
+                                    | "notifications"
+                            )
                         )
-                    ) || (collection == Some("grains")
-                        && (matches!(event.operation_type, mongodb::change_stream::event::OperationType::Replace)
-                            || event.update_description.as_ref().is_some_and(|u|
-                                u.updated_fields.contains_key("rustUpgradeGeneration")))) {
+                        || (collection == Some("grains")
+                            && (matches!(
+                                event.operation_type,
+                                mongodb::change_stream::event::OperationType::Replace
+                            ) || event.update_description.as_ref().is_some_and(|u| {
+                                u.updated_fields.contains_key("rustUpgradeGeneration")
+                            })))
+                    {
                         repo.file_changes.send_replace(true);
                     }
                 }

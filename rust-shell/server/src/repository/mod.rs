@@ -496,7 +496,10 @@ impl Repository {
             .map_err(storage_error("indexes.scheduled_due"))?;
         let indexes = [
             ("rust_backup_expiry", doc! {"expires":1}),
-            ("rust_backup_account_expiry", doc! {"accountId":1,"expires":1}),
+            (
+                "rust_backup_account_expiry",
+                doc! {"accountId":1,"expires":1},
+            ),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),
         ]
         .into_iter()

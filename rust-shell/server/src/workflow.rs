@@ -127,6 +127,7 @@ fn write_account(
 ) -> capnp::Result<()> {
     out.set_can_invite(value.can_invite);
     out.set_email_enabled(value.email_enabled);
+    out.set_ldap_enabled(value.ldap_enabled);
     out.set_github_enabled(value.github_enabled);
     out.set_google_enabled(value.google_enabled);
     out.set_oidc_enabled(value.oidc_enabled);
@@ -651,6 +652,54 @@ impl api::account::Server for Account {
             Err(error) => failure(error, results.get().init_result().init_failure()),
         }
     }
+    async fn link_ldap(
+        self: Rc<Self>,
+        params: api::account::LinkLdapParams,
+        mut results: api::account::LinkLdapResults,
+    ) -> capnp::Result<()> {
+        let input = params.get()?;
+        let value = match &self.0.repository {
+            Some(repo) => repo
+                .link_ldap_credential(
+                    &self.0.token,
+                    input.get_username()?.to_str()?,
+                    input.get_password()?.to_str()?,
+                )
+                .await
+                .map_err(Into::into),
+            None => Err((
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "Account storage unavailable.".into(),
+            )),
+        };
+        complete!(value, results.get().init_result(), write_account)
+    }
+    async fn poll_o_auth(
+        self: Rc<Self>,
+        params: api::account::PollOAuthParams,
+        mut results: api::account::PollOAuthResults,
+    ) -> capnp::Result<()> {
+        let input = params.get()?;
+        let value = self
+            .0
+            .poll_account_link(
+                Some(oauth_provider(input.get_provider()?)),
+                input.get_request()?.to_str()?,
+            )
+            .await;
+        complete!(value, results.get().init_result(), link_progress)
+    }
+    async fn poll_saml(
+        self: Rc<Self>,
+        params: api::account::PollSamlParams,
+        mut results: api::account::PollSamlResults,
+    ) -> capnp::Result<()> {
+        let value = self
+            .0
+            .poll_account_link(None, params.get()?.get_request()?.to_str()?)
+            .await;
+        complete!(value, results.get().init_result(), link_progress)
+    }
     async fn start_saml(
         self: Rc<Self>,
         _params: api::account::StartSamlParams,
@@ -718,17 +767,34 @@ impl api::account::Server for Account {
     }
 }
 
+fn oauth_provider(provider: api::OAuthProvider) -> crate::oauth::Provider {
+    match provider {
+        api::OAuthProvider::Github => crate::oauth::Provider::Github,
+        api::OAuthProvider::Google => crate::oauth::Provider::Google,
+        api::OAuthProvider::Oidc => crate::oauth::Provider::Oidc,
+    }
+}
+
+fn link_progress(
+    value: &Option<crate::read_model::AccountSettings>,
+    mut out: api::link_progress::Builder<'_>,
+) -> capnp::Result<()> {
+    match value {
+        Some(state) => write_account(state, out.init_completed()),
+        None => {
+            out.set_pending(());
+            Ok(())
+        }
+    }
+}
+
 impl Account {
     async fn oauth(
         &self,
         provider: api::OAuthProvider,
         action: crate::oauth::Action<'_>,
     ) -> Result<crate::oauth::AccountAuthorization, crate::application_error::Error> {
-        let provider = match provider {
-            api::OAuthProvider::Github => crate::oauth::Provider::Github,
-            api::OAuthProvider::Google => crate::oauth::Provider::Google,
-            api::OAuthProvider::Oidc => crate::oauth::Provider::Oidc,
-        };
+        let provider = oauth_provider(provider);
         if self.0.repository.is_some() {
             return self.0.authorize_account(provider, action).await;
         }

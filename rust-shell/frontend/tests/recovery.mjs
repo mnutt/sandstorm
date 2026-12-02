@@ -406,7 +406,7 @@ async function nativeCredentialLink(directory,page,grainId) {
   }
 }
 
-async function nativeEmailDelivery(directory,page,context,grainId) {
+async function nativeEmailDelivery(directory,page,context,ownerId) {
   const ids=['smtpConfig','serverTitle','emailToken'];
   const saved=await mongoValue(directory,`db.settings.find({_id:{$in:${JSON.stringify(ids)}}}).toArray()`);
   const smtp=await smtpFixture({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))});
@@ -440,7 +440,7 @@ async function nativeEmailDelivery(directory,page,context,grainId) {
     assert.equal(new URL(viewer.url()).hash,'');
     await viewer.getByRole('button',{name:'Verify email',exact:true}).click();
     await expect(viewer.locator('#verification-code')).toHaveCount(0);
-    await mongo(directory,`const account=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
+    await mongo(directory,`const account=db.users.findOne({_id:${JSON.stringify(ownerId)}});
       const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
       if(!account.loginCredentials.some(c=>c.id===credential._id)||credential.services.email.tokens.length)throw new Error('Native mail link was not verified');`);
     console.log('Verified Meteor stopped: SMTP delivery, STARTTLS/authentication, failure cleanup, native email link confirmation and wrong-account rejection');
@@ -475,7 +475,7 @@ async function nativeEmailDelivery(directory,page,context,grainId) {
   } finally {
     if(viewer)await viewer.close();await smtp.close();
     await mongo(directory,`const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
-      if(credential){db.users.updateOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{$pull:{loginCredentials:{id:credential._id},nonloginCredentials:{id:credential._id}}});db.users.deleteOne({_id:credential._id});}
+      if(credential){db.users.updateOne({_id:${JSON.stringify(ownerId)}},{$pull:{loginCredentials:{id:credential._id},nonloginCredentials:{id:credential._id}}});db.users.deleteOne({_id:credential._id});}
       db.settings.deleteMany({_id:{$in:${JSON.stringify(ids)}}});`);
     await mongo(directory,`const credential=db.users.findOne({'services.email.email':'native-new-login@example.test'});
       if(credential){const account=db.users.findOne({'loginCredentials.id':credential._id});if(account){db.userActions.deleteMany({userId:account._id});db.rustShellLinkedSessions.deleteMany({accountId:account._id});db.users.deleteOne({_id:account._id});}db.users.deleteOne({_id:credential._id});}`);
@@ -976,7 +976,7 @@ async function nativeDirectoryLogin(directory, context) {
   await exec('openssl',['req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=LDAP fixture','-keyout',key,'-out',csr]);
   await exec('openssl',['x509','-req','-in',csr,'-CA',join(directory,'recovery-cert.pem'),'-CAkey',join(directory,'recovery-key.pem'),'-set_serial','2','-days','1','-extfile',extensions,'-out',cert]);
   const fixture=await ldapFixture({key:await readFile(key),cert:await readFile(cert)});
-  const settings={ldap:true,ldapUrl:'ldaps://127.0.0.1:'+fixture.port,ldapBase:'dc=test',ldapSearchUsername:'uid',
+  const settings={ldap:true,ldapNamespace:'',ldapUrl:'ldaps://127.0.0.1:'+fixture.port,ldapBase:'dc=test',ldapSearchUsername:'uid',
     ldapFilter:'(objectClass=person)',ldapSearchBindDn:'cn=reader',ldapSearchBindPassword:'reader-password',
     ldapNameField:'cn',ldapEmailField:'mail',ldapCaCert:ca,quotaLdapAttribute:'storage',quotaLdapEnabled:true,quotaEnabled:true};
   const ids=JSON.stringify(Object.keys(settings));
@@ -1005,11 +1005,11 @@ async function nativeDirectoryLogin(directory, context) {
     assert.equal((await login('incorrect')).status(),401);
     assert.deepEqual(fixture.binds,['cn=reader','cn=reader','uid=alice,dc=test']);
     assert.equal((await browser.request.get(origin+'/auth/session')).status(),401);
-    assert.equal(await mongoValue(directory,"db.users.countDocuments({'services.ldap.id':'uid=alice,dc=test'})"),0);
+    assert.equal(await mongoValue(directory,"db.users.countDocuments({'services.ldap.dn':'uid=alice,dc=test'})"),0);
     assert.equal((await login('directory-password')).status(),200);
     const first=(await (await browser.request.get(origin+'/auth/session')).json()).account;
     assert.equal(first.name,'Directory Alice');
-    const record=()=>mongoValue(directory,`(()=>{const c=db.users.findOne({'services.ldap.id':'uid=alice,dc=test'});const a=db.users.findOne({'loginCredentials.id':c._id});return {quota:a.cachedStorageQuota,attrs:c.services.ldap.rawAttrs,admin:!!a.isAdmin,invited:!!a.signupKey};})()`);
+    const record=()=>mongoValue(directory,`(()=>{const c=db.users.findOne({'services.ldap.dn':'uid=alice,dc=test'});const a=db.users.findOne({'loginCredentials.id':c._id});return {quota:a.cachedStorageQuota,attrs:c.services.ldap.rawAttrs,admin:!!a.isAdmin,invited:!!a.signupKey};})()`);
     assert.equal((await record()).quota,12345);
     assert.equal((await record()).admin,false);
     assert.equal((await record()).invited,false);
@@ -1020,6 +1020,24 @@ async function nativeDirectoryLogin(directory, context) {
     assert.equal((await record()).quota,12345);
     assert.ok(fixture.binds.includes('cn=reader') && fixture.binds.includes('uid=alice,dc=test'));
     assert.ok(fixture.searches.some(filter=>filter.includes('alice@directory.test')));
+    await mongo(directory,"db.settings.updateOne({_id:'ldapNamespace'},{$set:{value:'link-directory-fixture'}});");
+    const account = (await (await context.request.get(origin+'/auth/session')).json()).account;
+    const page = await context.newPage();
+    try {
+      await page.goto(origin+'/account');
+      await page.getByLabel('Directory username').fill('alice');
+      await page.getByLabel('Directory password').fill('directory-password');
+      await page.getByRole('button',{name:'Link directory account',exact:true}).click();
+      const credential = page.getByRole('region',{name:'Login methods'}).getByRole('listitem')
+        .filter({has:page.getByText('ldap',{exact:true})});
+      await expect(credential.getByRole('checkbox')).toBeChecked();
+      await expect(page.getByLabel('Directory password')).toHaveValue('');
+      assert.equal((await login('directory-password')).status(),200);
+      assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,account.key);
+      await credential.getByRole('button',{name:'Remove',exact:true}).click();
+      await credential.getByRole('button',{name:'Confirm removal'}).click();
+      await expect(credential).toHaveCount(0);
+    } finally { await page.close(); }
     await mongo(directory,"db.settings.updateOne({_id:'ldapCaCert'},{$set:{value:''}});");
     assert.notEqual((await login('directory-password')).status(),200);
     assert.deepEqual(fixture.errors,[]);
@@ -1075,6 +1093,13 @@ async function nativeDevLogin(directory, context, grainId) {
   }
 }
 
+async function nativeProviderLogins(directory, context, page) {
+  for (const provider of ['github','google']) await nativeOAuthLogin(directory,context,page,provider);
+  await nativeOidcLogin(directory,context,page);
+  await signedSamlLogin(directory,context);
+  await nativeDirectoryLogin(directory,context);
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
@@ -1090,12 +1115,9 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     console.log('Verified Meteor stopped: native grain rename through the live browser capability');
     await nativeLoginOptions(directory,context);
     await nativeDevLogin(directory,context,grainId);
-    for (const provider of ['github','google']) await nativeOAuthLogin(directory,context,page,provider);
-    await nativeOidcLogin(directory,context,page);
-    await signedSamlLogin(directory,context);
-    await nativeDirectoryLogin(directory,context);
+    await nativeProviderLogins(directory, context, page);
     await nativeCredentialLink(directory,page,grainId);
-    await nativeEmailDelivery(directory,page,context,grainId);
+    await nativeEmailDelivery(directory,page,context,await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`));
     await serveProbe(page,'./installation-probe.ts','installation-probe.js');
     const packageProbeId = 'e'.repeat(32);
     await mongo(directory, `db.packages.insertOne({_id:${JSON.stringify(packageProbeId)},appId:'native-install-probe',status:'download',progress:0.2,manifest:{appVersion:1,appTitle:{defaultText:'Native progress'}}})`);
@@ -4000,10 +4022,18 @@ async function verifyGrainDebugLog(directory, page, grainId) {
   }
 }
 
+async function configureSamlSigner(directory) {
+  const spKeyFile = join(directory,'saml-sp-key.pem'), spCertFile = join(directory,'saml-sp.pem');
+  await exec('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=Recovery SP','-keyout',spKeyFile,'-out',spCertFile]);
+  const signing = {privateKey:await readFile(spKeyFile,'utf8'),certificate:await readFile(spCertFile,'utf8')};
+  await mongo(directory,`db.rustShellSamlKeys.insertOne({_id:"signing",...${JSON.stringify(signing)}}); db.settings.updateOne({_id:"samlLogout"},{$set:{value:"https://idp.example.test/logout"}},{upsert:true});`);
+  return signing;
+}
+
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
   assert.ok(bundle && meteorToken);
-  if (process.env.RUST_RECOVERY_CASE !== 'collections-click') assert.ok(grainId);
+  if (!['collections-click', 'login-providers'].includes(process.env.RUST_RECOVERY_CASE)) assert.ok(grainId);
   // Keep this disposable suite offline except for its explicitly hosted index fixture.
   await mongo(directory, `db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});`);
   const control = (...args) => exec(join(directory,'sandstorm'),args,{timeout:120000});
@@ -4143,6 +4173,23 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
+    if (recoveryCase === 'login-providers') {
+      await nativeLoginHandoff(directory, context, meteorToken);
+      const source = createHash('sha256').update(meteorToken).digest('base64');
+      const owner = await mongoValue(directory,`db.users.findOne({"services.resume.loginTokens.hashedToken":${JSON.stringify(source)}})._id`);
+      const {dualShellCredentials} = await import('./dual-shell-credentials.mjs');
+      await dualShellCredentials({directory, page, context, mainOrigin, native: owner, mongo, mongoValue});
+      await configureSamlSigner(directory);
+      const pid = await isolatedProcess(directory);
+      process.kill(pid, 'SIGSTOP');
+      try {
+        await nativeProviderLogins(directory, context, page);
+        await nativeEmailDelivery(directory, page, context, owner);
+      } finally {
+        process.kill(pid, 'SIGCONT');
+      }
+      return;
+    }
     if (!recoveryCase || recoveryCase === 'api-sessions') {
       await verifyApiSessions(directory, context, grainId, meteorToken);
       console.log('Verified authenticated API sessions, WebSession fallback, and cached-session revocation');
@@ -4273,10 +4320,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     const setupXml = await nativeSetup.text();
     assert.ok(setupXml.includes('Location="'+origin+'/auth/saml/callback"'));
     assert.ok(!setupXml.includes('Location="'+origin+'/auth/saml/logout"'));
-    const spKeyFile = join(directory,'saml-sp-key.pem'), spCertFile = join(directory,'saml-sp.pem');
-    await exec('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=Recovery SP','-keyout',spKeyFile,'-out',spCertFile]);
-    const signing = {privateKey:await readFile(spKeyFile,'utf8'),certificate:await readFile(spCertFile,'utf8')};
-    await mongo(directory,`db.rustShellSamlKeys.insertOne({_id:"signing",...${JSON.stringify(signing)}}); db.settings.updateOne({_id:"samlLogout"},{$set:{value:"https://idp.example.test/logout"}},{upsert:true});`);
+    const signing = await configureSamlSigner(directory);
     const configured = await (await context.request.get(mainOrigin+'/_saml/config/default')).text();
     assert.ok(configured.includes('Location="'+origin+'/auth/saml/logout"') && configured.includes('ResponseLocation="'+origin+'/auth/saml/logout/response"'));
     assert.ok(configured.includes(signing.certificate.replace(/-----[^-]+-----|\s/g,'')));

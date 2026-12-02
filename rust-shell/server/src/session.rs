@@ -206,22 +206,77 @@ impl Session {
             None=>self.read("accountSettings",json!({"operation":"verifyEmail","data":{"email":email,"code":code,"allowLogin":allow_login}})).await,
         }
     }
+    pub async fn poll_account_link(
+        &self,
+        provider: Option<crate::oauth::Provider>,
+        request: &str,
+    ) -> Result<Option<crate::read_model::AccountSettings>, Error> {
+        use crate::{oauth::Completion, repository::ProviderIdentity};
+        let Some(repo) = &self.repository else {
+            let (operation, data) = match provider {
+                Some(provider) => (
+                    "oauthFinish",
+                    json!({"provider":provider.name(),"request":request}),
+                ),
+                None => ("samlFinish", json!({"request":request})),
+            };
+            let value = self.account_operation(operation, data).await?;
+            if value["authorization"]["pending"] == true {
+                return Ok(None);
+            }
+            return serde_json::from_value(value).map(Some).map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "Invalid account authorization response.".into(),
+                )
+            });
+        };
+        self.info().await?;
+        let binding = format!("link:{}", self.token);
+        let oauth;
+        let saml;
+        let identity = if let Some(provider) = provider {
+            let Completion::Verified(identity) = self
+                .oauth_service(provider)
+                .finish(repo, &binding, request)
+                .await?
+            else {
+                return Ok(None);
+            };
+            oauth = identity;
+            ProviderIdentity::OAuth(&oauth)
+        } else {
+            let Some(identity) = repo.finish_saml(&binding, request).await? else {
+                return Ok(None);
+            };
+            saml = identity;
+            ProviderIdentity::Saml(&saml)
+        };
+        Ok(Some(
+            repo.link_provider_credential(&self.token, identity).await?,
+        ))
+    }
+
+    fn oauth_service(&self, provider: crate::oauth::Provider) -> &crate::oauth::Service {
+        use crate::oauth::Provider;
+        match provider {
+            Provider::Github => &self.github,
+            Provider::Google => &self.google,
+            Provider::Oidc => &self.oidc,
+        }
+    }
     pub async fn authorize_account(
         &self,
         provider: crate::oauth::Provider,
         action: crate::oauth::Action<'_>,
     ) -> Result<crate::oauth::AccountAuthorization, Error> {
-        use crate::oauth::{AccountAuthorization, Action, Authorization, Completion, Provider};
+        use crate::oauth::{AccountAuthorization, Action, Authorization, Completion};
         let repo = self.repository.as_ref().ok_or((
             StatusCode::SERVICE_UNAVAILABLE,
             "Account storage unavailable.".into(),
         ))?;
         self.info().await?;
-        let service = match provider {
-            Provider::Github => &self.github,
-            Provider::Google => &self.google,
-            Provider::Oidc => &self.oidc,
-        };
+        let service = self.oauth_service(provider);
         let binding = format!("link:{}", self.token);
         let authorization = match action {
             Action::Start => Some(service.start(repo, &binding).await?),

@@ -48,10 +48,13 @@ export async function authorizePopup<T>(begin: (signal:AbortSignal) => Promise<{
     popup.location.href = url.href;
     while (true) {
       signal.throwIfAborted();
+      const closedBeforePoll = popup.closed;
       const result = await runOperation(poll(request,signal),'Finish authorization',{signal,timeoutMs:300000});
       signal.throwIfAborted();
-      if (result !== null) return result;
-      if (popup.closed) throw new Error('Authorization was canceled.');
+      if (result !== null) { request = ''; return result; }
+      if (closedBeforePoll) throw new Error('Authorization was canceled.');
+      // The callback can close the popup while an earlier pending reply is in flight.
+      if (popup.closed) continue;
       await new Promise<void>((resolve,reject) => {
         const abort = () => { clearTimeout(timer); reject(signal.reason); };
         const timer = setTimeout(() => { signal.removeEventListener('abort',abort); resolve(); },1000);

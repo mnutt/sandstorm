@@ -304,7 +304,10 @@ impl Repository {
                 tx,
                 address,
                 code,
-                super::super::email_delivery::EmailPurpose::Powerbox {account:&account.account_id, session:chain.last().ok_or(Error::GrainUnavailable)?},
+                super::super::email_delivery::EmailPurpose::Powerbox {
+                    account: &account.account_id,
+                    session: chain.last().ok_or(Error::GrainUnavailable)?,
+                },
             )
             .await
         }

@@ -37,6 +37,7 @@ impl Repository {
             "loginCredentials.id",
             "services.google.id",
             "services.github.id",
+            "services.ldap.id",
             "services.oidc.id",
             "services.sandstorm.id",
         ]

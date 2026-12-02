@@ -1,6 +1,5 @@
 //! Directory lookup happens before opening a Mongo transaction.
 use super::{error::storage_error, presentation::string, Error, Repository};
-use futures::TryStreamExt;
 use ldap3::{LdapConnAsync, LdapConnSettings, Scope, SearchEntry, SearchOptions};
 use mongodb::{
     bson::{doc, Bson, Document},
@@ -12,19 +11,68 @@ use rustls::{
 };
 use std::sync::Arc;
 
-pub(super) struct Identity {
+pub struct Identity {
     directory: Directory,
     dn: String,
     username: String,
     attributes: Document,
     name: String,
 }
+const LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const DIRECTORY_SETTINGS: &[&str] = &[
+    "ldap",
+    "ldapUrl",
+    "ldapBase",
+    "ldapNamespace",
+    "ldapSearchUsername",
+    "ldapFilter",
+    "ldapSearchBindDn",
+    "ldapSearchBindPassword",
+    "ldapCaCert",
+    "ldapNameField",
+    "ldapEmailField",
+    "quotaLdapAttribute",
+    "quotaLdapEnabled",
+    "quotaEnabled",
+];
+
+#[derive(PartialEq)]
 struct Directory(Document);
+pub(super) fn directory_namespace(settings: &Document) -> String {
+    match settings.get_str("ldapNamespace") {
+        Ok(namespace) if !namespace.is_empty() => namespace.to_owned(),
+        _ => super::hash(&format!(
+            "{}\0{}",
+            string(settings, "ldapUrl"),
+            string(settings, "ldapBase")
+        )),
+    }
+}
+
+fn scoped_id(namespace: &str, dn: &str) -> String {
+    format!("v1:{}", super::hash(&format!("{namespace}\0{dn}")))
+}
+
 impl Directory {
     fn value(&self, key: &str) -> &str {
         self.0.get_str(key).unwrap_or("")
     }
     async fn lookup(
+        &self,
+        field: &str,
+        value: &str,
+        password: Option<&str>,
+        attributes: Vec<&str>,
+    ) -> Result<SearchEntry, Error> {
+        tokio::time::timeout(
+            LOOKUP_DEADLINE,
+            self.lookup_until_complete(field, value, password, attributes),
+        )
+        .await
+        .map_err(|_| Error::Unavailable)?
+    }
+
+    async fn lookup_until_complete(
         &self,
         field: &str,
         value: &str,
@@ -122,31 +170,62 @@ fn quota_email(settings: &crate::read_model::AccountSettings) -> Option<&str> {
 }
 
 impl Repository {
+    // Admin/setup writers in both shells advance this generation in the same
+    // transaction as the setting change, including insertion of a new setting.
+    pub(super) async fn ldap_settings_edited(
+        &self,
+        tx: &mut ClientSession,
+        fields: &Document,
+    ) -> Result<(), Error> {
+        if fields
+            .keys()
+            .any(|k| DIRECTORY_SETTINGS.contains(&k.as_str()))
+        {
+            self.db
+                .collection::<Document>("settings")
+                .update_one(
+                    doc! {"_id":"ldap"},
+                    doc! {"$inc":{"ldapConfigGeneration":1}},
+                )
+                .upsert(true)
+                .session(tx)
+                .await
+                .map_err(storage_error("ldap.config_generation"))?;
+        }
+        Ok(())
+    }
+
     async fn directory(&self) -> Result<Directory, Error> {
-        let keys = [
-            "ldap",
-            "ldapUrl",
-            "ldapBase",
-            "ldapSearchUsername",
-            "ldapFilter",
-            "ldapSearchBindDn",
-            "ldapSearchBindPassword",
-            "ldapCaCert",
-            "ldapNameField",
-            "quotaLdapAttribute",
-        ];
+        let mut session = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("ldap.session"))?;
+        self.directory_in_session(&mut session).await
+    }
+
+    async fn directory_in_session(&self, session: &mut ClientSession) -> Result<Directory, Error> {
         let mut cursor = self
             .db
             .collection::<Document>("settings")
-            .find(doc! {"_id":{"$in":keys}})
+            .find(doc! {"_id":{"$in":DIRECTORY_SETTINGS.to_vec()}})
+            .projection(doc! {"value":1,"ldapConfigGeneration":1})
+            .session(&mut *session)
             .await
             .map_err(storage_error("ldap.settings"))?;
         let mut values = Document::new();
         while let Some(row) = cursor
-            .try_next()
+            .next(&mut *session)
             .await
+            .transpose()
             .map_err(storage_error("ldap.settings"))?
         {
+            if row.get_str("_id").ok() == Some("ldap") {
+                if let Some(generation) = row.get("ldapConfigGeneration") {
+                    values.insert("generation", generation.clone());
+                }
+            }
             if let Some(value) = row.get("value") {
                 values.insert(string(&row, "_id"), value.clone());
             }
@@ -159,6 +238,27 @@ impl Repository {
         password: &str,
         previous: Option<&str>,
     ) -> Result<super::login::LoginSession, Error> {
+        let identity = self.verify_ldap(username, password).await?;
+        self.login_with_directory_identity(&identity, previous)
+            .await
+    }
+
+    pub async fn link_ldap_credential(
+        &self,
+        session_token: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<crate::read_model::AccountSettings, Error> {
+        self.authorize(session_token).await?;
+        let identity = self.verify_ldap(username, password).await?;
+        self.link_provider_credential(
+            session_token,
+            super::oauth::ProviderIdentity::Ldap(&identity),
+        )
+        .await
+    }
+
+    async fn verify_ldap(&self, username: &str, password: &str) -> Result<Identity, Error> {
         let directory = self.directory().await?;
         if !directory.0.get_bool("ldap").unwrap_or(false) {
             return Err(Error::Invalid("LDAP sign-in is disabled."));
@@ -209,40 +309,43 @@ impl Repository {
             .get_str(directory.value("ldapNameField"))
             .unwrap_or(username)
             .to_owned();
-        let identity = Identity {
+        Ok(Identity {
             directory,
             dn: entry.dn,
             username: username.into(),
             name,
             attributes,
-        };
-        self.login_with_directory_identity(&identity, previous)
-            .await
+        })
     }
     pub(super) async fn ldap_credential(
         &self,
         tx: &mut ClientSession,
         identity: &Identity,
     ) -> Result<Document, Error> {
-        for key in [
-            "ldapUrl",
-            "ldapBase",
-            "ldapFilter",
-            "ldapSearchUsername",
-            "ldapSearchBindDn",
-            "ldapSearchBindPassword",
-            "ldapCaCert",
-        ] {
-            if self.policy_setting(tx, key).await?.as_ref() != identity.directory.0.get(key) {
-                return Err(Error::Invalid("LDAP configuration changed. Sign in again."));
-            }
+        if self.directory_in_session(tx).await? != identity.directory {
+            return Err(Error::Invalid("LDAP configuration changed. Sign in again."));
         }
+        let users = self.db.collection::<Document>("users");
+        if users
+            .find_one(doc! {"services.ldap.id": &identity.dn, "type":"credential"})
+            .projection(doc! {"_id":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("ldap.legacy_id"))?
+            .is_some()
+        {
+            return Err(Error::Invalid(
+                "Ask your administrator to assign the existing LDAP credential to its directory.",
+            ));
+        }
+        let namespace = directory_namespace(&identity.directory.0);
+        let id = scoped_id(&namespace, &identity.dn);
         self.publish_provider_credential(
             tx,
             "ldap",
-            doc! {"id":&identity.dn,"username":&identity.username,"rawAttrs":&identity.attributes},
+            doc! {"id":&id,"dn":&identity.dn,"namespace":namespace,"username":&identity.username,"rawAttrs":&identity.attributes},
             (&identity.name, &identity.username, "neutral"),
-            &identity.dn,
+            &id,
         )
         .await
     }
@@ -268,18 +371,24 @@ impl Repository {
         else {
             return Ok(());
         };
-        self.cache_directory_quota(token, email, quota).await
+        super::writes::retry_aborted(|| self.cache_directory_quota(token, &directory, email, quota))
+            .await
     }
 
     async fn cache_directory_quota(
         &self,
         token: &str,
+        expected: &Directory,
         email: &str,
         quota: f64,
     ) -> Result<(), Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = async {
+            self.db.collection::<Document>("settings").update_one(doc! {"_id":"ldap"},
+                doc! {"$inc":{"rustShellRevision":1}}).upsert(true).session(&mut *tx).await
+                .map_err(storage_error("ldap.quota_config_guard"))?;
+            if &self.directory_in_session(tx).await? != expected { return Ok(()); }
             let current = self.account_settings_projection(&account.user, tx).await?;
             if quota_email(&current) == Some(email) {
                 // The account guard covers link/primary changes. Also serialize with
@@ -309,6 +418,81 @@ mod tests {
     use super::*;
     use crate::repository::hash;
 
+    #[test]
+    fn ldap_identity_matches_meteor_and_survives_an_endpoint_move() {
+        let mut config = doc! {"ldapUrl":"ldaps://directory.test","ldapBase":"dc=test"};
+        let namespace = directory_namespace(&config);
+        assert_eq!(
+            namespace,
+            "130d0eb8c56af48f97ee262d243693c2e1fb77344cbd2fd60d011e5dd2e3d792"
+        );
+        assert_eq!(
+            scoped_id(&namespace, "uid=alice,dc=test"),
+            "v1:cabc972c8ef7ad4bd26ca57ed1cfb304acb9f0df621a7a0d8a5965cece144716"
+        );
+        config.insert("ldapNamespace", &*namespace);
+        config.insert("ldapUrl", "ldaps://new.test");
+        assert_eq!(namespace, directory_namespace(&config));
+        assert_ne!(
+            scoped_id("another", "uid=alice,dc=test"),
+            scoped_id(&namespace, "uid=alice,dc=test")
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn assigning_a_legacy_dn_preserves_the_original_credential() {
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let users = repo.db.collection::<Document>("users");
+        let dn = "uid=alice,dc=test";
+        repo.db
+            .collection::<Document>("settings")
+            .insert_many([
+                doc! {"_id":"ldap","value":true},
+                doc! {"_id":"ldapNamespace","value":"staff"},
+            ])
+            .await
+            .unwrap();
+        users.insert_many([
+            doc! {"_id":"old-id","type":"credential","profile":{},"services":{"ldap":{"id":dn}}},
+            doc! {"_id":"owner","type":"account","loginCredentials":[{"id":"old-id"}]},
+        ]).await.unwrap();
+        let identity = Identity {
+            directory: repo.directory().await.unwrap(),
+            dn: dn.into(),
+            username: "alice".into(),
+            name: "Alice".into(),
+            attributes: doc! {},
+        };
+        let mut tx = repo.db.client().start_session().await.unwrap();
+        tx.start_transaction().await.unwrap();
+        assert!(matches!(
+            repo.ldap_credential(&mut tx, &identity).await,
+            Err(Error::Invalid(_))
+        ));
+        tx.abort_transaction().await.unwrap();
+        let scoped = scoped_id("staff", dn);
+        users.update_one(doc! {"_id":"old-id","type":"credential","services.ldap.id":dn},
+            doc! {"$set":{"services.ldap.id":&scoped,"services.ldap.namespace":"staff","services.ldap.dn":dn}})
+            .await.unwrap();
+        tx.start_transaction().await.unwrap();
+        let updated = repo.ldap_credential(&mut tx, &identity).await.unwrap();
+        tx.commit_transaction().await.unwrap();
+        assert_eq!(updated.get_str("_id").unwrap(), "old-id");
+        assert_eq!(
+            users
+                .count_documents(doc! {"type":"credential"})
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(users
+            .find_one(doc! {"_id":"owner","loginCredentials.id":"old-id"})
+            .await
+            .unwrap()
+            .is_some());
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled mongod7"]
     async fn quota_retains_cache_when_verified_primary_is_lost_during_lookup() {
@@ -334,9 +518,22 @@ mod tests {
             quota_email(&repo.account_settings(&token).await.unwrap()),
             Some(email)
         );
-        repo.cache_directory_quota(&token, email, 250.0)
+        let directory = repo.directory().await.unwrap();
+        repo.cache_directory_quota(&token, &directory, email, 250.0)
             .await
             .unwrap();
+        repo.db
+            .collection::<Document>("settings")
+            .update_one(
+                doc! {"_id":"ldap"},
+                doc! {"$inc":{"ldapConfigGeneration":1}},
+            )
+            .await
+            .unwrap();
+        repo.cache_directory_quota(&token, &directory, email, 999.0)
+            .await
+            .unwrap();
+        let directory = repo.directory().await.unwrap();
         users
             .update_one(
                 doc! {"_id":"cred"},
@@ -347,7 +544,7 @@ mod tests {
         let projected = repo.account_settings(&token).await.unwrap();
         assert!(projected.emails[0].primary && !projected.emails[0].verified);
         assert_eq!(quota_email(&projected), None);
-        repo.cache_directory_quota(&token, email, 999.0)
+        repo.cache_directory_quota(&token, &directory, email, 999.0)
             .await
             .unwrap();
         repo.refresh_directory_quota(&token).await.unwrap();

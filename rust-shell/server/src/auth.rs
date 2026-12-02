@@ -596,10 +596,13 @@ pub async fn oauth_confirm(
             return StatusCode::NOT_FOUND.into_response();
         };
         return match bridge
-            .call("oauthConfirm", json!({
-                "provider": provider, "state": query.state, "receipt": query.receipt,
-                "bindings": bindings
-            }))
+            .call(
+                "oauthConfirm",
+                json!({
+                    "provider": provider, "state": query.state, "receipt": query.receipt,
+                    "bindings": bindings
+                }),
+            )
             .await
         {
             Ok(_) => private_redirect("/oauth-complete"),

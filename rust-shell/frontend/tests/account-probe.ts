@@ -93,3 +93,19 @@ export async function oauthAttempt(operation: 'start' | 'finish' | 'cancel', req
   } catch (error) { throw new Error(String(error)); }
   finally {account.client.close(); conn.shutdown();}
 }
+
+export async function verifyNonloginEmail(email: string, code: string) {
+  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve();
+    socket.onerror = () => reject(new Error('account RPC connection failed'));
+  });
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  const account = conn.bootstrap(Shell).account().getAccount();
+  try {
+    const result = (await account.verifyEmail(p => {
+      p.email = email; p.code = code; p.allowLogin = false;
+    }).promise()).result;
+    return result._isValue;
+  } finally { account.client.close(); conn.shutdown(); }
+}

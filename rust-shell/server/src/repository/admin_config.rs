@@ -128,6 +128,7 @@ impl Repository {
         let tx = write.parts().0;
         let result = async {
             prepare(&mut fields, &self.main_url, &self.wildcard)?;
+            self.ldap_settings_edited(tx, &fields).await?;
             for (key, value) in fields {
                 self.db
                     .collection::<Document>("settings")

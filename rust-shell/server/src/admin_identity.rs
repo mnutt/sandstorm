@@ -28,6 +28,7 @@ config_text! {
     ("clientId", get_client_id, set_client_id),
     ("serverUrl", get_server_url, set_server_url),
     ("clientAuthMethod", get_client_auth_method, set_client_auth_method),
+    ("ldapNamespace", get_ldap_namespace, set_ldap_namespace),
     ("ldapUrl", get_ldap_url, set_ldap_url),
     ("ldapBase", get_ldap_base, set_ldap_base),
     ("ldapSearchUsername", get_ldap_search_username, set_ldap_search_username),

@@ -2055,11 +2055,35 @@ The checked-in PEM keys are public test fixtures, never used by the application.
 Rust reads the LDAP connection and search settings from Mongo. It searches using
 a required read-only search account over LDAPS, then binds as the returned DN
 with the submitted password. Only the successful user bind permits account
-publication. The DN identifies the credential across subsequent sign-ins.
+publication. Both shells identify a credential by its directory namespace and DN.
 Directory attributes supply profile fields. The account transaction determines
 invitation, organization membership, and administrator privileges.
 
+The LDAP identity form displays the effective namespace. Keep it when moving the
+same directory and assign a distinct namespace when connecting a different one.
+Without an explicit namespace both adapters derive it from the LDAP URL and base DN.
+
+A legacy credential whose service ID is a bare DN needs an administrator to
+confirm its source. Stop authentication on both shells during migration. For
+each verified credential, substitute its Mongo ID, original DN, and the intended
+directory namespace in the following mongosh commands. The update preserves
+the credential ID and all references from accounts. Resolve any existing
+scoped credential for the same identity before proceeding.
+
+```js
+const credentialId = "<existing credential _id>";
+const dn = "<original DN>";
+const namespace = "<directory namespace from admin settings>";
+const id = "v1:" + require("crypto").createHash("sha256").update(namespace + "\0" + dn).digest("hex");
+if (db.users.findOne({ "services.ldap.id": id })) throw Error("Scoped credential already exists");
+const result = db.users.updateOne(
+  { _id: credentialId, type: "credential", "services.ldap.id": dn },
+  { $set: { "services.ldap.id": id, "services.ldap.namespace": namespace, "services.ldap.dn": dn } });
+if (result.modifiedCount !== 1) throw Error("Check the credential ID and original DN");
+```
+
 LDAPS validates the server certificate and accepts the configured CA bundle.
+Directory operations have a ten-second deadline.
 Eligible sign-ins and backup restores look up the account's primary email using
 its directory mail attribute. A failed lookup or invalid quota leaves the
 cached storage quota in place.

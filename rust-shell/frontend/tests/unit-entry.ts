@@ -31,3 +31,5 @@ export { readTabs, saveTabs } from '../src/lib/workspace-storage';
 export { ViewOffers, openStandaloneOffer } from '../src/lib/view-offers';
 
 export { InstallationView } from '../src/lib/install';
+
+export { AccountService } from '../src/lib/account';
