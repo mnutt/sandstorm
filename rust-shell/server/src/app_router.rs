@@ -274,24 +274,17 @@ impl gateway_router::Server for Router {
         call.get()
             .get_session_params()
             .set_as::<api_session::params::Owned>(p.get_params()?)?;
-        let raw = match call.send().promise.await {
-            Ok(response) => response.get()?.get_session()?,
-            Err(e)
-                if matches!(
-                    e.kind,
-                    capnp::ErrorKind::Unimplemented | capnp::ErrorKind::Failed
-                ) =>
-            {
-                // Older apps only implement WebSession and expect a parseable base path.
-                let mut call = new_session(web_session::Client::TYPE_ID)?;
-                call.get()
-                    .get_session_params()
-                    .init_as::<web_session::params::Builder>()
-                    .set_base_path("https://sandbox");
-                call.send().promise.await?.get()?.get_session()?
-            }
-            Err(e) => return Err(e),
-        };
+        let response = api_or_legacy_session(call.send().promise.await, || async {
+            // Older apps only implement WebSession and expect a parseable base path.
+            let mut call = new_session(web_session::Client::TYPE_ID)?;
+            call.get()
+                .get_session_params()
+                .init_as::<web_session::params::Builder>()
+                .set_base_path("https://sandbox");
+            call.send().promise.await
+        })
+        .await?;
+        let raw = response.get()?.get_session()?;
         if let Err(error) = prepared.admit_bearer().await {
             return deny_api(error.into(), results);
         }
@@ -605,6 +598,29 @@ impl Router {
         })
     }
 }
+async fn api_or_legacy_session<T, F>(
+    api: capnp::Result<T>,
+    legacy: impl FnOnce() -> F,
+) -> capnp::Result<T>
+where
+    F: std::future::Future<Output = capnp::Result<T>>,
+{
+    match api {
+        Err(error)
+            if error.kind == capnp::ErrorKind::Unimplemented
+                || (error.kind == capnp::ErrorKind::Failed
+                    && error.extra.rsplit([';', ':']).next().is_some_and(|reason| {
+                        reason
+                            .trim()
+                            .trim_end_matches('.')
+                            .eq_ignore_ascii_case("Unsupported session type")
+                    })) =>
+        {
+            legacy().await
+        }
+        result => result,
+    }
+}
 fn header_value(value: &str) -> capnp::Result<&str> {
     axum::http::HeaderValue::from_str(value)
         .map_err(|_| public_error("Invalid discovery response header"))?;
@@ -618,6 +634,26 @@ fn public_error(e: impl std::fmt::Display) -> capnp::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn api_fallback_requires_an_explicitly_unsupported_type() {
+        for (api, retries) in [
+            (Ok("API"), 0),
+            (Err(capnp::Error::unimplemented("newSession".into())), 1),
+            (Err(capnp::Error::failed("remote exception: expected apiParams.hasRemoteAddress(); Unsupported session type.".into())), 1),
+            (Err(capnp::Error::failed("newSession failed after initialization".into())), 0),
+            (Err(capnp::Error::disconnected("Unsupported session type.".into())), 0),
+        ] {
+            let mut calls = 0;
+            let expected = if retries == 0 { api.clone() } else { Ok("WebSession") };
+            let result = api_or_legacy_session(api, || {
+                calls += 1;
+                std::future::ready(Ok("WebSession"))
+            }).await;
+            assert_eq!(calls, retries);
+            assert_eq!(result.map_err(|e| e.to_string()), expected.map_err(|e| e.to_string()));
+        }
+    }
 
     struct Revoker;
     impl handle::Server for Revoker {}
