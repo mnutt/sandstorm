@@ -163,8 +163,7 @@ impl Repository {
             .map_err(|_| Error::Unavailable)?;
             Claim::Platform { snapshot }
         };
-        self.consume_first_uses(&mut tx, first_uses)
-            .await?;
+        self.consume_first_uses(&mut tx, first_uses).await?;
         writes::commit_once_more_if_unknown(&mut tx).await?;
         Ok(claim)
     }

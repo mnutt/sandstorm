@@ -8131,7 +8131,9 @@ async fn check_api_token_keepalive(repo: &Repository) {
         assert_eq!(launch.account.as_deref(), (!sharing).then_some("alice"));
         assert_eq!(launch.expires, expires.timestamp_millis());
         let info = Document::new();
-        let proof = Box::pin(repo.session_proof(&hash, &launch, info.clone(), 0)).await.unwrap();
+        let proof = Box::pin(repo.session_proof(&hash, &launch, info.clone(), 0))
+            .await
+            .unwrap();
         let admission = proof.bearer_admission();
         let (admitted, renewed) = tokio::join!(
             Box::pin(repo.admit_gateway_bearer(&hash, &launch, &info, &[], &admission)),
