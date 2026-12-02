@@ -190,3 +190,116 @@ impl Repository {
         super::writes::commit_once_more_if_unknown(&mut tx).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        shared::{SharedShell, StandaloneBinding},
+        shell_capnp::{result, shared_shell},
+    };
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn expired_delegation_allows_only_the_anonymous_view() {
+        let (_dir, _db, repo) = super::super::test_replica::fixture().await;
+        let domain = "viewer.test";
+        let origin = "https://viewer.test";
+        let webkey = "published-view";
+        let token = token_hash(webkey);
+        repo.db
+            .collection::<Document>("standaloneDomains")
+            .insert_one(doc! {"_id":domain, "token":webkey})
+            .await
+            .unwrap();
+        repo.db
+            .collection::<Document>("grains")
+            .insert_one(doc! {"_id":"published","userId":"owner","private":true})
+            .await
+            .unwrap();
+        repo.db.collection::<Document>("apiTokens").insert_one(
+            doc! {"_id":&token,"grainId":"published","accountId":"owner","roleAssignment":{"allAccess":null}}
+        ).await.unwrap();
+
+        let now = DateTime::now();
+        repo.db
+            .collection::<Document>("users")
+            .insert_one(doc! {
+                "_id":"visitor","type":"account","loginCredentials":[],
+                "services":{"resume":{"loginTokens":[{"hashedToken":"source","when":now}]}}
+            })
+            .await
+            .unwrap();
+        repo.db
+            .collection::<Document>("rustShellLinkedSessions")
+            .insert_one(doc! {
+                "_id":hash("prior-login"),"accountId":"visitor","loginHash":"source",
+                "expires":now.timestamp_millis()+3_600_000
+            })
+            .await
+            .unwrap();
+        assert!(repo.session_by_key(&hash("prior-login")).await.is_ok());
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                // Both connections captured the identity before the delegated login ended.
+                let connect = || {
+                    let mut shell =
+                        SharedShell::new(repo.clone(), None, None, origin.into()).unwrap();
+                    shell.bind_standalone(StandaloneBinding {
+                        domain: domain.into(),
+                        token_hash: token.clone(),
+                        cookie: Some("ended".into()),
+                        login_key: Some(hash("prior-login")),
+                    });
+                    capnp_rpc::new_client::<shared_shell::Client, _>(shell)
+                };
+                let anonymous = connect();
+                let info = anonymous.inspect_request().send().promise.await.unwrap();
+                let result::Value(info) =
+                    info.get().unwrap().get_result().unwrap().which().unwrap()
+                else {
+                    panic!("the public mount should remain available");
+                };
+                assert!(!info.unwrap().get_signed_in());
+
+                let signed = connect();
+                let mut open = signed.open_request();
+                open.get().set_reveal_identity(true);
+                let response = open.send().promise.await.unwrap();
+                assert!(matches!(
+                    response
+                        .get()
+                        .unwrap()
+                        .get_result()
+                        .unwrap()
+                        .which()
+                        .unwrap(),
+                    result::Failure(_)
+                ));
+
+                let response = anonymous.open_request().send().promise.await.unwrap();
+                let result::Value(opened) = response
+                    .get()
+                    .unwrap()
+                    .get_result()
+                    .unwrap()
+                    .which()
+                    .unwrap()
+                else {
+                    panic!("the anonymous grain should open");
+                };
+                let lease = opened.unwrap().get_session().unwrap();
+                let row = repo
+                    .db
+                    .collection::<Document>("sessions")
+                    .find_one(doc! {"hashedToken":token})
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(!row.contains_key("userId"));
+                assert!(!row.contains_key("rustStandaloneLogin"));
+                lease.close_request().send().promise.await.unwrap();
+            })
+            .await;
+    }
+}

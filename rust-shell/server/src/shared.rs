@@ -127,22 +127,34 @@ impl SharedShell {
                     .await?
                     .filter(|key| crate::repository::token_hash(key) == binding.token_hash)
                     .ok_or(Error::SharedLinkUnavailable)?;
-                if let (Some(cookie), Some(login)) = (&binding.cookie, &binding.login_key) {
-                    if self
-                        .repository
-                        .standalone_login_key(&self.origin, cookie, &key)
-                        .await?
-                        .as_ref()
-                        != Some(login)
-                    {
-                        return Err(Error::Unauthorized);
-                    }
-                }
                 Ok(key)
             }
             Some(_) => Err(Error::SharedLinkUnavailable),
             None => Ok(supplied.to_owned()),
         }
+    }
+
+    // A delegated login authorizes identity reveal. The custom domain's bearer
+    // independently authorizes guest access, even after that login ends.
+    async fn available_login(&self, webkey: &str) -> Result<Option<&str>, Error> {
+        let Some(login) = self.login_key.as_deref() else {
+            return Ok(None);
+        };
+        if let Some(binding) = &self.standalone {
+            let Some(cookie) = binding.cookie.as_deref() else {
+                return Ok(None);
+            };
+            if self
+                .repository
+                .standalone_login_key(&self.origin, cookie, webkey)
+                .await?
+                .as_deref()
+                != Some(login)
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(login))
     }
 
     async fn inspect_link(
@@ -154,7 +166,7 @@ impl SharedShell {
             .inspect_shared_link(webkey)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
-        let account = match &self.login_key {
+        let account = match self.available_login(webkey).await? {
             Some(key) => match self.repository.session_by_key(key).await {
                 Ok(info) => Some(info.account),
                 Err(Error::Unauthorized) => None,
@@ -246,6 +258,9 @@ impl SharedShell {
             && crate::repository::token_hash(&self.webkey("").await?) != row.webkey_hash
         {
             return Err(Error::SharedLinkUnavailable.into());
+        }
+        if row.reveal_identity && self.available_login(&row.webkey).await?.is_none() {
+            return Err(Error::Unauthorized.into());
         }
         match self
             .repository
