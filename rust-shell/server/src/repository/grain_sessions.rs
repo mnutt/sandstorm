@@ -8,6 +8,14 @@ use super::{
     storage_error, Error, Repository,
 };
 use mongodb::bson::{doc, DateTime, Document};
+#[cfg(test)]
+mod renewal_tests;
+
+fn active_grain(id: &str) -> Document {
+    doc! {"_id":id, "trashed":{"$exists":false}, "$expr":{"$or":[
+        {"$eq":[{"$type":"$suspended"},"missing"]}, {"$eq":["$suspended",false]}
+    ]}}
+}
 
 impl Repository {
     pub async fn issue_account_session(
@@ -77,7 +85,7 @@ impl Repository {
     ) -> Result<crate::grain::View, Error> {
         let grains = self.db.collection::<Document>("grains");
         let grain = grains
-            .find_one(doc! {"_id":grain_id, "trashed":{"$exists":false},"suspended":{"$ne":true}})
+            .find_one(active_grain(grain_id))
             .projection(
                 doc! {"userId":1,"identityId":1,"title":1,"appId":1,"packageId":1,"private":1},
             )
@@ -250,37 +258,8 @@ impl Repository {
         token: &str,
         id: &str,
         grain: &str,
-    ) -> Result<(), Error> {
-        let account = self.authorize(token).await?;
-        let owner = doc! {"_id":grain,"userId":&account.account_id,
-        "suspended":{"$exists":false},"trashed":{"$exists":false}};
-        if self
-            .db
-            .collection::<Document>("grains")
-            .find_one(owner)
-            .projection(doc! {"_id":1})
-            .await
-            .map_err(storage_error("grain_sessions.renew_owner"))?
-            .is_none()
-        {
-            return Err(Error::GrainUnavailable);
-        }
-        let now = DateTime::now().timestamp_millis();
-        let expires = (now + 45000).min(account.expires);
-        let result = self
-            .db
-            .collection::<Document>("sessions")
-            .update_one(
-                doc! {"_id":id,"grainId":grain,"userId":account.account_id,"rustShellSession":true,"rustOwnerLogin":hash(token),
-                "denied":{"$exists":false},"rustShellLeaseExpires":{"$gt":now}},
-                doc! {"$set":{"timestamp":now,"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}},
-            )
-            .await
-            .map_err(storage_error("grain_sessions.renew"))?;
-        if result.matched_count == 0 {
-            return Err(Error::GrainUnavailable);
-        }
-        Ok(())
+    ) -> Result<Option<String>, Error> {
+        self.renew_account_session(token, id, grain, true).await
     }
 
     pub async fn keep_recipient_session(
@@ -289,43 +268,52 @@ impl Repository {
         id: &str,
         grain: &str,
     ) -> Result<Option<String>, Error> {
+        self.renew_account_session(token, id, grain, false).await
+    }
+
+    async fn renew_account_session(
+        &self,
+        token: &str,
+        id: &str,
+        grain: &str,
+        owned: bool,
+    ) -> Result<Option<String>, Error> {
         let account = self.authorize(token).await?;
-        let mut snapshot = self
-            .db
-            .client()
-            .start_session()
-            .snapshot(true)
-            .await
-            .map_err(storage_error("grain_sessions.snapshot"))?;
-        self.require_account_grain_access(&mut snapshot, grain, &account.account_id)
-            .await?;
-        self.recipient_grain_entry(&mut snapshot, grain, &account.account_id)
-            .await?;
-        let storage_owner = if self.billing_enabled
-            || truth(
-                self.policy_setting(&mut snapshot, "quotaEnabled")
-                    .await?
-                    .as_ref(),
-            ) {
-            self.db
-                .collection::<Document>("grains")
-                .find_one(doc! {"_id":grain})
-                .projection(doc! {"userId":1})
-                .session(&mut snapshot)
-                .await
-                .map_err(storage_error("grain_sessions.storage_owner"))?
-                .and_then(|g| g.get_str("userId").ok().map(str::to_owned))
+        let mut snapshot = self.gateway_snapshot().await?;
+        let mut filter = active_grain(grain);
+        let binding = if owned {
+            filter.insert("userId", &account.account_id);
+            "rustOwnerLogin"
         } else {
-            None
+            filter.insert("userId", doc! {"$ne":&account.account_id});
+            self.require_account_grain_access(&mut snapshot, grain, &account.account_id)
+                .await?;
+            self.recipient_grain_entry(&mut snapshot, grain, &account.account_id)
+                .await?;
+            "rustRecipientLogin"
         };
+        let row = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(filter)
+            .projection(doc! {"userId":1})
+            .session(&mut snapshot)
+            .await
+            .map_err(storage_error("grain_sessions.renew_grain"))?
+            .ok_or(Error::GrainUnavailable)?;
+        let owner = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
+        let storage_owner = self
+            .quotas_configured(&mut snapshot)
+            .await?
+            .then(|| owner.to_owned());
         let now = DateTime::now();
         let millis = now.timestamp_millis();
         let expires = (millis + 45000).min(account.expires);
         let renewed = self.db.collection::<Document>("sessions")
-            .update_one(doc! {"_id":id,"grainId":grain,"userId":&account.account_id,"rustRecipientLogin":hash(token),
+            .update_one(doc! {"_id":id,"grainId":grain,"userId":&account.account_id,"rustShellSession":true,(binding):hash(token),
                 "denied":{"$exists":false},"rustShellLeaseExpires":{"$gt":millis}},
                 doc! {"$max":{"timestamp":millis},"$set":{"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}})
-            .await.map_err(storage_error("grain_sessions.renew_recipient"))?;
+            .await.map_err(storage_error("grain_sessions.renew"))?;
         if renewed.matched_count != 1 {
             return Err(Error::GrainUnavailable);
         }
@@ -588,8 +576,7 @@ impl Repository {
             .get_str("grainId")
             .map_err(|_| Error::GrainUnavailable)?;
         super::observation::network_read("grains", grain_id);
-        let mut filter =
-            doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$exists":false}};
+        let mut filter = active_grain(grain_id);
         let principal = if shared {
             self.bearer_principal(
                 tx,
