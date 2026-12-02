@@ -31,6 +31,7 @@ grep -Fxq "BASE_URL=https://local.sandstorm.org:$https" "$instance/sandstorm.con
 grep -Fxq "WILDCARD_HOST=*.local.sandstorm.org:$https" "$instance/sandstorm.conf"
 cat >> "$instance/sandstorm.conf" <<CONF
 SMTP_LISTEN_PORT=$smtp
+MAIL_URL=invalid-initial-url
 ALLOW_DEV_ACCOUNTS=no
 UPDATE_CHANNEL=none
 CONF
@@ -54,6 +55,7 @@ test ! -e "$instance/var/mongo/passwd"
 (umask 077; echo partial > "$instance/var/mongo/keyfile.pending")
 start
 test ! -e "$instance/var/mongo/keyfile.pending"
+grep -Fq "Ignoring invalid initial MAIL_URL" "$instance/var/log/sandstorm.log"
 test "$(stat -c %a "$instance/var/mongo/keyfile")" = 600
 LC_ALL=C grep -Eq '^[0-9a-f]{1024}$' "$instance/var/mongo/keyfile"
 cp "$instance/var/mongo/keyfile" "$work/original-keyfile"

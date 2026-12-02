@@ -252,30 +252,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if (bridge.is_some() || mongo_uri.is_ok()) && !origin.starts_with("https://") {
         return Err("The authenticated shell requires an HTTPS origin behind the gateway".into());
     }
+    let standalone =
+        std::env::var_os("RUST_SHELL_CLI_SOCKET").map(|_| repository::StandaloneSchema {
+            testing: std::env::var("RUST_SHELL_IS_TESTING").as_deref() == Ok("true"),
+            dev_accounts: std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref() == Ok("true"),
+        });
     let repository = match mongo_uri {
         Ok(uri) => Some(
-            repository::Repository::connect(
+            repository::Repository::connect_with_schema(
                 &uri,
                 &main_url,
                 &std::env::var("RUST_SHELL_WILDCARD_HOST")?,
                 std::env::var("RUST_SHELL_BILLING_ENABLED").as_deref() == Ok("true"),
                 std::env::var("RUST_SHELL_ALLOW_UNINVITED").as_deref() == Ok("true"),
+                standalone,
             )
             .await?,
         ),
+        Err(std::env::VarError::NotPresent) if standalone.is_some() => {
+            return Err("Standalone mode requires Mongo".into())
+        }
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
-    if std::env::var_os("RUST_SHELL_CLI_SOCKET").is_some() {
-        let repo = repository
-            .as_ref()
-            .ok_or("Standalone mode requires Mongo")?;
-        repo.initialize_schema(
-            std::env::var("RUST_SHELL_IS_TESTING").as_deref() == Ok("true"),
-            std::env::var("RUST_SHELL_ALLOW_DEV_ACCOUNTS").as_deref() == Ok("true"),
-        )
-        .await?;
-    }
     if let Ok(domain) = std::env::var("RUST_SHELL_SANDCATS_DOMAIN") {
         tokio::spawn(sandcats::run(main_url.clone(), domain));
     }
