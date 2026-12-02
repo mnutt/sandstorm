@@ -230,32 +230,6 @@ impl gateway_router::Server for Router {
     async fn open_api_session(
         self: Rc<Self>,
         params: gateway_router::OpenApiSessionParams,
-        results: gateway_router::OpenApiSessionResults,
-    ) -> capnp::Result<()> {
-        opening_timeout(self.open_api(params, results)).await
-    }
-
-    async fn open_ui_session(
-        self: Rc<Self>,
-        params: gateway_router::OpenUiSessionParams,
-        results: gateway_router::OpenUiSessionResults,
-    ) -> capnp::Result<()> {
-        opening_timeout(self.open_ui(params, results)).await
-    }
-}
-
-// Bound both initial authority reads and backend RPCs, including newSession.
-// Once returned to the gateway, the session has its own observed lifetime.
-async fn opening_timeout(open: impl std::future::Future<Output = capnp::Result<()>>) -> capnp::Result<()> {
-    tokio::time::timeout(std::time::Duration::from_secs(60), open)
-        .await
-        .map_err(|_| public_error("Timed out opening grain session"))?
-}
-
-impl Router {
-    async fn open_api(
-        self: Rc<Self>,
-        params: gateway_router::OpenApiSessionParams,
         mut results: gateway_router::OpenApiSessionResults,
     ) -> capnp::Result<()> {
         use crate::sandstorm_capnp::api_session_capnp::api_session;
@@ -331,7 +305,7 @@ impl Router {
         Ok(())
     }
 
-    async fn open_ui(
+    async fn open_ui_session(
         self: Rc<Self>,
         params: gateway_router::OpenUiSessionParams,
         mut results: gateway_router::OpenUiSessionResults,
