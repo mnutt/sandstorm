@@ -821,8 +821,17 @@ interface ViewReference {
 enum GrainDisposition { active @0; trashed @1; unavailable @2; }
 struct GrainManagementState { disposition @0 :GrainDisposition; }
 struct BackupDownload { url @0 :Text; }
+struct ScheduledTaskInfo {
+  description @0 :Text;
+  period @1 :Text;
+  next @2 :Text;
+  created @3 :Text;
+  stopped @4 :Bool;
+}
+struct ScheduledTaskPage { tasks @0 :List(ScheduledTaskInfo); nextCursor @1 :Text; }
 interface GrainHandle {
   acknowledgeActivity @6 (lease :Text) -> (result :Result(Empty));
+  listScheduledTasks @7 (after :Text) -> (result :Result(ScheduledTaskPage));
   read @0 () -> (result :Result(GrainManagementState));
   trash @1 () -> (result :Result(Empty));
   restore @2 () -> (result :Result(Empty));

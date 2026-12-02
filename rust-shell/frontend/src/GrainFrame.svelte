@@ -9,6 +9,8 @@
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
   import { appPath, grainLogRoute } from './lib/router';
+  import ScheduledTasks from './ScheduledTasks.svelte';
+  import type { listScheduledTasks } from './lib/grain-management';
   import type { ViewOffers } from './lib/view-offers';
   import { onMount, untrack } from 'svelte';
   import { PowerboxChooser } from './lib/powerbox';
@@ -19,7 +21,7 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, unread, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup }: { grain: ActiveGrain; active: boolean; unread?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, unread, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; unread?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -220,6 +222,7 @@
         <a class="debug-log" href={grainLogRoute(grain.grainId)} target="_blank" rel="noopener noreferrer"
           aria-label="Open debug log" title="Open debug log in a new tab"><ShellIcon name="terminal" toolbar /></a>
       {/if}
+      {#if active && grain.owned && scheduledTasks}<ScheduledTasks load={scheduledTasks} title={grain.title} />{/if}
       {#if grain.owned && prepareBackup}<GrainBackup title={grain.title} warning={grain.backupWarning} prepare={prepareBackup} />{/if}
       {#if grain.owned && restart}
         <Button variant="chrome" aria-label="Restart app" title={restarting ? 'Restarting…' : 'Restart app'}

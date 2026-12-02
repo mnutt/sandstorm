@@ -37,6 +37,7 @@ mod grain_policy;
 mod grain_sessions;
 mod grain_storage;
 mod scheduled_jobs;
+mod scheduled_task_list;
 pub(crate) use scheduled_jobs::{JobOutcome, JobRegistration, JobRun};
 mod shared_links;
 mod standalone;
@@ -573,7 +574,8 @@ impl Repository {
             .map_err(storage_error("indexes.activity_groups"))?;
         self.db
             .collection::<Document>("scheduledJobs")
-            .create_index(
+            .create_indexes([
+                IndexModel::builder().keys(doc! {"grainId":1, "_id":1}).build(),
                 IndexModel::builder()
                     .keys(doc! {"rustClaimableAt":1})
                     .options(
@@ -583,7 +585,7 @@ impl Repository {
                             .build(),
                     )
                     .build(),
-            )
+            ])
             .await
             .map_err(storage_error("indexes.scheduled_due"))?;
         let indexes = [

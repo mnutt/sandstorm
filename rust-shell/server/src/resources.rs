@@ -172,6 +172,41 @@ impl api::grain_handle::Server for GrainHandle {
         }
     }
 
+    async fn list_scheduled_tasks(
+        self: Rc<Self>,
+        params: api::grain_handle::ListScheduledTasksParams,
+        mut results: api::grain_handle::ListScheduledTasksResults,
+    ) -> capnp::Result<()> {
+        let after = params.get()?.get_after()?.to_str()?;
+        let result = match &self.session.repository {
+            Some(repo) => {
+                repo.scheduled_tasks(&self.session.token, &self.grain_id, after)
+                    .await
+            }
+            None => Err(crate::repository::Error::Unavailable),
+        };
+        let page = match result {
+            Ok(page) => page,
+            Err(error) => {
+                return crate::workflow::failure(
+                    error.into(),
+                    results.get().init_result().init_failure(),
+                )
+            }
+        };
+        let mut output = results.get().init_result().init_value();
+        output.set_next_cursor(page.next_cursor);
+        let mut rows = output.init_tasks(page.tasks.len() as u32);
+        for (index, task) in page.tasks.into_iter().enumerate() {
+            let mut row = rows.reborrow().get(index as u32);
+            row.set_description(task.description);
+            row.set_period(task.period);
+            row.set_next(task.next);
+            row.set_created(task.created);
+            row.set_stopped(task.stopped);
+        }
+        Ok(())
+    }
     async fn read(
         self: Rc<Self>,
         _: api::grain_handle::ReadParams,
