@@ -15,6 +15,7 @@
 // limitations under the License.
 
 #include "web-session-bridge.h"
+#include "gateway-http.h"
 #include <kj/debug.h>
 #include <capnp/schema.h>
 #include <sodium/randombytes.h>
@@ -431,6 +432,7 @@ void WebSessionBridge::addStandardApiOptions(
   // endpoints.
   respHeaders.set(tables.hAccessControlAllowOrigin, "*");
   respHeaders.set(tables.hAccessControlMaxAge, "3600");
+  respHeaders.set(tables.hVary, "Authorization, Access-Control-Request-Method, Access-Control-Request-Headers");
 
   KJ_IF_MAYBE(h, reqHeaders.get(tables.hAccessControlRequestHeaders)) {
     respHeaders.set(tables.hAccessControlAllowHeaders, *h);
@@ -445,24 +447,17 @@ void WebSessionBridge::addStandardApiOptions(
 }
 
 kj::String WebSessionBridge::davDestination(const kj::HttpHeaders& headers) {
-  auto dest = KJ_REQUIRE_NONNULL(headers.get(tables.hDestination), "missing destination");
-  kj::String ownDest;
-
-  // We allow host-relative URLs even though the spec doesn't. If an absolute URL is given then we
-  // must verify that the host matches.
-  if (!dest.startsWith("/")) {
-    // Absolute URL.
-    auto url = kj::Url::parse(dest);
-
-    auto host = KJ_ASSERT_NONNULL(headers.get(kj::HttpHeaderId::HOST));
-    KJ_REQUIRE(url.host == host, "DAV 'Destination' header must point to same host");
-
-    ownDest = url.toString(kj::Url::HTTP_REQUEST);
-    dest = ownDest;
+  auto dest = headers.get(tables.hDestination).orDefault("");
+  auto authority = KJ_REQUIRE_NONNULL(headers.get(kj::HttpHeaderId::HOST));
+  auto scheme = options.isHttps ? "https"_kj : "http"_kj;
+  // The in-grain capability proxy shares this bridge across HTTP and HTTPS requests.
+  // It has already removed the source scheme, and uses the Host header for DAV scope.
+  if (!options.isApi && host == nullptr && strncasecmp(dest.cStr(), "https://", 8) == 0) {
+    scheme = "https";
   }
-
-  // Remove leading '/'.
-  return kj::str(dest.slice(1));
+  auto normalized = KJ_REQUIRE_NONNULL(gatewayHttp::canonicalAuthority(authority, scheme));
+  auto path = KJ_REQUIRE_NONNULL(gatewayHttp::davPath(dest, normalized, scheme), "invalid DAV destination");
+  return kj::str(path.slice(1));
 }
 
 bool WebSessionBridge::davNoOverwrite(const kj::HttpHeaders& headers) {

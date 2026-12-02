@@ -15,6 +15,7 @@
 // limitations under the License.
 
 #include "gateway.h"
+#include "gateway-http.h"
 #include <capnp/rpc-twoparty.h>
 #include <kj/compat/url.h>
 #include <kj/debug.h>
@@ -23,6 +24,7 @@
 #include "util.h"
 #include "util/http.h"
 #include "smtp-proxy.h"
+#include <sodium/crypto_hash_sha256.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
 
@@ -51,6 +53,39 @@ static const std::map<kj::StringPtr, kj::StringPtr>& extensionMap() {
   static const auto result = makeExtensionMap();
   return result;
 }
+
+namespace {
+
+bool validSessionCookie(kj::StringPtr value) {
+  if (value.size() == 0) return false;
+  for (char c: value) {
+    if (!gatewayHttp::asciiAlnum(c) && c != '-' && c != '_') return false;
+  }
+  return true;
+}
+
+constexpr kj::StringPtr TOKEN_PATH_PREFIX = "/.sandstorm-token/"_kj;
+
+struct PathCredential {
+  kj::String token;
+  kj::String path;
+};
+
+kj::Maybe<PathCredential> pathCredential(kj::StringPtr url) {
+  if (!url.startsWith(TOKEN_PATH_PREFIX)) return nullptr;
+  auto rest = url.slice(TOKEN_PATH_PREFIX.size());
+  auto end = kj::min(rest.findFirst('/').orDefault(rest.size()), rest.findFirst('?').orDefault(rest.size()));
+  auto path = rest.slice(end);
+  return PathCredential{kj::str(rest.slice(0, end)), path.startsWith("/") ? kj::str(path) : kj::str('/', path)};
+}
+
+bool matchesApiHost(kj::StringPtr hostId, kj::StringPtr token) {
+  auto input = kj::str('x', token);
+  byte digest[crypto_hash_sha256_BYTES];
+  crypto_hash_sha256(digest, input.asBytes().begin(), input.size());
+  return hostId == kj::str("api-", kj::encodeHex(kj::arrayPtr(digest, 16)));
+}
+}  // namespace
 
 static kj::String stripPort(kj::StringPtr hostport) {
   // We can't just search for a colon because of ipv6 literal addresses. We can only carefully
@@ -101,9 +136,11 @@ GatewayService::GatewayService(
     : timer(timer), shellHttp(kj::newHttpService(shellHttp)), router(kj::mv(router)),
       appRouter(KJ_EXCEPTION(DISCONNECTED, "Rust app router unavailable")),
       tables(tables), baseUrl(kj::Url::parse(baseUrl, kj::Url::HTTP_PROXY_REQUEST)),
-      wildcardHost(wildcardHost), termsPublicId(termsPublicId), tasks(*this),
+      wildcardHost(wildcardHost, this->baseUrl.scheme), termsPublicId(termsPublicId), tasks(*this),
       allowLegacyRelaxedCSP(allowLegacyRelaxedCSP),
       defaultHeaders(kj::HttpHeaders(tables.headerTable)) {
+  this->baseUrl.host = KJ_REQUIRE_NONNULL(gatewayHttp::canonicalAuthority(this->baseUrl.host,
+      this->baseUrl.scheme), "invalid BASE_URL authority");
   // Tell chrome not to involve us in its spying on its users:
   defaultHeaders.set(tables.hPermissionsPolicy, "interest-cohort=()");
 }
@@ -273,7 +310,9 @@ kj::Promise<void> GatewayService::requestHelper(
       }
     } else if (hostId->startsWith("api-")) {
       KJ_IF_MAYBE(token, getAuthToken(headers, url, true)) {
-        // API session.
+        if (!matchesApiHost(*hostId, *token)) {
+          return sendError(403, "Forbidden", response, "Invalid API endpoint.", true);
+        }
         return handleApiRequest(*token, method, url, headers, requestBody, response);
       } else {
         // The Rust HTTP service and app router are configured together.
@@ -294,6 +333,7 @@ kj::Promise<void> GatewayService::requestHelper(
               [this,&response,method](capnp::Response<GatewayRouter::GetApiHostResourceResults> result) {
             if (result.hasResource()) {
               kj::HttpHeaders respHeaders(tables.headerTable);
+              respHeaders.set(tables.bridgeTables.hVary, "Authorization");
               auto resource = result.getResource();
               if (resource.hasType()) {
                 respHeaders.set(tables.hContentType, resource.getType());
@@ -347,17 +387,25 @@ kj::Promise<void> GatewayService::requestHelper(
       }
     } else if (hostId->startsWith("ui-")) {
       if (url.startsWith("/_sandstorm-init?")) {
-        auto parsed = kj::Url::parse(url, kj::Url::HTTP_REQUEST);
-        KJ_REQUIRE(parsed.query.size() == 2);
-        KJ_REQUIRE(parsed.query[0].name == "sessionid");
-        KJ_REQUIRE(parsed.query[1].name == "path");
-
-        // TODO(cleanup): Powerbox requests seem to send a path that doesn't necessarily start
-        //   with '/'. Why? Dunno. Fix.
-        auto path = kj::mv(parsed.query[1].value);
-        if (!path.startsWith("/")) {
-          path = kj::str('/', path);
+        if (method != kj::HttpMethod::GET) {
+          kj::HttpHeaders out(tables.headerTable);
+          out.add("Allow", "GET");
+          response.send(405, "Method Not Allowed", out, uint64_t(0));
+          return kj::READY_NOW;
         }
+        auto parsedUrl = kj::Url::tryParse(url, kj::Url::HTTP_REQUEST);
+        KJ_IF_MAYBE(parsed, parsedUrl) {
+          if (parsed->query.size() != 2 || parsed->query[0].name != "sessionid" ||
+              parsed->query[1].name != "path" || !validSessionCookie(parsed->query[0].value) ||
+              (parsed->query[1].value.size() != 0 && !gatewayHttp::localRedirectPath(parsed->query[1].value))) {
+            return sendError(400, "Bad Request", response, "invalid grain initialization");
+          }
+        } else {
+          return sendError(400, "Bad Request", response, "invalid grain initialization");
+        }
+        auto& parsed = KJ_ASSERT_NONNULL(parsedUrl);
+        // Classic Powerbox provider views use an empty path for the root.
+        auto path = parsed.query[1].value.size() == 0 ? kj::str("/") : kj::mv(parsed.query[1].value);
 
         // Restart reloads the init URL with the existing lease. The old
         // WebSession can still be cached after its supervisor has exited.
@@ -437,6 +485,7 @@ kj::Promise<void> GatewayService::requestHelper(
 kj::Promise<void> GatewayService::send401Unauthorized(Response& response) {
   kj::HttpHeaders respHeaders(tables.headerTable);
   respHeaders.set(tables.hContentType, "text/plain");
+  respHeaders.set(tables.bridgeTables.hVary, "Authorization");
   respHeaders.set(tables.hWwwAuthenticate, "Basic realm='Sandstorm API'");
 
   auto stream = response.send(
@@ -461,12 +510,14 @@ kj::Promise<void> GatewayService::sendError(
   return promise.attach(kj::mv(stream));
 }
 
-WildcardMatcher::WildcardMatcher(kj::StringPtr wildcardHost) {
-  size_t starPos = KJ_REQUIRE_NONNULL(
-      wildcardHost.findFirst('*'), "WILDCARD_HOST must contain an astrisk");
-
-  prefix = kj::str(wildcardHost.slice(0, starPos));
-  suffix = kj::str(wildcardHost.slice(starPos + 1));
+WildcardMatcher::WildcardMatcher(kj::StringPtr pattern, kj::StringPtr scheme) {
+  auto pos = KJ_REQUIRE_NONNULL(pattern.findFirst('*'), "WILDCARD_HOST needs a wildcard");
+  auto example = kj::str(pattern.slice(0, pos), 'x', pattern.slice(pos + 1));
+  auto normalized = KJ_REQUIRE_NONNULL(gatewayHttp::canonicalAuthority(example, scheme),
+      "invalid WILDCARD_HOST");
+  KJ_REQUIRE(pos < normalized.size() && normalized[pos] == 'x', "invalid wildcard position");
+  prefix = kj::str(normalized.slice(0, pos));
+  suffix = kj::str(normalized.slice(pos + 1));
 }
 
 kj::Maybe<kj::String> WildcardMatcher::match(const kj::HttpHeaders& headers) {
@@ -480,7 +531,11 @@ kj::Maybe<kj::String> WildcardMatcher::match(const kj::HttpHeaders& headers) {
 kj::Maybe<kj::String> WildcardMatcher::match(kj::StringPtr host) {
   if (host.size() > prefix.size() + suffix.size() &&
       host.startsWith(prefix) && host.endsWith(suffix)) {
-    return kj::str(host.slice(prefix.size(), host.size() - suffix.size()));
+    auto id = host.slice(prefix.size(), host.size() - suffix.size());
+    for (char c: id) {
+      if (!gatewayHttp::asciiAlnum(c) && c != '-') return nullptr;
+    }
+    return kj::str(id);
   } else {
     return nullptr;
   }
@@ -609,11 +664,11 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
 }
 
 kj::Maybe<kj::String> GatewayService::getAuthToken(
-    const kj::HttpHeaders& headers, kj::StringPtr& path, bool isDedicatedHost) {
+    const kj::HttpHeaders& headers, kj::StringPtr path, bool allowLegacyCredentials) {
   KJ_IF_MAYBE(auth, headers.get(tables.hAuthorization)) {
     if (strncasecmp(auth->cStr(), "bearer ", 7) == 0) {
       return kj::str(auth->slice(7));
-    } else if (isDedicatedHost && strncasecmp(auth->cStr(), "basic ", 6) == 0) {
+    } else if (allowLegacyCredentials && strncasecmp(auth->cStr(), "basic ", 6) == 0) {
       auto decoded = kj::str(kj::decodeBase64(auth->slice(6)).asChars());
       KJ_IF_MAYBE(colonPos, decoded.findFirst(':')) {
         auto result = trim(decoded.slice(*colonPos + 1));
@@ -626,15 +681,9 @@ kj::Maybe<kj::String> GatewayService::getAuthToken(
     }
   }
 
-  constexpr kj::StringPtr TOKEN_PATH_PREFIX = "/.sandstorm-token/"_kj;
-  if (isDedicatedHost && path.startsWith(TOKEN_PATH_PREFIX)) {
-    kj::StringPtr rest = path.slice(TOKEN_PATH_PREFIX.size());
-    KJ_IF_MAYBE(slashPos, rest.findFirst('/')) {
-      path = rest.slice(*slashPos);
-      return kj::str(rest.slice(0, *slashPos));
-    } else {
-      path = "/"_kj;
-      return kj::str(rest);
+  if (allowLegacyCredentials) {
+    KJ_IF_MAYBE(credential, pathCredential(path)) {
+      return kj::str(credential->token);
     }
   }
 
@@ -644,6 +693,11 @@ kj::Maybe<kj::String> GatewayService::getAuthToken(
 kj::Promise<void> GatewayService::handleApiRequest(kj::StringPtr token,
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response) {
+  auto source = pathCredential(url);
+  KJ_IF_MAYBE(credential, source) {
+    if (credential->token != token) return sendError(400, "Bad Request", response, "Conflicting API credentials.");
+    url = credential->path;
+  }
   KJ_IF_MAYBE(ka, headers.get(tables.hXSandstormTokenKeepalive)) {
     // Oh, it's a keepalive request.
     auto duration = ka->tryParseAs<uint32_t>();
@@ -666,28 +720,49 @@ kj::Promise<void> GatewayService::handleApiRequest(kj::StringPtr token,
       return sendError(503, "Service Unavailable", response, "Token keepalive unavailable.", true);
     });
   } else {
-    return requestApiSession(token, method, url, headers, requestBody, response);
+    if (method == kj::HttpMethod::COPY || method == kj::HttpMethod::MOVE) {
+      auto dest = gatewayHttp::davPath(headers.get(tables.bridgeTables.hDestination).orDefault(""),
+          KJ_ASSERT_NONNULL(headers.get(kj::HttpHeaderId::HOST)), baseUrl.scheme);
+      KJ_IF_MAYBE(path, dest) {
+        auto copy = kj::heap(headers.cloneShallow());
+        KJ_IF_MAYBE(credential, pathCredential(*path)) {
+          if (credential->token != token) {
+            return sendError(400, "Bad Request", response, "Conflicting DAV destination.");
+          }
+          *path = kj::mv(credential->path);
+        }
+        copy->set(tables.bridgeTables.hDestination, kj::mv(*path));
+        auto promise = requestApiSession(token, method, url, *copy, requestBody, response);
+        return promise.attach(kj::mv(copy), kj::mv(source));
+      }
+      return sendError(400, "Bad Request", response, "Invalid DAV destination.");
+    }
+    return requestApiSession(token, method, url, headers, requestBody, response).attach(kj::mv(source));
   }
 }
 
 kj::Promise<void> GatewayService::requestApiSession(kj::StringPtr token,
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response) {
-  kj::StringPtr ip = nullptr;
+  // The RPC uses IPv4-mapped IPv6 for IPv4. Key on those same bytes, including
+  // the distinction between absent and the IPv6 unspecified address.
+  kj::Maybe<struct in6_addr> remoteAddress;
   KJ_IF_MAYBE(passthrough, headers.get(tables.hXSandstormPassthrough)) {
-    bool allowAddress = false;
     for (auto part: split(*passthrough, ',')) {
-      if (trim(part) == "address") {
-        allowAddress = true;
+      if (trim(part) != "address") continue;
+      auto ip = headers.get(tables.hXRealIp).orDefault("");
+      struct in6_addr addr = {};
+      if (inet_pton(AF_INET6, ip.cStr(), &addr) == 1) {
+        remoteAddress = addr;
+      } else if (inet_pton(AF_INET, ip.cStr(), &addr.s6_addr[12]) == 1) {
+        addr.s6_addr[10] = addr.s6_addr[11] = 0xff;
+        remoteAddress = addr;
       }
-    }
-
-    if (allowAddress) {
-      ip = headers.get(tables.hXRealIp).orDefault(nullptr);
+      break;
     }
   }
-
-  auto ownKey = kj::str(ip, '/', token);
+  auto addressKey = remoteAddress.map([](struct in6_addr& a) { return kj::encodeHex(a.s6_addr); });
+  auto ownKey = kj::str(addressKey.orDefault(nullptr), '/', token);
 
   auto iter = apiHosts.find(ownKey);
   if (iter == apiHosts.end()) {
@@ -695,30 +770,15 @@ kj::Promise<void> GatewayService::requestApiSession(kj::StringPtr token,
     req.setApiToken(token);
     auto params = req.initParams();
 
-    if (ip != nullptr) {
-      if (ip.findFirst(':') != nullptr) {
-        // Must be IPv6
-        struct in6_addr addr6;
-        if (inet_pton(AF_INET6, ip.cStr(), &addr6) > 0) {
-          auto addr = params.initRemoteAddress();
-          byte* b = addr6.s6_addr;
-          addr.setUpper64((uint64_t(b[ 0]) << 56) | (uint64_t(b[ 1]) << 48)
-                        | (uint64_t(b[ 2]) << 40) | (uint64_t(b[ 3]) << 32)
-                        | (uint64_t(b[ 4]) << 24) | (uint64_t(b[ 5]) << 16)
-                        | (uint64_t(b[ 6]) <<  8) | (uint64_t(b[ 7])      ));
-          addr.setLower64((uint64_t(b[ 8]) << 56) | (uint64_t(b[ 9]) << 48)
-                        | (uint64_t(b[10]) << 40) | (uint64_t(b[11]) << 32)
-                        | (uint64_t(b[12]) << 24) | (uint64_t(b[13]) << 16)
-                        | (uint64_t(b[14]) <<  8) | (uint64_t(b[15])      ));
-        }
-      } else {
-        // Probably IPv4.
-        struct in_addr addr4;
-        if (inet_pton(AF_INET, ip.cStr(), &addr4) > 0) {
-          params.initRemoteAddress()
-              .setLower64(0x0000ffff00000000 | ntohl(addr4.s_addr));
-        }
+    KJ_IF_MAYBE(address, remoteAddress) {
+      uint64_t upper = 0, lower = 0;
+      for (uint i = 0; i < 8; ++i) {
+        upper = (upper << 8) | address->s6_addr[i];
+        lower = (lower << 8) | address->s6_addr[i + 8];
       }
+      auto remote = params.initRemoteAddress();
+      remote.setUpper64(upper);
+      remote.setLower64(lower);
     }
 
     WebSessionBridge::Options options;
@@ -896,10 +956,10 @@ kj::Promise<void> GatewayService::getStaticPublished(
 
 kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-    kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response) {
+    kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response, bool fromHttpAlternate) {
   auto hostname = stripPort(host);
 
-  auto handleEntry = [this,method,url,&headers,&requestBody,&response,alreadyDone=false]
+  auto handleEntry = [this,method,url,&headers,&requestBody,&response,fromHttpAlternate,alreadyDone=false]
                      (ForeignHostnameEntry& entry) mutable -> kj::Promise<void> {
     if (alreadyDone) return kj::READY_NOW;
     alreadyDone = true;
@@ -922,6 +982,14 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
       }
 
       case GatewayRouter::ForeignHostnameInfo::STANDALONE:
+        if (fromHttpAlternate && baseUrl.scheme == "https") {
+          // The viewer authenticates at the primary HTTPS port on its registered hostname.
+          auto portSuffix = baseUrl.host.slice(stripPort(baseUrl.host).size());
+          kj::HttpHeaders out(tables.headerTable);
+          out.set(kj::HttpHeaderId::LOCATION, kj::str("https://", entry.id, portSuffix, url));
+          response.send(307, "Temporary Redirect", out, uint64_t(0));
+          return kj::READY_NOW;
+        }
         if (rustShellOnly) return KJ_ASSERT_NONNULL(rustShellHttp).request(method, url, headers, requestBody, response);
         // Serve Meteor shell app on standalone host.
         return shellHttp->request(method, url, headers, requestBody, response);
@@ -1197,8 +1265,9 @@ void GatewayTlsManager::taskFailed(kj::Exception&& exception) {
 
 RealIpService::RealIpService(kj::HttpService& inner,
                              kj::HttpHeaderId hXRealIp,
-                             kj::AsyncIoStream& connection)
-    : inner(inner), hXRealIp(hXRealIp) {
+                             kj::AsyncIoStream& connection, const kj::HttpHeaderTable& table,
+                             kj::StringPtr scheme, kj::Maybe<kj::StringPtr> requiredHost)
+    : inner(inner), hXRealIp(hXRealIp), table(table), scheme(scheme), requiredHost(requiredHost) {
   struct sockaddr_storage addr;
   memset(&addr, 0, sizeof(addr));
   uint len = sizeof(addr);
@@ -1242,63 +1311,89 @@ RealIpService::RealIpService(kj::HttpService& inner,
 kj::Promise<void> RealIpService::request(
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody, Response& response) {
-  if (trustClient && (address == nullptr || headers.get(hXRealIp) != nullptr)) {
-    // Nothing to change, because we trust the client, and either the client provided an X-Real-IP,
-    // or we don't have any other value to use anyway.
-    return inner.request(method, url, headers, requestBody, response);
-  } else {
-    auto copy = kj::heap<kj::HttpHeaders>(headers.clone());
-    KJ_IF_MAYBE(a, address) {
-      copy->set(hXRealIp, *a);
-    } else {
-      copy->unset(hXRealIp);
+  auto rawHost = headers.get(kj::HttpHeaderId::HOST).orDefault("");
+  auto parsedHost = gatewayHttp::canonicalAuthority(rawHost, scheme);
+  KJ_IF_MAYBE(host, parsedHost) {
+    KJ_IF_MAYBE(required, requiredHost) {
+      if (*host != *required) return response.sendError(421, "Misdirected Request", table);
+    }
+    if (method == kj::HttpMethod::OPTIONS && url == "*") {
+      response.send(204, "No Content", kj::HttpHeaders(table), uint64_t(0));
+      return kj::READY_NOW;
+    }
+    if (!url.startsWith("/")) return response.sendError(400, "Bad Request", table);
+    const bool preserveIp = trustClient && (address == nullptr || headers.get(hXRealIp) != nullptr);
+    if (rawHost == *host && preserveIp) return inner.request(method, url, headers, requestBody, response);
+
+    auto copy = kj::heap(headers.cloneShallow());
+    if (rawHost != *host) copy->set(kj::HttpHeaderId::HOST, kj::mv(*host));
+    if (!preserveIp) {
+      KJ_IF_MAYBE(a, address) {
+        copy->set(hXRealIp, *a);
+      } else {
+        copy->unset(hXRealIp);
+      }
     }
     auto promise = inner.request(method, url, *copy, requestBody, response);
     return promise.attach(kj::mv(copy));
   }
+  return response.sendError(400, "Bad Request", table);
 }
 
 // =======================================================================================
 
-AltPortService::AltPortService(kj::HttpService& inner, kj::HttpHeaderTable& headerTable,
-                               kj::StringPtr baseUrlParam, kj::StringPtr wildcardHost, bool permanent)
+AltPortService::AltPortService(GatewayService& inner, kj::HttpHeaderTable& headerTable,
+                               kj::StringPtr baseUrlParam, kj::StringPtr wildcardHost, kj::Maybe<uint> bookmarkPort)
     : inner(inner), headerTable(headerTable),
       baseUrl(kj::Url::parse(baseUrlParam)),
-      baseHostWithoutPort(stripPort(baseUrl.host)),
-      wildcardHost(kj::str(wildcardHost)),
-      wildcardHostWithoutPort(stripPort(wildcardHost)), permanent(permanent) {}
+      wildcardHost(wildcardHost, baseUrl.scheme),
+      wildcardHostWithoutPort(stripPort(wildcardHost), baseUrl.scheme), bookmarkPort(bookmarkPort) {
+  baseUrl.host = KJ_REQUIRE_NONNULL(gatewayHttp::canonicalAuthority(baseUrl.host, baseUrl.scheme));
+  baseHostWithoutPort = stripPort(baseUrl.host);
+}
 
 kj::Promise<void> AltPortService::request(
     kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody, Response& response) {
-  if (maybeRedirect(url, headers, response)) {
+  if (maybeRedirect(method, url, headers, response)) {
     return kj::READY_NOW;
+  } else if (bookmarkPort != nullptr) {
+    // The retired Rust shell port serves bookmark redirects only.
+    return response.sendError(421, "Misdirected Request", headerTable);
   } else {
-    return inner.request(method, url, headers, requestBody, response);
+    auto out = kj::heap<util::http::ExtraHeadersResponse>(response, inner.defaultHeaders);
+    auto promise = inner.handleForeignHostname(KJ_ASSERT_NONNULL(headers.get(kj::HttpHeaderId::HOST)),
+        method, url, headers, requestBody, *out, true);
+    return promise.attach(kj::mv(out));
   }
 }
 
-bool AltPortService::maybeRedirect(kj::StringPtr url, const kj::HttpHeaders& headers,
-                                   Response& response) {
+bool AltPortService::maybeRedirect(kj::HttpMethod method, kj::StringPtr url,
+                                   const kj::HttpHeaders& headers, Response& response) {
   KJ_IF_MAYBE(host, headers.get(kj::HttpHeaderId::HOST)) {
     auto stripped = stripPort(*host);
-    if (stripped == baseHostWithoutPort) {
-      KJ_ASSERT(url.startsWith("/"));
-      kj::HttpHeaders responseHeaders(headerTable);
-      responseHeaders.set(kj::HttpHeaderId::LOCATION,
-          kj::str(baseUrl.scheme, "://", baseUrl.host, url));
-      response.send(permanent ? 301 : 307, permanent ? "Moved Permanently" : "Temporary Redirect",
-                    responseHeaders, uint64_t(0));
-      return true;
-    } else KJ_IF_MAYBE(hostId, wildcardHostWithoutPort.match(stripped)) {
-      KJ_ASSERT(url.startsWith("/"));
-      kj::HttpHeaders responseHeaders(headerTable);
-      responseHeaders.set(kj::HttpHeaderId::LOCATION,
-          kj::str(baseUrl.scheme, "://", wildcardHost.makeHost(*hostId), url));
-      response.send(permanent ? 301 : 307, permanent ? "Moved Permanently" : "Temporary Redirect",
-                    responseHeaders, uint64_t(0));
-      return true;
+    KJ_IF_MAYBE(port, bookmarkPort) {
+      auto expected = *port == 443 ? kj::str(stripped) : kj::str(stripped, ':', *port);
+      if (expected != *host) return false;
     }
+    kj::String target;
+    if (stripped == baseHostWithoutPort) {
+      target = kj::str(baseUrl.host);
+    } else KJ_IF_MAYBE(hostId, wildcardHostWithoutPort.match(stripped)) {
+      target = wildcardHost.makeHost(*hostId);
+    } else {
+      return false;
+    }
+    kj::HttpHeaders out(headerTable);
+    out.set(kj::HttpHeaderId::LOCATION, kj::str(baseUrl.scheme, "://", target, url));
+    if (bookmarkPort != nullptr) {
+      response.send(307, "Temporary Redirect", out, uint64_t(0));
+    } else if (method == kj::HttpMethod::GET || method == kj::HttpMethod::HEAD) {
+      response.send(301, "Moved Permanently", out, uint64_t(0));
+    } else {
+      response.send(308, "Permanent Redirect", out, uint64_t(0));
+    }
+    return true;
   }
 
   return false;
