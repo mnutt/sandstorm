@@ -46,6 +46,7 @@ export class GrainWorkspace {
       openGrains: [...this.saved.keys()].flatMap(id => { const grain=this.tabs.get(id)?.grain; return grain ? [grain] : []; }) });
   }
   select(id: string | null) {
+    if (this.selected !== id) this.changed({grainError:''});
     this.selected = id;
     // An unfinished open is canceled on navigation; established tabs stay live.
     for (const [key, tab] of this.tabs) if (key !== id && tab.opening && !tab.background) {
@@ -82,7 +83,7 @@ export class GrainWorkspace {
       if (this.tabs.get(id) !== tab) return;
       if ('activeGrain' in patch) tab.grain = patch.activeGrain ?? null;
       if ('openingGrain' in patch) tab.opening = !!patch.openingGrain;
-      if (patch.grainError !== undefined && (!background || this.selected === id)) this.changed({grainError:patch.grainError});
+      if (patch.grainError !== undefined && this.selected === id) this.changed({grainError:patch.grainError});
       if (tab.grain && this.saved.get(id) !== tab.grain.path) { this.saved.set(id,tab.grain.path); this.persist(); }
       if (!tab.grain && !tab.opening) {
         this.tabs.delete(id);

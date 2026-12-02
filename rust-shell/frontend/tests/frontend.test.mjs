@@ -266,6 +266,7 @@ test('profile outcomes survive route changes; late reads and writes cannot overw
 test('workspace isolates tab operations, preserves paths, and discards canceled opens', async t => {
   browserGlobals(t);
   let state = initialShellState();
+  const ended = deferred();
   const closed = [], renamed = [], pending = new Map();
   const connection = { run: promise => promise, shell: { ...viewFactory(fill => {
     const params = {}; fill(params);
@@ -274,7 +275,7 @@ test('workspace isolates tab operations, preserves paths, and discards canceled 
   })} };
   const workspace = new GrainWorkspace(connection, patch => { state = {...state,...patch}; });
   const result = id => valueResult({view:{url:`https://${id}.test/init`,origin:`https://${id}.test`,title:id}, session:{
-    whenReady: () => ({promise: () => new Promise(() => {})}), whenClosed: () => ({promise: () => new Promise(() => {})}),
+    whenReady: () => ({promise: () => new Promise(() => {})}), whenClosed: () => ({promise: () => id === 'a' ? ended.promise : new Promise(() => {})}),
     close: () => ({promise:async () => { closed.push(id); }}), client:{close:()=>{}},
     rename: fill => { const params = {}; fill(params); renamed.push([id,params.title]);
       return {promise:async () => valueResult({title:params.title})}; },
@@ -299,6 +300,11 @@ test('workspace isolates tab operations, preserves paths, and discards canceled 
   assert.deepEqual(closed,['b','c']);
   assert.equal(state.activeGrain.grainId,'a');
   assert.equal(state.openGrains.length,1);
+  const next = workspace.open('d','/',[]); await turn(); pending.get('d').resolve(result('d')); await next;
+  ended.resolve(); await turn();
+  assert.equal(state.activeGrain.grainId,'d');
+  assert.equal(state.grainError,'');
+  assert.ok(state.retryTabs.some(tab => tab.grainId === 'a'));
   workspace.reset();
   assert.equal(state.openGrains.length,0);
   assert.throws(() => workspace.rename('a','Not live'),/closed/);
