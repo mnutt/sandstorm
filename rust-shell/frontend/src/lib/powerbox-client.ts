@@ -18,9 +18,15 @@ function state(value: WireState): PowerboxState {
   throw new Error('Unsupported connection request state.');
 }
 
+interface RequestEntry {
+  client?: PowerboxRequest$Client;
+  parent?: string;
+  poll?: Promise<PowerboxState>;
+}
+
 /** UI correlation IDs stay local. Remote authority is carried by request capabilities. */
 export class PowerboxRequests {
-  private requests = new Map<string,{client?:PowerboxRequest$Client; parent?:string}>();
+  private requests = new Map<string,RequestEntry>();
   constructor(private connection:ShellConnection) {}
   reset() {
     for (const {client} of this.requests.values()) if (client) this.release(client);
@@ -47,7 +53,7 @@ export class PowerboxRequests {
       const fill=(p:{_initQuery:(length:number)=>{set:(index:number,value:string)=>void}})=>{const list=p._initQuery(query.length);query.forEach((v,i)=>list.set(i,v));};
       const parentRequest=parent ? this.requests.get(parent)?.client : undefined;
       if (parent && !parentRequest) throw new Error('Provider request closed.');
-      const entry: {client?:PowerboxRequest$Client; parent?:string} = {parent};
+      const entry: RequestEntry = {parent};
       this.requests.set(id,entry);
       try {
         const request=parentRequest ? parentRequest.nested(fill) : session.beginPowerbox(fill);
@@ -78,7 +84,16 @@ export class PowerboxRequests {
       if (this.requests.get(id)!==current) throw new Error('Connection request closed.');
       return {status:'waiting'};
     }
-    const request=operation==='more' ? client.more() : operation==='poll' ? client.poll() : client.select(p=>{
+    if (operation==='poll') {
+      // A local timeout leaves the server wait running. An explicit retry joins it.
+      current.poll ??= Promise.resolve(client.poll().promise())
+        .then(reply=>state(unwrap(reply.result)))
+        .finally(()=>{ current.poll = undefined; });
+      const value = await this.connection.run(current.poll,'Wait for connection result');
+      if (this.requests.get(id)!==current) throw new Error('Connection request closed.');
+      return value;
+    }
+    const request=operation==='more' ? client.more() : client.select(p=>{
       const selection=p._initSelection();selection.key=String(input.key || '');
       switch(input.mode) {
         case 'acceptPayments': {

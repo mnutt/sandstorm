@@ -598,6 +598,23 @@ test('closing a parent disposes a nested begin that resolves after dismissal', a
   assert.deepEqual(released,['parent','child']);
 });
 
+test('retrying a timed-out hosted wait joins the same request', async () => {
+  const delivery = deferred();
+  let polls = 0, waits = 0;
+  const client = {poll() { ++polls; return {promise:()=>delivery.promise}; }};
+  const requests = new PowerboxRequests({run(promise,label) {
+    if (label === 'Wait for connection result' && ++waits === 1) return Promise.reject(new Error('UI timed out'));
+    return promise;
+  }});
+  const session = {beginPowerbox:()=>({promise:async()=>({request:client,...valueResult({_isWaiting:true})})})};
+  await requests.call(session,'host','begin');
+  await assert.rejects(requests.call(session,'host','poll'),/timed out/);
+  const retry = requests.call(session,'host','poll');
+  assert.equal(polls,1);
+  delivery.resolve(valueResult({_isComplete:true,complete:{token:'same-delivery',descriptor:''}}));
+  assert.equal((await retry).token,'same-delivery');
+});
+
 test('closed Powerbox results terminate rather than becoming a waiting loop', async () => {
   let released=0,canceled=0;
   const request={cancel:()=>({promise:async()=>{++canceled;}}),client:{close:()=>{++released;}}};
