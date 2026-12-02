@@ -379,8 +379,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
             .await
             .unwrap();
     }
-    let launch = repo
-        .app_launch(&issued.lease, &issued.origin)
+    let launch = Box::pin(repo.app_launch(&issued.lease, &issued.origin))
         .await
         .unwrap();
     assert_eq!(launch.start.grain, "owned");
@@ -395,13 +394,12 @@ async fn native_reads_and_session_revocation_without_meteor() {
         &issued,
     ))
     .await;
-    check_powerbox_publication(&repo, &issued.lease, &launch).await;
+    Box::pin(check_powerbox_publication(&repo, &issued.lease, &launch)).await;
     let owner_proof = Box::pin(repo.session_proof(&issued.lease, &launch, doc! {}, 0))
         .await
         .unwrap();
     let owner_launch = launch;
-    assert!(repo
-        .app_launch(&issued.lease, "https://wrong.example.test")
+    assert!(Box::pin(repo.app_launch(&issued.lease, "https://wrong.example.test"))
         .await
         .is_err());
     repo.keep_owner_session(&cookie, &issued.lease, "owned")
@@ -7507,8 +7505,7 @@ async fn exercise_oauth_login(
         google.identity.email = "changed@example.test".into();
         google.identity.verified_email = false;
     }
-    let repeated = repo
-        .login_with_oauth(&identity, Some(&login.token))
+    let repeated = Box::pin(repo.login_with_oauth(&identity, Some(&login.token)))
         .await
         .unwrap();
     assert_eq!(
