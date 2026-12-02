@@ -163,6 +163,31 @@ async fn serve_rpc(
     }
 }
 
+pub(crate) async fn accept_with_retry<T, F: std::future::Future<Output = std::io::Result<T>>>(
+    mut accept: impl FnMut() -> F,
+) -> std::io::Result<T> {
+    use std::time::Duration;
+    let mut backoff = Duration::from_millis(10);
+    loop {
+        match accept().await {
+            Ok(stream) => return Ok(stream),
+            Err(err)
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
+                ) =>
+            {
+                return Err(err)
+            }
+            Err(err) => {
+                eprintln!("Local listener accept failed: {err}");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,30 +224,5 @@ mod tests {
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>();
         assert!(validate_frame(&segmented).is_ok());
-    }
-}
-
-pub(crate) async fn accept_with_retry<T, F: std::future::Future<Output = std::io::Result<T>>>(
-    mut accept: impl FnMut() -> F,
-) -> std::io::Result<T> {
-    use std::time::Duration;
-    let mut backoff = Duration::from_millis(10);
-    loop {
-        match accept().await {
-            Ok(stream) => return Ok(stream),
-            Err(err)
-                if matches!(
-                    err.raw_os_error(),
-                    Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
-                ) =>
-            {
-                return Err(err)
-            }
-            Err(err) => {
-                eprintln!("Local listener accept failed: {err}");
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(1));
-            }
-        }
     }
 }
