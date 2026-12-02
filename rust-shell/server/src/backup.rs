@@ -45,11 +45,18 @@ pub async fn download(
     let Some(session) = auth::session(&state.auth, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let metadata = match session.backup_download(&id, false).await {
-        Ok(value) => value,
-        Err(error) => return auth::error(error),
-    };
-    let file = match tokio::fs::File::open(directory.join(&id)).await {
+    download_for_session(&session, directory, &id).await
+}
+
+pub(crate) async fn download_for_session(
+    session: &crate::session::Session,
+    directory: &std::path::Path,
+    id: &str,
+) -> Response {
+    if let Err(error) = session.backup_download(id, false).await {
+        return auth::error(error);
+    }
+    let file = match tokio::fs::File::open(directory.join(id)).await {
         Ok(file) => file,
         Err(_) => return (StatusCode::NOT_FOUND, "Backup is no longer available.").into_response(),
     };
@@ -57,26 +64,12 @@ pub async fn download(
         Ok(metadata) if metadata.is_file() => metadata.len(),
         _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    // Only one request can consume the account-bound token. Unlinking preserves
-    // our open file for streaming, including for large ZIPs.
-    if let Err(error) = session.backup_download(&id, true).await {
-        return auth::error(error);
-    }
-    if let Some(repo) = &session.repository {
-        // The claim is durable before unlinking. Failed or interrupted cleanup
-        // is retried by the native worker; the token can never be reused.
-        match tokio::fs::remove_file(directory.join(&id)).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        }
-        if let Err(error) = repo.finish_backup_cleanup(&id).await {
-            return auth::error(error.into());
-        }
-        if let Err(error) = session.info().await {
-            return auth::error(error);
-        }
-    }
+    // The claim queues cleanup. The open descriptor remains readable even if
+    // the worker unlinks the archive immediately after the commit.
+    let metadata = match session.backup_download(id, true).await {
+        Ok(name) => name,
+        Err(error) => return auth::error(error),
+    };
     let mut response = Body::from_stream(ReaderStream::new(file)).into_response();
     response
         .headers_mut()

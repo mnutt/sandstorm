@@ -4313,6 +4313,44 @@ async fn exercise_backups(repo: &Repository, session: &crate::session::Session) 
         .await
         .unwrap()
         .is_none());
+    // The cleanup worker can be offline or unable to unlink. A committed
+    // claim still returns the open archive and leaves cleanup durable.
+    let download = repo
+        .prepare_backup(&session.token, "backup-owned")
+        .await
+        .unwrap();
+    repo.ready_backup(&session.token, &download).await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join(&download.id);
+    let bytes = b"PK\x03\x04fixture";
+    std::fs::write(&archive, bytes).unwrap();
+    let response =
+        crate::backup::download_for_session(session, directory.path(), &download.id).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename*=UTF-8''Backup%20title.zip"
+    );
+    assert!(backups
+        .find_one(doc! {"_id": &download.id, "state": "cleanup"})
+        .await
+        .unwrap()
+        .is_some());
+    assert_ne!(
+        crate::backup::download_for_session(session, directory.path(), &download.id)
+            .await
+            .status(),
+        axum::http::StatusCode::OK,
+    );
+    std::fs::remove_file(&archive).unwrap();
+    repo.finish_backup_cleanup(&download.id).await.unwrap();
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), bytes.len())
+            .await
+            .unwrap()
+            .as_ref(),
+        bytes
+    );
     let revoked = repo
         .prepare_backup(&session.token, "backup-owned")
         .await
