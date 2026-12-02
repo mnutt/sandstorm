@@ -1,6 +1,7 @@
 <script lang="ts">
   import { frameUrl } from './lib/frame-url';
-  import { applicationErrorMessage } from './lib/results';
+  import { FailureCode } from './generated/shell';
+  import { ApplicationError, applicationErrorMessage } from './lib/results';
   import NestedPowerbox from './PowerboxDialog.svelte';
   import { record, powerboxRequest, rpcId } from './lib/protocol';
   import { authorizePopup, signInProviders } from './lib/oauth';
@@ -14,11 +15,13 @@
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
   import type { PowerboxRequest } from './lib/protocol';
   import type { PowerboxActions, PowerboxCandidate, PowerboxState } from './lib/powerbox-native';
-  let { request, actions, title, finish, legacy }: {request:PowerboxRequest; actions:PowerboxActions; title:string;
-    finish:(result:Record<string,unknown>)=>void; legacy?:()=>void} = $props();
+  let { request, actions, title, finish, legacy, onCommitPending }: {request:PowerboxRequest; actions:PowerboxActions; title:string;
+    finish:(result:Record<string,unknown>)=>void; legacy?:()=>void; onCommitPending?:(pending:boolean)=>void} = $props();
   let open = $state(true);
   let busy = $state(true);
   let error = $state('');
+  let validationError = $state('');
+  let sharingPending = $state(false);
   let choices = $state<PowerboxCandidate[]>([]);
   let selected = $state<PowerboxCandidate>();
   let provider = $state<Extract<PowerboxState,{status:'provider'}>>();
@@ -64,6 +67,7 @@
   function providerLoaded() {
     if (loaded && nested) {
       nested = undefined;
+      setSharingPending(false);
     }
     loaded = true;
   }
@@ -77,6 +81,11 @@
   let code = $state('');
   let verifyingEmail = $state(false);
   let limited = $state(false);
+  let hasMore = $state(false);
+  let paging = $state(false);
+  let pageError = $state('');
+  const visibleChoices = $derived(choices.filter(item =>
+    (item.title + ' ' + (item.detail || '')).toLowerCase().includes(search.toLowerCase())));
   let hasLegacy = $state(false);
   const lifetime = new AbortController();
   let alive = true;
@@ -85,13 +94,34 @@
   let expires: ReturnType<typeof setTimeout>;
   const id = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2,'0')).join('');
   const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  function setSharingPending(pending:boolean) {
+    sharingPending = pending;
+    onCommitPending?.(pending);
+  }
+  function selectionFailed(failure:unknown) {
+    if (!alive || completed) return;
+    if (failure instanceof ApplicationError && (
+      failure.code === FailureCode.INVALID_INPUT || failure.code === FailureCode.PERMISSION_DENIED || failure.code === FailureCode.NOT_FOUND
+    )) {
+      setSharingPending(false);
+      validationError = failure.message;
+    } else {
+      error = applicationErrorMessage(failure, 'Could not confirm the connection. Cancel and check the current status before trying again.');
+    }
+  }
+  function dismiss() {
+    done(sharingPending
+      ? {error:'Could not confirm whether access was shared. Check who has access before trying again.'}
+      : {canceled:true});
+  }
   function done(result:Record<string,unknown>) {
     if (completed || !alive) return;
     completed = true;
     closeNested();
+    setSharingPending(false);
     finish({rpcId:request.rpcId,...result});
   }
-  $effect(() => { if (!open) done({canceled:true}); });
+  $effect(() => { if (!open) dismiss(); });
   async function accept(result:PowerboxState) {
     if (!alive) return;
     if (result.status === 'complete') {
@@ -109,7 +139,29 @@
     } else if (result.status === 'email') {
       email = result.address; verifyingEmail = true;
     } else if (result.status === 'choices') {
-      choices = result.candidates; limited = result.limited; hasLegacy = result.legacy;
+      addChoices(result);
+      limited = result.limited;
+      hasLegacy = result.legacy;
+    }
+  }
+  function addChoices(page:Extract<PowerboxState,{status:'choices'}>) {
+    const byKey = new Map(choices.map(item => [item.key,item]));
+    for (const item of page.candidates) byKey.set(item.key,item);
+    choices = [...byKey.values()].sort((a,b) => Number(!!b.preferred) - Number(!!a.preferred));
+    hasMore = page.hasMore;
+  }
+  async function moreChoices() {
+    if (paging || !hasMore) return;
+    paging = true;
+    try {
+      const page = await actions.call(id,'more');
+      if (!alive || completed) return;
+      if (page.status !== 'choices') throw new Error('Invalid connection options.');
+      addChoices(page);
+    } catch (failure) {
+      if (alive && !completed) pageError = applicationErrorMessage(failure,'Could not load more options. Reopen the request to try again.');
+    } finally {
+      paging = false;
     }
   }
   async function waitForProvider() {
@@ -147,7 +199,7 @@
       catch (e) { if (alive) error = applicationErrorMessage(e, 'Could not load the connection request. Cancel and try again.'); }
       finally { if (alive) busy = false; }
     })();
-    expires = setTimeout(() => done({canceled:true}),300000);
+    expires = setTimeout(dismiss,300000);
     return () => {
       closeNested();
       alive = false; lifetime.abort(); webkey = ''; code = '';
@@ -158,11 +210,12 @@
   async function paste(event: SubmitEvent) {
     event.preventDefault();
     if (busy || error || !webkey.trim()) return;
+    validationError = '';
     const link = webkey.trim();
     webkey = '';
     busy = true;
     try { await accept(await actions.call(id,'select',{mode:'webkey',url:link})); }
-    catch (e) { if (alive) error = applicationErrorMessage(e, 'Could not confirm the connection. Cancel and check the current status before trying again.'); }
+    catch (e) { selectionFailed(e); }
     finally { if (alive) busy = false; }
   }
   async function authorize() {
@@ -186,10 +239,12 @@
   async function connect(mode = selected?.urlInput ? 'url' : 'ref') {
     if (!selected || busy || error || selected.disabledReason) return;
     busy = true;
+    validationError = '';
+    if (mode === 'identity') setSharingPending(true);
     const submittedCode = code; code = '';
     const submittedUrl = url; url = '';
     try { await accept(await actions.call(id,'select',{key:selected.key,mode,role,url:submittedUrl,email,code:submittedCode,...(selected.paymentAcceptor ? invoice : {})})); }
-    catch (e) { if (alive) error = applicationErrorMessage(e, 'Could not confirm the connection. Cancel and check the current status before trying again.'); }
+    catch (e) { selectionFailed(e); }
     finally { if (alive) busy = false; }
   }
 </script>
@@ -198,7 +253,7 @@
 
 <Modal bind:open title="Connect an app" description={title + ' is requesting access.'} {returnFocus} wide>
   <div class="powerbox">
-    {#if error}<p role="alert">{error}</p>{/if}
+    {#if error || validationError}<p role="alert">{error || validationError}</p>{/if}
     {#if provider}
       {#if waitError}
         <p role="alert">{waitError}</p>
@@ -214,7 +269,7 @@
       <form onsubmit={paste}>
         <label>API capability link<TextInput type="url" bind:value={webkey} autocomplete="off" spellcheck={false} placeholder="https://api.example.com/#token" disabled={!!error} /></label>
         <p class="hint">Paste an API capability link from this Sandstorm server. This gives the requesting app access through that link.</p>
-        <div class="actions"><Button type="submit" disabled={!!error || !webkey.trim()}>Connect using link</Button><Button variant="secondary" disabled={!!error} onclick={() => { pasting = false; webkey = ''; }}>Back</Button></div>
+        <div class="actions"><Button type="submit" disabled={!!error || !webkey.trim()}>Connect using link</Button><Button variant="secondary" disabled={!!error} onclick={() => { pasting = false; webkey = ''; validationError = ''; }}>Back</Button></div>
       </form>
     {:else if selected}
       <div class="selected">{#if selected.identity}<Avatar src={selected.iconSrc || ''} name={selected.title} size={32} />{:else}<GrainIcon src={selected.iconSrc || ''} />{/if}<strong>{selected.title}</strong></div>
@@ -248,30 +303,33 @@
         {#if selected.oauthProvider}<Button disabled={!!error || !!selected.disabledReason} onclick={authorize}>Authorize {signInProviders.find(provider => provider.key === selected?.oauthProvider)?.label}</Button>{/if}
         {#if selected.emailInput}<Button disabled={!!error || !!selected.disabledReason || (verifyingEmail ? !code.trim() : !email.includes('@'))} onclick={() => connect(verifyingEmail ? 'verifyEmail' : 'sendEmail')}>{verifyingEmail ? 'Verify and connect' : 'Send verification code'}</Button>{/if}
         {#if !selected.paymentAcceptor && !selected.identity && !selected.uiView && !selected.hostedObject && !selected.emailInput && !selected.oauthProvider}<Button disabled={!!error || (selected.urlInput && !url.trim())} onclick={() => connect()}>Allow connection</Button>{/if}
-        <Button variant="secondary" disabled={!!error || verifyingEmail} onclick={() => { selected = undefined; }}>Back</Button>
+        <Button variant="secondary" disabled={!!error || verifyingEmail} onclick={() => { selected = undefined; validationError = ''; }}>Back</Button>
       </div>
     {:else if !error}
       <TextInput aria-label="Search connection options" bind:value={search} placeholder="Search apps and capabilities" />
       <ul class="candidates">
-        {#each choices.filter(item => (item.title + ' ' + (item.detail || '')).toLowerCase().includes(search.toLowerCase())) as item (item.key)}
+        {#each visibleChoices as item (item.key)}
           <li><button class="candidate" onclick={() => { selected = item; role = item.roles?.[0]?.key || 'all'; url = ''; }}>
             {#if item.identity}<Avatar src={item.iconSrc || ''} name={item.title} size={32} />{:else}<GrainIcon src={item.iconSrc || ''} />{/if}<span><strong>{item.title}</strong>{#if item.detail}<small>{item.detail}</small>{/if}</span>
           </button></li>
-        {:else}{#if !hasLegacy || search}<li class="empty">No matching options.</li>{/if}{/each}
+        {:else}{#if !hasLegacy || search}<li class="empty">{hasMore ? 'No matches in the options loaded so far.' : 'No matching options.'}</li>{/if}{/each}
       </ul>
+      {#if pageError}<p role="alert">{pageError}</p>
+      {:else if hasMore}<Button variant="secondary" disabled={paging} onclick={moreChoices}>{paging ? 'Loading more options…' : 'Load more options'}</Button>{/if}
       <div><Button variant="secondary" onclick={() => { pasting = true; }}>Paste capability link</Button></div>
       {#if limited}<p class="hint">Showing the first 64 options.</p>{/if}
       {#if hasLegacy}<p class="hint">Choose a saved payment card or add a new one in the main shell.</p>{/if}
     {/if}
     <div class="footer">
-      {#if legacy && hasLegacy}<Button variant="secondary" onclick={() => { completed = true; legacy?.(); }}>Choose payment card in main shell</Button>{/if}
-      <Button variant="secondary" onclick={() => done({canceled:true})}>Cancel request</Button>
+      {#if legacy && hasLegacy && !busy && !provider && !error}<Button variant="secondary" onclick={() => { completed = true; legacy?.(); }}>Choose payment card in main shell</Button>{/if}
+      <Button variant="secondary" onclick={dismiss}>{sharingPending ? 'Close request' : 'Cancel request'}</Button>
     </div>
   </div>
 </Modal>
 {#if nested && provider}
   {@const owner = nested}
   {#key owner}<NestedPowerbox request={owner.request} actions={nestedActions} title={provider.title}
+    onCommitPending={pending => { if (nested === owner) { owner.commitPending = pending; setSharingPending(pending); } }}
     finish={result => finishNested(owner,result)} />{/key}
 {/if}
 
