@@ -149,6 +149,28 @@ impl SessionTransport {
         Ok(client)
     }
 }
+pub(crate) async fn bounded_body(
+    mut response: reqwest::Response,
+    limit: usize,
+    too_large: &'static str,
+) -> Result<Vec<u8>, &'static str> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(too_large);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Incomplete HTTP response")?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,26 +203,4 @@ mod tests {
             assert!(validate(&Url::parse(url).unwrap()).is_err());
         }
     }
-}
-
-pub(crate) async fn bounded_body(
-    mut response: reqwest::Response,
-    limit: usize,
-    too_large: &'static str,
-) -> Result<Vec<u8>, &'static str> {
-    if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(too_large);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "Incomplete HTTP response")?
-    {
-        if chunk.len() > limit - bytes.len() {
-            return Err(too_large);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }
