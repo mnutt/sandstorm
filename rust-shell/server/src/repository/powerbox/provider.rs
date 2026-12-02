@@ -82,6 +82,7 @@ impl Repository {
                     let descriptor = result.get_str("descriptor").unwrap_or_default();
                     sessions.delete_one(filter.clone()).session(&mut *tx).await
                         .map_err(storage_error("powerbox.deliver"))?;
+                    self.forget_pending_result(tx, &token_hash(token), provider, requester).await?;
                     self.close_provider_children(tx, provider).await?;
                     return Ok(Some((token.to_owned(),descriptor.to_owned())));
                 }
@@ -176,6 +177,10 @@ impl Repository {
             at(row, "powerboxView.fulfill.token").and_then(Bson::as_str),
             at(row, "powerboxRequest.requestingSession").and_then(Bson::as_str),
         ) {
+            if let Ok(provider) = row.get_str("_id") {
+                self.forget_pending_result(tx, &token_hash(token), provider, requester)
+                    .await?;
+            }
             self.remove_tokens(
                 doc! {"_id":token_hash(token),"owner.clientPowerboxRequest.sessionId":requester},
                 tx,

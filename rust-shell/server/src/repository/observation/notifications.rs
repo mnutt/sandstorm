@@ -6,7 +6,7 @@ use mongodb::{
 };
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex, Weak},
+    sync::{Mutex, Weak},
 };
 
 // A read-state change reaches bell subscribers but cannot change a package reference.
@@ -21,101 +21,47 @@ pub(super) fn read_state_only(event: &ChangeStreamEvent<Document>) -> bool {
         })
 }
 
-// Keep one sender per actively observed recipient. The same signal serves
-// their root and bell projections, independently of the broad health channel.
-#[derive(Default)]
-pub(in crate::repository) struct AccountNotices(
-    std::sync::Mutex<std::collections::HashMap<String, NoticeSender>>,
-);
-
-struct NoticeSender {
-    changes: tokio::sync::watch::Sender<()>,
-    subscribers: usize,
-}
-
-pub(in crate::repository) struct NoticeSubscription {
-    registry: Arc<AccountNotices>,
-    pub account: String,
-    pub changes: tokio::sync::watch::Receiver<()>,
-}
-
-impl AccountNotices {
-    pub fn subscribe(self: &Arc<Self>, account: &str) -> NoticeSubscription {
-        let mut senders = self.0.lock().unwrap();
-        let sender = senders
-            .entry(account.to_owned())
-            .or_insert_with(|| NoticeSender {
-                changes: tokio::sync::watch::channel(()).0,
-                subscribers: 0,
-            });
-        sender.subscribers += 1;
-        let changes = sender.changes.subscribe();
-        NoticeSubscription {
-            registry: self.clone(),
-            account: account.to_owned(),
-            changes,
-        }
+pub(super) fn route(
+    watchers: &super::KeyedSignals,
+    event: &ChangeStreamEvent<Document>,
+    updates: &PendingUpdates,
+) -> bool {
+    if watchers.is_empty() {
+        return false;
     }
-
-    pub(super) fn route(
-        &self,
-        event: &ChangeStreamEvent<Document>,
-        updates: &PendingUpdates,
-    ) -> bool {
-        if self.0.lock().unwrap().is_empty() {
-            return false;
-        }
-        match event.operation_type {
-            OperationType::Insert => {
-                if let Some(account) = event
-                    .full_document
-                    .as_ref()
-                    .and_then(|d| d.get_str("userId").ok())
-                {
-                    self.notify(account);
-                    return true;
-                }
-            }
-            OperationType::Update
-                if event.update_description.as_ref().is_some_and(|u| {
-                    u.updated_fields
-                        .keys()
-                        .chain(&u.removed_fields)
-                        .chain(u.truncated_arrays.iter().flatten().map(|a| &a.field))
-                        .all(|field| field != "userId" && !field.starts_with("userId."))
-                }) =>
+    match event.operation_type {
+        OperationType::Insert => {
+            if let Some(account) = event
+                .full_document
+                .as_ref()
+                .and_then(|d| d.get_str("userId").ok())
             {
-                if let Some(id) = event
-                    .document_key
-                    .as_ref()
-                    .and_then(|d| d.get_str("_id").ok())
-                {
-                    updates.push(id);
-                    return true;
-                }
+                watchers.notify(account);
+                return true;
             }
-            _ => {}
         }
-        // Transfers, replacements, and deletes without an owner need a broad wake.
-        false
-    }
-
-    fn notify(&self, account: &str) {
-        if let Some(sender) = self.0.lock().unwrap().get(account) {
-            sender.changes.send_replace(());
+        OperationType::Update
+            if event.update_description.as_ref().is_some_and(|u| {
+                u.updated_fields
+                    .keys()
+                    .chain(&u.removed_fields)
+                    .chain(u.truncated_arrays.iter().flatten().map(|a| &a.field))
+                    .all(|field| field != "userId" && !field.starts_with("userId."))
+            }) =>
+        {
+            if let Some(id) = event
+                .document_key
+                .as_ref()
+                .and_then(|d| d.get_str("_id").ok())
+            {
+                updates.push(id);
+                return true;
+            }
         }
+        _ => {}
     }
-}
-
-impl Drop for NoticeSubscription {
-    fn drop(&mut self) {
-        let mut senders = self.registry.0.lock().unwrap();
-        let sender = senders.get_mut(&self.account).unwrap();
-        sender.subscribers -= 1;
-        if sender.subscribers == 0 {
-            senders.remove(&self.account);
-        }
-    }
+    // Transfers, replacements, and deletes without an owner need a broad wake.
+    false
 }
 
 // Batch lookups off the authority stream. Overflow, missing rows, and
@@ -203,6 +149,7 @@ impl PendingUpdates {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]

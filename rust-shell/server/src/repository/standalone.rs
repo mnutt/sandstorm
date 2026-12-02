@@ -15,6 +15,67 @@ pub(crate) struct StandaloneAttempt {
     token_hash: String,
 }
 impl Repository {
+    /// Recheck the mount in the same snapshot as the grain and bearer chain.
+    /// The parent origin also identifies mounts issued before this check existed.
+    pub(super) async fn standalone_lease_deadline(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        row: &Document,
+    ) -> Result<i64, Error> {
+        let origin = row
+            .get_str("parentOrigin")
+            .map_err(|_| Error::SharedLinkUnavailable)?;
+        let host = origin
+            .strip_prefix("https://")
+            .and_then(|s| s.parse::<axum::http::uri::Authority>().ok())
+            .ok_or(Error::SharedLinkUnavailable)?
+            .host()
+            .to_ascii_lowercase();
+        let hash = row
+            .get_str("hashedToken")
+            .map_err(|_| Error::SharedLinkUnavailable)?;
+        super::observation::network_read("standaloneDomains", &host);
+        let mapping = self
+            .db
+            .collection::<Document>("standaloneDomains")
+            .find_one(doc! {"_id":host})
+            .projection(doc! {"token":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("gateway.standalone_mapping"))?
+            .ok_or(Error::SharedLinkUnavailable)?;
+        if mapping.get_str("token").ok().map(token_hash).as_deref() != Some(hash) {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        if !row.contains_key("userId") {
+            return Ok(i64::MAX);
+        }
+        let cookie = row
+            .get_str("rustStandaloneLogin")
+            .map_err(|_| Error::Unauthorized)?;
+        let login = row
+            .get_str("rustSharedLogin")
+            .map_err(|_| Error::Unauthorized)?;
+        let attempt = self
+            .db
+            .collection::<Document>(ATTEMPTS)
+            .find_one(doc! {"cookie":cookie,"origin":origin,"phase":"active",
+            "loginKey":login,"tokenHash":hash,"expires":{"$gt":DateTime::now()}})
+            .projection(doc! {"expires":1})
+            .session(tx)
+            .await
+            .map_err(storage_error("gateway.standalone_login"))?
+            .ok_or(Error::Unauthorized)?;
+        super::observation::network_read(
+            ATTEMPTS,
+            attempt.get_str("_id").map_err(|_| Error::Unauthorized)?,
+        );
+        Ok(attempt
+            .get_datetime("expires")
+            .map_err(|_| Error::Unauthorized)?
+            .timestamp_millis())
+    }
+
     pub(crate) async fn start_standalone_login(
         &self,
         domain: &str,

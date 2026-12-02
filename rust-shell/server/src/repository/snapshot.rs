@@ -12,7 +12,7 @@ pub(crate) struct ProjectionWatch {
     changes: watch::Receiver<Observation>,
     expires: Option<i64>,
     follows_notices: bool,
-    notices: Option<observation::NoticeSubscription>,
+    notices: Option<observation::KeySubscription>,
 }
 
 impl ProjectionWatch {
@@ -56,7 +56,7 @@ impl ProjectionWatch {
                 && self
                     .notices
                     .as_ref()
-                    .is_none_or(|sub| sub.account != account.account_id)
+                    .is_none_or(|sub| sub.key != account.account_id)
             {
                 self.notices = Some(repo.account_notices.subscribe(&account.account_id));
             }

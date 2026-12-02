@@ -146,42 +146,6 @@ impl Repository {
         let authority = self.session_authority(&mut tx, lease).await?;
         let row = &authority.row;
         let mut until = authority.until;
-        if let ViewOfferLease::Shared {
-            webkey,
-            login_key,
-            mount:
-                SharedMount {
-                    domain: Some(domain),
-                    origin,
-                    cookie,
-                },
-            ..
-        } = binding
-        {
-            if self
-                .db
-                .collection::<Document>("standaloneDomains")
-                .find_one(doc! {"_id":domain,"token":webkey})
-                .projection(doc! {"_id":1})
-                .session(&mut tx)
-                .await
-                .map_err(err)?
-                .is_none()
-            {
-                return Err(Error::SharedLinkUnavailable);
-            }
-            if let Some(key) = login_key {
-                let attempt = self.db.collection::<Document>("rustShellStandaloneLogins").find_one(doc! {
-                    "cookie":hash(cookie.ok_or(Error::Unauthorized)?),"origin":origin,"phase":"active","loginKey":key,"tokenHash":token_hash(webkey),"expires":{"$gt":DateTime::now()}
-                }).projection(doc! {"expires":1}).session(&mut tx).await.map_err(err)?.ok_or(Error::Unauthorized)?;
-                until = until.min(
-                    attempt
-                        .get_datetime("expires")
-                        .map_err(|_| Error::Unauthorized)?
-                        .timestamp_millis(),
-                );
-            }
-        }
         if !lease.starts_with("ro-") {
             Box::pin(
                 self.effective_permissions(

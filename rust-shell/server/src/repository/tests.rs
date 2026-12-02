@@ -6476,6 +6476,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         wildcard: repo.wildcard.clone(),
         observation_owner: repo.observation_owner.clone(),
         account_notices: repo.account_notices.clone(),
+        session_readiness: repo.session_readiness.clone(),
         network_watches: repo.network_watches.clone(),
         grain_session_changes: repo.grain_session_changes.clone(),
         grain_list_changes: repo.grain_list_changes.clone(),
@@ -8828,14 +8829,26 @@ async fn check_provider_leases(
         (&nested.lease, &provider.lease, "cancel-result"),
         (&provider.lease, &parent.lease, "deliver-result"),
     ] {
-        tokens.insert_one(doc! {"_id":super::token_hash(token),"owner":{"clientPowerboxRequest":{"sessionId":requester}}}).await.unwrap();
-        sessions
-            .update_one(
-                doc! {"_id":id},
-                doc! {"$set":{"powerboxView.fulfill":{"token":token,"descriptor":"descriptor"}}},
-            )
+        tokens.insert_one(doc! {"_id":super::token_hash(token),"owner":{"clientPowerboxOffer":{"sessionId":"stage"}}}).await.unwrap();
+        repo.publish_powerbox(
+            id,
+            "stage",
+            token,
+            doc! {},
+            PowerboxDelivery::Fulfill {
+                requester,
+                descriptor: "descriptor".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(repo
+            .db
+            .collection::<Document>("rustShellPendingPowerboxResults")
+            .find_one(doc! {"_id":super::token_hash(token)})
             .await
-            .unwrap();
+            .unwrap()
+            .is_some());
     }
     repo.close_provider(&parent.lease, &nested.lease)
         .await
@@ -8863,6 +8876,18 @@ async fn check_provider_leases(
         delivered,
         [("deliver-result".to_string(), "descriptor".to_string())]
     );
+    for token in ["cancel-result", "deliver-result"] {
+        assert!(repo
+            .db
+            .collection::<Document>("rustShellPendingPowerboxResults")
+            .find_one(doc! {"_id":super::token_hash(token)})
+            .await
+            .unwrap()
+            .is_none());
+        repo.reconcile_powerbox_result(&super::token_hash(token))
+            .await
+            .unwrap();
+    }
     repo.close_provider(&parent.lease, &provider.lease)
         .await
         .unwrap();

@@ -374,8 +374,9 @@ async fn revealed_standalone_view_offer_requires_active_cookie_and_domain_mappin
         .insert_one(doc! {"_id":domain,"token":SOURCE})
         .await
         .unwrap();
+    let delegation_deadline = DateTime::now().timestamp_millis() + 25_000;
     let attempt = doc! {"_id":"attempt","cookie":hash("browser"),"tokenHash":token_hash(SOURCE),"phase":"active","origin":mount.origin,
-    "loginKey":&login_key,"expires":DateTime::from_millis(DateTime::now().timestamp_millis()+60_000)};
+    "loginKey":&login_key,"expires":DateTime::from_millis(delegation_deadline)};
     attempts.insert_one(attempt.clone()).await.unwrap();
     let tokens = repo.db.collection::<Document>("apiTokens");
     repo.db.collection::<Document>("grains").insert_one(doc! {"_id":"collection","userId":"sharer","private":true,"packageId":"pack","title":"Collection"}).await.unwrap();
@@ -383,12 +384,25 @@ async fn revealed_standalone_view_offer_requires_active_cookie_and_domain_mappin
         doc! {"_id":token_hash(SOURCE),"grainId":"collection","accountId":"sharer","roleAssignment":{"allAccess":Bson::Null}},
         doc! {"_id":"saved","grainId":"collection","accountId":"sharer","owner":{"user":{"accountId":&account,"title":"Saved"}}}
     ]).await.unwrap();
-    let lease = repo
+    repo.db
+        .collection::<Document>("packages")
+        .insert_one(
+            doc! {"_id":"pack","status":"ready","manifest":{"continueCommand":{"argv":["/app"]}}},
+        )
+        .await
+        .unwrap();
+    let view = repo
         .issue_shared_session(SOURCE, "scope", mount, Some(&login_key))
         .await
         .unwrap()
-        .unwrap()
-        .lease;
+        .unwrap();
+    let lease = view.lease;
+    let launch = repo.app_launch(&lease, &view.origin).await.unwrap();
+    assert_eq!(launch.expires, delegation_deadline);
+    let proof = repo
+        .session_proof(&lease, &launch, doc! {}, 0)
+        .await
+        .unwrap();
     let binding = ViewOfferLease::Shared {
         scope: "scope",
         webkey: SOURCE,
@@ -409,12 +423,39 @@ async fn revealed_standalone_view_offer_requires_active_cookie_and_domain_mappin
     .await
     .is_err());
     attempts.delete_one(doc! {"_id":"attempt"}).await.unwrap();
+    timeout(
+        Duration::from_secs(5),
+        repo.app_revoked(&lease, &launch, proof),
+    )
+    .await
+    .unwrap();
+    assert!(repo
+        .session_proof(&lease, &launch, doc! {}, 0)
+        .await
+        .is_err());
     assert!(wait(&repo, &lease, binding).await.is_err());
     attempts.insert_one(attempt).await.unwrap();
+    let guest = repo
+        .issue_shared_session(SOURCE, "guest", mount, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let guest_launch = repo.app_launch(&guest.lease, &guest.origin).await.unwrap();
+    let guest_proof = repo
+        .session_proof(&guest.lease, &guest_launch, doc! {}, 0)
+        .await
+        .unwrap();
     domains
         .update_one(doc! {"_id":domain}, doc! {"$set":{"token":"replacement"}})
         .await
         .unwrap();
+    timeout(
+        Duration::from_secs(5),
+        repo.app_revoked(&guest.lease, &guest_launch, guest_proof),
+    )
+    .await
+    .unwrap();
+    assert!(repo.app_launch(&guest.lease, &guest.origin).await.is_err());
     assert!(wait(&repo, &lease, binding).await.is_err());
     domains
         .update_one(doc! {"_id":domain}, doc! {"$set":{"token":SOURCE}})
