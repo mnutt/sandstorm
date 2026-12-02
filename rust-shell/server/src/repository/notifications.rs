@@ -1,12 +1,13 @@
 pub(crate) mod wake_queue;
+
 use super::error::storage_error;
 use super::{
     presentation::{at, string, truth},
     Error, Repository,
 };
+#[cfg(test)]
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
-#[cfg(test)]
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct WakeLock {
@@ -62,6 +63,7 @@ impl Repository {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn pending_wake_releases(&self) -> Result<Vec<WakeLock>, Error> {
         self.db
             .collection::<WakeLock>("rustShellWakeReleases")
@@ -73,8 +75,8 @@ impl Repository {
             .map_err(storage_error("wake.pending"))
     }
 
-    pub(crate) async fn finish_wake_release(&self, wake: &WakeLock) -> Result<(), Error> {
     #[cfg(test)]
+    pub(crate) async fn finish_wake_release(&self, wake: &WakeLock) -> Result<(), Error> {
         self.acknowledge_wake_release(wake, false).await
     }
 
@@ -83,7 +85,6 @@ impl Repository {
         grain: &str,
         token: &str,
         caption: crate::sandstorm_capnp::util_capnp::localized_text::Reader<'_>,
-    #[cfg(test)]
     ) -> Result<(), Error> {
         let capnp::dynamic_value::Reader::Struct(value) = caption.into() else {
             unreachable!()
