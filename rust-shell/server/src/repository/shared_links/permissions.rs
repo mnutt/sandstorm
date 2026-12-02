@@ -1,5 +1,8 @@
 //! Permission proofs rooted in the grain owner’s sharing grants.
-use super::{at, storage_error, Bson, Document, Error, HashSet, LinkRequirements, Repository};
+use super::{
+    at, snapshot_row, storage_error, Bson, CachedRows, Document, Error, HashSet, LinkRequirements,
+    Repository,
+};
 use mongodb::{bson::doc, ClientSession};
 use std::collections::{BTreeSet, HashMap};
 
@@ -14,6 +17,13 @@ enum Grant<'a> {
     Recipient(&'a Document),
 }
 
+// Rights and deadline carried together along one candidate path to the owner.
+struct GrantPath {
+    account: String,
+    bits: HashSet<usize>,
+    until: i64,
+}
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct PermissionRequirement {
     grain: String,
@@ -21,11 +31,19 @@ struct PermissionRequirement {
     bits: BTreeSet<usize>,
 }
 
+#[derive(Default)]
+struct ProofRows {
+    grains: CachedRows,
+    sharing: CachedRows,
+    validity: CachedRows,
+}
+
 struct ProofAttempt<'a> {
     repo: &'a Repository,
-    until: &'a mut i64,
+    until: i64,
+    rows: &'a mut ProofRows,
     covered: Option<&'a mut HashSet<usize>>,
-    proven: &'a HashSet<PermissionRequirement>,
+    proven: &'a HashMap<PermissionRequirement, i64>,
     missing: HashSet<PermissionRequirement>,
 }
 
@@ -38,8 +56,10 @@ impl Repository {
         bits: HashSet<usize>,
     ) -> Result<bool, Error> {
         let mut until = i64::MAX;
-        self.prove_permissions(snapshot, grain_id, principal, bits, &mut until, None)
-            .await
+        let proven = self
+            .prove_permissions(snapshot, grain_id, principal, bits, &mut until, None)
+            .await?;
+        Ok(proven && until > mongodb::bson::DateTime::now().timestamp_millis())
     }
 
     pub(super) async fn prove_permissions(
@@ -58,19 +78,25 @@ impl Repository {
         };
         // A condition can recur through another grain or token. Only successful
         // independent proofs wake their dependents; an ungrounded cycle goes idle.
-        let mut proven = HashSet::new();
+        let mut proven = HashMap::new();
+        let mut rows = ProofRows::default();
+        let mut root_until = i64::MAX;
         let mut dependents =
             HashMap::<PermissionRequirement, HashSet<PermissionRequirement>>::new();
         let mut pending = vec![root.clone()];
         dependents.insert(root.clone(), HashSet::new());
         while let Some(request) = pending.pop() {
-            if proven.contains(&request) {
+            if proven.contains_key(&request) {
                 continue;
             }
             let mut attempt = ProofAttempt {
                 repo: self,
-                until,
+                until: i64::MAX,
+                rows: &mut rows,
                 covered: if request == root {
+                    if let Some(bits) = covered.as_deref_mut() {
+                        bits.clear();
+                    }
                     covered.as_deref_mut()
                 } else {
                     None
@@ -88,12 +114,17 @@ impl Repository {
             {
                 Ok(true) => {
                     if request == root {
+                        *until = (*until).min(attempt.until);
                         return Ok(true);
                     }
                     pending.extend(dependents.remove(&request).unwrap_or_default());
-                    proven.insert(request);
+                    let deadline = attempt.until;
+                    proven.insert(request, deadline);
                 }
                 Ok(false) => {
+                    if request == root {
+                        root_until = attempt.until;
+                    }
                     for required in attempt.missing {
                         let waiting = dependents.entry(required.clone()).or_insert_with(|| {
                             pending.push(required);
@@ -105,6 +136,9 @@ impl Repository {
                 Err(Error::SharedLinkUnavailable) if request != root => (),
                 Err(error) => return Err(error),
             }
+        }
+        if covered.is_some_and(|bits| !bits.is_empty()) {
+            *until = (*until).min(root_until);
         }
         Ok(false)
     }
@@ -119,14 +153,16 @@ impl ProofAttempt<'_> {
         bits: HashSet<usize>,
     ) -> Result<bool, Error> {
         super::super::observation::network_read("grains", grain_id);
-        let grain = self.repo
-            .db
-            .collection::<Document>("grains")
-            .find_one(doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$ne":true}})
-            .projection(doc! {"userId":1,"private":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
-            .session(&mut *snapshot)
-            .await
-            .map_err(storage_error("shared_links.permissions_held"))?
+        let load = async {
+            self.repo.db.collection::<Document>("grains")
+                .find_one(doc! {"_id":grain_id,"trashed":{"$exists":false},"suspended":{"$ne":true}})
+                .projection(doc! {"userId":1,"private":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
+                .session(&mut *snapshot)
+                .await
+                .map_err(storage_error("shared_links.permissions_held"))
+        };
+        let grain = snapshot_row(Some(&mut self.rows.grains), grain_id, load)
+            .await?
             .ok_or(Error::SharedLinkUnavailable)?;
         let owner = grain
             .get_str("userId")
@@ -141,28 +177,33 @@ impl ProofAttempt<'_> {
 
         let within_width = bits.iter().all(|&bit| bit < width);
         let requested_count = bits.len();
-        let (account, bits) = match principal {
-            Principal::Account(account) => (account, bits),
+        let path = match principal {
+            Principal::Account(account) => GrantPath {
+                account,
+                bits,
+                until: i64::MAX,
+            },
             Principal::Token(token) => {
                 let required = bits.len();
-                let Some((issuer, allowed)) = self
+                let Some(path) = self
                     .grant_permission_bits(snapshot, grain_id, Grant::Token(&token), roles, bits)
                     .await?
                 else {
                     return Ok(false);
                 };
-                if !within_width || (self.covered.is_none() && allowed.len() != required) {
+                if !within_width || (self.covered.is_none() && path.bits.len() != required) {
                     return Err(Error::SharedLinkUnavailable);
                 }
-                (issuer, allowed)
+                path
             }
         };
-        let complete = requested_count == bits.len();
-        if account == owner {
+        let complete = requested_count == path.bits.len();
+        if path.account == owner {
             return if within_width {
                 if let Some(covered) = &mut self.covered {
-                    covered.extend(&bits);
+                    covered.extend(&path.bits);
                 }
+                self.until = path.until;
                 Ok(complete)
             } else {
                 Err(Error::SharedLinkUnavailable)
@@ -174,20 +215,20 @@ impl ProofAttempt<'_> {
         match grain.get("private") {
             // Legacy public grains grant every account the default role.
             None | Some(Bson::Boolean(false)) => {
-                let Some(allowed) = granted_bits(None, roles, &bits) else {
+                let Some(allowed) = granted_bits(None, roles, &path.bits) else {
                     return Ok(false);
                 };
                 if let Some(covered) = &mut self.covered {
                     covered.extend(&allowed);
                 }
-                Ok(complete && allowed == bits)
+                self.until = path.until;
+                Ok(complete && allowed == path.bits)
             }
             Some(Bson::Boolean(true)) => {
                 // Only private non-owner proofs need a Mongo cursor and a graph walk.
-                let covered = Box::pin(
-                    self.recipient_grants_cover(snapshot, grain_id, owner, account, roles, bits),
-                )
-                .await?;
+                let covered =
+                    Box::pin(self.recipient_grants_cover(snapshot, grain_id, owner, roles, path))
+                        .await?;
                 Ok(complete && covered)
             }
             _ => Ok(false),
@@ -203,7 +244,7 @@ impl ProofAttempt<'_> {
         grant: Grant<'_>,
         roles: &[Bson],
         mut bits: HashSet<usize>,
-    ) -> Result<Option<(String, HashSet<usize>)>, Error> {
+    ) -> Result<Option<GrantPath>, Error> {
         let mut requirements = LinkRequirements::default();
         let mut dependencies = Vec::new();
         let mut accept = |row: &Document| {
@@ -237,10 +278,16 @@ impl ProofAttempt<'_> {
         let issuer = if let Some(id) = parent {
             // A saved grant receives its rights from its parent. Child accountId
             // is denormalized metadata and cannot confer permissions.
-            let token = self.repo.sharing_token(snapshot, id).await?;
+            let token = snapshot_row(
+                Some(&mut self.rows.sharing),
+                id,
+                self.repo.sharing_token_row(snapshot, id),
+            )
+            .await?
+            .ok_or(Error::SharedLinkUnavailable)?;
             let Some((source_grain, issuer)) = self
                 .repo
-                .read_link_chain(snapshot, id, token, accept)
+                .read_cached_link_chain(snapshot, id, token, Some(&mut self.rows.sharing), accept)
                 .await?
             else {
                 return Ok(None);
@@ -259,14 +306,17 @@ impl ProofAttempt<'_> {
         };
         if !self
             .repo
-            .check_token_dependencies(snapshot, dependencies, &mut requirements)
+            .check_token_dependencies(
+                snapshot,
+                dependencies,
+                Some(&mut self.rows.validity),
+                &mut requirements,
+            )
             .await?
         {
             return Ok(None);
         }
-        if let Some(expiry) = requirements.earliest_expiry {
-            *self.until = (*self.until).min(expiry);
-        }
+        let mut deadline = requirements.earliest_expiry.unwrap_or(i64::MAX);
         self.repo
             .check_link_admins(snapshot, requirements.admins)
             .await?;
@@ -277,12 +327,18 @@ impl ProofAttempt<'_> {
                 principal,
                 bits: bits.into_iter().collect(),
             };
-            if !self.proven.contains(&required) {
+            if let Some(until) = self.proven.get(&required) {
+                deadline = deadline.min(*until);
+            } else {
                 self.missing.insert(required);
                 ready = false;
             }
         }
-        Ok(ready.then_some((issuer, bits)))
+        Ok(ready.then_some(GrantPath {
+            account: issuer,
+            bits,
+            until: deadline,
+        }))
     }
 
     async fn recipient_grants_cover(
@@ -290,17 +346,22 @@ impl ProofAttempt<'_> {
         snapshot: &mut ClientSession,
         grain_id: &str,
         owner: &str,
-        account: String,
         roles: &[Bson],
-        mut bits: HashSet<usize>,
+        path: GrantPath,
     ) -> Result<bool, Error> {
         // Walk backwards from the recipient. Each (account, permission) needs
         // expanding only once. Basic access also needs a path for an empty mask.
         super::super::observation::network_read("apiTokens", "*");
+        let mut bits = path.bits.clone();
         let basic_access = bits.is_empty();
-        let mut pending = vec![(account, bits.clone())];
+        let mut pending = vec![path];
         let mut visited = HashMap::<String, HashSet<usize>>::new();
-        while let Some((account, mut needed)) = pending.pop() {
+        while let Some(GrantPath {
+            account,
+            bits: mut needed,
+            until: path_until,
+        }) = pending.pop()
+        {
             let first_visit = !visited.contains_key(&account);
             let expanded = visited.entry(account.clone()).or_default();
             needed.retain(|bit| bits.contains(bit) && expanded.insert(*bit));
@@ -344,7 +405,11 @@ impl ProofAttempt<'_> {
                     )
                     .await
                 {
-                    Ok(Some((issuer, allowed))) if issuer == owner => {
+                    Ok(Some(path)) if path.account == owner => {
+                        let allowed = path.bits;
+                        if basic_access || !bits.is_disjoint(&allowed) {
+                            self.until = self.until.min(path_until).min(path.until);
+                        }
                         if let Some(covered) = &mut self.covered {
                             covered.extend(&allowed);
                         }
@@ -353,9 +418,10 @@ impl ProofAttempt<'_> {
                             return Ok(true);
                         }
                     }
-                    Ok(Some((issuer, allowed))) => {
-                        if basic_access || !allowed.is_empty() {
-                            pending.push((issuer, allowed));
+                    Ok(Some(mut path)) => {
+                        if basic_access || !path.bits.is_empty() {
+                            path.until = path_until.min(path.until);
+                            pending.push(path);
                         }
                     }
                     // Another grant may still prove these permissions.
@@ -365,6 +431,17 @@ impl ProofAttempt<'_> {
             }
         }
         Ok(false)
+    }
+}
+
+pub(in crate::repository) fn role_id(value: &Bson) -> Option<u32> {
+    match value {
+        Bson::Int32(n) => u32::try_from(*n).ok(),
+        Bson::Int64(n) => u32::try_from(*n).ok(),
+        Bson::Double(n) if (0.0..=u32::MAX as f64).contains(n) && n.fract() == 0.0 => {
+            Some(*n as u32)
+        }
+        _ => None,
     }
 }
 
@@ -402,11 +479,7 @@ pub(in crate::repository) fn granted_bits(
         }
     } else if !all {
         if let Some(id) = role.get("roleId") {
-            let index = match id {
-                Bson::Int32(i) => usize::try_from(*i).ok()?,
-                Bson::Int64(i) => usize::try_from(*i).ok()?,
-                _ => return None,
-            };
+            let index = role_id(id)? as usize;
             if let Some(def) = roles.get(index) {
                 base = def.as_document()?.get("permissions");
             }
@@ -423,32 +496,4 @@ pub(in crate::repository) fn granted_bits(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_role_and_permission_overrides() {
-        let roles = [
-            Bson::Document(doc! {"permissions":[false,true]}),
-            Bson::Document(doc! {"default":true,"permissions":[true,false]}),
-        ];
-        let read = HashSet::from([0]);
-        let write = HashSet::from([1]);
-        assert_eq!(granted_bits(None, &roles, &read), Some(read.clone()));
-        assert_eq!(granted_bits(None, &roles, &write), Some(HashSet::new()));
-        let modified = Bson::Document(doc! {"none":null,
-        "addPermissions":[false,true],"removePermissions":[false,true]});
-        assert_eq!(
-            granted_bits(Some(&modified), &roles, &read),
-            Some(read.clone())
-        );
-        assert_eq!(
-            granted_bits(Some(&modified), &roles, &write),
-            Some(HashSet::new())
-        );
-        assert_eq!(
-            granted_bits(None, &[], &HashSet::new()),
-            Some(HashSet::new())
-        );
-    }
-}
+mod tests;
