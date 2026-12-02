@@ -99,8 +99,7 @@ export function rustPowerbox(db) {
         }
         if (input.mode !== "verifyEmail" || request.email?.key !== input.key || typeof input.code !== "string" || !input.code) fail("Send a verification code first.");
         if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
-        markPublishing();
-        await linkEmailCredentialForAccount(db, request.parent.accountId, request.email.address, input.code, false, beforeWrite, request.oauthBinding);
+        await linkEmailCredentialForAccount(db, request.parent.accountId, request.email.address, input.code, false, beforeWrite, request.oauthBinding, markPublishing);
       }
       if (option.grainId) {
         if (input.mode !== "view" || !option.uiView) fail("This grain cannot fulfill that request type.");

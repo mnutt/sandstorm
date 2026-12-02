@@ -310,7 +310,7 @@ export const createAndEmailTokenForUser = async function (db, email, options, ac
 };
 
 export async function linkEmailCredentialForAccount(db, accountId, email, token, allowLogin,
-    beforeWrite = async () => {}, powerboxSession = null) {
+    beforeWrite = async () => {}, powerboxSession = null, onProofAccepted = () => {}) {
   check(email, String);
   check(token, String);
   check(allowLogin, Boolean);
@@ -326,7 +326,9 @@ export async function linkEmailCredentialForAccount(db, accountId, email, token,
     const code = token.trim();
     const record = await consumeToken(credential, code, purpose, session);
     if (!record) throw new Meteor.Error(403, "Invalid authentication code.");
-    return tryUnbox(record.secureBox, code);
+    const proof = tryUnbox(record.secureBox, code);
+    onProofAccepted();
+    return proof;
   });
 }
 

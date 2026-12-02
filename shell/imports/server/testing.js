@@ -1,3 +1,4 @@
+import { selectionResult } from "./rust-shell-mutations.mjs";
 import { waitForGrainResponse } from "./rust-shell-grain-ready.mjs";
 import { appInstallPermissions } from "/imports/server/install-server";
 import { grainMenu } from "/imports/server/rust-shell-grains";
@@ -51,6 +52,7 @@ import { LDAP } from "/imports/server/accounts/ldap";
 import { validateSandstormLoginAttempt } from "/imports/server/accounts/accounts-server";
 import {
   emailTokenLoginHandler,
+  linkEmailCredentialForAccount,
   setTokenEmailSenderForTests,
 } from "/imports/server/accounts/email-token/token-server";
 import { reconcileOidcUsersIndex } from "/imports/server/migrations";
@@ -557,6 +559,19 @@ if(isTesting) {
             let expired = false;
             try { await invoke(); } catch (error) { expired = error.error === 403; }
             if (!expired) throw new Error('Expired email token was accepted');
+            const session = "powerbox:" + Random.id();
+            await Meteor.users.updateAsync(accountId, {$pull:{nonloginCredentials:{id:credentialId}}});
+            await Meteor.users.updateAsync(credentialId, {$set:{"services.email.tokens":[{
+              digest:SHA256(token), algorithm:"sha-256-scoped-v1", purpose:{kind:"powerbox",account:accountId,session}, createdAt:new Date(),
+            }]}});
+            let accepted = false;
+            const selectCode = code => selectionResult(markPublishing => linkEmailCredentialForAccount(
+                globalDb, accountId, email, code, false, undefined, session,
+                () => { accepted = true; markPublishing(); }));
+            const wrong = await selectCode("incorrect");
+            if (accepted || wrong?.status !== "rejected" || wrong.code !== 403) throw new Error("Incorrect Powerbox code did not allow correction");
+            await selectCode(token);
+            if (!accepted || !await Meteor.users.findOneAsync({_id:accountId,"nonloginCredentials.id":credentialId})) throw new Error("Corrected Powerbox code was not linked");
             return true;
           }
           throw err;
