@@ -109,6 +109,14 @@ impl Repository {
     }
 
     pub async fn tls_keys(&self, after: &str) -> Result<TlsKeys, Error> {
+        self.read_tls_keys(after, false).await
+    }
+
+    pub(crate) async fn watch_gateway_tls_keys(&self, after: &str) -> Result<TlsKeys, Error> {
+        self.read_tls_keys(after, true).await
+    }
+
+    async fn read_tls_keys(&self, after: &str, wait_for_repair: bool) -> Result<TlsKeys, Error> {
         let mut changes = self.tls_changes.subscribe();
         loop {
             let observed = *changes.borrow_and_update();
@@ -119,12 +127,19 @@ impl Repository {
             let (key, cert_chain) = match record.as_ref() {
                 None => (String::new(), String::new()),
                 Some(record) => {
-                    let value = record.get_document("value").map_err(|_| unavailable())?;
-                    let key = value.get_str("key").map_err(|_| unavailable())?;
-                    let chain = value.get_str("certChain").map_err(|_| unavailable())?;
-                    if key.is_empty() || chain.is_empty() {
+                    let pair = record.get_document("value").ok().and_then(|value| {
+                        Some((value.get_str("key").ok()?, value.get_str("certChain").ok()?))
+                    });
+                    let Some((key, chain)) =
+                        pair.filter(|(key, chain)| !key.is_empty() && !chain.is_empty())
+                    else {
+                        if wait_for_repair {
+                            // A malformed setting is neither a removal nor a transport failure.
+                            changes.changed().await.map_err(|_| unavailable())?;
+                            continue;
+                        }
                         return Err(unavailable());
-                    }
+                    };
                     (key.to_owned(), chain.to_owned())
                 }
             };
@@ -152,5 +167,122 @@ impl Repository {
             }
             changes.changed().await.map_err(|_| unavailable())?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandstorm_capnp::{backend_capnp::gateway_router, tls_capnp::tls_key_source};
+    use capnp_rpc::{rpc_twoparty_capnp, twoparty, RpcSystem};
+    use mongodb::bson::Document;
+    use std::time::Duration;
+    use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+    struct Legacy;
+    impl gateway_router::Server for Legacy {}
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn malformed_tls_revision_preserves_the_live_gateway_rpc_watch() {
+        let (directory, _db, repo) = super::super::test_replica::fixture().await;
+        let settings = repo.db.collection::<Document>("settings");
+        settings
+            .insert_one(doc! {"_id":"tlsKeys","value":{"key":"initial","certChain":"chain"}})
+            .await
+            .unwrap();
+        repo.db
+            .collection::<Document>("standaloneDomains")
+            .insert_one(doc! {"_id":"registered.test","token":"fixture"})
+            .await
+            .unwrap();
+        let mut changes = repo.tls_changes.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), changes.wait_for(|s| s.ready))
+            .await
+            .unwrap()
+            .unwrap();
+        let path = directory.path().join("gateway.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                tokio::task::spawn_local(crate::tls::serve(
+                    listener,
+                    repo,
+                    crate::backend::Backend::new(directory.path().join("unused")),
+                ));
+                let (read, write) = tokio::net::UnixStream::connect(path)
+                    .await
+                    .unwrap()
+                    .into_split();
+                let network = twoparty::VatNetwork::new(
+                    read.compat(),
+                    write.compat_write(),
+                    rpc_twoparty_capnp::Side::Client,
+                    crate::transport::options(),
+                );
+                let mut rpc = RpcSystem::new(Box::new(network), None);
+                let source: tls_key_source::Client =
+                    rpc.bootstrap(rpc_twoparty_capnp::Side::Server);
+                tokio::task::spawn_local(rpc);
+                let first = source.watch_request().send().promise.await.unwrap();
+                let mut request = source.app_router_request();
+                request.get().set_legacy(capnp_rpc::new_client(Legacy));
+                let router = request
+                    .send()
+                    .promise
+                    .await
+                    .unwrap()
+                    .get()
+                    .unwrap()
+                    .get_router()
+                    .unwrap();
+
+                settings
+                    .update_one(doc! {"_id":"tlsKeys"}, doc! {"$unset":{"value.key":""}})
+                    .await
+                    .unwrap();
+                let mut watch = source.watch_request();
+                watch
+                    .get()
+                    .set_after(first.get().unwrap().get_version().unwrap());
+                let mut pending = watch.send().promise;
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(75), &mut pending)
+                        .await
+                        .is_err()
+                );
+                let mut lookup = router.route_foreign_hostname_request();
+                lookup.get().set_hostname("registered.test");
+                assert!(matches!(
+                    lookup
+                        .send()
+                        .promise
+                        .await
+                        .unwrap()
+                        .get()
+                        .unwrap()
+                        .get_info()
+                        .unwrap()
+                        .which()
+                        .unwrap(),
+                    gateway_router::foreign_hostname_info::Standalone(())
+                ));
+                settings
+                    .update_one(
+                        doc! {"_id":"tlsKeys"},
+                        doc! {"$set":{"value.key":"repaired"}},
+                    )
+                    .await
+                    .unwrap();
+                let repaired = tokio::time::timeout(Duration::from_secs(5), pending)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    repaired.get().unwrap().get_key().unwrap().to_str().unwrap(),
+                    "repaired"
+                );
+            })
+            .await;
     }
 }
