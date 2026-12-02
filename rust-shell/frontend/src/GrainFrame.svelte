@@ -19,7 +19,7 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, prepareBackup }: { grain: ActiveGrain; active: boolean; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; prepareBackup?: () => Promise<string>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup }: { grain: ActiveGrain; active: boolean; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -37,16 +37,17 @@
   let frame = $state<HTMLIFrameElement>();
   let restarting = $state(false);
   let restartError = $state('');
-  let reloadDocument = $state.raw<{url: string} | null>(null);
+  let reloadDocument = $state.raw<{url: string; restarted: boolean} | null>(null);
   let reloadState = $state<'idle' | 'loading' | 'timed-out'>('idle');
-  function reloadFrame() {
+  function reloadFrame(restarted: boolean) {
+    onFrameReload?.();
     const url = new URL(grain.url);
     url.searchParams.set('path', path);
     frameLoaded = false;
     showFrame = false;
     reloadState = 'loading';
     // A new iframe distinguishes this load from late events for the previous document.
-    reloadDocument = {url: url.href};
+    reloadDocument = {url: url.href, restarted};
   }
   async function restartApp() {
     if (!restart || restarting) return;
@@ -54,7 +55,7 @@
     restartError = '';
     try {
       await restart();
-      if (frame?.isConnected) reloadFrame();
+      if (frame?.isConnected) reloadFrame(true);
     } catch (error) {
       restartError = applicationErrorMessage(error, 'Could not confirm restart. Check the app before trying again.');
     } finally {
@@ -217,14 +218,17 @@
     {/key}
     {#if reloadState === 'timed-out'}
       <div class="frame-loading">
-        <p role="status">The app restarted, but its page hasn’t finished loading.</p>
-        <Button variant="secondary" onclick={reloadFrame}>Retry reload</Button>
+        <p role="status">{reloadDocument?.restarted ? 'The app restarted, but its page hasn’t finished loading.' : 'The app page hasn’t finished loading.'}</p>
+        <Button variant="secondary" onclick={() => reloadFrame(reloadDocument?.restarted ?? false)}>Retry reload</Button>
         <Button variant="secondary" onclick={() => { showFrame = true; reloadState = 'idle'; }}>Show app</Button>
       </div>
     {:else if loading && !showFrame}
       <div class="frame-loading">
-        <LoadingStatus label={slow ? 'Still loading this app…' : 'Loading app…'} detail={slow ? 'The app is taking longer than usual. You can show its content while it finishes loading.' : grain.title} />
-        {#if slow}<Button variant="secondary" onclick={() => { showFrame = true; }}>Show app</Button>{/if}
+        <LoadingStatus label={slow ? 'Still loading this app…' : 'Loading app…'} detail={slow ? 'You can retry loading the page or show what has loaded so far.' : grain.title} />
+        {#if slow}
+          <Button variant="secondary" onclick={() => reloadFrame(false)}>Retry reload</Button>
+          <Button variant="secondary" onclick={() => { showFrame = true; }}>Show app</Button>
+        {/if}
       </div>
     {/if}
   </div>
