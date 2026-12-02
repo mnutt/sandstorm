@@ -14,6 +14,28 @@ struct NotificationHandle {
     saved: Cell<bool>,
 }
 
+pub(crate) async fn admit(
+    repo: Arc<Repository>,
+    payload: &[u8],
+) -> capnp::Result<persistent_handle::Client> {
+    let invalid = |_| error("Invalid notification claim");
+    let claim: Document = mongodb::bson::deserialize_from_slice(payload).map_err(invalid)?;
+    let template = claim.get_document("template").map_err(invalid)?;
+    let expected = crate::repository::Claim::NotificationHandle(template.clone());
+    repo.admit_powerbox_claim(
+        claim.get_str("session").map_err(invalid)?,
+        claim.get_str("grain").map_err(invalid)?,
+        claim.get_str("token").map_err(invalid)?,
+        claim.get_document("requirement").map_err(invalid)?,
+        &expected,
+    )
+    .await
+    .map_err(error)?;
+    // A direct handle's Drop dismisses the notification. Construct it only
+    // once this driver is ready to transfer the admitted claim.
+    Ok(client(repo, template.clone()))
+}
+
 pub(crate) fn client(repo: Arc<Repository>, template: Document) -> persistent_handle::Client {
     let saved = Cell::new(template.contains_key("parentToken"));
     capnp_rpc::new_client(NotificationHandle {

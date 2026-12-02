@@ -3169,6 +3169,15 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(await identityCall('/wake-cancellations', ''), '4');
     await identityCall('/release-wake-lock', '');
 
+    for (const failure of ['fixture-empty-restore', 'fixture-rejected-restore']) {
+      const unused = await identityCall('/save-app-object', failure);
+      const id = createHash('sha256').update(unused).digest('base64');
+      const deadline = Date.now() + 120000;
+      await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(id)}}, {$set:{expiresIfUnused:new Date(${deadline})}})`);
+      assert.ok((await postIdentity('/restore-claimed-object', unused)).status() >= 400);
+      assert.equal(await mongoValue(directory, `Number(db.apiTokens.findOne({_id:${JSON.stringify(id)}}).expiresIfUnused)`), deadline);
+      assert.ok((await postIdentity('/drop-grant', unused)).ok());
+    }
     const value = 'First save from the provider';
     const token = await identityCall('/save-app-object', value);
     const hash = createHash('sha256').update(token).digest('base64');

@@ -65,6 +65,20 @@ impl wake_lock_registrar::Server for WakeLocks {
 
 struct Source(Arc<Repository>, crate::backend::Backend);
 impl tls_key_source::Server for Source {
+    async fn admit_notification_handle(
+        self: Rc<Self>,
+        params: tls_key_source::AdmitNotificationHandleParams,
+        mut results: tls_key_source::AdmitNotificationHandleResults,
+    ) -> capnp::Result<()> {
+        let handle = crate::app_services::notification_handle::admit(
+            self.0.clone(),
+            params.get()?.get_claim()?,
+        )
+        .await?;
+        results.get().set_handle(handle);
+        Ok(())
+    }
+
     async fn claimed_notification_handle(
         self: Rc<Self>,
         params: tls_key_source::ClaimedNotificationHandleParams,
@@ -187,23 +201,22 @@ impl tls_key_source::Server for Source {
         mut results: tls_key_source::RestoreDriverResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
+        let grain = p.get_grain_id()?.to_str()?;
+        let token = std::str::from_utf8(p.get_token()?)
+            .map_err(|_| capnp::Error::failed("Invalid driver token".into()))?;
         let driver = self
             .0
-            .restore_driver(
-                p.get_grain_id()?.to_str()?,
-                std::str::from_utf8(p.get_token()?)
-                    .map_err(|_| capnp::Error::failed("Invalid driver token".into()))?,
-            )
+            .restore_driver(grain, token)
             .await
             .map_err(|_| capnp::Error::failed("Driver grant unavailable".into()))?;
         use crate::repository::SavedDriver;
-        let client = match driver {
+        let client = match &driver {
             SavedDriver::Legacy => {
                 results.get().set_requires_legacy_driver(true);
                 return Ok(());
             }
             SavedDriver::Identity(grant) => {
-                crate::app_services::identity_client(self.0.clone(), None, grant).client
+                crate::app_services::identity_client(self.0.clone(), None, grant.clone()).client
             }
             SavedDriver::Object {
                 bytes,
@@ -213,9 +226,9 @@ impl tls_key_source::Server for Source {
                 crate::app_services::restore_saved_object(
                     self.0.clone(),
                     &self.1,
-                    &provider,
-                    &bytes,
-                    &parent,
+                    provider,
+                    bytes,
+                    parent,
                     None,
                 )
                 .await?
@@ -223,25 +236,39 @@ impl tls_key_source::Server for Source {
                 .client
             }
             SavedDriver::WakeLock(wake, template) => {
-                crate::app_services::wake_lock::restore(self.0.clone(), &self.1, wake, template)
-                    .await?
+                crate::app_services::wake_lock::restore(
+                    self.0.clone(),
+                    &self.1,
+                    wake.clone(),
+                    template.clone(),
+                )
+                .await?
             }
             SavedDriver::NotificationHandle(template) => {
-                crate::app_services::notification_handle::client(self.0.clone(), template).client
+                crate::app_services::notification_handle::client(self.0.clone(), template.clone())
+                    .client
             }
             SavedDriver::View(template) => {
-                crate::app_services::view::client(self.0.clone(), None, template)
+                crate::app_services::view::client(self.0.clone(), None, template.clone())
             }
-            SavedDriver::Email(kind, template) => {
-                crate::app_services::email::client(self.0.clone(), None, kind, template)
-            }
+            SavedDriver::Email(kind, template) => crate::app_services::email::client(
+                self.0.clone(),
+                None,
+                kind.clone(),
+                template.clone(),
+            ),
             SavedDriver::Network(kind, template) => {
-                crate::app_services::network::client(self.0.clone(), template, kind, None)
+                crate::app_services::network::client(self.0.clone(), template.clone(), *kind, None)
             }
             SavedDriver::Http(grant) => {
-                crate::app_services::http::client(self.0.clone(), None, grant)
+                crate::app_services::http::client(self.0.clone(), None, grant.clone())
             }
         };
+        client.when_resolved().await?;
+        self.0
+            .admit_driver(grain, token, &driver)
+            .await
+            .map_err(|_| capnp::Error::failed("Driver grant unavailable".into()))?;
         results.get().get_cap().set_as_capability(client.hook);
         Ok(())
     }

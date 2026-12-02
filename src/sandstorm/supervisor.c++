@@ -2255,8 +2255,6 @@ public:
       case SupervisorObjectId<>::APP_REF: {
         auto req = mainView.restoreRequest();
         req.setObjectId(objectId.getAppRef());
-        auto cap = req.send().getCap();
-
         kj::Maybe<ClaimPersistence::Client> persistence;
         if (params.hasClaimPersistence()) persistence = params.getClaimPersistence();
         auto policy = persistence == nullptr ? kj::addRef(*rootMembranePolicy)
@@ -2264,8 +2262,21 @@ public:
         auto restored = kj::refcounted<ChildTokenMembranePolicy>(
             kj::mv(policy), params.getParentToken(), sandstormCore, kj::mv(persistence));
 
-        context.getResults().setPersistsClaimDescendants(params.hasClaimPersistence());
-        context.getResults().setCap(capnp::membrane(kj::mv(cap), kj::mv(restored)));
+        if (params.hasClaimPersistence()) {
+          // A successful native admission spends first use. A membrane can
+          // service addRequirements itself, so explicitly finish the provider's
+          // restore before acknowledging this materialization.
+          return req.send().then([context, restored = kj::mv(restored)](auto response) mutable {
+            KJ_REQUIRE(response.hasCap(), "Provider did not restore a capability");
+            auto cap = response.getCap();
+            return cap.whenResolved().then([context, cap = kj::mv(cap),
+                restored = kj::mv(restored)]() mutable {
+              context.getResults().setPersistsClaimDescendants(true);
+              context.getResults().setCap(capnp::membrane(kj::mv(cap), kj::mv(restored)));
+            });
+          });
+        }
+        context.getResults().setCap(capnp::membrane(req.send().getCap(), kj::mv(restored)));
         return kj::READY_NOW;
       }
       default:

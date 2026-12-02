@@ -63,7 +63,9 @@ async fn live_callback(
     restore.get().init_ref().set_wake_lock_notification(wake.id);
     restore.get().set_parent_token(wake.token.as_bytes());
     let response = restore.send().promise.await?;
-    response.get()?.get_cap().get_as_capability()
+    let callback: ongoing_notification::Client = response.get()?.get_cap().get_as_capability()?;
+    callback.client.when_resolved().await?;
+    Ok(callback)
 }
 
 impl persistent_ongoing_notification::Server for RestoredWakeLock {}

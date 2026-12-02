@@ -29,6 +29,9 @@ interface TlsKeySource {
 
   schedule @9 (grainId :Text, job :import "grain.capnp".ScheduledJob);
 
+  admitNotificationHandle @11 (claim :Data) -> (handle :import "supervisor.capnp".PersistentHandle);
+  # The driver validates and spends the requester-sealed grant before assuming dismissal ownership.
+
   claimedNotificationHandle @10 (saveTemplate :Data) -> (handle :import "supervisor.capnp".PersistentHandle);
   # The trusted shell supplies the validated claim template. The backend driver connection
   # carries the resulting handle independently of the claiming web session.
