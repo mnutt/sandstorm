@@ -71,6 +71,26 @@ async fn owner_renewal_accounts_for_activity_without_waking_unrelated_proofs() {
         .await
         .unwrap();
     drain_changes(&repo, "before-renewal").await;
+    let metadata = repo.network_watch(Some(&view.lease));
+    let proof_changes = metadata.changes.subscribe();
+    repo.store_session_view(&view.lease, &doc! {"description":"Browser view"}, &[true])
+        .await
+        .unwrap();
+    drain_changes(&repo, "stored-view").await;
+    assert!(!proof_changes.has_changed().unwrap());
+    col("sessions")
+        .update_one(
+            doc! {"_id":&view.lease},
+            doc! {"$set":{"permissions":[false],"denied":"closed"}},
+        )
+        .await
+        .unwrap();
+    drain_changes(&repo, "mixed-view").await;
+    assert!(proof_changes.has_changed().unwrap());
+    col("sessions")
+        .update_one(doc! {"_id":&view.lease}, doc! {"$unset":{"denied":1}})
+        .await
+        .unwrap();
     let other = repo.network_watch(Some("other-view"));
     let mut changes = other.changes.subscribe();
     other

@@ -433,7 +433,8 @@ impl Repository {
                                             (collection, k.as_str()),
                                             (Some("grains"), "lastUsed" | "title")
                                                 | (Some("sessions"), "timestamp" | "hasLoaded")
-                                        )
+                                        ) || (collection == Some("sessions")
+                                            && matches!(k.split('.').next(), Some("viewInfo" | "permissions")))
                                     })
                             });
                         let lost_grant = collection == Some("apiTokens")
