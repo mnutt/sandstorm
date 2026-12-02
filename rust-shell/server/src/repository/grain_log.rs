@@ -9,7 +9,7 @@ use mongodb::{
 };
 
 impl Repository {
-    async fn log_owner_grain(
+    pub(super) async fn owner_grain(
         &self,
         tx: &mut ClientSession,
         key: &str,
@@ -66,7 +66,7 @@ impl Repository {
         validate_id(grain_id)?;
         let key = session_key(token)?;
         let mut tx = self.gateway_snapshot().await?;
-        let (grain, expires) = self.log_owner_grain(&mut tx, &key, grain_id).await?;
+        let (grain, expires) = self.owner_grain(&mut tx, &key, grain_id).await?;
         let launch = self.grain_start(&mut tx, &grain).await?;
         if expires <= DateTime::now().timestamp_millis() {
             return Err(denied());
@@ -80,7 +80,7 @@ impl Repository {
         validate_id(id)?;
         let key = session_key(token)?;
         let mut tx = self.gateway_snapshot().await?;
-        let (_, expires) = self.log_owner_grain(&mut tx, &key, id).await?;
+        let (_, expires) = self.owner_grain(&mut tx, &key, id).await?;
         if expires <= DateTime::now().timestamp_millis() {
             return Err(denied());
         }
@@ -122,6 +122,77 @@ mod tests {
     async fn grain(repo: &Repository) {
         repo.db.collection::<Document>("grains").insert_one(doc!{"_id":"example","userId":"owner","appId":"editor","packageId":"pkg","private":false}).await.unwrap();
         repo.db.collection::<Document>("packages").insert_one(doc!{"_id":"pkg","appId":"editor","status":"ready","manifest":{"continueCommand":{"argv":["/run","--resume"],"environ":[{"key":"LANG","value":"C"}]}}}).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn scheduled_task_pages_require_the_current_grain_owner() {
+        let (_directory, _mongo, repo) = fixture().await;
+        let owner = login(&repo, "owner", 'a').await;
+        let other = login(&repo, "recipient", 'b').await;
+        grain(&repo).await;
+        repo.db
+            .collection::<Document>("apiTokens")
+            .insert_one(doc! {
+                "_id":"share","grainId":"example","owner":{"user":{"accountId":"recipient"}},
+            })
+            .await
+            .unwrap();
+        let jobs = repo.db.collection::<Document>("scheduledJobs");
+        let rows = (0..27).map(|n| {
+            doc! {
+                "_id":format!("job-{n:02}"),"grainId":if n == 26 { "another" } else { "example" },
+                "name":{"defaultText":format!("Task {n}")},"created":DateTime::from_millis(0),
+                "nextPeriodStart":DateTime::from_millis(5000),"callback":"private callback",
+            }
+        });
+        jobs.insert_many(rows).await.unwrap();
+        jobs.update_one(
+            doc! {"_id":"job-25"},
+            doc! {"$set":{"period":"weekly","rustJobStopped":true}},
+        )
+        .await
+        .unwrap();
+        assert!(repo
+            .scheduled_tasks(&other.token, "example", "")
+            .await
+            .is_err());
+        let first = repo
+            .scheduled_tasks(&owner.token, "example", "")
+            .await
+            .unwrap();
+        assert_eq!(first.tasks.len(), 25);
+        assert_eq!(first.tasks[0].period, "One-time");
+        assert_eq!(first.tasks[0].created, "1970-01-01T00:00:00.000Z");
+        let explain = repo.db.run_command(doc! {
+            "explain":{"find":"scheduledJobs","filter":{"grainId":"example","_id":{"$gt":&first.next_cursor}},
+                "sort":{"_id":1},"limit":26},"verbosity":"executionStats",
+        }).await.unwrap();
+        let stats = explain.get_document("executionStats").unwrap();
+        assert_eq!(stats.get_i32("nReturned").unwrap(), 1);
+        assert_eq!(stats.get_i32("totalDocsExamined").unwrap(), 1);
+        jobs.delete_one(doc! {"_id":&first.next_cursor})
+            .await
+            .unwrap();
+        let last = repo
+            .scheduled_tasks(&owner.token, "example", &first.next_cursor)
+            .await
+            .unwrap();
+        assert_eq!(last.tasks.len(), 1);
+        assert!(last.next_cursor.is_empty());
+        let task = &last.tasks[0];
+        assert_eq!((&*task.description, &*task.period), ("Task 25", "weekly"));
+        assert_eq!(task.next, "1970-01-01T00:00:05.000Z");
+        assert!(task.stopped);
+        repo.db
+            .collection::<Document>("grains")
+            .update_one(doc! {"_id":"example"}, doc! {"$set":{"userId":"recipient"}})
+            .await
+            .unwrap();
+        assert!(repo
+            .scheduled_tasks(&owner.token, "example", &first.next_cursor)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

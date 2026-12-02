@@ -27,6 +27,7 @@
   import Account from './Account.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import Grains from './Grains.svelte';
+  import { listScheduledTasks } from './lib/grain-management';
   import Notifications from './Notifications.svelte';
   import './styles.css';
 
@@ -207,6 +208,7 @@
         openOffer={target => {
           if (navigation.route.page === 'grain' && navigation.route.grainId === grain.grainId && model.activeGrain?.url === grain.url) navigate(target);
         }}
+        scheduledTasks={after => listScheduledTasks(service.connection, grain.grainId, after)}
         restart={() => service.manageGrain(grain.grainId, 'restart')} prepareBackup={() => service.prepareBackup(grain.grainId)}
         pathChanged={path => pathChanged(grain.grainId, path)} rename={title => service.renameGrain(grain.grainId, title)}
         powerboxActions={service.powerbox(grain.grainId)} sharingActions={service.sharing(grain.grainId)} renderTemplate={input => service.renderTemplate(grain.grainId, input)} {grain} />
