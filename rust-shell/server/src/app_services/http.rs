@@ -243,23 +243,14 @@ const RPC_CONTENT_WORDS: usize = capnp::message::DEFAULT_READER_OPTIONS
     - 256;
 const RPC_BODY_BYTES: usize = RPC_CONTENT_WORDS * 8;
 
-async fn read_body(mut response: reqwest::Response, limit: usize) -> capnp::Result<Vec<u8>> {
-    let too_large = || error("HTTP response exceeds the grain RPC message size");
-    if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| error("Incomplete HTTP response"))?
-    {
-        if chunk.len() > limit - bytes.len() {
-            return Err(too_large());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+async fn read_body(response: reqwest::Response, limit: usize) -> capnp::Result<Vec<u8>> {
+    crate::outbound_http::bounded_body(
+        response,
+        limit,
+        "HTTP response exceeds the grain RPC message size",
+    )
+    .await
+    .map_err(error)
 }
 
 async fn exchange_token(
