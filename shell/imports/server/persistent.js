@@ -185,7 +185,7 @@ async function insertApiToken(db, entry, key) {
 
 // Resolve the actual capability and all of its membrane conditions against
 // the same snapshot. Only the direct restore chain consumes unused deadlines.
-export async function resolveRestoreToken(db, key, ownerPattern, additional) {
+export async function resolveRestoreToken(db, key, ownerPattern, additional, markPublishing = () => {}) {
   const tokens = db.collections.apiTokens.rawCollection();
   const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
   return client.withSession(session => session.withTransaction(async () => {
@@ -218,6 +218,7 @@ export async function resolveRestoreToken(db, key, ownerPattern, additional) {
         await checkRequirements(db, requirements, session);
         if (deadline <= Date.now()) throw new Meteor.Error(403, "Authorization token expired");
         if (firstUses.length) {
+          markPublishing();
           await tokens.updateMany({ _id: { $in: firstUses } }, { $unset: { expiresIfUnused: 1 } }, { session });
           delete leaf.expiresIfUnused;
           delete token.expiresIfUnused;

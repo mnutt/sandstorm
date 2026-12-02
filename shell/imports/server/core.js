@@ -537,9 +537,10 @@ class DummyObserver {
   }
 }
 
-globalThis.restoreInternal = async (db, originalToken, ownerPattern, requirements = []) => {
+globalThis.restoreInternal = async (db, originalToken, ownerPattern, requirements = [], markPublishing = () => {}) => {
   const { leaf: originalTokenInfo, root: token } =
-      await resolveRestoreToken(db, originalToken, ownerPattern, requirements);
+      await resolveRestoreToken(db, originalToken, ownerPattern, requirements, markPublishing);
+  markPublishing();
 
   if (token.objectId) {
     // A token which represents a specific capability exported by a grain.

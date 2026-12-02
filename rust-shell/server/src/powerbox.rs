@@ -439,12 +439,7 @@ impl Request {
             .call("select", json!(data))
             .await
             .map_err(unconfirmed_selection)?;
-        serde_json::from_value(response).map_err(|_| {
-            (
-                StatusCode::BAD_GATEWAY,
-                "Invalid selection response.".into(),
-            )
-        })
+        selection::bridge_outcome(response)
     }
 
     async fn issue_grant(

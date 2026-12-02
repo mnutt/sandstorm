@@ -1,3 +1,4 @@
+import { selectionResult } from "../../../shell/imports/server/rust-shell-mutations.mjs";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
@@ -188,7 +189,7 @@ async function runWorkflow(name) {
             if (input.nestedOperation === 'select') return {status:'nested',view:{status:'complete',token:'native-nested-token'}};
             return {status:'nested',view:{}};
           }
-          if (input.mode === 'webkey' && input.url.includes('#denied')) throw Object.assign(new Error('You do not have access to this capability.'), {status:403});
+          if (input.mode === 'webkey' && input.url.includes('#denied')) return selectionResult(() => { throw Object.assign(new Error('You do not have access to this capability.'), {status:403}); });
           if (input.mode === 'webkey' && input.url.includes('#unavailable')) throw Object.assign(new Error('Internal backend detail'), {status:503});
           if (input.mode === 'webkey') { assert.equal(input.url,'https://api.example.test/#source-secret'); return {status:'complete',token:'derived-webkey-token'}; }
           if (input.key === 'view') return {status:'complete',token:'native-view-token',descriptor:'view-descriptor'};
@@ -1417,7 +1418,14 @@ async function runWorkflow(name) {
       await expect(nativeDialog.getByRole('alert')).toHaveText(failure === 'denied'
         ? 'You do not have access to this capability.'
         : 'Could not confirm the connection. Cancel and check the current status before trying again.');
-      await nativeDialog.getByRole('button',{name:'Cancel request',exact:true}).click();
+      if (failure === 'denied') {
+        await nativeDialog.getByLabel('API capability link',{exact:true}).fill('https://api.example.test/#source-secret');
+        await nativeDialog.getByRole('button',{name:'Connect using link',exact:true}).click();
+        await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('denied');
+        assert.equal(await app.evaluate(() => window.reply.token),'derived-webkey-token');
+      } else {
+        await nativeDialog.getByRole('button',{name:'Cancel request',exact:true}).click();
+      }
       await expect(nativeDialog).toHaveCount(0);
       assert.equal(await page.locator('iframe').count(), 1, 'a request failure must not close the app');
     }
