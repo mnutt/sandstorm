@@ -25,7 +25,7 @@
 #include <string>
 #include <kj/async-io.h>
 #include <capnp/rpc-twoparty.h>
-#include <kj/one-of.h>
+#include <kj/function.h>
 #include <kj/vector.h>
 #include <sandstorm/cgroup2.h>
 
@@ -70,6 +70,7 @@ protected:
 
 private:
   kj::Promise<void> backupGrainImpl(BackupGrainContext context);
+  kj::Promise<void> writeBackup(BackupGrainContext context);
   kj::Promise<void> restoreGrainImpl(RestoreGrainContext context);
 
   kj::Promise<void> stopGrain(kj::String grainId);
@@ -113,21 +114,16 @@ private:
     capnp::TwoPartyClient client;
   };
 
-  struct StartingGrain {
-    kj::String grainId;
-    kj::ForkedPromise<Supervisor::Client> promise;
-  };
+  std::map<std::string, kj::ForkedPromise<Supervisor::Client>> supervisors;
 
-  struct BackingUpGrain {
-    kj::ForkedPromise<void> promise;
-    // Promise will be fulfiled when the backup is complete.
+  // Each tail covers the previous operations on the same grain, including failures.
+  struct GrainOperation {
+    uint64_t ticket;
+    kj::ForkedPromise<void> tail;
   };
-
-  std::map<kj::StringPtr, kj::OneOf<StartingGrain, BackingUpGrain>> supervisors;
-  // Map of possibly-running grains. StartingGrain means the grain is actually
-  // running, or in the process of booting. BackingUpGrain means the grain is
-  // *not* running, but there is an in-progress backup, and it should not be
-  // started until the backup is complete.
+  std::map<std::string, GrainOperation> operations;
+  uint64_t nextTicket = 0;
+  kj::Promise<void> serialize(kj::StringPtr grainId, kj::Function<kj::Promise<void>()> action);
 
   // Destroy pending RPC work before the maps referenced by its cleanup guards.
   std::map<std::string, kj::ForkedPromise<void>> backups;
