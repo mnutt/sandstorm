@@ -12,5 +12,5 @@ export type PowerboxState =
   | {status:'waiting'}
   | {status:'complete'; token:string; descriptor?:string};
 export interface PowerboxActions {
-  call(request:string, operation:'begin'|'select'|'poll'|'cancel', input?:Record<string,unknown>):Promise<PowerboxState>;
+  call(request:string, operation:'begin'|'select'|'poll'|'acknowledge'|'cancel', input?:Record<string,unknown>):Promise<PowerboxState>;
 }

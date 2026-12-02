@@ -24,11 +24,13 @@
   let provider = $state<Extract<PowerboxState,{status:'provider'}>>();
   let loaded = $state(false);
   let providerFrame = $state<HTMLIFrameElement>();
-  let nested = $state<PowerboxRequest>();
-  let polling: Promise<void> = Promise.resolve();
+  type NestedOwner = {request:PowerboxRequest; source:Window; origin:string; commitPending:boolean};
+  let nested = $state.raw<NestedOwner>();
+  let waiting = $state(false);
+  let waitError = $state('');
+  let delivery: Extract<PowerboxState,{status:'complete'}> | undefined;
   const nestedActions: PowerboxActions = {
     async call(request,operation,input={}) {
-      await polling;
       const result = await actions.call(id,'select',{mode:'nested',nestedRequest:request,nestedOperation:operation,nestedInput:input});
       if (result.status !== 'nested') throw new Error('Invalid provider response.');
       return result.view;
@@ -40,16 +42,30 @@
     const call=record(data?.powerboxRequest);
     if (!call || !rpcId(call.rpcId)) return;
     const request=powerboxRequest(call);
-    if (!request || nested) {
+    if (!request || nested || completed || delivery) {
       providerFrame?.contentWindow?.postMessage({rpcId:call.rpcId,error:'Invalid or concurrent connection request.'},provider.origin);
       return;
     }
-    clearTimeout(pollTimer); nested=request;
+    nested = {request, source:event.source as Window, origin:event.origin, commitPending:false};
   }
-  function finishNested(result:Record<string,unknown>) {
-    nested=undefined;
-    if (provider) providerFrame?.contentWindow?.postMessage(result,provider.origin);
-    pollTimer=setTimeout(poll,1000);
+  function finishNested(owner:NestedOwner,result:Record<string,unknown>) {
+    if (nested !== owner) return;
+    nested = undefined;
+    if (providerFrame?.isConnected && providerFrame.contentWindow === owner.source) {
+      owner.source.postMessage(result,owner.origin);
+    }
+  }
+  function closeNested() {
+    const owner = nested;
+    if (owner) finishNested(owner,owner.commitPending
+      ? {rpcId:owner.request.rpcId,error:'Could not confirm whether access was shared. Check who has access before trying again.'}
+      : {rpcId:owner.request.rpcId,canceled:true});
+  }
+  function providerLoaded() {
+    if (loaded && nested) {
+      nested = undefined;
+    }
+    loaded = true;
   }
   let search = $state('');
   let pasting = $state(false);
@@ -72,6 +88,7 @@
   function done(result:Record<string,unknown>) {
     if (completed || !alive) return;
     completed = true;
+    closeNested();
     finish({rpcId:request.rpcId,...result});
   }
   $effect(() => { if (!open) done({canceled:true}); });
@@ -88,18 +105,41 @@
         void actions.call(id, 'cancel').catch(() => {});
         throw error;
       }
-      pollTimer = setTimeout(poll,1000);
+      void waitForProvider();
     } else if (result.status === 'email') {
       email = result.address; verifyingEmail = true;
     } else if (result.status === 'choices') {
       choices = result.candidates; limited = result.limited; hasLegacy = result.legacy;
-    } else if (result.status === 'waiting') pollTimer = setTimeout(poll,1000);
+    }
   }
-  function poll() { polling=pollOnce(); }
-  async function pollOnce() {
-    if (!alive || completed || nested) return;
-    try { await accept(await actions.call(id,'poll')); }
-    catch (e) { if (alive) { provider = undefined; error = applicationErrorMessage(e, 'Could not load the connection request. Cancel and try again.'); } }
+  async function waitForProvider() {
+    if (!alive || completed || waiting || !provider) return;
+    waiting = true;
+    waitError = '';
+    try {
+      if (!delivery) {
+        const started = performance.now();
+        const result = await actions.call(id,'poll');
+        if (!alive || completed) return;
+        if (result.status === 'waiting') {
+          // Native poll waits at the server. Older bridges can reply immediately.
+          pollTimer = setTimeout(waitForProvider, Math.max(0, 1000 - (performance.now() - started)));
+          return;
+        }
+        if (result.status !== 'complete' || !result.token ||
+            (result.descriptor !== undefined && typeof result.descriptor !== 'string')) {
+          throw new Error('Invalid provider result.');
+        }
+        delivery = result;
+      }
+      await actions.call(id,'acknowledge',{token:delivery.token});
+      done({token:delivery.token,descriptor:delivery.descriptor});
+    } catch (failure) {
+      if (alive && !completed) waitError = applicationErrorMessage(failure,
+          delivery ? 'Could not confirm receipt of the provider result.' : 'Could not check the provider result.');
+    } finally {
+      waiting = false;
+    }
   }
   onMount(() => {
     void (async () => {
@@ -109,6 +149,7 @@
     })();
     expires = setTimeout(() => done({canceled:true}),300000);
     return () => {
+      closeNested();
       alive = false; lifetime.abort(); webkey = ''; code = '';
       clearTimeout(pollTimer); clearTimeout(expires);
       void actions.call(id,'cancel').catch(() => {});
@@ -159,9 +200,13 @@
   <div class="powerbox">
     {#if error}<p role="alert">{error}</p>{/if}
     {#if provider}
+      {#if waitError}
+        <p role="alert">{waitError}</p>
+        <Button variant="secondary" onclick={waitForProvider}>Retry connection result</Button>
+      {/if}
       <p class="provider-title">Choose what to share from <strong>{provider.title}</strong>.</p>
       <div class="provider">
-        <iframe bind:this={providerFrame} title={'Choose from ' + provider.title} src={provider.url} referrerpolicy="no-referrer" onload={() => { loaded = true; }}></iframe>
+        <iframe bind:this={providerFrame} title={'Choose from ' + provider.title} src={provider.url} referrerpolicy="no-referrer" onload={providerLoaded}></iframe>
         {#if !loaded}<div class="loading"><LoadingStatus label="Loading provider…" /></div>{/if}
       </div>
     {:else if busy}<LoadingStatus label="Loading connection options…" />
@@ -224,7 +269,11 @@
     </div>
   </div>
 </Modal>
-{#if nested && provider}<NestedPowerbox request={nested} actions={nestedActions} title={provider.title} finish={finishNested} />{/if}
+{#if nested && provider}
+  {@const owner = nested}
+  {#key owner}<NestedPowerbox request={owner.request} actions={nestedActions} title={provider.title}
+    finish={result => finishNested(owner,result)} />{/key}
+{/if}
 
 <style>
   .powerbox { display: grid; gap: var(--ss-space-3); }
