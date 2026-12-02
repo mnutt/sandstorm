@@ -122,7 +122,7 @@ export class ShellService {
   uploadProfilePicture(image: Blob) { return this.profile.uploadPicture(image); }
   loadProfile() { return this.profile.load(); }
   saveProfile(profile: Pick<Profile, 'name' | 'handle' | 'pronoun' | 'version'>) { return this.profile.save(profile); }
-  listApps(page = 0, appId = '') { return this.apps.list(page, appId); }
+  listApps(page = 0, appId = '', catalogSearch?: string) { return this.apps.list(page, appId, catalogSearch); }
   createGrain(action: string, title: string) { return this.apps.create(action, title); }
   acknowledgeCreation() { this.apps.acknowledge(); }
   clearErrors() { this.update({ notificationError: '', grainError: '' }); }

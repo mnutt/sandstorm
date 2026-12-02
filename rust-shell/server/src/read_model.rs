@@ -23,6 +23,62 @@ pub struct AppList {
     pub limited: bool,
 }
 
+pub struct AppCatalog {
+    pub page: AppList,
+    pub most_used: Vec<AppAction>,
+    pub total: u32,
+}
+
+// Rank the entire account by lightweight summaries. Only selected IDs need
+// package metadata for a catalog tile.
+pub struct CatalogSelection {
+    pub page: Vec<String>,
+    pub most_used: Vec<String>,
+    pub total: u32,
+    pub limited: bool,
+}
+impl CatalogSelection {
+    pub fn new(mut apps: Vec<(String, String, u32)>, page: u32, search: &str) -> Self {
+        apps.sort_by_cached_key(|(id, title, _)| (title.to_lowercase(), id.clone()));
+        let mut used: Vec<_> = apps.iter().filter(|(_, _, count)| *count > 0).collect();
+        used.sort_by_key(|(_, _, count)| std::cmp::Reverse(*count));
+        let most_used = used
+            .into_iter()
+            .take(6)
+            .map(|(id, _, _)| id.clone())
+            .collect();
+        let total = apps.len() as u32;
+        let search = search.trim().to_lowercase();
+        let mut matches = apps
+            .into_iter()
+            .filter(|(_, title, _)| title.to_lowercase().contains(&search))
+            .skip((page as usize).saturating_mul(100));
+        let page = matches.by_ref().take(100).map(|(id, _, _)| id).collect();
+        Self {
+            page,
+            most_used,
+            total,
+            limited: matches.next().is_some(),
+        }
+    }
+
+    pub fn populate(self, tiles: std::collections::HashMap<String, AppAction>) -> AppCatalog {
+        let rows = |ids: Vec<String>| {
+            ids.into_iter()
+                .filter_map(|id| tiles.get(&id).cloned())
+                .collect()
+        };
+        AppCatalog {
+            page: AppList {
+                actions: rows(self.page),
+                limited: self.limited,
+            },
+            most_used: rows(self.most_used),
+            total: self.total,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Entry {
     #[serde(default, rename = "senderPictureUrl")]
