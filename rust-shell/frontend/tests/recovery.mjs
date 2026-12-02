@@ -1881,7 +1881,10 @@ async function recipientListOpen(directory, browser, grainId, alice) {
     process.kill(meteor,'SIGSTOP');
     try {
       await page.goto(origin + '/grains');
-      await page.getByRole('link',{name:'Recipient list test',exact:true}).click();
+      const recipientLink = page.getByRole('table').getByRole('link')
+        .and(page.getByTitle('Recipient list test', {exact:true}));
+      await expect(recipientLink.getByLabel('Unread activity')).toBeVisible();
+      await recipientLink.click();
       const iframe = page.locator('.frame-stage iframe');
       await expect(iframe).toBeAttached();
       const init = new URL(await iframe.getAttribute('src'));
