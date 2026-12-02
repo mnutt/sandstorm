@@ -165,9 +165,6 @@ impl Repository {
                 if owner != &plan.start.owner {
                     return Err(Error::Unauthorized);
                 }
-                if !self.account_is_invited(tx, account).await? {
-                    return Err(Error::RestoreInvitationRequired);
-                }
                 let current = self.creation_action(tx, owner, action, grain, true).await?;
                 if &current != plan {
                     return Err(Error::Invalid(
@@ -184,17 +181,23 @@ impl Repository {
                     .map_err(storage_error("grain.publish"))?
                     .ok_or(Error::GrainUnavailable)?;
 
-                let size = reservation.get("size").cloned().unwrap_or(0.into());
-                self.account_grain_size(tx, owner, Some(&mongodb::bson::Bson::Int32(0)), &size)
-                    .await?;
-                self.db
-                    .collection::<Document>("grains")
-                    .insert_one(doc! {
-                        "_id": grain, "userId": owner, "identityId": secret()?,
-                        "packageId": &plan.start.package, "appId": &plan.app,
-                        "appVersion": i64::from(plan.version), "size": size,
-                        "title": title, "private": true, "lastUsed": DateTime::now()
-                    })
+                // The reserved slot has been consumed in this transaction. Recheck
+                // current limits before charging this grain's own initial measurement.
+                self.check_restore_policy(tx, account).await?;
+                let mut row = doc! {
+                    "_id": grain, "userId": owner, "identityId": secret()?,
+                    "packageId": &plan.start.package, "appId": &plan.app,
+                    "appVersion": i64::from(plan.version),
+                    "title": title, "private": true, "lastUsed": DateTime::now()
+                };
+                if let Some(size) = reservation.get("size") {
+                    self.account_grain_size(tx, owner, Some(&mongodb::bson::Bson::Int32(0)), size)
+                        .await?;
+                    row.insert("size", size.clone());
+                } else {
+                    self.request_storage_recount(tx, owner).await?;
+                }
+                self.db.collection::<Document>("grains").insert_one(row)
                     .session(&mut *tx)
                     .await
                     .map_err(storage_error("grain.publish"))?;
