@@ -15,6 +15,8 @@ pub(crate) mod network;
 mod services;
 use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::MatchQuality as Quality;
 pub(crate) use services::ServiceChoice;
+mod navigation;
+pub(crate) use navigation::{ViewOffer, ViewOfferLease};
 mod provider;
 mod view;
 mod webkey;

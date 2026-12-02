@@ -180,11 +180,16 @@
   {#if toolbarTarget}
     {#each sharedTabs as tab (tab.webkey)}
       <SharedGrain webkey={tab.webkey} path={tab.path} active={route.page==='shared' && route.webkey===tab.webkey}
+        openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
         {toolbarTarget} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
         metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
     {/each}
     {#each model.openGrains as grain (grain.url)}
       <GrainFrame {toolbarTarget} active={model.activeGrain?.grainId === grain.grainId}
+        viewOffers={service.viewOffers(grain.grainId)}
+        openOffer={target => {
+          if (navigation.route.page === 'grain' && navigation.route.grainId === grain.grainId && model.activeGrain?.url === grain.url) navigate(target);
+        }}
         restart={() => service.manageGrain(grain.grainId, 'restart')} prepareBackup={() => service.prepareBackup(grain.grainId)}
         pathChanged={path => pathChanged(grain.grainId, path)} rename={title => service.renameGrain(grain.grainId, title)}
         powerboxActions={service.powerbox(grain.grainId)} sharingActions={service.sharing(grain.grainId)} renderTemplate={input => service.renderTemplate(grain.grainId, input)} {grain} />

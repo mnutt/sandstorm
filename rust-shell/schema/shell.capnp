@@ -79,6 +79,12 @@ struct GrainView {
   owned @7 :Bool; # Advisory UI hint; management operations recheck ownership.
   backupWarning @8 :Text;
 }
+struct ViewOffer {
+  union {
+    grainId @0 :Text;     # A grain view saved to the viewer's account.
+    sharedToken @1 :Text; # A shared grain view accepted by an anonymous viewer.
+  }
+}
 interface GrainSession {
   sharing @0 () -> (sharing :Sharing);
   whenClosed @1 () -> ();
@@ -94,6 +100,8 @@ interface GrainSession {
   # Owners rename the grain; recipients rename their own share. No automatic replay.
   # Sensitive result for the trusted shell only. Apps receive an opaque frame URL.
   # Explicit close, release, or browser disconnect ends the UI session lease.
+  waitForViewOffer @7 () -> (result :Result(ViewOffer));
+  # Wait for and consume one grain navigation offered to this lease.
 }
 struct AppAction {
   key @0 :Text;
@@ -154,6 +162,7 @@ struct SharedInfo {
 interface SharedSession {
   close @0 () -> ();
   whenReady @1 () -> (result :Result(Empty));
+  waitForViewOffer @2 () -> (result :Result(ViewOffer));
 }
 interface SharedShell {
   inspect @0 (webkey :Text) -> (result :Result(SharedInfo));

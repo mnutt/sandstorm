@@ -9,6 +9,7 @@
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
   import { appPath, grainLogRoute } from './lib/router';
+  import type { ViewOffers } from './lib/view-offers';
   import { onMount, untrack } from 'svelte';
   import { PowerboxChooser } from './lib/powerbox';
   import PowerboxDialog from './PowerboxDialog.svelte';
@@ -18,7 +19,21 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, toolbarTarget, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, prepareBackup }: { grain: ActiveGrain; active: boolean; toolbarTarget: HTMLElement; canManage?:boolean; restart?: () => Promise<void>; prepareBackup?: () => Promise<string>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, prepareBackup }: { grain: ActiveGrain; active: boolean; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; prepareBackup?: () => Promise<string>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let visible = $state(document.visibilityState === 'visible');
+  let offerLink = $state('');
+  let offerFailed = $state(false);
+  $effect(() => {
+    const watcher = viewOffers;
+    offerLink = '';
+    offerFailed = false;
+    if (!watcher || !active || !visible || !openOffer) return;
+    return watcher.follow(path => {
+      if (active && watcher === viewOffers && document.visibilityState === 'visible') {
+        offerLink = openOffer?.(path, grain.mainHref) || '';
+      }
+    }, failed => { offerFailed = failed; });
+  });
   let frame: HTMLIFrameElement;
   let restarting = $state(false);
   let restartError = $state('');
@@ -131,6 +146,7 @@
   }
 </script>
 
+<svelte:document onvisibilitychange={() => { visible = document.visibilityState === 'visible'; }} />
 <svelte:window onmessage={message} />
 <section class="grain-view" aria-label="Open grain" hidden={!active}>
   <div class="toolbar" use:portal={toolbarTarget} hidden={!active}>
@@ -176,6 +192,14 @@
   {#if choosing}<div role="status"><p>This app wants you to choose a capability.</p>
     <Button onclick={() => chooser.open()}>Choose in Sandstorm</Button>
     <Button onclick={() => chooser.cancel()}>Cancel request</Button></div>{/if}
+  {#if offerFailed}
+    <div role="alert">Could not open the offered grain.
+      <Button variant="secondary" onclick={() => viewOffers?.reconnect()}>Reconnect grain links</Button>
+    </div>
+  {/if}
+  {#if offerLink}
+    <p><a href={offerLink} target="_blank" rel="noopener noreferrer">Open offered grain in Sandstorm</a></p>
+  {/if}
   {#if restartError}<p role="alert">{restartError}</p>{/if}
   <div class="frame-stage">
     <iframe bind:this={frame} title={grain.title} src={frameUrl} referrerpolicy="no-referrer" aria-busy={loading} onload={() => { frameLoaded = true; reloadPending = false; }}></iframe>

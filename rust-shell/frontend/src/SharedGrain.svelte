@@ -4,6 +4,7 @@
   import { Conn } from 'capnp-es';
   import { SharedShell, type SharedShell$Client, type SharedSession$Client } from './generated/shell';
   import { WebSocketTransport } from './lib/transport';
+  import { ViewOffers } from './lib/view-offers';
   import { runOperation } from './lib/operations';
   import { unwrap, applicationErrorMessage } from './lib/results';
   import type { ActiveGrain } from './lib/model';
@@ -12,8 +13,8 @@
   import GrainFrame from './GrainFrame.svelte';
   import Panel from './components/ui/Panel.svelte';
   import Button from './components/ui/Button.svelte';
-  let { accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
-    {accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
+  let { openOffer, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
+    {openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
       pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string)=>void} = $props();
   let phase = $state<'loading'|'choice'|'opening'|'open'|'error'>('loading');
   let info = $state({title:'Shared grain',signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
@@ -22,6 +23,7 @@
   let connection: Conn | undefined;
   let socket: WebSocket | undefined;
   let client: SharedShell$Client | undefined;
+  let viewOffers = $state.raw<ViewOffers>();
   let session: SharedSession$Client | undefined;
   let lifetime = new AbortController();
   let generation = 0;
@@ -36,6 +38,8 @@
     ++generation;
     lifetime.abort();
     lifetime = new AbortController();
+    viewOffers?.close();
+    viewOffers = undefined;
     grain = null;
     try { session?.client.close(); } catch { /* disconnected */ }
     session = undefined; client = undefined;
@@ -80,6 +84,7 @@
       const result = unwrap(response.result);
       if (current !== generation) {result.session.client.close();return;}
       session = result.session;
+      viewOffers = new ViewOffers(session);
       const url = new URL(result.view.url);
       if (url.origin !== result.view.origin || url.protocol !== 'https:' || url.username || url.password || url.origin === location.origin) throw new Error('Invalid shared grain origin.');
       url.searchParams.set('path',path);
@@ -97,7 +102,8 @@
 </script>
 <div class="shared-view" hidden={!active}>
   {#if grain}
-    <GrainFrame {grain} {active} {toolbarTarget} {pathChanged} canManage={false}
+    <GrainFrame {grain} {active} {toolbarTarget} {pathChanged} canManage={false} {viewOffers}
+      openOffer={(target, mainHref) => { if (accountKey === selectedAccount && active) return openOffer(target, mainHref); }}
       rename={async () => {throw new Error('Shared-link views cannot rename grains.');}}
       renderTemplate={async () => {throw new Error('API templates are not available in shared-link views.');}} />
   {:else}

@@ -71,20 +71,22 @@ pub(super) fn storage_error(operation: &'static str) -> impl FnOnce(DriverError)
     }
 }
 
-// Concurrent first deliveries can collide on the unique group index before either
-// transaction sees a bell. A duplicate key from this write aborts the transaction.
-pub(super) fn activity_upsert_error(source: DriverError) -> super::Error {
-    use mongodb::error::{ErrorKind, WriteFailure};
-    let duplicate = match source.kind.as_ref() {
-        ErrorKind::Command(e) => e.code == 11000,
-        ErrorKind::Write(WriteFailure::WriteError(e)) => e.code == 11000,
-        _ => false,
-    };
-    let mut error = storage_error("activity.bell")(source);
-    if let super::Error::Storage(failure) = &mut error {
-        if duplicate && failure.kind == StorageFailureKind::Operation {
-            failure.kind = StorageFailureKind::TransactionAborted;
+// Concurrent transactional upserts can collide on a unique key before either
+// transaction sees the new record. A duplicate key aborts the transaction.
+pub(super) fn upsert_error(operation: &'static str) -> impl FnOnce(DriverError) -> super::Error {
+    move |source| {
+        use mongodb::error::{ErrorKind, WriteFailure};
+        let duplicate = match source.kind.as_ref() {
+            ErrorKind::Command(e) => e.code == 11000,
+            ErrorKind::Write(WriteFailure::WriteError(e)) => e.code == 11000,
+            _ => false,
+        };
+        let mut error = storage_error(operation)(source);
+        if let super::Error::Storage(failure) = &mut error {
+            if duplicate && failure.kind == StorageFailureKind::Operation {
+                failure.kind = StorageFailureKind::TransactionAborted;
+            }
         }
+        error
     }
-    error
 }

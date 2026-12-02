@@ -946,13 +946,18 @@ async function runWorkflow(name) {
     await expect(page.locator('iframe:visible')).toHaveAttribute('src',secondSession);
     await expect(page.frameLocator('iframe:visible').getByLabel('App state')).toHaveValue('second draft');
     await expect.poll(() => page.getByRole('link',{name:'Switch to Zebra shared'}).locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+    // This bridge fixture has no native offer storage. Reconnecting reports
+    // the failure again and leaves the existing app session available.
+    const offerAlert = page.getByRole('alert').filter({hasText:'Could not open the offered grain'});
+    await offerAlert.getByRole('button', {name:'Reconnect grain links'}).click();
+    await expect(offerAlert).toBeVisible();
     const frameBox = await page.locator('iframe:visible').boundingBox();
     const headerBox = await page.locator('header').boundingBox();
     const sideBox = await page.getByRole('complementary').boundingBox();
     assert.equal(frameBox.x,sideBox.width);
-    assert.equal(frameBox.y,headerBox.height);
+    assert.equal(frameBox.y,headerBox.height + (await offerAlert.boundingBox()).height);
     assert.equal(frameBox.width,page.viewportSize().width-sideBox.width);
-    assert.equal(frameBox.height,page.viewportSize().height-headerBox.height);
+    assert.equal(frameBox.height,page.viewportSize().height-frameBox.y);
     const accountTrigger = page.getByRole('button',{name:'Account: Alice',exact:true});
     await accountTrigger.click();
     const accountBounds = await page.locator('.account-menu').boundingBox();
@@ -968,7 +973,7 @@ async function runWorkflow(name) {
     assert.ok(toggleBox.x >= 0 && toggleBox.x+toggleBox.width <= 56, 'Collapsed toggle stays fully visible');
     const mobileFrame = await page.locator('iframe:visible').boundingBox();
     assert.equal(mobileFrame.x,56);
-    assert.equal(mobileFrame.y,(await page.locator('header').boundingBox()).height);
+    assert.equal(mobileFrame.y,(await page.locator('header').boundingBox()).height + (await offerAlert.boundingBox()).height);
     assert.equal(mobileFrame.y+mobileFrame.height,844);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-workspace-mobile.png'});

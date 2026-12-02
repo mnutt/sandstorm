@@ -25,6 +25,7 @@ pub(crate) use powerbox::network::NetworkChoice;
 pub use powerbox::PowerboxDelivery;
 pub(crate) use powerbox::{Claim, EmailCapability, EmailQuery, EmailVerifier, ServiceChoice};
 pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
+pub(crate) use powerbox::{ViewOffer, ViewOfferLease};
 mod grain_deletion;
 mod grain_log;
 mod grain_management;
@@ -221,6 +222,10 @@ pub(super) fn hash(value: &str) -> String {
 }
 
 impl Repository {
+    pub(crate) fn primary_origin(&self) -> String {
+        self.main_url.origin().ascii_serialization()
+    }
+
     pub fn subscribe_file_changes(&self) -> watch::Receiver<bool> {
         self.file_changes.subscribe()
     }

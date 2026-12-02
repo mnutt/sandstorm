@@ -930,7 +930,11 @@ attaches the session permission requirement at claim time. Grain-held UiViews
 serve metadata and save new grants in Rust. Metadata reads and saves recheck
 the source grant and its ancestors. Restored views inherit their saved parent’s effective
 permissions and revocation chain. The gateway evaluates saved permissions
-when a human opens the grain. The native HTTP chooser can issue a grant for a
+when a human opens the grain. When an app such as Collections offers a grain
+view, the shell opens the target in the same workspace. An identified viewer
+opens the saved grain, and an anonymous viewer follows a sharing link with
+the offered permissions. The original grain stays open in the sidebar.
+The native HTTP chooser can issue a grant for a
 suggested or user-entered URL. GitHub and Google cards bind the requested API
 scopes and the OAuth attempt to the selected option. The callback exchanges the
 code server-side and stores the credential encrypted under the grant's sturdy

@@ -28,3 +28,4 @@ export { ListCache } from '../src/lib/list-delta';
 export { authorizePopup, providerRequest, authorizationUrl } from '../src/lib/oauth';
 
 export { readTabs, saveTabs } from '../src/lib/workspace-storage';
+export { ViewOffers, openStandaloneOffer } from '../src/lib/view-offers';

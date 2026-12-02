@@ -7,12 +7,14 @@ import type { SharingState } from './sharing';
 import type { GrainSession$Client, Sharing$Client, ViewReference$Client } from '../generated/shell';
 import type { ShellConnection } from './connection';
 import type { ActiveGrain, Grain } from './model';
+import { ViewOffers } from './view-offers';
 import { TemplateOffers } from './template';
 import { runOperation } from './operations';
 
 interface GrainState { activeGrain: ActiveGrain | null; openingGrain: boolean; grainError: string }
 export class GrainService {
   private requests: PowerboxRequests;
+  viewOffers?: ViewOffers;
   private session?: GrainSession$Client;
   private sharing?: Sharing$Client;
   private active: ActiveGrain | null = null;
@@ -24,6 +26,8 @@ export class GrainService {
   constructor(private connection: ShellConnection, private changed: (state: Partial<GrainState>) => void) {this.requests=new PowerboxRequests(connection);}
   reset(release = true, error?: string) {
     ++this.generation;
+    this.viewOffers?.close();
+    this.viewOffers = undefined;
     this.requests.reset();
     this.offers.clear();
     try { this.sharing?.client.close(); } catch { /* already disconnected */ }
@@ -81,7 +85,8 @@ export class GrainService {
       }
       url.searchParams.set('path', path);
       const known = menu.find(grain => grain.key === grainId);
-      this.session = result.session;
+      const session = this.session = result.session;
+      this.viewOffers = new ViewOffers(session);
       this.active = {
         ready: false,
         owned: result.view.owned,
@@ -93,7 +98,7 @@ export class GrainService {
         mainHref: result.view.mainHref || known?.href || location.origin + '/main-shell',
       };
       this.changed({ activeGrain: this.active });
-      void result.session.whenReady().promise().then(response => {
+      void session.whenReady().promise().then(response => {
         unwrap(response.result);
         if (generation !== this.generation || !this.active) return;
         this.active = {...this.active, ready: true};
@@ -104,7 +109,7 @@ export class GrainService {
         if (generation !== this.generation) return;
         this.reset(true, 'This grain session ended. Reopen the grain to continue.');
       };
-      void result.session.whenClosed().promise().then(ended, ended);
+      void session.whenClosed().promise().then(ended, ended);
     } catch (error) {
       if (generation === this.generation) this.changed({ grainError: applicationErrorMessage(error, 'Unable to open grain. Please try opening it again.') });
     } finally {

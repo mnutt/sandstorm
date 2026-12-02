@@ -8,7 +8,9 @@ module.exports = {
     const {prepareRecovery,runRecovery}=await import('../../rust-shell/frontend/tests/recovery.mjs');
     const directory=process.env.SANDSTORM_DIR;
     const keys=await prepareRecovery(directory);
-    await browser.loginDevAccount('Alice',true).uploadTestApp().frame(null).timeouts('script',30000);
+    await browser.loginDevAccount('Alice',true);
+    if (process.env.RUST_RECOVERY_CASE !== 'collections-click') await browser.uploadTestApp().frame(null);
+    await browser.timeouts('script',30000);
     let setup;
     await browser.executeAsync(async function(keys,done) {
       try {

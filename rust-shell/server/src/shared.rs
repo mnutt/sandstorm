@@ -35,6 +35,7 @@ pub struct SharedShell {
     origin: String,
     standalone: Option<StandaloneBinding>,
     busy: Rc<Cell<bool>>,
+    offer_wait: Rc<crate::grain::OfferWait>,
     session_row: Rc<OnceCell<SharedRow>>,
     phase: Rc<Cell<Phase>>,
     signed_in: Rc<Cell<bool>>,
@@ -51,6 +52,7 @@ enum Phase {
 #[derive(Clone)]
 struct SharedRow {
     id: String,
+    webkey: String,
     webkey_hash: String,
     reveal_identity: bool,
 }
@@ -97,6 +99,7 @@ impl SharedShell {
             login_key: account.map(|s| crate::repository::hash(&s.token)),
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             busy: Rc::new(Cell::new(false)),
+            offer_wait: Default::default(),
             session_row: Default::default(),
             phase: Rc::new(Cell::new(Phase::Fresh)),
             signed_in: Rc::new(Cell::new(false)),
@@ -107,6 +110,14 @@ impl SharedShell {
         self.login_key = binding.login_key.clone();
         self.standalone = Some(binding);
     }
+    fn mount(&self) -> crate::repository::SharedMount<'_> {
+        crate::repository::SharedMount {
+            origin: &self.origin,
+            domain: self.standalone.as_ref().map(|s| s.domain.as_str()),
+            cookie: self.standalone.as_ref().and_then(|s| s.cookie.as_deref()),
+        }
+    }
+
     async fn webkey(&self, supplied: &str) -> Result<String, Error> {
         match &self.standalone {
             Some(binding) if supplied.is_empty() => {
@@ -200,11 +211,7 @@ impl SharedShell {
                 .issue_shared_session(
                     &webkey,
                     &self.key,
-                    crate::repository::SharedMount {
-                        origin: &self.origin,
-                        domain: self.standalone.as_ref().map(|s| s.domain.as_str()),
-                        cookie: self.standalone.as_ref().and_then(|s| s.cookie.as_deref()),
-                    },
+                    self.mount(),
                     self.revealed_login(reveal)?,
                 )
                 .await?
@@ -215,6 +222,7 @@ impl SharedShell {
             let _ = self.session_row.set(SharedRow {
                 id: view.lease.clone(),
                 webkey_hash: crate::repository::token_hash(&webkey),
+                webkey,
                 reveal_identity: reveal,
             });
         }
@@ -364,23 +372,71 @@ impl shared_shell::Server for SharedShell {
         };
         let mut out = results.get().init_result().init_value();
         out.set_session(capnp_rpc::new_client(lease));
-        let mut out = out.init_view();
-        out.set_grain_id(&view.grain_id);
-        out.set_origin(&view.origin);
-        out.set_url(&view.url);
-        out.set_title(&view.title);
-        out.set_owner_title(&view.owner_title);
-        out.set_main_href(if self.standalone.is_some() {
-            &self.origin
-        } else {
-            &view.main_href
-        });
-        out.set_icon_src(&view.icon_src);
+        let primary_origin = self
+            .standalone
+            .as_ref()
+            .map(|_| self.repository.primary_origin());
+        write_shared_view(&view, primary_origin.as_deref(), out.init_view());
         Ok(())
     }
 }
+
+fn write_shared_view(
+    view: &View,
+    standalone_primary_origin: Option<&str>,
+    mut out: crate::shell_capnp::grain_view::Builder<'_>,
+) {
+    out.set_grain_id(&view.grain_id);
+    out.set_origin(&view.origin);
+    out.set_url(&view.url);
+    out.set_title(&view.title);
+    out.set_owner_title(&view.owner_title);
+    // The canonical shared URL contains the source bearer. A standalone viewer only
+    // needs the trusted primary origin to resolve navigation to another grain.
+    out.set_main_href(standalone_primary_origin.unwrap_or(&view.main_href));
+    out.set_icon_src(&view.icon_src);
+}
+
 struct SharedLease(Rc<SharedShell>);
 impl shared_session::Server for SharedLease {
+    async fn wait_for_view_offer(
+        self: Rc<Self>,
+        _: shared_session::WaitForViewOfferParams,
+        mut results: shared_session::WaitForViewOfferResults,
+    ) -> capnp::Result<()> {
+        let shell = self.0.clone();
+        drop(self); // SharedLease::drop remains able to close this wait.
+        let Some(row) = shell.session_row.get() else {
+            return crate::workflow::failure(
+                Error::GrainUnavailable.into(),
+                results.get().init_result().init_failure(),
+            );
+        };
+        let login_key = match shell.revealed_login(row.reveal_identity) {
+            Ok(key) => key,
+            Err(e) => {
+                return crate::workflow::failure(
+                    e.into(),
+                    results.get().init_result().init_failure(),
+                )
+            }
+        };
+        let binding = crate::repository::ViewOfferLease::Shared {
+            scope: &shell.key,
+            webkey: &row.webkey,
+            login_key,
+            mount: shell.mount(),
+        };
+        shell
+            .offer_wait
+            .respond(
+                shell.ended.subscribe(),
+                shell.repository.wait_for_view_offer(&row.id, binding),
+                results.get().init_result(),
+            )
+            .await
+    }
+
     async fn when_ready(
         self: Rc<Self>,
         _: shared_session::WhenReadyParams,
@@ -427,6 +483,7 @@ impl shared_session::Server for SharedLease {
 }
 impl Drop for SharedLease {
     fn drop(&mut self) {
+        self.0.ended.send_replace(true);
         let shell = self.0.clone();
         tokio::task::spawn_local(async move {
             shell.close().await;
@@ -452,4 +509,36 @@ pub(crate) async fn check_disconnect_during_open(
         .get()
         .expect("session write should have completed");
     row.id.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_offer_standalone_main_href_exposes_only_the_primary_origin() {
+        let primary = "https://shell.example.test:6080";
+        let canonical = format!("{primary}/shared/source-webkey");
+        let view = View {
+            main_href: canonical.clone(),
+            grain_id: "source".into(),
+            origin: "https://ui.example.test".into(),
+            url: "https://ui.example.test/_sandstorm-init?sessionid=lease".into(),
+            lease: "lease".into(),
+            owned: false,
+            backup_warning: String::new(),
+            owner_title: String::new(),
+            title: "Source".into(),
+            icon_src: String::new(),
+        };
+        for (standalone, expected) in [(Some(primary), primary), (None, canonical.as_str())] {
+            let mut msg = capnp::message::Builder::new_default();
+            write_shared_view(&view, standalone, msg.init_root());
+            let out = msg
+                .get_root_as_reader::<crate::shell_capnp::grain_view::Reader>()
+                .unwrap();
+            assert_eq!(out.get_main_href().unwrap(), expected);
+            assert_eq!(out.get_origin().unwrap(), "https://ui.example.test");
+        }
+    }
 }

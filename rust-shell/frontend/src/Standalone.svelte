@@ -1,5 +1,6 @@
 <script lang="ts">
   import SharedGrain from './SharedGrain.svelte';
+  import { openStandaloneOffer } from './lib/view-offers';
   import { appPath } from './lib/router';
   let toolbar = $state<HTMLElement>();
   let signedIn = $state(false);
@@ -19,7 +20,7 @@
     {:else}<a href={'/_sandstorm/viewer/login?path='+encodeURIComponent(currentPath)}>Sign in</a>{/if}
   </nav>
   {#if toolbar}
-    <SharedGrain webkey="" {path} active toolbarTarget={toolbar} accountKey={null}
+    <SharedGrain webkey="" openOffer={openStandaloneOffer} {path} active toolbarTarget={toolbar} accountKey={null}
     {pathChanged} {metadataChanged} accountChanged={value => signedIn=value} standalone />
   {/if}
 </main>

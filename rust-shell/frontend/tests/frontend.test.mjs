@@ -8,7 +8,7 @@ const bundle = await build({ configFile: false, logLevel: 'silent', build: {
   lib: { entry: fileURLToPath(new URL('./unit-entry.ts', import.meta.url)), formats: ['es'] },
 } });
 const code = bundle[0].output.find(item => item.type === 'chunk').code;
-const { readTabs, saveTabs, authorizePopup, providerRequest, authorizationUrl, ListCache, watchGrains, PowerboxRequests, ShellConnection, notificationDestination, runOperation, OperationTimeout, AppService, GrainService, GrainWorkspace, NavigationController,
+const { ViewOffers, openStandaloneOffer, readTabs, saveTabs, authorizePopup, providerRequest, authorizationUrl, ListCache, watchGrains, PowerboxRequests, ShellConnection, notificationDestination, runOperation, OperationTimeout, AppService, GrainService, GrainWorkspace, NavigationController,
   isPlainNavigation, templateRequest, powerboxRequest, shareData, GrainTitleSubscriptions,
   tokenOptions, ProfilePronoun, FailureCode, TemplateOffers, clearStoredTemplateOffers, sharingRequest, sharingUrl, ShellService, ProfileService, initialShellState } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const valueResult = value => ({result:{_isValue:true,_isFailure:false,value}});
@@ -727,4 +727,148 @@ test('workspace reload restores account-scoped tabs with fresh sessions without 
   storage.set('sandstorm.workspace.grains.bad','[{"id":"ok","path":"//evil.test"},{"id":"x","path":"/safe"}]');
   assert.deepEqual(readTabs('bad','grains'),[{id:'x',path:'/safe'}]);
   storage.set('sandstorm.workspace.grains.bad','invalid');assert.deepEqual(readTabs('bad','grains'),[]);
+});
+
+function viewOfferLease() {
+  const waits = [];
+  const session = {
+    whenReady: () => ({promise: () => Promise.resolve(valueResult({}))}),
+    whenClosed: () => ({promise: () => new Promise(() => {})}),
+    close: () => ({promise: async () => {}}),
+    client: {close() {}},
+    waitForViewOffer() {
+      const wait = deferred();
+      waits.push(wait);
+      return {promise: () => wait.promise};
+    },
+  };
+  return {session, waits};
+}
+
+test('returning to a grain delivers the next click and preserves its original tab and lease', async t => {
+  browserGlobals(t);
+  let state = initialShellState();
+  const leases = [];
+  const connection = {run: promise => promise, shell: viewFactory(() => {
+    const lease = viewOfferLease();
+    leases.push(lease);
+    return {promise: async () => valueResult({session:lease.session,view:{
+      url:'https://app.test/init?sessionid='+leases.length, origin:'https://app.test',
+    }})};
+  })};
+  const workspace = new GrainWorkspace(connection, patch => {state={...state,...patch};});
+  const navigation = new NavigationController({
+    close: () => workspace.select(null),
+    changed: route => workspace.select(route.page === 'grain' ? route.grainId : null),
+    open: (id,path) => workspace.open(id,path,[]),
+  });
+  navigation.navigate('/grain/source/draft');
+  navigation.sync({...state,status:'ready'});
+  await turn();
+
+  const watch = workspace.viewOffers('source');
+  const activate = () => watch.follow(path => navigation.navigate(path), () => {});
+  const sourceUrl = state.activeGrain.url;
+  const waits = leases[0].waits;
+  let stop = activate();
+  stop();
+  workspace.select(null);
+  workspace.select('source');
+  stop = activate();
+  assert.equal(waits.length,1,'switching tabs does not issue competing consuming calls');
+  waits[0].resolve(valueResult({_isGrainId:true,grainId:'target'}));
+  await turn();
+  assert.deepEqual(navigation.route,{page:'grain',grainId:'target',path:'/'});
+  navigation.sync({...state,status:'ready'});
+  await turn();
+  stop();
+  assert.deepEqual(state.openGrains.map(row=>row.grainId),['source','target']);
+  assert.equal(state.openGrains[0].path,'/draft');
+  waits[1].resolve(valueResult({_isSharedToken:true,sharedToken:'background'}));
+  await turn();
+  assert.equal(navigation.route.grainId,'target');
+  navigation.navigate('/grain/source/draft');
+  activate();
+  assert.equal(state.activeGrain.url,sourceUrl);
+  assert.equal(navigation.route.grainId,'source','background offers never replay on activation');
+  waits[2].resolve(valueResult({_isSharedToken:true,sharedToken:'share-key'}));
+  await turn();
+  assert.deepEqual(navigation.route,{page:'shared',webkey:'share-key',path:'/'});
+  const count = waits.length;
+  workspace.close('source');
+  waits.at(-1).resolve(valueResult({_isGrainId:true,grainId:'stale'}));
+  await turn();
+  assert.equal(navigation.route.webkey,'share-key');
+  assert.equal(waits.length,count,'closed lease never starts a new wait');
+  workspace.reset();
+});
+
+test('view offer wait failures require an explicit reconnect and closed leases stay quiet', async t => {
+  browserGlobals(t);
+  const {session,waits}=viewOfferLease();
+  const watcher=new ViewOffers(session);
+  const failures=[], paths=[];
+  const activate=()=>watcher.follow(path=>paths.push(path),failed=>failures.push(failed));
+  const stop=activate();
+  waits[0].reject(new Error('lost response'));
+  await turn();
+  assert.deepEqual(failures,[false,true]);
+  stop();
+  activate();
+  assert.equal(failures.at(-1),true);
+  assert.equal(waits.length,1);
+  watcher.reconnect();
+  watcher.reconnect();
+  assert.equal(waits.length,2);
+  waits[1].resolve(valueResult({_isSharedToken:true,sharedToken:'../admin'}));
+  await turn();
+  assert.equal(failures.at(-1),true);
+  assert.deepEqual(paths,[]);
+  watcher.reconnect();
+  waits[2].resolve(valueResult({_isGrainId:true,grainId:'recovered'}));
+  await turn();
+  assert.deepEqual(paths,['/grain/recovered']);
+  watcher.close();
+  waits[3].reject(new Error('Closed lease'));
+  await turn();
+  assert.equal(failures.at(-1),false);
+  assert.equal(waits.length,4);
+});
+
+test('view offers respect the direct grain and shared route ID bounds', async t => {
+  browserGlobals(t);
+  for (const [field, prefix, limit] of [['grainId', '/grain/', 128], ['sharedToken', '/shared/', 256]]) {
+    const {session, waits} = viewOfferLease();
+    const watcher = new ViewOffers(session);
+    const paths = [], failures = [];
+    watcher.follow(path => paths.push(path), failed => failures.push(failed));
+    const offer = id => valueResult({_isGrainId: field === 'grainId', _isSharedToken: field === 'sharedToken', [field]: id});
+    const longest = 'a'.repeat(limit);
+    waits[0].resolve(offer(longest));
+    await turn();
+    waits[1].resolve(offer(longest + 'a'));
+    await turn();
+    assert.deepEqual(paths, [prefix + longest]);
+    assert.deepEqual(failures, [false, true]);
+    assert.equal(waits.length, 2);
+    watcher.close();
+  }
+});
+
+test('standalone offers open on the primary shell with a user-activated fallback', t => {
+  browserGlobals(t);
+  globalThis.location=new URL('https://published.test/doc');
+  const target='/shared/offered', primary='https://primary.test:7443';
+  const opened=[];
+  const tab={opener:{},location:{replace:url=>opened.push(url)}};
+  window.open=()=>tab;
+  assert.equal(openStandaloneOffer(target,primary),undefined);
+  assert.equal(tab.opener,null);
+  assert.deepEqual(opened,[primary+target]);
+  window.open=()=>null;
+  assert.equal(openStandaloneOffer(target,primary),primary+target);
+  for(const origin of [location.origin,'https://primary.test/shared/bearer','https://user@primary.test','http://primary.test'])
+    assert.throws(()=>openStandaloneOffer(target,origin));
+  assert.throws(()=>openStandaloneOffer('//foreign.test/shared/key',primary));
+  assert.equal(location.href,'https://published.test/doc');
 });
