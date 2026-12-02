@@ -66,6 +66,7 @@ add_library(sandstorm_core STATIC
   gateway.c++
   gateway-http.c++
   id-to-text.c++
+  maildir.c++
   sandbox.c++
   send-fd.c++
   smtp-proxy.c++
@@ -139,6 +140,10 @@ sandstorm_add_executable(test-app test-app/test-app.c++)
 sandstorm_make_static(test-app)
 
 if(BUILD_TESTING)
+  add_executable(sandstorm-maildir-fixture maildir-fixture.c++)
+  target_link_libraries(sandstorm-maildir-fixture PRIVATE sandstorm_core)
+  add_test(NAME sandstorm/maildir COMMAND python3
+    "${CMAKE_CURRENT_SOURCE_DIR}/maildir-test.py" "$<TARGET_FILE:sandstorm-maildir-fixture>")
   find_program(BWRAP_EXECUTABLE bwrap)
   if(BWRAP_EXECUTABLE)
     add_executable(sandstorm-backend-upgrade-test backend-upgrade-test.c++)
