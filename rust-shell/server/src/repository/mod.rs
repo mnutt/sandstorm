@@ -31,6 +31,7 @@ pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 pub(crate) use powerbox::{ViewOffer, ViewOfferLease};
 mod grain_deletion;
 mod grain_log;
+pub(crate) mod inbound_mail;
 mod grain_management;
 mod grain_policy;
 mod grain_sessions;
@@ -363,6 +364,7 @@ impl Repository {
 
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
+        self.ensure_inbound_mail_indexes().await?;
         for (name, field, ttl) in [
             (
                 "desktopNotifications",
