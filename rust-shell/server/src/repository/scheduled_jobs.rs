@@ -248,6 +248,7 @@ impl JobRun {
 }
 
 const LEASE_MS: i64 = 180_000;
+const DUE_INDEX: &str = "rust_scheduled_claimable";
 fn live_heartbeat() -> Document {
     doc! {"lastKeepAlive":"$$NOW","rustClaimableAt":{"$add":["$$NOW",LEASE_MS]}}
 }
@@ -305,6 +306,7 @@ impl Repository {
             .db
             .collection::<Document>("scheduledJobs")
             .find_one_and_update(due_jobs(), vec![doc! {"$set":claim}])
+            .hint(mongodb::options::Hint::Name(DUE_INDEX.to_owned()))
             .sort(doc! {"rustClaimableAt":1})
             .return_document(mongodb::options::ReturnDocument::After)
             .await

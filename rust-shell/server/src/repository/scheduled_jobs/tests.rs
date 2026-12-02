@@ -88,7 +88,7 @@ async fn scheduled_backlog_claims_only_available_slots() {
     let plan = repo
         .db
         .run_command(doc! {"explain":{"find":"scheduledJobs","filter":due_jobs(),
-        "sort":{"rustClaimableAt":1},"limit":1},"verbosity":"executionStats"})
+        "sort":{"rustClaimableAt":1},"hint":DUE_INDEX,"limit":1},"verbosity":"executionStats"})
         .await
         .unwrap();
     let stats = plan.get_document("executionStats").unwrap();
