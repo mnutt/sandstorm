@@ -7963,22 +7963,27 @@ async fn check_identity_choices(repo: &Repository, login: &str, lease: &str) {
         .unwrap();
     let roles = &card.roles;
     assert_eq!(
-        roles
-            .iter()
-            .map(|r| r.key.as_str())
-            .collect::<Vec<_>>(),
+        roles.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
         ["1", "all"]
     );
     let issue = |role| repo.issue_service(login, &chain, &choice, role, "identity-choice-token");
     assert!(Box::pin(issue("0")).await.is_err());
     // Same role index, title, and bits now name a different permission.
-    grains.update_one(doc! {"_id":"owned"},
-            doc! {"$set":{"cachedViewInfo.permissions.0.name":"publish"}})
-        .await.unwrap();
+    grains
+        .update_one(
+            doc! {"_id":"owned"},
+            doc! {"$set":{"cachedViewInfo.permissions.0.name":"publish"}},
+        )
+        .await
+        .unwrap();
     assert!(matches!(Box::pin(issue("1")).await, Err(Error::Invalid(_))));
-    grains.update_one(doc! {"_id":"owned"},
-            doc! {"$set":{"cachedViewInfo.permissions.0.name":"edit"}})
-        .await.unwrap();
+    grains
+        .update_one(
+            doc! {"_id":"owned"},
+            doc! {"$set":{"cachedViewInfo.permissions.0.name":"edit"}},
+        )
+        .await
+        .unwrap();
     grains
         .update_one(
             doc! {"_id":"owned"},
@@ -8967,7 +8972,11 @@ async fn check_provider_leases(
 
     let next_check = std::cell::Cell::new(0);
     let mut waiting = Box::pin(repo.wait_provider(login, root, &provider.lease, &next_check));
-    assert!(tokio::time::timeout(Duration::from_millis(100), &mut waiting).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+            .await
+            .is_err()
+    );
     for (id, requester, token) in [
         (&nested.lease, &provider.lease, "cancel-result"),
         (&provider.lease, &parent.lease, "deliver-result"),
@@ -9008,26 +9017,52 @@ async fn check_provider_leases(
     let expected = Some(("deliver-result".to_owned(), "descriptor".to_owned()));
     assert_eq!(a.unwrap(), expected);
     assert_eq!(b.unwrap(), expected);
-    assert!(Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "wrong-result"))
-        .await.is_err());
+    assert!(
+        Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "wrong-result"))
+            .await
+            .is_err()
+    );
     for lease in [&parent.lease, &provider.lease] {
-        let before = sessions.find_one_and_update(doc! {"_id":lease},
-            doc! {"$set":{"rustNativeExpiresAt":DateTime::now()}}).await.unwrap().unwrap();
-        assert!(Box::pin(repo.poll_provider(login, root, &provider.lease)).await.is_err());
-        assert!(Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "deliver-result"))
-            .await.is_err());
+        let before = sessions
+            .find_one_and_update(
+                doc! {"_id":lease},
+                doc! {"$set":{"rustNativeExpiresAt":DateTime::now()}},
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(Box::pin(repo.poll_provider(login, root, &provider.lease))
+            .await
+            .is_err());
+        assert!(Box::pin(repo.acknowledge_provider(
+            login,
+            root,
+            &provider.lease,
+            "deliver-result"
+        ))
+        .await
+        .is_err());
         sessions.update_one(doc! {"_id":lease},
             doc! {"$set":{"rustNativeExpiresAt":*before.get_datetime("rustNativeExpiresAt").unwrap()}})
             .await.unwrap();
     }
-    assert!(repo.db.collection::<Document>("rustShellPendingPowerboxResults")
-        .find_one(doc! {"_id":super::token_hash("deliver-result")}).await.unwrap().is_some());
+    assert!(repo
+        .db
+        .collection::<Document>("rustShellPendingPowerboxResults")
+        .find_one(doc! {"_id":super::token_hash("deliver-result")})
+        .await
+        .unwrap()
+        .is_some());
     for _ in 0..2 {
-        Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "deliver-result")).await.unwrap();
+        Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "deliver-result"))
+            .await
+            .unwrap();
     }
     assert!(tokens
         .find_one(doc! {"_id":super::token_hash("cancel-result")})
-        .await.unwrap().is_none());
+        .await
+        .unwrap()
+        .is_none());
     for token in ["cancel-result", "deliver-result"] {
         assert!(repo
             .db
@@ -9052,7 +9087,10 @@ async fn check_provider_leases(
         1
     );
     grains
-        .update_one(doc! {"_id":"owned"}, doc! {"$unset":{"cachedViewInfo.matchRequests":""}})
+        .update_one(
+            doc! {"_id":"owned"},
+            doc! {"$unset":{"cachedViewInfo.matchRequests":""}},
+        )
         .await
         .unwrap();
 }
@@ -9064,8 +9102,7 @@ async fn check_powerbox_publication(repo: &Repository, session: &str, launch: &A
     let grant = launch.powerbox_requirement(&[true]);
     let first = token_hash("first view");
     for raw in ["first view", "duplicate view", "object"] {
-        let mut token =
-            doc! {"_id":token_hash(raw),"created":DateTime::now(),"grainId":"owned","accountId":"alice","owner":&owner};
+        let mut token = doc! {"_id":token_hash(raw),"created":DateTime::now(),"grainId":"owned","accountId":"alice","owner":&owner};
         if raw == "object" {
             token.insert("objectId", doc! {"appRef":"object"});
         }

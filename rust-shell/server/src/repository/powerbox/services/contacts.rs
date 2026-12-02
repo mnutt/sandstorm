@@ -237,7 +237,9 @@ mod tests {
             .contacts_page(&mut tx, &viewer, cursor.as_deref(), None)
             .await
             .unwrap();
-        assert!(rest.iter().any(|r| r.get_str("_id").ok() == Some("page-34")));
+        assert!(rest
+            .iter()
+            .any(|r| r.get_str("_id").ok() == Some("page-34")));
         drop(tx);
         users.delete_one(doc! {"_id":"cred-34"}).await.unwrap();
         let mut tx = repo.gateway_snapshot().await.unwrap();
