@@ -536,6 +536,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some((repo, backend)) = file_cleanup {
                 if standalone_admin {
                     tokio::task::spawn_local(admin_monitor::run(repo.clone()));
+                    tokio::task::spawn_local(repo.clone().expire_trash());
                     tokio::task::spawn_local(account_purge::run(repo.clone(), backend.clone()));
                 }
                 tokio::task::spawn_local(cleanup::run(repo, backend, file_jobs));

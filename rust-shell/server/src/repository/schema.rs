@@ -73,6 +73,7 @@ impl Repository {
                 "grains",
                 vec![
                     index(doc! {"userId":1}),
+                    sparse("trashed", false),
                     sparse("cachedViewInfo.matchRequests.tags.id", false),
                 ],
             ),
@@ -84,6 +85,7 @@ impl Repository {
                     "grainId",
                     "owner.user.accountId",
                     "frontendRef.emailVerifier.id",
+                    "trashed",
                 ]
                 .map(|field| sparse(field, false))
                 .into(),
