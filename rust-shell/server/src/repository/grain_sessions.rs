@@ -10,6 +10,8 @@ use super::{
 use mongodb::bson::{doc, DateTime, Document};
 #[cfg(test)]
 mod renewal_tests;
+mod view_info;
+use view_info::ViewGeneration;
 
 fn active_grain(id: &str) -> Document {
     doc! {"_id":id, "trashed":{"$exists":false}, "$expr":{"$or":[
@@ -451,6 +453,7 @@ impl SessionProof {
 }
 
 pub struct AppLaunch {
+    pub(super) view_generation: ViewGeneration,
     pub start: GrainStart,
     pub request: Option<ProviderRequest>,
     pub(super) account: Option<String>,
@@ -721,6 +724,14 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         grain: &Document,
     ) -> Result<GrainStart, Error> {
+        Ok(self.grain_start_for_view(tx, grain).await?.0)
+    }
+
+    pub(super) async fn grain_start_for_view(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        grain: &Document,
+    ) -> Result<(GrainStart, ViewGeneration), Error> {
         if grain.contains_key("rustPendingUpgrade") {
             return Err(Error::Invalid("The grain is being upgraded. Try again shortly."));
         }
@@ -728,46 +739,43 @@ impl Repository {
             .get_str("userId")
             .map_err(|_| Error::GrainUnavailable)?;
         self.check_start_quota(tx, owner).await?;
-        let fields = doc! {"manifest.continueCommand":1,"mountProc":1};
-        let dev = self
-            .db
-            .collection::<Document>("devpackages")
-            .find_one(doc! {"appId":string(grain,"appId")})
-            .projection(fields.clone())
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("gateway.dev_package"))?;
-        let is_dev = dev.is_some();
-        let pkg = match dev {
+        let dev = self.view_dev_package(tx, &string(grain, "appId")).await?;
+        let version = ViewGeneration::new(grain, dev);
+        let is_dev = version.dev.is_some();
+        let installed;
+        let pkg = match &version.dev {
             Some(pkg) => pkg,
             None => {
                 let package = grain
                     .get_str("packageId")
                     .map_err(|_| Error::GrainUnavailable)?;
-                self.db
+                installed = self
+                    .db
                     .collection::<Document>("packages")
                     .find_one(doc! {"_id":package,"status":"ready"})
-                    .projection(fields)
+                    .projection(doc! {"manifest.continueCommand":1})
                     .session(tx)
                     .await
                     .map_err(storage_error("gateway.package"))?
-                    .ok_or(Error::Invalid("Grain package is unavailable."))?
+                    .ok_or(Error::Invalid("Grain package is unavailable."))?;
+                &installed
             }
         };
         let command = pkg
             .get_document("manifest")
             .and_then(|m| m.get_document("continueCommand"))
             .map_err(|_| Error::Invalid("Package has no continue command."))?;
-        Ok(GrainStart {
+        let start = GrainStart {
             generation: super::installation_upgrade::upgrade_generation(grain)?,
             grain: string(grain, "_id"),
             owner: owner.to_owned(),
-            package: super::dev_packages::package_id(&pkg)?.to_owned(),
+            package: super::dev_packages::package_id(pkg)?.to_owned(),
             dev: is_dev,
             mount_proc: is_dev && truth(pkg.get("mountProc")),
             command: mongodb::bson::deserialize_from_document(command.clone())
                 .map_err(|_| Error::Invalid("Invalid continue command."))?,
-        })
+        };
+        Ok((start, version))
     }
     pub async fn app_launch(&self, id: &str, base: &str) -> Result<AppLaunch, Error> {
         let mut tx = self.gateway_snapshot().await?;
@@ -799,7 +807,7 @@ impl Repository {
         if base != origin {
             return Err(Error::GrainUnavailable);
         }
-        let start = self.grain_start(&mut tx, &grain).await?;
+        let (start, view_generation) = self.grain_start_for_view(&mut tx, &grain).await?;
         let request = row
             .get("powerboxRequest")
             .cloned()
@@ -809,6 +817,7 @@ impl Repository {
         Ok(AppLaunch {
             request,
             start,
+            view_generation,
             account: account.as_ref().map(|a| a.account_id.clone()),
             principal,
             identity,
@@ -952,6 +961,9 @@ impl Repository {
         {
             return Err(Error::GrainUnavailable);
         }
+        launch.view_generation.check_grain(&grain)?;
+        self.check_view_dev_package(tx, &launch.view_generation)
+            .await?;
         let mask = if launch.parent.is_some() && id.starts_with("ro-") {
             vec![true; width]
         } else {
@@ -1071,17 +1083,6 @@ impl Repository {
             )
             .await
             .map_err(storage_error("grain_sessions.view_info"))?;
-        Ok(())
-    }
-    pub async fn cache_view_info(&self, grain: &str, info: &Document) -> Result<(), Error> {
-        let mut cached = info.clone();
-        cached.remove("appTitle");
-        cached.remove("grainIcon");
-        self.db
-            .collection::<Document>("grains")
-            .update_one(doc! {"_id":grain}, doc! {"$set":{"cachedViewInfo":cached}})
-            .await
-            .map_err(storage_error("grain_sessions.cache_view"))?;
         Ok(())
     }
 }

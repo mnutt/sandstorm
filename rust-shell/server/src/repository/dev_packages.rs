@@ -40,7 +40,7 @@ pub(crate) async fn run(
                     .map_err(storage_error("dev.insert"))?;
             } else {
                 let updated = packages
-                    .update_one(key, doc! {"$set": fields})
+                    .update_one(key, doc! {"$set": fields,"$inc":{"rustViewRevision":1}})
                     .await
                     .map_err(storage_error("dev.update"))?;
                 if updated.matched_count == 0 {
