@@ -21,11 +21,12 @@ import { Match, check } from "meteor/check";
 import { Mongo } from "meteor/mongo";
 import chai from "chai";
 
+import { revocationTargets } from "/imports/shared/revocation-targets.mjs";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 // We import profile.js for the side-effect of defining more methods on SandstormDb.
 // TODO(cleanup): Avoid adding methods to an object from another module like this; ew.
 import {} from "/imports/sandstorm-db/profile";
-import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
+import { requireSharingAccount, SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
 const globalDb = new SandstormDb();
 // Use local in-memory collections for permission-graph tests so synchronous graph traversal
@@ -736,6 +737,37 @@ describe("permissions", function() {
 
     chai.assert.isOk(bob.mayOpenGrain(grain1));
     chai.assert.isOk(bob.mayOpenGrain(grain2));
+  });
+
+  it("resolves every revoke target before changing direct or inherited shares", function () {
+    const direct = { _id: "direct" };
+    const root = { _id: "root" };
+    const mid = { _id: "mid", parentToken: "root" };
+    const leaf = { _id: "leaf", parentToken: "mid" };
+    chai.assert.deepEqual(revocationTargets([direct, mid, leaf], { root, mid }),
+        { directTokens: [direct], rootTokens: [root] });
+    chai.assert.isNull(revocationTargets([direct, leaf], { mid }));
+    chai.assert.isNull(revocationTargets([direct, leaf], { mid, root: { ...root, parentToken: "mid" } }));
+  });
+
+  it("requires the active account itself for sharing operations", async function () {
+    const account = await Account.create(globalDb, false);
+    const other = await Account.create(globalDb, false);
+    const id = Crypto.randomBytes(10).toString("hex");
+    const users = globalDb.collections.users;
+    await users.insertAsync({ _id: id, type: "credential" });
+    for (const owner of [account, other]) {
+      await users.updateAsync(owner.id, { $push: { nonloginCredentials: { id } } });
+    }
+    const denied = async id => {
+      let error;
+      try { await requireSharingAccount(globalDb, id); } catch (err) { error = err; }
+      chai.assert.equal(error?.error, 403);
+    };
+    await denied(id);
+    chai.assert.equal(await requireSharingAccount(globalDb, account.id), account.id);
+    await users.updateAsync(account.id, { $set: { suspended: { admin: other.id } } });
+    await denied(account.id);
   });
 
   it("userIsAdmin requirements", async function () {

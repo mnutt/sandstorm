@@ -16,6 +16,7 @@
 
 // This file implements /grain, i.e. the main view into an app.
 
+import { revocationTargets } from "/imports/shared/revocation-targets.mjs";
 import { grainBackupWarning } from "/imports/shared/backup-warning";
 import { Meteor } from "meteor/meteor";
 import { Mongo } from "meteor/mongo";
@@ -1029,6 +1030,10 @@ Template.whoHasAccessPopup.events({
     const accountOwnedShares = transitiveShares.accountOwnedShares;
     const tokensById = instance.downstreamTokensById.get();
     const recipientShares = findWhere(accountOwnedShares, { recipient: recipient });
+    if (!recipientShares) {
+      instance.resetTransitiveShares();
+      return;
+    }
     const recipientTokens = where(recipientShares.allShares, { accountId: Meteor.userId() });
 
     // Two cases:
@@ -1038,25 +1043,13 @@ Template.whoHasAccessPopup.events({
     //    affected by revoking those roots. We then collect that data and display it in a
     //    confirmation dialog.
 
-    let directTokens = [];
-    // Direct shares from the current account to the recipient.
-
-    let rootTokens = [];
-    // Roots of chains of child tokens starting at the current account and leading to the
-    // recipient.
-
-    recipientTokens.forEach((token) => {
-      if (token.parentToken) {
-        let currentToken = token;
-        do {
-          currentToken = tokensById[token.parentToken];
-        } while (currentToken.parentToken);
-
-        rootTokens.push(currentToken);
-      } else {
-        directTokens.push(token);
-      }
-    });
+    const targets = revocationTargets(recipientTokens, tokensById);
+    if (!targets) {
+      window.alert("The sharing chain is incomplete. Refreshing the list before revocation.");
+      instance.resetTransitiveShares();
+      return;
+    }
+    const { directTokens, rootTokens } = targets;
 
     if (rootTokens.length > 0) {
       // Some of the shares are not direct.
@@ -1075,9 +1068,12 @@ Template.whoHasAccessPopup.events({
 
       const otherAffectedAccounts = {};
       const affectedGrains = {};
+      const visited = new Set();
       const tokenStack = rootTokens.slice(0);
       while (tokenStack.length > 0) {
-        let current = tokenStack.pop();
+        const current = tokenStack.pop();
+        if (visited.has(current._id)) continue;
+        visited.add(current._id);
         if (Match.test(current.owner,
                        { user: Match.ObjectIncluding({ accountId: String }) })) {
           if (current.owner.user.accountId != recipient) {
@@ -1153,6 +1149,10 @@ Template.whoHasAccessPopup.events({
     const grainOwnedShares = transitiveShares.grainOwnedShares;
     const tokensById = instance.downstreamTokensById.get();
     const recipientShares = findWhere(grainOwnedShares, { recipient: recipient });
+    if (!recipientShares) {
+      instance.resetTransitiveShares();
+      return;
+    }
     const recipientTokens = where(recipientShares.allShares, { accountId: Meteor.userId() });
 
     recipientTokens.forEach((token) => {
