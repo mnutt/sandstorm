@@ -144,6 +144,8 @@ if(BUILD_TESTING)
   target_link_libraries(sandstorm-maildir-fixture PRIVATE sandstorm_core)
   add_test(NAME sandstorm/maildir COMMAND python3
     "${CMAKE_CURRENT_SOURCE_DIR}/maildir-test.py" "$<TARGET_FILE:sandstorm-maildir-fixture>")
+  add_test(NAME sandstorm/backup-filenames COMMAND python3
+    "${CMAKE_CURRENT_SOURCE_DIR}/backup-filenames-test.py" "$<TARGET_FILE:sandstorm>")
   find_program(BWRAP_EXECUTABLE bwrap)
   if(BWRAP_EXECUTABLE)
     add_executable(sandstorm-backend-upgrade-test backend-upgrade-test.c++)

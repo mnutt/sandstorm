@@ -50,7 +50,7 @@ kj::MainFunc BackupMain::getMain() {
       .addOption({'r', "restore"}, KJ_BIND_METHOD(*this, setRestore),
                  "Restore a backup, rather than create a backup.")
       .addOptionWithArg({"root"}, KJ_BIND_METHOD(*this, setRoot), "<root>",
-                 "Set the \"root directory\" to map in, which contains the zip/unzip binaries.")
+                 "Set the \"root directory\" to map in, which contains the archive tools.")
       .expectArg("<file>", KJ_BIND_METHOD(*this, setFile))
       .expectArg("<grain>", KJ_BIND_METHOD(*this, run))
       .build();
@@ -194,6 +194,7 @@ bool BackupMain::run(kj::StringPtr grainDir) {
        MS_NODEV | MS_NOSUID | MS_NOEXEC | (restore ? 0 : MS_RDONLY));
 
   // Bind in the grain's `log`. When restoring, we discard the log.
+  bool haveLog = false;
   if (!restore) {
     auto logfile = kj::str(grainDir, "/log");
     // (The logfile might not exist if this grain has not been opened since being restored from
@@ -201,6 +202,7 @@ bool BackupMain::run(kj::StringPtr grainDir) {
     if (access(logfile.cStr(), F_OK) == 0) {
       KJ_SYSCALL(mknod("/tmp/tmp/log", S_IFREG | 0666, 0));
       bind(logfile, "/tmp/tmp/log", MS_RDONLY | MS_NOEXEC | MS_NOSUID | MS_NODEV);
+      haveLog = true;
     }
   }
 
@@ -247,10 +249,9 @@ bool BackupMain::run(kj::StringPtr grainDir) {
     umask(0007);
   }
 
-  // TODO(someday): Find a zip library that doesn't suck and use it instead of shelling out
-  //   to zip/unzip.
   if (restore) {
-    int status = Subprocess({"unzip", "-q", "file.zip", "data/*", "metadata"}).waitForExit();
+    // Preserve control characters and literal VMS-style version suffixes in Unix filenames.
+    int status = Subprocess({"unzip", "-q^V", "file.zip", "data/*", "metadata"}).waitForExit();
     // Info-ZIP distinguishes archive format, missing members, truncated data,
     // unsupported compression and encryption from system and execution errors.
     switch (status) {
@@ -261,20 +262,11 @@ bool BackupMain::run(kj::StringPtr grainDir) {
     kj::FdOutputStream out(STDOUT_FILENO);
     if (!writeRestoreMetadata("metadata", out)) _exit(INVALID_BACKUP_EXIT);
   } else {
-    Subprocess::Options zipOptions({"zip", "-qy@", "-"});
-    auto inPipe = Pipe::make();
-    zipOptions.stdin = inPipe.readEnd;
-    Subprocess zip(kj::mv(zipOptions));
-    inPipe.readEnd = nullptr;
-
-    {
-      kj::FdOutputStream out(kj::mv(inPipe.writeEnd));
-      for (auto& entry: listDirectory(".")) {
-        findFilesToZip(entry, out);
-      }
-    }
-
-    zip.waitForSuccess();
+    // Let libarchive walk the selected roots. Passing only the top-level names
+    // avoids encoding arbitrary grain filenames into a line-delimited manifest.
+    const kj::StringPtr args[] = {"bsdtar", "-cf", "-", "--format", "zip", "metadata", "data", "log"};
+    Subprocess(Subprocess::Options(kj::arrayPtr(args, kj::size(args) - (haveLog ? 0 : 1))))
+        .waitForSuccess();
   }
 
   return true;
@@ -284,46 +276,6 @@ void BackupMain::pump(kj::InputStream& in, kj::OutputStream& out) {
   byte buffer[4096];
   while (size_t n = in.tryRead(buffer, 1, sizeof(buffer))) {
     out.write(buffer, n);
-  }
-}
-
-bool BackupMain::findFilesToZip(kj::StringPtr path, kj::OutputStream& out) {
-  // If the path contains a newline, we cannot correctly pass it to `zip` since `zip` expects
-  // one file per line. For security reasons, we must detect and filter out these files.
-  // Hopefully this never happens legitimately?
-  if (path.findFirst('\n') != nullptr) {
-    KJ_LOG(ERROR, "tried to backup file containing newlines", path);
-    return false;
-  }
-
-  struct stat stats;
-  KJ_SYSCALL(lstat(path.cStr(), &stats));
-  if (S_ISREG(stats.st_mode) || S_ISLNK(stats.st_mode)) {
-    // Regular file or link can be zipped; write to file stream.
-    kj::ArrayPtr<const byte> pieces[2];
-    pieces[0] = path.asBytes();
-    pieces[1] = kj::StringPtr("\n").asBytes();
-    out.write(pieces);
-    return true;
-  } else if (S_ISDIR(stats.st_mode)) {
-    // Subdirectory; enumerate contents.
-    bool packedAny = false;
-    for (auto& entry: listDirectory(path)) {
-      if (findFilesToZip(kj::str(path, '/', entry), out)) {
-        packedAny = true;
-      }
-    }
-
-    if (!packedAny) {
-      // Empty directory. Need to make sure it gets into the zip.
-      kj::ArrayPtr<const byte> pieces[2];
-      pieces[0] = path.asBytes();
-      pieces[1] = kj::StringPtr("\n").asBytes();
-      out.write(pieces);
-    }
-    return true;
-  } else {
-    return false;
   }
 }
 
