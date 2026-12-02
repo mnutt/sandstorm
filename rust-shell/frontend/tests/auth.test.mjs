@@ -469,6 +469,18 @@ async function runWorkflow(name) {
     finish();
     await expect(page.getByRole('link',{name:'Alice grain',exact:true})).toBeVisible();
     await page.getByRole('link',{name:'Notifications',exact:true}).click();
+    finish = await startRead();
+    const switcher = await context.newPage();
+    await switcher.goto(proxy.origin);
+    activeMainAccount = 'bob';
+    await switcher.getByRole('button',{name:'Account: Alice',exact:true}).click();
+    await switcher.getByRole('link',{name:'Switch account'}).click();
+    await switcher.getByRole('link',{name:'Use main shell sign-in'}).click();
+    await switcher.getByRole('button',{name:'Connect Bob'}).click();
+    await expect(page.getByRole('heading',{name:'Bob notification'})).toBeVisible();
+    finish();
+    await switcher.close();
+    rows.get('bob-real-id').href = mainOrigin + '/admin'; changed();
     await link.click();
     await page.waitForURL(mainOrigin + '/admin');
   }
