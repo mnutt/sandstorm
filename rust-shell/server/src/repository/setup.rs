@@ -162,6 +162,9 @@ impl Provider {
                 {
                     return Err(invalid);
                 }
+                if !ca.is_empty() {
+                    super::ldap::ca_roots(ca)?;
+                }
                 (
                     "ldap",
                     doc! {"ldapUrl":url,"ldapBase":base,"ldapSearchUsername":attribute,"ldapSearchBindDn":bind_dn,"ldapSearchBindPassword":password,"ldapCaCert":ca,"ldapNameField":"cn"},
@@ -310,5 +313,29 @@ impl Repository {
             .await
             .map_err(storage_error("setup.promote"))?;
         write.finish(Ok(())).await
+    }
+}
+
+#[cfg(test)]
+mod ldap_setup_tests {
+    use super::Provider;
+
+    #[test]
+    fn ldap_setup_validates_custom_trust_before_saving() {
+        let provider = |ca: &str| Provider::Ldap {
+            url: "ldaps://ldap.example.test".into(),
+            base: "dc=example".into(),
+            attribute: "uid".into(),
+            bind_dn: "cn=service".into(),
+            password: "secret".into(),
+            ca: ca.into(),
+        };
+        assert!(provider("").configuration().is_ok());
+        assert!(provider("not a certificate").configuration().is_err());
+        assert!(
+            provider("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----")
+                .configuration()
+                .is_err()
+        );
     }
 }
