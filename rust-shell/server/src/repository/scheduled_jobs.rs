@@ -41,7 +41,7 @@ impl JobRegistration {
                     ns if ns < MINIMUM_SCHEDULING_SLACK => {
                         return Err(capnp::Error::failed(
                             "Scheduling slack is below the minimum.".into(),
-                        ))
+                        ));
                     }
                     ns => ns.into(),
                 };
@@ -293,7 +293,10 @@ impl Repository {
         Ok(())
     }
 
-    pub(crate) async fn claim_due_job(&self) -> Result<Option<JobRun>, Error> {
+    pub(crate) async fn claim_due_job(
+        &self,
+        saturated_grains: &[&str],
+    ) -> Result<Option<JobRun>, Error> {
         let lease = ObjectId::new();
         let deadline = JobRun::next_deadline();
         let mut claim = live_heartbeat();
@@ -302,10 +305,14 @@ impl Repository {
             doc! {"$add":[{"$ifNull":["$rustJobAttempts",0]},1]},
         );
         claim.insert("rustJobLease", lease);
+        let mut filter = due_jobs();
+        if !saturated_grains.is_empty() {
+            filter.insert("grainId", doc! {"$nin": saturated_grains.to_vec()});
+        }
         let row = self
             .db
             .collection::<Document>("scheduledJobs")
-            .find_one_and_update(due_jobs(), vec![doc! {"$set":claim}])
+            .find_one_and_update(filter, vec![doc! {"$set":claim}])
             .hint(mongodb::options::Hint::Name(DUE_INDEX.to_owned()))
             .sort(doc! {"rustClaimableAt":1})
             .return_document(mongodb::options::ReturnDocument::After)
