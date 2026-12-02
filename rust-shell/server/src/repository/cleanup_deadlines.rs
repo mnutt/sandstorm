@@ -112,10 +112,10 @@ impl DeadlineQueue {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 pub(super) fn live_backup_states() -> Document {
     use super::BackupState::*;
     doc! {"state":{"$in":[Preparing,Ready,AwaitingUpload,Receiving,Uploaded,Restoring]}}
 }
+
+#[cfg(test)]
+mod tests;
