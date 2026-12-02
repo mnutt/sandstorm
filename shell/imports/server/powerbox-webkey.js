@@ -7,7 +7,7 @@ const SystemPersistent = Capnp.importSystem("sandstorm/supervisor.capnp").System
 // Exchange a user-supplied local webkey for a temporary token owned by the
 // requesting session. Never fetch the supplied URL or accept a caller-chosen
 // receiving grain. Both shells use the same restore/save authority checks.
-export async function redeemPowerboxWebkey(db, accountId, sessionId, webkeyUrl, beforeSave = async () => {}) {
+export async function redeemPowerboxWebkey(db, accountId, sessionId, webkeyUrl, beforeSave = async () => {}, markPublishing = () => {}) {
   check(sessionId, String);
   check(webkeyUrl, String);
   if (!accountId) throw new Meteor.Error(403, "Not logged in.");
@@ -30,7 +30,7 @@ export async function redeemPowerboxWebkey(db, accountId, sessionId, webkeyUrl, 
   }
   await beforeSave();
   const {cap} = await globalThis.restoreInternal(db, token,
-    Match.Optional({webkey:Match.Optional(Match.Any)}), []);
+    Match.Optional({webkey:Match.Optional(Match.Any)}), [], markPublishing);
   let persistent;
   try {
     persistent = cap.castAs(SystemPersistent);

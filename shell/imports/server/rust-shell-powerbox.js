@@ -60,10 +60,7 @@ export function rustPowerbox(db) {
     }
     if (input.mode === "webkey") {
       await validate(request.parent);
-      const token = await redeemPowerboxWebkey(db, request.parent.accountId, request.parent.sessionId, input.url, async () => {
-        await beforeWrite();
-        markPublishing();
-      });
+      const token = await redeemPowerboxWebkey(db, request.parent.accountId, request.parent.sessionId, input.url, beforeWrite, markPublishing);
       request.result = {token};
       return {status:"complete",token};
     }

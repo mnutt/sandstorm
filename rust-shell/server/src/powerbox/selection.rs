@@ -105,6 +105,31 @@ pub(super) enum Outcome {
     Waiting,
 }
 
+pub(super) fn bridge_outcome(
+    value: serde_json::Value,
+) -> Result<Outcome, crate::application_error::Error> {
+    let invalid = || {
+        (
+            super::StatusCode::BAD_GATEWAY,
+            "Invalid selection response.".into(),
+        )
+    };
+    if value["status"] == "rejected" {
+        #[derive(Deserialize)]
+        struct Rejection {
+            code: u16,
+            message: String,
+        }
+        let rejection: Rejection = serde_json::from_value(value).map_err(|_| invalid())?;
+        let code = super::StatusCode::from_u16(rejection.code).map_err(|_| invalid())?;
+        if super::correctable_selection(code) {
+            return Err((code, rejection.message));
+        }
+        return Err(invalid());
+    }
+    serde_json::from_value(value).map_err(|_| invalid())
+}
+
 impl Outcome {
     pub fn write(self, mut out: api::powerbox_state::Builder<'_>) {
         match self {
@@ -151,6 +176,19 @@ mod selection_tests {
                 "key":"payment-acceptor", "mode":"acceptPayments",
                 "invoice":{"sender":"billing","returnAddress":"billing@example.org","settingsUrl":"https://example.org/settings"}
             })
+        );
+    }
+
+    #[test]
+    fn only_confirmed_bridge_rejections_preserve_the_policy_status() {
+        let rejection = |code| json!({"status":"rejected","code":code,"message":"denied"});
+        assert_eq!(
+            bridge_outcome(rejection(403)).unwrap_err().0,
+            super::super::StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            bridge_outcome(rejection(500)).unwrap_err().0,
+            super::super::StatusCode::BAD_GATEWAY
         );
     }
 
