@@ -22,6 +22,17 @@ pub(crate) struct PublicAsset {
 }
 
 impl Repository {
+    pub(crate) async fn public_asset_exists(&self, id: &str) -> Result<bool, Error> {
+        Ok(self
+            .db
+            .collection::<mongodb::bson::Document>("staticAssets")
+            .find_one(doc! {"_id": id})
+            .projection(doc! {"_id": 1})
+            .await
+            .map_err(super::storage_error("assets.public"))?
+            .is_some())
+    }
+
     pub(crate) async fn public_asset(&self, id: &str) -> Result<Option<PublicAsset>, Error> {
         self.db
             .collection::<PublicAsset>("staticAssets")
@@ -58,5 +69,56 @@ impl Repository {
             mime_type,
             gzip,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{header, Request, StatusCode},
+        middleware, Router,
+    };
+    use std::{sync::Arc, time::Duration};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn static_host_revalidates_assets_and_rejects_unknown_uploads_before_reading() {
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let host = "static.example.org";
+        repo.db.collection::<mongodb::bson::Document>("staticAssets")
+            .insert_one(doc! {"_id":"known", "mimeType":"text/plain", "content":Binary {subtype:mongodb::bson::spec::BinarySubtype::Generic, bytes:b"fixture".to_vec()}}).await.unwrap();
+        let app = Router::new()
+            .fallback(|| async { StatusCode::BAD_GATEWAY })
+            .layer(middleware::from_fn_with_state(
+                (Arc::<str>::from(host), repo),
+                crate::static_host::dispatch,
+            ));
+        for (path, status) in [
+            ("/known", StatusCode::NOT_MODIFIED),
+            ("/gone", StatusCode::NOT_FOUND),
+            ("/identicon/", StatusCode::NOT_FOUND),
+        ] {
+            let request = Request::head(path)
+                .header(header::HOST, host)
+                .header(header::IF_NONE_MATCH, "\"permanent\"")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+        }
+        let body = Body::from_stream(futures::stream::pending::<
+            Result<axum::body::Bytes, std::io::Error>,
+        >());
+        let request = Request::post("/expired")
+            .header(header::HOST, host)
+            .body(body)
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), app.oneshot(request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

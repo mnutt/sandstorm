@@ -74,17 +74,17 @@ pub(crate) async fn dispatch(
 }
 
 async fn serve(repo: &Repository, request: &axum::http::request::Parts) -> Response {
-    if request
+    let conditional = request
         .headers
         .get(header::IF_NONE_MATCH)
-        .is_some_and(|tag| matches!(tag.as_bytes(), b"permanent" | b"\"permanent\""))
-    {
-        return StatusCode::NOT_MODIFIED.into_response();
-    }
+        .is_some_and(|tag| matches!(tag.as_bytes(), b"permanent" | b"\"permanent\""));
     let path = request.uri.path().strip_prefix('/').unwrap_or_default();
     let (mime, encoding, bytes) = if let Some(hash) = path.strip_prefix("identicon/") {
         if hash.contains('/') || hash.is_empty() {
             return StatusCode::NOT_FOUND.into_response();
+        }
+        if conditional {
+            return StatusCode::NOT_MODIFIED.into_response();
         }
         let size = request
             .uri
@@ -99,6 +99,13 @@ async fn serve(repo: &Repository, request: &axum::http::request::Parts) -> Respo
             public_identicon(hash, size).into_bytes(),
         )
     } else if !path.is_empty() && !path.contains('/') {
+        if conditional {
+            return match repo.public_asset_exists(path).await {
+                Ok(true) => StatusCode::NOT_MODIFIED.into_response(),
+                Ok(false) => StatusCode::NOT_FOUND.into_response(),
+                Err(e) => crate::auth::error(e.into()),
+            };
+        }
         let asset = match repo.public_asset(path).await {
             Ok(Some(asset)) => asset,
             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -139,14 +146,12 @@ async fn upload(repo: &Repository, path: &str, body: Body) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     // A one-use token is spent even when the subsequent image is invalid.
-    let target = repo.consume_picture_upload(id).await;
-    let content = crate::picture::read_picture(body).await;
-    let target = match target {
+    let target = match repo.consume_picture_upload(id).await {
         Ok(Some(target)) => target,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => return crate::auth::error(e.into()),
     };
-    let content = match content {
+    let content = match crate::picture::read_picture(body).await {
         Ok(bytes) => bytes,
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };

@@ -20,10 +20,6 @@ pub async fn upload(
     Query(upload): Query<Upload>,
     body: Body,
 ) -> Response {
-    // The gateway streams the request body on a reused HTTP connection. Drain
-    // it even on rejection, as the legacy uploader does, but never buffer more
-    // than the existing 64 KiB limit.
-    let content = read_picture(body).await;
     if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(state.origin.as_str()) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -38,7 +34,7 @@ pub async fn upload(
         Ok(_) => return StatusCode::FORBIDDEN.into_response(),
         Err(error) => return auth::error(error.into()),
     }
-    let content = match content {
+    let content = match read_picture(body).await {
         Ok(content) => content,
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
@@ -51,18 +47,12 @@ pub async fn upload(
 pub(crate) async fn read_picture(body: Body) -> Result<Vec<u8>, &'static str> {
     let mut stream = body.into_data_stream();
     let mut content = Vec::new();
-    let mut oversized = false;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| "Could not read the uploaded image.")?;
-        if !oversized && chunk.len() <= 65536 - content.len() {
-            content.extend_from_slice(&chunk);
-        } else {
-            oversized = true;
+        if chunk.len() > 65536 - content.len() {
+            return Err("Picture too large; please use an image under 64 KiB.");
         }
+        content.extend_from_slice(&chunk);
     }
-    if oversized {
-        Err("Picture too large; please use an image under 64 KiB.")
-    } else {
-        Ok(content)
-    }
+    Ok(content)
 }
