@@ -41,8 +41,6 @@ process.on('uncaughtException', (err) => {
   console.error("Unhandled exception: ", err);
 });
 
-globalThis.SandstormPowerbox.registerUiViewQueryHandler(globalFrontendRefRegistry);
-
 if (Meteor.settings.public.stripePublicKey && globalThis.BlackrockPayments.registerPaymentsApi) {
   // TODO(cleanup): Meteor.startup() needed because globalThis.unwrapFrontendCap is not defined yet when this
   //   first runs. Move it into an import.

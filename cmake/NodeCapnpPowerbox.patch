@@ -1,0 +1,99 @@
+--- capnp.cc
++++ capnp.cc
+@@ -2715,9 +2715,9 @@
+   kj::Array<capnp::word> copy;
+ };
+ 
+-bool matchPowerboxQuery(capnp::AnyPointer::Reader query, capnp::AnyPointer::Reader candidate);
+-
+-bool matchPowerboxQuery(capnp::AnyStruct::Reader query, capnp::AnyStruct::Reader candidate) {
++bool matchPowerboxQuery(capnp::AnyPointer::Reader query, capnp::AnyPointer::Reader candidate, bool covers);
++
++bool matchPowerboxQuery(capnp::AnyStruct::Reader query, capnp::AnyStruct::Reader candidate, bool covers) {
+   {
+     // Compare data.
+     auto queryData = query.getDataSection();
+@@ -2747,18 +2747,23 @@
+ 
+     auto commonSize = kj::min(queryPointers.size(), candidatePointers.size());
+     for (auto i: kj::range<decltype(commonSize)>(0, commonSize)) {
+-      if (!matchPowerboxQuery(queryPointers[i], candidatePointers[i])) {
++      if (!matchPowerboxQuery(queryPointers[i], candidatePointers[i], covers)) {
+         return false;
+       }
+     }
+ 
+-    // No need to compare the non-overlapping range since null pointers match anything.
++    // Missing candidate fields are wildcards. Only a wildcard query covers one.
++    if (covers) {
++      for (auto i = commonSize; i < queryPointers.size(); ++i) {
++        if (!queryPointers[i].isNull()) return false;
++      }
++    }
+   }
+ 
+   return true;
+ }
+ 
+-bool matchPowerboxQuery(capnp::AnyList::Reader query, capnp::AnyList::Reader candidate) {
++bool matchPowerboxQuery(capnp::AnyList::Reader query, capnp::AnyList::Reader candidate, bool covers) {
+   auto elementSize = query.getElementSize();
+   if (candidate.getElementSize() != elementSize) return false;
+ 
+@@ -2777,7 +2782,7 @@
+ 
+       if (queryPtrs.size() != candidatePtrs.size()) return false;
+       for (auto i: kj::indices(queryPtrs)) {
+-        if (!matchPowerboxQuery(queryPtrs[i], candidatePtrs[i])) return false;
++        if (!matchPowerboxQuery(queryPtrs[i], candidatePtrs[i], covers)) return false;
+       }
+       return true;
+     }
+@@ -2791,7 +2796,7 @@
+       for (auto queryElement: query.as<capnp::List<capnp::AnyStruct>>()) {
+         bool matched = false;
+         for (auto candidateElement: candidateStructs) {
+-          if (matchPowerboxQuery(queryElement, candidateElement)) {
++          if (matchPowerboxQuery(queryElement, candidateElement, covers)) {
+             matched = true;
+             break;
+           }
+@@ -2803,14 +2808,14 @@
+   }
+ }
+ 
+-bool matchPowerboxQuery(capnp::AnyPointer::Reader query, capnp::AnyPointer::Reader candidate) {
++bool matchPowerboxQuery(capnp::AnyPointer::Reader query, capnp::AnyPointer::Reader candidate, bool covers) {
+   auto queryType = query.getPointerType();
+   auto candidateType = candidate.getPointerType();
+ 
+   if (queryType != candidateType) {
+     // Different types -> no match, unless one is null, which is a wildcard.
+     return queryType == capnp::PointerType::NULL_ ||
+-           candidateType == capnp::PointerType::NULL_;
++           (!covers && candidateType == capnp::PointerType::NULL_);
+   }
+ 
+   switch (queryType) {
+@@ -2818,10 +2823,10 @@
+       return true;
+     case capnp::PointerType::STRUCT:
+       return matchPowerboxQuery(query.getAs<capnp::AnyStruct>(),
+-                                candidate.getAs<capnp::AnyStruct>());
++                                candidate.getAs<capnp::AnyStruct>(), covers);
+     case capnp::PointerType::LIST:
+       return matchPowerboxQuery(query.getAs<capnp::AnyList>(),
+-                                candidate.getAs<capnp::AnyList>());
++                                candidate.getAs<capnp::AnyList>(), covers);
+     case capnp::PointerType::CAPABILITY:
+       // TODO(someday): Support matching capabilities?
+       return false;
+@@ -2852,7 +2857,7 @@
+     auto queryRoot = queryReader.getRoot<capnp::AnyPointer>();
+     auto candidateRoot = candidateReader.getRoot<capnp::AnyPointer>();
+ 
+-    bool result = matchPowerboxQuery(queryRoot, candidateRoot);
++    bool result = matchPowerboxQuery(queryRoot, candidateRoot, args[2]->IsTrue());
+ 
+     return v8::Boolean::New(args.GetIsolate(), result);
+   });
