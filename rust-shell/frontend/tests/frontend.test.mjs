@@ -8,7 +8,7 @@ const bundle = await build({ configFile: false, logLevel: 'silent', build: {
   lib: { entry: fileURLToPath(new URL('./unit-entry.ts', import.meta.url)), formats: ['es'] },
 } });
 const code = bundle[0].output.find(item => item.type === 'chunk').code;
-const { InstallationView, ViewOffers, openStandaloneOffer, readTabs, saveTabs, authorizePopup, providerRequest, authorizationUrl, ListCache, watchGrains, PowerboxRequests, ShellConnection, notificationDestination, runOperation, OperationTimeout, AppService, GrainService, GrainWorkspace, NavigationController,
+const { AccountService, InstallationView, ViewOffers, openStandaloneOffer, readTabs, saveTabs, authorizePopup, providerRequest, authorizationUrl, ListCache, watchGrains, PowerboxRequests, ShellConnection, notificationDestination, runOperation, OperationTimeout, AppService, GrainService, GrainWorkspace, NavigationController,
   isPlainNavigation, templateRequest, powerboxRequest, shareData, GrainTitleSubscriptions,
   tokenOptions, ProfilePronoun, FailureCode, TemplateOffers, clearStoredTemplateOffers, sharingRequest, sharingUrl, ShellService, ProfileService, initialShellState } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const valueResult = value => ({result:{_isValue:true,_isFailure:false,value}});
@@ -677,6 +677,47 @@ test('authorization cancellation closes the popup and uses an independent cleanu
   await assert.rejects(pending);
   assert.deepEqual(cancellations, [{key:'attempt',aborted:false}]);
   polling.resolve(null);
+});
+
+test('callback closure during a pending reply gets a final poll', async t => {
+  browserGlobals(t);
+  const popup = {closed:false, location:{}, close(){ this.closed = true; }};
+  window.open = () => popup;
+  let polls = 0;
+  let cancels = 0;
+  const result = await authorizePopup(async () => ({request:'attempt',url:'https://github.com/login/oauth/authorize'}),
+    async () => { if (++polls === 1) { popup.close(); return null; } return 'linked'; },
+    async () => ++cancels, new AbortController().signal, 'github');
+  assert.equal(result,'linked');
+  assert.equal(polls,2);
+  assert.equal(cancels,0);
+});
+
+test('provider link polling overlaps a primary email edit and reconciles both results', async () => {
+  const signal = new AbortController().signal;
+  const edit = deferred();
+  const current = {emails:[{email:'changed', primary:true, verified:true}], credentials:[{id:'new'}]};
+  let completed = false;
+  let reads = 0;
+  let state;
+  const account = new AccountService({signal, run: promise => promise, account:{
+    pollOAuth: () => ({promise:async () => valueResult(completed
+      ? {_isCompleted:true,completed:{...current,emails:[]}} : {_isPending:true})}),
+    setPrimaryEmail: () => ({promise: () => edit.promise}),
+    read: () => ({promise:async () => { ++reads; return valueResult(current); }}),
+  }}, value => { state = value; });
+  const saving = account.call('primary',{email:'changed'});
+  assert.equal(await account.pollLink('google','attempt',signal), null);
+  assert.equal(reads,0);
+  assert.equal(state.pending,true);
+  completed = true;
+  assert.equal(await account.pollLink('google','attempt',signal), true);
+  edit.resolve(valueResult({...current,credentials:[]}));
+  await saving;
+  assert.equal(state.pending,false);
+  assert.equal(state.value.credentials[0].id,'new');
+  assert.equal(state.value.emails[0].primary,true);
+  assert.equal(reads,1);
 });
 
 test('authorization disposes a start result arriving after cancellation', async t => {

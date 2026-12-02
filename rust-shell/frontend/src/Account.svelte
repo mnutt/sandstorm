@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { presentation } from './lib/shell-configuration';
   import PolicyLinks from './components/configuration/PolicyLinks.svelte';
   import AccountCredentials from './AccountCredentials.svelte';
@@ -10,6 +11,24 @@
   import { rememberRoute } from './lib/router';
   import type { ShellService, ShellState } from './lib/shell';
   let { model, service, link }: { model: ShellState; service: ShellService; link:(event:MouseEvent,path:string)=>void } = $props();
+  let verification = $state<URLSearchParams | null>(null);
+  let waitingForSignIn = false;
+  let expiry: ReturnType<typeof setTimeout>;
+  function readVerification() {
+    const link = new URLSearchParams(location.hash.slice(1));
+    if (!link.has('code') || !link.has('email')) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    verification = link;
+    waitingForSignIn = false;
+    clearTimeout(expiry);
+    expiry = setTimeout(() => { verification = null; }, 5 * 60 * 1000);
+  }
+  onMount(() => { readVerification(); return () => clearTimeout(expiry); });
+  function checkAccount() {
+    waitingForSignIn = false;
+    if (verification && (model.status === 'signed-out' ||
+      (model.status === 'ready' && model.accountKey !== verification.get('account')))) service.reconnect();
+  }
   let name = $state('');
   let handle = $state('');
   let pronoun = $state('neutral');
@@ -48,10 +67,18 @@
   }
 </script>
 
+<svelte:window onhashchange={readVerification} onfocus={() => { if (waitingForSignIn) checkAccount(); }} />
 <Panel aria-labelledby="account-title">
   <h2 id="account-title">Account</h2>
+  {#if verification && (model.status === 'signed-out' || (model.status === 'ready' && verification.get('account') !== model.accountKey))}
+    {#if model.status === 'ready'}<p role="alert">This verification link belongs to another account.</p>{/if}
+    <p><a href="/login" target="_blank" rel="noopener" onclick={() => waitingForSignIn = true}>Sign in to the account that requested verification</a> in a new tab, then return here.</p>
+    <Button variant="secondary" onclick={checkAccount}>Check sign-in</Button>
+  {/if}
   {#if model.status === 'signed-out'}
-    <p><a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a> to edit your profile.</p>
+    {#if !verification}
+      <p><a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a> to edit your profile.</p>
+    {/if}
   {:else if model.fixture}
     <p>Profile settings require an installed Sandstorm account.</p>
   {:else if model.status !== 'ready'}
@@ -82,8 +109,11 @@
         <Button type="submit" disabled={!canSave}>{profile.saving ? 'Saving profile…' : 'Save profile'}</Button>
       </form>
       {#if model.accountSettings.value?.canInvite}<p><a href="/admin" onclick={e=>link(e,'/admin')}>Administration</a> · <a href="/admin/users" onclick={event => link(event, '/admin/users')}>Manage users</a> · <a href="/admin/users/invite" onclick={event => link(event, '/admin/users/invite')}>Invite users</a></p>{/if}
-      {#key model.accountKey}<AccountCredentials accountKey={model.accountKey} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
+    {:else if profile.error}
+      <Button variant="secondary" disabled={profile.loading} onclick={() => service.loadProfile()}>Reload profile</Button>
     {/if}
+    {#key model.accountKey}<AccountCredentials verification={verification?.get('account') === model.accountKey ? verification : null}
+      clearVerification={() => verification = null} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
   {/if}
   {#if profile.error}<p class="error" role="alert">{profile.error}</p>{/if}
   {#if profile.notice}<p role="status">{profile.notice}</p>{/if}

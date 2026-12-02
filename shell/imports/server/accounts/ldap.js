@@ -1,155 +1,51 @@
-import { AndFilter, Client, EqualityFilter, FilterParser } from "ldapts";
+import { directoryIdentity, lookupDirectory } from "./ldap/directory.mjs";
 
-import { Meteor } from "meteor/meteor";
+import { EJSON } from "meteor/ejson";
 import { MongoInternals } from "meteor/mongo";
 import { SandstormDb } from "/imports/sandstorm-db/db";
-import { omit } from "/imports/shared/collection-utils";
 
-// At a minimum, set up LDAP_DEFAULTS.url and .dn according to
-// your needs. url should appear as 'ldap://your.url.here'
-// dn should appear in normal ldap format of comma separated attribute=value
-// e.g. 'uid=someuser,cn=users,dc=somevalue'
-const LDAP_DEFAULTS = {
-  url: false,
-  port: "389",
-  dn: false,
-  searchDN: false,
-  searchCredentials: false,
-  createNewUser: true,
-  defaultDomain: false,
-  searchResultsProfileMap: false,
-  base: null,
-  search: "(objectclass=*)",
-  ldapsCertificate: false,
-};
+const directoryKeys = ["ldap", "ldapUrl", "ldapNamespace", "ldapBase", "ldapSearchUsername",
+  "ldapFilter", "ldapSearchBindDn", "ldapSearchBindPassword", "ldapCaCert", "ldapNameField",
+  "ldapEmailField", "quotaLdapAttribute", "quotaLdapEnabled", "quotaEnabled"];
 
-/**
- @class LDAP
- @constructor
- */
-function LDAP() {
-  // Set options
-  this.options = { ...LDAP_DEFAULTS };
+export async function readDirectory(db, session) {
+  const rows = await db.collections.settings.rawCollection().find({ _id: { $in: directoryKeys } },
+      { session, projection: { value: 1, ldapConfigGeneration: 1 } }).toArray();
+  const values = Object.fromEntries(rows.filter(row => "value" in row).map(row => [row._id, row.value]));
+  values.generation = rows.find(row => row._id === "ldap")?.ldapConfigGeneration || 0;
+  return values;
 }
 
-/**
- * Attempt to bind (authenticate) ldap
- * and perform a dn search if specified
- *
- * @method ldapCheck
- *
- * @param {Object} options  Object with username, ldapPass and overrides for LDAP_DEFAULTS object.
- * Additionally the searchBeforeBind parameter can be specified, which is used to search for the DN
- * if not provided.
- */
-LDAP.prototype.ldapCheck = async function (db, options) {
+export async function writeDirectorySetting(db, key, value) {
+  if (!directoryKeys.includes(key)) return false;
+  await writeDirectorySettings(db, { [key]: value });
+  return true;
+}
 
-  let _this = this;
-
-  options = options || {};
-
-  let hasOwnProperty = Object.prototype.hasOwnProperty;
-  hasOwnProperty = hasOwnProperty.call.bind(hasOwnProperty);
-
-  if ((hasOwnProperty(options, "username") && hasOwnProperty(options, "ldapPass")) ||
-      hasOwnProperty(options, "searchUsername")) {
-    const [ldapBase, ldapUrl, ldapSearchUsername, ldapFilter, ldapSearchBindDn, ldapSearchBindPassword,
-      ldapCaCert] = await Promise.all([
-      db.getLdapBase(),
-      db.getLdapUrl(),
-      db.getLdapSearchUsername(),
-      db.getLdapFilter(),
-      db.getLdapSearchBindDn(),
-      db.getLdapSearchBindPassword(),
-      db.getLdapCaCert(),
-    ]);
-
-    _this.options.base = ldapBase;
-    _this.options.url = ldapUrl;
-    _this.options.searchBeforeBind = {};
-    _this.options.searchBeforeBind[options.searchUsernameField || ldapSearchUsername] = options.searchUsername ||
-      options.username;
-    _this.options.filter = ldapFilter || "(objectclass=*)";
-    _this.options.searchBindDn = ldapSearchBindDn;
-    _this.options.searchBindPassword = ldapSearchBindPassword;
-
-    const tlsOptions = {};
-    if (ldapCaCert) {
-      tlsOptions.ca = ldapCaCert;
+export async function writeDirectorySettings(db, fields) {
+  const settings = db.collections.settings.rawCollection();
+  const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+  await client.withSession(session => session.withTransaction(async () => {
+    const updates = { ...fields };
+    if (("ldapUrl" in updates || "ldapBase" in updates) && !updates.ldapNamespace) {
+      const previous = await readDirectory(db, session);
+      const source = previous.ldapUrl ? previous : updates;
+      if (source.ldapUrl) updates.ldapNamespace = directoryIdentity(source, "").namespace;
     }
-
-    const client = new Client({
-      url: ldapUrl,
-      ...(ldapUrl.startsWith("ldaps://") ? { tlsOptions } : {}),
-    });
-
-    let username = options.username;
-    let domain = _this.options.defaultDomain;
-
-    if (!hasOwnProperty(options, "searchUsername")) {
-      // Slide @xyz.whatever from username if it was passed in
-      // and replace it with the domain specified in defaults
-      let emailSliceIndex = options.username.indexOf("@");
-
-      // If user appended email domain, strip it out
-      // And use the defaults.defaultDomain if set
-      if (emailSliceIndex !== -1) {
-        username = options.username.substring(0, emailSliceIndex);
-        domain = domain || options.username.substring((emailSliceIndex + 1), options.username.length);
-      } else {
-        username = options.username;
-      }
+    for (const [key, value] of Object.entries(updates)) {
+      const update = { $set: { value } };
+      if (key === "ldap" && value) update.$unset = { automaticallyReset: 1 };
+      await settings.updateOne({ _id: key }, update, { upsert: true, session });
     }
+    await settings.updateOne({ _id: "ldap" }, { $inc: { ldapConfigGeneration: 1 } }, { upsert: true, session });
+  }));
+}
 
-    const retObject = {
-      username: username,
-      email: domain ? username + "@" + domain : false,
-      emptySearch: true,
-      searchResults: {},
-    };
+function LDAP() {}
 
-    try {
-      if (_this.options.searchBindDn) {
-        await client.bind(_this.options.searchBindDn, _this.options.searchBindPassword);
-      }
-
-      const filters = [FilterParser.parseString(_this.options.filter)];
-      Object.entries(_this.options.searchBeforeBind).forEach(([searchKey, value]) => {
-        filters.push(new EqualityFilter({ attribute: searchKey, value }));
-      });
-
-      const { searchEntries } = await client.search(_this.options.base, {
-        scope: "sub",
-        sizeLimit: 1,
-        filter: new AndFilter({ filters }),
-      });
-      const entry = searchEntries[0];
-      if (!entry) return retObject;
-
-      retObject.dn = entry.dn;
-      retObject.username = entry.dn;
-      retObject.emptySearch = false;
-      retObject.searchResults = omit(entry, "dn", "userPassword");
-
-      if (!hasOwnProperty(options, "searchUsername")) {
-        try {
-          await client.bind(entry.dn, options.ldapPass);
-        } catch (err) {
-          return { error: new Meteor.Error(err.code, err.message) };
-        }
-      }
-
-      return retObject;
-    } catch (err) {
-      return { error: err };
-    } finally {
-      await client.unbind().catch(() => {});
-    }
-
-  } else {
-    throw new Meteor.Error(403, "Missing LDAP Auth Parameter");
-  }
-
+LDAP.prototype.ldapCheck = async function (db, options, config) {
+  config = config || await readDirectory(db);
+  return lookupDirectory(options, config);
 };
 
 LDAP.prototype.updateUserQuota = async function (db, user) {
@@ -159,8 +55,8 @@ LDAP.prototype.updateUserQuota = async function (db, user) {
     compute: Infinity,
   };
 
-  const setting = await db.collections.settings.findOneAsync({ _id: "quotaLdapAttribute" });
-  if (!setting || !setting.value) return fallback;
+  const directory = await readDirectory(db);
+  if (!directory.quotaLdapAttribute) return fallback;
 
   const verifiedPrimary = () => db.getPrimaryEmail(user._id, { verifiedOnly: true });
   const email = await verifiedPrimary();
@@ -168,7 +64,7 @@ LDAP.prototype.updateUserQuota = async function (db, user) {
 
   let ldapUser;
   try {
-    ldapUser = await this.ldapCheck(db, { searchUsername: email, searchUsernameField: "mail", });
+    ldapUser = await this.ldapCheck(db, { searchUsername: email, searchUsernameField: "mail" }, directory);
   } catch (err) {
     console.error("Error looking up quota from LDAP:", err);
     return fallback;
@@ -176,7 +72,9 @@ LDAP.prototype.updateUserQuota = async function (db, user) {
 
   if (!ldapUser || ldapUser.error || !ldapUser.searchResults) return fallback;
 
-  const newStorageQuota = +ldapUser.searchResults[setting.value];
+  const quota = ldapUser.searchResults[directory.quotaLdapAttribute];
+  if (typeof quota !== "string" || !quota.trim()) return fallback;
+  const newStorageQuota = Number(quota);
   if (Number.isNaN(newStorageQuota)) return fallback;
 
   // Publish against the same account and credentials that establish the primary address.
@@ -184,13 +82,23 @@ LDAP.prototype.updateUserQuota = async function (db, user) {
   const users = db.collections.users.rawCollection();
   const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
   return client.withSession(session => session.withTransaction(async () => {
-    const account = await users.findOne({ _id: user._id }, { session });
+    const account = await users.findOne({ _id: user._id }, { session, projection: {
+      primaryEmail: 1, loginCredentials: 1, nonloginCredentials: 1, cachedStorageQuota: 1,
+    } });
     if (!account) return fallback;
+    await db.collections.settings.rawCollection().updateOne({ _id: "ldap" },
+        { $inc: { rustShellRevision: 1 } }, { upsert: true, session });
+    if (!EJSON.equals(directory, await readDirectory(db, session))) {
+      return { ...fallback, storage: account.cachedStorageQuota || 0 };
+    }
     const ids = SandstormDb.getUserCredentialIds(account);
     const selector = { _id: { $in: ids }, loginCredentials: { $exists: false }, type: { $ne: "account" } };
-    const credentials = await users.find(selector, { session }).toArray();
-    const field = await db.collections.settings.rawCollection().findOne({ _id: "ldapEmailField" }, { session });
-    const addresses = SandstormDb.getUserEmailsFromCredentials(account, credentials, field ? field.value : "mail");
+    const credentials = await users.find(selector, { session, projection: {
+      unverifiedEmail: 1, "services.google.email": 1, "services.google.verified_email": 1,
+      "services.oidc.email": 1, "services.oidc.email_verified": 1, "services.email.email": 1,
+      "services.github.emails": 1, "services.ldap.rawAttrs": 1, "services.saml.email": 1,
+    } }).toArray();
+    const addresses = SandstormDb.getUserEmailsFromCredentials(account, credentials, directory.ldapEmailField || "mail");
     if (!addresses.some(row => row.primary && row.verified && row.email === email)) {
       return { ...fallback, storage: account.cachedStorageQuota || 0 };
     }

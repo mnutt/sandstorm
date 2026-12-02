@@ -251,6 +251,8 @@ pub struct InstallationState {
 #[serde(rename_all = "camelCase")]
 pub struct AccountSettings {
     #[serde(default)]
+    pub ldap_enabled: bool,
+    #[serde(default)]
     pub can_invite: bool,
     pub email_enabled: bool,
     pub github_enabled: bool,

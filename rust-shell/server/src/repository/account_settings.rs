@@ -134,6 +134,7 @@ impl Repository {
             google_enabled: options.google,
             oidc_enabled: options.oidc,
             saml_enabled: options.saml,
+            ldap_enabled: options.ldap,
             ..Default::default()
         };
         let login = credential_ids(user, "loginCredentials");

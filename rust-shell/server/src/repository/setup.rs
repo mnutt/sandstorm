@@ -230,6 +230,7 @@ impl Repository {
                 .map_err(storage_error("setup.oauth"))?;
         }
         settings.insert(name, true);
+        self.ldap_settings_edited(&mut tx, &settings).await?;
         for (key, value) in settings {
             self.db
                 .collection::<Document>("settings")

@@ -9,7 +9,7 @@ module.exports = {
     const directory=process.env.SANDSTORM_DIR;
     const keys=await prepareRecovery(directory);
     await browser.loginDevAccount('Alice',true);
-    if (process.env.RUST_RECOVERY_CASE !== 'collections-click') await browser.uploadTestApp().frame(null);
+    if (!['collections-click', 'login-providers'].includes(process.env.RUST_RECOVERY_CASE)) await browser.uploadTestApp().frame(null);
     await browser.timeouts('script',30000);
     let setup;
     await browser.executeAsync(async function(keys,done) {

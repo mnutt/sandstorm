@@ -21,6 +21,7 @@ const KINDS: [Kind; 7] = [
     Kind::Smtp,
 ];
 const LDAP: &[&str] = &[
+    "ldapNamespace",
     "ldapUrl",
     "ldapBase",
     "ldapSearchUsername",
@@ -109,7 +110,11 @@ impl Stored {
                         "samlEntityId" => host,
                         _ => "",
                     };
-                    fields.insert(key, self.settings.get_str(key).unwrap_or(default));
+                    if key == "ldapNamespace" && !text(&self.settings, "ldapUrl").is_empty() {
+                        fields.insert(key, super::ldap::directory_namespace(&self.settings));
+                    } else {
+                        fields.insert(key, self.settings.get_str(key).unwrap_or(default));
+                    }
                 }
             }
             Kind::Smtp => {
@@ -251,11 +256,14 @@ impl Repository {
     pub(crate) async fn disable_identity(&self, token: &str, kind: Kind) -> Result<(), Error> {
         let mut write = self.begin_admin_write(token).await?;
         let tx = write.parts().0;
-        let update = if kind == Kind::Smtp {
+        let mut update = if kind == Kind::Smtp {
             doc! {"$set":{"value.hostname":""}}
         } else {
             doc! {"$set":{"value":false}}
         };
+        if kind == Kind::Ldap {
+            update.insert("$inc", doc! {"ldapConfigGeneration":1});
+        }
         let outcome = self
             .db
             .collection::<Document>("settings")
@@ -316,6 +324,7 @@ impl Repository {
         let outcome = async {
             let stored = self.identity_documents(tx).await?;
             let (settings, service) = stored.changes(&edit, metadata)?;
+            self.ldap_settings_edited(tx, &settings).await?;
             if let Some(row) = service {
                 self.db
                     .collection::<Document>(SERVICES)
@@ -417,6 +426,17 @@ impl Stored {
                     ca: field("ldapCaCert"),
                 }
                 .configuration()?;
+                let namespace = match text(&edit.fields, "ldapNamespace") {
+                    "" if !text(&self.settings, "ldapUrl").is_empty() => {
+                        super::ldap::directory_namespace(&self.settings)
+                    }
+                    "" => super::ldap::directory_namespace(&values),
+                    explicit => explicit.to_owned(),
+                };
+                if namespace.len() > 256 || namespace.chars().any(char::is_control) {
+                    return Err(Error::Invalid("Invalid LDAP identity namespace."));
+                }
+                values.insert("ldapNamespace", namespace);
                 for key in ["ldapNameField", "ldapEmailField"] {
                     let value = text(&edit.fields, key);
                     if value.is_empty()

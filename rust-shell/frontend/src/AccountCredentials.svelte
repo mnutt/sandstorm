@@ -1,31 +1,26 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
-  import { authorizePopup, providerRequest, signInProviders, type SignInProviderName } from './lib/oauth';
+  import { onDestroy } from 'svelte';
+  import { authorizePopup, signInProviders, type SignInProviderName } from './lib/oauth';
   import type { AccountService, AccountState } from './lib/account';
   import { applicationErrorMessage } from './lib/results';
   import Avatar from './components/ui/Avatar.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
-  let {state: model, settings, ready, accountKey}: {state:AccountState; settings:AccountService; ready:boolean; accountKey:string | null} = $props();
+  let {state: model, settings, ready, verification, clearVerification}: {
+    state:AccountState; settings:AccountService; ready:boolean; verification:URLSearchParams | null; clearVerification:()=>void;
+  } = $props();
   let email = $state('');
   let code = $state('');
   let allowLogin = $state(true);
   let verifying = $state(false);
   let removing = $state('');
-  let linkError = $state('');
-  function consumeVerificationLink() {
-    const link = new URLSearchParams(location.hash.slice(1));
-    if (!link.has('code') || !link.has('email')) return;
-    history.replaceState(history.state, '', location.pathname + location.search);
-    linkError = ''; code = ''; verifying = false;
-    if (link.get('account') !== accountKey) {
-      linkError = 'This verification link belongs to another account. Sign in to that account and open the link again.';
-      return;
+  $effect(() => {
+    if (verification) {
+      email = verification.get('email') || ''; code = verification.get('code') || '';
+      allowLogin = verification.get('allowLogin') === 'true'; verifying = true;
+      return () => { email = ''; code = ''; verifying = false; };
     }
-    email = link.get('email') || ''; code = link.get('code') || '';
-    allowLogin = link.get('allowLogin') === 'true'; verifying = true;
-  }
-  onMount(consumeVerificationLink);
+  });
   const loginCount = $derived(model.value?.credentials.filter(item => item.login).length || 0);
   $effect(() => { if (ready) void settings.call(); });
   const lifetime = new AbortController();
@@ -54,24 +49,22 @@
   async function oauth(provider:SignInProviderName) {
     if (oauthPending) return;
     oauthPending=provider; oauthError='';
-    const call = (stage:'Start' | 'Finish' | 'Cancel', signal:AbortSignal, request?:string) => {
-      const {operation,data} = providerRequest(provider,stage,request);
-      return settings.call(operation,data,signal);
-    };
     try {
-      await authorizePopup(async signal => {
-        const result = await call('Start',signal);
-        if (!result) throw new Error('Could not start authorization.');
-        const oauth = result.authorization;
-        if (!oauth?.url) throw new Error('No authorization URL returned.');
-        return {request:oauth.request,url:oauth.url};
-      }, async (request,signal) => {
-        const result = await call('Finish',signal,request);
-        if (!result) throw new Error('Could not finish authorization.');
-        return result.authorization?.pending ? null : true;
-      }, (request,signal) => call('Cancel',signal,request), lifetime.signal, provider);
-    } catch (failure) { if (!lifetime.signal.aborted) oauthError=String(failure); }
+      await authorizePopup(() => settings.beginLink(provider),
+        (request,signal) => settings.pollLink(provider,request,signal),
+        (request,signal) => settings.cancelLink(provider,request,signal), lifetime.signal, provider);
+    } catch (failure) {
+      if (!lifetime.signal.aborted) oauthError = failure instanceof Error ? failure.message : String(failure);
+    }
     finally { if (!lifetime.signal.aborted) oauthPending=null; }
+  }
+  let username = $state('');
+  let password = $state('');
+  async function linkDirectory(event: SubmitEvent) {
+    event.preventDefault();
+    const submitted = password;
+    password = '';
+    if (await settings.call('linkLdap',{username,password:submitted})) username = '';
   }
   async function send(event: SubmitEvent) {
     event.preventDefault();
@@ -80,11 +73,10 @@
   async function verify(event: SubmitEvent) {
     event.preventDefault();
     const submittedCode = code; code = '';
-    if (await settings.call('verifyEmail', {email, code:submittedCode, allowLogin})) { verifying = false; email = ''; }
+    if (await settings.call('verifyEmail', {email, code:submittedCode, allowLogin})) { clearVerification(); verifying = false; email = ''; }
   }
 </script>
 
-<svelte:window onhashchange={consumeVerificationLink} />
 
 <section aria-labelledby="login-methods-title">
   <h3 id="login-methods-title">Login methods</h3>
@@ -109,11 +101,20 @@
     {#each signInProviders as provider}
       {#if model.value[provider.key + 'Enabled' as 'githubEnabled' | 'googleEnabled' | 'oidcEnabled' | 'samlEnabled']}<Button variant="secondary" disabled={model.pending || !!oauthPending} onclick={() => oauth(provider.key)}>Link {provider.label} account</Button>{/if}
     {/each}
+    {#if model.value.ldapEnabled}
+      <form onsubmit={linkDirectory}>
+        <h3>Link a directory account</h3>
+        <label for="link-directory-name">Directory username</label>
+        <TextInput id="link-directory-name" bind:value={username} autocomplete="username" required disabled={model.pending} />
+        <label for="link-directory-password">Directory password</label>
+        <TextInput id="link-directory-password" type="password" bind:value={password} autocomplete="current-password" required disabled={model.pending} />
+        <Button type="submit" disabled={model.pending || !username.trim() || !password}>Link directory account</Button>
+      </form>
+    {/if}
     {#if oauthPending}<p role="status">Waiting for {signInProviders.find(provider => provider.key === oauthPending)?.label} authorization…</p>{/if}
     {#if oauthError}<p role="alert">{oauthError}</p>{/if}
     <p class="hint">Keep at least one login method so you can sign in again.</p>
     <h3>Email addresses</h3>
-    {#if linkError}<p role="alert">{linkError}</p>{/if}
     <ul>
       {#each model.value.emails as item (item.email)}
         <li><span class="identity"><span>{item.email}</span><small>{item.verified ? 'Verified' : 'Unverified'}</small></span>
@@ -126,8 +127,8 @@
         <form onsubmit={verify}>
           <label for="verification-code">Verification code for {email}</label>
           <TextInput id="verification-code" bind:value={code} autocomplete="one-time-code" required disabled={model.pending} />
-          <label><input type="checkbox" bind:checked={allowLogin} disabled={model.pending} /> Allow login</label>
-          <div class="actions"><Button type="submit" disabled={model.pending || !code.trim()}>Verify email</Button><Button variant="secondary" disabled={model.pending} onclick={() => { verifying = false; code = ''; }}>Cancel</Button></div>
+          <p>{allowLogin ? 'This email can be used to sign in.' : 'This email will be linked without allowing sign-in.'}</p>
+          <div class="actions"><Button type="submit" disabled={model.pending || !code.trim()}>Verify email</Button><Button variant="secondary" disabled={model.pending} onclick={() => { clearVerification(); verifying = false; code = ''; }}>Cancel</Button></div>
         </form>
       {:else}
         <form onsubmit={send}>

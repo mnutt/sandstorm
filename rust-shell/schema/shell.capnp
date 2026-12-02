@@ -272,6 +272,7 @@ struct AccountState {
   oidcEnabled @6 :Bool;
   samlEnabled @7 :Bool;
   canInvite @8 :Bool;
+  ldapEnabled @9 :Bool;
 }
 enum DirectAccess { none @0; member @1; administrator @2; }
 enum AccountStateChange { activate @0; suspend @1; scheduleDeletion @2; }
@@ -398,6 +399,7 @@ interface AdminIdentity {
     clientId @1 :Text;
     serverUrl @2 :Text;
     clientAuthMethod @3 :Text;
+    ldapNamespace @20 :Text;
     ldapUrl @4 :Text;
     ldapBase @5 :Text;
     ldapSearchUsername @6 :Text;
@@ -516,7 +518,17 @@ interface AdminResources {
   revoke @4 (id :Text) -> (result :Result(Empty));
 }
 
+struct LinkProgress {
+  union {
+    pending @0 :Void;
+    completed @1 :AccountState;
+  }
+}
+
 interface Account {
+  linkLdap @28 (username :Text, password :Text) -> (result :Result(AccountState));
+  pollOAuth @29 (provider :OAuthProvider, request :Text) -> (result :Result(LinkProgress));
+  pollSaml @30 (request :Text) -> (result :Result(LinkProgress));
   logoutOtherSessions @27 () -> (result :Result(Empty));
   changeUserState @21 (id :Text, expected :AccountStateChange, change :AccountStateChange) -> (result :Result(ManagedUser));
   adminConfiguration @22 () -> (service :AdminConfiguration);

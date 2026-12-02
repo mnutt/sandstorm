@@ -353,7 +353,8 @@ impl Repository {
         {
             return Err(Error::Invalid("Email login is disabled."));
         }
-        self.consume_email_code(tx,email,code,super::email_delivery::EmailPurpose::Login).await
+        self.consume_email_code(tx, email, code, super::email_delivery::EmailPurpose::Login)
+            .await
     }
 
     async fn dev_login_credential(

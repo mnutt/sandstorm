@@ -18,6 +18,7 @@ use mongodb::{
 };
 #[derive(Clone, Copy)]
 pub enum ProviderIdentity<'a> {
+    Ldap(&'a super::ldap::Identity),
     OAuth(&'a Verified),
     Saml(&'a super::saml_flow::ConfirmedSaml),
 }
@@ -290,6 +291,7 @@ impl Repository {
         let (tx, account) = write.parts();
         let result = async {
             let credential = match identity {
+                ProviderIdentity::Ldap(identity) => self.ldap_credential(tx, identity).await?,
                 ProviderIdentity::OAuth(identity) => self.oauth_credential(tx, identity).await?,
                 ProviderIdentity::Saml(identity) => self.saml_credential(tx, identity).await?,
             };

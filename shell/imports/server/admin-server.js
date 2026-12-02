@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { writeDirectorySetting, writeDirectorySettings } from "/imports/server/accounts/ldap";
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import { omit, difference } from "/imports/shared/collection-utils";
@@ -98,11 +99,27 @@ Meteor.methods({
       }
     }
 
-    await globalDb.collections.settings.upsertAsync({ _id: serviceName }, { $set: { value: value } });
+    if (!await writeDirectorySetting(globalDb, serviceName, value)) {
+      await globalDb.collections.settings.upsertAsync({ _id: serviceName }, { $set: { value: value } });
+    }
     if (value) {
       await globalDb.collections.settings.updateAsync(
           { _id: serviceName }, { $unset: { automaticallyReset: 1 } });
     }
+  },
+
+  async saveLdapConfiguration(token, fields) {
+    await checkAuthAsync(this.connection.sandstormDb, this.userId, token);
+    check(fields, { ldapNamespace: String, ldapUrl: String, ldapSearchBindDn: String,
+      ldapSearchBindPassword: String, ldapBase: String, ldapSearchUsername: String,
+      ldapNameField: String, ldapEmailField: String, ldapFilter: String, ldapCaCert: String });
+    if (!fields.ldapUrl.startsWith("ldaps://") || !fields.ldapSearchBindDn.trim() || !fields.ldapSearchBindPassword) {
+      throw new Meteor.Error(400, "LDAPS and search account credentials are required.");
+    }
+    if (Buffer.byteLength(fields.ldapNamespace) > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(fields.ldapNamespace)) {
+      throw new Meteor.Error(400, "Invalid LDAP identity namespace.");
+    }
+    await writeDirectorySettings(this.connection.sandstormDb, { ...fields, ldap: true });
   },
 
   setSmtpConfig: async function (token, config) {
@@ -124,7 +141,9 @@ Meteor.methods({
     check(name, String);
     check(value, Match.OneOf(null, String, Date, Boolean));
 
-    await globalDb.collections.settings.upsertAsync({ _id: name }, { $set: { value: value } });
+    if (!await writeDirectorySetting(globalDb, name, value)) {
+      await globalDb.collections.settings.upsertAsync({ _id: name }, { $set: { value: value } });
+    }
   },
 
   async saveOrganizationSettings(token, params) {

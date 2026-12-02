@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, chmod, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +79,7 @@ async function runWorkflow(name) {
     unread: true, ongoing: false, href: '', senderPictureUrl:fixtureAvatar, senderName: '<script>window.senderInjected = true</script>', timestamp: new Date().toISOString() }); changed(); };
   add('alice-real-id', 'alice', 'Alice notification');
   add('bob-real-id', 'bob', 'Bob notification');
+  let failProfileRead = false;
   let activeMainAccount = 'alice';
   let bridgeOffline = false;
   const sessionStore = memorySessionStore();
@@ -145,7 +147,10 @@ async function runWorkflow(name) {
       return {...installState};
     },
     uploadPicture: async (id,beforeWrite) => { await beforeWrite(); assert.equal(id,'alice'); return {uploadUrl:mainOrigin+'/picture-token'}; },
-    getProfile: async id => ({...profiles[id],version:profileVersion(id)}),
+    getProfile: async id => {
+      if (failProfileRead) throw Object.assign(new Error('Profile unavailable.'),{status:503});
+      return {...profiles[id],version:profileVersion(id)};
+    },
     updateProfile: async (id, profile, beforeWrite) => { await beforeWrite(); if (profile.handle === 'reserved_handle') throw Object.assign(new Error('That handle cannot be used.'), {status:400}); profiles[id] = {...profiles[id],...profile}; users[id].name = profile.name; changed(); },
     sessionStore,
     listApps: async (id, _page, appId) => { if(appId==='denied-test') throw Object.assign(new Error('App list denied.'),{status:403}); return {actions:[{key:id+'-action',title:'New document',appTitle:'Test app',appId:'test-app',grainCount:3,shortDescription:'A simple editor for notes and documents',iconSrc:'',lastUsed:'2026-01-01T00:00:00.000Z'}],limited:false}; },
@@ -421,6 +426,38 @@ async function runWorkflow(name) {
     const bad = await page.evaluate(async () => (await fetch('/auth/login', { method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `code=${'a'.repeat(64)}&state=${'b'.repeat(64)}` })).status);
     assert.equal(bad, 403);
+    const verificationPage = await context.newPage();
+    const accountKey = createHash('sha256').update('alice').digest('hex');
+    await verificationPage.goto(proxy.origin+'/account#'+new URLSearchParams({
+      email:'recovery@example.test',code:'123456',account:accountKey,allowLogin:'true',
+    }));
+    const signIn = verificationPage.getByRole('link',{name:'Sign in to the account that requested verification'});
+    await expect(signIn).toBeVisible();
+    assert.equal(new URL(verificationPage.url()).hash,'');
+    const [loginPage] = await Promise.all([context.waitForEvent('page'),signIn.click()]);
+    failProfileRead = true;
+    await loginPage.getByRole('button',{name:'Alice (admin)',exact:true}).click();
+    await loginPage.getByRole('heading',{name:/Alice notification/}).waitFor();
+    await verificationPage.bringToFront();
+    await verificationPage.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await expect(verificationPage.getByLabel('Verification code for recovery@example.test')).toHaveValue('123456');
+    await expect(verificationPage.getByRole('button',{name:'Log out all other sessions'})).toBeEnabled();
+    await expect(verificationPage.getByText('This email can be used to sign in.')).toBeVisible();
+    assert.ok(!accountCalls.includes('verifyEmail'));
+    const retryProfile = verificationPage.getByRole('button',{name:'Reload profile'});
+    await expect(retryProfile).toBeVisible();
+    failProfileRead = false;
+    await retryProfile.click();
+    await expect(verificationPage.getByLabel('Display name',{exact:true})).toHaveValue('Alice');
+    await verificationPage.getByRole('button',{name:'Verify email',exact:true}).click();
+    const recovered = verificationPage.getByRole('listitem').filter({hasText:'recovery@example.test'});
+    await recovered.getByRole('button',{name:'Remove',exact:true}).click();
+    await recovered.getByRole('button',{name:'Confirm removal'}).click();
+    await expect(recovered).toHaveCount(0);
+    await verificationPage.evaluate(()=>fetch('/auth/logout',{method:'POST'}));
+    await loginPage.close();
+    await verificationPage.close();
+
     const samlPage=await context.newPage();
     await samlPage.goto(proxy.origin+'/login');
     await samlPage.getByRole('button',{name:'Sign in with SAML',exact:true}).click();
