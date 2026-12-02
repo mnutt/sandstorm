@@ -294,6 +294,9 @@ async function withSsrfSafeFetch(db, url, init = {}, consume) {
           return await consume(response);
         }
 
+        if (init.redirect === "error") throw new Error("HTTP redirect disallowed");
+        if (init.redirect === "manual") return await consume(response);
+
         if (redirects === 5) {
           throw new Error("HTTP redirect limit exceeded");
         }
@@ -303,7 +306,7 @@ async function withSsrfSafeFetch(db, url, init = {}, consume) {
         await response.body.cancel();
         ({ url: currentUrl, method, headers, body } = redirected);
       } finally {
-        if (response && !response.bodyUsed) {
+        if (response?.body && !response.bodyUsed) {
           await response.body.cancel().catch(() => {});
         }
 

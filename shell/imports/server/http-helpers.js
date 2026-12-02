@@ -43,6 +43,7 @@ async function httpCallAsync(method, url, options = {}) {
     body,
     headers,
     method,
+    redirect: options.redirect,
     timeoutMs: options.timeout,
   };
   const binary = options.binary || options.npmRequestOptions?.encoding === null;
