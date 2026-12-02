@@ -152,40 +152,8 @@ impl Repository {
         page: Option<u32>,
         app_id: &str,
     ) -> Result<AppList, Error> {
-        let mut query = doc! {"userId":account};
-        if !app_id.is_empty() {
-            query.insert("appId", app_id);
-        }
-        let mount_query = if app_id.is_empty() {
-            doc! {}
-        } else {
-            doc! {"appId":app_id}
-        };
-        // Pick the same mount as the launch path. Keep the manifest index even when
-        // earlier actions require capability input and cannot create a grain here.
-        let mounted = vec![
-            doc! {"$match":mount_query},
-            doc! {"$project":{"appId":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
-            "manifest.actions.input.none":1,"manifest.actions.title":1,"manifest.appTitle":1,
-            "manifest.metadata.shortDescription.defaultText":1,"manifest.metadata.icons.appGrid":1}},
-            doc! {"$sort":{"appId":1,"_id":1}},
-            doc! {"$group":{"_id":"$appId","mount":{"$first":"$$ROOT"}}},
-            doc! {"$replaceWith":"$mount"},
-            doc! {"$unwind":{"path":"$manifest.actions","includeArrayIndex":"actionIndex"}},
-            doc! {"$match":{"manifest.actions.input.none":{"$exists":true}}},
-            doc! {"$project":{"appId":1,"actionIndex":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
-            "title":"$manifest.actions.title","appTitle":"$manifest.appTitle",
-            "manifest.metadata":1}},
-        ];
-        let mut pipeline = vec![
-            doc! {"$match":query},
-            doc! {"$lookup":{"from":"devpackages","localField":"appId","foreignField":"appId",
-            "pipeline":[{"$limit":1},{"$project":{"_id":1}}],"as":"mounted"}},
-            doc! {"$match":{"mounted.0":{"$exists":false}}},
-            doc! {"$project":{"appId":1,"packageId":1,"title":1,"appTitle":1}},
-            doc! {"$unionWith":{"coll":"devpackages","pipeline":mounted}},
-            doc! {"$sort":{"appId":1,"_id":1,"actionIndex":1}},
-        ];
+        let ids = [app_id];
+        let mut pipeline = app_actions_pipeline(account, (!app_id.is_empty()).then_some(&ids[..]));
         if let Some(page) = page {
             pipeline.extend([doc! {"$skip":i64::from(page)*100}, doc! {"$limit":101}]);
         }
@@ -196,11 +164,69 @@ impl Repository {
         } else {
             rows.len()
         }];
-        let app_ids: Vec<_> = actions
+        let ids: Vec<_> = actions.iter().map(|row| string(row, "appId")).collect();
+        let usage = self.app_usage(account, Some(&ids)).await?;
+        Ok(AppList {
+            actions: self.app_tiles(actions, &usage).await?,
+            limited,
+        })
+    }
+
+    pub(crate) async fn app_catalog(
+        &self,
+        token: &str,
+        page: u32,
+        search: &str,
+    ) -> Result<crate::read_model::AppCatalog, Error> {
+        let account = self.authorize(token).await?.account_id;
+        let mut pipeline = app_actions_pipeline(&account, None);
+        pipeline.push(doc! {"$group":{"_id":app_key(),"title":{"$first":"$appTitle.defaultText"}}});
+        let summaries = self.aggregate("userActions", pipeline).await?;
+        let ids: Vec<_> = summaries.iter().map(|row| string(row, "_id")).collect();
+        let usage = self.app_usage(&account, None).await?;
+        let ranked = crate::read_model::CatalogSelection::new(
+            summaries
+                .iter()
+                .zip(ids)
+                .map(|(row, id)| {
+                    let count = usage.get(&id).map_or(0, |u| u.0);
+                    (
+                        id,
+                        clipped(&string(row, "title"), 160, "Installed app"),
+                        count,
+                    )
+                })
+                .collect(),
+            page,
+            search,
+        );
+        let ids: Vec<_> = ranked
+            .page
             .iter()
-            .map(|a| string(a, "appId"))
-            .filter(|s| !s.is_empty())
+            .chain(&ranked.most_used)
+            .map(String::as_str)
             .collect();
+        let mut pipeline = app_actions_pipeline(&account, Some(&ids));
+        pipeline.extend([
+            doc! {"$group":{"_id":app_key(),"tile":{"$first":"$$ROOT"}}},
+            doc! {"$replaceWith":"$tile"},
+        ]);
+        let rows = self.aggregate("userActions", pipeline).await?;
+        let tiles = self
+            .app_tiles(&rows, &usage)
+            .await?
+            .into_iter()
+            .map(|tile| (tile.app_id.clone(), tile))
+            .collect();
+        self.authorize(token).await?;
+        Ok(ranked.populate(tiles))
+    }
+
+    async fn app_tiles(
+        &self,
+        actions: &[Document],
+        usage: &HashMap<String, (u32, String)>,
+    ) -> Result<Vec<AppAction>, Error> {
         let package_ids: Vec<_> = actions
             .iter()
             .map(|a| string(a, "packageId"))
@@ -209,32 +235,13 @@ impl Repository {
         let packages = self
             .aggregate(
                 "packages",
-                vec![doc! {"$match":{"_id":{"$in":package_ids}}}],
+                vec![doc! {"$match":{"_id":{"$in":package_ids}}}, doc!{"$project":{"appId":1,"manifest.metadata.icons.appGrid":1,"manifest.metadata.shortDescription.defaultText":1}}],
             )
             .await?;
         let packages: HashMap<_, _> = packages
             .into_iter()
             .map(|p| (string(&p, "_id"), p))
             .collect();
-        let mut usage=self.aggregate("grains",vec![doc!{"$match":{"userId":account,"appId":{"$in":&app_ids},"trashed":{"$exists":false},"suspended":{"$exists":false}}},
-doc!{"$group":{"_id":"$appId","lastUsed":{"$max":"$lastUsed"},"grainCount":{"$sum":1}}}]).await?;
-        usage.extend(self.aggregate("apiTokens",vec![doc!{"$match":{"owner.user.accountId":account,"owner.user.denormalizedGrainMetadata.appId":{"$in":&app_ids},"revoked":{"$ne":true},"trashed":{"$exists":false},"suspended":{"$exists":false}}},
-doc!{"$lookup":{"from":"grains","localField":"grainId","foreignField":"_id","as":"grain"}},
-doc!{"$unwind":"$grain"},
-doc!{"$match":{"grain.userId":{"$ne":account},"grain.trashed":{"$exists":false},"grain.suspended":{"$exists":false}}},
-doc!{"$group":{"_id":"$grainId","appId":{"$first":"$grain.appId"},"lastUsed":{"$max":"$lastUsed"}}},
-doc!{"$group":{"_id":"$appId","lastUsed":{"$max":"$lastUsed"},"grainCount":{"$sum":1}}}]).await?);
-        let mut counts: HashMap<String, i64> = HashMap::new();
-        let mut recent: HashMap<String, String> = HashMap::new();
-        for row in usage {
-            let app = string(&row, "_id");
-            *counts.entry(app.clone()).or_default() += millis(at(&row, "grainCount")).unwrap_or(0);
-            let used = date(at(&row, "lastUsed"));
-            let last = recent.entry(app).or_default();
-            if used > *last {
-                *last = used;
-            }
-        }
         let values = actions
             .iter()
             .map(|row| {
@@ -264,19 +271,99 @@ doc!{"$group":{"_id":"$appId","lastUsed":{"$max":"$lastUsed"},"grainCount":{"$su
                             )
                         })
                         .unwrap_or_default(),
-                    grain_count: counts
-                        .get(&app)
-                        .copied()
-                        .unwrap_or(0)
-                        .try_into()
-                        .unwrap_or(u32::MAX),
-                    last_used: recent.get(&app).cloned().unwrap_or_default(),
+                    grain_count: usage.get(&app).map_or(0, |u| u.0),
+                    last_used: usage.get(&app).map(|u| u.1.clone()).unwrap_or_default(),
                 }
             })
             .collect();
-        Ok(AppList {
-            actions: values,
-            limited,
-        })
+        Ok(values)
     }
+
+    async fn app_usage(
+        &self,
+        account: &str,
+        app_ids: Option<&[String]>,
+    ) -> Result<HashMap<String, (u32, String)>, Error> {
+        let mut owned =
+            doc! {"userId":account,"trashed":{"$exists":false},"suspended":{"$exists":false}};
+        let mut shared = doc! {"owner.user.accountId":account,"revoked":{"$ne":true},
+        "trashed":{"$exists":false},"suspended":{"$exists":false},
+        "owner.user.denormalizedGrainMetadata.appId":{"$type":"string"}};
+        if let Some(ids) = app_ids {
+            let filter = doc! {"$in":ids.to_vec()};
+            owned.insert("appId", filter.clone());
+            shared.insert("owner.user.denormalizedGrainMetadata.appId", filter);
+        }
+        let mut usage = self.aggregate("grains",vec![
+            doc! {"$match":owned},
+            doc! {"$group":{"_id":"$appId","lastUsed":{"$max":"$lastUsed"},"grainCount":{"$sum":1}}},
+        ]).await?;
+        usage.extend(self.aggregate("apiTokens",vec![
+            doc! {"$match":shared},
+            doc! {"$lookup":{"from":"grains","localField":"grainId","foreignField":"_id","as":"grain",
+                "pipeline":[{"$project":{"appId":1,"userId":1,"trashed":1,"suspended":1}}]}},
+            doc! {"$unwind":"$grain"},
+            doc! {"$match":{"grain.userId":{"$ne":account},"grain.trashed":{"$exists":false},"grain.suspended":{"$exists":false}}},
+            doc! {"$group":{"_id":"$grainId","appId":{"$first":"$grain.appId"},"lastUsed":{"$max":"$lastUsed"}}},
+            doc! {"$group":{"_id":"$appId","lastUsed":{"$max":"$lastUsed"},"grainCount":{"$sum":1}}},
+        ]).await?);
+        let mut apps: HashMap<String, (u32, String)> = HashMap::new();
+        for row in usage {
+            let (count, last) = apps.entry(string(&row, "_id")).or_default();
+            *count = count.saturating_add(
+                millis(at(&row, "grainCount"))
+                    .unwrap_or(0)
+                    .try_into()
+                    .unwrap_or(u32::MAX),
+            );
+            let used = date(at(&row, "lastUsed"));
+            if used > *last {
+                *last = used;
+            }
+        }
+        Ok(apps)
+    }
+}
+
+fn app_key() -> Document {
+    doc! {"$cond":[{"$eq":[{"$ifNull":["$appId",""]},""]},"$_id","$appId"]}
+}
+
+fn app_actions_pipeline(account: &str, app_ids: Option<&[&str]>) -> Vec<Document> {
+    let mut query = doc! {"userId":account};
+    if let Some(ids) = app_ids {
+        query.insert(
+            "$or",
+            vec![
+                doc! {"appId":{"$in":ids.to_vec()}},
+                doc! {"appId":{"$in":[null,""]},"_id":{"$in":ids.to_vec()}},
+            ],
+        );
+    }
+    let mount_query = app_ids.map_or_else(Document::new, |ids| doc! {"appId":{"$in":ids.to_vec()}});
+    // Pick the same mount as the launch path. Keep the manifest index even when
+    // earlier actions require capability input and cannot create a grain here.
+    let mounted = vec![
+        doc! {"$match":mount_query},
+        doc! {"$project":{"appId":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
+        "manifest.actions.input.none":1,"manifest.actions.title":1,"manifest.appTitle":1,
+        "manifest.metadata.shortDescription.defaultText":1,"manifest.metadata.icons.appGrid":1}},
+        doc! {"$sort":{"appId":1,"_id":1}},
+        doc! {"$group":{"_id":"$appId","mount":{"$first":"$$ROOT"}}},
+        doc! {"$replaceWith":"$mount"},
+        doc! {"$unwind":{"path":"$manifest.actions","includeArrayIndex":"actionIndex"}},
+        doc! {"$match":{"manifest.actions.input.none":{"$exists":true}}},
+        doc! {"$project":{"appId":1,"actionIndex":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
+        "title":"$manifest.actions.title","appTitle":"$manifest.appTitle",
+        "manifest.metadata":1}},
+    ];
+    vec![
+        doc! {"$match":query},
+        doc! {"$lookup":{"from":"devpackages","localField":"appId","foreignField":"appId",
+        "pipeline":[{"$limit":1},{"$project":{"_id":1}}],"as":"mounted"}},
+        doc! {"$match":{"mounted.0":{"$exists":false}}},
+        doc! {"$project":{"appId":1,"packageId":1,"title":1,"appTitle":1}},
+        doc! {"$unionWith":{"coll":"devpackages","pipeline":mounted}},
+        doc! {"$sort":{"appId":1,"_id":1,"actionIndex":1}},
+    ]
 }

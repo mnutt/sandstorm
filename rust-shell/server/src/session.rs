@@ -595,6 +595,41 @@ impl Session {
             }
         }
     }
+    pub async fn app_catalog(
+        &self,
+        page: u32,
+        search: &str,
+    ) -> Result<crate::read_model::AppCatalog, Error> {
+        if let Some(repo) = &self.repository {
+            return Ok(repo.app_catalog(&self.token, page, search).await?);
+        }
+        // The compatibility bridge pages by action. Group its pages before
+        // applying the same search and ordering as the native catalog.
+        let mut tiles = std::collections::HashMap::new();
+        for chunk in 0.. {
+            let list = self.apps(chunk, "").await?;
+            for action in list.actions {
+                let id = if action.app_id.is_empty() {
+                    &action.key
+                } else {
+                    &action.app_id
+                };
+                tiles.entry(id.clone()).or_insert(action);
+            }
+            if !list.limited {
+                break;
+            }
+        }
+        let selection = crate::read_model::CatalogSelection::new(
+            tiles
+                .iter()
+                .map(|(id, a)| (id.clone(), a.app_title.clone(), a.grain_count))
+                .collect(),
+            page,
+            search,
+        );
+        Ok(selection.populate(tiles))
+    }
     pub(crate) fn root_watch(&self) -> RootWatch<'_> {
         match &self.repository {
             Some(repo) => RootWatch::Summary {

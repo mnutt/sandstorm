@@ -26,9 +26,13 @@
   }
   $effect(() => { appId; selected = ''; page = 0; });
   let actions: AppAction[] = $state([]);
-  const pageSize = 100;
+  let popular: AppAction[] = $state([]);
+  let total = $state(0);
+  let more = $state(false);
   let page = $state(0);
+  let displayedPage = $state(0);
   let loading = $state(false);
+  let loaded = $state(false);
   const creating = $derived(creation.status === 'pending');
   let error = $state('');
   const uncertain = $derived(creation.status === 'unknown');
@@ -36,20 +40,18 @@
   let title = $state('New grain');
   let search = $state('');
   let createForm = $state<HTMLFormElement>();
-  const apps = $derived.by(() => {
+  function group(items: AppAction[]) {
     const grouped = new Map<string, { id: string; title: string; description: string; iconSrc: string; grainCount: number; actions: AppAction[] }>();
-    for (const action of actions) {
+    for (const action of items) {
       const id = action.appId || action.key;
       const app = grouped.get(id);
       if (app) app.actions.push(action);
       else grouped.set(id, { id, title: action.appTitle, description: action.shortDescription, iconSrc: action.iconSrc, grainCount: action.grainCount, actions: [action] });
     }
-    return [...grouped.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
-  });
-  const matchingApps = $derived(apps.filter(app => app.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
-  const visibleApps = $derived(matchingApps.slice(page * pageSize, (page + 1) * pageSize));
-  $effect(() => { search; page = 0; });
-  const mostUsedApps = $derived(apps.filter(app => app.grainCount > 0).sort((a, b) => b.grainCount - a.grainCount || a.title.localeCompare(b.title)).slice(0, 6));
+    return [...grouped.values()];
+  }
+  const apps = $derived(group(actions));
+  const mostUsedApps = $derived(group(popular));
   const selectedApp = $derived(apps.find(app => app.id === appId));
   function choose(app: typeof apps[number]) {
     if (creation.status !== 'idle') return;
@@ -61,26 +63,37 @@
   let alive = true;
   async function load() {
     const current = ++epoch;
-    loading = actions.length === 0;
+    loading = true;
     error = '';
     try {
-      const catalog = new Map<string, AppAction>();
-      for (let chunk = 0; ; chunk++) {
-        const result = await service.listApps(chunk, appId);
+      if (!appId) {
+        const result = await service.listApps(page, '', search);
         if (current !== epoch) return;
-        for (const action of result.actions) catalog.set(action.key, action);
-        if (!result.limited) break;
+        if (!result.actions.length && page > 0) { page--; return; }
+        displayedPage = page;
+        actions = result.actions;
+        popular = result.mostUsed;
+        total = result.total;
+        more = result.limited;
+      } else {
+        const catalog = new Map<string, AppAction>();
+        for (let chunk = 0; ; chunk++) {
+          const result = await service.listApps(chunk, appId);
+          if (current !== epoch) return;
+          for (const action of result.actions) catalog.set(action.key, action);
+          if (!result.limited) break;
+        }
+        actions = [...catalog.values()];
       }
-      actions = [...catalog.values()];
-      page = Math.min(page, Math.max(0, Math.ceil(matchingApps.length / pageSize) - 1));
+      loaded = true;
     } catch (failure) { if (current === epoch) error = String(failure); }
     finally { if (current === epoch) loading = false; }
   }
   $effect(() => {
     appsVersion;
-    appId;
+    appId; page; search;
     if (status === 'ready' && !fixture) untrack(() => { void load(); });
-    else { ++epoch; actions = []; selected = ''; title = 'New grain'; loading = false; }
+    else { ++epoch; loaded = false; actions = []; popular = []; total = 0; more = false; selected = ''; title = 'New grain'; loading = false; }
   });
   onDestroy(() => { alive = false; ++epoch; });
   async function create(event: SubmitEvent) {
@@ -100,7 +113,7 @@
   {:else if status !== 'ready'}<LoadingStatus label="Connecting to Sandstorm…" />
   {:else if fixture}<p>App creation requires an installed Sandstorm server.</p>
   {:else}
-    {#if loading}<LoadingStatus label="Loading apps…" />
+    {#if loading && !loaded}<LoadingStatus label="Loading apps…" />
     {:else}
       {#snippet tiles(items: typeof apps, install = false)}
         <div class="app-grid">
@@ -121,14 +134,14 @@
       {#if !appId}
       {#if mostUsedApps.length}<section aria-labelledby="most-used-apps-title"><h2 id="most-used-apps-title">Most used</h2>{@render tiles(mostUsedApps)}</section>{/if}
       <section aria-labelledby="installed-apps-title">
-        <div class="app-controls"><h2 id="installed-apps-title">All apps <span class="count">{apps.length}</span></h2><div class="search"><label class="sr-only" for="app-search">Search apps</label><TextInput id="app-search" type="search" bind:value={search} placeholder="Search installed apps" /></div></div>
-        {@render tiles(visibleApps, true)}
-        {#if !visibleApps.length && search.trim()}<p>No apps match your search.</p>{/if}
+        <div class="app-controls"><h2 id="installed-apps-title">All apps <span class="count">{total}</span></h2><div class="search"><label class="sr-only" for="app-search">Search apps</label><TextInput id="app-search" type="search" bind:value={() => search, value => { search = value; page = 0; }} placeholder="Search installed apps" /></div></div>
+        {@render tiles(apps, true)}
+        {#if !apps.length && search.trim()}<p>No apps match your search.</p>{/if}
       </section>
       {:else if selectedApp}
         <div class="app-detail-heading">
           <div class="app-summary"><AppIcon src={selectedApp.iconSrc} /><div><h2>{selectedApp.title}</h2><p>{selectedApp.description}</p></div></div>
-          <Button disabled={creation.status !== 'idle'} onclick={() => choose(selectedApp)}>New grain</Button>
+          <Button disabled={loading || creation.status !== 'idle'} onclick={() => choose(selectedApp)}>New grain</Button>
         </div>
       {:else}<p>This app is not in the loaded installed-app list.</p><Button variant="secondary" onclick={() => navigate('/apps')}>Back to apps</Button>{/if}
       {#if appId && (selected || uncertain)}
@@ -147,9 +160,9 @@
       {/if}
     {/if}
     {#if appId && selectedApp}<div class="app-grains"><Grains model={appGrains} {service} {navigate} {appId} /></div>{/if}
-    {#if !appId}<Pagination {page} more={(page + 1) * pageSize < matchingApps.length} busy={loading} label="Apps" change={next => { page = next; }} />{/if}
+    {#if !appId}<Pagination page={displayedPage} {more} busy={loading} label="Apps" change={next => { if (page === next) void load(); else page = next; }} />{/if}
   {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error}<p role="alert">{error}</p><Button variant="secondary" onclick={() => void load()}>Retry loading apps</Button>{/if}
   {#if creation.status === 'created'}<p>Grain created.</p><Button onclick={() => created(creation.grainId)}>Open created grain</Button><Button onclick={() => service.acknowledgeCreation()}>Create another grain</Button>{/if}
   {#if creation.status === 'rejected'}<p role="alert">{creation.error}</p>{#if creation.quotaExceeded && $presentation.billingPromptUrl}<a href={$presentation.billingPromptUrl}>Manage hosting quota</a>{/if}<Button onclick={() => service.acknowledgeCreation()}>Dismiss</Button>{/if}
   {#if uncertain}<p role="alert">{creation.status === 'unknown' ? creation.error : ''}</p><p>The request was not retried. Check your grains before creating another.</p><Button onclick={checkGrains}>Check grains</Button><Button onclick={() => service.acknowledgeCreation()}>I checked my grains</Button>{/if}

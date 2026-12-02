@@ -196,3 +196,48 @@ async fn dev_actions_override_installed_and_bind_manifest_revision_through_publi
     assert_eq!(grain.get_i64("appVersion").unwrap(), 3);
     assert_eq!(grain.get_str("userId").unwrap(), owner);
 }
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7"]
+async fn app_catalog_pages_apps_and_ranks_usage_across_pages() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    let token = repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .unwrap()
+        .token;
+    let owner = repo.authorize(&token).await.unwrap().account_id;
+    let actions = repo.db.collection::<Document>("userActions");
+    actions
+        .insert_many((0..101).map(|i| {
+            let id = format!("app-{i:03}");
+            doc! {"_id":&id,"userId":&owner,"appId":&id,"appTitle":{"defaultText":&id}}
+        }))
+        .await
+        .unwrap();
+    actions.insert_one(doc! {"_id":"extra","userId":&owner,"appId":"app-099","appTitle":{"defaultText":"app-099"}}).await.unwrap();
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {"_id":"used","appId":"app-100","userId":&owner})
+        .await
+        .unwrap();
+    let first = repo.app_catalog(&token, 0, "").await.unwrap();
+    assert_eq!(first.total, 101);
+    assert_eq!(first.page.actions.len(), 100);
+    assert!(first.page.limited);
+    assert_eq!(first.most_used[0].app_id, "app-100");
+    let last = repo.app_catalog(&token, 1, "").await.unwrap();
+    assert_eq!(last.page.actions.len(), 1);
+    assert_eq!(last.page.actions[0].app_id, "app-100");
+    assert!(!last.page.limited);
+    let filtered = repo.app_catalog(&token, 0, "APP-100").await.unwrap();
+    assert_eq!(filtered.page.actions, last.page.actions);
+    assert_eq!(
+        repo.list_apps(&token, 0, "app-099")
+            .await
+            .unwrap()
+            .actions
+            .len(),
+        2
+    );
+}

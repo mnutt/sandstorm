@@ -396,26 +396,38 @@ impl shell::Server for Shell {
         let input = params.get()?;
         let page = input.get_page();
         let app_id = input.get_app_id()?.to_str()?;
-        let list = match session.apps(page, app_id).await {
+        let result = if input.get_catalog() {
+            session
+                .app_catalog(page, input.get_search()?.to_str()?)
+                .await
+        } else {
+            session
+                .apps(page, app_id)
+                .await
+                .map(|page| crate::read_model::AppCatalog {
+                    page,
+                    most_used: Vec::new(),
+                    total: 0,
+                })
+        };
+        let catalog = match result {
             Ok(value) => value,
             Err(error) => {
                 return crate::workflow::failure(error, results.get().init_result().init_failure())
             }
         };
         let mut out = results.get().init_result().init_value();
-        out.set_limited(list.limited);
-        let mut actions = out.init_actions(list.actions.len() as u32);
-        for (i, action) in list.actions.iter().enumerate() {
-            let mut out = actions.reborrow().get(i as u32);
-            out.set_key(&action.key);
-            out.set_title(&action.title);
-            out.set_app_title(&action.app_title);
-            out.set_short_description(&action.short_description);
-            out.set_app_id(&action.app_id);
-            out.set_icon_src(&action.icon_src);
-            out.set_last_used(&action.last_used);
-            out.set_grain_count(action.grain_count);
-        }
+        out.set_limited(catalog.page.limited);
+        out.set_total(catalog.total);
+        write_apps(
+            out.reborrow()
+                .init_most_used(catalog.most_used.len() as u32),
+            &catalog.most_used,
+        );
+        write_apps(
+            out.init_actions(catalog.page.actions.len() as u32),
+            &catalog.page.actions,
+        );
         Ok(())
     }
 
@@ -671,4 +683,21 @@ fn write_notification(
     out.set_sender_picture_url(&entry.sender_picture_url);
     out.set_native_path(&entry.native_path);
     out.set_native_action(&entry.native_action);
+}
+
+fn write_apps(
+    mut actions: capnp::struct_list::Builder<crate::shell_capnp::app_action::Owned>,
+    items: &[crate::read_model::AppAction],
+) {
+    for (i, action) in items.iter().enumerate() {
+        let mut out = actions.reborrow().get(i as u32);
+        out.set_key(&action.key);
+        out.set_title(&action.title);
+        out.set_app_title(&action.app_title);
+        out.set_short_description(&action.short_description);
+        out.set_app_id(&action.app_id);
+        out.set_icon_src(&action.icon_src);
+        out.set_last_used(&action.last_used);
+        out.set_grain_count(action.grain_count);
+    }
 }

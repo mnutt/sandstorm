@@ -146,7 +146,7 @@ interface Shell {
   # The browser never chooses a socket or receives Sandstorm Backend authority.
   markAllRead @9 () -> (result :Result(Empty));
   grainView @10 (grainId :Text) -> (view :ViewReference);
-  listApps @11 (page :UInt32, appId :Text) -> (result :Result(AppPage));
+  listApps @11 (page :UInt32, appId :Text, catalog :Bool, search :Text) -> (result :Result(AppPage));
   action @12 (key :Text) -> (action :AppActionHandle);
   grain @13 (grainId :Text) -> (handle :GrainHandle);
   beginBackupRestore @14 () -> (result :Result(BackupUpload));
@@ -807,7 +807,7 @@ struct OpenedGrain {
   session @1 :GrainSession;
 }
 
-struct AppPage { actions @0 :List(AppAction); limited @1 :Bool; }
+struct AppPage { actions @0 :List(AppAction); limited @1 :Bool; mostUsed @2 :List(AppAction); total @3 :UInt32; }
 struct OpenedSharedGrain { view @0 :GrainView; session @1 :SharedSession; }
 
 # Metadata lists carry no capabilities or live session credentials. These
