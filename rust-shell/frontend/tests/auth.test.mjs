@@ -827,12 +827,45 @@ async function runWorkflow(name) {
     await management.frameLocator('iframe').getByLabel('App state').fill('unsaved');
     await management.frameLocator('iframe').locator('body').evaluate(()=>parent.postMessage({setPath:'/current?edit=1#section'},'*'));
     await management.waitForURL('**/grain/alice-grain/current?edit=1#section');
-    await management.getByRole('button',{name:'Restart app',exact:true}).click();
+    const restartButton = management.getByRole('button',{name:'Restart app',exact:true});
+    const frame = management.locator('iframe');
+    const originalFrame = await frame.elementHandle();
+    stallAssets = true;
+    await restartButton.click();
     await expect.poll(()=>restarts).toBe(1);
     await expect(management.frameLocator('iframe').getByLabel('App state')).toHaveValue('');
-    const afterRestart = new URL(await management.locator('iframe').getAttribute('src'));
+    const afterRestart = new URL(await frame.getAttribute('src'));
     assert.equal(afterRestart.searchParams.get('sessionid'),new URL(beforeRestart).searchParams.get('sessionid'));
     assert.equal(afterRestart.searchParams.get('path'),'/current?edit=1#section');
+    await expect(restartButton).toBeDisabled();
+    await originalFrame.evaluate(node => node.dispatchEvent(new Event('load')));
+    await expect(frame).toHaveAttribute('aria-busy','true');
+
+    await management.clock.fastForward(15_000);
+    const retry = management.getByRole('button',{name:'Retry reload'});
+    await expect(retry).toBeVisible();
+    const firstReload = await frame.elementHandle();
+    await retry.click();
+    await expect.poll(() => firstReload.evaluate(node => node.isConnected)).toBe(false);
+    await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    assert.equal(await frame.getAttribute('src'),afterRestart.href);
+    assert.equal(restarts,1,'Retry reload must reuse the session without restarting the supervisor');
+    await firstReload.evaluate(node => node.dispatchEvent(new Event('load')));
+    await expect(restartButton).toBeDisabled();
+    await management.clock.fastForward(15_000);
+    await management.getByRole('button',{name:'Show app',exact:true}).click();
+    await expect(management.locator('.frame-loading')).toHaveCount(0);
+    await expect(restartButton).toBeEnabled();
+    releaseAssets();
+    await expect.poll(() => management.frameLocator('iframe').locator('body').evaluate(() => document.readyState)).toBe('complete');
+
+    stallAssets = true;
+    await restartButton.click();
+    await expect.poll(() => restarts).toBe(2);
+    await expect(frame).toHaveAttribute('aria-busy','true');
+    releaseAssets();
+    await expect(restartButton).toBeEnabled();
+    await expect(management.locator('.frame-loading')).toHaveCount(0);
 
     await management.getByRole('link',{name:'Grains',exact:true}).click();
     await management.getByLabel('Sort by',{exact:true}).selectOption('title');

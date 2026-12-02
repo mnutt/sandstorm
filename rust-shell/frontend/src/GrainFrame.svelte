@@ -34,23 +34,27 @@
       }
     }, failed => { offerFailed = failed; });
   });
-  let frame: HTMLIFrameElement;
+  let frame = $state<HTMLIFrameElement>();
   let restarting = $state(false);
   let restartError = $state('');
-  let reloadPending = $state(false);
+  let reloadDocument = $state.raw<{url: string} | null>(null);
+  let reloadState = $state<'idle' | 'loading' | 'timed-out'>('idle');
+  function reloadFrame() {
+    const url = new URL(grain.url);
+    url.searchParams.set('path', path);
+    frameLoaded = false;
+    showFrame = false;
+    reloadState = 'loading';
+    // A new iframe distinguishes this load from late events for the previous document.
+    reloadDocument = {url: url.href};
+  }
   async function restartApp() {
     if (!restart || restarting) return;
     restarting = true;
     restartError = '';
     try {
       await restart();
-      if (frame?.isConnected) {
-        const url = new URL(grain.url);
-        url.searchParams.set('path', path);
-        showFrame = false;
-        reloadPending = true;
-        frame.src = url.href;
-      }
+      if (frame?.isConnected) reloadFrame();
     } catch (error) {
       restartError = applicationErrorMessage(error, 'Could not confirm restart. Check the app before trying again.');
     } finally {
@@ -59,11 +63,11 @@
   }
 
   let frameTitle = $state('');
-  const frameUrl = $derived(grain.url);
+  const frameUrl = $derived(reloadDocument?.url ?? grain.url);
   let frameLoaded = $state(false);
   let slow = $state(false);
   let showFrame = $state(false);
-  const loading = $derived(reloadPending || (!grain.ready && !frameLoaded));
+  const loading = $derived(reloadState === 'loading' || (!reloadDocument && !grain.ready && !frameLoaded));
   $effect(() => {
     frameUrl;
     frameLoaded = false;
@@ -72,7 +76,11 @@
   $effect(() => {
     slow = false;
     if (!loading) return;
-    const timer = setTimeout(() => { slow = true; }, 15000);
+    const attempt = reloadDocument;
+    const timer = setTimeout(() => {
+      if (!attempt) slow = true;
+      else if (attempt === reloadDocument) reloadState = 'timed-out';
+    }, 15000);
     return () => clearTimeout(timer);
   });
   let path = $state(untrack(() => grain.path));
@@ -180,7 +188,7 @@
       {#if grain.owned && prepareBackup}<GrainBackup title={grain.title} warning={grain.backupWarning} prepare={prepareBackup} />{/if}
       {#if grain.owned && restart}
         <Button variant="chrome" aria-label="Restart app" title={restarting ? 'Restarting…' : 'Restart app'}
-          disabled={restarting || reloadPending} onclick={restartApp}><ShellIcon name="restart" toolbar /></Button>
+          disabled={restarting || reloadState === 'loading'} onclick={restartApp}><ShellIcon name="restart" toolbar /></Button>
       {/if}
       <Button variant="chrome" aria-label="Share" title="Share" onclick={() => { showSharing('share'); }}><ShellIcon name="share" toolbar /></Button>
       <Button variant="chrome" aria-label="Who has access" title="Who has access" onclick={() => { showSharing('access'); }}><ShellIcon name="users" toolbar /></Button>
@@ -202,8 +210,18 @@
   {/if}
   {#if restartError}<p role="alert">{restartError}</p>{/if}
   <div class="frame-stage">
-    <iframe bind:this={frame} title={grain.title} src={frameUrl} referrerpolicy="no-referrer" aria-busy={loading} onload={() => { frameLoaded = true; reloadPending = false; }}></iframe>
-    {#if loading && !showFrame}
+    {#key reloadDocument}
+      <iframe bind:this={frame} title={grain.title} src={frameUrl} referrerpolicy="no-referrer" aria-busy={loading} onload={event => {
+        if (event.currentTarget === frame) { frameLoaded = true; reloadState = 'idle'; }
+      }}></iframe>
+    {/key}
+    {#if reloadState === 'timed-out'}
+      <div class="frame-loading">
+        <p role="status">The app restarted, but its page hasn’t finished loading.</p>
+        <Button variant="secondary" onclick={reloadFrame}>Retry reload</Button>
+        <Button variant="secondary" onclick={() => { showFrame = true; reloadState = 'idle'; }}>Show app</Button>
+      </div>
+    {:else if loading && !showFrame}
       <div class="frame-loading">
         <LoadingStatus label={slow ? 'Still loading this app…' : 'Loading app…'} detail={slow ? 'The app is taking longer than usual. You can show its content while it finishes loading.' : grain.title} />
         {#if slow}<Button variant="secondary" onclick={() => { showFrame = true; }}>Show app</Button>{/if}
