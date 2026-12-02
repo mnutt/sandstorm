@@ -287,6 +287,31 @@ async fn concurrent_reservations_consume_only_available_slots_and_recover_after_
         .await
         .unwrap();
 
+    let published_row = repo
+        .find("grains", doc! {"_id":&published.start.grain})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!published_row.contains_key("size"));
+    assert!(repo
+        .unmeasured_grains(&owner)
+        .await
+        .unwrap()
+        .contains(&published.start.grain));
+
+    repo.db
+        .collection::<Document>("plans")
+        .update_one(doc! {"_id":"free"}, doc! {"$set":{"grains":1}})
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.publish_grain_creation(&token, "action", "Reduced quota", &plans[1])
+            .await,
+        Err(Error::RestoreQuotaExceeded)
+    ));
+    // Admission failure rolls back consumption of the slot for cleanup.
+    assert_eq!(repo.unfinished_grain_creations().await.unwrap().len(), 1);
+
     // A worker scanning on restart also handles stale reads from before publication.
     for job in jobs {
         repo.abandon_grain_creation(&job.grain_id, &owner)
