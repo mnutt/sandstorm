@@ -2,7 +2,6 @@
 
 PACKAGE_TEST ?= tests/rust-grain-session.js
 package_tests := $(patsubst ../tests/%,%,$(filter-out ../tests/tests/rust-recovery.js,$(wildcard ../tests/tests/rust-*.js)))
-recovery_cases := managed-dns rust-only api-sessions cold-owner-open guest-referral powerbox powerbox-disabled-billing inbound-network outbound-network collections-click grain-debug-log
 
 cpp-fixture: target/cpp-fixture
 
@@ -31,7 +30,7 @@ test-all:
 	$(MAKE) -j1 test test-mongo test-standalone-bootstrap
 	set -e; for file in $(package_tests); do $(MAKE) test-package PACKAGE_TEST=$$file; done
 	$(MAKE) test-recovery RUST_RECOVERY_CASE=
-	set -e; for scenario in $(recovery_cases); do $(MAKE) test-recovery RUST_RECOVERY_CASE=$$scenario; done
+	set -e; cases=$$(node frontend/tests/recovery-cases.cjs); for scenario in $$cases; do $(MAKE) test-recovery RUST_RECOVERY_CASE=$$scenario; done
 
 # Tests the fast bundle in an isolated server, not the user's running install.
 # Build the bundle with `make fast` at the repository root first.
@@ -48,12 +47,13 @@ dev:
 
 # Destructive only to tests/tmp-sandstorm, guarded by the recovery runner.
 test-recovery:
+	node frontend/tests/recovery-cases.cjs "$$RUST_RECOVERY_CASE"
 	cd .. && RUN_RUST_RECOVERY=1 TESTCASE=tests/rust-recovery.js tests/run-local.sh build/dev/packages/sandstorm-0-fast.tar.xz build/dev/packages/test-app.spk
 
 # Owns a temporary single-node replica set; never uses an installed database.
 .PHONY: test-mongo
 test-mongo:
-	cargo test --locked repository:: -- --ignored
+	cargo test --locked -- --ignored --test-threads=1
 
 .PHONY: test-standalone-bootstrap
 test-standalone-bootstrap:

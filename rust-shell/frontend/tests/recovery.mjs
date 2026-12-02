@@ -1,5 +1,6 @@
 // Installed-server recovery gate. Called only by tests/tests/rust-recovery.js.
 import assert from 'node:assert/strict';
+import recoveryCases from './recovery-cases.cjs';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {Readable} from 'node:stream';
@@ -4129,7 +4130,7 @@ async function configureSamlSigner(directory) {
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
   assert.ok(bundle && meteorToken);
-  if (!['collections-click', 'login-providers', 'dev-mounts'].includes(process.env.RUST_RECOVERY_CASE)) assert.ok(grainId);
+  if (recoveryCases.needsTestGrain(process.env.RUST_RECOVERY_CASE)) assert.ok(grainId);
   // Keep this disposable suite offline except for its explicitly hosted index fixture.
   await mongo(directory, `db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});`);
   const control = (...args) => exec(join(directory,'sandstorm'),args,{timeout:120000});
