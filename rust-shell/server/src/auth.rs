@@ -407,6 +407,7 @@ async fn native_sign_in(
     #[serde(deny_unknown_fields)]
     struct Send {
         email: String,
+        standalone: Option<String>,
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -422,16 +423,27 @@ async fn native_sign_in(
     let invalid = |_| (StatusCode::BAD_REQUEST, "Invalid sign-in request.".into());
     if input.operation == LoginOperation::SendEmail {
         let data: Send = serde_json::from_value(input.data.clone()).map_err(invalid)?;
+        if let Some(id) = &data.standalone {
+            if !valid(id) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Invalid standalone sign-in attempt.".into(),
+                ));
+            }
+            repo.standalone_attempt(id).await?;
+        }
         let origin = auth.origin.clone();
         // Complete delivery/cleanup even if the browser disconnects mid-request.
-        tokio::spawn(async move { crate::mail::send_login(&repo, &data.email, &origin).await })
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Could not confirm email delivery. It was not retried.".into(),
-                )
-            })??;
+        tokio::spawn(async move {
+            crate::mail::send_login(&repo, &data.email, &origin, data.standalone.as_deref()).await
+        })
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not confirm email delivery. It was not retried.".into(),
+            )
+        })??;
         return Ok(json!({"sent":true}));
     }
     let login = if input.operation == LoginOperation::Ldap {

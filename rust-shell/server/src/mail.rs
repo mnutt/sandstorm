@@ -89,6 +89,7 @@ fn message(
     account: Option<&str>,
     origin: &str,
     allow_login: bool,
+    standalone: Option<&str>,
 ) -> Result<Message, Error> {
     if !valid_email(to) {
         return Err((StatusCode::BAD_REQUEST, "Invalid e-mail address.".into()));
@@ -101,6 +102,9 @@ fn message(
         "/login"
     });
     link.set_query(None);
+    if let Some(id) = standalone {
+        link.query_pairs_mut().append_pair("standalone", id);
+    }
     let mut params = vec![("email", to), ("code", code)];
     if let Some(account) = account {
         params.extend([
@@ -272,7 +276,16 @@ pub async fn send_verification(
     let issued = repo
         .prepare_verification_email(&session.token, email, &code, allow_login)
         .await?;
-    send_issued(repo, issued, email, &code, &session.origin, allow_login).await?;
+    send_issued(
+        repo,
+        issued,
+        email,
+        &code,
+        &session.origin,
+        allow_login,
+        None,
+    )
+    .await?;
     session.account_settings().await
 }
 
@@ -280,13 +293,14 @@ pub async fn send_login(
     repo: &crate::repository::Repository,
     email: &str,
     origin: &str,
+    standalone: Option<&str>,
 ) -> Result<(), Error> {
     if !valid_email(email) {
         return Err((StatusCode::BAD_REQUEST, "Invalid e-mail address.".into()));
     }
     let code = code()?;
     let issued = repo.prepare_login_email(email, &code).await?;
-    send_issued(repo, issued, email, &code, origin, false).await
+    send_issued(repo, issued, email, &code, origin, false, standalone).await
 }
 
 async fn send_issued(
@@ -296,6 +310,7 @@ async fn send_issued(
     code: &str,
     origin: &str,
     allow_login: bool,
+    standalone: Option<&str>,
 ) -> Result<(), Error> {
     deliver_issued(repo, &issued, |config| {
         message(
@@ -305,6 +320,7 @@ async fn send_issued(
             issued.account_key.as_deref(),
             origin,
             allow_login,
+            standalone,
         )
     })
     .await
@@ -399,10 +415,29 @@ mod tests {
             Some("account-id"),
             "https://shell.test:7443",
             false,
+            None,
         )
         .unwrap();
         let bytes = String::from_utf8(msg.formatted()).unwrap();
         assert!(bytes.contains("/account#email="));
         assert!(!bytes.contains("/account?"));
+        let login = message(
+            &config,
+            "person@test.example",
+            &code,
+            None,
+            "https://shell.test:7443",
+            false,
+            Some("attempt"),
+        )
+        .unwrap();
+        let formatted = login.formatted();
+        let parsed = mail_parser::MessageParser::default()
+            .parse(&formatted)
+            .unwrap();
+        assert!(parsed
+            .body_text(0)
+            .unwrap()
+            .contains("/login?standalone=attempt#email="));
     }
 }

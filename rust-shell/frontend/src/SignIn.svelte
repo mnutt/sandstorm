@@ -32,11 +32,15 @@
     })();
     return () => { lifetime.abort(); password = ''; code = ''; };
   });
+  function standaloneAttempt() {
+    const id = new URLSearchParams(location.search).get('standalone');
+    return id && /^[0-9a-f]{64}$/.test(id) ? id : null;
+  }
   function loginDestination() {
     const query = new URLSearchParams(location.search);
     if (query.get('setup') === '1') return {query:'?setup=1', path:'/setup'};
-    const attempt = query.get('standalone');
-    if (attempt && /^[0-9a-f]{64}$/.test(attempt)) {
+    const attempt = standaloneAttempt();
+    if (attempt) {
       return {query:'?standalone='+attempt, path:'/_sandstorm/standalone/authorize?id='+attempt};
     }
     return {query:'', path:'/'};
@@ -67,6 +71,8 @@
     try {
       const signal = AbortSignal.any([lifetime.signal,AbortSignal.timeout(25000)]);
       await refreshLoginFlow(signal);
+      const attempt = standaloneAttempt();
+      if (operation === 'sendEmail' && attempt) data.standalone = attempt;
       const result = await nativeLogin(operation,data,signal);
       if (result.signedIn) finishLogin();
       else if (result.sent) sent = true;
