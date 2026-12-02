@@ -5,7 +5,7 @@ export function smtpConfigFromMailUrl(mailUrl) {
   if (!mailUrl) return undefined;
   try {
     const url = new URL(mailUrl);
-    if (!url.hostname || !["smtp:", "smtps:"].includes(url.protocol)) return undefined;
+    if (!url.hostname || url.port === "0" || !["smtp:", "smtps:"].includes(url.protocol)) return undefined;
     const secure = url.protocol === "smtps:";
     const auth = url.username || url.password ? {
       user: decodeURIComponent(url.username),
@@ -23,15 +23,16 @@ export function smtpConfigFromMailUrl(mailUrl) {
 
 export function smtpSettings(stored, mailUrl) {
   const fallback = smtpConfigFromMailUrl(mailUrl);
-  if (!stored?.hostname) return fallback;
-  if (typeof stored.secure === "boolean" || !fallback) return stored;
+  if (!stored?.hostname) return fallback && { ...stored, ...fallback };
+  if (typeof stored.secure === "boolean") return stored;
 
   const user = stored.auth?.user || "";
   const pass = stored.auth?.pass || "";
   if (stored.hostname === "localhost" && Number(stored.port) === 25 && !user && !pass && !stored.caPem) {
-    return { ...stored, ...fallback };
+    if (mailUrl !== undefined && mailUrl !== null) return fallback && { ...stored, ...fallback };
   }
 
+  if (!fallback) return stored;
   // Older migrations copied the URL's endpoint and credentials but lost its scheme.
   if (stored.hostname.replace(/^\[|\]$/g, "").toLowerCase() === fallback.hostname.toLowerCase() &&
       Number(stored.port) === fallback.port &&
