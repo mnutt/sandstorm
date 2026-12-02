@@ -217,7 +217,7 @@ export class GrainService {
     if (generation !== this.generation) throw new Error('Grain session changed.');
     unwrap(result.result);
   }
-  async renderTemplate(input: unknown) {
+  async renderTemplate(input: unknown, lifetime?: AbortSignal) {
     const session = this.session;
     const active = this.active;
     if (!session || !active) throw new Error('No active grain.');
@@ -231,6 +231,6 @@ export class GrainService {
       } catch (error) {
         throw new Error(applicationErrorMessage(error, 'Could not confirm API token creation. Please try again.'));
       }
-    });
+    }, lifetime);
   }
 }

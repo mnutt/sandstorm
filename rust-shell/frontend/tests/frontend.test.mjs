@@ -327,12 +327,20 @@ test('template credentials are isolated between grains and cleared at shell/sess
   assert.ok(storage[firstKey], 'opening another grain must not delete a live offer');
   const secondUrl = await second.render({rpcId:'second',template:'$API_TOKEN'},'Second',issue);
   const secondKey = 'rustOfferTemplate:' + new URL(secondUrl).hash.slice(1);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 310000);
+  storage[firstKey] = JSON.stringify({...JSON.parse(storage[firstKey]), expires: now + 350000});
+  await first.render({rpcId:'again',template:'$API_TOKEN'},'First',issue);
+  assert.ok(storage[firstKey], 'a renewed offer survives its original expiry');
+  await second.render({rpcId:'again',template:'$API_TOKEN'},'Second',issue);
+  assert.equal(storage[secondKey], undefined, 'the producer retires expired offers');
   second.clear();
   assert.ok(storage[firstKey]);
   assert.equal(storage[secondKey],undefined);
   shell.connection.events.reset();
   assert.equal(storage[firstKey],undefined, 'session reset clears offers, including orphaned keys');
   assert.equal(storage.unrelated,'keep me');
+  first.clear();
   clearStoredTemplateOffers();
 });
 

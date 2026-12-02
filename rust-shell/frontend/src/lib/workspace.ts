@@ -124,7 +124,7 @@ export class GrainWorkspace {
     return { load: () => service.sharingState(), create: (label, role) => service.createShare(label, role),
       edit: (key, label, role) => service.editShare(key, label, role), revoke: key => service.revokeShare(key) };
   }
-  renderTemplate(id: string, input: unknown) { return this.service(id).renderTemplate(input); }
+  renderTemplate(id: string, input: unknown, lifetime?: AbortSignal) { return this.service(id).renderTemplate(input, lifetime); }
   private service(id: string) {
     const tab = this.tabs.get(id);
     if (!tab) throw new Error('Grain session closed.');
