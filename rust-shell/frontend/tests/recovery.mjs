@@ -472,6 +472,32 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
         assert.equal((await post('email',{email:address,code})).status(),403,'Email code is one-use');
       } finally { await anonymous.close(); }
     }
+    const attempt = randomBytes(32).toString('hex');
+    const domain = 'mail-consent.test';
+    const token = randomBytes(32).toString('hex');
+    const tokenHash = createHash('sha256').update(token).digest('base64');
+    const visitor = await context.browser().newContext({ignoreHTTPSErrors:true});
+    try {
+      await mongo(directory,`db.standaloneDomains.insertOne({_id:'${domain}',token:'${token}'});
+        db.rustShellStandaloneLogins.insertOne({_id:'${attempt}',phase:'pending',domain:'${domain}',
+          origin:'https://${domain}',path:'/folder',tokenHash:'${tokenHash}',expires:new Date(Date.now()+300000)})`);
+      const request = await visitor.newPage();
+      await request.goto(origin+'/login?standalone='+attempt);
+      await request.getByLabel('Email address',{exact:true}).fill(email);
+      await request.getByRole('button',{name:'Send sign-in code'}).click();
+      await expect(request.locator('#sign-in-code')).toBeVisible();
+      const emailed = new URL(textBody(smtp.messages.at(-1).raw).match(/https:\/\/[^\s]+/)[0]);
+      assert.equal(emailed.searchParams.get('standalone'),attempt);
+      const confirmation = await visitor.newPage();
+      await confirmation.goto(emailed.href);
+      await confirmation.getByRole('button',{name:'Sign in',exact:true}).click();
+      await expect(confirmation).toHaveURL(origin+'/_sandstorm/standalone/authorize?id='+attempt);
+      await expect(confirmation.getByRole('heading',{name:'Share your Sandstorm identity?'})).toBeVisible();
+    } finally {
+      await visitor.close();
+      await mongo(directory,`db.rustShellStandaloneLogins.deleteOne({_id:'${attempt}'});
+        db.standaloneDomains.deleteOne({_id:'${domain}',token:'${token}'})`);
+    }
     console.log('Verified Meteor stopped: native email sign-in, existing-account selection, new-account creation, CSRF admission, fragment confirmation and replay rejection');
   } finally {
     if(viewer)await viewer.close();await smtp.close();
