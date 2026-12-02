@@ -38,7 +38,7 @@ test("response conversion preserves metadata and returns header-only replies imm
   }
   const head = incoming(200, {"content-type":"application/json","content-length":"999999999"});
   const response = await readHttpResponse(head, true);
-  assert.equal(head.readableFlowing, true);
+  assert.equal(head.readableEnded, true);
   assert.equal(response.content.mimeType, "application/json");
   assert.equal(response.content.body.bytes.length, 0);
 });

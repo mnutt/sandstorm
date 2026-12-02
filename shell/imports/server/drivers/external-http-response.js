@@ -1,3 +1,4 @@
+import { finished } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import Capnp from "/imports/server/capnp";
 import { RESPONSE_HEADER_WHITELIST } from "/imports/server/header-whitelist";
@@ -132,8 +133,9 @@ export async function readHttpResponse(resp, ignoreBody) {
       // Node's HTTP parser defines these as bodyless; allow it to finish and
       // reuse the connection. Other discarded statuses can carry arbitrary data.
       if (ignoreBody || resp.statusCode === 204 || resp.statusCode === 304) {
-        resp.once("error", () => {});
+        const ended = finished(resp, {readable:true, writable:false, cleanup:true});
         resp.resume();
+        await ended;
       } else {
         resp.destroy();
       }
