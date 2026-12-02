@@ -1072,7 +1072,10 @@ static uint64_t recursivelyCountSize(kj::StringPtr path) {
       "catastrophic empty-string bugs");
 
   struct stat stats;
-  KJ_SYSCALL(lstat(path.cStr(), &stats));
+  KJ_SYSCALL_HANDLE_ERRORS(lstat(path.cStr(), &stats)) {
+    case ENOENT: return 0;  // Already removed, including files disappearing during the walk.
+    default: KJ_FAIL_SYSCALL("lstat", error, path);
+  }
 
   // Count blocks, not length, because what we care about is allocated space.
   uint64_t total = stats.st_blocks * 512;
