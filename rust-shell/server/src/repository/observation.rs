@@ -391,6 +391,9 @@ impl Repository {
                     {
                         repo.tls_changes.send_modify(|state| state.epoch += 1);
                     }
+                    if collection == Some("notifications") && notifications::read_state_only(&event) {
+                        continue;
+                    }
                     if matches!(
                         collection,
                         None | Some(
