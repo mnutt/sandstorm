@@ -249,10 +249,16 @@ function requestUrl(base, path) {
 
   const query = queryAt < 0 ? "" : path.slice(queryAt + 1);
   if (query) {
-    for (const key of new URLSearchParams(query).keys()) {
-      if (url.searchParams.has(key)) throw new Error("Request query conflicts with the granted URL.");
+    const fixed = url.search;
+    const fixedKeys = new Set(url.searchParams.keys());
+    url.search = "?" + query;
+    if (fixed) {
+      for (const key of url.searchParams.keys()) {
+        if (fixedKeys.has(key)) throw new Error("Request query conflicts with the granted URL.");
+      }
+
+      url.search = fixed + "&" + url.search.slice(1);
     }
-    url.search = url.search ? url.search + "&" + query : query;
   }
 
   return url;
