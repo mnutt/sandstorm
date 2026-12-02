@@ -4555,6 +4555,8 @@ async fn exercise_restores(
         repo.publish_restore(&session.token, &plan, info).await,
         Err(Error::Invalid(_))
     ));
+    // Cancellation from an old UI may race the already claimed extraction.
+    repo.cancel_restore_upload(&session.token, &id).await.unwrap();
     let actions = repo.db.collection::<Document>("userActions");
     actions.insert_one(doc! {"_id":"restore-action","userId":"alice","appId":&info.app_id,"packageId":"restore-package","appVersion":0}).await.unwrap();
     assert!(matches!(
@@ -6728,6 +6730,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         observation_owner: repo.observation_owner.clone(),
         account_notices: repo.account_notices.clone(),
         session_readiness: repo.session_readiness.clone(),
+        upload_changes: repo.upload_changes.clone(),
         network_watches: repo.network_watches.clone(),
         grain_session_changes: repo.grain_session_changes.clone(),
         grain_list_changes: repo.grain_list_changes.clone(),

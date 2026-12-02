@@ -1,4 +1,5 @@
 //! Durable upload/restore state. Long-running I/O never holds a Mongo transaction.
+mod upload;
 use super::error::storage_error;
 use super::records::{BackupRecord, BackupState, RestoreTarget};
 use super::{
@@ -36,37 +37,6 @@ impl Repository {
                 .map_err(storage_error("restores.prepare_restore"))?;
 
             Ok(id)
-        }
-        .await;
-        write.finish(result).await
-    }
-    pub async fn advance_restore(
-        &self,
-        token: &str,
-        id: &str,
-        from: BackupState,
-        to: BackupState,
-    ) -> Result<(), Error> {
-        let mut write = self.begin_write(token).await?;
-        let (tx, account) = write.parts();
-        let result = async {
-            let changed = self
-                .db
-                .collection::<Document>("rustShellBackups")
-                .update_one(
-                    doc! {
-                        "_id": id, "accountId": &account.account_id, "state": from,
-                        "expires": {"$gt": DateTime::now()},
-                    },
-                    doc! {"$set": {"state": to}},
-                )
-                .session(&mut *tx)
-                .await
-                .map_err(storage_error("restores.advance_restore"))?;
-            if changed.modified_count != 1 {
-                return Err(Error::BackupUnavailable);
-            }
-            Ok(())
         }
         .await;
         write.finish(result).await
@@ -187,3 +157,6 @@ fn number(doc: &Document, path: &str) -> Result<u32, Error> {
         _ => Err(unavailable()),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -39,6 +39,12 @@ impl KeyedSignals {
         self.0.lock().unwrap().is_empty()
     }
 
+    pub fn notify_all(&self) {
+        for sender in self.0.lock().unwrap().values() {
+            sender.changes.send_replace(());
+        }
+    }
+
     pub fn notify(&self, key: &str) {
         if let Some(sender) = self.0.lock().unwrap().get(key) {
             sender.changes.send_replace(());

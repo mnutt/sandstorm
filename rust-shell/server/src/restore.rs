@@ -67,22 +67,17 @@ impl api::backup_restore::Server for Restore {
             .repository
             .as_ref()
             .ok_or_else(|| capnp::Error::failed("Backup storage unavailable".into()))?;
-        let _guard = self.session.file_jobs.lock(&self.id).await;
-        // The capability was minted for this account; reauthorize before changing
-        // its private record. It cannot name another account's upload.
-        match self.session.info().await {
-            Ok(_) => match repo.abandon_backup(&self.id).await {
-                Ok(()) => {
-                    results.get().init_result().init_value();
-                    Ok(())
-                }
-                Err(error) => crate::workflow::failure(
-                    error.into(),
-                    results.get().init_result().init_failure(),
-                ),
-            },
+        // Revoking the receiving row wakes the writer without waiting for its file lock.
+        match repo
+            .cancel_restore_upload(&self.session.token, &self.id)
+            .await
+        {
+            Ok(()) => {
+                results.get().init_result().init_value();
+                Ok(())
+            }
             Err(error) => {
-                crate::workflow::failure(error, results.get().init_result().init_failure())
+                crate::workflow::failure(error.into(), results.get().init_result().init_failure())
             }
         }
     }
@@ -115,7 +110,6 @@ pub async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let mut stream = body.into_data_stream();
     let result = async {
         if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(state.origin.as_str())
         {
@@ -136,60 +130,80 @@ pub async fn upload(
             .as_ref()
             .ok_or_else(backend::unavailable)?;
         let directory = state.backup_dir.as_ref().ok_or_else(backend::unavailable)?;
-        let _guard = session.file_jobs.lock(&id).await;
-        repo.advance_restore(
+        store_upload(
+            repo,
+            &session.file_jobs,
+            directory,
             &session.token,
             &id,
-            crate::repository::BackupState::AwaitingUpload,
-            crate::repository::BackupState::Receiving,
+            body,
         )
-        .await?;
-        let result = async {
-            tokio::fs::create_dir_all(directory)
-                .await
-                .map_err(|_| backend::unavailable())?;
-            // Write the final path exactly once. Cleanup can unlink an interrupted
-            // upload; there is no late rename that could recreate an expired file.
-            let mut file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(directory.join(&id))
-                .await
-                .map_err(|_| backend::unavailable())?;
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|_| {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        "Backup upload was interrupted.".into(),
-                    )
-                })?;
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|_| backend::unavailable())?;
-            }
-            file.sync_all().await.map_err(|_| backend::unavailable())?;
-            drop(file);
-            repo.advance_restore(
-                &session.token,
-                &id,
-                crate::repository::BackupState::Receiving,
-                crate::repository::BackupState::Uploaded,
-            )
-            .await?;
-            Ok::<_, Error>(())
-        }
-        .await;
-        if result.is_err() {
-            let _ = repo.abandon_backup(&id).await;
-        }
-        result
+        .await
     }
     .await;
-    // The gateway reuses its upstream HTTP connection, so rejected bodies must
-    // be drained too. Never buffer the archive or impose an additional size cap.
-    while stream.next().await.is_some() {}
     match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => auth::error(error),
+        Err(error) => auth::upload_error(error),
     }
+}
+
+pub(crate) async fn store_upload(
+    repo: &crate::repository::Repository,
+    jobs: &crate::file_jobs::FileJobs,
+    directory: &std::path::Path,
+    session_token: &str,
+    id: &str,
+    body: Body,
+) -> Result<(), Error> {
+    use crate::repository::{BackupState, Error::BackupUnavailable};
+    let guard = jobs.try_lock(id).ok_or(BackupUnavailable)?;
+    let admission = repo
+        .advance_restore(
+            session_token,
+            id,
+            BackupState::AwaitingUpload,
+            BackupState::Receiving,
+        )
+        .await?;
+    let result = async {
+        // Finish opening the file before racing the network read with cancellation:
+        // cleanup must never unlink the path before a pending create opens it.
+        tokio::fs::create_dir_all(directory)
+            .await
+            .map_err(|_| backend::unavailable())?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join(id))
+            .await
+            .map_err(|_| backend::unavailable())?;
+        let receive = async {
+            let mut stream = body.into_data_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| {
+                    (StatusCode::BAD_REQUEST, "Backup upload was interrupted.".to_string())
+                })?;
+                file.write_all(&chunk).await.map_err(|_| backend::unavailable())?;
+            }
+            file.sync_all().await.map_err(|_| backend::unavailable())?;
+            Ok::<_, Error>(())
+        };
+        // Bound even a Mongo read in the invalidation watcher by the original deadline.
+        let now = mongodb::bson::DateTime::now().timestamp_millis();
+        let remaining = admission.deadline.saturating_sub(now).max(0);
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => return Err(BackupUnavailable.into()),
+            reason = repo.wait_upload_end(session_token, id, &admission) => return Err(reason.into()),
+            done = receive => done?,
+        }
+        drop(file);
+        repo.advance_restore(session_token, id, BackupState::Receiving, BackupState::Uploaded).await?;
+        Ok(())
+    }.await;
+    drop(guard);
+    if result.is_err() {
+        let _ = repo.abandon_receiving_upload(id).await;
+    }
+    result
 }
