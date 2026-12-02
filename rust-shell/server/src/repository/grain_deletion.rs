@@ -1,4 +1,5 @@
 //! Logical removal is atomic; filesystem cleanup survives process/transport loss.
+mod recipient;
 use super::error::storage_error;
 use super::token_hash;
 use super::{
@@ -212,7 +213,6 @@ impl Repository {
             let grain = grains.find_one(doc! {"_id":id,"userId":&account.account_id})
                 .projection(doc! {"trashed":1,"lastUsed":1,"appId":1,"size":1})
                 .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-            let mine = doc! {"grainId":id,"owner.user.accountId":&account.account_id,"trashed":{"$exists":true}};
             if let Some(grain) = grain {
                 if !truth(grain.get("trashed")) { return Err(Error::GrainNotTrashed); }
                 // Removing the document also serializes against concurrent restore/transfer.
@@ -220,36 +220,12 @@ impl Repository {
                     .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
                 self.queue_deleted_grain(tx, id, &account.account_id, &grain, account.user.get("experiments")).await.map(Some)
             } else {
-                let tokens = self.db.collection::<Document>("apiTokens");
-                let item = tokens.find_one(doc! {"grainId":id,"owner.user.accountId":&account.account_id,"objectId":{"$exists":false}})
-                    .sort(doc! {"trashed":1}).session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?
-                    .ok_or(Error::GrainUnavailable)?;
-                if !truth(item.get("trashed")) { return Err(Error::GrainNotTrashed); }
-                let records = tokens.find(mine.clone()).session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?
-                    .stream(&mut *tx).try_collect::<Vec<_>>().await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                // Preserve each distinct identity once, using the current account
-                // profile just as the legacy removeApiTokens(saveOldUsers) path does.
-                let mut identities = std::collections::BTreeSet::new();
-                let credentials = at(&account.user,"loginCredentials").and_then(Bson::as_array)
-                    .into_iter().flatten().filter_map(Bson::as_document)
-                    .map(|c| string(c,"id")).collect::<Vec<_>>();
-                let mut profile = doc! {"displayName":{"defaultText":string(&account.user,"profile.name")}};
-                for (source,dest) in [("handle","preferredHandle"),("pronoun","pronouns")] {
-                    if let Some(value) = at(&account.user,&format!("profile.{source}")) { profile.insert(dest,value.clone()); }
+                if !self.forget_recipient_tokens(tx, id, &account.account_id, doc! {"trashed":{"$exists":true}}).await? {
+                    let remaining = self.db.collection::<Document>("apiTokens")
+                        .find_one(doc! {"grainId":id,"owner.user.accountId":&account.account_id,"objectId":{"$exists":false}})
+                        .projection(doc! {"_id":1}).session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
+                    return Err(if remaining.is_some() { Error::GrainNotTrashed } else { Error::GrainUnavailable });
                 }
-                let old_users: Vec<_> = records.iter().filter_map(|record| {
-                    let identity = string(record,"owner.user.identityId");
-                    if identity.is_empty() || !identities.insert(identity.clone()) { return None; }
-                    Some(doc! {"identityId":identity,"credentialIds":&credentials,"profile":&profile})
-                }).collect();
-                if !old_users.is_empty() {
-                    grains.update_one(doc! {"_id":id},doc! {"$push":{"oldUsers":{"$each":old_users}}})
-                        .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                }
-                self.remove_held_tokens(mine,&mut *tx).await?;
-                self.db.collection::<Document>("sessions").delete_many(doc! {"grainId":id,"userId":&account.account_id,"rustShellSession":true})
-                    .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-
                 Ok(None)
             }
         }.await;
