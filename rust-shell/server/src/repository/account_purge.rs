@@ -6,7 +6,7 @@ use super::{
     error::storage_error,
     presentation::{string, truth},
     records::GrainDeletionRecord,
-    token_hash, Error, Repository,
+    Error, Repository,
 };
 use crate::{
     account_purge::{DeletionMail, GrainProgress},
@@ -121,19 +121,7 @@ impl Repository {
         let id = grain
             .get_str("_id")
             .map_err(|_| Error::Invalid("Invalid grain ID."))?;
-        let jobs = self.db.collection::<Document>("scheduledJobs");
-        let mut cursor = jobs
-            .find(doc! {"grainId":id})
-            .projection(doc! {"callback":1})
-            .session(&mut *tx)
-            .await
-            .map_err(db_error)?;
-        let mut callbacks = Vec::new();
-        while let Some(job) = cursor.next(&mut *tx).await.transpose().map_err(db_error)? {
-            if let Ok(callback) = job.get_str("callback") {
-                callbacks.push(token_hash(callback));
-            }
-        }
+        let callbacks = self.scheduled_callback_ids(id, tx).await?;
         self.remove_tokens(
             doc! {"$or":[
                 {"grainId":id,"owner":{"$exists":false}},
@@ -347,7 +335,7 @@ impl Repository {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_replica::fixture;
+    use super::super::{test_replica::fixture, token_hash};
     use super::*;
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]

@@ -53,6 +53,34 @@ impl Repository {
         Ok(())
     }
 
+    pub(super) async fn scheduled_callback_ids(
+        &self,
+        grain: &str,
+        tx: &mut ClientSession,
+    ) -> Result<Vec<String>, Error> {
+        let mut jobs = self
+            .db
+            .collection::<Document>("scheduledJobs")
+            .find(doc! {"grainId":grain,"callback":{"$type":"string"}})
+            .projection(doc! {"_id":0,"callback":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("grain_deletion.callbacks"))?;
+        let mut callbacks = Vec::new();
+        while let Some(job) = jobs
+            .next(&mut *tx)
+            .await
+            .transpose()
+            .map_err(storage_error("grain_deletion.callbacks"))?
+        {
+            callbacks.push(token_hash(
+                job.get_str("callback")
+                    .map_err(|_| Error::GrainUnavailable)?,
+            ));
+        }
+        Ok(callbacks)
+    }
+
     pub async fn remove_grain(
         &self,
         token: &str,
@@ -71,11 +99,7 @@ impl Repository {
                 // Removing the document also serializes against concurrent restore/transfer.
                 grains.delete_one(doc! {"_id":id,"userId":&account.account_id})
                     .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                let jobs = self.db.collection::<Document>("scheduledJobs");
-                let callbacks: Vec<String> = jobs.find(doc! {"grainId":id}).session(&mut *tx)
-                    .await.map_err(storage_error("grain_deletion.remove_grain"))?.stream(&mut *tx)
-                    .try_collect::<Vec<_>>().await.map_err(storage_error("grain_deletion.remove_grain"))?
-                    .iter().filter_map(|job| job.get_str("callback").ok().map(token_hash)).collect();
+                let callbacks = self.scheduled_callback_ids(id, tx).await?;
                 self.remove_tokens(doc! {"$or":[
                     {"grainId":id,"owner":{"$exists":false}},
                     {"grainId":id,"owner":{"webkey":Bson::Null}},
