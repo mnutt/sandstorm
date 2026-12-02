@@ -28,13 +28,10 @@ impl UpgradeShutdown {
     }
 }
 
-pub struct GrainUpgrade {
-    pub owner_id: String,
-    pub grain_ids: Vec<String>,
-}
+const PAGE_SIZE: usize = 64;
 
 impl Repository {
-    pub async fn upgrade_installation(&self, token: &str, id: &str) -> Result<GrainUpgrade, Error> {
+    pub async fn upgrade_installation(&self, token: &str, id: &str) -> Result<u64, Error> {
         validate_package_id(id)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
@@ -62,23 +59,47 @@ impl Repository {
             }
             let grains = self.db.collection::<Document>("grains");
             let selector = doc! {"userId":&account.account_id,"appId":app,"appVersion":{"$lte":version},"packageId":{"$ne":id}};
-            let mut cursor = grains.find(selector.clone()).projection(doc! {"_id":1}).session(&mut *tx).await
-                .map_err(storage_error("installation.upgrade_grains"))?;
-            let mut grain_ids = Vec::new();
-            while cursor.advance(&mut *tx).await.map_err(storage_error("installation.upgrade_grains"))? {
-                let row = cursor.deserialize_current().map_err(storage_error("installation.upgrade_grains"))?;
-                grain_ids.push(row.get_str("_id").map_err(|_| unavailable())?.to_owned());
-            }
             let mut salt = [0u8;32];
             getrandom::fill(&mut salt).map_err(|_| unavailable())?;
             let salt: String = salt.iter().map(|b| format!("{b:02x}")).collect();
-            grains.update_many(selector,doc! {"$set":{"packageId":id,"appVersion":version,"packageSalt":&salt,"rustPendingUpgrade":true},"$inc":{"rustUpgradeGeneration":1}})
+            // Stream through a stable index key. Bound the ID lists for the writes
+            // and session revocations while preserving all-or-nothing publication.
+            let mut cursor = grains.find(selector)
+                .sort(doc! {"_id": 1})
+                .batch_size(PAGE_SIZE as u32)
+                .projection(doc! {"packageId": 1})
                 .session(&mut *tx).await.map_err(storage_error("installation.upgrade_grains"))?;
-            self.delete_views(tx, doc! {"grainId":{"$in":&grain_ids}}).await?;
-            Ok(GrainUpgrade {owner_id:account.account_id.clone(),grain_ids})
+            let mut changed = 0;
+            loop {
+                let mut ids = Vec::new();
+                let mut previous = std::collections::HashSet::new();
+                while ids.len() < PAGE_SIZE {
+                    let Some(row) = cursor.next(&mut *tx).await.transpose()
+                        .map_err(storage_error("installation.upgrade_grains"))? else { break };
+                    ids.push(row.get_str("_id").map_err(|_| unavailable())?.to_owned());
+                    if let Ok(package) = row.get_str("packageId") {
+                        previous.insert(package.to_owned());
+                    }
+                }
+                if ids.is_empty() {
+                    break;
+                }
+                grains.update_many(doc! {"_id":{"$in":&ids}},doc! {"$set":{"packageId":id,"appVersion":version,"packageSalt":&salt,"rustPendingUpgrade":true},"$inc":{"rustUpgradeGeneration":1}})
+                    .session(&mut *tx).await.map_err(storage_error("installation.upgrade_grains"))?;
+                self.delete_views(tx, doc! {"grainId":{"$in":&ids}}).await?;
+                self.db.collection::<Document>("packages").update_many(
+                    doc! {"_id":{"$in":previous.into_iter().collect::<Vec<_>>()},"status":"ready"},
+                    doc! {"$set":{"shouldCleanup":true}},
+                ).session(&mut *tx).await.map_err(storage_error("installation.queue_cleanup"))?;
+                changed += ids.len() as u64;
+                if ids.len() < PAGE_SIZE {
+                    break;
+                }
+            }
+            Ok(changed)
         }.await;
         let result = write.finish(outcome).await?;
-        if !result.grain_ids.is_empty() {
+        if result > 0 {
             self.file_changes.send_replace(true);
         }
         Ok(result)

@@ -38,6 +38,76 @@ async fn installed(repo: &Repository) -> (String, String, String) {
 
 #[tokio::test]
 #[ignore = "owns isolated mongod replica set"]
+async fn upgrade_pages_requeue_only_the_packages_grains_left() {
+    let (_dir, _process, repo) = fixture().await;
+    let (login, owner, pkg) = installed(&repo).await;
+    let packages = repo.db.collection::<Document>("packages");
+    let grains = repo.db.collection::<Document>("grains");
+    packages
+        .insert_many(["old", "alternate", "unused"].map(|id| {
+            doc! {"_id":id,"appId":"app","status":"ready","shouldCleanup":id=="old"}
+        }))
+        .await
+        .unwrap();
+    // Confirmation previously queued "old", but the remaining grain retained it.
+    assert!(repo.claim_package_delete("old").await.unwrap().is_none());
+    grains
+        .insert_many((0..PAGE_SIZE).map(|i| {
+            doc! {"_id":format!("batch-{i:03}"), "userId":&owner,"appId":"app","appVersion":1,
+            "packageId":"alternate"}
+        }))
+        .await
+        .unwrap();
+    grains.insert_one(doc! {"_id":"foreign","userId":"other","appId":"app","appVersion":1,"packageId":"alternate"}).await.unwrap();
+    let views = repo.db.collection::<Document>("sessions");
+    views
+        .insert_many(["batch-000", "upgrade-grain", "foreign"].map(|id| doc! {"_id":id,"grainId":id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.upgrade_installation(&login, &pkg).await.unwrap(),
+        PAGE_SIZE as u64 + 1
+    );
+    assert_eq!(
+        grains
+            .count_documents(
+                doc! {"packageId":&pkg,"rustPendingUpgrade":true,"rustUpgradeGeneration":1}
+            )
+            .await
+            .unwrap(),
+        PAGE_SIZE as u64 + 1
+    );
+    assert_eq!(views.count_documents(doc! {}).await.unwrap(), 1);
+    assert!(views
+        .find_one(doc! {"_id":"foreign"})
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(repo.upgrade_installation(&login, &pkg).await.unwrap(), 0);
+    assert_eq!(
+        packages
+            .count_documents(doc! {"shouldCleanup":true})
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(repo.claim_package_delete("old").await.unwrap().is_some());
+    assert!(repo
+        .claim_package_delete("alternate")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        packages
+            .count_documents(doc! {"shouldCleanup":true})
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+#[ignore = "owns isolated mongod replica set"]
 async fn bulk_invalidation_revokes_only_matching_pending_results() {
     let (_dir, _process, repo) = fixture().await;
     let (token, owner, pkg) = installed(&repo).await;
@@ -136,12 +206,7 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
         let (dir, _process, repo) = fixture().await;
         let (login, _owner, pkg) = installed(&repo).await;
         repo.upgrade_installation(&login, &pkg).await.unwrap(); // process stops before shutdown
-        assert!(repo
-            .upgrade_installation(&login, &pkg)
-            .await
-            .unwrap()
-            .grain_ids
-            .is_empty());
+        assert_eq!(repo.upgrade_installation(&login, &pkg).await.unwrap(), 0);
         let mut pending = repo.upgrade_shutdown_page(None).await.unwrap().jobs;
         assert_eq!(pending.len(), 1);
         let job = pending.pop().unwrap();
