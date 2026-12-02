@@ -164,9 +164,9 @@ fn choices(clauses: &[Clause]) -> Result<Vec<(HttpChoice, Quality)>, Error> {
     let best = |rules: Vec<&HttpRule>| {
         best_rule(rules, HttpRule::covers, |r| r.quality).map(|r| r.quality)
     };
-    if let Some(quality) = best(rules.iter().collect()) {
-        result.push((HttpChoice::Custom, quality));
-    }
+    // A user may substitute a different destination for any accepted API.
+    // Score the generic API and each canonical suggestion independently.
+    let mut custom = best(rules.iter().filter(|r| r.suggested.is_none()).collect());
     for choice in suggestions.into_values() {
         let candidate = HttpRule {
             typed: true,
@@ -178,8 +178,14 @@ fn choices(clauses: &[Clause]) -> Result<Vec<(HttpChoice, Quality)>, Error> {
             .filter(|rule| rule.covers(&candidate))
             .collect();
         if let Some(quality) = best(applicable) {
+            if custom.is_none() || quality == Quality::Preferred {
+                custom = Some(quality);
+            }
             result.push((candidate.suggested.unwrap(), quality));
         }
+    }
+    if let Some(quality) = custom {
+        result.insert(0, (HttpChoice::Custom, quality));
     }
     Ok(result)
 }
@@ -339,6 +345,37 @@ mod tests {
         assert!(
             choices.iter().any(|(choice,_)|matches!(choice,HttpChoice::OAuth{provider:Provider::Github,scopes,..} if scopes==&["read:user","repo"]))
         );
+    }
+
+    #[test]
+    fn custom_url_requires_an_accepted_generic_api_or_suggestion() {
+        let clauses = [
+            Clause {
+                tags: vec![tag("https://excluded.example", None)],
+                quality: Quality::Unacceptable,
+            },
+            Clause {
+                tags: vec![Tag {
+                    id: api_session::Client::TYPE_ID.to_string(),
+                    value: None,
+                }],
+                quality: Quality::Acceptable,
+            },
+            Clause {
+                tags: vec![tag("https://suggested.example", None)],
+                quality: Quality::Preferred,
+            },
+        ];
+        assert!(choices(&clauses[..1]).unwrap().is_empty());
+        assert!(matches!(
+            choices(&clauses[..2]).unwrap().as_slice(),
+            [(HttpChoice::Custom, Quality::Acceptable)]
+        ));
+        for query in [&clauses[2..], &clauses[..]] {
+            assert!(matches!(choices(query).unwrap().as_slice(),
+                [(HttpChoice::Custom, Quality::Preferred), (HttpChoice::Direct(url), Quality::Preferred)]
+                    if url == "https://suggested.example"));
+        }
     }
 
     #[test]
