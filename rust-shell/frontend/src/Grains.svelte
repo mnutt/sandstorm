@@ -70,6 +70,10 @@
     let active=true;
     const stop=service.watchGrains(query,(grains,limited)=>{
       if (!active) return;
+      if (query.page > 0 && !grains.length && !limited) {
+        page = query.page - 1;
+        return;
+      }
       rows=grains; more=limited; pending=false;
       const ids=new Set(grains.map(grain=>grain.key));
       selected=selected.filter(id=>ids.has(id));
