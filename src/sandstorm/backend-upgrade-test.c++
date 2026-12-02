@@ -19,6 +19,60 @@ public:
   }
 };
 
+KJ_TEST("grain creation holds span connections and release on last reference or disconnect") {
+  KJ_REQUIRE(getenv("SANDSTORM_UPGRADE_TEST_PRIVATE_VAR") != nullptr);
+  auto io = kj::setupAsyncIo();
+  Backend::Client service = kj::heap<BackendImpl>(*io.lowLevelProvider, io.provider->getNetwork(),
+      kj::heap<Factory>(), nullptr, nullptr, false, false);
+  capnp::TwoPartyServer firstServer(service), secondServer(service);
+  auto connect = [](capnp::TwoPartyServer& server) {
+    auto pipe = kj::newTwoWayPipe();
+    server.accept(kj::mv(pipe.ends[0]));
+    return kj::heap<capnp::TwoPartyClient>(*pipe.ends[1]).attach(kj::mv(pipe.ends[1]));
+  };
+  auto claim = [&](Backend::Client& backend, kj::StringPtr grainId) {
+    auto req = backend.tryHoldGrainCreationRequest();
+    req.setGrainId(grainId);
+    return req.send().wait(io.waitScope);
+  };
+  auto firstRpc = connect(firstServer);
+  auto secondRpc = connect(secondServer);
+  auto first = firstRpc->bootstrap().castAs<Backend>();
+  auto second = secondRpc->bootstrap().castAs<Backend>();
+
+  auto result = claim(first, "creation-one");
+  KJ_REQUIRE(result.hasHold());
+  KJ_EXPECT(!claim(first, "creation-one").hasHold());
+  KJ_EXPECT(!claim(second, "creation-one").hasHold());
+  {
+    auto independent = claim(second, "creation-two");
+    KJ_REQUIRE(independent.hasHold());
+    KJ_EXPECT(!claim(first, "creation-two").hasHold());
+  }
+  second.pingRequest().send().wait(io.waitScope);  // Flush the release on this connection.
+  KJ_EXPECT(claim(first, "creation-two").hasHold());
+
+  firstRpc = nullptr;  // Disconnect while the caller still has the first result.
+  firstServer.drain().wait(io.waitScope);
+  KJ_EXPECT(claim(second, "creation-one").hasHold());
+}
+
+KJ_TEST("a grain creation handle can outlive the backend") {
+  KJ_REQUIRE(getenv("SANDSTORM_UPGRADE_TEST_PRIVATE_VAR") != nullptr);
+  auto io = kj::setupAsyncIo();
+  Handle::Client hold = nullptr;
+  {
+    Backend::Client service = kj::heap<BackendImpl>(*io.lowLevelProvider, io.provider->getNetwork(),
+        kj::heap<Factory>(), nullptr, nullptr, false, false);
+    auto req = service.tryHoldGrainCreationRequest();
+    req.setGrainId("creation-one");
+    auto result = req.send().wait(io.waitScope);
+    KJ_REQUIRE(result.hasHold());
+    hold = result.getHold();
+  }
+  hold = nullptr;
+}
+
 class TestSupervisor final: public Supervisor::Server {
 public:
   explicit TestSupervisor(uint& stops): stops(stops) {}

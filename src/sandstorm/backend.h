@@ -20,6 +20,8 @@
 #include <sandstorm/backend.capnp.h>
 #include <sandstorm/tls.capnp.h>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <kj/async-io.h>
 #include <capnp/rpc-twoparty.h>
@@ -45,6 +47,7 @@ public:
 
 protected:
   kj::Promise<void> ping(PingContext context) override;
+  kj::Promise<void> tryHoldGrainCreation(TryHoldGrainCreationContext context) override;
   kj::Promise<void> startGrain(StartGrainContext context) override;
   kj::Promise<void> getGrain(GetGrainContext context) override;
   kj::Promise<void> admitNotificationHandle(AdmitNotificationHandleContext context) override;
@@ -72,6 +75,8 @@ private:
   kj::Promise<void> stopGrain(kj::String grainId);
 
   kj::LowLevelAsyncIoProvider& ioProvider;
+  // Exported creation handles may outlive this backend.
+  std::shared_ptr<std::set<std::string>> creationHolds = std::make_shared<std::set<std::string>>();
   kj::Network& network;
   SandstormCoreFactory::Client coreFactory;
   class GrainCore;
