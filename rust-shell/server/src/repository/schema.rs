@@ -94,7 +94,20 @@ impl Repository {
             ),
             (
                 "userActions",
-                vec![index(doc! {"userId":1,"appId":1,"_id":1})],
+                vec![
+                    index(doc! {"userId":1,"appId":1,"_id":1}),
+                    index(doc! {"appId":1,"userId":1,"appVersion":1}),
+                ],
+            ),
+            (
+                "packages",
+                vec![index(
+                    doc! {"status":1,"isAutoUpdated":1,"_id":1,"rustShellUpdateNotified":1},
+                )],
+            ),
+            (
+                "rustShellMaintenance",
+                vec![index(doc! {"nextRun":1,"_id":1})],
             ),
             ("apiHosts", vec![index(doc! {"hash2":1})]),
             (

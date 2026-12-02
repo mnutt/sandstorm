@@ -47,14 +47,18 @@ impl Repository {
             .map_err(storage_error("keybase.queue"))?;
         Ok(())
     }
-    pub async fn maintenance_plan(&self) -> Result<(Vec<MaintenanceJob>, Option<i64>), Error> {
+    pub async fn maintenance_plan(
+        &self,
+        active_lookups: &[String],
+    ) -> Result<(Vec<MaintenanceJob>, Option<i64>), Error> {
         let queue = self.db.collection::<Document>("rustShellMaintenance");
-        queue
-            .update_one(
+        let index = queue
+            .find_one_and_update(
                 doc! {"_id":"appIndex"},
                 doc! {"$setOnInsert":{"revision":0,"nextRun":DateTime::from_millis(0)}},
             )
             .upsert(true)
+            .return_document(mongodb::options::ReturnDocument::After)
             .await
             .map_err(storage_error("maintenance.initialize"))?;
         let enabled = self
@@ -66,12 +70,18 @@ impl Repository {
             .await?
             .map(|row| string(&row, "value"))
             .unwrap_or_default();
-        let rows = self
-            .aggregate(
-                "rustShellMaintenance",
-                vec![doc! {"$match":{"nextRun":{"$exists":true}}}],
-            )
-            .await?;
+        // Keep the index on its own schedule, independent of an author lookup backlog.
+        let slots = 4usize.saturating_sub(active_lookups.len());
+        let mut rows = if slots > 0 {
+            self.aggregate("rustShellMaintenance", vec![
+                doc! {"$match":{"_id":{"$regex":"^keybase:[0-9A-F]{40}$","$nin":active_lookups},"nextRun":{"$type":"date"}}},
+                doc! {"$sort":{"nextRun":1,"_id":1}}, doc! {"$limit":slots as i64},
+                doc! {"$project":{"revision":1,"nextRun":1}}
+            ]).await?
+        } else {
+            Vec::new()
+        };
+        rows.extend(index);
         let now = DateTime::now().timestamp_millis();
         let mut jobs = Vec::new();
         let mut next = None;

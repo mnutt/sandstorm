@@ -56,12 +56,17 @@ pub(crate) async fn refresh(repo: &Repository, job: &MaintenanceJob) -> Result<(
 pub async fn run(repo: Arc<Repository>) {
     let mut changes = repo.subscribe_file_changes();
     let mut tasks = tokio::task::JoinSet::new();
-    let mut active = HashMap::new();
-    let mut task_keys = HashMap::new();
+    let mut task_keys: HashMap<_, String> = HashMap::new();
+    let mut after_package = String::new();
     loop {
         changes.borrow_and_update();
         let mut deadline;
-        match repo.maintenance_plan().await {
+        let lookups: Vec<_> = task_keys
+            .values()
+            .filter(|key| key.starts_with("keybase:"))
+            .cloned()
+            .collect();
+        match repo.maintenance_plan(&lookups).await {
             Ok((jobs, next)) => {
                 deadline = next.map(|at| {
                     Instant::now()
@@ -72,7 +77,7 @@ pub async fn run(repo: Arc<Repository>) {
                 });
                 for job in jobs {
                     let key = job.id.clone();
-                    if active.contains_key(&key) {
+                    if task_keys.values().any(|running| running == &key) {
                         continue;
                     }
                     let repo = repo.clone();
@@ -84,8 +89,7 @@ pub async fn run(repo: Arc<Repository>) {
                             }
                         }
                     });
-                    task_keys.insert(handle.id(), key.clone());
-                    active.insert(key, handle);
+                    task_keys.insert(handle.id(), key);
                 }
             }
             Err(error) => {
@@ -93,11 +97,21 @@ pub async fn run(repo: Arc<Repository>) {
                 deadline = Some(Instant::now() + Duration::from_secs(5));
             }
         }
-        match repo.pending_app_notifications().await {
+        let slots = 4 - task_keys
+            .values()
+            .filter(|k| k.starts_with("notify:"))
+            .count();
+        let mut page = repo.pending_app_notifications(&after_package, slots).await;
+        if slots > 0 && !after_package.is_empty() && page.as_ref().is_ok_and(Vec::is_empty) {
+            after_package.clear();
+            page = repo.pending_app_notifications(&after_package, slots).await;
+        }
+        match page {
             Ok(ids) => {
                 for id in ids {
+                    after_package.clone_from(&id);
                     let key = format!("notify:{id}");
-                    if active.contains_key(&key) {
+                    if task_keys.values().any(|running| running == &key) {
                         continue;
                     }
                     let repo = repo.clone();
@@ -107,8 +121,7 @@ pub async fn run(repo: Arc<Repository>) {
                             tokio::time::sleep(Duration::from_secs(5)).await;
                         }
                     });
-                    task_keys.insert(handle.id(), key.clone());
-                    active.insert(key, handle);
+                    task_keys.insert(handle.id(), key);
                 }
             }
             Err(error) => {
@@ -128,7 +141,7 @@ pub async fn run(repo: Arc<Repository>) {
             result=changes.changed()=>{if result.is_err(){return}},
             Some(result)=tasks.join_next_with_id(), if !tasks.is_empty()=>{
                 let id=match result {Ok((id,()))=>id,Err(error)=>error.id()};
-                if let Some(key)=task_keys.remove(&id) {active.remove(&key);}
+                task_keys.remove(&id);
             }
         }
     }
