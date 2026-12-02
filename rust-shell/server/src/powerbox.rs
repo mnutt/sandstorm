@@ -1,3 +1,5 @@
+mod selection;
+use selection::{Action, Outcome, Selection};
 pub(crate) mod descriptor;
 use crate::{
     grain::Lease,
@@ -210,14 +212,14 @@ impl Request {
 
     async fn select(
         self: &Rc<Self>,
-        data: Value,
-    ) -> Result<Value, crate::application_error::Error> {
+        data: Selection<'_>,
+    ) -> Result<Outcome, crate::application_error::Error> {
         self.check_live()?;
         if self
             .oauth
             .borrow()
             .as_ref()
-            .is_some_and(|p| data["mode"] != "oauthFinish" || text(&data, "key") != p.key)
+            .is_some_and(|p| !matches!(data.action, Action::FinishOAuth) || data.key != p.key)
         {
             return Err((
                 StatusCode::CONFLICT,
@@ -229,10 +231,10 @@ impl Request {
 
     async fn select_reserved(
         self: &Rc<Self>,
-        data: Value,
-    ) -> Result<Value, crate::application_error::Error> {
-        if data["mode"] == "hosted" && self.grain.session().repository.is_some() {
-            let key = text(&data, "key");
+        data: Selection<'_>,
+    ) -> Result<Outcome, crate::application_error::Error> {
+        if matches!(data.action, Action::Hosted) && self.grain.session().repository.is_some() {
+            let key = data.key;
             let grain_id = self
                 .hosted
                 .get(key)
@@ -250,20 +252,20 @@ impl Request {
                     )
                 })?;
         }
-        let key = text(&data, "key");
-        let mode = text(&data, "mode");
+        let key = data.key;
+        let mode = &data.action;
         let session = self.grain.session();
         let native_choice = match (mode, &session.repository) {
             (_, Some(repo)) if self.http.contains_key(key) => {
                 use crate::repository::{HttpChoice, ServiceChoice};
                 let (url, credential) = match (&self.http[key], mode) {
-                    (HttpChoice::Custom, "url") => (text(&data, "url"), None),
-                    (HttpChoice::Direct(url), "direct") => (url.as_str(), None),
+                    (HttpChoice::Custom, Action::Url { url }) => (*url, None),
+                    (HttpChoice::Direct(url), Action::Direct) => (url.as_str(), None),
                     (
                         HttpChoice::OAuth {
                             provider, scopes, ..
                         },
-                        "oauthStart",
+                        Action::StartOAuth,
                     ) => {
                         let service = match provider {
                             crate::oauth::Provider::Github => &session.github,
@@ -285,11 +287,12 @@ impl Request {
                         };
                         self.check_live()?;
                         self.oauth.replace(Some(pending));
-                        return Ok(
-                            json!({"status":"oauth","request":started.request,"url":started.url}),
-                        );
+                        return Ok(Outcome::Oauth {
+                            request: started.request,
+                            url: started.url,
+                        });
                     }
-                    (HttpChoice::OAuth { url, .. }, "oauthFinish") => {
+                    (HttpChoice::OAuth { url, .. }, Action::FinishOAuth) => {
                         let pending = self.oauth.take().ok_or((
                             StatusCode::BAD_REQUEST,
                             "Start authorization first.".into(),
@@ -300,7 +303,7 @@ impl Request {
                         self.check_live()?;
                         let Some(credential) = credential else {
                             self.oauth.replace(Some(pending));
-                            return Ok(json!({"status":"waiting"}));
+                            return Ok(Outcome::Waiting);
                         };
                         (url.as_str(), Some(credential))
                     }
@@ -319,42 +322,51 @@ impl Request {
                     String::new(),
                 ))
             }
-            ("acceptPayments", _) if key == "payment-acceptor" && self.payment_acceptor => {
-                let settings = &data["invoice"];
+            (Action::AcceptPayments { invoice }, _)
+                if key == "payment-acceptor" && self.payment_acceptor =>
+            {
                 Some(GrantChoice::Service(
                     crate::repository::ServiceChoice::PaymentAcceptor {
-                        sender: text(settings, "sender").trim().into(),
-                        return_address: text(settings, "returnAddress").trim().into(),
-                        settings_url: text(settings, "settingsUrl").trim().into(),
+                        sender: invoice.sender.trim().into(),
+                        return_address: invoice.return_address.trim().into(),
+                        settings_url: invoice.settings_url.trim().into(),
                     },
                     String::new(),
                 ))
             }
-            ("identity" | "direct", _) if self.services.contains_key(key) => {
+            (Action::Identity { .. } | Action::Direct, _) if self.services.contains_key(key) => {
                 let choice = self.services[key].clone();
                 if matches!(choice, crate::repository::ServiceChoice::Identity { .. })
-                    != (mode == "identity")
+                    != matches!(mode, Action::Identity { .. })
                 {
                     return Err((StatusCode::BAD_REQUEST, "Invalid service selection.".into()));
                 }
-                Some(GrantChoice::Service(choice, text(&data, "role").into()))
+                let role = match mode {
+                    Action::Identity { role } => *role,
+                    _ => "",
+                };
+                Some(GrantChoice::Service(choice, role.into()))
             }
-            ("view", Some(_)) => Some(GrantChoice::Candidate {
+            (Action::View { role }, Some(_)) => Some(GrantChoice::Candidate {
                 target: self
                     .views
                     .get(key)
                     .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?
                     .clone(),
-                role: text(&data, "role").into(),
+                role: (*role).into(),
             }),
-            ("webkey", Some(_)) => Some(GrantChoice::Webkey(text(&data, "url").into())),
-            ("direct", _) if self.email_addresses.contains_key(key) => Some(GrantChoice::Email {
-                query: self.email_query.clone().expect("native email query"),
-                address: self.email_addresses[key].clone(),
-                code: None,
-            }),
-            ("sendEmail", Some(repo)) if key == "email-new" && self.can_add_email => {
-                let address = text(&data, "email");
+            (Action::Webkey { url }, Some(_)) => Some(GrantChoice::Webkey((*url).into())),
+            (Action::Direct, _) if self.email_addresses.contains_key(key) => {
+                Some(GrantChoice::Email {
+                    query: self.email_query.clone().expect("native email query"),
+                    address: self.email_addresses[key].clone(),
+                    code: None,
+                })
+            }
+            (Action::SendEmail { email: address }, Some(repo))
+                if key == "email-new" && self.can_add_email =>
+            {
+                let address = *address;
                 if self.sent_email.borrow().is_some() || !crate::mail::valid_email(address) {
                     return Err((
                         StatusCode::BAD_REQUEST,
@@ -388,15 +400,17 @@ impl Request {
                     nonce,
                     digest,
                 }));
-                return Ok(json!({"status":"email","address":address}));
+                return Ok(Outcome::Email {
+                    address: address.into(),
+                });
             }
-            ("verifyEmail", _) if key == "email-new" && self.can_add_email => {
+            (Action::VerifyEmail { code }, _) if key == "email-new" && self.can_add_email => {
                 let sent = self.sent_email.borrow();
                 let challenge = sent.as_ref().ok_or((
                     StatusCode::BAD_REQUEST,
                     "Send a verification code first.".into(),
                 ))?;
-                let code = text(&data, "code").trim();
+                let code = code.trim();
                 let bound_code = format!("{}:{code}", challenge.nonce);
                 if crate::repository::hash(&bound_code) != challenge.digest {
                     return Err((StatusCode::BAD_REQUEST, "Invalid verification code.".into()));
@@ -424,15 +438,22 @@ impl Request {
             return Err((StatusCode::BAD_REQUEST, "Unknown Powerbox option.".into()));
         }
         // The bridge can report a policy error after performing an external write.
-        self.call("select", data)
+        let response = self
+            .call("select", json!(data))
             .await
-            .map_err(unconfirmed_selection)
+            .map_err(unconfirmed_selection)?;
+        serde_json::from_value(response).map_err(|_| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "Invalid selection response.".into(),
+            )
+        })
     }
 
     async fn issue_grant(
         &self,
         choice: GrantChoice,
-    ) -> Result<Value, crate::application_error::Error> {
+    ) -> Result<Outcome, crate::application_error::Error> {
         let mut pending = self.pending_grant.lock().await;
         self.check_live()?;
         let session = self.grain.session();
@@ -478,13 +499,13 @@ impl Request {
             }
         };
         self.check_live()?;
-        Ok(json!({"status":"complete","token":token,"descriptor":descriptor}))
+        Ok(Outcome::Complete { token, descriptor })
     }
 
     async fn open_hosted(
         &self,
         grain_id: String,
-    ) -> Result<Value, crate::application_error::Error> {
+    ) -> Result<Outcome, crate::application_error::Error> {
         let mut provider = self.provider.lock().await;
         self.check_live()?;
         let session = self.grain.session();
@@ -511,7 +532,11 @@ impl Request {
                 .map_err(|e| unconfirmed_selection(e.into()))?;
             return Err(closed);
         }
-        Ok(json!({"status":"provider","origin":view.origin,"title":view.title,"url":view.url}))
+        Ok(Outcome::Provider {
+            origin: view.origin,
+            title: view.title,
+            url: view.url,
+        })
     }
 
     async fn poll_hosted(&self) -> Result<Value, crate::application_error::Error> {
@@ -616,8 +641,8 @@ fn unconfirmed_selection(
 
 async fn run_selection(
     reserved: &Cell<bool>,
-    operation: impl Future<Output = Result<Value, crate::application_error::Error>>,
-) -> Result<Value, crate::application_error::Error> {
+    operation: impl Future<Output = Result<Outcome, crate::application_error::Error>>,
+) -> Result<Outcome, crate::application_error::Error> {
     if reserved.replace(true) {
         return Err((
             StatusCode::CONFLICT,
@@ -628,7 +653,10 @@ async fn run_selection(
     // after a definite rejection or a response requesting more user input.
     let result = operation.await;
     if match &result {
-        Ok(state) => matches!(text(state, "status"), "waiting" | "oauth" | "email"),
+        Ok(state) => matches!(
+            state,
+            Outcome::Waiting | Outcome::Oauth { .. } | Outcome::Email { .. }
+        ),
         Err((status, _)) => correctable_selection(*status),
     } {
         reserved.set(false);
@@ -729,39 +757,9 @@ impl powerbox_request::Server for Request {
         params: powerbox_request::SelectParams,
         mut results: powerbox_request::SelectResults,
     ) -> capnp::Result<()> {
-        let selection = params.get()?.get_selection()?;
-        let key = selection.get_key()?.to_str()?;
-        use powerbox_selection::Which;
-        let mut data = json!({"key":key});
-        let (mode, field, value) = match selection.which()? {
-            Which::AcceptPayments(settings) => {
-                let v = settings?;
-                data["invoice"] = json!({"sender":v.get_sender()?.to_str()?,"returnAddress":v.get_return_address()?.to_str()?,"settingsUrl":v.get_settings_url()?.to_str()?});
-                ("acceptPayments", "key", key)
-            }
-            Which::Direct(()) => ("direct", "key", key),
-            Which::Identity(v) => ("identity", "role", v?.to_str()?),
-            Which::View(v) => ("view", "role", v?.to_str()?),
-            Which::Hosted(()) => ("hosted", "key", key),
-            Which::Webkey(v) => ("webkey", "url", v?.to_str()?),
-            Which::Url(v) => ("url", "url", v?.to_str()?),
-            Which::SendEmail(v) => ("sendEmail", "email", v?.to_str()?),
-            Which::VerifyEmail(v) => ("verifyEmail", "code", v?.to_str()?),
-            Which::StartOAuth(()) => ("oauthStart", "key", key),
-            Which::FinishOAuth(()) => ("oauthFinish", "key", key),
-        };
-        data["mode"] = json!(mode);
-        data[field] = json!(value);
-        match Request::select(&self, data).await {
-            Ok(value)
-                if value["status"] == "complete"
-                    && (matches!(mode, "view" | "webkey" | "acceptPayments")
-                        || self.services.contains_key(key)
-                        || self.http.contains_key(key)
-                        || self.email_addresses.contains_key(key)
-                        || key == "email-new")
-                    && self.grain.session().repository.is_some() =>
-            {
+        let selection = Selection::read(params.get()?.get_selection()?)?;
+        match Request::select(&self, selection).await {
+            Ok(value @ Outcome::Complete { .. }) if self.grain.session().repository.is_some() => {
                 let mut pending = self.pending_grant.lock().await;
                 if let Err(error) = self.check_live() {
                     return crate::workflow::failure(
@@ -769,11 +767,14 @@ impl powerbox_request::Server for Request {
                         results.get().init_result().init_failure(),
                     );
                 }
-                write(&value, results.get().init_result().init_value())?;
+                value.write(results.get().init_result().init_value());
                 *pending = None;
                 Ok(())
             }
-            Ok(value) => write(&value, results.get().init_result().init_value()),
+            Ok(value) => {
+                value.write(results.get().init_result().init_value());
+                Ok(())
+            }
             Err(error) => {
                 crate::workflow::failure(error, results.get().init_result().init_failure())
             }
@@ -875,13 +876,24 @@ mod selection_tests {
             );
             assert!(!reserved.get());
         }
-        run_selection(&reserved, ready(Ok(json!({"status":"email"}))))
-            .await
-            .unwrap();
+        run_selection(
+            &reserved,
+            ready(Ok(Outcome::Email {
+                address: "a@b.test".into(),
+            })),
+        )
+        .await
+        .unwrap();
         assert!(!reserved.get());
-        run_selection(&reserved, ready(Ok(json!({"status":"complete"}))))
-            .await
-            .unwrap();
+        run_selection(
+            &reserved,
+            ready(Ok(Outcome::Complete {
+                token: "token".into(),
+                descriptor: String::new(),
+            })),
+        )
+        .await
+        .unwrap();
         assert!(reserved.get());
     }
 
