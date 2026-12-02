@@ -14,34 +14,57 @@
   let loading = $state(true);
   let busy = $state(false);
   let error = $state('');
+  let readError = $state('');
+  let readAttempt = $state(0);
   let uploadPercent = $state<number>();
   let alive = true;
   const lifetime = new AbortController();
   const stages: Record<string,string> = {download:'Downloading app…',verify:'Verifying package…',unpack:'Unpacking app…',analyze:'Analyzing app…',delete:'Removing package…'};
-  let generation = 0;
   $effect(() => {
+    readAttempt;
     if (model.status !== 'ready' || model.fixture) return;
-    const current = ++generation;
-    if (packageId) {
-      const view=service.installation.open(packageId,url);
-      installation=view;
-      view.watch(value=>{if(alive && current===generation){pkg=value;loading=false;}},failure=>{
-        if(alive && current===generation){error=installationError(failure);loading=false;}
-      });
-      return ()=>{++generation;view.close();};
+    let current = true;
+    loading = true;
+    readError = '';
+    pkg = undefined;
+    catalog = undefined;
+    function failed(failure: unknown) {
+      if (!current) return;
+      pkg = undefined;
+      readError = installationError(failure);
+      loading = false;
     }
-    void service.installation.catalog().then(value=>{
-      if(alive && current===generation){catalog=value;loading=false;}
-    }).catch(failure=>{if(alive && current===generation){error=installationError(failure);loading=false;}});
-    return ()=>{++generation;};
+    if (packageId) {
+      const view = service.installation.open(packageId, url);
+      installation = view;
+      view.watch(value => {
+        if (!current) return;
+        pkg = value;
+        loading = false;
+      }, failed);
+      return () => {
+        current = false;
+        installation = undefined;
+        view.close();
+      };
+    }
+    void service.installation.catalog().then(value => {
+      if (!current) return;
+      catalog = value;
+      loading = false;
+    }).catch(failed);
+    return () => { current = false; };
   });
   onDestroy(() => { alive = false; lifetime.abort(); });
   async function act(operation: string) {
-    if (!installation || busy) return;
+    const view = installation;
+    if (!view || !pkg || busy) return;
     busy = true; error = '';
     try {
-      const result = await installation.act(operation);
-      if (alive) pkg = result;
+      await view.act(operation);
+      // Refresh from a watch opened after the write. A delayed action reply can
+      // describe an older package state than one the observer already received.
+      if (alive && installation === view && !readError) readAttempt++;
     } catch (failure) { if (alive) error = installationError(failure, true); }
     finally { if (alive) busy = false; }
   }
@@ -68,6 +91,9 @@
   {:else if model.status !== 'ready'}<LoadingStatus label="Connecting to Sandstorm…" />
   {:else if model.fixture}<p>App installation requires an installed Sandstorm server.</p>
   {:else if loading}<LoadingStatus label="Loading app details…" />
+  {:else if readError}
+    <p role="alert">{readError}</p>
+    <Button variant="secondary" onclick={() => readAttempt++}>Retry loading app details</Button>
   {:else if !packageId}
     <div class="install-options"><a class="market" href={marketUrl}>Browse app market</a><label class="upload">Upload an SPK<input type="file" accept=".spk" disabled={busy || !catalog?.permissions.canUpload} onchange={upload} /></label></div>
     {#if uploadPercent !== undefined}<LoadingStatus label={uploadPercent < 100 ? 'Uploading package…' : 'Verifying uploaded package…'} /><progress max="100" value={uploadPercent}></progress>{/if}
