@@ -79,6 +79,15 @@ pub fn error((status, message): crate::application_error::Error) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
+/// An upload rejection may leave part of an HTTP/1 request unread.
+pub fn upload_error(reason: crate::application_error::Error) -> Response {
+    let mut response = error(reason);
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
 pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     if auth.is_fixture() {
         return None;
