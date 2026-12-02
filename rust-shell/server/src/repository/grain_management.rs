@@ -82,9 +82,8 @@ impl Repository {
         self.authorize(token).await?;
         Ok(state)
     }
-    /// Commit list state and session removal together. The returned owner is a
-    /// cleanup obligation from this authorized write, not a fresh access grant.
-    pub async fn trash_grain(&self, token: &str, id: &str) -> Result<Option<String>, Error> {
+    /// Owner trash fences the current supervisor in the same write that removes its sessions.
+    pub async fn trash_grain(&self, token: &str, id: &str) -> Result<(), Error> {
         validate_id(id)?;
         let mut write = self.begin_write(token).await?;
         let (transaction, account) = write.parts();
@@ -95,16 +94,19 @@ impl Repository {
             }
             let grains = self.db.collection::<Document>("grains");
             let owned = grains.find_one(doc! {"_id":id,"userId":&account.account_id})
-                .projection(doc! {"trashed":1}).session(&mut *transaction)
+                .projection(doc! {"trashed":1, "rustUpgradeGeneration":1}).session(&mut *transaction)
                 .await.map_err(storage_error("grain_management.trash_grain"))?;
             let now = DateTime::now();
             if let Some(grain) = &owned {
-                // Preserve the original trash timestamp on repeated requests.
-                // Writing even an already-trashed grain checks for a concurrent
-                // ownership change against this transaction's snapshot.
-                let trashed = grain.get("trashed").cloned().unwrap_or(now.into());
-                grains.update_one(doc! {"_id":id,"userId":&account.account_id},
-                    doc! {"$set":{"trashed":trashed}})
+                let fields = if let Some(trashed) = grain.get("trashed") {
+                    // Repeated trash preserves the original deadline and shutdown generation.
+                    doc! {"trashed":trashed}
+                } else {
+                    let generation = super::installation_upgrade::upgrade_generation(grain)?
+                        .checked_add(1).ok_or_else(super::unavailable)?;
+                    doc! {"trashed":now,"rustPendingUpgrade":true,"rustUpgradeGeneration":i64::from(generation)}
+                };
+                grains.update_one(doc! {"_id":id,"userId":&account.account_id}, doc! {"$set":fields})
                     .session(&mut *transaction).await.map_err(storage_error("grain_management.trash_grain"))?;
             }
             self.db.collection::<Document>("apiTokens")
@@ -115,9 +117,12 @@ impl Repository {
                 else { doc! {"grainId":id,"userId":&account.account_id,"rustShellSession":true} };
             self.delete_views(transaction, sessions).await?;
 
-            Ok(owned.map(|_| account.account_id.clone()))
+            Ok(owned.is_some_and(|grain| !grain.contains_key("trashed")))
         }.await;
-        write.finish(outcome).await
+        if write.finish(outcome).await? {
+            self.file_changes.notify(Some("grains"), true);
+        }
+        Ok(())
     }
 
     pub async fn restore_grain(&self, token: &str, id: &str) -> Result<(), Error> {
@@ -128,6 +133,8 @@ impl Repository {
             if self.grain_state_for(&account.account_id, id, Some(&mut *transaction)).await? == GrainState::Unavailable {
                 return Err(Error::GrainUnavailable);
             }
+            // Keep the shutdown marker across restore. Launches wait for cleanup to
+            // pin the old supervisor and advance the backend generation.
             self.db.collection::<Document>("grains")
                 .update_one(doc! {"_id":id,"userId":&account.account_id,"trashed":{"$exists":true}}, doc! {"$unset":{"trashed":1}})
                 .session(&mut *transaction).await.map_err(storage_error("grain_management.restore_grain"))?;
