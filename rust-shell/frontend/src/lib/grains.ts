@@ -1,3 +1,4 @@
+import { frameUrl } from './frame-url';
 import type { ShareGrant } from './sharing';
 import { sharingState, writeRole } from './sharing-client';
 import { unwrap, applicationErrorMessage } from './results';
@@ -76,10 +77,7 @@ export class GrainService {
       if (generation !== this.generation) { void this.release(result.session, false); return; }
       let url: URL;
       try {
-        url = new URL(result.view.url);
-        if (url.origin !== result.view.origin || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
-          throw new Error('Invalid grain session origin');
-        }
+        url = frameUrl(result.view.url, result.view.origin);
       } catch (error) {
         void this.release(result.session);
         throw error;
