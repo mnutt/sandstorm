@@ -9,6 +9,18 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+// A read-state change reaches bell subscribers but cannot change a package reference.
+pub(super) fn read_state_only(event: &ChangeStreamEvent<Document>) -> bool {
+    event.operation_type == OperationType::Update
+        && event.update_description.as_ref().is_some_and(|u| {
+            let set = u.updated_fields.len() == 1
+                && u.updated_fields.contains_key("isUnread")
+                && u.removed_fields.is_empty();
+            let unset = u.updated_fields.is_empty() && u.removed_fields == ["isUnread"];
+            (set || unset) && u.truncated_arrays.as_ref().is_none_or(Vec::is_empty)
+        })
+}
+
 // Keep one sender per actively observed recipient. The same signal serves
 // their root and bell projections, independently of the broad health channel.
 #[derive(Default)]
@@ -191,6 +203,56 @@ impl PendingUpdates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn read_state_only_skips_maintenance_but_package_changes_and_deletes_wake_it() {
+        let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+        let notes = repo.db.collection::<Document>("notifications");
+        let mut files = repo.subscribe_file_changes();
+        let mut bell = repo.account_notices.subscribe("recipient");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            files.wait_for(|ready| *ready).await.unwrap();
+            notes
+                .insert_one(doc! {"_id":"n","userId":"recipient","isUnread":true,
+                "appUpdates":{"app":{"packageId":"old"}}})
+                .await
+                .unwrap();
+            files.changed().await.unwrap();
+            bell.changes.changed().await.unwrap();
+
+            for change in [
+                doc! {"$set":{"isUnread":false}},
+                doc! {"$unset":{"isUnread":1}},
+            ] {
+                notes.update_one(doc! {"_id":"n"}, change).await.unwrap();
+                bell.changes.changed().await.unwrap();
+                assert!(!files.has_changed().unwrap());
+            }
+            notes
+                .update_one(
+                    doc! {"_id":"n"},
+                    doc! {"$set":{
+                    "isUnread":true,"appUpdates.app.packageId":"new"}},
+                )
+                .await
+                .unwrap();
+            files.changed().await.unwrap();
+            notes
+                .update_one(
+                    doc! {"_id":"n"},
+                    doc! {"$set":{"isUnread":false},
+                    "$unset":{"appUpdates.app":1}},
+                )
+                .await
+                .unwrap();
+            files.changed().await.unwrap();
+            notes.delete_one(doc! {"_id":"n"}).await.unwrap();
+            files.changed().await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]
