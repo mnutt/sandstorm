@@ -2179,6 +2179,7 @@ async fn exercise_permission_requirements(repo: &Repository, lease: &str, scope:
 }
 
 async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str) {
+    let browser = hash("visitor-browser");
     let domain = "viewer.test";
     let origin = "https://viewer.test";
     repo.db
@@ -2187,7 +2188,7 @@ async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str)
         .await
         .unwrap();
     let nonce = repo
-        .start_standalone_login(domain, origin, "/folder")
+        .start_standalone_login(domain, origin, "/folder", &browser)
         .await
         .unwrap();
     let id = hash(&nonce);
@@ -2195,20 +2196,20 @@ async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str)
     assert_eq!(approved_origin, origin);
     assert!(repo.approve_standalone(&id, login).await.is_err());
     assert!(repo
-        .complete_standalone("https://other.test", &nonce, &code)
+        .complete_standalone("https://other.test", &nonce, &code, &browser, &[])
         .await
         .is_err());
     assert!(repo
-        .complete_standalone(origin, "different-browser", &code)
+        .complete_standalone(origin, "different-browser", &code, &browser, &[])
         .await
         .is_err());
     let (cookie, path) = repo
-        .complete_standalone(origin, &nonce, &code)
+        .complete_standalone(origin, &nonce, &code, &browser, &[])
         .await
         .unwrap();
     assert_eq!(path, "/folder");
     assert!(repo
-        .complete_standalone(origin, &nonce, &code)
+        .complete_standalone(origin, &nonce, &code, &browser, &[])
         .await
         .is_err());
     assert!(repo.session_by_key(&hash(&cookie)).await.is_err());
@@ -2237,7 +2238,7 @@ async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str)
         .unwrap();
     tokens.insert_one(doc! {"_id":&pending,"owner":{"clientPowerboxRequest":{"sessionId":"standalone-requester"}}})
         .await.unwrap();
-    repo.end_standalone_login("https://other.test", &cookie)
+    repo.end_standalone_login("https://other.test", &browser, &[])
         .await
         .unwrap();
     assert!(tokens
@@ -2245,7 +2246,9 @@ async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str)
         .await
         .unwrap()
         .is_some());
-    repo.end_standalone_login(origin, &cookie).await.unwrap();
+    repo.end_standalone_login(origin, &browser, &[])
+        .await
+        .unwrap();
     assert!(views
         .find_one(doc! {"_id":"standalone-provider"})
         .await

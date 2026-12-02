@@ -33,13 +33,13 @@ impl Auth {
     }
 }
 
-fn secret() -> Result<String, StatusCode> {
+pub(crate) fn secret() -> Result<String, StatusCode> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn valid(value: &str) -> bool {
+pub(crate) fn valid(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()

@@ -4159,6 +4159,30 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       assert.equal(new URL(page.url()).origin,standalone);
       const owner = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
       assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:${JSON.stringify(owner)},hashedToken:${JSON.stringify(hash)}})`),1);
+      // Use the same browser cookie jar for two outstanding consent pages.
+      const begin = async path => {
+        const start = await visitor.request.get(standalone + '/_sandstorm/viewer/login', {
+          params:{path}, maxRedirects:0,
+        });
+        assert.equal(start.status(),303);
+        const approval = new URL(start.headers().location);
+        assert.equal(approval.origin,mainOrigin);
+        const response = await visitor.request.post(approval.href, {
+          headers:{Origin:mainOrigin}, form:{id:approval.searchParams.get('id')}, maxRedirects:0,
+        });
+        assert.equal(response.status(),303);
+        return response.headers().location;
+      };
+      const earlier = await begin('/first');
+      const later = await begin('/second');
+      for (const [url,path] of [[later,'/second'],[earlier,'/first']]) {
+        const completed = await visitor.request.get(url,{maxRedirects:0});
+        assert.equal(completed.status(),303);
+        assert.equal(completed.headers().location,standalone+path);
+      }
+      assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:${JSON.stringify(owner)}})`),0);
+      await page.reload();
+      await expect(visitorHeading).toBeVisible({timeout:30000});
       await page.getByRole('button',{name:'Sign out'}).click();
       await expect(page.getByRole('link',{name:'Sign in',exact:true})).toBeVisible();
       assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:${JSON.stringify(owner)}})`),0);
