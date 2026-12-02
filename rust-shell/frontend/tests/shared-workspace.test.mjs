@@ -82,6 +82,13 @@ test('shared workspace restores on selection and follows explicit paths without 
   const input = page.frameLocator('.shared-view iframe').getByRole('textbox');
   await expect(input).toBeVisible();
   assert.deepEqual(loads,['/requested?mode=edit#part']);
+  const unsupported = await input.evaluate(() => new Promise(resolve => {
+    window.addEventListener('message', event => resolve(event.data), {once:true});
+    parent.postMessage({powerboxRequest:{rpcId:'shared-unsupported',query:[]}}, '*');
+  }));
+  assert.equal(unsupported.rpcId, 'shared-unsupported');
+  assert.match(unsupported.error, /unavailable in shared-link views/i);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await input.focus();
   await input.evaluate(() => parent.postMessage({setPath:'/app-path'},'*'));
   await expect(page).toHaveURL(origin+'/shared/first/app-path');

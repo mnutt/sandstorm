@@ -45,6 +45,7 @@ async function runWorkflow(name) {
   const liveGrains = new Set();
   const grainStates=new Map(), grainSessions=new Map();
   let restarts=0, backups=0;
+  let holdIdentity = false, releaseIdentity;
   const backupFiles = new Map();
   let managementFailure=false;
   const responseReady = new Set(), responseEvents = new EventEmitter(), heldAssets = new Set();
@@ -173,7 +174,9 @@ async function runWorkflow(name) {
       powerbox: {
         open: async (_parent,input) => ({handle:{},view:{status:'choices',candidates:[{key:'disabled',title:'Disabled Google',oauthProvider:'google',disabledReason:'An administrator must enable Google.'},{key:'person',title:'Pat Example',identity:true,roles:[{key:'2',title:'Contributor'}]},{key:'url',title:'Connect to a URL',urlInput:true},{key:'google',title:'Connect to Google',oauthProvider:'google',detail:'Read your Drive files'},{key:'provider',title:'Test provider',hostedObject:true},{key:'view',title:'Whole grain',uiView:true,roles:[]}],limited:false,legacy:!input.query.includes('supported')}}),
         select: async (request, input) => {
-          if (input.key === 'person') { assert.equal(input.mode,'identity'); assert.equal(input.role,'2'); return {status:'complete',token:'native-identity-token'}; }
+          if (input.key === 'person') {
+            if (holdIdentity) await new Promise(resolve => { releaseIdentity = resolve; });
+            assert.equal(input.mode,'identity'); assert.equal(input.role,'2'); return {status:'complete',token:'native-identity-token'}; }
           if (input.key === 'url') { assert.equal(input.mode,'url'); assert.equal(input.url,'https://example.com/#bearer-secret'); return {status:'complete',token:'native-url-token'}; }
           if (input.key === 'google') {
             if(input.mode === 'oauthStart') {oauthReady.google=false;return {status:'oauth',request:'a'.repeat(64),url:oauthUrl('google')};}
@@ -1468,13 +1471,46 @@ async function runWorkflow(name) {
     await closedPopup.close();
     await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('window-close');
     assert.equal(await app.evaluate(() => window.reply.canceled), true);
+    // An in-flight identity share may commit after its requester leaves the foreground.
+    holdIdentity = true;
+    await app.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'identity-hidden'}}, '*'));
+    await nativeDialog.getByRole('button',{name:'Pat Example',exact:true}).click();
+    await nativeDialog.getByRole('button',{name:'Share with person',exact:true}).click();
+    await expect.poll(() => !!releaseIdentity).toBe(true);
+    await page.evaluate(() => { history.pushState(null,'','/grains'); dispatchEvent(new PopStateEvent('popstate')); });
+    await expect(nativeDialog).toHaveCount(0);
+    await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('identity-hidden');
+    assert.match(await app.evaluate(() => window.reply.error), /could not confirm whether access was shared/i);
+    releaseIdentity(); holdIdentity = false;
+    await page.getByRole('link',{name:'Switch to Alice grain'}).click();
+    await app.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'popup-hide'}}, '*'));
+    const hiding = context.waitForEvent('page');
+    await page.getByRole('button',{name:'Choose payment card in main shell'}).click();
+    const hiddenPopup = await hiding;
+    await page.getByRole('link',{name:'Grains',exact:true}).click();
+    await expect.poll(() => hiddenPopup.isClosed()).toBe(true);
+    await expect.poll(() => app.evaluate(() => window.reply)).toMatchObject({rpcId:'popup-hide',canceled:true});
+    await page.getByRole('link',{name:'Switch to Alice grain'}).click();
     const beforeUpdate = receivedFrames;
     add('while-open', 'alice', 'Notification while grain is open');
     await expect.poll(() => receivedFrames).toBeGreaterThan(beforeUpdate);
     await page.evaluate(() => new Promise(requestAnimationFrame));
     await expect(app.getByLabel('App state')).toHaveValue('keep this iframe alive');
     await expect.poll(() => renewals, { timeout: 15000 }).toBeGreaterThan(0);
-    await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'grain-close' } }, '*'));
+    // A navigation can replace the requester document while retaining its WindowProxy.
+    await app.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'document-replaced'}}, '*'));
+    await nativeDialog.getByRole('button',{name:'Pat Example',exact:true}).waitFor();
+    await app.goto(app.url());
+    await expect(nativeDialog).toHaveCount(0);
+    assert.equal(await app.evaluate(() => window.reply), undefined);
+    await app.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'popup-restart'}}, '*'));
+    const restartingPopup = context.waitForEvent('page');
+    await page.getByRole('button',{name:'Choose payment card in main shell'}).click();
+    const beforeRestartPopup = await restartingPopup;
+    await page.getByRole('button',{name:'Restart app'}).click();
+    await expect.poll(() => beforeRestartPopup.isClosed()).toBe(true);
+    await page.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    await page.frameLocator('iframe').locator('body').evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'grain-close' } }, '*'));
     const grainClosePopupPromise = context.waitForEvent('page');
     await page.getByRole('button', { name: 'Choose payment card in main shell' }).click();
     const grainClosePopup = await grainClosePopupPromise;
