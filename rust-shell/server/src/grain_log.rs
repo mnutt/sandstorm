@@ -69,31 +69,16 @@ async fn open(
     let (Some(repo), Some(backend)) = (session.repository, session.backend) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let launch = match repo.authorized_grain_log(&session.token, &id).await {
-        Ok(launch) => launch,
-        Err(error) => return auth::error(error.into()),
-    };
-    let (ready, attached) = oneshot::channel();
-    let (output, chunks) = mpsc::channel(1);
-    if requests
-        .send(Watch {
-            backend,
-            launch,
-            ready,
-            output,
-        })
-        .await
-        .is_err()
-    {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    if attached.await.is_err() {
-        return (
-            StatusCode::BAD_GATEWAY,
-            "Could not connect to the grain log.",
-        )
-            .into_response();
-    }
+    open_authorized(repo, backend, session.token, id, requests).await
+}
+
+async fn open_authorized(
+    repo: Arc<Repository>,
+    backend: Backend,
+    token: String,
+    id: String,
+    requests: mpsc::Sender<Watch>,
+) -> Response {
     let watch = repo.network_watch(None);
     let changes = watch.changes.subscribe();
     let state = *changes.borrow();
@@ -106,15 +91,69 @@ async fn open(
         changes,
         epoch: state.epoch,
         expires: 0,
-        token: session.token,
+        token,
         grain: id,
     };
     if let Err(error) = access.verify().await {
         return auth::error(error.into());
     }
-    let data = stream::unfold((chunks, access), |(mut chunks, mut access)| async move {
-        let bytes = access.read(&mut chunks).await?;
-        Some((Ok::<_, Infallible>(bytes), (chunks, access)))
+    let (output, mut chunks) = mpsc::channel(1);
+    let repo = access.repo.clone();
+    let token = access.token.clone();
+    let grain = access.grain.clone();
+    let setup = async move {
+        let launch = repo
+            .authorized_grain_log(&token, &grain)
+            .await
+            .map_err(|error| auth::error(error.into()))?;
+        let (ready, attached) = oneshot::channel();
+        requests
+            .send(Watch {
+                backend,
+                launch,
+                ready,
+                output,
+            })
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+        attached.await.map_err(|_| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "Could not connect to the grain log.",
+            )
+                .into_response()
+        })
+    };
+    // Own the setup inputs independently so authorization can be monitored throughout.
+    let Some(result) = access.while_authorized(setup).await else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if let Err(response) = result {
+        return response;
+    }
+    let (demand, mut requests) = mpsc::channel::<oneshot::Sender<Bytes>>(1);
+    let (cancel, closed) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let serve = async {
+            while let Some(reply) = requests.recv().await {
+                let Some(bytes) = chunks.recv().await else {
+                    break;
+                };
+                if reply.send(bytes).is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = closed => (),
+            _ = access.while_authorized(serve) => (),
+        }
+    });
+    let data = stream::unfold((demand, cancel), |(demand, cancel)| async move {
+        let (reply, bytes) = oneshot::channel();
+        demand.send(reply).await.ok()?;
+        Some((Ok::<_, Infallible>(bytes.await.ok()?), (demand, cancel)))
     });
     (
         [
@@ -140,18 +179,17 @@ struct Access {
 
 impl Access {
     async fn verify(&mut self) -> Result<(), crate::repository::Error> {
-        let state = *self.changes.borrow_and_update();
-        if !state.ready || state.epoch != self.epoch {
-            return Err(crate::repository::Error::Unavailable);
-        }
         self.expires = self
             .watch
-            .track(self.repo.check_grain_log_access(&self.token, &self.grain))
+            .stable_read(&mut self.changes, self.epoch, || {
+                self.repo.check_grain_log_access(&self.token, &self.grain)
+            })
             .await?;
         Ok(())
     }
 
-    async fn read(&mut self, chunks: &mut mpsc::Receiver<Bytes>) -> Option<Bytes> {
+    async fn while_authorized<F: std::future::Future>(&mut self, work: F) -> Option<F::Output> {
+        tokio::pin!(work);
         loop {
             let left = self
                 .expires
@@ -159,15 +197,48 @@ impl Access {
             if left <= 0 {
                 return None;
             }
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(left as u64);
             tokio::select! {
                 biased;
-                _ = tokio::time::sleep(Duration::from_millis(left as u64)) => return None,
+                _ = tokio::time::sleep_until(deadline) => return None,
                 change = self.changes.changed() => {
                     change.ok()?;
-                    self.verify().await.ok()?;
+                    tokio::time::timeout_at(deadline, self.verify()).await.ok()?.ok()?;
                 }
-                chunk = chunks.recv() => return chunk,
+                result = &mut work => return Some(result),
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn check_idle_revocation(
+    repo: Arc<Repository>,
+    token: String,
+    revoke: impl std::future::Future<Output = ()>,
+) {
+    let (requests, mut work) = mpsc::channel(2);
+    let open = || {
+        tokio::spawn(open_authorized(
+            repo.clone(),
+            Backend::new("unused".into()),
+            token.clone(),
+            "example".into(),
+            requests.clone(),
+        ))
+    };
+    let first = open();
+    let attached = work.recv().await.unwrap();
+    attached.ready.send(()).unwrap();
+    let idle_body = first.await.unwrap();
+    assert_eq!(idle_body.status(), StatusCode::OK);
+
+    let second = open();
+    let mut pending = work.recv().await.unwrap();
+    revoke.await;
+    // No HTTP body poll, backend reply, or client disconnect drives these closures.
+    attached.output.closed().await;
+    pending.ready.closed().await;
+    assert_eq!(second.await.unwrap().status(), StatusCode::FORBIDDEN);
+    drop(idle_body);
 }
