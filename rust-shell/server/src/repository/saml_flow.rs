@@ -25,6 +25,11 @@ pub(super) struct Config {
     pub(super) issuer: String,
     pub(super) certificate: String,
 }
+pub struct ConfirmedSaml {
+    pub(super) identity: SamlIdentity,
+    selector: Document,
+}
+
 impl Config {
     pub(super) fn fingerprint(&self) -> String {
         hash(&format!(
@@ -51,6 +56,10 @@ impl Repository {
                 values.insert(key, value.clone());
             }
         }
+        self.parse_saml_config(values)
+    }
+
+    fn parse_saml_config(&self, values: Document) -> Result<Config, Error> {
         if !values.get_bool("saml").unwrap_or(false) {
             return Err(Error::Invalid("SAML sign-in is disabled."));
         }
@@ -175,29 +184,82 @@ impl Repository {
         &self,
         binding: &str,
         key: &str,
-    ) -> Result<Option<SamlIdentity>, Error> {
-        let mut query = doc! {"_id":format!("_rust_{}",hash(key)),"binding":hash(binding),"expires":{"$gt":DateTime::now()},"config":self.saml_config().await?.fingerprint()};
-        query.insert("identity", doc! {"$exists":true});
-        if let Some(row) = self
+    ) -> Result<Option<ConfirmedSaml>, Error> {
+        let selector = doc! {"_id":format!("_rust_{}",hash(key)), "binding":hash(binding)};
+        let mut live = selector.clone();
+        live.insert("expires", doc! {"$gt":DateTime::now()});
+        let row = self
             .saml_attempts()
-            .find_one_and_delete(query.clone())
+            .find_one(live)
+            .projection(doc! {"_id":0,"identity":1})
             .await
-            .map_err(storage_error("saml.consume"))?
-        {
-            return bson::deserialize_from_document(
-                row.get_document("identity").map_err(|_| INVALID)?.clone(),
-            )
-            .map(Some)
-            .map_err(|_| INVALID);
-        }
-        query.remove("identity");
-        self.saml_attempts()
-            .find_one(query)
-            .await
-            .map_err(storage_error("saml.pending"))?
+            .map_err(storage_error("saml.poll"))?
             .ok_or(INVALID)?;
-        Ok(None)
+        row.get("identity")
+            .map(|value| {
+                let identity = bson::deserialize_from_bson(value.clone()).map_err(|_| INVALID)?;
+                Ok(ConfirmedSaml { identity, selector })
+            })
+            .transpose()
     }
+
+    pub(super) async fn consume_saml(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        proof: &ConfirmedSaml,
+    ) -> Result<(), Error> {
+        let fingerprint = self.lock_saml_config(tx, false).await?.fingerprint();
+        if fingerprint != proof.identity.session.provider {
+            return Err(INVALID);
+        }
+        let mut selector = proof.selector.clone();
+        selector.extend(doc! {"config":fingerprint,"identity":{"$exists":true},"expires":{"$gt":DateTime::now()}});
+        let consumed = self
+            .saml_attempts()
+            .delete_one(selector)
+            .session(tx)
+            .await
+            .map_err(storage_error("saml.consume"))?;
+        if consumed.deleted_count != 1 {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+    pub(super) async fn lock_saml_config(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        logout: bool,
+    ) -> Result<Config, Error> {
+        let keys: &[&str] = if logout {
+            &[
+                "saml",
+                "samlEntityId",
+                "samlPublicCert",
+                "samlEntryPoint",
+                "samlLogout",
+            ]
+        } else {
+            &["saml", "samlEntityId", "samlPublicCert", "samlEntryPoint"]
+        };
+        // Lock the identity-defining settings as well as testing their values. This
+        // serializes publication with both individual legacy edits and admin saves.
+        let settings = self.db.collection::<Document>("settings");
+        let mut values = Document::new();
+        for &key in keys {
+            let row = settings
+                .find_one_and_update(doc! {"_id":key}, doc! {"$inc":{"rustShellRevision":1}})
+                .upsert(matches!(key, "samlEntityId" | "samlLogout"))
+                .projection(doc! {"value":1})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("saml.lock_settings"))?;
+            if let Some(value) = row.and_then(|mut r| r.remove("value")) {
+                values.insert(key, value);
+            }
+        }
+        self.parse_saml_config(values)
+    }
+
     pub async fn cancel_saml(&self, binding: &str, key: &str) -> Result<(), Error> {
         self.saml_attempts()
             .delete_one(doc! {"_id":format!("_rust_{}",hash(key)),"binding":hash(binding)})
@@ -406,3 +468,6 @@ fn verify(
         },
     ))
 }
+
+#[cfg(test)]
+mod tests;

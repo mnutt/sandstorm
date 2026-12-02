@@ -44,6 +44,7 @@ impl Repository {
         .map(|field| sparse(field, true))
         .chain(
             [
+                "services.saml.id",
                 "services.google.email",
                 "services.github.emails.email",
                 "services.oidc.email",

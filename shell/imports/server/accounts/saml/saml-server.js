@@ -1,4 +1,5 @@
 import Url from "url";
+import { nativeLogoutEndpoint, signingCertificate } from "./signing-certificate.mjs";
 import zlib from "zlib";
 
 import { Mongo } from "meteor/mongo";
@@ -115,10 +116,11 @@ export const handleSamlRequest = async function (req, res, next) {
 
     if (samlObject.actionName === "config") {
       const service = await generateService();
-      const signing = await spSigningKeys.findOneAsync(
-          { _id: "signing", privateKey: { $type: "string", $ne: "" } },
-          { fields: { certificate: 1 } });
-      service.rustSigningCertificate = signing?.certificate;
+      if (Meteor.settings.public.rustShellOrigin && nativeLogoutEndpoint(service.logoutUrl)) {
+        const pair = await spSigningKeys.findOneAsync("signing",
+            { fields: { privateKey: 1, certificate: 1 } });
+        service.rustSigningCertificate = signingCertificate(pair);
+      }
       const _saml = new SAML(service);
       res.writeHead(200, { "Content-Type": "text/xml" });
       res.end(_saml.generateServiceProviderMetadata());

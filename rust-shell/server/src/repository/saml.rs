@@ -30,8 +30,10 @@ impl Repository {
     pub(super) async fn saml_credential(
         &self,
         tx: &mut mongodb::ClientSession,
-        identity: &SamlIdentity,
+        proof: &super::saml_flow::ConfirmedSaml,
     ) -> Result<mongodb::bson::Document, Error> {
+        self.consume_saml(tx, proof).await?;
+        let identity = &proof.identity;
         if identity.session.name_id.is_empty() || identity.email.is_empty() {
             return Err(Error::Invalid(
                 "SAML sign-in requires a subject and email address.",

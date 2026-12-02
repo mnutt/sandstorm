@@ -6467,6 +6467,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         .await
         .is_err());
     let permitted = Repository {
+        saml_signer_cache: Default::default(),
         db: repo.db.clone(),
         main_url: repo.main_url.clone(),
         billing_enabled: repo.billing_enabled,

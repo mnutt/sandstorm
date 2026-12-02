@@ -88,3 +88,37 @@ async fn standalone_account_list_query_plans() {
         check_plans(&repo.db, true).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns temporary replica sets"]
+async fn standalone_saml_subject_lookups_use_index_on_install_and_upgrade() {
+    for upgrade in [false, true] {
+        let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+        if upgrade {
+            repo.db
+                .collection::<Document>("migrations")
+                .insert_one(doc! {"_id":"migrations_applied","value":42})
+                .await
+                .unwrap();
+        }
+        repo.initialize_schema(true, false).await.unwrap();
+        let users = repo.db.collection::<Document>("users");
+        users.insert_many((0..100).map(|i| doc! {"_id":i,"type":"credential","services":{"saml":{"id":format!("legacy-{i}")}}})).await.unwrap();
+        for id in ["legacy-5", "scoped\0unused"] {
+            let result = repo
+                .db
+                .run_command(doc! {
+                    "explain":{"find":"users","filter":{"type":"credential","services.saml.id":id}},
+                    "verbosity":"executionStats",
+                })
+                .await
+                .unwrap();
+            let stats = result.get_document("executionStats").unwrap();
+            assert!(has_stage(
+                &result.get_document("queryPlanner").unwrap()["winningPlan"],
+                "IXSCAN"
+            ));
+            assert!(stats.get_i32("totalDocsExamined").unwrap() <= 1);
+        }
+    }
+}

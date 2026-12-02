@@ -120,6 +120,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 pub struct Repository {
+    saml_signer_cache: saml_slo::SignerCache,
     db: Database,
     main_url: reqwest::Url,
     billing_enabled: bool,
@@ -307,6 +308,7 @@ impl Repository {
         let (installation_changes, _) = watch::channel(Observation::default());
         let (observation_owner, _) = watch::channel(());
         let repo = Arc::new(Self {
+            saml_signer_cache: Default::default(),
             observation_owner,
             account_notices: Default::default(),
             db: client.database(&db_name),
