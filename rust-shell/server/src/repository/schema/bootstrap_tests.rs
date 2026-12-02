@@ -53,7 +53,7 @@ async fn rejected_standalone_startup_preserves_collections_and_indexes() {
         .await
         .unwrap();
     let markers = db.collection::<Document>("migrations");
-    for version in [None, Some(41), Some(45)] {
+    for version in [None, Some(41), Some(46)] {
         if let Some(version) = version {
             markers
                 .update_one(

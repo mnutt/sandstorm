@@ -152,7 +152,7 @@ impl Repository {
         if version.is_some_and(|v| v < 42) {
             return Err(Error::Invalid("Upgrade this database to Sandstorm migration 42 before switching to standalone mode."));
         }
-        if version.is_some_and(|v| v > 44) {
+        if version.is_some_and(|v| v > 45) {
             return Err(Error::Invalid(
                 "This database requires a newer version of the standalone shell.",
             ));
@@ -184,6 +184,17 @@ impl Repository {
                 .update_one(
                     doc! {"_id":"migrations_applied","value":43},
                     doc! {"$set":{"value":44}},
+                )
+                .await
+                .map_err(storage_error("schema.progress"))?;
+            version = 44;
+        }
+        if version == 44 {
+            super::writes::retry_aborted(|| self.withdraw_orphan_discovery()).await?;
+            revisions
+                .update_one(
+                    doc! {"_id":"migrations_applied","value":44},
+                    doc! {"$set":{"value":45}},
                 )
                 .await
                 .map_err(storage_error("schema.progress"))?;
@@ -265,6 +276,63 @@ impl Repository {
         Ok(())
     }
 
+    async fn withdraw_orphan_discovery(&self) -> Result<(), Error> {
+        use mongodb::options::ReadConcern;
+        use std::collections::HashMap;
+
+        let hosts = self.db.collection::<Document>("apiHosts");
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("schema.transaction"))?;
+        tx.start_transaction()
+            .read_concern(ReadConcern::snapshot())
+            .await
+            .map_err(storage_error("schema.transaction"))?;
+        let mut unmatched = HashMap::new();
+        let mut rows = hosts
+            .find(doc! {})
+            .projection(doc! {"hash2":1})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("schema.discovery"))?;
+        while let Some(row) = rows.next(&mut tx).await {
+            let row = row.map_err(storage_error("schema.discovery"))?;
+            let id = row.get("_id").ok_or_else(super::unavailable)?.clone();
+            unmatched
+                .entry(row.get_str("hash2").unwrap_or_default().to_owned())
+                .or_insert_with(Vec::new)
+                .push(id);
+        }
+        if !unmatched.is_empty() {
+            let mut tokens = self
+                .db
+                .collection::<Document>("apiTokens")
+                .find(doc! {"hasApiHost":true})
+                .projection(doc! {"_id":1})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("schema.discovery"))?;
+            while let Some(token) = tokens.next(&mut tx).await {
+                let token = token.map_err(storage_error("schema.discovery"))?;
+                if let Ok(id) = token.get_str("_id") {
+                    unmatched.remove(&super::token_hash(id));
+                }
+            }
+            let ids: Vec<_> = unmatched.into_values().flatten().collect();
+            for batch in ids.chunks(250) {
+                hosts
+                    .delete_many(doc! {"_id":{"$in":batch.to_vec()}})
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("schema.discovery"))?;
+            }
+        }
+        super::writes::commit_once_more_if_unknown(&mut tx).await
+    }
+
     async fn check_empty_database(&self) -> Result<(), Error> {
         // Index creation may already have created empty collections. Existing account or
         // grain data without migration history must never be stamped as a fresh installation.
@@ -343,7 +411,7 @@ impl Repository {
         self.db
             .collection::<Document>("migrations")
             .insert_many([
-                doc! {"_id":"migrations_applied","value":44},
+                doc! {"_id":"migrations_applied","value":45},
                 doc! {"_id":"new_server_migrations_applied","value":true},
             ])
             .session(&mut tx)

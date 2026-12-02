@@ -166,6 +166,10 @@ async fn exercise_standalone_schema(port: u16) {
         .insert_one(doc! {"_id":"dav","hash2":token_hash("revoked")})
         .await
         .unwrap();
+    col("apiHosts")
+        .insert_one(doc! {"_id":"orphan","hash2":token_hash("missing")})
+        .await
+        .unwrap();
     col("migrations")
         .update_one(
             doc! {"_id":"migrations_applied"},
@@ -194,7 +198,12 @@ async fn exercise_standalone_schema(port: u16) {
             .unwrap(),
         "My server"
     );
-    for unsupported in [41, 45] {
+    assert!(repo
+        .find("apiHosts", doc! {"_id":"orphan"})
+        .await
+        .unwrap()
+        .is_none());
+    for unsupported in [41, 46] {
         let marker = doc! {"_id":"migrations_applied"};
         col("migrations")
             .update_one(marker.clone(), doc! {"$set":{"value":unsupported}})

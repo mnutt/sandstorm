@@ -41,7 +41,26 @@ test("Meteor API admission and discovery", async t => {
   while (!(await admin.command({ hello: 1 })).isWritablePrimary) await new Promise(r => setTimeout(r, 25));
   const db = client.db("fixture");
   const tokens = db.collection("apiTokens");
+  const hosts = db.collection("apiHosts");
   const hash = id => createHash("sha256").update(id).digest("base64");
+
+  await t.test("paired inserts roll back, removal preserves independent pairs, upgrade withdraws orphans", async () => {
+    const { insertDiscovery, removeApiTokens, withdrawOrphanDiscovery } = await import(
+        "../shell/imports/sandstorm-db/api-discovery.mjs");
+    const insert = (id, host = id) => insertDiscovery(client, tokens, hosts,
+        { _id: id, hasApiHost: true }, { _id: host, hash2: hash(id) });
+    await insert("keep");
+    await assert.rejects(insert("duplicate", "keep"), { code: 11000 });
+    assert.equal(await tokens.countDocuments({ _id: "duplicate" }), 0);
+    await insert("remove");
+    await Promise.all([removeApiTokens(client, db, { _id: "remove" }), insert("other")]);
+    assert.equal(await hosts.countDocuments({ _id: "remove" }), 0);
+    await hosts.insertOne({ _id: "orphan", hash2: hash("no-token") });
+    await withdrawOrphanDiscovery(client, db);
+    await withdrawOrphanDiscovery(client, db);
+    assert.deepEqual(await hosts.distinct("_id"), ["keep", "other"]);
+    assert.deepEqual(await tokens.distinct("_id"), ["keep", "other"]);
+  });
 
   let guestObserver, stopped, released, failure, uiToken, denyFinalProof;
   const calls = [];

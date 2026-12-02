@@ -5,7 +5,7 @@
 // idempotent and safe to accidentally run multiple times.
 
 import { Meteor } from "meteor/meteor";
-import { Mongo } from "meteor/mongo";
+import { Mongo, MongoInternals } from "meteor/mongo";
 import { pick, omit } from "/imports/shared/collection-utils";
 import { Match } from "meteor/check";
 import { userPictureUrl, fetchPicture } from "/imports/server/accounts/picture";
@@ -15,6 +15,7 @@ import { waitForReplicaMigrations } from "/imports/server/migration-coordination
 import { checkMigrationTestFailure } from "/imports/server/migration-testing";
 import { reconcileOidcUsersIndex } from "/imports/server/oidc-index";
 
+import { withdrawOrphanDiscovery } from "/imports/sandstorm-db/api-discovery.mjs";
 import Url from "url";
 import Crypto from "crypto";
 
@@ -1289,6 +1290,10 @@ const MIGRATIONS = [
   reconcileOidcUsersIndex,
   dateExistingMailQuotas,
   withdrawRevokedDiscovery,
+  () => {
+    const { client, db } = MongoInternals.defaultRemoteCollectionDriver().mongo;
+    return withdrawOrphanDiscovery(client, db);
+  },
 ];
 
 const NEW_SERVER_STARTUP = [
