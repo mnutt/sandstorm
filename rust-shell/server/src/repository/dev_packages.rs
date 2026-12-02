@@ -3,6 +3,15 @@ use super::{package_manifest, storage_error};
 use crate::sandstorm_capnp::package_capnp::manifest;
 use mongodb::bson::{doc, DateTime, Document};
 
+/// Installed and development package documents both use their Mongo key as the backend ID.
+pub(super) fn package_id(package: &Document) -> Result<&str, super::Error> {
+    package
+        .get_str("_id")
+        .ok()
+        .filter(|id| !id.is_empty())
+        .ok_or(super::Error::Invalid("Package has no identifier."))
+}
+
 pub(crate) async fn run(
     port: u16,
     args: impl Iterator<Item = String>,

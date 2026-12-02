@@ -117,15 +117,21 @@ impl Repository {
         let result = async {
             self.check_restore_policy(&mut *tx, account).await?;
             if account.account_id != plan.owner_id { return Err(Error::Unauthorized); }
-            let dev = self.db.collection::<Document>("devpackages").find_one(doc! {"appId": &info.app_id})
+            let dev = self.db.collection::<Document>("devpackages")
+                .find_one(doc! {"appId": &info.app_id})
+                .projection(doc! {"manifest.appVersion":1})
                 .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
             let (package, version) = if let Some(dev) = dev {
-                (string(&dev, "packageId"), number(&dev, "manifest.appVersion")?)
+                (super::dev_packages::package_id(&dev)?.to_owned(), number(&dev, "manifest.appVersion")?)
             } else {
-                let action = self.db.collection::<Document>("userActions").find_one(doc! {"appId": &info.app_id, "userId": &account.account_id})
+                let action = self.db.collection::<Document>("userActions")
+                    .find_one(doc! {"appId": &info.app_id, "userId": &account.account_id})
+                    .projection(doc! {"packageId":1, "appVersion":1})
                     .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?
                     .ok_or(Error::Invalid("Install this backup's app before restoring it."))?;
-                (string(&action, "packageId"), number(&action, "appVersion")?)
+                let id = action.get_str("packageId").ok().filter(|id| !id.is_empty())
+                    .ok_or(Error::Invalid("Installed action has no package identifier."))?;
+                (id.to_owned(), number(&action, "appVersion")?)
             };
             if version < info.app_version { return Err(Error::Invalid("Update the installed app before restoring this backup.")); }
             let changed = self.db.collection::<Document>("rustShellBackups").update_one(doc! {
