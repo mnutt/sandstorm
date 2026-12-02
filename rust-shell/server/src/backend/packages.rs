@@ -19,6 +19,31 @@ fn info(
         fingerprint: fingerprint.to_str()?.into(),
     })
 }
+pub struct StagedPackage {
+    pub id: String,
+    connection: super::Connection,
+    upload: crate::sandstorm_capnp::backend_capnp::backend::package_upload_stream::Client,
+}
+
+impl StagedPackage {
+    pub async fn save(mut self) -> Result<VerifiedPackage, Error> {
+        let mut request = self.upload.save_as_request();
+        request.get().set_package_id(&self.id);
+        self.connection
+            .run("save package", async move {
+                let response = request.send().promise.await?;
+                let result = response.get()?;
+                info(
+                    self.id,
+                    result.get_app_id()?,
+                    result.get_manifest()?,
+                    result.get_author_pgp_key_fingerprint()?,
+                )
+            })
+            .await
+    }
+}
+
 impl Backend {
     pub async fn delete_package(&self, id: &str) -> Result<(), Error> {
         let mut connection = self.connect().await?;
@@ -60,9 +85,20 @@ impl Backend {
     where
         S: Stream<Item = Result<axum::body::Bytes, String>> + Unpin,
     {
+        self.stage_package(stream, expected).await?.save().await
+    }
+
+    pub async fn stage_package<S>(
+        &self,
+        stream: S,
+        expected: Option<&str>,
+    ) -> Result<StagedPackage, Error>
+    where
+        S: Stream<Item = Result<axum::body::Bytes, String>> + Unpin,
+    {
         let mut connection = self.connect().await?;
         let client = connection.client.clone();
-        connection
+        let (id, upload) = connection
             .run("verify package", async move {
                 let mut stream = stream;
                 let response = client.install_package_request().send().promise.await?;
@@ -91,17 +127,13 @@ impl Backend {
                     ));
                 }
                 bytes.done_request().send().promise.await?;
-                let mut request = upload.save_as_request();
-                request.get().set_package_id(&id);
-                let response = request.send().promise.await?;
-                let result = response.get()?;
-                info(
-                    id,
-                    result.get_app_id()?,
-                    result.get_manifest()?,
-                    result.get_author_pgp_key_fingerprint()?,
-                )
+                Ok((id, upload))
             })
-            .await
+            .await?;
+        Ok(StagedPackage {
+            id,
+            connection,
+            upload,
+        })
     }
 }
