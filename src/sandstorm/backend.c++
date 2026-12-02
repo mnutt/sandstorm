@@ -846,11 +846,48 @@ kj::Promise<void> BackendImpl::deletePackage(DeletePackageContext context) {
 
 // =======================================================================================
 
+struct BackendImpl::BackupRequest {
+  kj::String backupId;
+  kj::String grainId;
+  kj::Own<capnp::MallocMessageBuilder> metadata;
+
+  BackupRequest(kj::StringPtr backupId, kj::StringPtr grainId, GrainInfo::Reader info)
+      : backupId(kj::str(backupId)), grainId(kj::str(grainId)),
+        metadata(kj::heap<capnp::MallocMessageBuilder>(info.totalSize().wordCount + 4)) {
+    metadata->setRoot(info);
+  }
+};
+
 kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
-  std::string id(validateBackupId(context.getParams().getBackupId()).cStr());
+  auto params = context.getParams();
+  auto work = beginBackup(params.getBackupId(), params.getGrainId(), params.getInfo(), nullptr);
+  context.releaseParams();
+  return work;
+}
+
+kj::Promise<void> BackendImpl::backupGrainChecked(BackupGrainCheckedContext context) {
+  auto params = context.getParams();
+  KJ_REQUIRE(params.hasAdmission(), "checked backup requires admission");
+  auto work = beginBackup(params.getBackupId(), params.getGrainId(), params.getInfo(),
+                          params.getAdmission());
+  context.releaseParams();
+  return work;
+}
+
+kj::Promise<void> BackendImpl::beginBackup(kj::StringPtr backupId, kj::StringPtr grainId,
+    GrainInfo::Reader info, kj::Maybe<Backend::BackupAdmission::Client> admission) {
+  std::string id(validateBackupId(backupId).cStr());
   KJ_REQUIRE(backups.find(id) == backups.end(), "backup is already running");
-  auto work = serialize(validateId(context.getParams().getGrainId()), [this, context]() mutable {
-    return backupGrainImpl(context);
+  auto request = kj::heap<BackupRequest>(backupId, validateId(grainId), info);
+  // serialize() schedules its action for a later turn. The map entry below
+  // covers the admission callback, even if deleteBackup arrives during it.
+  auto work = serialize(grainId,
+      [this, request = kj::mv(request), admission = kj::mv(admission)]() mutable {
+    kj::Promise<void> admitted = kj::READY_NOW;
+    KJ_IF_MAYBE(check, admission) admitted = check->admitRequest().send().ignoreResult();
+    return admitted.then([this, request = kj::mv(request)]() mutable {
+      return backupGrainImpl(*request).attach(kj::mv(request));
+    });
   });
   auto inserted = backups.emplace(id, work.fork());
   auto result = inserted.first->second.addBranch();
@@ -862,22 +899,22 @@ kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
   return result;
 }
 
-kj::Promise<void> BackendImpl::backupGrainImpl(BackupGrainContext context) {
-  auto grainId = context.getParams().getGrainId();
-  return findRunningSupervisor(grainId).then([this, context, grainId](auto found) mutable
+kj::Promise<void> BackendImpl::backupGrainImpl(BackupRequest& request) {
+  auto grainId = request.grainId.asPtr();
+  return findRunningSupervisor(grainId).then([this, &request, grainId](auto found) mutable
       -> kj::Promise<void> {
     if (found != nullptr) {
       KJ_IF_MAYBE(cg, cgroup) {
         auto handle = cg->getChild(grainId).freeze(grainId);
         KJ_IF_MAYBE(h, handle) {
           auto owner = kj::heap<Cgroup::FreezeHandle>(kj::mv(*h));
-          return owner->whenFrozen(ioProvider.getTimer()).then([this, context]() mutable {
-            return writeBackup(context);
+          return owner->whenFrozen(ioProvider.getTimer()).then([this, &request]() mutable {
+            return writeBackup(request);
           }).attach(kj::mv(owner));
         }
       }
     }
-    return writeBackup(context);
+    return writeBackup(request);
   });
 }
 
@@ -896,10 +933,9 @@ kj::Promise<void> waitForBackup(kj::Timer& timer, Subprocess& process) {
 }
 }  // namespace
 
-kj::Promise<void> BackendImpl::writeBackup(BackupGrainContext context) {
-  auto params = context.getParams();
-  auto path = kj::str("/var/sandstorm/backups/", params.getBackupId());
-  auto grainDir = kj::str("/var/sandstorm/grains/", params.getGrainId());
+kj::Promise<void> BackendImpl::writeBackup(BackupRequest& request) {
+  auto path = kj::str("/var/sandstorm/backups/", request.backupId);
+  auto grainDir = kj::str("/var/sandstorm/grains/", request.grainId);
   recursivelyCreateParent(path);
 
   // Similar to the supervisor, the "backup" command sets up its own sandbox, and for that to work
@@ -923,16 +959,12 @@ kj::Promise<void> BackendImpl::writeBackup(BackupGrainContext context) {
   Subprocess process(kj::mv(processOptions));
   inPipe.readEnd = nullptr;
 
-  auto metadata = params.getInfo();
-  auto metadataMsg = kj::heap<capnp::MallocMessageBuilder>(metadata.totalSize().wordCount + 4);
-  metadataMsg->setRoot(metadata);
-  context.releaseParams();
   auto metadataStreamFd = kj::mv(inPipe.writeEnd);
   auto output = ioProvider.wrapOutputFd(
       metadataStreamFd, kj::LowLevelAsyncIoProvider::ALREADY_CLOEXEC);
-  auto promise = capnp::writeMessage(*output, *metadataMsg);
+  auto promise = capnp::writeMessage(*output, *request.metadata);
 
-  return promise.attach(kj::mv(metadataMsg), kj::mv(metadataStreamFd), kj::mv(output))
+  return promise.attach(kj::mv(request.metadata), kj::mv(metadataStreamFd), kj::mv(output))
       .then([this, process = kj::heap<Subprocess>(kj::mv(process))]() mutable {
     return waitForBackup(ioProvider.getTimer(), *process).attach(kj::mv(process));
   });
