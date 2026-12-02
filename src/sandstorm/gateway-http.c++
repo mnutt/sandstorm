@@ -79,4 +79,42 @@ kj::Maybe<kj::String> davPath(
   return nullptr;
 }
 
+namespace {
+// Read at most one byte beyond the requested limit. A short read from the real stream
+// remains distinguishable from overflow, including for decompressed DAV XML.
+class BodyWindow final: public kj::AsyncInputStream {
+public:
+  BodyWindow(kj::AsyncInputStream& body, uint64_t remaining): body(body), remaining(remaining) {}
+  bool exceeded() const { return remaining == 0; }
+  kj::Promise<size_t> tryRead(void* buffer, size_t min, size_t max) override {
+    if (!remaining) return size_t(0);
+    size_t count = kj::min(max, remaining);
+    return body.tryRead(buffer, kj::min(min, count), count).then([this](size_t n) {
+      remaining -= n;
+      return n;
+    });
+  }
+private:
+  kj::AsyncInputStream& body;
+  uint64_t remaining;
+};
+
+}  // namespace
+
+kj::Promise<kj::Maybe<kj::Array<byte>>> readBounded(kj::AsyncInputStream& body, size_t limit) {
+  KJ_IF_MAYBE(length, body.tryGetLength()) {
+    if (*length > limit) return kj::Maybe<kj::Array<byte>>(nullptr);
+  }
+  auto window = kj::heap<BodyWindow>(body, limit + 1);
+  // AllReader rejects on reaching this sentinel before flattening its chunks.
+  auto read = window->readAllBytes(limit + 1).then(
+      [](kj::Array<byte> bytes) -> kj::Maybe<kj::Array<byte>> { return kj::mv(bytes); },
+      [&window = *window](kj::Exception&& e) -> kj::Maybe<kj::Array<byte>> {
+    if (window.exceeded()) return nullptr;
+    kj::throwRecoverableException(kj::mv(e));
+    return nullptr;
+  });
+  return read.attach(kj::mv(window));
+}
+
 }  // namespace sandstorm::gatewayHttp

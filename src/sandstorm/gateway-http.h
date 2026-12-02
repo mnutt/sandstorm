@@ -17,4 +17,7 @@ kj::Maybe<kj::String> canonicalAuthority(kj::StringPtr authority, kj::StringPtr 
 // Extract the origin-relative request target without decoding its path.
 kj::Maybe<kj::String> davPath(kj::StringPtr destination, kj::StringPtr host, kj::StringPtr scheme);
 
+// null means the entity exceeded limit. Transport and decoding failures propagate normally.
+kj::Promise<kj::Maybe<kj::Array<kj::byte>>> readBounded(kj::AsyncInputStream& body, size_t limit);
+
 }
