@@ -1184,7 +1184,7 @@ class SandstormDb {
   async isAdminById(id) {
     // Returns true if the user's id is the administrator.
 
-    const user = await Meteor.users.findOneAsync({ _id: id }, { fields: { isAdmin: 1 } });
+    const user = await this.collections.users.findOneAsync({ _id: id, suspended: { $exists: false } }, { fields: { isAdmin: 1 } });
     if (user && user.isAdmin) {
       return true;
     } else {

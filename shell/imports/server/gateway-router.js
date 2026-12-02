@@ -229,7 +229,8 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
   // Verify that we have permission to start up this grain. We can't do the full permission
   // check until we've obtained the grain's ViewInfo, which requires starting it, so we have to
   // check for permission to start the grain first.
-  if (!(await SandstormPermissions.mayOpenGrainAsync(globalDb, vertex))) {
+  const admission = await SandstormPermissions.prepareGrainOpen(globalDb, vertex);
+  if (!admission) {
     throw new Meteor.Error("access-denied", "access denied");
   }
 
@@ -255,7 +256,7 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
   }
 
   const permissionsResult = await SandstormPermissions.grainPermissionsAsync(
-      globalDb, vertex, viewInfo || {}, observer.invalidate.bind(observer));
+      globalDb, vertex, viewInfo || {}, observer.invalidate.bind(observer), admission);
 
   if (permissionsResult.observeHandle) {
     observer.whenRevoked(() => {
