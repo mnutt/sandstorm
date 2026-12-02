@@ -1,0 +1,90 @@
+use mongodb::{
+    bson::{doc, Bson, DateTime, Document},
+    Database,
+};
+
+async fn seed(db: &Database) {
+    for collection in ["notifications", "userActions"] {
+        db.collection::<Document>(collection)
+            .insert_many((0..1000).map(|i| {
+                doc! {"_id":format!("row-{i}"), "userId":format!("owner-{}", i % 100),
+                "timestamp":DateTime::from_millis(i / 5), "appId":format!("app-{}", i % 3)}
+            }))
+            .await
+            .unwrap();
+    }
+}
+
+fn has_stage(plan: &Bson, stage: &str) -> bool {
+    match plan {
+        Bson::Document(d) => {
+            d.get_str("stage").ok() == Some(stage) || d.values().any(|v| has_stage(v, stage))
+        }
+        Bson::Array(a) => a.iter().any(|v| has_stage(v, stage)),
+        _ => false,
+    }
+}
+
+async fn check_plans(db: &Database, indexed: bool) {
+    for (collection, filter, sort, expected_rows) in [
+        (
+            "notifications",
+            doc! {"userId":"owner-0"},
+            doc! {"timestamp":-1,"_id":1},
+            10,
+        ),
+        (
+            "userActions",
+            doc! {"userId":"owner-0"},
+            doc! {"appId":1,"_id":1},
+            10,
+        ),
+        (
+            "userActions",
+            doc! {"userId":"owner-0","appId":"app-0"},
+            doc! {"appId":1,"_id":1},
+            4,
+        ),
+    ] {
+        let result = db.run_command(doc! {
+            "explain":{"aggregate":collection,"pipeline":[{"$match":filter},{"$sort":sort},{"$limit":100}],"cursor":{}},
+            "verbosity":"executionStats"
+        }).await.unwrap();
+        let stats = result.get_document("executionStats").unwrap();
+        let examined = stats.get_i32("totalDocsExamined").unwrap();
+        let plan = &result.get_document("queryPlanner").unwrap()["winningPlan"];
+        eprintln!(
+            "{collection}: returned {expected_rows}, examined {examined}, blocking sort {}",
+            has_stage(plan, "SORT")
+        );
+        assert_eq!(stats.get_i32("nReturned").unwrap(), expected_rows);
+        if indexed {
+            assert_eq!(examined, expected_rows);
+            assert_eq!(stats.get_i32("totalKeysExamined").unwrap(), expected_rows);
+            assert!(has_stage(plan, "IXSCAN"));
+            assert!(!has_stage(plan, "SORT"));
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns temporary replica sets"]
+async fn standalone_account_list_query_plans() {
+    for upgrade in [false, true] {
+        let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+        if upgrade {
+            repo.db
+                .collection::<Document>("migrations")
+                .insert_one(doc! {"_id":"migrations_applied","value":42})
+                .await
+                .unwrap();
+            seed(&repo.db).await;
+            check_plans(&repo.db, false).await;
+        }
+        repo.initialize_schema(true, false).await.unwrap();
+        if !upgrade {
+            seed(&repo.db).await;
+        }
+        check_plans(&repo.db, true).await;
+    }
+}

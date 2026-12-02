@@ -7,6 +7,9 @@ use mongodb::{
 };
 use std::time::Duration;
 
+#[cfg(test)]
+mod list_indexes_tests;
+
 fn index(keys: Document) -> IndexModel {
     IndexModel::builder().keys(keys).build()
 }
@@ -81,6 +84,14 @@ impl Repository {
                 ]
                 .map(|field| sparse(field, false))
                 .into(),
+            ),
+            (
+                "notifications",
+                vec![index(doc! {"userId":1,"timestamp":-1,"_id":1})],
+            ),
+            (
+                "userActions",
+                vec![index(doc! {"userId":1,"appId":1,"_id":1})],
             ),
             ("apiHosts", vec![index(doc! {"hash2":1})]),
             (
