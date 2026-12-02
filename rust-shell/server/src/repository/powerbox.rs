@@ -11,6 +11,7 @@ pub(crate) use email::{EmailCapability, EmailVerifier};
 mod email_choices;
 pub(crate) use email_choices::{EmailChoices, EmailQuery};
 mod matching;
+pub(crate) use matching::{CandidateCursor, GrainMatches};
 pub(crate) mod network;
 mod services;
 use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::MatchQuality as Quality;

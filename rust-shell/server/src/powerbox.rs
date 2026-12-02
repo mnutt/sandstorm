@@ -1,5 +1,6 @@
 mod selection;
 use selection::{Action, Outcome, Selection};
+pub(crate) mod catalog;
 pub(crate) mod descriptor;
 use crate::{
     grain::Lease,
@@ -38,7 +39,7 @@ impl RequestSlot {
 }
 enum GrantChoice {
     Candidate {
-        target: String,
+        target: catalog::OfferedView,
         role: String,
     },
     Webkey(String),
@@ -74,8 +75,9 @@ pub(crate) struct Request {
     path: Vec<String>,
     descriptors: Vec<String>,
     requesters: Vec<String>,
-    services: HashMap<String, crate::repository::ServiceChoice>,
-    hosted: HashMap<String, String>,
+    catalog: RefCell<catalog::Catalog>,
+    page_lock: tokio::sync::Mutex<()>,
+    page_cancel: tokio_util::sync::CancellationToken,
     provider: Rc<tokio::sync::Mutex<Option<Rc<HostedProvider>>>>,
     pending_grant: Rc<tokio::sync::Mutex<Option<String>>>,
     selection_reserved: Cell<bool>,
@@ -85,7 +87,6 @@ pub(crate) struct Request {
     email_addresses: HashMap<String, String>,
     can_add_email: bool,
     sent_email: RefCell<Option<EmailChallenge>>,
-    views: HashMap<String, String>,
     parent: Option<Weak<Request>>,
     child: RequestSlot,
     http: HashMap<String, crate::repository::HttpChoice>,
@@ -128,8 +129,12 @@ impl Request {
             descriptors: query,
             expires,
             requesters,
-            services: Default::default(),
-            hosted: Default::default(),
+            catalog: Default::default(),
+            page_lock: Default::default(),
+            page_cancel: parent
+                .as_ref()
+                .map(|p| p.page_cancel.child_token())
+                .unwrap_or_default(),
             provider: Default::default(),
             pending_grant: Default::default(),
             selection_reserved: Cell::new(false),
@@ -138,7 +143,6 @@ impl Request {
             email_addresses: Default::default(),
             can_add_email: false,
             sent_email: Default::default(),
-            views: Default::default(),
             parent: parent.as_ref().map(Rc::downgrade),
             child: Default::default(),
             http: Default::default(),
@@ -153,61 +157,48 @@ impl Request {
         slot.reserve(&request.canceled, expires)?;
         request.check_live()?;
         let session = request.grain.session();
-        let Some(repo) = &session.repository else {
+        if session.repository.is_none() {
             request.registry_started.set(true);
             let state = request
                 .call("begin", json!({"query":request.descriptors}))
                 .await?;
             return Ok((request, state));
+        }
+        let clauses = tokio::select! {
+            _ = request.page_cancel.cancelled() => return Err(closed()),
+            _ = tokio::time::sleep_until(request.expires) => return Err(closed()),
+            parsed = descriptor::parse_query(&request.descriptors) => parsed?,
         };
-        let matches = repo
-            .powerbox_grains(&session.token, &request.requesters, &request.descriptors)
-            .await?;
+        request.catalog.get_mut().clauses = std::sync::Arc::new(clauses);
+        let (mut matches, cursor) = request.page().await?;
         request.payment_acceptor = matches.payment_acceptor;
         let mut rows = Vec::new();
         if matches.payment_acceptor {
-            rows.push(json!({"key":"payment-acceptor","title":"Accept payments through the server’s Stripe account","paymentAcceptor":true}));
+            rows.push(json!({"key":"payment-acceptor","title":"Accept payments through the server’s Stripe account","paymentAcceptor":true,"preferred":matches.prefer_payment_acceptor}));
         }
-        for (i, (choice, mut card)) in matches.services.into_iter().enumerate() {
-            let key = format!("service-{i}");
-            card["key"] = json!(key);
-            rows.push(card);
-            request.services.insert(key, choice);
-        }
-        for (i, (choice, mut card)) in matches.http.into_iter().enumerate() {
+        for (i, (choice, mut card)) in matches.http.drain(..).enumerate() {
             let key = format!("http-{i}");
             card["key"] = json!(key);
             rows.push(card);
             request.http.insert(key, choice);
         }
-        if let Some((query, choices)) = matches.email {
+        if let Some((query, choices)) = matches.email.take() {
             request.email_query = Some(query);
             for (i, address) in choices.addresses.into_iter().enumerate() {
                 let key = format!("email-{i}");
-                rows.push(json!({"key":key,"title":address}));
+                rows.push(json!({"key":key,"title":address,"preferred":choices.preferred_addresses.contains(&address)}));
                 request.email_addresses.insert(key, address);
             }
             if choices.add {
                 request.can_add_email = choices.enabled;
-                rows.push(json!({"key":"email-new","title":"Verify a new email address","emailInput":true,"disabledReason":if choices.enabled {""} else {"An administrator must enable email sign-in before email verification can be used."}}));
+                rows.push(json!({"key":"email-new","title":"Verify a new email address","emailInput":true,"preferred":choices.prefer_add,"disabledReason":if choices.enabled {""} else {"An administrator must enable email sign-in before email verification can be used."}}));
             }
-        }
-        for (index, (id, mut card)) in matches.cards.into_iter().enumerate() {
-            let key = format!("grain-{index}");
-            if card["uiView"] == true {
-                request.views.insert(key.clone(), id.clone());
-            }
-            if card["hostedObject"] == true {
-                request.hosted.insert(key.clone(), id);
-            }
-            card["key"] = json!(key);
-            rows.push(card);
         }
         request.check_live()?;
-        Ok((
-            request,
-            json!({"status":"choices","candidates":rows,"legacy":matches.payment_source}),
-        ))
+        let catalog = request.catalog.get_mut();
+        catalog.append(&mut matches, cursor, rows);
+        let reply = catalog.reply(matches.payment_source);
+        Ok((request, reply))
     }
 
     async fn select(
@@ -236,11 +227,13 @@ impl Request {
         if matches!(data.action, Action::Hosted) && self.grain.session().repository.is_some() {
             let key = data.key;
             let grain_id = self
+                .catalog
+                .borrow()
                 .hosted
                 .get(key)
+                .cloned()
                 .ok_or((StatusCode::BAD_REQUEST, "Unknown hosted provider.".into()))?;
             let request = self.clone();
-            let grain_id = grain_id.clone();
             // Finish issuance even if the caller drops the RPC during the Mongo commit.
             // The request then owns the lease, or closes it if cancellation won.
             return tokio::task::spawn_local(async move { request.open_hosted(grain_id).await })
@@ -334,8 +327,10 @@ impl Request {
                     String::new(),
                 ))
             }
-            (Action::Identity { .. } | Action::Direct, _) if self.services.contains_key(key) => {
-                let choice = self.services[key].clone();
+            (Action::Identity { .. } | Action::Direct, _)
+                if self.catalog.borrow().services.contains_key(key) =>
+            {
+                let choice = self.catalog.borrow().services[key].clone();
                 if matches!(choice, crate::repository::ServiceChoice::Identity { .. })
                     != matches!(mode, Action::Identity { .. })
                 {
@@ -349,6 +344,8 @@ impl Request {
             }
             (Action::View { role }, Some(_)) => Some(GrantChoice::Candidate {
                 target: self
+                    .catalog
+                    .borrow()
                     .views
                     .get(key)
                     .ok_or((StatusCode::BAD_REQUEST, "Unknown grain view.".into()))?
@@ -474,8 +471,16 @@ impl Request {
                     .await?
             }
             GrantChoice::Candidate { target, role } => {
-                repo.issue_powerbox_view(&session.token, &self.requesters, &target, &role, &token)
-                    .await?
+                repo.issue_powerbox_view(
+                    &session.token,
+                    &self.requesters,
+                    &target.target,
+                    &role,
+                    &token,
+                    &target.title,
+                    &target.revision,
+                )
+                .await?
             }
             GrantChoice::Email {
                 query,
@@ -569,6 +574,7 @@ impl Request {
     fn cleanup(
         &self,
     ) -> impl Future<Output = Result<(), crate::application_error::Error>> + 'static {
+        self.page_cancel.cancel();
         self.oauth.take();
         let grain = self.grain.clone();
         let path = self.path.clone();
@@ -695,6 +701,7 @@ pub(crate) fn write(v: &Value, mut out: api::powerbox_state::Builder<'_>) -> cap
         "choices" => {
             let mut choices = out.init_choices();
             choices.set_limited(v["limited"].as_bool().unwrap_or(false));
+            choices.set_has_more(v["hasMore"].as_bool().unwrap_or(false));
             choices.set_legacy(v["legacy"].as_bool().unwrap_or(false));
             let rows = v["candidates"]
                 .as_array()
@@ -703,6 +710,7 @@ pub(crate) fn write(v: &Value, mut out: api::powerbox_state::Builder<'_>) -> cap
             for (i, row) in rows.iter().enumerate() {
                 let mut item = list.reborrow().get(i as u32);
                 item.set_key(text(row, "key"));
+                item.set_preferred(row["preferred"].as_bool().unwrap_or(false));
                 item.set_title(text(row, "title"));
                 item.set_detail(text(row, "detail"));
                 item.set_icon_src(text(row, "iconSrc"));
@@ -780,6 +788,19 @@ impl powerbox_request::Server for Request {
             }
         }
     }
+    async fn more(
+        self: Rc<Self>,
+        _: powerbox_request::MoreParams,
+        mut results: powerbox_request::MoreResults,
+    ) -> capnp::Result<()> {
+        match self.next_candidates().await {
+            Ok(state) => write(&state, results.get().init_result().init_value()),
+            Err(error) => {
+                crate::workflow::failure(error, results.get().init_result().init_failure())
+            }
+        }
+    }
+
     async fn poll(
         self: Rc<Self>,
         _: powerbox_request::PollParams,
