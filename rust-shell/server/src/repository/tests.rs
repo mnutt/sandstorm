@@ -8846,8 +8846,12 @@ async fn check_provider_leases(
         )
         .await
         .unwrap();
+    let provider_query = vec![
+        "EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA".to_owned(),
+        descriptors[0].clone(),
+    ];
     let open = |requester, grain| {
-        repo.issue_provider_session(login, grain, origin, requester, &descriptors)
+        repo.issue_provider_session(login, grain, origin, requester, &provider_query)
     };
     let root = std::slice::from_ref(&parent.lease);
     let unknown = ["rr-unknown".to_owned()];

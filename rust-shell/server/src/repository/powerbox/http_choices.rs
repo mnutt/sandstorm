@@ -1,10 +1,10 @@
 //! HTTP Powerbox cards. The selected canonical URL stays bound to its server-side card.
 use super::*;
+use crate::powerbox::candidate::Candidate;
 use crate::{powerbox::descriptor::Clause, sandstorm_capnp::api_session_capnp::api_session};
 use capnp::traits::HasTypeId;
 use reqwest::Url;
-use crate::powerbox::candidate::Candidate;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::oauth::{HttpCredential, Provider};
 #[derive(Clone)]
@@ -106,7 +106,7 @@ impl HttpRule {
 fn choices(clauses: &[Clause]) -> Result<Vec<(HttpChoice, Quality)>, Error> {
     use crate::powerbox::descriptor::best_rule;
     let mut rules = Vec::new();
-    let mut keys = BTreeSet::new();
+    let mut suggestions = BTreeMap::new();
     for c in clauses
         .iter()
         .filter(|c| c.only(api_session::Client::TYPE_ID))
@@ -144,14 +144,15 @@ fn choices(clauses: &[Clause]) -> Result<Vec<(HttpChoice, Quality)>, Error> {
             scopes.sort();
             scopes.dedup();
         }
-        match &suggested {
-            Some(HttpChoice::Direct(url)) => {
-                keys.insert((false, url.clone()));
+        if c.quality != Quality::Unacceptable {
+            if let Some(choice) = &suggested {
+                let key = match choice {
+                    HttpChoice::Direct(url) => (url.clone(), None),
+                    HttpChoice::OAuth { url, scopes, .. } => (url.clone(), Some(scopes.clone())),
+                    HttpChoice::Custom => unreachable!(),
+                };
+                suggestions.entry(key).or_insert_with(|| choice.clone());
             }
-            Some(HttpChoice::OAuth { url, .. }) => {
-                keys.insert((true, url.clone()));
-            }
-            _ => {}
         }
         rules.push(HttpRule {
             typed: !c.tags.is_empty(),
@@ -160,26 +161,24 @@ fn choices(clauses: &[Clause]) -> Result<Vec<(HttpChoice, Quality)>, Error> {
         });
     }
     let mut result = Vec::new();
-    let best = |rules: Vec<&HttpRule>| best_rule(rules, HttpRule::covers, |r| r.quality).cloned();
-    if let Some(rule) = best(rules.iter().collect()) {
-        result.push((HttpChoice::Custom, rule.quality));
+    let best = |rules: Vec<&HttpRule>| {
+        best_rule(rules, HttpRule::covers, |r| r.quality).map(|r| r.quality)
+    };
+    if let Some(quality) = best(rules.iter().collect()) {
+        result.push((HttpChoice::Custom, quality));
     }
-    for (oauth, url) in keys {
-        let candidates = rules
+    for choice in suggestions.into_values() {
+        let candidate = HttpRule {
+            typed: true,
+            suggested: Some(choice),
+            quality: Quality::Acceptable,
+        };
+        let applicable = rules
             .iter()
-            .filter(|r| match &r.suggested {
-                None => true,
-                Some(HttpChoice::Direct(u)) => u == &url,
-                Some(HttpChoice::OAuth { url: u, .. }) => oauth && u == &url,
-                _ => false,
-            })
+            .filter(|rule| rule.covers(&candidate))
             .collect();
-        if let Some(rule) = best(candidates) {
-            if let Some(choice) = rule.suggested {
-                if matches!(choice, HttpChoice::OAuth { .. }) == oauth {
-                    result.push((choice, rule.quality));
-                }
-            }
+        if let Some(quality) = best(applicable) {
+            result.push((candidate.suggested.unwrap(), quality));
         }
     }
     Ok(result)
@@ -339,6 +338,48 @@ mod tests {
         ));
         assert!(
             choices.iter().any(|(choice,_)|matches!(choice,HttpChoice::OAuth{provider:Provider::Github,scopes,..} if scopes==&["read:user","repo"]))
+        );
+    }
+
+    #[test]
+    fn oauth_scope_alternatives_remain_separate_on_the_same_endpoint() {
+        let url = "https://api.github.com";
+        let clauses = [
+            Clause {
+                tags: vec![tag(url, Some(&["read:org"]))],
+                quality: Quality::Acceptable,
+            },
+            Clause {
+                tags: vec![tag(url, Some(&["read:user"]))],
+                quality: Quality::Acceptable,
+            },
+            Clause {
+                tags: vec![tag(url, Some(&["repo", "read:user"]))],
+                quality: Quality::Preferred,
+            },
+            Clause {
+                tags: vec![tag(url, Some(&["repo", "read:user", "admin:org"]))],
+                quality: Quality::Unacceptable,
+            },
+        ];
+        let scoped: Vec<_> = choices(&clauses)
+            .unwrap()
+            .into_iter()
+            .filter_map(|(choice, q)| match choice {
+                HttpChoice::OAuth { scopes, .. } => Some((scopes, q)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            scoped,
+            [
+                (vec!["read:org".to_owned()], Quality::Acceptable),
+                (vec!["read:user".to_owned()], Quality::Acceptable),
+                (
+                    vec!["read:user".to_owned(), "repo".to_owned()],
+                    Quality::Preferred
+                )
+            ]
         );
     }
 

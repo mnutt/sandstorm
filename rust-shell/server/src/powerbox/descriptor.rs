@@ -9,7 +9,8 @@ use capnp::{
 mod semantics;
 use semantics::Relation;
 pub(crate) use semantics::{
-    best_rule, grain_quality, interface_quality, may_match_interface, parse_query, MatchBudget,
+    best_rule, grain_quality, hosted_request_indices, interface_quality, may_match_interface,
+    parse_query, MatchBudget,
 };
 
 pub(crate) fn decode_descriptor(

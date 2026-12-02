@@ -122,6 +122,21 @@ pub(crate) fn best_rule<'a, T>(
     quality: impl Fn(&T) -> Quality,
 ) -> Option<&'a T> {
     let rules: Vec<_> = rules.into_iter().collect();
+    let mut witness = *rules.first()?;
+    let common = quality(witness);
+    if rules.iter().all(|r| quality(r) == common) {
+        if common == Quality::Unacceptable {
+            return None;
+        }
+        // With equal quality any maximal witness suffices. Each replacement
+        // strictly narrows the witness, so transitivity preserves maximality.
+        for &next in &rules[1..] {
+            if covers(witness, next) && !covers(next, witness) {
+                witness = next;
+            }
+        }
+        return Some(witness);
+    }
     rules
         .iter()
         .copied()
@@ -155,21 +170,37 @@ fn classify(
             return Ok(None);
         }
     }
-    let mut frontier: Vec<(usize, usize, Quality)> = Vec::new();
+    let frontier = best_pairs(query, provision, budget)?;
+    Ok(frontier
+        .into_iter()
+        .filter(|&(q, p)| pair_rank(&query[q], &provision[p]).0 > 0)
+        .map(|(q, _)| query[q].quality)
+        .max_by_key(|q| quality_rank(*q)))
+}
+
+fn pair_rank(query: &Clause, provision: &Clause) -> (u8, u8) {
+    if query.quality == Quality::Unacceptable || provision.quality == Quality::Unacceptable {
+        (0, 0)
+    } else {
+        (quality_rank(query.quality), quality_rank(provision.quality))
+    }
+}
+
+fn best_pairs(
+    query: &[Clause],
+    provision: &[Clause],
+    budget: &mut MatchBudget,
+) -> capnp::Result<Vec<(usize, usize)>> {
+    let mut frontier: Vec<(usize, usize)> = Vec::new();
     for (qi, q) in query.iter().enumerate() {
         for (pi, p) in provision.iter().enumerate() {
             if !compare(q, p, Relation::Matches, budget)? {
                 continue;
             }
-            let quality = if p.quality == Quality::Unacceptable {
-                Quality::Unacceptable
-            } else {
-                q.quality
-            };
             let mut dominated = false;
             let mut index = 0;
             while index < frontier.len() {
-                let (old_q, old_p, old_quality) = frontier[index];
+                let (old_q, old_p) = frontier[index];
                 let old_covers = (old_q == qi
                     || compare(&query[old_q], q, Relation::Covers, budget)?)
                     && (old_p == pi || compare(&provision[old_p], p, Relation::Covers, budget)?);
@@ -177,8 +208,8 @@ fn classify(
                     || compare(q, &query[old_q], Relation::Covers, budget)?)
                     && (old_p == pi || compare(p, &provision[old_p], Relation::Covers, budget)?);
                 if new_covers {
-                    if old_covers && quality_rank(quality) > quality_rank(old_quality) {
-                        frontier[index].2 = quality;
+                    if old_covers && pair_rank(q, p) > pair_rank(&query[old_q], &provision[old_p]) {
+                        frontier[index] = (qi, pi);
                     }
                     dominated = true;
                     break;
@@ -190,15 +221,11 @@ fn classify(
                 }
             }
             if !dominated {
-                frontier.push((qi, pi, quality));
+                frontier.push((qi, pi));
             }
         }
     }
-    Ok(frontier
-        .into_iter()
-        .map(|(_, _, q)| q)
-        .max_by_key(|q| quality_rank(*q))
-        .filter(|q| *q != Quality::Unacceptable))
+    Ok(frontier)
 }
 
 fn interface(id: u64, value: Option<Vec<u8>>) -> Clause {
@@ -261,6 +288,52 @@ fn advertised(row: &Bson, budget: &mut MatchBudget) -> Result<Clause, Error> {
         tags: parsed,
     })
 }
+fn provisions(advertised_rows: &[Bson], budget: &mut MatchBudget) -> Result<Vec<Clause>, Error> {
+    let mut provisions = Vec::new();
+    for row in advertised_rows {
+        budget.check().map_err(|_| INVALID)?;
+        if let Ok(descriptor) = advertised(row, budget) {
+            provisions.push(descriptor);
+        }
+    }
+    Ok(provisions)
+}
+
+// Store the matching subset once at publication, so a reconnected provider receives
+// exactly the same requestInfo. Keep the app's order when preferences tie.
+pub(crate) fn hosted_request_indices(
+    query: &[Clause],
+    advertised_rows: &[Bson],
+    budget: &mut MatchBudget,
+) -> Result<Vec<usize>, Error> {
+    let provision = provisions(advertised_rows, budget)?;
+    let pairs = best_pairs(query, &provision, budget).map_err(|_| INVALID)?;
+    let mut ranks = vec![None; query.len()];
+    for (qi, pi) in pairs {
+        let rank = pair_rank(&query[qi], &provision[pi]);
+        if rank.0 == 0 {
+            continue;
+        }
+        // A broader matching alternative can also be served by this provision.
+        // Put the selected most-specific match ahead of these fallback choices.
+        for (i, q) in query.iter().enumerate() {
+            if q.quality != Quality::Unacceptable
+                && compare(q, &query[qi], Relation::Covers, budget).map_err(|_| INVALID)?
+                && compare(q, &provision[pi], Relation::Matches, budget).map_err(|_| INVALID)?
+            {
+                let score = (i == qi, quality_rank(q.quality), rank.1);
+                ranks[i] = ranks[i].max(Some(score));
+            }
+        }
+    }
+    let mut matches: Vec<_> = ranks
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.map(|r| (i, r)))
+        .collect();
+    matches.sort_by_key(|(_, r)| std::cmp::Reverse(*r));
+    Ok(matches.into_iter().map(|(i, _)| i).collect())
+}
 pub(crate) fn grain_quality(
     query: &[Clause],
     title: &str,
@@ -280,13 +353,7 @@ pub(crate) fn grain_quality(
     } else {
         None
     };
-    let mut provisions = Vec::new();
-    for row in advertised_rows {
-        budget.check().map_err(|_| INVALID)?;
-        if let Ok(descriptor) = advertised(row, budget) {
-            provisions.push(descriptor);
-        }
-    }
+    let provisions = provisions(advertised_rows, budget)?;
     let hosted = classify(query, &provisions, budget).map_err(|_| INVALID)?;
     budget.check().map_err(|_| INVALID)?;
     Ok((direct, hosted))
@@ -329,6 +396,44 @@ mod tests {
             })
             .collect();
         doc! {"tags":tags,"quality":quality}.into()
+    }
+    #[test]
+    fn provider_request_info_uses_matching_subset_and_best_first_order() {
+        use Quality::*;
+        let query = [
+            (44, Acceptable),
+            (1, Acceptable),
+            (2, Preferred),
+            (3, Unacceptable),
+            (4, Acceptable),
+        ]
+        .map(|(id, q)| query(vec![tag(id, None)], q));
+        let ads = [
+            (1, "acceptable"),
+            (2, "acceptable"),
+            (3, "preferred"),
+            (4, "preferred"),
+        ]
+        .map(|(id, q)| provision(&[tag(id, None)], q));
+        assert_eq!(
+            hosted_request_indices(&query, &ads, &mut MatchBudget::default()).unwrap(),
+            [2, 4, 1]
+        );
+    }
+    #[test]
+    fn equal_quality_rules_select_a_maximal_witness_in_linear_work() {
+        let comparisons = std::cell::Cell::new(0);
+        let rules: Vec<_> = (0..64).chain(0..64).collect();
+        let witness = best_rule(
+            &rules,
+            |a, b| {
+                comparisons.set(comparisons.get() + 1);
+                a <= b
+            },
+            |_| Quality::Preferred,
+        );
+        assert_eq!(witness, Some(&63));
+        assert!(comparisons.get() <= 2 * rules.len());
     }
     #[test]
     fn wildcard_and_direct_title_match_the_visible_view() {
