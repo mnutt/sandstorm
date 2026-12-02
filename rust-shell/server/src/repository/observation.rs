@@ -28,6 +28,45 @@ fn changes_only(event: &ChangeStreamEvent<Document>, allowed: impl Fn(&str) -> b
         })
 }
 
+fn install_change(
+    collection: Option<&str>,
+    id: Option<&str>,
+    event: &ChangeStreamEvent<Document>,
+) -> Option<super::installations::InstallChange> {
+    use super::installations::InstallChange::*;
+    let changed = match collection {
+        Some("packages") => id.map(|id| Package(id.into())),
+        Some("users") => id.map(|id| User(id.into())),
+        Some("rustShellLinkedSessions") => id.map(|id| Session(id.into())),
+        Some("settings") if id.is_none_or(|id| id == "organizationMembership") => Some(All),
+        Some("grains" | "userActions") => {
+            if changes_only(event, |path| {
+                !matches!(
+                    path.split('.').next(),
+                    Some("userId" | "appId" | "packageId" | "appVersion")
+                )
+            }) {
+                return None;
+            }
+            // A replacement, transfer or delete can remove the previous
+            // owner's reference. Only inserts have an unambiguous audience.
+            if event.operation_type == OperationType::Insert {
+                event.full_document.as_ref().and_then(|row| {
+                    Some(AccountApp(
+                        row.get_str("userId").ok()?.into(),
+                        row.get_str("appId").ok()?.into(),
+                    ))
+                })
+            } else {
+                Some(All)
+            }
+        }
+        None => Some(All),
+        _ => return None,
+    };
+    Some(changed.unwrap_or(All))
+}
+
 fn authority_collection(collection: Option<&str>) -> bool {
     matches!(
         collection,
@@ -338,6 +377,9 @@ impl Repository {
         self.grain_session_changes.send_modify(authority);
         self.network_watches
             .notify(None, |watch| watch.changes.send_modify(authority));
+        let _ = self
+            .installation_events
+            .send(super::installations::InstallChange::All);
         self.file_changes.send_replace(ready);
     }
 
@@ -517,18 +559,13 @@ impl Repository {
                             repo.notification_list_changes.send_modify(|_| {});
                         }
                     }
-                    if matches!(
-                        collection,
-                        None | Some(
-                            "packages"
-                                | "userActions"
-                                | "grains"
-                                | "users"
-                                | "settings"
-                                | "rustShellLinkedSessions"
-                        )
-                    ) {
+                    if matches!(collection, None | Some("packages")) {
                         repo.installation_changes.send_modify(|_| {});
+                    }
+                    if repo.installation_events.receiver_count() > 0 {
+                        if let Some(change) = install_change(collection, id, &event) {
+                            let _ = repo.installation_events.send(change);
+                        }
                     }
                     if collection.is_none()
                         || (collection == Some("settings") && id.is_none_or(|id| id == "tlsKeys"))

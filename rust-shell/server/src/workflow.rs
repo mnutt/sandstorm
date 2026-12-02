@@ -954,13 +954,19 @@ impl api::installation::Server for Installation {
         let subscription = scope.spawn(
             async move {
                 let mut previous = None;
+                let mut watch = owner
+                    .session
+                    .repository
+                    .as_ref()
+                    .map(|repo| repo.installation_watch(&owner.session.token, &owner.id));
                 loop {
-                    let value = match &owner.session.repository {
-                        Some(repo) => repo
-                            .watch_installation(&owner.session.token, &owner.id, previous.as_ref())
+                    let value = match (&owner.session.repository, &mut watch) {
+                        (Some(repo), Some(Ok(watch))) => watch
+                            .next(repo, previous.as_ref())
                             .await
                             .map_err(Into::into),
-                        None => owner.call("status").await,
+                        (_, Some(Err(error))) => Err(error.clone().into()),
+                        _ => owner.call("status").await,
                     };
                     let ended = value.is_err();
                     if value.as_ref().ok() != previous.as_ref() || ended {
