@@ -12,6 +12,7 @@ use std::{sync::Arc, time::Duration};
 pub(crate) struct Observation {
     pub ready: bool,
     pub epoch: u64,
+    pub menu_revision: u64,
 }
 
 // Only a described field update can bypass the conservative collection routing.
@@ -296,6 +297,10 @@ impl NetworkWatches {
 }
 
 impl Repository {
+    fn notify_root_change(&self) {
+        self.changes.send_modify(|state| state.menu_revision += 1);
+    }
+
     pub(crate) fn network_watch(&self, session: Option<&str>) -> Arc<NetworkWatch> {
         let mut watches = self.network_watches.0.lock().unwrap();
         let watch = Arc::new(NetworkWatch {
@@ -402,7 +407,7 @@ impl Repository {
                     };
                     if activity_only {
                         if collection != Some("users") {
-                            repo.changes.send_modify(|_| {});
+                            repo.notify_root_change();
                             repo.grain_list_changes.send_modify(|_| {});
                         }
                         continue;
@@ -491,7 +496,11 @@ impl Repository {
                     let scoped = collection == Some("notifications")
                         && notifications::route(&repo.account_notices, &event, updates);
                     if !scoped && shell_collection(collection) {
-                        repo.changes.send_modify(|_| {});
+                        if collection == Some("notifications") {
+                            repo.changes.send_modify(|_| {});
+                        } else {
+                            repo.notify_root_change();
+                        }
                         // Both lists use account authority, grain titles and shared token metadata.
                         if matches!(
                             collection,
@@ -657,7 +666,7 @@ mod tests {
         let watch = NetworkWatch {
             changes: tokio::sync::watch::channel(Observation {
                 ready: true,
-                epoch: 0,
+                ..Observation::default()
             })
             .0,
             reads: Default::default(),
@@ -745,7 +754,7 @@ mod tests {
         let watch = NetworkWatch {
             changes: tokio::sync::watch::channel(Observation {
                 ready: true,
-                epoch: 0,
+                ..Observation::default()
             })
             .0,
             reads: Default::default(),

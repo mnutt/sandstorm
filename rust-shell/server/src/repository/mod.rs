@@ -108,7 +108,7 @@ mod schema;
 mod sessions;
 pub(crate) mod setup;
 mod snapshot;
-pub(crate) use snapshot::ProjectionWatch;
+pub(crate) use snapshot::{ProjectionWatch, RootWatch};
 mod template_grant;
 #[cfg(test)]
 mod tests;
@@ -667,6 +667,7 @@ impl Repository {
 
     /// Subscribe before reading so a write during projection cannot be missed.
     /// Versions describe material account data, never the global stream position.
+    #[cfg(test)]
     pub async fn watch(
         &self,
         token: &str,
