@@ -497,11 +497,11 @@ impl AppLaunch {
     }
 }
 pub(super) struct Authority {
-    row: Document,
+    pub(super) row: Document,
     pub(super) account: Option<super::sessions::Account>,
     grain: Document,
-    principal: Principal,
-    until: i64,
+    pub(super) principal: Principal,
+    pub(super) until: i64,
 }
 impl Authority {
     fn identity(&self) -> Result<Option<Vec<u8>>, Error> {

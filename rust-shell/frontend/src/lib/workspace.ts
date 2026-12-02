@@ -95,6 +95,7 @@ export class GrainWorkspace {
     const tab = this.tabs.get(id);
     tab?.service.pathChanged(path);
   }
+  viewOffers(id: string) { return this.tabs.get(id)?.service.viewOffers; }
   rename(id: string, title: string) { return this.service(id).rename(title); }
   powerbox(id: string): PowerboxActions {
     const service = this.service(id);

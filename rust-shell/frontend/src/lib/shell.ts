@@ -106,6 +106,7 @@ export class ShellService {
   }
   renameGrain(id: string, title: string) { return this.grains.rename(id, title); }
   powerbox(id: string) { return this.grains.powerbox(id); }
+  viewOffers(id: string) { return this.grains.viewOffers(id); }
   sharing(id: string) { return this.grains.sharing(id); }
   renderTemplate(id: string, input: unknown) { return this.grains.renderTemplate(id, input); }
   uploadProfilePicture(image: Blob) { return this.profile.uploadPicture(image); }

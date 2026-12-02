@@ -244,7 +244,7 @@ impl Repository {
                     .upsert(true)
                     .session(&mut tx)
                     .await
-                    .map_err(super::error::activity_upsert_error)?;
+                    .map_err(super::error::upsert_error("activity.bell"))?;
             }
         }
         let tokens = self.db.collection::<Document>("apiTokens");
@@ -439,7 +439,7 @@ impl Repository {
             .projection(doc! {"_id":1})
             .session(&mut *tx)
             .await
-            .map_err(super::error::activity_upsert_error)?
+            .map_err(super::error::upsert_error("activity.bell"))?
             .ok_or(Error::Unavailable)?;
         let mut activity =
             doc! {"grainId":*grain,"path":&event.path,"body":&event.caption,"actionText":text};

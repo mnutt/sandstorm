@@ -36,6 +36,7 @@ pub struct GrainScope {
     active: RefCell<Option<String>>,
     native_grain: RefCell<Option<(String, bool)>>,
     auxiliary: tokio::sync::Mutex<Option<String>>,
+    offer_wait: OfferWait,
     busy: Cell<bool>,
     ended: watch::Sender<bool>,
 }
@@ -56,6 +57,7 @@ impl GrainScope {
             active: RefCell::new(None),
             native_grain: RefCell::new(None),
             auxiliary: Default::default(),
+            offer_wait: Default::default(),
             busy: Cell::new(false),
             ended: watch::channel(false).0,
         }))
@@ -364,7 +366,77 @@ impl Lease {
         self.scope.session.call(operation, input).await
     }
 }
+/// At most one consumer per lease. Dropping the RPC future drops both the repository
+/// wait and its guard, so a cancelled call cannot consume a later notification.
+#[derive(Default)]
+pub(crate) struct OfferWait(Cell<bool>);
+
+impl OfferWait {
+    async fn receive(
+        &self,
+        mut ended: watch::Receiver<bool>,
+        wait: impl std::future::Future<
+            Output = Result<crate::repository::ViewOffer, crate::repository::Error>,
+        >,
+    ) -> Result<crate::repository::ViewOffer, crate::application_error::Error> {
+        use axum::http::StatusCode;
+        if self.0.replace(true) {
+            return Err((
+                StatusCode::CONFLICT,
+                "Already waiting for a view offer.".into(),
+            ));
+        }
+        let _waiting = BusyGuard(&self.0);
+        tokio::select! {
+            biased;
+            _ = ended.wait_for(|closed| *closed) => Err((StatusCode::GONE, "Grain session closed.".into())),
+            offer = wait => Ok(offer?),
+        }
+    }
+
+    pub(crate) async fn respond(
+        &self,
+        ended: watch::Receiver<bool>,
+        wait: impl std::future::Future<
+            Output = Result<crate::repository::ViewOffer, crate::repository::Error>,
+        >,
+        result: crate::shell_capnp::result::Builder<'_, crate::shell_capnp::view_offer::Owned>,
+    ) -> capnp::Result<()> {
+        use crate::repository::ViewOffer;
+        match self.receive(ended, wait).await {
+            Ok(ViewOffer::Grain(id)) => result.init_value().set_grain_id(id),
+            Ok(ViewOffer::Shared(token)) => result.init_value().set_shared_token(token),
+            Err(error) => return crate::workflow::failure(error, result.init_failure()),
+        }
+        Ok(())
+    }
+}
+
 impl grain_session::Server for Lease {
+    async fn wait_for_view_offer(
+        self: Rc<Self>,
+        _: grain_session::WaitForViewOfferParams,
+        mut results: grain_session::WaitForViewOfferResults,
+    ) -> capnp::Result<()> {
+        let scope = self.scope.clone();
+        let lease = self.lease.clone();
+        drop(self); // The pending call must not keep the exported lease alive.
+        let repo = scope.session.repository.as_ref().ok_or_else(|| {
+            capnp::Error::unimplemented("View offers require native session storage.".into())
+        })?;
+        let binding = crate::repository::ViewOfferLease::Account {
+            login: &scope.session.token,
+        };
+        scope
+            .offer_wait
+            .respond(
+                scope.ended.subscribe(),
+                repo.wait_for_view_offer(&lease, binding),
+                results.get().init_result(),
+            )
+            .await
+    }
+
     async fn sharing(
         self: Rc<Self>,
         _: grain_session::SharingParams,
@@ -556,6 +628,7 @@ impl grain_session::Server for Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if !self.closed.replace(true) {
+            self.scope.ended.send_replace(true);
             let scope = self.scope.clone();
             let lease = self.lease.clone();
             tokio::task::spawn_local(async move {
@@ -629,6 +702,68 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn view_offer_wait_cancels_on_close_or_call_drop() {
+        use crate::repository::ViewOffer;
+        use axum::http::StatusCode;
+        use std::future::{pending, ready};
+
+        let slot = OfferWait::default();
+        let (ended, rx) = watch::channel(false);
+        let mut first = Box::pin(slot.receive(rx.clone(), pending()));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert_eq!(
+            slot.receive(rx.clone(), pending()).await.unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+
+        // Cancelling the pending RPC leaves the same live lease available for another call.
+        drop(first);
+        let mut second = Box::pin(slot.receive(rx.clone(), pending()));
+        assert!(futures::poll!(&mut second).is_pending());
+        ended.send_replace(true);
+        assert_eq!(second.await.unwrap_err().0, StatusCode::GONE);
+        // An already-ready offer must not win a race with closure.
+        assert_eq!(
+            slot.receive(rx, ready(Ok(ViewOffer::Grain("target".into()))))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::GONE
+        );
+    }
+
+    #[tokio::test]
+    async fn view_offer_results_distinguish_grain_ids_and_shared_bearers() {
+        use crate::{
+            repository::ViewOffer,
+            shell_capnp::{result, view_offer},
+        };
+        use std::future::ready;
+
+        let (_open, rx) = watch::channel(false);
+        let slot = OfferWait::default();
+        for offer in [
+            ViewOffer::Grain("grain".into()),
+            ViewOffer::Shared("accepted".into()),
+        ] {
+            let mut msg = capnp::message::Builder::new_default();
+            slot.respond(rx.clone(), ready(Ok(offer)), msg.init_root())
+                .await
+                .unwrap();
+            let out = msg
+                .get_root_as_reader::<result::Reader<view_offer::Owned>>()
+                .unwrap();
+            let result::Value(value) = out.which().unwrap() else {
+                panic!("missing view offer")
+            };
+            match value.unwrap().which().unwrap() {
+                view_offer::GrainId(s) => assert_eq!(s.unwrap().to_str().unwrap(), "grain"),
+                view_offer::SharedToken(s) => assert_eq!(s.unwrap().to_str().unwrap(), "accepted"),
+            }
+        }
+    }
 
     fn test_scope(path: std::path::PathBuf) -> Rc<GrainScope> {
         GrainScope::new(Session {

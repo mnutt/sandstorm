@@ -86,7 +86,7 @@ fn check_token_expiration(token: &Document) -> Result<(), Error> {
     Ok(())
 }
 
-fn link_hash(webkey: &str) -> Result<String, Error> {
+pub(super) fn link_hash(webkey: &str) -> Result<String, Error> {
     if webkey.is_empty()
         || webkey.len() > 256
         || !webkey

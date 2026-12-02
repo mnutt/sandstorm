@@ -14,6 +14,7 @@ import {createSocket} from 'node:dgram';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {createServer as httpsServer} from 'node:https';
+import {collectionsClick} from './collections-click.mjs';
 import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
 import {serveProbe} from './harness.mjs';
@@ -3981,7 +3982,8 @@ async function verifyGrainDebugLog(directory, page, grainId) {
 
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
-  assert.ok(bundle && grainId && meteorToken);
+  assert.ok(bundle && meteorToken);
+  if (process.env.RUST_RECOVERY_CASE !== 'collections-click') assert.ok(grainId);
   // Keep this disposable suite offline except for its explicitly hosted index fixture.
   await mongo(directory, `db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});`);
   const control = (...args) => exec(join(directory,'sandstorm'),args,{timeout:120000});
@@ -4125,6 +4127,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken);
       console.log('Verified authenticated API sessions, WebSession fallback, and cached-session revocation');
       if (recoveryCase) return;
+    }
+    if (recoveryCase === 'collections-click') {
+      await collectionsClick({page, origin, mainOrigin, meteorToken, mongoValue, isolatedProcess, directory});
+      return;
     }
     if (recoveryCase === 'grain-debug-log') {
       const meteor = await isolatedProcess(directory);
