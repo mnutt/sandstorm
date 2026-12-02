@@ -69,11 +69,11 @@ test('scoped list failure clears stale rows and retries only the current query',
     const query = await page.evaluate(() => window.watches[2].query);
     if (grains) assert.equal(query.search,'row');
     else assert.equal(query,1);
-    await page.evaluate(row => {
+    await page.evaluate(({row, grains}) => {
       window.watches[1].changed([row], 101); // A queued callback from the old query.
       window.watches[2].establish();
-      window.watches[2].changed([{...row,title:'Fresh row'}], 0);
-    },row);
+      window.watches[2].changed([{...row,title:'Fresh row'}], grains ? false : 101);
+    },{row, grains});
     await expect(page.getByText('Fresh row',{exact:true})).toBeVisible();
     await expect(page.getByText('Scoped row',{exact:true})).toHaveCount(0);
     await expect(retry).toHaveCount(0);
