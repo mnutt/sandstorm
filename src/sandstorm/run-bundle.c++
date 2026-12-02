@@ -2563,16 +2563,26 @@ private:
       KJ_LOG(WARNING, "Starting MongoDB 7.0");
 
       // MongoDB 7.0 requires keyFile for replica set auth
-      // Generate one if it doesn't exist
+      // The launcher serializes startup. Discard an unpublished key after an interrupted boot.
       if (access("/var/mongo/keyfile", F_OK) != 0) {
+        KJ_REQUIRE(errno == ENOENT, "Could not access MongoDB keyfile", strerror(errno));
+        constexpr auto pending = "/var/mongo/keyfile.pending";
+        if (unlink(pending) < 0 && errno != ENOENT) {
+          KJ_FAIL_SYSCALL("unlink(keyfile.pending)", errno);
+        }
+
         // Generate a random keyFile (MongoDB requires 6-1024 chars)
         kj::byte randomBytes[512];  // 512 bytes -> 1024 hex chars
         randombytes_buf(randomBytes, sizeof(randomBytes));
         auto hexString = kj::encodeHex(randomBytes);
 
-        auto keyFd = raiiOpen("/var/mongo/keyfile", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        auto keyFd = raiiOpen(pending, O_WRONLY | O_CREAT | O_EXCL, 0600);
         kj::FdOutputStream(keyFd.get()).write(hexString.begin(), hexString.size());
-        KJ_SYSCALL(chown("/var/mongo/keyfile", config.uids.uid, config.uids.gid));
+        KJ_SYSCALL(fchown(keyFd, config.uids.uid, config.uids.gid));
+        KJ_SYSCALL(fsync(keyFd));
+        KJ_SYSCALL(rename(pending, "/var/mongo/keyfile"));
+        auto dir = raiiOpen("/var/mongo", O_RDONLY | O_DIRECTORY);
+        KJ_SYSCALL(fsync(dir));
       }
 
       KJ_SYSCALL(execl("/bin/mongod7", "/bin/mongod7", "--fork",

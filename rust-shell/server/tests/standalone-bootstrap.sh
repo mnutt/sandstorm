@@ -48,7 +48,15 @@ start() {
   done
   return 1
 }
+# Simulate a first boot killed while writing the replica-set key, before password setup.
+test ! -e "$instance/var/mongo/keyfile"
+test ! -e "$instance/var/mongo/passwd"
+(umask 077; echo partial > "$instance/var/mongo/keyfile.pending")
 start
+test ! -e "$instance/var/mongo/keyfile.pending"
+test "$(stat -c %a "$instance/var/mongo/keyfile")" = 600
+LC_ALL=C grep -Eq '^[0-9a-f]{1024}$' "$instance/var/mongo/keyfile"
+cp "$instance/var/mongo/keyfile" "$work/original-keyfile"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=local.sandstorm.org' \
   -addext 'subjectAltName=DNS:local.sandstorm.org,DNS:*.local.sandstorm.org' \
   -keyout "$work/key.pem" -out "$work/fullchain.pem" 2>/dev/null
@@ -100,4 +108,5 @@ start
 test ! -e "$instance/var/mongo/passwd.pending"
 cmp --silent "$work/original" "$instance/var/mongo/passwd"
 check_https
+cmp --silent "$work/original-keyfile" "$instance/var/mongo/keyfile"
 echo 'Verified fresh Mongo setup, interrupted credential publication, and restart without node or mongosh.'
