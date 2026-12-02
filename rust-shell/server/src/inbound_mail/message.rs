@@ -1,6 +1,7 @@
 //! Convert the SMTP envelope and MIME message into the app-facing EmailMessage.
 use crate::sandstorm_capnp::email_capnp::{email_address, email_message};
 use mail_parser::{AddressList, Mailbox, MessageParser, TextList};
+use std::borrow::Cow;
 
 fn set_address(mut out: email_address::Builder<'_>, mailbox: Mailbox<'_>) {
     out.set_address(mailbox.address().unwrap_or_default());
@@ -12,6 +13,18 @@ fn set_address(mut out: email_address::Builder<'_>, mailbox: Mailbox<'_>) {
 fn length(n: usize) -> capnp::Result<u32> {
     n.try_into()
         .map_err(|_| capnp::Error::failed("Email exceeds the RPC representation".into()))
+}
+
+// A mixed message can contain several inline parts in each representation.
+// Keep the common single-part case borrowed from the parser.
+fn join_bodies<'a>(mut parts: impl Iterator<Item = Cow<'a, str>>) -> Option<Cow<'a, str>> {
+    let mut body = parts.next()?;
+    for part in parts {
+        let text = body.to_mut();
+        text.push('\n');
+        text.push_str(&part);
+    }
+    Some(body)
 }
 
 // Produce ordinary bytes on a blocking worker so MIME decoding never stalls the RPC executor.
@@ -71,10 +84,10 @@ pub(super) fn encode(raw: &[u8], sender: &str, host: &str) -> capnp::Result<Opti
         }
     }
     out.set_subject(mail.subject().unwrap_or_default());
-    if let Some(text) = mail.body_text(0) {
+    if let Some(text) = join_bodies(mail.text_bodies()) {
         out.set_text(text.as_ref());
     }
-    if let Some(html) = mail.body_html(0) {
+    if let Some(html) = join_bodies(mail.html_bodies()) {
         out.set_html(html.as_ref());
     }
     let mut attachments = out.init_attachments(length(mail.attachments().len())?);
@@ -112,4 +125,41 @@ pub(super) fn encode(raw: &[u8], sender: &str, host: &str) -> capnp::Result<Opti
         return Ok(None);
     }
     Ok(Some(capnp::serialize::write_message_to_words(&message)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_sections_survive_in_both_representations() {
+        let raw = concat!(
+            "From: owner@example.test\r\n",
+            "Content-Type: multipart/mixed; boundary=mixed\r\n\r\n",
+            "--mixed\r\nContent-Type: multipart/alternative; boundary=one\r\n\r\n",
+            "--one\r\nContent-Type: text/plain\r\n\r\nfirst\r\n",
+            "--one\r\nContent-Type: text/html\r\n\r\n<p>first</p>\r\n--one--\r\n",
+            "--mixed\r\nContent-Type: text/plain\r\n",
+            "Content-Disposition: attachment; filename=note.txt\r\n\r\nseparate\r\n",
+            "--mixed\r\nContent-Type: multipart/alternative; boundary=two\r\n\r\n",
+            "--two\r\nContent-Type: text/plain\r\n\r\nsecond\r\n",
+            "--two\r\nContent-Type: text/html\r\n\r\n<p>second</p>\r\n--two--\r\n",
+            "--mixed--\r\n",
+        );
+        let encoded = encode(raw.as_bytes(), "", "example.test").unwrap().unwrap();
+        let message = capnp::serialize::read_message_from_flat_slice(
+            &mut encoded.as_slice(),
+            crate::transport::options(),
+        )
+        .unwrap();
+        let mail = message.get_root::<email_message::Reader>().unwrap();
+        assert_eq!(mail.get_text().unwrap().to_str().unwrap(), "first\nsecond");
+        assert_eq!(
+            mail.get_html().unwrap().to_str().unwrap(),
+            "<p>first</p>\n<p>second</p>"
+        );
+        let attachments = mail.get_attachments().unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments.get(0).get_content().unwrap(), b"separate");
+    }
 }
