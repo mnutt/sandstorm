@@ -13,10 +13,10 @@ struct Index {
     apps: Vec<AppIndexEntry>,
 }
 pub(crate) async fn refresh(repo: &Repository, job: &MaintenanceJob) -> Result<(), String> {
-    let timeout = if job.id == "appIndex" {
-        Duration::from_secs(30)
+    let (timeout, limit) = if job.id == "appIndex" {
+        (Duration::from_secs(30), 16 * 1024 * 1024)
     } else {
-        Duration::from_secs(5)
+        (Duration::from_secs(5), 1024 * 1024)
     };
     let request = async {
         let url = if job.id == "appIndex" {
@@ -25,17 +25,15 @@ pub(crate) async fn refresh(repo: &Repository, job: &MaintenanceJob) -> Result<(
             job.url.clone()
         };
         let response = network::download(repo, &url).await?;
-        response
-            .json::<serde_json::Value>()
+        crate::outbound_http::bounded_body(response, limit, "Metadata response too large.")
             .await
-            .map_err(|_| "Invalid metadata response.".to_owned())
+            .map_err(str::to_owned)
     };
-    let value = tokio::time::timeout(timeout, request)
+    let bytes = tokio::time::timeout(timeout, request)
         .await
         .map_err(|_| "Metadata request timed out.".to_owned())??;
     if job.id == "appIndex" {
-        let index: Index =
-            serde_json::from_value(value).map_err(|_| "Invalid app index.".to_owned())?;
+        let index: Index = parse_metadata(bytes).await?;
         repo.apply_app_index(&job.url, &index.apps)
             .await
             .map_err(|error| {
@@ -47,12 +45,22 @@ pub(crate) async fn refresh(repo: &Repository, job: &MaintenanceJob) -> Result<(
             "Could not record the app index refresh.".to_owned()
         })
     } else {
+        let value = parse_metadata(bytes).await?;
         repo.publish_keybase(job, &value).await.map_err(|error| {
             let _: Error = error.into();
             "Could not publish the author profile.".to_owned()
         })
     }
 }
+async fn parse_metadata<T: serde::de::DeserializeOwned + Send + 'static>(
+    bytes: Vec<u8>,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(move || serde_json::from_slice(&bytes))
+        .await
+        .map_err(|_| "Metadata parser interrupted.".to_owned())?
+        .map_err(|_| "Invalid metadata response.".to_owned())
+}
+
 pub async fn run(repo: Arc<Repository>) {
     let mut changes = repo.subscribe_file_changes();
     let mut tasks = tokio::task::JoinSet::new();
