@@ -2000,43 +2000,13 @@ SandstormPermissions.cleanupClientPowerboxTokens = function (db) {
   };
 };
 
-async function resolveAccountIdForTokenOps(userId) {
-  if (!userId) {
-    throw new Meteor.Error(403, "Must be logged in.");
+export async function requireSharingAccount(db, id) {
+  if (!id || !await db.collections.users.findOneAsync({
+    _id: id, type: "account", suspended: { $exists: false },
+  }, { fields: { _id: 1 } })) {
+    throw new Meteor.Error(403, "Sign in to an active account to manage sharing.");
   }
-
-  // Prefer canonical account IDs whenever this user is a linked credential.
-  // Some legacy records may have missing/ambiguous `type`, so don't rely on `type` alone.
-  const linkedAccount = await Meteor.users.findOneAsync({
-    type: "account",
-    $or: [
-      { "loginCredentials.id": userId },
-      { "nonloginCredentials.id": userId },
-    ],
-  }, {
-    fields: { _id: 1 },
-  });
-  if (linkedAccount) return linkedAccount._id;
-
-  const user = await Meteor.users.findOneAsync({ _id: userId }, { fields: { type: 1 } });
-  if (!user || user.type === "account") return userId;
-  if (user.type !== "credential") return userId;
-
-  const account = await Meteor.users.findOneAsync({
-    type: "account",
-    $or: [
-      { "loginCredentials.id": userId },
-      { "nonloginCredentials.id": userId },
-    ],
-  }, {
-    fields: { _id: 1 },
-  });
-
-  if (!account) {
-    throw new Meteor.Error(403, "Credential is not linked to an account.");
-  }
-
-  return account._id;
+  return id;
 }
 
 Meteor.methods({
@@ -2044,8 +2014,8 @@ Meteor.methods({
     check(grainId, String);
     if (!this.userId) return;
 
-    const accountId = await resolveAccountIdForTokenOps(this.userId);
     const db = this.connection.sandstormDb;
+    const accountId = await requireSharingAccount(db, this.userId);
     return await SandstormPermissions.downstreamTokens(db,
         { grain: { _id: grainId, accountId } });
   },
@@ -2061,14 +2031,12 @@ Meteor.methods({
 
     // other check()s happen in SandstormPermissions.createNewApiToken().
     const db = this.connection.sandstormDb;
-    const accountId = await resolveAccountIdForTokenOps(this.userId);
+    const accountId = await requireSharingAccount(db, this.userId);
     if (provider.identityId) {
       provider.accountId = accountId;
       delete provider.identityId;
     } else if (provider.accountId) {
-      // Client code often passes Meteor.userId() here, which may be a credential ID.
-      // Accept either the raw current user id or the resolved account id, then normalize.
-      if (provider.accountId !== accountId && provider.accountId !== this.userId) {
+      if (provider.accountId !== accountId) {
         throw new Meteor.Error(403, "Not the current user: " + provider.accountId);
       }
 
@@ -2076,7 +2044,7 @@ Meteor.methods({
     }
 
     if (owner && owner.user && owner.user.accountId) {
-      owner.user.accountId = await resolveAccountIdForTokenOps(owner.user.accountId);
+      await requireSharingAccount(db, owner.user.accountId);
     }
 
     const result = await SandstormPermissions.createNewApiToken(
@@ -2093,7 +2061,7 @@ Meteor.methods({
     const db = this.connection.sandstormDb;
 
     if (!this.userId) throw new Meteor.Error(403, "Must be logged in to modify a token");
-    const accountId = await resolveAccountIdForTokenOps(this.userId);
+    const accountId = await requireSharingAccount(db, this.userId);
     return updateApiTokenForAccount(db, accountId, token, newFields);
   },
 });
