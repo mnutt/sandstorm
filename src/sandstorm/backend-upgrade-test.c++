@@ -1,5 +1,6 @@
 // The CTest launcher supplies an empty private /var with this grain directory.
 #include "backend.h"
+#include "util.h"
 #include <kj/test.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -220,6 +221,82 @@ KJ_TEST("wake release discovers a surviving supervisor before any grain open") {
   auto restarted = makeBackend();
   KJ_EXPECT(get(restarted).hasSupervisor());
   KJ_EXPECT(calls.keepAlives == 1);
+}
+
+KJ_TEST("backend restart reclaims abandoned files and preserves live upload ownership") {
+  KJ_REQUIRE(getenv("SANDSTORM_UPGRADE_TEST_PRIVATE_VAR") != nullptr);
+  auto seed = [](kj::StringPtr path) {
+    recursivelyCreateParent(path);
+    kj::FdOutputStream(raiiOpen(path, O_CREAT | O_WRONLY | O_EXCL)).write("keep", 4);
+  };
+  auto exists = [](kj::StringPtr path) {
+    return access(path.cStr(), F_OK) == 0;
+  };
+  const auto deleting = "/var/sandstorm/tmp/deleting.123.0"_kj;
+  const auto unpacking = "/var/sandstorm/tmp/unpacking.123.0"_kj;
+  const auto stage = "/var/sandstorm/tmp/unpacking.Abc123"_kj;
+  const auto unrelated = "/var/sandstorm/tmp/other"_kj;
+  const auto package = "/var/sandstorm/apps/keep-package"_kj;
+  const auto orphan = "/var/sandstorm/apps/lost-package.appid"_kj;
+  const auto backup = "/var/sandstorm/backups/archive-id"_kj;
+  auto partial = kj::str(backup, ".uploading");
+  auto sidecar = kj::str(package, ".appid");
+  seed(kj::str(deleting, "/data"));
+  seed(kj::str(unpacking, "/data"));
+  seed(kj::str(stage, "/package/data"));
+  seed(unrelated);
+  seed(kj::str(package, "/data"));
+  seed(sidecar);
+  seed(orphan);
+  seed(backup);
+  seed(partial);
+
+  auto io = kj::setupAsyncIo();
+  Backend::Client service = kj::heap<BackendImpl>(*io.lowLevelProvider,
+      io.provider->getNetwork(), kj::heap<Factory>(), nullptr, nullptr, false, false);
+  KJ_EXPECT(!exists(deleting) && !exists(unpacking) && !exists(stage) && exists(unrelated));
+  KJ_EXPECT(!exists(orphan) && exists(sidecar) && exists(package));
+  KJ_EXPECT(!exists(partial) && readAll(backup) == "keep");
+
+  auto removePackage = [&]() {
+    auto req = service.deletePackageRequest();
+    req.setPackageId("keep-package");
+    req.send().wait(io.waitScope);
+  };
+  removePackage();
+  KJ_EXPECT(!exists(sidecar) && !exists(package));
+  seed(sidecar);
+  removePackage();
+  KJ_EXPECT(!exists(sidecar));
+
+  auto upload = [&]() {
+    auto req = service.uploadBackupRequest();
+    req.setBackupId("archive-id");
+    return req.send().wait(io.waitScope).getStream();
+  };
+  auto removeBackup = [&](kj::StringPtr id) {
+    auto req = service.deleteBackupRequest();
+    req.setBackupId(id);
+    req.send().wait(io.waitScope);
+  };
+  auto first = upload();
+  KJ_EXPECT_THROW(FAILED, upload());
+  KJ_EXPECT_THROW(FAILED, removeBackup("archive-id"));
+  KJ_EXPECT_THROW(FAILED, removeBackup("archive-id.uploading"));
+  KJ_EXPECT(exists(partial) && readAll(backup) == "keep");
+  first.doneRequest().send().wait(io.waitScope);
+  auto second = upload();
+  KJ_EXPECT_THROW(FAILED, first.doneRequest().send().wait(io.waitScope));
+  KJ_EXPECT_THROW(FAILED, first.writeRequest().send().wait(io.waitScope));
+  first = nullptr;
+  KJ_EXPECT(exists(partial));
+  auto write = second.writeRequest();
+  write.setData("replacement"_kj.asBytes());
+  write.send().wait(io.waitScope);
+  second.doneRequest().send().wait(io.waitScope);
+  KJ_EXPECT(!exists(partial) && readAll(backup) == "replacement");
+  removeBackup("archive-id");
+  KJ_EXPECT(!exists(backup));
 }
 
 }  // namespace

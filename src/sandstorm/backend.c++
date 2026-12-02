@@ -30,8 +30,23 @@ namespace sandstorm {
 static constexpr kj::StringPtr SERVER_RUNTIME = "classic"_kj;
 
 static kj::StringPtr validateId(kj::StringPtr id) {
-  KJ_REQUIRE(id.size() >= 8 && !id.startsWith(".") && id.findFirst('/') == nullptr, id);
+  KJ_REQUIRE(id.size() >= 8 && !id.startsWith(".") && id.findFirst('/') == nullptr &&
+             id.findFirst('\0') == nullptr, id);
   return id;
+}
+
+static kj::StringPtr validateBackupId(kj::StringPtr id) {
+  KJ_REQUIRE(!id.endsWith(".uploading"), "reserved backup staging name", id);
+  return validateId(id);
+}
+
+static bool pathExists(kj::StringPtr path) {
+  struct stat st;
+  KJ_SYSCALL_HANDLE_ERRORS(lstat(path.cStr(), &st)) {
+    case ENOENT: return false;
+    default: KJ_FAIL_SYSCALL("lstat", error, path);
+  }
+  return true;
 }
 
 static void tryRecursivelyDelete(kj::StringPtr path) {
@@ -39,11 +54,14 @@ static void tryRecursivelyDelete(kj::StringPtr path) {
       "refusing to recursively delete directory name with trailing / to reduce risk of "
       "catastrophic empty-string bugs");
   static uint counter = 0;
-  auto tmpPath = kj::str("/var/sandstorm/tmp/deleting.", time(nullptr), ".", counter++);
+  kj::String tmpPath;
 
-  while (rename(path.cStr(), tmpPath.cStr()) < 0) {
+  while (true) {
+    tmpPath = kj::str("/var/sandstorm/tmp/deleting.", time(nullptr), ".", counter++);
+    if (pathExists(tmpPath)) continue;  // A previous backend may have left this name.
+    if (rename(path.cStr(), tmpPath.cStr()) == 0) break;
     int error = errno;
-    if (error == ENOENT) {
+    if (error == ENOENT && !pathExists(path)) {
       return;
     } else if (error != EINTR) {
       KJ_FAIL_SYSCALL("rename(path, tmpPath)", error, path, tmpPath);
@@ -51,6 +69,52 @@ static void tryRecursivelyDelete(kj::StringPtr path) {
   }
 
   recursivelyDelete(tmpPath);
+}
+
+static void unlinkIfPresent(kj::StringPtr path) {
+  KJ_SYSCALL_HANDLE_ERRORS(unlink(path.cStr())) {
+    case ENOENT: break;
+    default: KJ_FAIL_SYSCALL("unlink", error, path);
+  }
+}
+
+static void deletePackageFiles(kj::StringPtr path) {
+  tryRecursivelyDelete(path);
+  unlinkIfPresent(kj::str(path, ".appid"));
+}
+
+template <typename Func>
+static void recoverDirectory(kj::StringPtr directory, Func recover) {
+  KJ_IF_MAYBE(fd, raiiOpenIfExists(directory, O_DIRECTORY | O_RDONLY | O_CLOEXEC)) {
+    for (auto& name: listDirectoryFd(*fd)) {
+      KJ_IF_MAYBE(e, kj::runCatchingExceptions([&]() { recover(name); })) {
+        KJ_LOG(ERROR, directory, name, *e);
+      }
+    }
+  }
+}
+
+// The server monitor starts one backend for this store. Run before exporting its first
+// capability, while no stream can own an upload or publish a package sidecar.
+static void recoverBackendFiles() {
+  recoverDirectory("/var/sandstorm/tmp", [](kj::StringPtr name) {
+    auto path = kj::str("/var/sandstorm/tmp/", name);
+    if (name.startsWith("deleting.")) {
+      recursivelyDelete(path);
+    } else if (name.startsWith("unpacking.")) {
+      // Detach the name before walking the tree in case an orphan unpacker is exiting.
+      tryRecursivelyDelete(path);
+    }
+  });
+  recoverDirectory("/var/sandstorm/apps", [](kj::StringPtr name) {
+    if (name.endsWith(".appid")) {
+      auto path = kj::str("/var/sandstorm/apps/", name.slice(0, name.size() - 6));
+      if (!pathExists(path)) unlinkIfPresent(kj::str(path, ".appid"));
+    }
+  });
+  recoverDirectory("/var/sandstorm/backups", [](kj::StringPtr name) {
+    if (name.endsWith(".uploading")) unlinkIfPresent(kj::str("/var/sandstorm/backups/", name));
+  });
 }
 
 BackendImpl::BackendImpl(
@@ -66,8 +130,9 @@ BackendImpl::BackendImpl(
       cgroup(kj::mv(cgroup)),
       useExperimentalSeccompFilter(useExperimentalSeccompFilter),
       logSeccompViolations(logSeccompViolations),
-      tasks(*this)
-    {}
+      tasks(*this) {
+  recoverBackendFiles();
+}
 
 kj::Promise<void> BackendImpl::admitNotificationHandle(AdmitNotificationHandleContext context) {
   auto req = driverSource().admitNotificationHandleRequest();
@@ -650,21 +715,8 @@ public:
             kj::LowLevelAsyncIoProvider::ALREADY_CLOEXEC)),
         outputReadEnd(backend.ioProvider.wrapInputFd(outputReadFd,
             kj::LowLevelAsyncIoProvider::ALREADY_CLOEXEC)),
-        tmpdir(tempDirname()),
-        unpackProcess(startProcess(kj::mv(inPipe.readEnd), kj::mv(outPipe.writeEnd), tmpdir,
-                                   backend.sandboxUid)) {}
-  ~PackageUploadStreamImpl() noexcept(false) {
-    if (access(tmpdir.cStr(), F_OK) >= 0) {
-      KJ_IF_MAYBE(e, kj::runCatchingExceptions([&]() {
-        recursivelyDelete(tmpdir);
-      })) {
-        // Somehow, this sometimes throws with ENOENT, but I don't understand why. We really don't
-        // want to throw out of this destructor, though, because it seems to cause state confusion
-        // in the RPC layer.
-        KJ_LOG(ERROR, *e);
-      }
-    }
-  }
+        unpackProcess(startProcess(kj::mv(inPipe.readEnd), kj::mv(outPipe.writeEnd),
+                                   stage.output, backend.sandboxUid)) {}
 
 protected:
   kj::Promise<void> write(WriteContext context) override {
@@ -702,7 +754,8 @@ protected:
 
       auto packageId = validateId(context.getParams().getPackageId());
       auto finalName = kj::str("/var/sandstorm/apps/", packageId);
-      bool exists = access(finalName.cStr(), F_OK) >= 0;
+      bool exists = pathExists(finalName);
+      KJ_ON_SCOPE_FAILURE(if (!exists) { deletePackageFiles(finalName); });
       if (!exists) {
         // Write app ID file.
         kj::FdOutputStream(
@@ -710,9 +763,8 @@ protected:
             .write(text.begin(), text.size());
 
         // Move directory into place.
-        KJ_SYSCALL(rename(tmpdir.cStr(), finalName.cStr()));
+        KJ_SYSCALL(rename(stage.output.cStr(), finalName.cStr()));
       }
-      KJ_ON_SCOPE_FAILURE(if (!exists) { tryRecursivelyDelete(finalName); });
 
       capnp::ReaderOptions manifestLimits;
       manifestLimits.traversalLimitInWords = spk::Manifest::SIZE_LIMIT_IN_WORDS;
@@ -728,9 +780,6 @@ protected:
       KJ_IF_MAYBE(fp, checkPgpSignature(results.getAppId(), manifest.getMetadata(), sandboxUid)) {
         results.setAuthorPgpKeyFingerprint(*fp);
       }
-    }, [this](kj::Exception&& e) {
-      kj::runCatchingExceptions([&]() { recursivelyDelete(tmpdir); });
-      kj::throwRecoverableException(kj::mv(e));
     });
   }
 
@@ -741,14 +790,24 @@ private:
   kj::Maybe<kj::Own<kj::AsyncOutputStream>> inputWriteEnd;
   kj::Own<kj::AsyncInputStream> outputReadEnd;
   kj::Promise<void> writeQueue = kj::READY_NOW;
-  kj::String tmpdir;
+  // Create the parent before forking so a child surviving a backend crash cannot
+  // recreate its old output path after restart recovery has removed the parent.
+  struct Stage {
+    kj::String directory = kj::str("/var/sandstorm/tmp/unpacking.XXXXXX");
+    kj::String output;
+    Stage() {
+      if (mkdtemp(directory.begin()) == nullptr) KJ_FAIL_SYSCALL("mkdtemp", errno, directory);
+      output = kj::str(directory, "/package");
+    }
+    ~Stage() noexcept(false) {
+      KJ_IF_MAYBE(e, kj::runCatchingExceptions([&]() { recursivelyDelete(directory); })) {
+        KJ_LOG(ERROR, *e);
+      }
+    }
+  } stage;
+  // Destruction kills and reaps the child before removing its staging directory.
   Subprocess unpackProcess;
   bool saveCalled = false;
-
-  static kj::String tempDirname() {
-    static uint counter = 0;
-    return kj::str("/var/sandstorm/tmp/unpacking.", time(nullptr), ".", counter++);
-  }
 
   static Subprocess startProcess(
       kj::AutoCloseFd input, kj::AutoCloseFd output, kj::StringPtr outdir,
@@ -793,16 +852,14 @@ kj::Promise<void> BackendImpl::tryGetPackage(TryGetPackageContext context) {
 
 kj::Promise<void> BackendImpl::deletePackage(DeletePackageContext context) {
   auto path = kj::str("/var/sandstorm/apps/", validateId(context.getParams().getPackageId()));
-  if (access(path.cStr(), F_OK) >= 0) {
-    tryRecursivelyDelete(path);
-  }
+  deletePackageFiles(path);
   return kj::READY_NOW;
 }
 
 // =======================================================================================
 
 kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
-  std::string id(validateId(context.getParams().getBackupId()).cStr());
+  std::string id(validateBackupId(context.getParams().getBackupId()).cStr());
   KJ_REQUIRE(backups.find(id) == backups.end(), "backup is already running");
   auto inserted = backups.emplace(id, backupGrainImpl(context).fork());
   auto result = inserted.first->second.addBranch();
@@ -916,7 +973,7 @@ kj::Promise<void> BackendImpl::restoreGrain(RestoreGrainContext context) {
 kj::Promise<void> BackendImpl::restoreGrainImpl(RestoreGrainContext context) {
   auto params = context.getParams();
 
-  auto path = kj::str("/var/sandstorm/backups/", validateId(params.getBackupId()));
+  auto path = kj::str("/var/sandstorm/backups/", validateBackupId(params.getBackupId()));
   auto grainDir = kj::str("/var/sandstorm/grains/", validateId(params.getGrainId()));
 
   // Similar to the supervisor, the "backup" command sets up its own sandbox, and for that to work
@@ -985,7 +1042,7 @@ public:
   FileUploadStream(kj::String finalPath)
       : tmpPath(kj::str(finalPath, ".uploading")),
         finalPath(kj::mv(finalPath)),
-        fd(raiiOpen(tmpPath, O_WRONLY | O_CREAT | O_EXCL)) {}
+        fd(raiiOpen(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC)) {}
 
   ~FileUploadStream() noexcept(false) {
     if (!isDone) {
@@ -996,15 +1053,18 @@ public:
 
 protected:
   kj::Promise<void> write(WriteContext context) override {
+    KJ_REQUIRE(!isDone, "write() after done()");
     auto data = context.getParams().getData();
     kj::FdOutputStream(fd.get()).write(data.begin(), data.size());
     return kj::READY_NOW;
   }
 
   kj::Promise<void> done(DoneContext context) override {
+    KJ_REQUIRE(!isDone, "done() already called");
     KJ_SYSCALL(fsync(fd));
     KJ_SYSCALL(rename(tmpPath.cStr(), finalPath.cStr()));
     isDone = true;
+    fd = nullptr;
     return kj::READY_NOW;
   }
 
@@ -1029,7 +1089,7 @@ private:
 };
 
 kj::Promise<void> BackendImpl::uploadBackup(UploadBackupContext context) {
-  auto path = kj::str("/var/sandstorm/backups/", validateId(context.getParams().getBackupId()));
+  auto path = kj::str("/var/sandstorm/backups/", validateBackupId(context.getParams().getBackupId()));
   context.releaseParams();
 
   recursivelyCreateParent(path);
@@ -1041,7 +1101,7 @@ kj::Promise<void> BackendImpl::uploadBackup(UploadBackupContext context) {
 
 kj::Promise<void> BackendImpl::downloadBackup(DownloadBackupContext context) {
   auto params = context.getParams();
-  auto path = kj::str("/var/sandstorm/backups/", validateId(params.getBackupId()));
+  auto path = kj::str("/var/sandstorm/backups/", validateBackupId(params.getBackupId()));
   auto stream = params.getStream();
   context.releaseParams();
 
@@ -1059,7 +1119,7 @@ kj::Promise<void> BackendImpl::downloadBackup(DownloadBackupContext context) {
 }
 
 kj::Promise<void> BackendImpl::deleteBackup(DeleteBackupContext context) {
-  auto id = validateId(context.getParams().getBackupId());
+  auto id = validateBackupId(context.getParams().getBackupId());
   auto path = kj::str("/var/sandstorm/backups/", id);
   kj::Promise<void> ready = kj::READY_NOW;
   auto pending = backups.find(std::string(id.cStr()));
@@ -1068,11 +1128,8 @@ kj::Promise<void> BackendImpl::deleteBackup(DeleteBackupContext context) {
     ready = pending->second.addBranch().then([]() {}, [](kj::Exception&&) {});
   }
   return ready.then([path = kj::mv(path)]() {
-    while (unlink(path.cStr()) < 0) {
-      int error = errno;
-      if (error == ENOENT) break;
-      if (error != EINTR) KJ_FAIL_SYSCALL("unlink", error, path);
-    }
+    KJ_REQUIRE(!pathExists(kj::str(path, ".uploading")), "backup upload still active");
+    unlinkIfPresent(path);
   });
 }
 
