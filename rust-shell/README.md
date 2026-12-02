@@ -1496,7 +1496,7 @@ From the repository root:
 
 | Command | Use it for |
 | --- | --- |
-| `make test-rust-shell` | Full Rust shell suite. Builds the package, runs the checks below plus isolated Mongo tests, then exercises standalone bootstrap, the installed shell, and every registered recovery case. |
+| `make test-rust-shell` | Full Rust shell suite. Builds the package and runs all Rust tests in one pass, including those that start temporary Mongo replica sets. Also runs the frontend checks, standalone bootstrap, installed-shell tests, and every registered recovery case. |
 | `make -C rust-shell test` | Day-to-day checks. Builds the shell and RPC fixture, checks formatting and types, runs Clippy, and runs the default Rust and frontend tests. |
 
 The full command also works under its original name, `make -C rust-shell test-all`.
