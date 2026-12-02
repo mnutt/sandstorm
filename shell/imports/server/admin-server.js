@@ -37,6 +37,8 @@ import { httpCallAsync } from "/imports/server/http-helpers";
 import { createAcmeAccount, renewCertificateNow } from "/imports/server/acme";
 import { None, allowInsecureRequests, discovery } from "openid-client";
 
+import { smtpConfigEdit, smtpConfigUpdate, smtpTestConfig } from "./smtp-config-edit.mjs";
+
 let adminEmailSender = sendEmail;
 
 export function setAdminEmailSenderForTests(sender) {
@@ -62,6 +64,8 @@ const publicAdminSettings = [
 ];
 
 const smtpConfigShape = {
+  smtpTlsMode: Match.Optional(String),
+  caPem: Match.Optional(String),
   hostname: String,
   port: Number,
   auth: {
@@ -70,6 +74,15 @@ const smtpConfigShape = {
   },
   returnAddress: String,
 };
+
+function checkedSmtpEdit(config) {
+  check(config, smtpConfigShape);
+  try {
+    return smtpConfigEdit(config);
+  } catch (err) {
+    throw new Meteor.Error(400, err.message);
+  }
+}
 
 Meteor.methods({
   setAccountSetting: async function (token, serviceName, value) {
@@ -124,9 +137,8 @@ Meteor.methods({
 
   setSmtpConfig: async function (token, config) {
     await checkAuthAsync(this.connection.sandstormDb, this.userId, token);
-    check(config, smtpConfigShape);
-
-    await globalDb.collections.settings.upsertAsync({ _id: "smtpConfig" }, { $set: { value: config } });
+    const edit = checkedSmtpEdit(config);
+    await globalDb.collections.settings.upsertAsync({ _id: "smtpConfig" }, smtpConfigUpdate(edit));
   },
 
   disableEmail: async function (token) {
@@ -243,11 +255,11 @@ Meteor.methods({
 
   testSend: async function (token, smtpConfig, to) {
     await checkAuthAsync(this.connection.sandstormDb, this.userId, token);
-    check(smtpConfig, smtpConfigShape);
+    const edit = checkedSmtpEdit(smtpConfig);
     check(to, String);
-    const { returnAddress, ...restConfig } = smtpConfig;
-
+    const saved = await globalDb.getSmtpConfigAsync();
     try {
+      const { returnAddress, ...restConfig } = smtpTestConfig(edit, saved, process.env.MAIL_URL);
       await adminEmailSender({
         to: to,
         from: { name: await globalDb.getServerTitleAsync(), address: returnAddress },

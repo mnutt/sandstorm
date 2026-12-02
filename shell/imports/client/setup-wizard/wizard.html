@@ -403,6 +403,8 @@
       <div class="form-subtext">{{_ (con txt "hostPort.subtext")}}</div>
     </div>
 
+    {{> smtpSecurityFields implicit=smtpImplicit starttls=smtpStarttls caPem=smtpCaPem}}
+
     <div class="form-group">
       <label>
         {{_ (con txt "username.label")}}

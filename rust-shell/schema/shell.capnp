@@ -416,6 +416,8 @@ interface AdminIdentity {
     port @17 :UInt16 = 25;
     username @18 :Text;
     returnAddress @19 :Text;
+    smtpTlsMode @21 :Text; # Empty = legacy automatic, otherwise implicit or starttls.
+    smtpCaPem @22 :Text;
   }
   struct Saved {
     config @0 :Configuration;

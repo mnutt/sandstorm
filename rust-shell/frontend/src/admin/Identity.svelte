@@ -15,6 +15,7 @@
     ldapSearchBindDn:'Search account bind DN', ldapCaCert:'CA certificates (PEM)',
     samlEntryPoint:'Sign-in URL', samlLogout:'Logout URL', samlEntityId:'Service provider entity ID',
     samlPublicCert:'Identity provider signing certificate (PEM)', hostname:'SMTP hostname',
+    smtpTlsMode:'SMTP connection security', smtpCaPem:'Additional trusted CA certificates (PEM)',
     username:'SMTP username', returnAddress:'Return email address'
   };
   type Key = keyof typeof labels;
@@ -28,7 +29,7 @@
     [Kind.OIDC]:['serverUrl','clientId','clientAuthMethod'],
     [Kind.LDAP]:['ldapNamespace','ldapUrl','ldapSearchBindDn','ldapBase','ldapSearchUsername','ldapNameField','ldapEmailField','ldapFilter','ldapCaCert'],
     [Kind.SAML]:['samlEntityId','samlEntryPoint','samlLogout','samlPublicCert'],
-    [Kind.SMTP]:['hostname','username','returnAddress']
+    [Kind.SMTP]:['hostname','smtpTlsMode','smtpCaPem','username','returnAddress']
   };
   function row(saved: AdminIdentity_Saved) {
     const config = saved.config;
@@ -89,7 +90,11 @@
     config.kind=item.kind;
     out.refreshDiscovery=item.kind===Kind.OIDC && refreshDiscovery;
     config.port=item.port || 0;
-    for (const key of fields[item.kind]) config[key]=item.values[key];
+    const saved = rows.find(row=>row.kind===item.kind);
+    for (const key of fields[item.kind]) {
+      if ((key==='smtpTlsMode' || key==='smtpCaPem') && item.values[key]===saved?.values[key]) continue;
+      config[key]=item.values[key];
+    }
     if (clearSecret || secret) out.replaceSecret=clearSecret?'':secret;
     else out.keepSecret=true;
   }
@@ -162,12 +167,19 @@
                   <option value="client_secret_post">Client secret (POST body)</option>
                   <option value="none">None (public client)</option>
                 </select>
-              {:else if key==='ldapCaCert' || key==='samlPublicCert'}
+              {:else if key==='smtpTlsMode'}
+                <select bind:value={draft.values[key]}>
+                  <option value="">Automatic (legacy configuration)</option>
+                  <option value="implicit">Implicit TLS</option>
+                  <option value="starttls">STARTTLS</option>
+                </select>
+              {:else if key==='smtpCaPem' || key==='ldapCaCert' || key==='samlPublicCert'}
                 <textarea required={key==='samlPublicCert'} rows="5" spellcheck="false" bind:value={draft.values[key]}></textarea>
               {:else}
                 <input type={key==='returnAddress'?'email':'text'} required={!['username','ldapNamespace','ldapFilter','samlLogout'].includes(key)} bind:value={draft.values[key]} />
               {/if}
             </label>
+            {#if key==='smtpTlsMode'}<small>In STARTTLS mode, credentials or additional CA certificates require a TLS upgrade. Anonymous connections without an additional CA upgrade when the relay offers STARTTLS.</small>{/if}
             {#if key==='hostname'}<label>SMTP port<input type="number" min="1" max="65535" required bind:value={draft.port} /></label>{/if}
           {/each}
           {#if draft.kind===Kind.OIDC}
