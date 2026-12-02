@@ -20,6 +20,7 @@ mod navigation;
 pub(crate) use navigation::{ViewOffer, ViewOfferLease};
 mod pending;
 mod provider;
+pub(super) mod temporary;
 mod view;
 mod webkey;
 use super::{
@@ -107,7 +108,7 @@ impl Repository {
         let tokens = self.db.collection::<Document>("apiTokens");
         let staged = tokens
             .find_one_and_update(
-                doc! {"_id":id, "owner.clientPowerboxOffer.sessionId":stage},
+                doc! {"_id":id, "owner.clientPowerboxOffer.sessionId":stage,"created":{"$gt":temporary::cutoff()}},
                 doc! {"$push":{"requirements":requirement}},
             )
             .return_document(ReturnDocument::After)

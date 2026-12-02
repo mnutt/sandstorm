@@ -383,6 +383,21 @@ impl Repository {
                 .await
                 .map_err(storage_error("indexes.expiry"))?;
         }
+        self.db
+            .collection::<Document>("apiTokens")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"created":1})
+                    .options(
+                        IndexOptions::builder()
+                            .name("rust_temporary_powerbox_created".to_owned())
+                            .partial_filter_expression(powerbox::temporary::owners())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await
+            .map_err(storage_error("indexes.temporary_powerbox"))?;
         for (collection, field) in [
             ("users", "rustShellStoragePending"),
             ("rustShellPendingGrainDeletes", "ownerId"),

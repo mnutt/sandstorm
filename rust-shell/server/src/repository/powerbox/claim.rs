@@ -88,7 +88,7 @@ impl Repository {
         let mut leaf = self
             .db
             .collection::<Document>("apiTokens")
-            .find_one(doc! {"_id":&hash})
+            .find_one(doc! {"_id":&hash, "created":{"$gt":temporary::cutoff()}})
             .session(&mut tx)
             .await
             .map_err(storage_error("powerbox.claim_template"))?

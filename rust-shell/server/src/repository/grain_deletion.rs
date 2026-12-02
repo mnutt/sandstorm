@@ -24,6 +24,7 @@ impl Repository {
         let tokens = self.db.collection::<Document>("apiTokens");
         let records = tokens
             .find(query.clone())
+            .projection(doc! {"_id":1,"hasApiHost":1})
             .session(&mut *tx)
             .await
             .map_err(storage_error("grain_deletion.remove_tokens"))?

@@ -8446,7 +8446,7 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     // A direct claim carries the notification ID until the first durable save.
     tokens
         .insert_one(
-            doc! {"_id":&child, "owner":{"clientPowerboxRequest":{"sessionId":lease}},
+            doc! {"_id":&child, "created":DateTime::now(), "owner":{"clientPowerboxRequest":{"sessionId":lease}},
             "frontendRef":{"notificationHandle":"notice"}},
         )
         .await
@@ -8464,7 +8464,7 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     let issuer = doc! {"permissionsHeld":{"grainId":"owned","accountId":"alice"}};
     tokens
         .insert_one(
-            doc! {"_id":&child,"owner":{"clientPowerboxRequest":{"sessionId":lease}},
+            doc! {"_id":&child,"created":DateTime::now(),"owner":{"clientPowerboxRequest":{"sessionId":lease}},
             "frontendRef":{"identity":"bob"},"expires":expires,"expiresIfUnused":expires,
             "requirements":[&issuer]},
         )
@@ -8951,7 +8951,7 @@ async fn check_provider_leases(
         (&nested.lease, &provider.lease, "cancel-result"),
         (&provider.lease, &parent.lease, "deliver-result"),
     ] {
-        tokens.insert_one(doc! {"_id":super::token_hash(token),"owner":{"clientPowerboxOffer":{"sessionId":"stage"}}}).await.unwrap();
+        tokens.insert_one(doc! {"_id":super::token_hash(token),"created":DateTime::now(),"owner":{"clientPowerboxOffer":{"sessionId":"stage"}}}).await.unwrap();
         repo.publish_powerbox(
             id,
             "stage",
@@ -9035,12 +9035,39 @@ async fn check_powerbox_publication(repo: &Repository, session: &str, launch: &A
     let first = token_hash("first view");
     for raw in ["first view", "duplicate view", "object"] {
         let mut token =
-            doc! {"_id":token_hash(raw),"grainId":"owned","accountId":"alice","owner":&owner};
+            doc! {"_id":token_hash(raw),"created":DateTime::now(),"grainId":"owned","accountId":"alice","owner":&owner};
         if raw == "object" {
             token.insert("objectId", doc! {"appRef":"object"});
         }
         tokens.insert_one(token).await.unwrap();
     }
+    let stale = token_hash("stale");
+    tokens
+        .insert_one(doc! {"_id":&stale,"created":DateTime::from_millis(0),
+        "grainId":"owned","accountId":"alice","owner":&owner})
+        .await
+        .unwrap();
+    assert!(repo
+        .publish_powerbox(
+            session,
+            "staged",
+            "stale",
+            grant.clone(),
+            PowerboxDelivery::SaveView("Expired")
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        tokens
+            .find_one(doc! {"_id":&stale})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_document("owner")
+            .unwrap(),
+        &owner
+    );
+    tokens.delete_one(doc! {"_id":&stale}).await.unwrap();
     for raw in ["first view", "duplicate view"] {
         repo.publish_powerbox(
             session,
