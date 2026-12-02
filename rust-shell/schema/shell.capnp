@@ -579,8 +579,9 @@ struct PowerboxCandidate {
   identity @10 :Bool;
   disabledReason @11 :Text;
   paymentAcceptor @12 :Bool;
+  preferred @13 :Bool;
 }
-struct PowerboxChoices { candidates @0 :List(PowerboxCandidate); limited @1 :Bool; legacy @2 :Bool; }
+struct PowerboxChoices { candidates @0 :List(PowerboxCandidate); limited @1 :Bool; legacy @2 :Bool; hasMore @3 :Bool; }
 struct PowerboxProvider { title @0 :Text; origin @1 :Text; url @2 :Text; }
 struct PowerboxCompletion { token @0 :Text; descriptor @1 :Text; }
 struct PowerboxState {
@@ -621,6 +622,8 @@ interface PowerboxRequest {
   poll @1 () -> (result :Result(PowerboxState));
   cancel @2 () -> ();
   nested @3 (query :List(Text)) -> (request :PowerboxRequest, result :Result(PowerboxState));
+  acknowledge @4 (token :Text) -> ();
+  more @5 () -> (result :Result(PowerboxState));
   # Child authority is derived from the active provider session, never a browser ID.
   # Explicit cancellation invalidates descendants. Release also cleans up when
   # there are no in-flight calls or child capabilities retaining this object.
