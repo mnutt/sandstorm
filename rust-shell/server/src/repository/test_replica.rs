@@ -32,6 +32,8 @@ pub(super) async fn fixture_with_signup(
             "/../../build/dev/bundle/bin/mongod7"
         ))
         .args([
+            "--setParameter",
+            "enableTestCommands=1",
             "--replSet",
             "fixture",
             "--bind_ip",
