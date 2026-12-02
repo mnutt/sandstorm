@@ -259,13 +259,37 @@ pub(super) async fn install(repo: &Repository, chain: &str, key: &str) -> capnp:
         .map_err(|_| failed("Could not replace the current TLS certificate"))
 }
 
+// Renewal replaces the single gateway certificate. Preserve DNS names that
+// an administrator included when installing the current leaf.
+fn renewal_names(mut names: Vec<String>, chain: &str) -> capnp::Result<Vec<String>> {
+    if chain.is_empty() {
+        return Ok(names);
+    }
+    let invalid = || failed("Could not read the existing TLS certificate names");
+    let leaf = CertificateDer::from_pem_slice(chain.as_bytes()).map_err(|_| invalid())?;
+    let (_, parsed) = X509Certificate::from_der(&leaf).map_err(|_| invalid())?;
+    let Some(san) = parsed.subject_alternative_name().map_err(|_| invalid())? else {
+        return Ok(names);
+    };
+    for entry in &san.value.general_names {
+        let GeneralName::DNSName(name) = entry else {
+            continue;
+        };
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name.to_ascii_lowercase());
+        }
+    }
+    Ok(names)
+}
+
 async fn issue(repo: &Repository, old: &crate::repository::TlsKeys) -> capnp::Result<()> {
     let saved = repo
         .acme_account()
         .await
         .map_err(|_| failed("Could not read ACME account"))?
         .ok_or_else(|| failed("Configure an ACME account before renewing"))?;
-    let (base, names) = configured_names()?;
+    let (base, configured) = configured_names()?;
+    let names = renewal_names(configured, &old.cert_chain)?;
     let mut dns = Dns::load(repo, &base).await?;
     let ids: Vec<_> = names.iter().cloned().map(Identifier::Dns).collect();
     let mut order = account(saved)
@@ -361,6 +385,41 @@ pub(crate) async fn schedule(repo: Arc<Repository>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn renewal_preserves_additional_dns_names_from_the_installed_leaf() {
+        let installed = rcgen::generate_simple_self_signed(vec![
+            "Shell.Test".into(),
+            "customer.test".into(),
+            "*.other.test".into(),
+        ])
+        .unwrap();
+        let configured = vec!["shell.test".to_owned(), "*.grain.test".to_owned()];
+        assert_eq!(renewal_names(configured.clone(), "").unwrap(), configured);
+        let required = renewal_names(configured.clone(), &installed.cert.pem()).unwrap();
+        assert_eq!(
+            required,
+            [
+                "shell.test",
+                "*.grain.test",
+                "customer.test",
+                "*.other.test"
+            ]
+        );
+        let partial = rcgen::generate_simple_self_signed(configured).unwrap();
+        assert!(validate(
+            &partial.cert.pem(),
+            &partial.signing_key.serialize_pem(),
+            &required
+        )
+        .is_err());
+        let complete = rcgen::generate_simple_self_signed(required.clone()).unwrap();
+        validate(
+            &complete.cert.pem(),
+            &complete.signing_key.serialize_pem(),
+            &required,
+        )
+        .unwrap();
+    }
     #[test]
     fn requests_the_primary_hostname_only_if_the_wildcard_does_not_cover_it() {
         assert_eq!(

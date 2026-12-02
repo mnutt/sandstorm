@@ -14,12 +14,17 @@ export function acmeFixture(directory) {
     txt = new Set(),
     validated = new Set();
   const names = ['*.local.sandstorm.io', 'local.sandstorm.io'];
+  const verifiedNames = new Set();
   let registeredKey,
     certificate,
     orders = 0,
     wrongCertificate = false;
   return {
     txt,
+    addVerifiedName(name) {
+      names.push(name);
+      verifiedNames.add(name);
+    },
     rejectNextCertificate() {
       wrongCertificate = true;
     },
@@ -98,6 +103,9 @@ export function acmeFixture(directory) {
           );
           assert.equal(txt.size, 0);
           validated.clear();
+          for (const [i,name] of names.entries()) {
+            if (verifiedNames.has(name)) validated.add(String(i));
+          }
           certificate = undefined;
           orders++;
           return send({ ...order, status: 'pending' }, 201, { Location: origin + '/acme/current' });
@@ -133,9 +141,10 @@ export function acmeFixture(directory) {
           return send(wrongCertificate ? ca : certificate + ca);
         }
       }
-      const match = /^\/acme\/(auth|challenge)\/([01])$/.exec(path);
+      const match = /^\/acme\/(auth|challenge)\/(\d+)$/.exec(path);
       assert.ok(match);
       const [, type, index] = match;
+      assert.ok(Number(index) < names.length);
       const token = digest('fixture-challenge-' + orders + '-' + index);
       if (type === 'challenge') {
         const { crv, kty, x, y } = key;
@@ -157,8 +166,8 @@ export function acmeFixture(directory) {
         type === 'challenge'
           ? challenge
           : {
-              identifier: { type: 'dns', value: 'local.sandstorm.io' },
-              wildcard: index === '0',
+              identifier: { type: 'dns', value: names[index].replace(/^\*\./,'') },
+              wildcard: names[index].startsWith('*.'),
               status: challenge.status,
               challenges: [challenge],
             },

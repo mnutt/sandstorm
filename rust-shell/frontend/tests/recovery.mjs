@@ -3888,8 +3888,8 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
       assert.equal(acme.txt.size,0);
       assert.equal(new X509Certificate(acme.certificate).publicKey.asymmetricKeyType,'rsa');
       const issued = new X509Certificate(acme.certificate);
-      const served = () => new Promise((resolve,reject) => {
-        const s=connectTls({host:'127.0.0.1',port:9443,servername:'local.sandstorm.io',
+      const served = (servername = 'local.sandstorm.io') => new Promise((resolve,reject) => {
+        const s=connectTls({host:'127.0.0.1',port:9443,servername,
           ca:keys.certChain},()=>{resolve(s.getPeerCertificate().fingerprint256);s.end();});
         s.on('error',reject);
       });
@@ -3899,10 +3899,15 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
       // should trigger another order and gateway rotation without a second CLI invocation.
       const utc = ms => new Date(ms).toISOString().replace(/[-:]/g,'').replace('T','').slice(0,14)+'Z';
       const now = Date.now();
+      const customName = 'standalone.test';
+      const leafExtensions = join(directory,'expiring-gateway.cnf');
+      await writeFile(leafExtensions,'subjectAltName=DNS:local.sandstorm.io,DNS:*.local.sandstorm.io,DNS:'+customName+'\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n');
+      // The CA already validated the custom name. Managed DNS owns the other names.
+      acme.addVerifiedName(customName);
       const {stdout: expiring} = await exec('openssl',['x509','-req','-in',csr,
         '-CA',join(directory,'recovery-cert.pem'),'-CAkey',join(directory,'recovery-key.pem'),
         '-set_serial','88','-not_before',utc(now-10*86400000),'-not_after',utc(now+86400000),
-        '-extfile',extensions]);
+        '-extfile',leafExtensions]);
       const fixtureKey = await readFile(key,'utf8');
       await mongo(directory,`db.settings.updateOne({_id:'tlsKeys'},{$set:{value:${JSON.stringify({key:fixtureKey,certChain:expiring})}}})`);
       await expect.poll(()=>acme.orders,{timeout:30000}).toBe(2);
@@ -3920,7 +3925,8 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
       assert.equal(acme.orders, 3);
       assert.equal(acme.txt.size, 0);
       const browserIssued = new X509Certificate(acme.certificate);
-      await expect.poll(served, {timeout:30000}).toBe(browserIssued.fingerprint256);
+      await expect.poll(() => served(), {timeout:30000}).toBe(browserIssued.fingerprint256);
+      assert.equal(await served(customName), browserIssued.fingerprint256);
       const expires = await page.evaluate(end => new Date(end).toLocaleString(), Date.parse(browserIssued.validTo));
       await expect(page.getByText('Expires', {exact:true}).locator('+ dd')).toHaveText(expires, {timeout:30000});
       const previous = await served();
