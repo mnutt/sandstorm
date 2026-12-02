@@ -202,7 +202,7 @@
     {/each}
     {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
       <GrainFrame {toolbarTarget} active={route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
-        unread={menuById.get(grain.grainId)?.unread}
+        activityReady={model.status === 'ready'} unread={menuById.get(grain.grainId)?.unread}
         acknowledgeActivity={() => service.acknowledgeActivity(grain)}
         onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}
         openOffer={target => {
