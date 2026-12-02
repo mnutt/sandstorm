@@ -32,6 +32,7 @@ pub(crate) use powerbox::{
 pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 pub(crate) use powerbox::{ViewOffer, ViewOfferLease};
 mod grain_deletion;
+mod trash_expiry;
 mod grain_log;
 pub(crate) mod inbound_mail;
 mod grain_management;
