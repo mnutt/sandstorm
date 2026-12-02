@@ -56,6 +56,12 @@ fn unescape(value: &str) -> Result<String, Error> {
     }
     String::from_utf8(result).map_err(|_| failure())
 }
+fn relay_hostname(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|addr| addr.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 pub(crate) fn configuration(
     mut config: MailSettings,
     mail_url: Option<&str>,
@@ -75,7 +81,7 @@ pub(crate) fn configuration(
                 "smtps" => true,
                 _ => return Err(failure()),
             };
-            let host = url.host_str().ok_or_else(failure)?.to_owned();
+            let host = relay_hostname(url.host_str().ok_or_else(failure)?).to_owned();
             let port = url.port().unwrap_or(if secure { 465 } else { 25 });
             if port == 0 {
                 return Err(failure());
@@ -96,7 +102,7 @@ pub(crate) fn configuration(
             config.password = password;
             config.secure = Some(secure);
         } else if let Ok((host, port, user, password, secure)) = parsed {
-            if host.eq_ignore_ascii_case(&config.hostname)
+            if host.eq_ignore_ascii_case(relay_hostname(&config.hostname))
                 && port == config.port
                 && user == config.username
                 && password == config.password
@@ -218,11 +224,7 @@ fn transport(
     config: &MailSettings,
     partial_recipients: bool,
 ) -> Result<AsyncSmtpTransport<Tokio1Executor>, Error> {
-    let hostname = config
-        .hostname
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(&config.hostname);
+    let hostname = relay_hostname(&config.hostname);
     let mut tls = TlsParameters::builder(hostname.to_owned());
     for certificate in relay_ca(&config.ca_pem)? {
         tls = tls.add_root_certificate(certificate);
@@ -490,6 +492,18 @@ mod tests {
             configuration(stored.clone(), Some(url)).unwrap().secure,
             Some(true)
         );
+        for host in ["::1", "[::1]"] {
+            let ipv6 = MailSettings {
+                hostname: host.into(),
+                ..stored.clone()
+            };
+            assert_eq!(
+                configuration(ipv6, Some("smtps://user:p%40ss@[::1]:2465"))
+                    .unwrap()
+                    .secure,
+                Some(true)
+            );
+        }
         stored.secure = Some(false);
         assert_eq!(
             configuration(stored.clone(), Some(url)).unwrap().secure,
