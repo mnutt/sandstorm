@@ -109,7 +109,7 @@ impl HttpSession {
         path: &str,
         context: web::context::Reader<'_>,
         body: Option<Body<'_>>,
-        out: web::response::Builder<'_>,
+        mut out: web::response::Builder<'_>,
     ) -> capnp::Result<()> {
         self.authorize().await?;
         let url = request_url(&self.grant.url, path)?;
@@ -152,14 +152,41 @@ impl HttpSession {
             drop(response);
             Default::default()
         } else {
-            response
-                .bytes()
-                .await
-                .map_err(|_| error("Incomplete HTTP response"))?
+            read_body(response, RPC_BODY_BYTES).await?
         };
         self.authorize().await?;
-        write_response(out, status, &headers, &bytes)
+        write_response(out.reborrow(), status, &headers, &bytes)?;
+        if out.into_reader().total_size()?.word_count > RPC_CONTENT_WORDS as u64 {
+            return Err(error("HTTP response exceeds the grain RPC message size"));
+        }
+        Ok(())
     }
+}
+
+// Match the C++ HTTP bridge's allowance for a single RPC message and its envelope.
+const RPC_CONTENT_WORDS: usize = capnp::message::DEFAULT_READER_OPTIONS
+    .traversal_limit_in_words
+    .unwrap()
+    - 256;
+const RPC_BODY_BYTES: usize = RPC_CONTENT_WORDS * 8;
+
+async fn read_body(mut response: reqwest::Response, limit: usize) -> capnp::Result<Vec<u8>> {
+    let too_large = || error("HTTP response exceeds the grain RPC message size");
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| error("Incomplete HTTP response"))?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 async fn exchange_token(
@@ -183,9 +210,7 @@ async fn exchange_token(
     if !response.status().is_success() {
         return Err(error("OAuth refresh failed"));
     }
-    response
-        .json::<Token>()
-        .await
+    serde_json::from_slice(&read_body(response, RPC_BODY_BYTES).await?)
         .map_err(|_| error("Invalid OAuth response"))
 }
 
@@ -198,17 +223,37 @@ fn request_url(base: &str, path: &str) -> capnp::Result<Url> {
     {
         return Err(error("Invalid HTTP capability URL"));
     }
-    let url =
-        Url::parse(&format!("{base}/{path}")).map_err(|_| error("Invalid HTTP request path"))?;
-    let prefix = original.path().trim_end_matches('/');
-    if url.origin() != original.origin()
-        || !(url.path() == original.path()
-            || url
+    if path.contains('#') {
+        return Err(error("Invalid HTTP request path"));
+    }
+    let (child, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut url = original.clone();
+    let prefix = original.path().strip_suffix('/').unwrap_or(original.path());
+    if !child.is_empty() {
+        url.set_path(&format!("{prefix}/{child}"));
+        if url.path() != original.path()
+            && !url
                 .path()
                 .strip_prefix(prefix)
-                .is_some_and(|p| p.starts_with('/')))
-    {
-        return Err(error("Request path leaves the granted URL"));
+                .is_some_and(|p| p.starts_with('/'))
+        {
+            return Err(error("Request path leaves the granted URL"));
+        }
+    }
+    if !query.is_empty() {
+        if let Some(fixed) = original.query().filter(|q| !q.is_empty()) {
+            // A granted URL may carry a scope or credential. Preserve its values
+            // even on servers that resolve duplicate parameter names differently.
+            let keys: std::collections::HashSet<_> =
+                original.query_pairs().map(|(k, _)| k).collect();
+            url.set_query(Some(query));
+            if url.query_pairs().any(|(key, _)| keys.contains(&key)) {
+                return Err(error("Request query conflicts with the granted URL"));
+            }
+            url.set_query(Some(&format!("{fixed}&{query}")));
+        } else {
+            url.set_query(Some(query));
+        }
     }
     Ok(url)
 }
@@ -549,6 +594,45 @@ fn write_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grant_paths_and_queries_are_resolved_separately() {
+        let base = "https://example.test/v1/?scope=one%20two";
+        assert_eq!(request_url(base, "").unwrap().as_str(), base);
+        assert_eq!(
+            request_url(base, "child%20item?q=x%26y").unwrap().as_str(),
+            "https://example.test/v1/child%20item?scope=one%20two&q=x%26y"
+        );
+        assert_eq!(
+            request_url("https://example.test/v1", "?q=x")
+                .unwrap()
+                .as_str(),
+            "https://example.test/v1?q=x"
+        );
+        assert!(request_url(base, "child?sc%6Fpe=other").is_err());
+        assert!(request_url(base, "../outside").is_err());
+        assert_eq!(
+            request_url("https://example.test/path//", "child")
+                .unwrap()
+                .path(),
+            "/path//child"
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_response_checks_length_and_streamed_bytes() {
+        fn response(parts: Vec<&'static [u8]>) -> reqwest::Response {
+            let chunks = futures::stream::iter(parts.into_iter().map(Ok::<_, std::io::Error>));
+            axum::http::Response::new(reqwest::Body::wrap_stream(chunks)).into()
+        }
+        assert_eq!(
+            read_body(response(vec![b"ab", b"c"]), 3).await.unwrap(),
+            b"abc"
+        );
+        assert!(read_body(response(vec![b"abc", b"d"]), 3).await.is_err());
+        let known = axum::http::Response::new(reqwest::Body::from("four")).into();
+        assert!(read_body(known, 3).await.is_err());
+    }
 
     #[tokio::test]
     async fn expired_oauth_token_is_renewed_once_for_concurrent_requests() {
