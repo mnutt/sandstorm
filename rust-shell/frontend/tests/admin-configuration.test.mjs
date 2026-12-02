@@ -50,11 +50,18 @@ test('root updates preserve an admin draft and demotion closes the editor', asyn
   await page.goto('http://127.0.0.1:'+port+'/draft-fixture');
   const input = page.locator('[name=ipBlacklist]');
   await input.fill('192.0.2.0/24');
-  await page.evaluate(async ()=>{
-    window.replaceSnapshot();
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  });
+  await page.evaluate(()=>window.replaceSnapshot());
   await expect(input).toHaveValue('192.0.2.0/24');
+  const save = page.getByRole('button',{name:'Save',exact:true});
+  await save.click();
+  await page.waitForFunction(()=>typeof window.finishSave==='function');
+  await page.evaluate(()=>window.replaceSnapshot());
+  await page.evaluate(()=>window.finishSave());
+  await expect(page.getByText('Saved changes.',{exact:true})).toBeVisible();
+  await page.evaluate(()=>window.replaceSnapshot());
+  await expect(page.getByText('Saved changes.',{exact:true})).toBeVisible();
+  await expect(input).toHaveValue('192.0.2.0/24');
+  await expect(save).toBeDisabled();
   await page.evaluate(()=>window.demote());
   await expect(page.getByRole('alert')).toHaveText('Administrator access is required.');
   await expect(input).toHaveCount(0);
