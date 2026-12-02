@@ -15,6 +15,7 @@
 // limitations under the License.
 
 #include "backend.h"
+#include "backup.h"
 #include <kj/debug.h>
 #include "util.h"
 #include "spk.h"
@@ -951,29 +952,27 @@ kj::Promise<void> BackendImpl::restoreGrainImpl(RestoreGrainContext context) {
   Subprocess process(kj::mv(processOptions));
   outPipe.writeEnd = nullptr;
 
+  bool reportInvalidArchive = params.getReportInvalidArchive();
   context.releaseParams();
 
   auto input = kj::mv(outPipe.readEnd);
   auto asyncInput = ioProvider.wrapInputFd(input, kj::LowLevelAsyncIoProvider::ALREADY_CLOEXEC);
 
-  auto promise = capnp::readMessage(*asyncInput).catch_([](kj::Exception&& error)
-      -> kj::Promise<kj::Own<capnp::MessageReader>> {
-    // EOF here belongs to the extractor's stdout, not the caller's RPC
-    // connection. Malformed archives must not look like a transport disconnect.
-    if (error.getType() == kj::Exception::Type::DISCONNECTED) {
-      return KJ_EXCEPTION(FAILED, "Backup extractor did not return metadata");
-    }
-    return kj::mv(error);
-  });
   auto inputPtr = asyncInput.get();
-  return promise.then([context, inputPtr, completePtr, process = kj::mv(process)](
-      kj::Own<capnp::MessageReader>&& message) mutable {
-    // Drain stdout before waiting, including trailing metadata bytes. Otherwise
-    // a child blocked writing to its pipe could deadlock waitForSuccess().
-    return ignoreAll(*inputPtr).then([context, completePtr, process = kj::mv(process),
-                                     message = kj::mv(message)]() mutable {
-      process.waitForSuccess();
-      auto metadata = message->getRoot<GrainInfo>();
+  return capnp::tryReadMessage(*asyncInput).then(
+      [context, inputPtr, completePtr, reportInvalidArchive, process = kj::mv(process)](
+          kj::Maybe<kj::Own<capnp::MessageReader>> message) mutable {
+    return ignoreAll(*inputPtr).then([context, completePtr, reportInvalidArchive,
+                                      process = kj::mv(process), message = kj::mv(message)]() mutable {
+      int status = process.waitForExit();
+      if (status == INVALID_BACKUP_EXIT) {
+        KJ_REQUIRE(reportInvalidArchive, "Invalid Sandstorm backup archive");
+        context.getResults().setInvalidArchive(true);
+        return;  // Keep rollback armed.
+      }
+      KJ_REQUIRE(status == 0, "backup restore subprocess failed", status);
+      auto metadata = KJ_REQUIRE_NONNULL(message, "Backup extractor returned no metadata")
+          ->getRoot<GrainInfo>();
       context.getResults(capnp::MessageSize { metadata.totalSize().wordCount + 4, 0 })
           .setInfo(metadata);
       *completePtr = true;

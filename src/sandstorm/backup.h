@@ -23,6 +23,11 @@
 
 namespace sandstorm {
 
+// Shared with the backend's restore subprocess protocol. Other exits indicate
+// operational failures and must leave their original diagnostics intact.
+constexpr int INVALID_BACKUP_EXIT = 65;
+bool writeRestoreMetadata(kj::StringPtr path, kj::OutputStream& out);
+
 class BackupMain final: public AbstractMain {
   // The main class for the "backup" command, which creates or restores a grain backup.
 public:
