@@ -25,6 +25,9 @@ struct Context {
 }
 
 impl MailAuthority for Context {
+    fn mail_origin(&self) -> crate::repository::MailOrigin<'_> {
+        crate::repository::MailOrigin::Mailbox(&self.public_id)
+    }
     fn repository(&self) -> &Repository {
         &self.repo
     }

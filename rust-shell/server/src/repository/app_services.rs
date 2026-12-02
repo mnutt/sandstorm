@@ -256,16 +256,30 @@ impl Repository {
             .snapshot(true)
             .await
             .map_err(storage_error("context.address"))?;
+        self.grain_owner_address_in(&grain.owner, &mut tx).await
+    }
+
+    pub(super) async fn grain_owner_address_in(
+        &self,
+        owner: &str,
+        tx: &mut mongodb::ClientSession,
+    ) -> Result<(String, Option<crate::read_model::AccountEmail>), Error> {
         let user = self
             .db
             .collection::<Document>("users")
-            .find_one(doc! {"_id":&grain.owner})
-            .session(&mut tx)
+            .find_one(doc! {"_id":owner})
+            .projection(doc! {"profile.name":1,"primaryEmail":1,"loginCredentials":1,"nonloginCredentials":1})
+            .session(&mut *tx)
             .await
             .map_err(storage_error("context.owner"))?
             .ok_or(Error::GrainUnavailable)?;
-        let credentials = self.ordered_credentials(&user, &mut tx).await?;
-        let ldap_field = self.policy_setting(&mut tx, "ldapEmailField").await?;
+        let fields = doc! {"unverifiedEmail":1,"services.google.email":1,"services.google.verified_email":1,
+        "services.oidc.email":1,"services.oidc.email_verified":1,"services.email.email":1,
+        "services.github.emails":1,"services.ldap.rawAttrs":1,"services.saml.email":1};
+        let credentials = self
+            .ordered_credentials_projection(&user, tx, Some(fields))
+            .await?;
+        let ldap_field = self.policy_setting(tx, "ldapEmailField").await?;
         let emails = super::account_settings::account_emails(
             &credentials,
             &string(&user, "primaryEmail"),
@@ -279,10 +293,10 @@ impl Repository {
             emails.into_iter().find(|e| e.primary),
         ))
     }
-    pub async fn grain_public_id(
+    pub(crate) async fn grain_mailbox(
         &self,
         grain: &super::GrainStart,
-    ) -> Result<(String, String, String, bool), Error> {
+    ) -> Result<(String, String), Error> {
         let grains = self.db.collection::<Document>("grains");
         let filter = doc! {"_id":&grain.grain,"userId":&grain.owner,"trashed":{"$exists":false},"suspended":{"$ne":true}};
         let id = loop {
@@ -319,6 +333,20 @@ impl Repository {
                 Err(e) => return Err(storage_error("context.assign")(e)),
             }
         };
+        Ok((
+            id,
+            self.main_url
+                .host_str()
+                .ok_or(Error::Unavailable)?
+                .to_owned(),
+        ))
+    }
+
+    pub async fn grain_public_id(
+        &self,
+        grain: &super::GrainStart,
+    ) -> Result<(String, String, String, bool), Error> {
+        let (id, host) = self.grain_mailbox(grain).await?;
         let owner = self
             .find("users", doc! {"_id":&grain.owner})
             .await?
@@ -328,15 +356,7 @@ impl Repository {
             self.main_url.scheme(),
             self.wildcard.replace('*', &id)
         );
-        Ok((
-            id,
-            self.main_url
-                .host_str()
-                .ok_or(Error::Unavailable)?
-                .to_owned(),
-            url,
-            truth(at(&owner, "expires")),
-        ))
+        Ok((id, host, url, truth(at(&owner, "expires"))))
     }
 }
 

@@ -38,6 +38,17 @@ impl EmailPurpose<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MailOrigin<'a> {
+    Session {
+        id: &'a str,
+        launch: &'a super::AppLaunch,
+        info: &'a Document,
+        mask: &'a [bool],
+    },
+    Mailbox(&'a str),
+}
+
 impl Repository {
     pub(super) async fn consume_email_code(
         &self,
@@ -82,26 +93,127 @@ impl Repository {
             .unwrap_or_default();
         smtp_settings(smtp, string(&title, "value"))
     }
-    pub async fn charge_grain_mail(&self, owner: &str) -> Result<MailSettings, Error> {
-        let smtp = self
+    pub(crate) async fn grain_mail_settings(&self) -> Result<MailSettings, Error> {
+        let config = self
             .find("settings", doc! {"_id":"smtpConfig"})
             .await?
             .unwrap_or_default();
-        let settings = smtp_settings(smtp, String::new())?;
+        smtp_settings(config, String::new())
+    }
+
+    pub(crate) async fn charge_grain_mail(
+        &self,
+        grain: &super::GrainStart,
+        public_id: &str,
+        owner_sender: Option<&str>,
+        origin: MailOrigin<'_>,
+        relay: &MailSettings,
+    ) -> Result<(), Error> {
+        super::writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("mail.begin"))?;
+            tx.start_transaction()
+                .read_concern(mongodb::options::ReadConcern::snapshot())
+                .await
+                .map_err(storage_error("mail.begin"))?;
+            let until = match origin {
+                MailOrigin::Session {
+                    id,
+                    launch,
+                    info,
+                    mask,
+                } => {
+                    let (current, until, _) = self
+                        .gateway_permissions_in(&mut tx, id, launch, info, mask.len())
+                        .await?;
+                    if current != mask {
+                        return Err(Error::GrainUnavailable);
+                    }
+                    until
+                }
+                MailOrigin::Mailbox(mailbox) if mailbox == public_id => i64::MAX,
+                MailOrigin::Mailbox(_) => return Err(Error::GrainUnavailable),
+            };
+            let live = doc! {"_id":&grain.grain,"userId":&grain.owner,"publicId":public_id,
+            "trashed":{"$exists":false},"suspended":{"$ne":true}};
+            if self
+                .db
+                .collection::<Document>("grains")
+                .find_one(live)
+                .projection(doc! {"_id":1})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("mail.grain"))?
+                .is_none()
+            {
+                return Err(Error::GrainUnavailable);
+            }
+            if let Some(address) = owner_sender {
+                let (_, email) = self.grain_owner_address_in(&grain.owner, &mut tx).await?;
+                if !email.is_some_and(|e| e.primary && e.verified && e.email == address) {
+                    return Err(Error::Invalid(
+                        "FROM header must use the grain or verified primary owner address",
+                    ));
+                }
+            }
+            let settings = self
+                .db
+                .collection::<Document>("settings")
+                .find_one(doc! {"_id":"smtpConfig"})
+                .session(&mut tx)
+                .await
+                .map_err(storage_error("mail.relay"))?
+                .unwrap_or_default();
+            if smtp_settings(settings, String::new())? != *relay {
+                return Err(Error::Invalid(
+                    "SMTP configuration changed before dispatch.",
+                ));
+            }
+            self.charge_mail_allowance(&grain.owner, until, &mut tx)
+                .await?;
+            super::writes::commit_once_more_if_unknown(&mut tx).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn charge_mail_allowance(
+        &self,
+        owner: &str,
+        until: i64,
+        tx: &mut mongodb::ClientSession,
+    ) -> Result<(), Error> {
         // Share the account's UTC day and count with Meteor invitation mail.
         let today = doc! {"$dateTrunc":{"date":"$$NOW","unit":"day"}};
         let previous_day = doc! {"$lt":[{"$ifNull":["$dailySentMailDay",&today]},&today]};
         let used = doc! {"$cond":[previous_day,0,{"$ifNull":["$dailySentMailCount",0]}]};
         let updated = self.db.collection::<Document>("users").update_one(
-            doc! {"_id":owner,"$expr":{"$lt":[&used,50]}},
+            doc! {"_id":owner,"suspended":{"$exists":false},"$expr":{"$and":[{"$lt":[&used,50]}, {"$lt":[{"$toLong":"$$NOW"},until]}]}},
             vec![doc! {"$set":{"dailySentMailCount":{"$add":[used,1]},"dailySentMailDay":{"$max":["$dailySentMailDay",today]}}}],
-        ).await.map_err(storage_error("email.charge_grain"))?;
+        ).session(&mut *tx).await.map_err(storage_error("email.charge_grain"))?;
         if updated.matched_count == 0 {
+            if until <= DateTime::now().timestamp_millis()
+                || self
+                    .db
+                    .collection::<Document>("users")
+                    .find_one(doc! {"_id":owner,"suspended":{"$exists":false}})
+                    .projection(doc! {"_id":1})
+                    .session(tx)
+                    .await
+                    .map_err(storage_error("mail.owner"))?
+                    .is_none()
+            {
+                return Err(Error::GrainUnavailable);
+            }
             return Err(Error::Invalid(
                 "You have reached your e-mail sending limit for today (50 e-mails per account).",
             ));
         }
-        Ok(settings)
+        Ok(())
     }
     pub async fn prepare_verification_email(
         &self,
@@ -293,6 +405,91 @@ fn smtp_settings(smtp: Document, server_title: String) -> Result<MailSettings, E
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn grain_mail_charges_only_current_verified_senders_and_live_mailboxes() {
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let grain = super::super::GrainStart {
+            generation: 0,
+            grain: "mail-grain".into(),
+            owner: "mail-owner".into(),
+            package: String::new(),
+            mount_proc: false,
+            dev: false,
+            command: super::super::grain_sessions::Command {
+                argv: vec![],
+                executable: String::new(),
+                environ: vec![],
+            },
+        };
+        let users = repo.db.collection::<Document>("users");
+        let grains = repo.db.collection::<Document>("grains");
+        grains
+            .insert_one(doc! {"_id":&grain.grain,"userId":&grain.owner,"publicId":"mailbox"})
+            .await
+            .unwrap();
+        users.insert_many([
+            doc!{"_id":&grain.owner,"type":"account","loginCredentials":[{"id":"credential"}]},
+            doc!{"_id":"credential","type":"credential","unverifiedEmail":"owner@example.test"},
+        ]).await.unwrap();
+        let relay = repo.grain_mail_settings().await.unwrap();
+        let charge = |sender| {
+            repo.charge_grain_mail(
+                &grain,
+                "mailbox",
+                sender,
+                MailOrigin::Mailbox("mailbox"),
+                &relay,
+            )
+        };
+        assert!(charge(Some("owner@example.test")).await.is_err());
+        users
+            .update_one(
+                doc! {"_id":"credential"},
+                doc! {"$set":{"services.email.email":"owner@example.test"}},
+            )
+            .await
+            .unwrap();
+        charge(Some("owner@example.test")).await.unwrap();
+        users
+            .update_one(
+                doc! {"_id":"credential"},
+                doc! {"$unset":{"services.email":1}},
+            )
+            .await
+            .unwrap();
+        assert!(charge(Some("owner@example.test")).await.is_err());
+        assert!(repo
+            .charge_grain_mail(&grain, "mailbox", None, MailOrigin::Mailbox("old"), &relay)
+            .await
+            .is_err());
+        let settings = repo.db.collection::<Document>("settings");
+        settings
+            .insert_one(doc! {"_id":"smtpConfig","value":{"hostname":"changed.invalid"}})
+            .await
+            .unwrap();
+        assert!(charge(None).await.is_err());
+        settings
+            .delete_one(doc! {"_id":"smtpConfig"})
+            .await
+            .unwrap();
+        charge(None).await.unwrap();
+        grains
+            .update_one(
+                doc! {"_id":&grain.grain},
+                doc! {"$set":{"trashed":DateTime::now()}},
+            )
+            .await
+            .unwrap();
+        assert!(charge(None).await.is_err());
+        let owner = users
+            .find_one(doc! {"_id":&grain.owner})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.get_i32("dailySentMailCount").unwrap(), 2);
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled mongod7"]
     async fn email_code_requires_original_workflow_account_privilege_and_request() {

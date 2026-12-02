@@ -60,21 +60,10 @@ fn ids(list: capnp::text_list::Reader<'_>) -> capnp::Result<String> {
     Ok(result.join(" "))
 }
 
-fn headers(
-    email: email_message::Reader<'_>,
-    grain: &str,
-    owner: Option<&crate::read_model::AccountEmail>,
-) -> capnp::Result<MessageBuilder> {
+fn headers(email: email_message::Reader<'_>, grain: &str) -> capnp::Result<MessageBuilder> {
     let grain_address: lettre::Address = grain.parse().map_err(error)?;
     let from = if email.has_from() {
-        let sender = mailbox(email.get_from()?)?;
-        let address: &str = sender.email.as_ref();
-        if address != grain
-            && !owner.is_some_and(|row| row.verified && row.primary && row.email == address)
-        {
-            return Err(error("FROM header must use the grain or owner address"));
-        }
-        sender
+        mailbox(email.get_from()?)?
     } else {
         Mailbox::new(None, grain_address.clone())
     };
@@ -248,6 +237,7 @@ pub(crate) trait MailAuthority {
     fn repository(&self) -> &crate::repository::Repository;
     fn grain(&self) -> &crate::repository::GrainStart;
     async fn check(&self) -> capnp::Result<()>;
+    fn mail_origin(&self) -> crate::repository::MailOrigin<'_>;
 }
 
 impl MailAuthority for Services {
@@ -256,6 +246,14 @@ impl MailAuthority for Services {
     }
     fn grain(&self) -> &crate::repository::GrainStart {
         &self.launch.start
+    }
+    fn mail_origin(&self) -> crate::repository::MailOrigin<'_> {
+        crate::repository::MailOrigin::Session {
+            id: &self.id,
+            launch: &self.launch,
+            info: &self.info,
+            mask: &self.mask,
+        }
     }
     async fn check(&self) -> capnp::Result<()> {
         self.authorize().await
@@ -277,39 +275,42 @@ pub(crate) async fn send(
             "Sandstorm only allows you to send an e-mail to 20 recipients at a time.",
         ));
     }
-    let (id, host, _, _) = context
+    let (id, host) = context
         .repository()
-        .grain_public_id(context.grain())
+        .grain_mailbox(context.grain())
         .await
         .map_err(error)?;
     let grain = format!("{id}@{host}");
-    let owner = if email.has_from() && email.get_from()?.get_address()?.to_str()? != grain {
-        context
-            .repository()
-            .grain_owner_address(context.grain())
-            .await
-            .map_err(error)?
-            .1
-    } else {
-        None
-    };
-    let headers = headers(email, &grain, owner.as_ref())?;
+    let from = email.get_from()?.get_address()?.to_str()?.to_owned();
+    let owner_sender = email.has_from() && from != grain;
+    let headers = headers(email, &grain)?;
     let content = Content::read(email)?;
     drop(params);
-    context.check().await?;
-    let settings = context
-        .repository()
-        .charge_grain_mail(&context.grain().owner)
-        .await
-        .map_err(error)?;
     let (envelope, raw) = tokio::task::spawn_blocking(move || {
         let message = content.build(headers)?;
         Ok::<_, capnp::Error>((message.envelope().clone(), message.formatted()))
     })
     .await
     .map_err(error)??;
-    context.check().await?;
-    crate::mail::deliver_grain(settings, &envelope, &raw)
+    let settings = context
+        .repository()
+        .grain_mail_settings()
+        .await
+        .map_err(error)?;
+    let transport =
+        crate::mail::prepare_grain_transport(settings.clone()).map_err(|(_, msg)| error(msg))?;
+    context
+        .repository()
+        .charge_grain_mail(
+            context.grain(),
+            &id,
+            owner_sender.then_some(from.as_str()),
+            context.mail_origin(),
+            &settings,
+        )
+        .await
+        .map_err(error)?;
+    crate::mail::send_grain(&transport, &envelope, &raw)
         .await
         .map_err(|(_, msg)| error(msg))
 }
@@ -344,16 +345,9 @@ mod tests {
         parts.get(1).set_content_type("application/pdf");
         email.set_date(-1_000_000_000);
         let email = email.into_reader();
-        let mut owner = crate::read_model::AccountEmail {
-            email: "owner@example.test".into(),
-            verified: false,
-            primary: true,
-        };
-        assert!(headers(email, "grain@example.test", Some(&owner)).is_err());
-        owner.verified = true;
         let mail = Content::read(email)
             .unwrap()
-            .build(headers(email, "grain@example.test", Some(&owner)).unwrap())
+            .build(headers(email, "grain@example.test").unwrap())
             .unwrap();
         assert_eq!(
             mail.envelope().from().unwrap().to_string(),
