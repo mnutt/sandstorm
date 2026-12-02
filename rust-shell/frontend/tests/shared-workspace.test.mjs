@@ -204,3 +204,103 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   await page.getByRole('link',{name:'Reopen background'}).click();
   await expect.poll(()=>loads.at(-1)).toEqual(['background4','/saved']);
 });
+
+test('account chooser pages matches, corrects rejected selections and reports interrupted sharing', {timeout:60000}, async t => {
+  const {vite,page,origin} = await browserFixture(t);
+  const {Shell,Subscription,ViewReference,GrainSession,PowerboxRequest,FailureCode} = await vite.ssrLoadModule('/src/generated/shell.ts');
+  const app = 'https://app.example.test';
+  const shareResponse = Promise.withResolvers();
+  let pages = 0, selections = 0;
+  const forever = () => new Promise(()=>{});
+  const choices = (out,cards,hasMore) => {
+    const view = out._initResult()._initValue()._initChoices();
+    view.hasMore = hasMore;
+    const list = view._initCandidates(cards.length);
+    cards.forEach((card,i)=>Object.assign(list.get(i),card));
+  };
+  await page.route(origin+'/auth/session', route => route.fulfill({json:{fixture:true,account:{key:'alice',name:'Alice'}}}));
+  await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
+  await page.route(app+'/**', route => route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'}));
+  await page.routeWebSocket('**/rpc', socket => rpcConnection(socket).initMain(Shell,{
+    async watch({observer},out) {
+      out.subscription = new Subscription.Server({whenClosed:forever,async cancel(){}}).client();
+      await observer.replace(p=>{
+        const snap = p._initSnapshot();
+        for (const list of [snap._initEntries(),snap._initGrains()]) Object.assign(list._initDelta(),{revision:1n,reset:true});
+      }).promise();
+    },
+    async grainView(_,out) {
+      out.view = new ViewReference.Server({async open(_,opened) {
+        const value = opened._initResult()._initValue();
+        Object.assign(value._initView(),{grainId:'requester',origin:app,title:'Requester',url:app+'/init?sessionid=fixture',mainHref:origin});
+        value.session = new GrainSession.Server({
+          async close(){}, whenClosed:forever, waitForViewOffer:forever,
+          async whenReady(_,ready) {ready._initResult()._initValue();},
+          async beginPowerbox(_,begin) {
+            choices(begin,[{key:'ordinary',title:'First option'},{key:'person',identity:true,title:'Example recipient'}],true);
+            begin.request = new PowerboxRequest.Server({
+              async cancel(){},
+              async more(_,out) {
+                ++pages;
+                choices(out,[{key:'later',title:'Another option',preferred:true}],false);
+              },
+              async select({selection},out) {
+                ++selections;
+                if (selection._isIdentity) {
+                  await shareResponse.promise;
+                } else if (selection.webkey.endsWith('#typo')) {
+                  Object.assign(out._initResult()._initFailure(),{code:FailureCode.INVALID_INPUT,message:'Invalid capability link.'});
+                  return;
+                } else if (selection.webkey.endsWith('#unknown')) {
+                  throw new Error('Unconfirmed result');
+                }
+                out._initResult()._initValue()._initComplete().token='derived';
+              },
+            }).client();
+          },
+        }).client();
+      }}).client();
+    },
+  }));
+  await page.goto(origin+'/grain/requester');
+  const frame = page.frameLocator('iframe').getByRole('textbox');
+  const dialog = page.getByRole('dialog',{name:'Connect an app'});
+  const begin = async rpcId => frame.evaluate((_,rpcId)=>{
+    window.replies ??= [];
+    if (!window.listening) { window.listening=true; addEventListener('message',e=>window.replies.push(e.data)); }
+    parent.postMessage({powerboxRequest:{rpcId}},'*');
+  },rpcId);
+  await begin('paste');
+  const search = dialog.getByRole('textbox',{name:'Search connection options'});
+  await search.fill('Another');
+  await dialog.getByRole('button',{name:'Load more options'}).click();
+  await expect(dialog.getByRole('button',{name:'Another option'})).toBeVisible();
+  await search.fill('');
+  assert.equal(await dialog.locator('li button').first().innerText(),'Another option');
+  assert.equal(pages,1);
+  const input = dialog.getByLabel('API capability link');
+  const submit = dialog.getByRole('button',{name:'Connect using link'});
+  await dialog.getByRole('button',{name:'Paste capability link'}).click();
+  await input.fill('https://api.example.test/#typo');
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toHaveText('Invalid capability link.');
+  await input.fill('https://api.example.test/#correct');
+  await submit.click();
+  const response = rpcId => frame.evaluate((_,id)=>window.replies.find(r=>r.rpcId===id),rpcId);
+  await expect.poll(()=>response('paste')).toMatchObject({token:'derived'});
+  await begin('unknown');
+  await dialog.getByRole('button',{name:'Paste capability link'}).click();
+  await input.fill('https://api.example.test/#unknown');
+  await submit.click();
+  await expect(input).toBeDisabled();
+  assert.equal(selections,3);
+  await dialog.getByRole('button',{name:'Cancel request'}).click();
+  await begin('share');
+  await dialog.getByRole('button',{name:'Example recipient'}).click();
+  await dialog.getByRole('button',{name:'Share with person'}).click();
+  await expect.poll(()=>selections).toBe(4);
+  await dialog.getByRole('button',{name:'Close request'}).click();
+  await expect.poll(async ()=>(await response('share'))?.error).toMatch(/confirm whether access was shared/);
+  shareResponse.resolve();
+  await expect(dialog).toHaveCount(0);
+});

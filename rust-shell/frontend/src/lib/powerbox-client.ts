@@ -5,8 +5,8 @@ import type { ShellConnection } from './connection';
 import type { PowerboxActions, PowerboxState } from './powerbox-native';
 
 function state(value: WireState): PowerboxState {
-  if (value._isChoices) return {status:'choices',limited:value.choices.limited,legacy:value.choices.legacy,
-    candidates:[...value.choices.candidates].map(c=>({key:c.key,title:c.title,disabledReason:c.disabledReason,detail:c.detail,iconSrc:c.iconSrc,
+  if (value._isChoices) return {status:'choices',limited:value.choices.limited,hasMore:value.choices.hasMore,legacy:value.choices.legacy,
+    candidates:[...value.choices.candidates].map(c=>({key:c.key,title:c.title,preferred:c.preferred,disabledReason:c.disabledReason,detail:c.detail,iconSrc:c.iconSrc,
       paymentAcceptor:c.paymentAcceptor,identity:c.identity,uiView:c.uiView,hostedObject:c.hostedObject,urlInput:c.urlInput,emailInput:c.emailInput,oauthProvider:c.oauthProvider === HttpOAuthProvider.GITHUB ? 'github' as const : c.oauthProvider === HttpOAuthProvider.GOOGLE ? 'google' as const : undefined,
       roles:[...c.roles].map(r=>({key:r.key,title:r.title}))}))};
   if (value._isProvider) return {status:'provider',title:value.provider.title,origin:value.provider.origin,url:value.provider.url};
@@ -78,7 +78,7 @@ export class PowerboxRequests {
       if (this.requests.get(id)!==current) throw new Error('Connection request closed.');
       return {status:'waiting'};
     }
-    const request=operation==='poll' ? client.poll() : client.select(p=>{
+    const request=operation==='more' ? client.more() : operation==='poll' ? client.poll() : client.select(p=>{
       const selection=p._initSelection();selection.key=String(input.key || '');
       switch(input.mode) {
         case 'acceptPayments': {
