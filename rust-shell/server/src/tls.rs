@@ -289,7 +289,7 @@ impl tls_key_source::Server for Source {
         let after = params.get()?.get_after()?.to_str()?.to_owned();
         let keys = self
             .0
-            .tls_keys(&after)
+            .watch_gateway_tls_keys(&after)
             .await
             .map_err(|_| capnp::Error::failed("TLS settings temporarily unavailable".into()))?;
         let mut out = results.get();
