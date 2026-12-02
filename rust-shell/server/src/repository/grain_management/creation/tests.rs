@@ -24,8 +24,28 @@ enum Event {
     Start(String, oneshot::Sender<()>),
     Delete(String),
 }
-struct Stub(mpsc::UnboundedSender<Event>);
+type Holds = Rc<std::cell::RefCell<std::collections::HashSet<String>>>;
+struct Hold(Holds, String);
+impl crate::sandstorm_capnp::util_capnp::handle::Server for Hold {}
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.borrow_mut().remove(&self.1);
+    }
+}
+struct Stub(mpsc::UnboundedSender<Event>, Holds);
 impl backend::Server for Stub {
+    async fn try_hold_grain_creation(
+        self: Rc<Self>,
+        p: backend::TryHoldGrainCreationParams,
+        mut r: backend::TryHoldGrainCreationResults,
+    ) -> capnp::Result<()> {
+        let id = p.get()?.get_grain_id()?.to_str()?.to_owned();
+        if self.1.borrow_mut().insert(id.clone()) {
+            r.get()
+                .set_hold(capnp_rpc::new_client(Hold(self.1.clone(), id)));
+        }
+        Ok(())
+    }
     async fn start_grain(
         self: Rc<Self>,
         p: backend::StartGrainParams,
@@ -126,6 +146,7 @@ async fn creation_rpc_acknowledgement_quota_and_cleanup() {
             let socket = UnixListener::bind(&path).unwrap();
             let (send, mut events) = mpsc::unbounded_channel();
             let server = tokio::task::spawn_local(async move {
+                let holds = Holds::default();
                 while let Ok((stream, _)) = socket.accept().await {
                     let (r, w) = stream.into_split();
                     let net = twoparty::VatNetwork::new(
@@ -134,7 +155,7 @@ async fn creation_rpc_acknowledgement_quota_and_cleanup() {
                         Side::Server,
                         crate::transport::options(),
                     );
-                    let service: backend::Client = capnp_rpc::new_client(Stub(send.clone()));
+                    let service: backend::Client = capnp_rpc::new_client(Stub(send.clone(), holds.clone()));
                     tokio::task::spawn_local(RpcSystem::new(Box::new(net), Some(service.client)));
                 }
             });
@@ -194,13 +215,20 @@ async fn creation_rpc_acknowledgement_quota_and_cleanup() {
             assert!(id
                 .bytes()
                 .all(|b| b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz".contains(&b)));
-            let cleanup = tokio::task::spawn_local(cleanup::run(
-                repo.clone(),
-                backend,
-                session.file_jobs.clone(),
-            ));
+            let cleanup =
+                tokio::task::spawn_local(cleanup::run(repo.clone(), backend, Default::default()));
             assert!(repo.pending_grain_deletes().await.unwrap().is_empty());
-            assert!(session.file_jobs.try_lock(&id).is_none());
+            let row = repo
+                .unfinished_grain_creations()
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert!(matches!(
+                cleanup::recover_grain_creation(&repo, session.backend.as_ref().unwrap(), &row)
+                    .await,
+                Err(cleanup::Error::Busy)
+            ));
             assert!(repo
                 .find("grains", doc! {"_id":&id})
                 .await
