@@ -67,7 +67,20 @@ impl Repository {
         for app in apps {
             app.validate()?;
         }
-        for chunk in apps.chunks(64) {
+        let mut remaining = apps;
+        while !remaining.is_empty() {
+            // A repeated identity sees the previous entry's committed state.
+            let mut app_ids = HashSet::new();
+            let mut package_ids = HashSet::new();
+            let count = remaining
+                .iter()
+                .take(64)
+                .take_while(|app| {
+                    app_ids.insert(&app.app_id) && package_ids.insert(&app.package_id)
+                })
+                .count();
+            let (chunk, rest) = remaining.split_at(count);
+            remaining = rest;
             let mut tx = self
                 .db
                 .client()
@@ -84,6 +97,36 @@ impl Repository {
         Ok(())
     }
 
+    async fn catalog_rows_by_id(
+        &self,
+        tx: &mut ClientSession,
+        collection: &str,
+        ids: &[&str],
+        projection: Document,
+    ) -> Result<HashMap<String, Document>, Error> {
+        let mut rows = HashMap::new();
+        if ids.is_empty() {
+            return Ok(rows);
+        }
+        let mut cursor = self
+            .db
+            .collection::<Document>(collection)
+            .find(doc! {"_id":{"$in":ids}})
+            .projection(projection)
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("app_index.read"))?;
+        while let Some(row) = cursor
+            .next(&mut *tx)
+            .await
+            .transpose()
+            .map_err(storage_error("app_index.read"))?
+        {
+            rows.insert(string(&row, "_id"), row);
+        }
+        Ok(rows)
+    }
+
     async fn apply_catalog_batch(
         &self,
         tx: &mut ClientSession,
@@ -91,41 +134,11 @@ impl Repository {
         apps: &[AppIndexEntry],
     ) -> Result<(), Error> {
         let settings = self.db.collection::<Document>("settings");
-        // A single pair of writes fences the whole batch against a concurrent policy change.
-        for (id, value) in [
-            ("appUpdatesEnabled", Bson::Boolean(true)),
-            ("appIndexUrl", Bson::String(base.into())),
-        ] {
-            if settings
-                .update_one(
-                    doc! {"_id":id,"value":value},
-                    doc! {"$inc":{"rustShellRevision":1}},
-                )
-                .session(&mut *tx)
-                .await
-                .map_err(storage_error("app_index.policy"))?
-                .matched_count
-                == 0
-            {
-                return Err(Error::Invalid("App update settings changed."));
-            }
-        }
         let ids: Vec<_> = apps.iter().map(|app| app.app_id.as_str()).collect();
         let index = self.db.collection::<Document>("appIndex");
-        let mut cursor = index
-            .find(doc! {"_id":{"$in":&ids}})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("app_index.read"))?;
-        let mut previous = HashMap::new();
-        while let Some(row) = cursor
-            .next(&mut *tx)
-            .await
-            .transpose()
-            .map_err(storage_error("app_index.read"))?
-        {
-            previous.insert(string(&row, "_id"), row);
-        }
+        let previous = self
+            .catalog_rows_by_id(tx, "appIndex", &ids, doc! {})
+            .await?;
         let used: HashSet<_> = self
             .db
             .collection::<Document>("userActions")
@@ -136,11 +149,42 @@ impl Repository {
             .into_iter()
             .filter_map(|id| id.as_str().map(str::to_owned))
             .collect();
-        let defaults = settings
-            .find_one(doc! {"_id":"preinstalledApps"})
-            .session(&mut *tx)
+        let mut policy = settings.find(doc! {"$or":[{"_id":"appUpdatesEnabled","value":true},{"_id":"appIndexUrl","value":base},{"_id":"preinstalledApps"}]})
+            .session(&mut *tx).await.map_err(storage_error("app_index.policy"))?;
+        let mut matched = 0;
+        let mut defaults = HashMap::new();
+        while let Some(row) = policy
+            .next(&mut *tx)
             .await
-            .map_err(storage_error("app_index.preinstalled"))?;
+            .transpose()
+            .map_err(storage_error("app_index.policy"))?
+        {
+            if row.get_str("_id").ok() == Some("preinstalledApps") {
+                for item in row
+                    .get_array("value")
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Bson::as_document)
+                {
+                    defaults.insert(string(item, "appId"), item.clone());
+                }
+            } else {
+                matched += 1;
+            }
+        }
+        if matched != 2 {
+            return Err(Error::Invalid("App update settings changed."));
+        }
+
+        let packages = self.db.collection::<Document>("packages");
+        let relevant: Vec<_> = apps
+            .iter()
+            .filter(|app| used.contains(&app.app_id) || defaults.contains_key(&app.app_id))
+            .map(|app| app.package_id.as_str())
+            .collect();
+        let acquisitions = self.catalog_rows_by_id(tx, "packages", &relevant,
+            doc! {"status":1,"appId":1,"manifest.appVersion":1,"isAutoUpdated":1,"rustShellCatalogRetryAfter":1}).await?;
+        let mut dirty = false;
         for app in apps {
             let old = previous.get(&app.app_id);
             let version = i64::from(app.version_number);
@@ -173,23 +217,15 @@ impl Repository {
                     .session(&mut *tx)
                     .await
                     .map_err(storage_error("app_index.write"))?;
-                previous.insert(app.app_id.clone(), row);
+                dirty = true;
             }
-            let default = defaults
-                .as_ref()
-                .and_then(|d| d.get_array("value").ok())
-                .into_iter()
-                .flatten()
-                .filter_map(Bson::as_document)
-                .find(|d| d.get_str("appId").ok() == Some(app.app_id.as_str()));
+            let default = defaults.get(&app.app_id);
             if default.is_none() && !used.contains(&app.app_id) {
                 continue;
             }
-            let packages = self.db.collection::<Document>("packages");
             let key = doc! {"_id":&app.package_id};
-            let pkg = packages.find_one(key.clone()).projection(doc! {"status":1,"appId":1,"manifest.appVersion":1,"isAutoUpdated":1,"rustShellCatalogRetryAfter":1})
-                .session(&mut *tx).await.map_err(storage_error("app_index.package"))?;
-            let status = pkg.as_ref().and_then(|p| p.get_str("status").ok());
+            let pkg = acquisitions.get(&app.package_id);
+            let status = pkg.and_then(|p| p.get_str("status").ok());
             if status == Some("delete") {
                 continue;
             }
@@ -199,34 +235,56 @@ impl Repository {
                         || d.get_str("status").ok() != Some("ready")
                 })
             {
-                self.attach_ready_default(tx, app, pkg.as_ref().unwrap())
-                    .await?;
+                dirty = true;
+                self.attach_ready_default(tx, app, pkg.unwrap()).await?;
             }
             if pkg.is_none() || status == Some("failed") {
                 let now = DateTime::now();
                 if pkg
-                    .as_ref()
                     .and_then(|p| p.get_datetime("rustShellCatalogRetryAfter").ok())
                     .is_some_and(|at| *at > now)
                 {
                     continue;
                 }
+                dirty = true;
                 let auto_update = !same
                     || used.contains(&app.app_id)
-                    || pkg.as_ref().is_some_and(|p| truth(p.get("isAutoUpdated")));
+                    || pkg.is_some_and(|p| truth(p.get("isAutoUpdated")));
                 let fields = doc! {"status":"download","progress":0,"url":format!("{}/packages/{}",base.trim_end_matches('/'),app.package_id),"isAutoUpdated":auto_update,"rustShellInstaller":ObjectId::new().to_hex(),"rustShellExpectedAppId":&app.app_id,"rustShellExpectedVersion":version,"rustShellCatalogRetryAfter":DateTime::from_millis(now.timestamp_millis()+60*60*1000)};
                 packages
                     .update_one(
                         key,
-                        doc! {"$set":fields,"$unset":{"error":"","rustShellUpdateNotified":""}},
+                        doc! {"$set":fields,"$unset":{"error":"","rustShellUpdateNotified":"","rustShellUploadCleanup":""}},
                     )
                     .upsert(true)
                     .session(&mut *tx)
                     .await
                     .map_err(storage_error("app_index.queue"))?;
             } else if !same {
+                dirty = true;
                 packages.update_one(key,doc! {"$set":{"isAutoUpdated":true},"$inc":{"rustShellInstallRevision":1},"$unset":{"rustShellUpdateNotified":""}})
                     .session(&mut *tx).await.map_err(storage_error("app_index.queue"))?;
+            }
+        }
+        if dirty {
+            // A single pair of writes fences the whole batch against a concurrent policy change.
+            for (id, value) in [
+                ("appUpdatesEnabled", Bson::Boolean(true)),
+                ("appIndexUrl", Bson::String(base.into())),
+            ] {
+                if settings
+                    .update_one(
+                        doc! {"_id":id,"value":value},
+                        doc! {"$inc":{"rustShellRevision":1}},
+                    )
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("app_index.policy"))?
+                    .matched_count
+                    == 0
+                {
+                    return Err(Error::Invalid("App update settings changed."));
+                }
             }
         }
         Ok(())
@@ -541,6 +599,18 @@ mod tests {
             ),
             Some(1)
         );
+        repo.apply_app_index(base, &apps).await.unwrap();
+        assert_eq!(
+            number(
+                settings
+                    .find_one(doc! {"_id":"appIndexUrl"})
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get("rustShellRevision")
+            ),
+            Some(1)
+        );
         let id = apps[0].package_id.clone();
         let key = doc! {"_id":&id};
         repo.db
@@ -553,7 +623,10 @@ mod tests {
         let queued = packages.find_one(key.clone()).await.unwrap().unwrap();
         assert!(queued.get_bool("isAutoUpdated").unwrap());
         packages
-            .update_one(key.clone(), doc! {"$set":{"status":"failed"}})
+            .update_one(
+                key.clone(),
+                doc! {"$set":{"status":"failed","rustShellUploadCleanup":true}},
+            )
             .await
             .unwrap();
         repo.apply_app_index(base, &apps).await.unwrap();
@@ -597,6 +670,7 @@ mod tests {
             retry.get("rustShellInstaller"),
             queued.get("rustShellInstaller")
         );
+        assert!(!retry.contains_key("rustShellUploadCleanup"));
         assert_eq!(retry.get_str("status").unwrap(), "download");
         assert_eq!(packages.count_documents(doc! {}).await.unwrap(), 1);
     }
