@@ -122,14 +122,13 @@ cp "$SOURCE_ROOT/recover-sandcats.sh" "$BUNDLE_DIR/recover-sandcats.sh"
 # host PATH.
 # node-gyp is needed only while rebuilding native modules, not at runtime. Keep
 # it in devDependencies and prune build helpers before auditing/shipping the bundle.
-# node-pre-gyp requires tar 7.x. Releases 7.5.22 through 7.5.24 have GHSA-25mm-r35j-6hgm.
 (cd "$BUNDLE_DIR/programs/server" && \
  chmod u+w package.json npm-shrinkwrap.json && \
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
    "$METEOR_DEV_BUNDLE/bin/npm" pkg set \
      dependencies.underscore=1.13.8 \
      devDependencies.node-gyp=12.4.0 \
-     overrides.@mapbox/node-pre-gyp.tar=7.5.21 \
+     overrides.tar=8.0.5 \
      dependencies.@mapbox/node-pre-gyp=2.0.3 && \
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
    "$METEOR_DEV_BUNDLE/bin/npm" pkg delete dependencies.node-gyp && \
