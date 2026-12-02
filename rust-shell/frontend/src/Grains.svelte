@@ -35,6 +35,7 @@
     try {
       for (const id of ids) {
         if (!alive || account !== base.accountKey || base.status !== 'ready') throw new Error('Connection or account changed. Remaining grains were not changed.');
+        if (!rows.some(row=>row.key===id)) throw new Error('The grain list changed. Review the list before continuing.');
         await service.manageGrain(id,operation);
         completed++;
         if (account === base.accountKey) selected=selected.filter(key=>key!==id);
@@ -53,17 +54,31 @@
   const status=$derived(base.status);
   const fixture=$derived(base.fixture);
   let page=$state(0);
-  let rows=$state<Grain[]|null>(null);
+  let rows=$state<Grain[]>([]);
+  let retry=$state(0);
   let more=$state(false);
   let pending=$state(false);
   let queryError=$state('');
-  const model=$derived({...base,grains:rows ?? (trash ? [] : base.grains),grainPage:page,grainsLimited:rows===null?base.grainsLimited:more,paging:pending});
+  const model=$derived({...base,grains:rows,grainPage:page,grainsLimited:more,paging:pending});
   $effect(()=>{search;sort;ownership;appId;trash;accountKey;page=0;selected=[];confirming=false;actionError='';notice='';});
   $effect(()=>{
-    if(status!=='ready' || fixture){rows=null;return;}
+    accountKey; retry;
+    rows=[]; more=false; selected=[]; confirming=false; deletion=[]; queryError='';
+    pending=status==='ready' && !fixture;
+    if(status!=='ready' || fixture) return;
     const query={page,search,appId,trash,sort:sort==='title'?'title' as const:'recent' as const,ownership:ownership==='owned'?'owned' as const:ownership==='shared'?'shared' as const:'all' as const};
-    let active=true;pending=true;rows=[];queryError='';
-    const stop=service.watchGrains(query,(grains,limited)=>{if(active){rows=grains;more=limited;pending=false;}},(error)=>{if(active){pending=false;queryError=error instanceof Error ? error.message : 'Could not update the grain list. Please reconnect.';}});
+    let active=true;
+    const stop=service.watchGrains(query,(grains,limited)=>{
+      if (!active) return;
+      rows=grains; more=limited; pending=false;
+      const ids=new Set(grains.map(grain=>grain.key));
+      selected=selected.filter(id=>ids.has(id));
+      if (deletion.some(grain=>!ids.has(grain.key))) {confirming=false; deletion=[];}
+    },error=>{
+      if (!active) return;
+      rows=[]; more=false; pending=false; selected=[]; confirming=false; deletion=[];
+      queryError=error instanceof Error ? error.message : 'Could not update the grain list.';
+    });
     return ()=>{active=false;stop();};
   });
   const visibleGrains = $derived(model.grains.filter((grain) =>
@@ -78,7 +93,6 @@
   }
   const allSelected=$derived(visibleGrains.length>0 && visibleGrains.every(grain=>selected.includes(grain.key)));
   const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  $effect(()=>{page;selected=[];});
 </script>
   <Panel aria-label={trash ? "Trash" : "Grains"} padded={model.status !== 'ready' || model.fixture}>
 
@@ -95,7 +109,7 @@
     {:else if model.fixture}
       <p class="empty">Connect to an installed Sandstorm server to see real grains.</p>
     {:else}
-      {#if queryError}<p role="alert">{queryError}</p>{/if}
+      {#if queryError}<p role="alert">{queryError} <Button variant="secondary" onclick={()=>retry++}>Retry grain list</Button></p>{/if}
       <div class="grain-controls">
       <div class="search"><label class="sr-only" for="grain-search">Filter shown grains</label>
       <TextInput id="grain-search" type="search" bind:value={search} placeholder="Search by title or app" /></div>
@@ -117,9 +131,9 @@
       {#if actionError}<p role="alert">{actionError}</p>{/if}
       {#if notice}<p role="status">{notice}</p>{/if}
       {#if trash}<p class="trash-help">Deleting owned grains permanently removes their data. Deleting shared grains only forgets your access.</p>{/if}
-      <p class="result-count" role="status">{visibleGrains.length} {visibleGrains.length === 1 ? 'grain' : 'grains'}{search || ownership !== 'all' ? ` matching your filters · ${model.grains.length} loaded` : ''}</p>
+      {#if !queryError && !pending}<p class="result-count" role="status">{visibleGrains.length} {visibleGrains.length === 1 ? 'grain' : 'grains'}{search || ownership !== 'all' ? ` matching your filters · ${model.grains.length} loaded` : ''}</p>{/if}
       {#if pending && !visibleGrains.length}<LoadingStatus label={trash ? 'Loading Trash…' : 'Loading grains…'} />{/if}
-      {#if !pending && visibleGrains.length === 0}<p class="empty">{search || ownership !== 'all' ? 'No matching grains.' : trash ? 'Trash is empty.' : 'You have no grains to show.'}</p>{/if}
+      {#if !queryError && !pending && visibleGrains.length === 0}<p class="empty">{search || ownership !== 'all' ? 'No matching grains.' : trash ? 'Trash is empty.' : 'You have no grains to show.'}</p>{/if}
       {#if visibleGrains.length}
       <div class="table-scroll">
         <table aria-label="Grains">
@@ -141,7 +155,7 @@
         </table>
       </div>
       {/if}
-      <Pagination page={model.grainPage} more={model.grainsLimited} busy={model.paging} label="Grains" change={value => page=value} />
+      {#if !queryError}<Pagination page={model.grainPage} more={model.grainsLimited} busy={model.paging} label="Grains" change={value => page=value} />{/if}
     {/if}
     {#if model.openingGrain}<p role="status">Opening grain…</p>{/if}
   </Panel>

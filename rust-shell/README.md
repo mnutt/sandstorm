@@ -597,8 +597,10 @@ assertion cannot establish a new session before the logout request expires
 
 Lists now have native Previous/Next controls. Grains and notification pages remain
 live through independent query-scoped subscriptions, with at most 100 entries per list.
-Switching pages cancels the old long-poll and reads/observes the selected page;
-reconnecting starts at page one. The notification bell reflects unread entries
+Switching pages cancels the old observation. The native repository reads the selected
+page of grains or notifications and watches the collections needed by that list.
+If a page observation fails, its rows are cleared and its Retry button starts a
+fresh subscription. The root subscription and other open grains stay connected. The notification bell reflects unread entries
 across the entire account. Installed actions use bounded pages and app-specific
 queries so direct app routes can find actions beyond the first page. Grain search, ownership/app filtering, and sorting happen in Mongo before pagination.
 App-gallery search still applies to its displayed page. Concurrent writes may move rows between pages.

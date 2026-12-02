@@ -1,4 +1,5 @@
-import { PackageStage, InstallationObserver, type Installation$Client, type Subscription$Client, type InstallationState, type InstallPermissions as WirePermissions } from '../generated/shell';
+import { PackageStage, InstallationObserver, type Installation$Client, type InstallationState, type InstallPermissions as WirePermissions } from '../generated/shell';
+import { observeSubscription } from './observation';
 import { unwrap, ApplicationError } from './results';
 import type { ShellConnection } from './connection';
 // Only explicitly returned application errors are safe to display. RPC and
@@ -74,9 +75,8 @@ export function installState(value: InstallationState): InstallState {
 
 /** A mounted installation view owns observation, never the package download. */
 export class InstallationView {
-  private subscription?:Subscription$Client;
   private closed=false;
-  private stopObserver?:()=>void;
+  private stopObservation?:()=>void;
   constructor(private connection:ShellConnection,private client:Installation$Client) {}
   async act(operation:string):Promise<InstallState> {
     if (this.closed) throw new Error('Installation view closed');
@@ -85,25 +85,24 @@ export class InstallationView {
     return installState(unwrap((await this.connection.run(request.promise(),'App installation')).result));
   }
   watch(changed:(state:InstallState)=>void,failed:(error:unknown)=>void) {
-    const observer=new InstallationObserver.Server({changed:async p=>{
-      if(this.closed)return;
-      try {changed(installState(unwrap(p.result)));} catch(error){failed(error);}
-    }}).client();
-    this.stopObserver=()=>observer.client.close();
-    void this.connection.run(this.client.watch(p=>{p.observer=observer;}).promise(),'Observe installation',{
-      onLateResult:r=>{void this.connection.run(r.subscription.cancel().promise(),'Stop installation observation').catch(()=>{}).finally(()=>r.subscription.client.close());},
-    }).then(result=>{
-      this.subscription=result.subscription;
-      if(this.closed){this.releaseSubscription();return;}
-      void result.subscription.whenClosed().promise().then(()=>{if(!this.closed)failed(new Error('Observation ended'));},error=>{if(!this.closed)failed(error);});
-    }).catch(error=>{if(!this.closed)failed(error);});
-  }
-  private releaseSubscription() {
-    const subscription=this.subscription;this.subscription=undefined;
-    if(subscription) void this.connection.run(subscription.cancel().promise(),'Stop installation observation').catch(()=>{}).finally(()=>subscription.client.close());
+    this.stopObservation?.();
+    if (this.closed) return;
+    this.stopObservation = observeSubscription(this.connection, (onFailure, isClosed) => {
+      const observer = new InstallationObserver.Server({changed: async params => {
+        if (isClosed()) return;
+        try { changed(installState(unwrap(params.result))); }
+        catch (error) { onFailure(error); }
+      }}).client();
+      return {
+        request: () => this.client.watch(p => { p.observer = observer; }).promise(),
+        releaseObserver: () => observer.client.close(),
+      };
+    }, failed);
   }
   close() {
-    if(this.closed)return;
-    this.closed=true;this.releaseSubscription();this.stopObserver?.();this.client.client.close();
+    if (this.closed) return;
+    this.closed = true;
+    this.stopObservation?.();
+    this.client.client.close();
   }
 }
