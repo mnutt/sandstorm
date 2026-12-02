@@ -53,6 +53,7 @@ async function runWorkflow(name) {
   let holdIdentity = false, releaseIdentity;
   const backupFiles = new Map();
   let managementFailure=false;
+  let trashPageSize = 100;
   const responseReady = new Set(), responseEvents = new EventEmitter(), heldAssets = new Set();
   let stallAssets = false;
   const waitForResponse = async (handle, signal) => {
@@ -319,6 +320,11 @@ async function runWorkflow(name) {
           (query.ownership === 'all' || grain.owned === (query.ownership === 'owned')) &&
           `${grain.title} ${grain.appTitle}`.toLowerCase().includes(query.search.trim().toLowerCase()));
         snapshot.grains.sort((a, b) => query.sort === 'title' ? a.title.localeCompare(b.title) : b.lastUsed.localeCompare(a.lastUsed));
+        if (query.trash) {
+          const offset = (pages.grains || 0) * trashPageSize;
+          snapshot.grainsLimited = snapshot.grains.length > offset + trashPageSize;
+          snapshot.grains = snapshot.grains.slice(offset, offset + trashPageSize);
+        }
       }
       return snapshot;
     },
@@ -1039,6 +1045,22 @@ async function runWorkflow(name) {
     await removeDialog.getByRole('button',{name:'Confirm permanent deletion',exact:true}).click();
     await expect(management.getByText('Trash is empty.',{exact:true})).toBeVisible();
     assert.equal(grainStates.get('alice-extra'),'unavailable');
+    trashPageSize = 1;
+    grainStates.set('alice-extra','trashed');
+    for (const operation of ['Restore','Delete permanently']) {
+      grainStates.set('alice-grain','trashed');
+      changed();
+      const pager = management.getByRole('navigation',{name:'Grains pages'});
+      await pager.getByRole('button',{name:'Next'}).click();
+      await expect(pager).toContainText('Page 2');
+      await management.getByRole('checkbox',{name:'Select Alice grain',exact:true}).check();
+      await management.getByRole('button',{name:operation,exact:true}).click();
+      if (operation === 'Delete permanently') {
+        await removeDialog.getByRole('button',{name:'Confirm permanent deletion'}).click();
+      }
+      await expect(management.getByRole('checkbox',{name:'Select Zebra shared',exact:true})).toBeVisible();
+      await expect(pager).toHaveCount(0);
+    }
     grainStates.clear();changed();
     await management.getByRole('link',{name:'Grains',exact:true}).click();
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
