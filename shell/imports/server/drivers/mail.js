@@ -16,19 +16,19 @@
 
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
-import { unique } from "/imports/shared/collection-utils";
-import { Random } from "meteor/random";
+import { awaitRpc } from "../abortable-rpc.mjs";
+import { MongoInternals } from "meteor/mongo";
+import { InboundMailQueue, startMailWorkers } from "./inbound-mail-queue.mjs";
+import { encodeIncomingMail, inboundSmtpOptions } from "./inbound-mail-smtp.mjs";
 import { Accounts } from "meteor/accounts-base";
 
 import { SMTPServer } from "smtp-server";
-import { simpleParser } from "mailparser";
 
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 import { PersistentImpl } from "/imports/server/persistent";
 import { admitGrainMail } from "/imports/server/grain-mail";
 import { rawSend } from "/imports/server/email";
-import { shouldRestartGrain } from "/imports/server/backend";
 import { inMeteor } from "/imports/server/async-helpers";
 import { makeHackSessionContext } from "/imports/server/hack-session";
 
@@ -102,146 +102,44 @@ if (process.env.HTTP_GATEWAY === "local" &&
   }
 }
 
-Meteor.startup(function () {
+async function deliverIncomingMail(queue, job) {
+  const signal = AbortSignal.timeout(60000);
+  const { supervisor } = await globalThis.globalBackend.continueGrain(job.grainId, { signal, mailbox: job });
+  let view, session, port;
+  try {
+    signal.throwIfAborted();
+    ({ view } = await awaitRpc(supervisor.getMainView(), signal));
+    const context = makeHackSessionContext(job.grainId, null, null, null,
+        { mailbox: { owner: job.ownerId, publicId: job.publicId } });
+    ({ session } = await awaitRpc(view.newSession({}, context, "0xc3b5ced7344b04a6",
+        Capnp.serialize(EmailRpc.EmailAddress, {})), signal));
+    port = session.castAs(EmailSendPort);
+    const message = Capnp.parse(EmailRpc.EmailMessage, await queue.payload(job.messageId, signal));
+    const state = await queue.mailboxState(job, signal);
+    if (state === "gone") return;
+    if (state !== "active") throw new Error("Mailbox temporarily unavailable");
+    if (!await queue.ownsLease(job, signal)) throw new Error("Mail delivery lease expired");
+    signal.throwIfAborted();
+    await awaitRpc(port.send(message), signal);
+  } finally {
+    port?.close();
+    session?.close();
+    view?.close();
+    supervisor.close();
+  }
+}
+
+Meteor.startup(async function () {
+  const { client, db } = MongoInternals.defaultRemoteCollectionDriver().mongo;
+  const queue = new InboundMailQueue(client, db);
+  await queue.ensureIndexes();
+  const wakeWorker = startMailWorkers(queue, job => inMeteor(() => deliverIncomingMail(queue, job)));
   const server = new SMTPServer({
     banner: "Sandstorm Mail Server",
     authOptional: true,
     disabledCommands: ["STARTTLS", "AUTH"],
-    onData: (req, session, callback) => {
-      simpleParser(req).then((mail) => {
-        // Extract the 'from' address.
-        let from;
-        if (mail.from && mail.from.value && mail.from.value.length > 0) {
-          // It's theoretically possible for the message to have multiple 'from' headers, but this
-          // never really happens in legitimate practice so we'll just take the first one.
-          from = mail.from.value[0];
-        } else {
-          // The mail body is missing a 'From:' header. We'll use the bounce address instead,
-          // with the caveat that this is sometimes *not* the original sender
-          // but rather some intermediate agent (e.g. a mailing list daemon). See:
-          //   http://en.wikipedia.org/wiki/Bounce_address
-          // TODO(someday): Is this really right, or should we report a blank address instead?
-          from = { address: session.envelope.mailFrom, name: false };
-        }
-
-        let attachments = [];
-        if (mail.attachments) {
-          attachments = mail.attachments.map((attachment) => {
-            let disposition = attachment.contentDisposition || "attachment";
-            disposition += ';\n\tfilename="' + (attachment.filename || "attachment.bin") + '"';
-            return {
-              contentType: attachment.contentType,
-              contentDisposition: disposition,
-              contentId: attachment.contentId,
-              content: attachment.content,
-            };
-          });
-        }
-
-        if (mail.replyTo && mail.replyTo.value && mail.replyTo.value.length > 1) {
-          console.error("More than one reply-to address address was received in an email.");
-        }
-
-        const to = (mail.to && mail.to.value) || [];
-        const cc = (mail.cc && mail.cc.value) || [];
-        const bcc = (mail.bcc && mail.bcc.value) || [];
-        const references = Array.isArray(mail.references)
-            ? mail.references
-            : (mail.references ? [mail.references] : []);
-        const inReplyTo = Array.isArray(mail.inReplyTo)
-            ? mail.inReplyTo
-            : (mail.inReplyTo ? [mail.inReplyTo] : []);
-
-        const mailMessage = {
-          // Note that converting the date to nanoseconds actually goes outside the range of
-          // integers that Javascript can represent precisely. But this is OK because dates aren't
-          // precise anyway.
-          date: (mail.date || new Date()).getTime() * 1000000,
-          from: from,
-          to: to,
-          cc: cc,
-          bcc: bcc,
-          replyTo: (mail.replyTo && mail.replyTo.value && mail.replyTo.value[0]) || {},
-          messageId: mail.messageId || Random.id() + "@" + HOSTNAME,
-          references: references,
-          inReplyTo: inReplyTo,
-          subject: mail.subject || "",
-          text: mail.text || null,
-          html: mail.html || null,
-          attachments: attachments,
-        };
-
-        // Get list of grain IDs.
-        const grainPublicIds = unique(session.envelope.rcptTo.map((deliverTo) => {
-          // smtp-server already validates that the address contains an @.
-          // To simplify things, we ignore the hostname part of the address and assume that the
-          // message would not have been sent here if it weren't intended for our host. Usually
-          // there will be an nginx frontend verifying hostnames anyway. Grain public IDs are
-          // globally unique anyway, so an e-mail meant for another server presumably won't match
-          // any ID at this one anyway.
-          const { address } = deliverTo;
-          return address.slice(0, address.indexOf("@"));
-        }));
-
-        // Deliver to each grain in parallel.
-        return Promise.all(grainPublicIds.map((publicId) => {
-          // Wrap in a function so that we can call it recursively to retry.
-          const tryDeliver = (retryCount) => {
-            let grainId;
-            return inMeteor(async () => {
-              const grain = await globalDb.collections.grains.findOneAsync(
-                  { publicId: publicId }, { fields: {} });
-              if (grain) {
-                grainId = grain._id;
-                return globalThis.globalBackend.continueGrain(grainId, retryCount > 0);
-              } else {
-                // TODO(someday): We really ought to rig things up so that the 'RCPT TO' SMTP command
-                // fails in this case, by adding an onRcptTo() callback.
-                throw new Error("No grain with publicId matching RCPT TO mailbox: " + publicId);
-              }
-            }).then((grainInfo) => {
-              const supervisor = grainInfo.supervisor;
-              const uiView = supervisor.getMainView().view;
-
-              // Create an arbitrary struct to use as the session params. E-mail sessions actually
-              // require no params, but node-capnp won't let us pass null and we don't have an
-              // EmptyStruct type available, so we just use EmailAddress, but any struct type would
-              // work.
-              // TODO(cleanup): Fix node-capnp to accept null.
-              const emptyParams = Capnp.serialize(EmailRpc.EmailAddress, {});
-
-              // Create a new session of type HackEmailSession. This is a short-term hack until
-              // persistent capabilities and the Powerbox are implemented. We need to pass along a
-              // HackSessionContext because old versions of sandstorm-http-bridge always use
-              // the context of the most recent session; if an old RoundCube grain has a
-              // WebSession open, receives an email, and then tries to send an email, the request
-              // will go out on the SessionContext associated with the HackEmailSession that
-              // delivered the email.
-              const session = uiView
-                  .newSession({}, makeHackSessionContext(grainId),
-                              "0xc3b5ced7344b04a6", emptyParams)
-                  .session.castAs(EmailSendPort);
-              return session.send(mailMessage);
-            }).catch((err) => {
-              if (shouldRestartGrain(err, retryCount)) {
-                return tryDeliver(retryCount + 1);
-              } else {
-                throw err;
-              }
-            });
-          };
-
-          return tryDeliver(0);
-        }));
-      }).then(() => {
-        callback(null, "Message delivered");
-      }, (err) => {
-        console.error("E-mail delivery failure:", err.stack);
-        const mailErr = new Error(err.message);
-        mailErr.responseCode = 451;
-        callback(mailErr);
-      });
-    },
+    ...inboundSmtpOptions(queue, (raw, sender) => encodeIncomingMail(raw, sender, HOSTNAME,
+        message => Capnp.serialize(EmailRpc.EmailMessage, message)), wakeWorker),
   });
 
   if (process.env.HTTP_GATEWAY === "local") {

@@ -18,6 +18,7 @@ import { Meteor } from "meteor/meteor";
 import { inMeteor } from "/imports/server/async-helpers";
 import Capnp from "/imports/server/capnp";
 import { globalDb } from "/imports/db-deprecated";
+import { awaitRpc } from "./abortable-rpc.mjs";
 
 let storageUsageUnimplemented = false;
 
@@ -95,8 +96,10 @@ class SandstormBackend {
     });
   }
 
-  async continueGrain(grainId) {
-    const grain = await globalDb.collections.grains.findOneAsync(grainId);
+  async continueGrain(grainId, { signal, mailbox } = {}) {
+    const selector = mailbox ? { _id: grainId, userId: mailbox.ownerId, publicId: mailbox.publicId,
+      suspended: { $ne: true } } : grainId;
+    const grain = await globalDb.collections.grains.findOneAsync(selector);
     if (!grain) {
       throw new Meteor.Error(404, "Grain Not Found", "Grain ID: " + grainId);
     }
@@ -137,13 +140,13 @@ class SandstormBackend {
 
     const result = await this.startGrainInternal(
         packageId, grainId, grain.userId, manifest.continueCommand, false, isDev, mountProc,
-        grain.rustUpgradeGeneration || 0);
+        grain.rustUpgradeGeneration || 0, signal);
     result.packageSalt = isDev ? pkg._id : grain.packageSalt;
     return result;
   }
 
   async startGrainInternal(packageId, grainId, ownerId, command, isNew, isDev, mountProc,
-                           generation = 0) {
+                           generation = 0, signal) {
     // Starts the grain supervisor.  Must be executed in a Meteor context.  Blocks until grain is
     // started. Returns a promise for an object containing two fields: `owner` (the ID of the owning
     // user) and `supervisor` (the supervisor capability).
@@ -172,8 +175,9 @@ class SandstormBackend {
       delete command.executablePath;
     }
 
-    return await this._backendCap.startGrain(ownerId, grainId, packageId, command, isNew, isDev,
-                                             mountProc, generation);
+    signal?.throwIfAborted();
+    return awaitRpc(this._backendCap.startGrain(ownerId, grainId, packageId, command, isNew,
+                                               isDev, mountProc, generation), signal);
   }
 
   async updateLastActive(grainId, userId, obsolete) {
