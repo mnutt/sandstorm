@@ -742,7 +742,7 @@ impl Scope {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -820,6 +820,21 @@ mod tests {
             token: "token".into(),
         })
         .unwrap()
+    }
+
+    pub(crate) async fn cancel_native_close(
+        repo: std::sync::Arc<crate::repository::Repository>,
+        lease: &str,
+    ) {
+        let mut session = test_scope("/unused".into()).session.clone();
+        session.repository = Some(repo);
+        let scope = GrainScope::new(session).unwrap();
+        scope.native_grain.replace(Some(("grain".into(), true)));
+        scope.active.replace(Some(lease.to_owned()));
+        let mut close = Box::pin(scope.close(lease));
+        assert!(futures::poll!(&mut close).is_pending());
+        assert!(*scope.ended.borrow());
+        drop(close);
     }
 
     #[tokio::test]
