@@ -341,3 +341,159 @@ async fn notification_rows_and_count_survive_deletion_at_the_same_snapshot() {
         (vec![], 0)
     );
 }
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn addressed_notifications_leave_other_accounts_idle() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    let db = &repo.db;
+    let token = "b".repeat(64);
+    let now = DateTime::now();
+    let recipient_token = "c".repeat(64);
+    for (cookie, account) in [(&token, "idle"), (&recipient_token, "recipient")] {
+        db.collection::<Document>("rustShellLinkedSessions")
+            .insert_one(doc! {
+                "_id":hash(cookie),"accountId":account,"loginHash":"login",
+                "expires":now.timestamp_millis()+600_000
+            })
+            .await
+            .unwrap();
+        db.collection::<Document>("users")
+            .insert_one(doc! {
+                "_id":account,"profile":{"name":"Idle"},"loginCredentials":[],
+                "services":{"resume":{"loginTokens":[{"hashedToken":"login","when":now}]}}
+            })
+            .await
+            .unwrap();
+    }
+    let mut tls = repo.tls_changes.subscribe();
+    let settings = db.collection::<Document>("settings");
+    let barrier = async |tls: &mut watch::Receiver<Observation>| {
+        tls.wait_for(|s| s.ready).await.unwrap();
+        settings
+            .update_one(doc! {"_id":"tlsKeys"}, doc! {"$inc":{"barrier":1}})
+            .upsert(true)
+            .await
+            .unwrap();
+        tls.changed().await.unwrap();
+    };
+    timeout(Duration::from_secs(10), async {
+        barrier(&mut tls).await;
+        let mut root = repo.shell_watch();
+        let mut page = repo.notification_list_watch();
+        let initial = root
+            .snapshot(&repo, &token, None, Pages::default(), None)
+            .await
+            .unwrap();
+        page.notifications(&repo, &token, 0).await.unwrap();
+        let mut addressed = repo.account_notices.subscribe("recipient");
+        db.run_command(doc! {"profile":2, "filter":{"$or":[
+            {"command.find":{"$in":["users","rustShellLinkedSessions"]}},
+            {"command.aggregate":{"$in":["grains","userActions","notifications"]}}
+        ]}})
+        .await
+        .unwrap();
+        let notes = db.collection::<Document>("notifications");
+        notes
+            .insert_one(doc! {"_id":"n","userId":"recipient","isUnread":true})
+            .await
+            .unwrap();
+        addressed.changes.changed().await.unwrap();
+        repo.mark_notification_read(&recipient_token, "n")
+            .await
+            .unwrap();
+        addressed.changes.changed().await.unwrap();
+        barrier(&mut tls).await;
+        let (root_wait, page_wait) = tokio::join!(
+            timeout(
+                Duration::from_millis(150),
+                root.snapshot(
+                    &repo,
+                    &token,
+                    Some(&initial.version),
+                    Pages::default(),
+                    None
+                )
+            ),
+            timeout(
+                Duration::from_millis(150),
+                page.notifications(&repo, &token, 0)
+            )
+        );
+        assert!(root_wait.is_err() && page_wait.is_err());
+        let profile = db.collection::<Document>("system.profile");
+        assert_eq!(
+            profile
+                .count_documents(doc! {"command.aggregate":{
+                "$in":["grains","userActions","notifications"]}})
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            profile
+                .count_documents(doc! {"command.find":"rustShellLinkedSessions"})
+                .await
+                .unwrap(),
+            0
+        );
+        // begin_write reads the recipient's user record once. Neither idle
+        // projection should authorize or rebuild in response to the transaction.
+        assert_eq!(
+            profile
+                .count_documents(doc! {"command.find":"users"})
+                .await
+                .unwrap(),
+            1
+        );
+        let mut former_owner = repo.notification_list_watch();
+        assert_eq!(
+            former_owner
+                .notifications(&repo, &recipient_token, 0)
+                .await
+                .unwrap()
+                .1,
+            1
+        );
+        // A transfer must wake the old and new recipients. A delete without
+        // any recipient in its event also wakes every affected projection.
+        notes
+            .update_one(doc! {"_id":"n"}, doc! {"$set":{"userId":"idle"}})
+            .await
+            .unwrap();
+        let moved = root
+            .snapshot(
+                &repo,
+                &token,
+                Some(&initial.version),
+                Pages::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            former_owner
+                .notifications(&repo, &recipient_token, 0)
+                .await
+                .unwrap(),
+            (vec![], 0)
+        );
+        assert_eq!(moved.total, 1);
+        assert!(!moved.has_unread);
+        assert_eq!(page.notifications(&repo, &token, 0).await.unwrap().1, 1);
+        repo.dismiss_notification(&token, "n").await.unwrap();
+        assert_eq!(
+            page.notifications(&repo, &token, 0).await.unwrap(),
+            (vec![], 0)
+        );
+        db.collection::<Document>("users").update_one(doc! {"_id":"idle"},
+            doc! {"$inc":{"rustShellWriteRevision":1},"$set":{"services.resume.loginTokens":[]}}
+        ).await.unwrap();
+        assert_eq!(
+            page.notifications(&repo, &token, 0).await.unwrap_err(),
+            Error::Unauthorized
+        );
+    })
+    .await
+    .unwrap();
+}

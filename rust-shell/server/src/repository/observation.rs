@@ -36,6 +36,9 @@ fn shell_collection(collection: Option<&str>) -> bool {
     )
 }
 
+mod notifications;
+pub(super) use notifications::{AccountNotices, NoticeSubscription};
+
 type Dependencies = std::collections::HashMap<&'static str, std::collections::HashSet<String>>;
 tokio::task_local! { static NETWORK_READS: std::cell::RefCell<Dependencies>; }
 
@@ -229,6 +232,18 @@ impl Repository {
     }
 
     pub(super) async fn observe(owner: std::sync::Weak<Self>, db: mongodb::Database) {
+        let updates = notifications::PendingUpdates::default();
+        tokio::select! {
+            _ = updates.resolve(&owner, &db) => {},
+            _ = Self::observe_stream(&owner, &db, &updates) => {},
+        }
+    }
+
+    async fn observe_stream(
+        owner: &std::sync::Weak<Self>,
+        db: &mongodb::Database,
+        updates: &notifications::PendingUpdates,
+    ) {
         loop {
             let outcome = async {
                 let mut stream = db.watch().await.map_err(storage_error("observe.open"))?;
@@ -243,6 +258,25 @@ impl Repository {
                     .map_err(storage_error("observe.next"))?
                 {
                     let collection = event.ns.as_ref().and_then(|ns| ns.coll.as_deref());
+                    // begin_write and finish touch these counters to serialize
+                    // authorization. Neither counter changes projected data or authority.
+                    let bookkeeping = match collection {
+                        Some("users") => Some("rustShellWriteRevision"),
+                        Some("rustShellLinkedSessions") => Some("writeRevision"),
+                        _ => None,
+                    };
+                    if event.operation_type == OperationType::Update
+                        && bookkeeping.is_some_and(|field| {
+                            event.update_description.as_ref().is_some_and(|u| {
+                                u.updated_fields.len() == 1
+                                    && u.updated_fields.contains_key(field)
+                                    && u.removed_fields.is_empty()
+                                    && u.truncated_arrays.as_ref().is_none_or(Vec::is_empty)
+                            })
+                        })
+                    {
+                        continue;
+                    }
                     let Some(repo) = owner.upgrade() else {
                         return Ok(());
                     };
@@ -320,7 +354,9 @@ impl Repository {
                             );
                         }
                     }
-                    if shell_collection(collection) {
+                    let scoped = collection == Some("notifications")
+                        && repo.account_notices.route(&event, updates);
+                    if !scoped && shell_collection(collection) {
                         repo.changes.send_modify(|_| {});
                         // Both lists use account authority, grain titles and shared token metadata.
                         if matches!(

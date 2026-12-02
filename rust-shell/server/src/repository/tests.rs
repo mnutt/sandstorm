@@ -4762,7 +4762,7 @@ async fn exercise_invalidation(repo: &Repository) {
         .unwrap();
     repo.db
         .collection::<Document>("notifications")
-        .insert_one(doc! {"_id":"invalidation-probe","userId":"other-account"})
+        .insert_one(doc! {"_id":"invalidation-probe"})
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), shell.changed())
@@ -6462,6 +6462,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         static_prefix: repo.static_prefix.clone(),
         wildcard: repo.wildcard.clone(),
         observation_owner: repo.observation_owner.clone(),
+        account_notices: repo.account_notices.clone(),
         network_watches: repo.network_watches.clone(),
         grain_session_changes: repo.grain_session_changes.clone(),
         grain_list_changes: repo.grain_list_changes.clone(),
