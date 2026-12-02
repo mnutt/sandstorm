@@ -1,7 +1,7 @@
 //! Shared-link inspection is read-only. Opening a session independently checks
 //! the webkey and proves its permissions in the gateway.
 mod permissions;
-pub(super) use permissions::{granted_bits, Principal};
+pub(super) use permissions::{granted_bits, role_id, Principal};
 
 use super::{
     account_settings::credential_ids,
@@ -10,7 +10,10 @@ use super::{
     storage_error, token_hash, Error, Repository,
 };
 use mongodb::bson::{doc, Bson, DateTime, Document};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Debug, PartialEq)]
 pub enum SharedRenewal {
@@ -96,6 +99,25 @@ pub(super) fn link_hash(webkey: &str) -> Result<String, Error> {
         return Err(Error::SharedLinkUnavailable);
     }
     Ok(token_hash(webkey))
+}
+
+// A graph evaluation owns these rows for exactly one Mongo snapshot. A missing
+// document is also stable in that snapshot. Database errors are never cached.
+type CachedRows = HashMap<String, Option<Arc<Document>>>;
+
+async fn snapshot_row(
+    cache: Option<&mut CachedRows>,
+    id: &str,
+    load: impl std::future::Future<Output = Result<Option<Document>, Error>>,
+) -> Result<Option<Arc<Document>>, Error> {
+    if let Some(row) = cache.as_deref().and_then(|rows| rows.get(id)) {
+        return Ok(row.clone());
+    }
+    let row = load.await?.map(Arc::new);
+    if let Some(rows) = cache {
+        rows.insert(id.to_owned(), row.clone());
+    }
+    Ok(row)
 }
 
 #[derive(Default)]
@@ -194,6 +216,16 @@ impl Repository {
         snapshot: &mut mongodb::ClientSession,
         id: &str,
     ) -> Result<Document, Error> {
+        self.sharing_token_row(snapshot, id)
+            .await?
+            .ok_or(Error::SharedLinkUnavailable)
+    }
+
+    async fn sharing_token_row(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        id: &str,
+    ) -> Result<Option<Document>, Error> {
         super::observation::network_read("apiTokens", id);
         self.db
             .collection::<Document>("apiTokens")
@@ -201,8 +233,7 @@ impl Repository {
             .projection(Self::sharing_token_fields())
             .session(snapshot)
             .await
-            .map_err(storage_error("shared_links.token"))?
-            .ok_or(Error::SharedLinkUnavailable)
+            .map_err(storage_error("shared_links.token"))
     }
 
     async fn check_link_admins(
@@ -233,6 +264,7 @@ impl Repository {
         &self,
         snapshot: &mut mongodb::ClientSession,
         dependencies: Vec<String>,
+        mut cache: Option<&mut CachedRows>,
         requirements: &mut LinkRequirements,
     ) -> Result<bool, Error> {
         enum Step {
@@ -260,10 +292,16 @@ impl Repository {
             super::observation::network_read("apiTokens", &id);
             // Validity applies to every capability type. Read only the fields
             // that can revoke it, without loading its payload or owner.
-            let token = self.db.collection::<Document>("apiTokens")
-                .find_one(doc! {"_id":&id,"revoked":{"$ne":true},"suspended":{"$ne":true},"trashed":{"$exists":false}})
-                .projection(doc! {"parentToken":1,"requirements":1,"expires":1,"expiresIfUnused":1})
-                .session(&mut *snapshot).await.map_err(storage_error("shared_links.validity"))?
+            let load = async {
+                self.db.collection::<Document>("apiTokens")
+                    .find_one(doc! {"_id":&id,"revoked":{"$ne":true},"suspended":{"$ne":true},"trashed":{"$exists":false}})
+                    .projection(doc! {"parentToken":1,"requirements":1,"expires":1,"expiresIfUnused":1})
+                    .session(&mut *snapshot)
+                    .await
+                    .map_err(storage_error("shared_links.validity"))
+            };
+            let token = snapshot_row(cache.as_deref_mut(), &id, load)
+                .await?
                 .ok_or(Error::SharedLinkUnavailable)?;
             check_token_expiration(&token)?;
             let Some(children) = requirements.token_dependencies(&token) else {
@@ -303,7 +341,7 @@ impl Repository {
             deps.push(parent.as_str().ok_or(Error::GrainUnavailable)?.to_owned());
         }
         if !self
-            .check_token_dependencies(tx, deps, &mut requirements)
+            .check_token_dependencies(tx, deps, None, &mut requirements)
             .await?
         {
             return Err(Error::GrainUnavailable);
@@ -339,7 +377,19 @@ impl Repository {
         &self,
         snapshot: &mut mongodb::ClientSession,
         hash: &str,
-        mut token: Document,
+        token: Document,
+        accept: impl FnMut(&Document) -> Result<bool, Error>,
+    ) -> Result<Option<(String, String)>, Error> {
+        self.read_cached_link_chain(snapshot, hash, Arc::new(token), None, accept)
+            .await
+    }
+
+    async fn read_cached_link_chain(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        hash: &str,
+        mut token: Arc<Document>,
+        mut cache: Option<&mut CachedRows>,
         mut accept: impl FnMut(&Document) -> Result<bool, Error>,
     ) -> Result<Option<(String, String)>, Error> {
         let mut seen = HashSet::new();
@@ -377,7 +427,13 @@ impl Repository {
                 Some(Bson::String(parent)) if !parent.is_empty() => id = parent.clone(),
                 _ => return Ok(None),
             }
-            token = self.sharing_token(snapshot, &id).await?;
+            token = snapshot_row(
+                cache.as_deref_mut(),
+                &id,
+                self.sharing_token_row(snapshot, &id),
+            )
+            .await?
+            .ok_or(Error::SharedLinkUnavailable)?;
         }
     }
 
@@ -446,7 +502,7 @@ impl Repository {
             return Ok(None);
         }
         if !self
-            .check_token_dependencies(snapshot, dependencies, &mut requirements)
+            .check_token_dependencies(snapshot, dependencies, None, &mut requirements)
             .await?
         {
             return Ok(None);
@@ -494,7 +550,7 @@ impl Repository {
             }
         }
         self.check_link_admins(tx, requirements.admins).await?;
-        Ok(Some(until))
+        Ok((until > DateTime::now().timestamp_millis()).then_some(until))
     }
 
     pub(super) async fn authorize_object_webkey(
@@ -600,7 +656,7 @@ impl Repository {
             }
         }
         if !self
-            .check_token_dependencies(tx, dependencies, &mut requirements)
+            .check_token_dependencies(tx, dependencies, None, &mut requirements)
             .await?
         {
             return Err(Error::SharedLinkUnavailable);
@@ -978,7 +1034,7 @@ impl Repository {
         until: &mut i64,
     ) -> Result<Vec<bool>, Error> {
         let mut covered = HashSet::new();
-        if self
+        let complete = self
             .prove_permissions(
                 tx,
                 grain,
@@ -987,18 +1043,22 @@ impl Repository {
                 until,
                 Some(&mut covered),
             )
-            .await?
-        {
-            return Ok(vec![true; width]);
-        }
+            .await?;
         // A valid path may grant basic access without granting any named bits.
-        if covered.is_empty()
+        if !complete
+            && covered.is_empty()
             && (width == 0
                 || !self
                     .prove_permissions(tx, grain, principal, HashSet::new(), until, None)
                     .await?)
         {
             return Err(Error::GrainUnavailable);
+        }
+        if *until <= DateTime::now().timestamp_millis() {
+            return Err(Error::GrainUnavailable);
+        }
+        if complete {
+            return Ok(vec![true; width]);
         }
         Ok((0..width).map(|bit| covered.contains(&bit)).collect())
     }
