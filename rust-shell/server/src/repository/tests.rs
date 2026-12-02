@@ -7959,13 +7959,13 @@ async fn check_identity_choices(repo: &Repository, login: &str, lease: &str) {
     let (choice, card) = choices
         .services
         .into_iter()
-        .find(|(_, c)| c["title"] == "Contact")
+        .find(|(_, c)| c.title == "Contact")
         .unwrap();
-    let roles = card["roles"].as_array().unwrap();
+    let roles = &card.roles;
     assert_eq!(
         roles
             .iter()
-            .map(|r| r["key"].as_str().unwrap())
+            .map(|r| r.key.as_str())
             .collect::<Vec<_>>(),
         ["1", "all"]
     );
@@ -8838,7 +8838,7 @@ async fn check_provider_leases(
     assert!(!matches.payment_source && !matches.payment_acceptor);
     assert_eq!(matches.cards.len(), 1);
     assert_eq!(matches.cards[0].0, "owned");
-    assert_eq!(matches.cards[0].1["hostedObject"], true);
+    assert!(matches.cards[0].1.hosted_object);
     grains
         .update_many(
             selected,

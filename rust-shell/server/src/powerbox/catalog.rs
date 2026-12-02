@@ -1,7 +1,7 @@
 //! The request owns both its pagination position and the authority behind every card key.
+use super::candidate::{Candidate, Choices};
 use super::{closed, descriptor::Clause, Request};
 use crate::repository::{CandidateCursor, GrainMatches, ServiceChoice};
-use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -25,7 +25,7 @@ pub(super) struct Catalog {
     pub hosted: HashMap<String, String>,
     pub views: HashMap<String, OfferedView>,
     seen_grains: HashSet<String>,
-    page: Vec<Value>,
+    page: Vec<Candidate>,
 }
 
 impl Catalog {
@@ -33,13 +33,13 @@ impl Catalog {
         &mut self,
         matches: &mut GrainMatches,
         cursor: CandidateCursor,
-        initial: Vec<Value>,
+        initial: Vec<Candidate>,
     ) {
         self.cursor = cursor;
         self.page = initial;
         for (choice, mut card) in matches.services.drain(..) {
             let key = format!("service-{}", self.services.len());
-            card["key"] = json!(key);
+            card.key = key.clone();
             self.services.insert(key, choice);
             self.page.push(card);
         }
@@ -58,18 +58,22 @@ impl Catalog {
                     },
                 );
             }
-            if card["hostedObject"] == true {
+            if card.hosted_object {
                 self.hosted.insert(key.clone(), id);
             }
-            card["key"] = json!(key);
+            card.key = key.clone();
             self.page.push(card);
         }
     }
 
-    pub fn reply(&mut self, legacy: bool) -> Value {
+    pub fn reply(&mut self, legacy: bool) -> Choices {
         let rows = std::mem::take(&mut self.page);
-        json!({"status":"choices","candidates":rows,"legacy":legacy,
-               "hasMore":self.cursor.has_more()})
+        Choices {
+            candidates: rows,
+            legacy,
+            limited: false,
+            has_more: self.cursor.has_more(),
+        }
     }
 }
 
@@ -101,7 +105,7 @@ impl Request {
         }
     }
 
-    pub(super) async fn next_candidates(&self) -> Result<Value, crate::application_error::Error> {
+    pub(super) async fn next_candidates(&self) -> Result<Choices, crate::application_error::Error> {
         self.check_live()?;
         let _page = self.page_lock.try_lock().map_err(|_| {
             (
