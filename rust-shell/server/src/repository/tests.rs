@@ -2535,7 +2535,7 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     repo.revoke(&bob_token).await.unwrap();
 }
 
-async fn exercise_scheduled_runs(repo: &Repository) {
+async fn exercise_scheduled_runs(repo: &std::sync::Arc<Repository>) {
     let jobs = repo.db.collection::<Document>("scheduledJobs");
     let tokens = repo.db.collection::<Document>("apiTokens");
     let token = "scheduled-lease-test";
@@ -2665,7 +2665,26 @@ async fn exercise_scheduled_runs(repo: &Repository) {
         .await
         .unwrap();
     let conditions = doc! {"requirements":[]};
-    let mut watch = Box::pin(repo.object_revoked(&conditions, provider, Some(grain)));
+    let parent = "lease-object-parent";
+    tokens.insert_one(doc! {"_id":parent}).await.unwrap();
+    let inherited = doc! {"parentToken":parent, "requirements":[]};
+    let parent_watch = repo
+        .prepare_object_watch(&inherited, provider, None)
+        .await
+        .unwrap();
+    let mut watch = Box::pin(
+        repo.prepare_object_watch(&conditions, provider, Some(grain))
+            .await
+            .unwrap(),
+    );
+    tokens.delete_one(doc! {"_id":parent}).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), parent_watch)
+        .await
+        .unwrap();
+    assert!(repo
+        .prepare_object_watch(&inherited, provider, None)
+        .await
+        .is_err());
     assert!(tokio::time::timeout(Duration::from_millis(100), &mut watch)
         .await
         .is_err());
