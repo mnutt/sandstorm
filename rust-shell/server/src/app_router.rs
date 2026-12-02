@@ -29,6 +29,9 @@ pub struct Router {
 // The gateway caches this capability. Dropping the last reference also closes
 // its dedicated backend connection. Only public-file reads are forwarded.
 struct StaticPublisher {
+    repo: Arc<Repository>,
+    public_id: String,
+    launch: crate::repository::GrainStart,
     supervisor: supervisor::Client,
     _live: tokio::sync::oneshot::Sender<()>,
 }
@@ -39,9 +42,18 @@ impl supervisor::Server for StaticPublisher {
         params: supervisor::GetWwwFileHackParams,
         mut results: supervisor::GetWwwFileHackResults,
     ) -> capnp::Result<()> {
+        if !self
+            .repo
+            .publisher_current(&self.public_id, &self.launch)
+            .await
+            .map_err(public_error)?
+        {
+            return Err(capnp::Error::disconnected("Publication changed".into()));
+        }
         let params = params.get()?;
         let mut read = self.supervisor.get_www_file_hack_request();
         read.get().set_path(params.get_path()?);
+        read.get().set_metadata_only(params.get_metadata_only());
         read.get().set_stream(params.get_stream()?);
         let status = read.send().promise.await?.get()?.get_status()?;
         results.get().set_status(status);
@@ -145,11 +157,11 @@ impl gateway_router::Server for Router {
         mut results: gateway_router::GetStaticPublishingHostResults,
     ) -> capnp::Result<()> {
         let public_id = params.get()?.get_public_id()?.to_str()?;
-        let launch = self
-            .repo
-            .published_grain(public_id)
-            .await
-            .map_err(public_error)?;
+        let launch = match self.repo.published_grain(public_id).await {
+            Ok(launch) => launch,
+            Err(crate::repository::Error::GrainUnavailable) => return Ok(()),
+            Err(error) => return Err(public_error(error)),
+        };
         let connection = self.backend.connect().await.map_err(public_error)?;
         let (live, released) = tokio::sync::oneshot::channel();
         let backend = connection.bind_session(async move {
@@ -160,6 +172,9 @@ impl gateway_router::Server for Router {
         results
             .get()
             .set_supervisor(capnp_rpc::new_client(StaticPublisher {
+                repo: self.repo.clone(),
+                public_id: public_id.to_owned(),
+                launch,
                 supervisor,
                 _live: live,
             }));

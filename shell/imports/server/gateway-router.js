@@ -685,7 +685,7 @@ class GatewayRouterImpl {
           return supervisor.keepAlive().then(() => { return { supervisor }; });
         });
       } else {
-        throw new Meteor.Error(404, "No such grain for public ID: " + publicId);
+        return {};  // No supervisor for an unpublished ID.
       }
     });
   }

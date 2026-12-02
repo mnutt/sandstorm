@@ -272,7 +272,7 @@ kj::Promise<void> GatewayService::requestHelper(
           ownUrl = kj::str("/", parsedUrl.path[0], ".html");
           url = ownUrl;
         }
-        auto promise = getStaticPublished(*tpi, url, headers, response);
+        auto promise = getStaticPublished(method, *tpi, url, headers, response);
         return promise.attach(kj::mv(ownUrl));
       }
     }
@@ -471,7 +471,7 @@ kj::Promise<void> GatewayService::requestHelper(
       }
     } else if (hostId->size() == 20) {
       // Handle "public ID"
-      auto promise = getStaticPublished(*hostId, url, headers, response);
+      auto promise = getStaticPublished(method, *hostId, url, headers, response);
       return promise.attach(kj::mv(*hostId));
     } else {
       return handleForeignHostname(host, method, url, headers, requestBody, response);
@@ -817,9 +817,14 @@ kj::Promise<void> GatewayService::requestApiSession(kj::StringPtr token,
 }
 
 kj::Promise<void> GatewayService::getStaticPublished(
-    kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
+    kj::HttpMethod method, kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
     util::http::ExtraHeadersResponse& response, uint retryCount) {
-  kj::StringPtr originalPath = path;
+  if (method != kj::HttpMethod::GET && method != kj::HttpMethod::HEAD) {
+    kj::HttpHeaders allowed(tables.headerTable);
+    allowed.add("Allow", "GET, HEAD");
+    response.send(405, "Method Not Allowed", allowed, uint64_t(0));
+    return kj::READY_NOW;
+  }
 
   static uint generationCounter = 0;
 
@@ -833,7 +838,10 @@ kj::Promise<void> GatewayService::getStaticPublished(
       kj::str(publicId),
       generationCounter++,
       timer.now(),
-      req.send().getSupervisor()
+      req.send().then([](auto result) -> kj::Maybe<Supervisor::Client> {
+        if (!result.hasSupervisor()) return nullptr;
+        return result.getSupervisor();
+      }).fork()
     };
 
     kj::StringPtr key = entry.id;
@@ -845,6 +853,37 @@ kj::Promise<void> GatewayService::getStaticPublished(
     iter->second.lastUsed = timer.now();
   }
 
+  auto evict = [this, publicId, generation = iter->second.generation]() {
+    auto entry = staticPublishers.find(publicId);
+    if (entry != staticPublishers.end() && entry->second.generation == generation) {
+      staticPublishers.erase(entry);
+    }
+  };
+  return iter->second.lookup.addBranch().then(
+      [this, method, path, &response, evict](kj::Maybe<Supervisor::Client> publisher) -> kj::Promise<void> {
+    KJ_IF_MAYBE(supervisor, publisher) {
+      return readPublishedFile(method, *supervisor, path, response);
+    }
+    evict();
+    return response.sendError(404, "Not Found", tables.headerTable);
+  }, [evict](kj::Exception&& error) -> kj::Promise<void> {
+    evict();
+    return kj::mv(error);
+  }).catch_([this, method, publicId, path, &headers, &response, retryCount, evict]
+            (kj::Exception&& error) -> kj::Promise<void> {
+    if (error.getType() == kj::Exception::Type::DISCONNECTED) {
+      evict();
+      if (!response.hasStarted() && retryCount < 2) {
+        return getStaticPublished(method, publicId, path, headers, response, retryCount + 1);
+      }
+    }
+    return kj::mv(error);
+  });
+}
+
+kj::Promise<void> GatewayService::readPublishedFile(kj::HttpMethod method, Supervisor::Client& supervisor,
+    kj::StringPtr path, util::http::ExtraHeadersResponse& response) {
+  kj::StringPtr originalPath = path;
   kj::String ownPath;
 
   // Strip query.
@@ -907,16 +946,15 @@ kj::Promise<void> GatewayService::getStaticPublished(
 
   // TODO(perf): Automatically gzip text content? (Check Accept-Encoding header first.)
 
-  auto req = iter->second.supervisor.getWwwFileHackRequest();
+  auto req = supervisor.getWwwFileHackRequest();
   req.setPath(path);
+  req.setMetadataOnly(method == kj::HttpMethod::HEAD);
   auto streamAndAborter = WebSessionBridge::makeHttpResponseStream(
       200, "OK", kj::mv(responseHeaders), response);
   req.setStream(kj::mv(streamAndAborter.stream));
 
-  uint oldGeneration = iter->second.generation;
-
   return req.send()
-      .then([this,&response,path](capnp::Response<Supervisor::GetWwwFileHackResults>&& result)
+      .then([this,&response,originalPath](capnp::Response<Supervisor::GetWwwFileHackResults>&& result)
           -> kj::Promise<void> {
     switch (result.getStatus()) {
       case Supervisor::WwwFileStatus::FILE:
@@ -924,34 +962,22 @@ kj::Promise<void> GatewayService::getStaticPublished(
         return kj::READY_NOW;
       case Supervisor::WwwFileStatus::DIRECTORY: {
         kj::HttpHeaders headers(tables.headerTable);
-        auto newPath = kj::str('/', path, '/');
-        auto body = kj::str("redirect: ", newPath);
+        auto query = originalPath.findFirst('?').orDefault(originalPath.size());
+        auto encodedPath = originalPath.slice(0, query);
+        auto lastSlash = KJ_ASSERT_NONNULL(encodedPath.findLast('/'));
+        auto newPath = kj::str("./", encodedPath.slice(lastSlash + 1, encodedPath.size()), '/', originalPath.slice(query));
         headers.set(kj::HttpHeaderId::CONTENT_TYPE, "text/plain; charset=UTF-8");
         headers.set(kj::HttpHeaderId::LOCATION, kj::mv(newPath));
         headers.set(tables.hCacheControl, "public, max-age=30");
-        auto stream = response.send(303, "See Other", headers, uint64_t(0));
-        auto promise = stream->write(body.begin(), body.size());
-        return promise.attach(kj::mv(body));
+        response.send(303, "See Other", headers, uint64_t(0));
+        return kj::READY_NOW;
       }
       case Supervisor::WwwFileStatus::NOT_FOUND:
         return response.sendError(404, "Not Found", tables.headerTable);
     }
 
     KJ_UNREACHABLE;
-  }).attach(kj::mv(ownPath), kj::mv(streamAndAborter.aborter))
-      .catch_([this,publicId,originalPath,&headers,&response,retryCount,oldGeneration]
-              (kj::Exception&& e) -> kj::Promise<void> {
-    if (e.getType() == kj::Exception::Type::DISCONNECTED) {
-      auto iter = staticPublishers.find(publicId);
-      if (iter != staticPublishers.end() && iter->second.generation == oldGeneration) {
-        staticPublishers.erase(iter);
-      }
-      if (!response.hasStarted() && retryCount < 2) {
-        return getStaticPublished(publicId, originalPath, headers, response, retryCount + 1);
-      }
-    }
-    return kj::mv(e);
-  });
+  }).attach(kj::mv(ownPath), kj::mv(streamAndAborter.aborter));
 }
 
 kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
@@ -977,7 +1003,7 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
       case GatewayRouter::ForeignHostnameInfo::STATIC_PUBLISHING: {
         // A background refresh may replace entry while the file is streaming.
         auto publicId = kj::str(entry.info.getStaticPublishing());
-        auto published = getStaticPublished(publicId, url, headers, response);
+        auto published = getStaticPublished(method, publicId, url, headers, response);
         return published.attach(kj::mv(publicId));
       }
 

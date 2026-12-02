@@ -14,6 +14,7 @@ import {createSocket} from 'node:dgram';
 import {gzipSync, inflateRawSync, deflateRawSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {createServer as httpsServer} from 'node:https';
+import {checkPublishedFiles} from './published-files.mjs';
 import {collectionsClick} from './collections-click.mjs';
 import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
@@ -2206,6 +2207,9 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     assert.equal(published.status(), 200);
     assert.match(await published.text(), /Success/);
     assert.equal((await page.request.get(publicUrls[0] + '/missing-public-file')).status(), 404);
+    await checkPublishedFiles(page.request, publicUrls[0], join(directory,'var/sandstorm/grains',grainId,'sandbox/www'),
+      () => mongo(directory, `db.grains.updateOne({_id:${grain},publicId:${JSON.stringify(publicId)}},{$unset:{publicId:1}})`),
+      () => mongo(directory, `db.grains.updateOne({_id:${grain},publicId:{$exists:false}},{$set:{publicId:${JSON.stringify(publicId)}}})`));
     const unregistered = await page.request.get(mainOrigin, {
       headers: {Host:'unregistered.invalid'}, timeout:10000,
     });

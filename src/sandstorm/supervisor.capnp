@@ -86,11 +86,12 @@ interface Supervisor {
     notFound @2;
   }
 
-  getWwwFileHack @9 (path :Text, stream :Util.ByteStream) -> (status :WwwFileStatus);
+  getWwwFileHack @9 (path :Text, stream :Util.ByteStream, metadataOnly :Bool) -> (status :WwwFileStatus);
   # Reads a file from under the grain's "/var/www" directory. If the path refers to a regular
   # file, the contents are written to `stream`, and `status` is returned as `file`. If the path
   # refers to a directory or is not found, then `stream` is NOT called at all and the method
-  # returns the corresponding status.
+  # returns the corresponding status. For metadataOnly, a regular file reports its size to
+  # the stream and calls done without reading the file.
   #
   # Note that if a Supervisor capability is obtained and used only for `getWwwFileHack()` -- i.e.
   # `getMainView()` and `restore()` are not called -- then the supervisor will not actually start

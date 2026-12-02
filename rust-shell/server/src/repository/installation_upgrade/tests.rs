@@ -233,6 +233,39 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
         .unwrap();
         assert_eq!(launch.package, "dev");
         assert_eq!(launch.generation, 1);
+        assert!(repo.publisher_current("example", &launch).await.unwrap());
+        let grains = repo.db.collection::<Document>("grains");
+        for change in [
+            doc! {"publicId":"replacement"},
+            doc! {"trashed":true},
+            doc! {"suspended":true},
+            doc! {"suspended":"invalid"},
+            doc! {"rustPendingUpgrade":true},
+            doc! {"rustUpgradeGeneration":2},
+        ] {
+            grains
+                .update_one(doc! {"_id":"upgrade"}, doc! {"$set":&change})
+                .await
+                .unwrap();
+            assert!(!repo.publisher_current("example", &launch).await.unwrap());
+            if change.contains_key("suspended") {
+                assert!(matches!(
+                    repo.published_grain("example").await,
+                    Err(Error::GrainUnavailable)
+                ));
+            }
+            grains
+                .update_one(doc! {"_id":"upgrade"}, doc! {"$unset":change})
+                .await
+                .unwrap();
+            grains
+                .update_one(
+                    doc! {"_id":"upgrade"},
+                    doc! {"$set":{"publicId":"example","rustUpgradeGeneration":1}},
+                )
+                .await
+                .unwrap();
+        }
         // Deliver the delayed lookup after a replacement supervisor can launch.
         delayed
             .send(capnp_rpc::new_client(Target(stops)))

@@ -193,7 +193,7 @@ interface GatewayRouter {
 
   getStaticPublishingHost @3 (publicId :Text) -> (supervisor :Supervisor);
   # Maps a grain's "public ID" to a grain supervisor, whose getWwwFileHack() method will be used
-  # to host static files.
+  # to host static files. A null supervisor indicates that no publication is available.
 
   routeForeignHostname @4 (hostname :Text) -> (info :ForeignHostnameInfo);
   # Called when the gateway receives a request for a hostname that doesn't match any of the
