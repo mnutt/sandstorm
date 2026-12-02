@@ -253,7 +253,11 @@ export function rustPowerbox(db) {
           if (request.closed) wake();
           const received = await result;
           if (request.closed) fail("Connection request ended.");
-          if (received) request.result = received;
+          if (received) {
+            await keepRustGrainSession(db, request.provider);
+            if (request.closed) fail("Connection request ended.");
+            request.result = received;
+          }
         } finally {
           clearTimeout(timer);
           request.wake = null;
@@ -264,7 +268,11 @@ export function rustPowerbox(db) {
     },
     async acknowledge(request, input) {
       if (!request.provider || !request.result || request.result.token !== input.deliveredToken) fail("Unknown delivery.");
-      request.delivered = true;
+      if (!request.delivered) {
+        await keepRustGrainSession(db, request.provider);
+        if (request.closed) fail("Connection request ended.");
+        request.delivered = true;
+      }
       return {};
     },
     async close(request) {
