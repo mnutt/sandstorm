@@ -112,8 +112,7 @@ impl Repository {
                 .session(&mut *transaction).await.map_err(storage_error("grain_management.trash_grain"))?;
             let sessions = if owned.is_some() { doc! {"grainId":id} }
                 else { doc! {"grainId":id,"userId":&account.account_id,"rustShellSession":true} };
-            self.db.collection::<Document>("sessions").delete_many(sessions)
-                .session(&mut *transaction).await.map_err(storage_error("grain_management.trash_grain"))?;
+            self.delete_views(transaction, sessions).await?;
 
             Ok(owned.map(|_| account.account_id.clone()))
         }.await;
