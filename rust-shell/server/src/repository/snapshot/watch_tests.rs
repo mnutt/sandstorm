@@ -197,6 +197,14 @@ async fn scoped_list_watches_only_read_their_projection() {
     .unwrap()
     .unwrap();
     assert_eq!(renamed.grains[0].title, "new needle");
+    // Consume the rename and deletion wakes on both page cursors before
+    // isolating the linked-session update and expiry below.
+    let (grain_page, notice_page) = tokio::join!(
+        grains.grains(&repo, &token, 0, &query),
+        notices.notifications(&repo, &token, 0),
+    );
+    assert_eq!(grain_page.unwrap().0[0].title, "new needle");
+    assert_eq!(notice_page.unwrap().1, 1);
 
     // A linked-session change wakes both projections. Expiry must then
     // terminate the idle streams even without a database event at expiry.
