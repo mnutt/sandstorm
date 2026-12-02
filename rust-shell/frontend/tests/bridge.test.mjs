@@ -495,7 +495,7 @@ test('revocation after a completed write hides its result without claiming rejec
     const commit=async (...args)=>{await args.at(-1)();++writes;authorized=false;return {};};
     const bridge=createRustShellBridge({
       authorize:async()=>authorized?{name:'Alice',expires:Date.now()+60000}:null,
-      createGrain:commit,updateProfile:commit,accountSettings:commit,install:commit,
+      createGrain:commit,updateProfile:(_account, _profile, beforeWrite) => commit(beforeWrite),accountSettings:commit,install:commit,
       notification:commit,uploadPicture:commit,getProfile:async()=>({name:'Alice',handle:'alice',pronoun:'neutral'}),
     });
     const state='b'.repeat(64), code=await bridge.issue('alice','hash',state);
