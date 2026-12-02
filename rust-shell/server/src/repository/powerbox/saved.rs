@@ -22,6 +22,37 @@ enum RestoreOwner<'a> {
     Scheduler(&'a str),
 }
 
+async fn before_object_expiry(
+    until: i64,
+    recheck: impl std::future::Future<Output = Result<i64, Error>>,
+) -> Result<i64, Error> {
+    if until == i64::MAX {
+        return recheck.await;
+    }
+    let remaining = until.saturating_sub(DateTime::now().timestamp_millis());
+    if remaining <= 0 {
+        return Err(Error::GrainUnavailable);
+    }
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => Err(Error::GrainUnavailable),
+        result = recheck => result,
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pending_object_recheck_expires_at_previous_deadline() {
+    let until = DateTime::now().timestamp_millis() + 25;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        before_object_expiry(until, std::future::pending()),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(Error::GrainUnavailable)));
+}
+
 impl Repository {
     pub(super) async fn object_provider(
         &self,
@@ -197,41 +228,74 @@ impl Repository {
         Ok(secret)
     }
 
-    pub(crate) async fn object_revoked(
+    async fn object_deadline(
         &self,
         template: &Document,
         provider: &str,
         scheduler: Option<&str>,
-    ) {
+    ) -> Result<i64, Error> {
+        let mut tx = self.gateway_snapshot().await?;
+        self.active_callback_grain(&mut tx, provider).await?;
+        if let Some(id) = scheduler.filter(|id| *id != provider) {
+            self.active_callback_grain(&mut tx, id).await?;
+        }
+        self.grant_deadline(&mut tx, template).await
+    }
+
+    pub(crate) async fn prepare_object_watch(
+        self: &std::sync::Arc<Self>,
+        template: &Document,
+        provider: &str,
+        scheduler: Option<&str>,
+    ) -> Result<impl std::future::Future<Output = ()> + 'static + use<>, Error> {
         let watch = self.network_watch(None);
         let mut changes = watch.changes.subscribe();
         let epoch = changes.borrow().epoch;
-        loop {
-            let state = *changes.borrow_and_update();
-            if !state.ready || state.epoch != epoch {
-                return;
+        let mut until = watch
+            .stable_read(&mut changes, epoch, || {
+                self.object_deadline(template, provider, scheduler)
+            })
+            .await?;
+        if until <= DateTime::now().timestamp_millis() {
+            return Err(Error::GrainUnavailable);
+        }
+
+        let repo = self.clone();
+        let template = template.clone();
+        let provider = provider.to_owned();
+        let scheduler = scheduler.map(str::to_owned);
+        Ok(async move {
+            loop {
+                let recheck = async {
+                    changes
+                        .changed()
+                        .await
+                        .map_err(|_| Error::GrainUnavailable)?;
+                    watch
+                        .stable_read(&mut changes, epoch, || {
+                            repo.object_deadline(&template, &provider, scheduler.as_deref())
+                        })
+                        .await
+                };
+                match before_object_expiry(until, recheck).await {
+                    Ok(next) => until = next,
+                    Err(_) => return,
+                }
             }
-            let proof = async {
-                let mut tx = self.gateway_snapshot().await?;
-                self.active_callback_grain(&mut tx, provider).await?;
-                if let Some(id) = scheduler.filter(|id| *id != provider) {
-                    self.active_callback_grain(&mut tx, id).await?;
-                }
-                self.grant_deadline(&mut tx, template).await
-            };
-            let Ok(until) = watch.track(proof).await else {
-                return;
-            };
-            let expiry = async {
-                if until == i64::MAX {
-                    std::future::pending::<()>().await;
-                }
-                let remaining = until
-                    .saturating_sub(DateTime::now().timestamp_millis())
-                    .max(0);
-                tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)).await;
-            };
-            tokio::select! { _ = expiry => return, changed = changes.changed() => if changed.is_err() { return; } }
+        })
+    }
+
+    pub(crate) async fn object_revoked(
+        self: &std::sync::Arc<Self>,
+        template: &Document,
+        provider: &str,
+        scheduler: Option<&str>,
+    ) {
+        if let Ok(watch) = self
+            .prepare_object_watch(template, provider, scheduler)
+            .await
+        {
+            watch.await;
         }
     }
 
