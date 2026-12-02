@@ -1,4 +1,4 @@
-import { RPC_BYTES } from "./http-limits.mjs";
+import { BoundedBody, RPC_BYTES } from "./http-limits.mjs";
 import { finished } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import Capnp from "/imports/server/capnp";
@@ -32,35 +32,23 @@ function metadata(headers) {
 async function readBody(resp, limit, html) {
   const declared = resp.headers["content-length"];
   if (declared !== undefined && Number(declared) > limit) throw tooLarge();
-  let buffer = Buffer.alloc(0), length = 0;
-  let text = "", textBytes = 0;
-  const decoder = html && new StringDecoder("utf8");
-  const appendText = part => {
-    textBytes += Buffer.byteLength(part);
-    if (textBytes > limit) throw tooLarge();
-    text += part;
-  };
-  for await (const chunk of resp) {
-    const end = length + chunk.length;
-    if (end > limit) throw tooLarge();
-    if (decoder) {
-      appendText(decoder.write(chunk));
-    } else {
-      if (end > buffer.length) {
-        const next = Buffer.allocUnsafe(Math.min(limit, Math.max(end, 4096, buffer.length * 2)));
-        buffer.copy(next, 0, 0, length);
-        buffer = next;
-      }
-      chunk.copy(buffer, length);
+  const bytes = new BoundedBody(limit, tooLarge);
+  if (html) {
+    const decoder = new StringDecoder("utf8");
+    let rawLength = 0;
+    for await (const chunk of resp) {
+      rawLength += chunk.length;
+      if (rawLength > limit) throw tooLarge();
+      bytes.append(decoder.write(chunk));
     }
-    length = end;
+    bytes.append(decoder.end());
+  } else {
+    for await (const chunk of resp) bytes.append(chunk);
   }
+
   if (resp.aborted || resp.complete === false) throw new Error("Incomplete HTTP response.");
-  if (decoder) {
-    appendText(decoder.end());
-    return text;
-  }
-  return buffer.subarray(0, length);
+  const content = bytes.content();
+  return html ? content.toString("utf8") : content;
 }
 
 export async function readHttpResponse(resp, ignoreBody) {
