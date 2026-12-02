@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { publishOwnedGrain } from "./grain-publication";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 import { pick } from "/imports/shared/collection-utils";
@@ -203,23 +204,30 @@ export const restoreGrainBackup = async (tokenId, user, transferInfo) => {
                               ", Old version: " + appVersion);
     }
 
-    await globalDb.collections.grains.insertAsync({
-      _id: grainId,
-      packageId: packageId,
-      appId: grainInfo.appId,
-      appVersion: appVersion,
-      userId: user._id,
-      // For older backups that don't have the owner's identity ID, use the owner's identicon
-      // ID which is based on old-style global identity IDs.
-      identityId: grainInfo.ownerIdentityId ||
-          (user.profile || {}).identicon ||
-          SandstormDb.generateIdentityId(),
-      title: grainInfo.title,
-      private: true,
-      size: transferInfo ? transferInfo.size : 0,
-      lastUsed: transferInfo ? (transferInfo.lastUsed && new Date(transferInfo.lastUsed)) : new Date(),
-      oldUsers: grainInfo.users || [],
-    });
+    try {
+      await publishOwnedGrain({
+        _id: grainId,
+        packageId: packageId,
+        appId: grainInfo.appId,
+        appVersion: appVersion,
+        userId: user._id,
+        // For older backups that don't have the owner's identity ID, use the owner's identicon
+        // ID which is based on old-style global identity IDs.
+        identityId: grainInfo.ownerIdentityId ||
+            (user.profile || {}).identicon ||
+            SandstormDb.generateIdentityId(),
+        title: grainInfo.title,
+        private: true,
+        size: transferInfo ? transferInfo.size : 0,
+        lastUsed: transferInfo ? (transferInfo.lastUsed && new Date(transferInfo.lastUsed)) : new Date(),
+        oldUsers: grainInfo.users || [],
+      });
+    } catch (error) {
+      // A missing owner definitively prevented publication. A transport error
+      // can mean the commit succeeded, so retain the restored data in that case.
+      if (error.error === "grain-owner-unavailable") await globalThis.globalBackend.deleteGrain(grainId, user._id);
+      throw error;
+    }
   } finally {
     await cleanupToken(tokenId);
   }

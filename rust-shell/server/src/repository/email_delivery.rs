@@ -12,7 +12,57 @@ use mongodb::{
     options::ReturnDocument,
 };
 
+// Old shells recognize only "sha-256". A distinct format makes older
+// consumers fail closed even when sharing the same pending-code allowance.
+pub(super) const CODE_FORMAT: &str = "sha-256-scoped-v1";
+
+#[derive(Clone, Copy)]
+pub(super) enum EmailPurpose<'a> {
+    Login,
+    Link { account: &'a str, allow_login: bool },
+    Powerbox { account: &'a str, session: &'a str },
+}
+
+impl EmailPurpose<'_> {
+    fn binding(&self) -> Document {
+        match self {
+            Self::Login => doc! {"kind":"login"},
+            Self::Link {
+                account,
+                allow_login,
+            } => doc! {"kind":"link","account":*account,"allowLogin":*allow_login},
+            Self::Powerbox { account, session } => {
+                doc! {"kind":"powerbox","account":*account,"session":*session}
+            }
+        }
+    }
+}
+
 impl Repository {
+    pub(super) async fn consume_email_code(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        email: &str,
+        code: &str,
+        purpose: EmailPurpose<'_>,
+    ) -> Result<Document, Error> {
+        if email.is_empty() || code.trim().is_empty() {
+            return Err(Error::InvalidEmailCode);
+        }
+        let selector =
+            doc! {"algorithm":CODE_FORMAT,"digest":hash(code.trim()),"purpose":purpose.binding()};
+        let mut live = selector.clone();
+        live.insert(
+            "createdAt",
+            doc! {"$gt":DateTime::from_millis(DateTime::now().timestamp_millis()-3_600_000)},
+        );
+        self.db.collection::<Document>("users").find_one_and_update(
+            doc! {"type":"credential","services.email.email":email,"services.email.tokens":{"$elemMatch":live}},
+            doc! {"$pull":{"services.email.tokens":selector}}
+        ).return_document(ReturnDocument::After).session(tx).await
+            .map_err(storage_error("email.consume_code"))?.ok_or(Error::InvalidEmailCode)
+    }
+
     pub(super) async fn mail_settings(
         &self,
         tx: &mut mongodb::ClientSession,
@@ -58,11 +108,20 @@ impl Repository {
         token: &str,
         email: &str,
         code: &str,
+        allow_login: bool,
     ) -> Result<VerificationEmail, Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = self
-            .issue_email_code(tx, email, code, Some(hash(&account.account_id)))
+            .issue_email_code(
+                tx,
+                email,
+                code,
+                EmailPurpose::Link {
+                    account: &account.account_id,
+                    allow_login,
+                },
+            )
             .await;
         write.finish(outcome).await
     }
@@ -81,7 +140,9 @@ impl Repository {
         tx.start_transaction()
             .await
             .map_err(storage_error("email.begin"))?;
-        let result = self.issue_email_code(&mut tx, email, code, None).await;
+        let result = self
+            .issue_email_code(&mut tx, email, code, EmailPurpose::Login)
+            .await;
         match result {
             Ok(value) => {
                 super::writes::commit_once_more_if_unknown(&mut tx).await?;
@@ -99,7 +160,7 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         email: &str,
         code: &str,
-        account_key: Option<String>,
+        purpose: EmailPurpose<'_>,
     ) -> Result<VerificationEmail, Error> {
         let settings = self.db.collection::<Document>("settings");
         if settings
@@ -182,14 +243,17 @@ impl Repository {
             .and_then(|v| v.as_array())
             .is_some_and(|v| v.len() > 2)
         {
-            return Err(Error::Invalid("It looks like we sent a log in email to this address not long ago. Please use the one that was already sent (check your spam folder if you can't find it), or wait a while and try again."));
+            return Err(Error::Invalid("Three codes are pending for this address. Use a code for this request or wait for a code to expire."));
         }
         let digest = hash(code);
-        users.update_one(doc!{"_id":&id},doc!{"$push":{"services.email.tokens":{"digest":&digest,"algorithm":"sha-256","createdAt":now}}})
+        users.update_one(doc!{"_id":&id},doc!{"$push":{"services.email.tokens":{"digest":&digest,"algorithm":CODE_FORMAT,"purpose":purpose.binding(),"createdAt":now}}})
         .session(&mut *tx).await.map_err(storage_error("email.issue_code"))?;
         Ok(VerificationEmail {
             credential_id: id,
-            account_key,
+            account_key: match purpose {
+                EmailPurpose::Link { account, .. } => Some(hash(account)),
+                _ => None,
+            },
             digest,
             settings: mail,
         })
@@ -198,7 +262,7 @@ impl Repository {
         &self,
         issued: &VerificationEmail,
     ) -> Result<(), Error> {
-        self.db.collection::<Document>("users").update_one(doc!{"_id":&issued.credential_id},doc!{"$pull":{"services.email.tokens":{"algorithm":"sha-256","digest":&issued.digest}}})
+        self.db.collection::<Document>("users").update_one(doc!{"_id":&issued.credential_id},doc!{"$pull":{"services.email.tokens":{"algorithm":CODE_FORMAT,"digest":&issued.digest}}})
             .await.map_err(storage_error("email.discard_failed_delivery"))?;
         Ok(())
     }
@@ -229,6 +293,71 @@ fn smtp_settings(smtp: Document, server_title: String) -> Result<MailSettings, E
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn email_code_requires_original_workflow_account_privilege_and_request() {
+        use EmailPurpose::*;
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let email = "alice@example.test";
+        let code = "sample-code";
+        let mut tx = repo.db.client().start_session().await.unwrap();
+        let cases = [
+            Login,
+            Link {
+                account: "alice",
+                allow_login: false,
+            },
+            Link {
+                account: "alice",
+                allow_login: true,
+            },
+            Link {
+                account: "bob",
+                allow_login: false,
+            },
+            Powerbox {
+                account: "alice",
+                session: "request-1",
+            },
+            Powerbox {
+                account: "alice",
+                session: "request-2",
+            },
+        ];
+        let users = repo.db.collection::<Document>("users");
+        users
+            .insert_one(
+                doc! {"_id":"credential","type":"credential","services":{"email":{"email":email}}},
+            )
+            .await
+            .unwrap();
+        for (i, issued) in cases.iter().enumerate() {
+            let record = doc! {"digest":hash(code),"algorithm":CODE_FORMAT,"purpose":issued.binding(),"createdAt":DateTime::now()};
+            users
+                .update_one(
+                    doc! {"_id":"credential"},
+                    doc! {"$set":{"services.email.tokens":[record]}},
+                )
+                .await
+                .unwrap();
+            for (j, other) in cases.iter().enumerate() {
+                if i != j {
+                    assert!(matches!(
+                        repo.consume_email_code(&mut tx, email, code, *other).await,
+                        Err(Error::InvalidEmailCode)
+                    ));
+                }
+            }
+            repo.consume_email_code(&mut tx, email, code, *issued)
+                .await
+                .unwrap();
+            assert!(matches!(
+                repo.consume_email_code(&mut tx, email, code, *issued).await,
+                Err(Error::InvalidEmailCode)
+            ));
+        }
+    }
+
     #[test]
     fn smtp_port_accepts_existing_numeric_encodings_and_rejects_malformed_settings() {
         for port in [

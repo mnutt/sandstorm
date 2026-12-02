@@ -1910,6 +1910,10 @@ servers. Delivery is never automatically retried. SMTP failures return a typed
 issued by that attempt, leaving earlier codes usable. Browser disconnects do not
 cancel an already-started delivery or its cleanup.
 
+Pending codes from before the scoped-code upgrade must be requested again.
+Each new code is valid only for its original operation. Account links also bind the
+target account and login permission. Powerbox verification binds the request.
+
 Messages link directly to the Rust account page. The email address, code, account,
 and requested login permission travel in the URL fragment, which the page clears
 on opening. The page rejects a different signed-in account and requires explicit

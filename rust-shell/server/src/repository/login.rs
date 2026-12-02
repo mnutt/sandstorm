@@ -353,17 +353,7 @@ impl Repository {
         {
             return Err(Error::Invalid("Email login is disabled."));
         }
-        if email.is_empty() || code.is_empty() {
-            return Err(Error::InvalidEmailCode);
-        }
-        let now = DateTime::now();
-        let users = self.db.collection::<Document>("users");
-        let credential = users.find_one_and_update(doc!{
-            "type":"credential", "services.email.email":email,
-            "services.email.tokens":{"$elemMatch":{"algorithm":"sha-256","digest":hash(code),"createdAt":{"$gt":DateTime::from_millis(now.timestamp_millis()-3600000)}}},
-        }, doc!{"$pull":{"services.email.tokens":{"algorithm":"sha-256","digest":hash(code)}}})
-            .return_document(ReturnDocument::After).session(&mut *tx).await.map_err(storage_error("login.consume"))?.ok_or(Error::InvalidEmailCode)?;
-        Ok(credential)
+        self.consume_email_code(tx,email,code,super::email_delivery::EmailPurpose::Login).await
     }
 
     async fn dev_login_credential(

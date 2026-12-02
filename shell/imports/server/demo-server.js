@@ -61,7 +61,7 @@ async function cleanupExpiredUsers() {
       .fetchAsync();
   for (const user of expiredUsers) {
     console.log("delete demo user: " + user._id);
-    await globalDb.deleteAccount(user._id, globalThis.globalBackend);
+    if (!await globalDb.deleteAccount(user._id, globalThis.globalBackend, { expires: { $lt: now } })) continue;
 
     // Record stats about demo accounts.
     let deleteStatsType = "demoUser";
@@ -87,7 +87,7 @@ async function cleanupExpiredUsers() {
       { fields: { _id: 1 } }).fetchAsync();
   for (const user of expiredCredentials) {
     console.log("delete demo credential: " + user._id);
-    await globalDb.deleteCredential(user._id);
+    await globalDb.deleteCredential(user._id, { expires: { $lt: now } });
   }
 }
 

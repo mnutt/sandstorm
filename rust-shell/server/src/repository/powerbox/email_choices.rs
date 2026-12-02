@@ -304,7 +304,7 @@ impl Repository {
                 tx,
                 address,
                 code,
-                Some(super::super::hash(&account.account_id)),
+                super::super::email_delivery::EmailPurpose::Powerbox {account:&account.account_id, session:chain.last().ok_or(Error::GrainUnavailable)?},
             )
             .await
         }
@@ -326,8 +326,8 @@ impl Repository {
             let outcome = async {
                 let owner = self.powerbox_request_owner(tx, login, chain, &account.account_id).await?;
                 let filter=self.select_email_filter(tx,account,query,address,code.is_some()).await?;
-                if let Some(code)=code {self.link_verified_email(tx,account,address,code,false).await?;}
                 let session = chain.last().ok_or(Error::GrainUnavailable)?;
+                if let Some(code)=code {self.link_verified_email(tx,account,address,code,super::super::email_delivery::EmailPurpose::Powerbox {account:&account.account_id,session}).await?;}
                 let tab = self.db.collection::<Document>("sessions")
                     .find_one(doc! { "_id": session })
                     .projection(doc! { "tabId": 1 })

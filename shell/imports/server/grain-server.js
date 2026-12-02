@@ -15,6 +15,7 @@
 // limitations under the License.
 
 import Crypto from "crypto";
+import { publishOwnedGrain } from "./grain-publication";
 
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
@@ -388,7 +389,7 @@ export async function createGrainForUser(userId, packageId, command, title, befo
   const manifest = pkg.manifest;
   const grainId = Random.id(22);  // 128 bits of entropy
   await beforeCreate();
-  await globalDb.collections.grains.insertAsync({
+  await publishOwnedGrain({
     _id: grainId,
     packageId: packageId,
     appId: appId,
@@ -400,7 +401,7 @@ export async function createGrainForUser(userId, packageId, command, title, befo
     size: 0,
   });
 
-  globalThis.globalBackend.startGrainInternal(packageId, grainId, userId, command, true,
+  await globalThis.globalBackend.startGrainInternal(packageId, grainId, userId, command, true,
                                    isDev, mountProc);
 
   return grainId;
