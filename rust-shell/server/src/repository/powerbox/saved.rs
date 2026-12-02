@@ -32,7 +32,7 @@ impl Repository {
             .db
             .collection::<Document>("grains")
             .find_one(doc! {"_id":source,"trashed":{"$exists":false},"suspended":{"$ne":true}})
-            .projection(doc! {"appId":1,"packageId":1,"userId":1})
+            .projection(doc! {"appId":1,"packageId":1,"userId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1})
             .session(&mut *tx)
             .await
             .map_err(storage_error("powerbox.provider_grain"))?

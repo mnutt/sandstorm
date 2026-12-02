@@ -107,6 +107,7 @@ impl Repository {
         }
         Ok(GrainCreation {
             start: GrainStart {
+                generation: 0,
                 grain: grain.into(),
                 owner: owner.into(),
                 package: package.into(),

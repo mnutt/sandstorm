@@ -143,6 +143,7 @@ mod tests {
 
     fn launch() -> GrainStart {
         GrainStart {
+            generation: 0,
             grain: "grain".into(),
             owner: "owner".into(),
             package: "package".into(),

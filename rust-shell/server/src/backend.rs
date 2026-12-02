@@ -225,6 +225,39 @@ impl Connection {
         Ok(())
     }
 
+    pub(crate) async fn pin_grain_shutdown(
+        &mut self,
+        grain: &str,
+        generation: u32,
+    ) -> Result<Option<backend::shutdown_target::Client>, Error> {
+        let mut request = self.client.pin_grain_shutdown_request();
+        request.get().set_generation(generation);
+        request.get().set_grain_id(grain);
+        let response = self
+            .run("locate upgrade supervisor", request.send().promise)
+            .await?;
+        let result = response
+            .get()
+            .map_err(rpc_error("locate upgrade supervisor"))?;
+        result
+            .has_target()
+            .then(|| result.get_target())
+            .transpose()
+            .map_err(rpc_error("locate upgrade supervisor"))
+    }
+
+    pub(crate) async fn stop_pinned_grain(
+        &mut self,
+        target: backend::shutdown_target::Client,
+    ) -> Result<(), Error> {
+        self.run(
+            "stop upgrade supervisor",
+            target.stop_request().send().promise,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn shutdown_grain(mut self, owner: &str, grain: &str) -> Result<(), Error> {
         let mut request = self.client.shutdown_grain_request();
         request.get().set_owner_id(owner);
@@ -384,6 +417,7 @@ fn write_start(
     params.set_owner_id(&launch.owner);
     params.set_grain_id(&launch.grain);
     params.set_package_id(&launch.package);
+    params.set_generation(launch.generation);
     params.set_dev_mode(launch.dev);
     params.set_mount_proc(launch.mount_proc);
     let mut cmd = params.init_command();
