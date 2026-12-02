@@ -152,8 +152,6 @@ impl Jobs {
     }
 }
 pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) {
-    let mut changes = repo.subscribe_file_changes();
-    let mut jobs = Jobs::default();
     tokio::join!(
         run_wake_releases(&repo, &backend),
         run_file_jobs(repo.clone(), backend.clone(), files),
@@ -214,6 +212,8 @@ async fn run_wake_attempts<F: Future<Output = Result<(), Error>>>(
 }
 
 async fn run_file_jobs(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) {
+    let mut changes = repo.subscribe_file_changes();
+    let mut jobs = Jobs::default();
     let mut retry = None;
     loop {
         changes.borrow_and_update();
@@ -373,22 +373,6 @@ async fn run_file_jobs(repo: Arc<Repository>, backend: Backend, files: Arc<FileJ
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test(flavor = "current_thread")]
-    async fn independent_jobs_progress_and_same_job_is_not_duplicated() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let mut jobs = Jobs::default();
-                let blocked = Job::Grain("blocked".into());
-                let (release, wait) = tokio::sync::oneshot::channel();
-                jobs.start(blocked.clone(), async move {
-                    wait.await.unwrap();
-                    Ok(())
-                });
-                jobs.start(blocked.clone(), async { panic!("duplicate job ran") });
-                jobs.start(Job::Backup("independent".into()), async { Ok(()) });
-                assert!(
-                    !tokio::time::timeout(Duration::from_secs(1), jobs.complete())
-                        .await
     #[tokio::test]
     async fn stalled_wake_attempts_release_capacity_for_later_keys() {
         let active = std::cell::Cell::new(0);
@@ -419,6 +403,22 @@ mod tests {
         assert_eq!(active.get(), 0);
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn independent_jobs_progress_and_same_job_is_not_duplicated() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut jobs = Jobs::default();
+                let blocked = Job::Grain("blocked".into());
+                let (release, wait) = tokio::sync::oneshot::channel();
+                jobs.start(blocked.clone(), async move {
+                    wait.await.unwrap();
+                    Ok(())
+                });
+                jobs.start(blocked.clone(), async { panic!("duplicate job ran") });
+                jobs.start(Job::Backup("independent".into()), async { Ok(()) });
+                assert!(
+                    !tokio::time::timeout(Duration::from_secs(1), jobs.complete())
+                        .await
                         .unwrap()
                 );
                 assert_eq!(jobs.keys.len(), 1);
