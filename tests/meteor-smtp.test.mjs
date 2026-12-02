@@ -75,12 +75,16 @@ test("concurrent lookup, retirement, removal and one-shot cleanup", async () => 
 test("implicit TLS on a custom port verifies the CA and relay hostname", async t => {
   const dir = await mkdtemp(join(tmpdir(),"smtp-relay-test-"));
   t.after(() => rm(dir, {recursive:true,force:true}));
-  const key = join(dir,"key.pem"), cert = join(dir,"cert.pem");
-  execFileSync("openssl", ["req","-newkey","rsa:2048","-nodes","-x509","-days","1",
-    "-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout",key,"-out",cert], {stdio:"ignore"});
-  const caPem = await readFile(cert,"utf8");
+  async function certificate(name, san) {
+    const key = join(dir, name + ".key"), cert = join(dir, name + ".pem");
+    execFileSync("openssl", ["req","-newkey","rsa:2048","-nodes","-x509","-days","1",
+      "-subj","/CN=" + name,"-addext","subjectAltName=" + san,"-keyout",key,"-out",cert], {stdio:"ignore"});
+    return {key:await readFile(key),cert:await readFile(cert,"utf8")};
+  }
+  const trusted = await certificate("loopback","IP:127.0.0.1");
+  const other = await certificate("other","DNS:other.example.test");
   let deliveries = 0;
-  const server = tls.createServer({key:await readFile(key),cert:caPem}, socket => {
+  const server = tls.createServer(trusted, socket => {
     socket.on("error", () => {});
     socket.write("220 localhost SMTP\r\n");
     let buffer = "", data = false;
@@ -106,11 +110,12 @@ test("implicit TLS on a custom port verifies the CA and relay hostname", async t
   await once(server,"listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
   const delivery = smtpDelivery(async () => undefined, config => nodemailer.createTransport(smtpTransportOptions(config)));
-  const config = smtpConfigFromMailUrl("smtps://localhost:" + server.address().port);
+  const config = smtpConfigFromMailUrl("smtps://127.0.0.1:" + server.address().port);
   const mail = {from:"alice@example.test",to:"bob@example.test",subject:"test",text:"fixture"};
   await assert.rejects(delivery.send(mail,config), /certificate/i);
-  await assert.rejects(delivery.send(mail,{...config,hostname:"127.0.0.1",caPem}), /alternative|altnames/i);
-  await delivery.send(mail,{...config,caPem});
+  await delivery.send(mail,{...config,caPem:trusted.cert});
+  server.setSecureContext(other);
+  await assert.rejects(delivery.send(mail,{...config,caPem:other.cert}), /alternative|altnames/i);
   assert.equal(deliveries,1);
 });
 
@@ -152,4 +157,20 @@ test("authenticated and privately trusted relays require STARTTLS before deliver
   commands.length = 0;
   await delivery.send(mail,config);
   assert.ok(commands.includes("DATA"));
+});
+
+test("pool caching starts only after the settings observer is ready", async () => {
+  const closed = [], sent = [];
+  let observed = false, relay = "first";
+  const delivery = smtpDelivery(async () => relay, config => ({
+    close: () => closed.push(config), sendMail: async () => sent.push(config),
+  }), () => observed);
+  await delivery.send({});
+  relay = "second";
+  await delivery.send({});
+  observed = true;
+  await delivery.send({});
+  await delivery.send({});
+  assert.deepEqual(sent, ["first", "second", "second", "second"]);
+  assert.deepEqual(closed, ["first", "second"]);
 });
