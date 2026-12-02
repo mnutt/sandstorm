@@ -132,7 +132,7 @@ private:
     kj::String id;
     uint generation;
     kj::TimePoint lastUsed;
-    Supervisor::Client supervisor;
+    kj::ForkedPromise<kj::Maybe<Supervisor::Client>> lookup;
 
     StaticPublisherEntry(const StaticPublisherEntry&) = delete;
     StaticPublisherEntry(StaticPublisherEntry&&) = default;
@@ -191,8 +191,11 @@ private:
       util::http::ExtraHeadersResponse& response);
 
   kj::Promise<void> getStaticPublished(
-      kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
+      kj::HttpMethod method, kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
       util::http::ExtraHeadersResponse& response, uint retryCount = 0);
+
+  kj::Promise<void> readPublishedFile(kj::HttpMethod method, Supervisor::Client& supervisor,
+      kj::StringPtr path, util::http::ExtraHeadersResponse& response);
 
   kj::Promise<void> handleForeignHostname(kj::StringPtr host,
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,

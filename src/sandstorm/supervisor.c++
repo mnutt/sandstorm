@@ -2285,17 +2285,21 @@ public:
     }
 
     auto sandboxDir = raiiOpen("sandbox", O_RDONLY);
-    KJ_IF_MAYBE(wwwDir, raiiOpenAtIfExistsContained(sandboxDir.get(), kj::Path{"www"}, O_RDONLY)) {
-      KJ_IF_MAYBE(fd, raiiOpenAtIfExistsContained(wwwDir->get(), kj::Path::parse(path), O_RDONLY)) {
+    KJ_IF_MAYBE(wwwDir, raiiOpenAtIfExistsContained(sandboxDir.get(), kj::Path{"www"}, O_RDONLY | O_NONBLOCK)) {
+      KJ_IF_MAYBE(fd, raiiOpenAtIfExistsContained(wwwDir->get(), kj::Path::parse(path), O_RDONLY | O_NONBLOCK)) {
         struct stat stats;
         KJ_SYSCALL(fstat(*fd, &stats));
 
         if (S_ISREG(stats.st_mode)) {
+          bool metadataOnly = params.getMetadataOnly();
           auto stream = params.getStream();
           context.releaseParams();
           auto req = stream.expectSizeRequest();
           req.setSize(stats.st_size);
           auto expectSizeTask = req.send();
+          if (metadataOnly) {
+            return stream.doneRequest().send().ignoreResult().attach(kj::mv(expectSizeTask));
+          }
           auto inStream = kj::heap<kj::FdInputStream>(kj::mv(*fd));
           return pump(*inStream, kj::mv(stream)).attach(kj::mv(inStream), kj::mv(expectSizeTask));
         } else if (S_ISDIR(stats.st_mode)) {
@@ -2303,7 +2307,8 @@ public:
               .setStatus(Supervisor::WwwFileStatus::DIRECTORY);
           return kj::READY_NOW;
         } else {
-          KJ_FAIL_ASSERT("not a regular file");
+          context.getResults().setStatus(Supervisor::WwwFileStatus::NOT_FOUND);
+          return kj::READY_NOW;
         }
       }
     }

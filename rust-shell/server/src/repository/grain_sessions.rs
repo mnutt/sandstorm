@@ -16,7 +16,11 @@ mod view_info;
 use view_info::ViewGeneration;
 
 fn active_grain(id: &str) -> Document {
-    doc! {"_id":id, "trashed":{"$exists":false}, "$expr":{"$or":[
+    active_grain_by("_id", id)
+}
+
+fn active_grain_by(field: &str, value: &str) -> Document {
+    doc! {field:value, "trashed":{"$exists":false}, "$expr":{"$or":[
         {"$eq":[{"$type":"$suspended"},"missing"]}, {"$eq":["$suspended",false]}
     ]}}
 }
@@ -713,15 +717,35 @@ impl Repository {
         let grain = self
             .db
             .collection::<Document>("grains")
-            .find_one(
-                doc! {"publicId":public_id,"trashed":{"$exists":false},"suspended":{"$ne":true}},
-            )
+            .find_one(active_grain_by("publicId", public_id))
             .projection(doc! {"userId":1,"appId":1,"packageId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1})
             .session(&mut tx)
             .await
             .map_err(storage_error("gateway.published_grain"))?
             .ok_or(Error::GrainUnavailable)?;
         self.grain_start(&mut tx, &grain).await
+    }
+
+    /// A cached supervisor is tied to this public ID and this incarnation of the grain.
+    pub(crate) async fn publisher_current(
+        &self,
+        public_id: &str,
+        launch: &GrainStart,
+    ) -> Result<bool, Error> {
+        let mut query = active_grain(&launch.grain);
+        query.extend(doc! {"publicId":public_id, "userId":&launch.owner, "rustPendingUpgrade":{"$exists":false}});
+        let row = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(query)
+            .projection(doc! {"rustUpgradeGeneration":1})
+            .await
+            .map_err(storage_error("gateway.publisher_current"))?;
+        let generation = row
+            .as_ref()
+            .map(super::installation_upgrade::upgrade_generation)
+            .transpose()?;
+        Ok(generation == Some(launch.generation))
     }
 
     pub(super) async fn grain_start(
