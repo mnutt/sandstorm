@@ -506,7 +506,7 @@ impl Router {
                 };
                 let info = Repository::session_view_info(value)?;
                 self.repo
-                    .cache_view_info(&launch.start.grain, &info)
+                    .cache_view_info(&launch, &info)
                     .await
                     .map_err(public_error)?;
                 (info, n)

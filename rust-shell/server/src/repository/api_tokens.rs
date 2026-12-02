@@ -99,7 +99,7 @@ impl Repository {
             .find_one(
                 doc! {"_id":&grant.grain_id,"trashed":{"$exists":false},"suspended":{"$ne":true}},
             )
-            .projection(doc! {"userId":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
+            .projection(doc! {"userId":1,"appId":1,"packageId":1,"packageSalt":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
             .session(tx)
             .await
             .map_err(storage_error("api_tokens.target"))?
@@ -143,7 +143,7 @@ impl Repository {
             .db
             .collection::<Document>("grains")
             .find_one(doc! {"_id":&grant.grain_id})
-            .projection(doc! {"userId":1,"appId":1,"packageId":1,"identityId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1,"private":1,"suspended":1,"trashed":1})
+            .projection(doc! {"userId":1,"appId":1,"packageId":1,"packageSalt":1,"identityId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1,"private":1,"suspended":1,"trashed":1})
             .session(&mut tx)
             .await
             .map_err(storage_error("api_tokens.target"))?
@@ -163,7 +163,7 @@ impl Repository {
         {
             return Err(ApiOpenError::Denied(403));
         }
-        let start = self.grain_start(&mut tx, &grain).await?;
+        let (start, view_generation) = self.grain_start_for_view(&mut tx, &grain).await?;
         let identity = if let Some(user) = &user {
             let id = self
                 .grain_identity(
@@ -186,6 +186,7 @@ impl Repository {
         let expires = grant.deadline();
         Ok(super::AppLaunch {
             start,
+            view_generation,
             request: None,
             principal,
             account: grant.actor,

@@ -16,6 +16,7 @@ fn authority_collection(collection: Option<&str>) -> bool {
         collection,
         None | Some(
             "sessions"
+                | "devpackages"
                 | "settings"
                 | "apiTokens"
                 | "users"

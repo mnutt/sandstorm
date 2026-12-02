@@ -3839,7 +3839,7 @@ private:
         "db.devpackages.update({_id:\"", pkgId, "\"}, {$set: {"
           "timestamp:", time(nullptr), ","
           "manifest:", toMongoJson(manifest),
-        "}})"));
+        "}, $inc: {rustViewRevision: 1}})"));
   }
 
   void removeDevPackage(const Config& config, kj::StringPtr pkgId) {
