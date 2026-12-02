@@ -1,7 +1,7 @@
 //! Shared-link inspection is read-only. Opening a session independently checks
 //! the webkey and proves its permissions in the gateway.
 mod permissions;
-pub(super) use permissions::{granted_bits, role_id, Principal};
+pub(super) use permissions::{granted_bits, role_id, Principal, ProofRows};
 
 use super::{
     account_settings::credential_ids,
