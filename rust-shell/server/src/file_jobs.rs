@@ -6,7 +6,7 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 #[derive(Default)]
-pub struct FileJobs(Mutex<HashMap<String, Job>>);
+pub struct FileJobs(Arc<Mutex<HashMap<String, Job>>>);
 
 #[derive(Default)]
 struct Job {
@@ -14,33 +14,33 @@ struct Job {
     users: usize,
 }
 
-struct Registration<'a> {
-    jobs: &'a FileJobs,
+struct Registration {
+    jobs: Arc<Mutex<HashMap<String, Job>>>,
     id: String,
 }
 
-pub struct FileJobGuard<'a> {
+pub struct FileJobGuard {
     // Unlock before retiring the key, so a successor always uses the same mutex
     // while another caller owns or is waiting for it.
     _guard: OwnedMutexGuard<()>,
-    _registration: Registration<'a>,
+    _registration: Registration,
 }
 
 impl FileJobs {
-    fn register(&self, id: &str) -> (Registration<'_>, Arc<AsyncMutex<()>>) {
+    fn register(&self, id: &str) -> (Registration, Arc<AsyncMutex<()>>) {
         let mut jobs = self.0.lock().unwrap();
         let job = jobs.entry(id.to_owned()).or_default();
         job.users += 1;
         (
             Registration {
-                jobs: self,
+                jobs: self.0.clone(),
                 id: id.to_owned(),
             },
             job.mutex.clone(),
         )
     }
 
-    pub async fn lock(&self, id: &str) -> FileJobGuard<'_> {
+    pub async fn lock(&self, id: &str) -> FileJobGuard {
         let (registration, mutex) = self.register(id);
         FileJobGuard {
             _guard: mutex.lock_owned().await,
@@ -48,7 +48,7 @@ impl FileJobs {
         }
     }
 
-    pub fn try_lock(&self, id: &str) -> Option<FileJobGuard<'_>> {
+    pub fn try_lock(&self, id: &str) -> Option<FileJobGuard> {
         let (registration, mutex) = self.register(id);
         Some(FileJobGuard {
             _guard: mutex.try_lock_owned().ok()?,
@@ -57,9 +57,9 @@ impl FileJobs {
     }
 }
 
-impl Drop for Registration<'_> {
+impl Drop for Registration {
     fn drop(&mut self) {
-        let mut jobs = self.jobs.0.lock().unwrap();
+        let mut jobs = self.jobs.lock().unwrap();
         let job = jobs.get_mut(&self.id).unwrap();
         job.users -= 1;
         if job.users == 0 {
