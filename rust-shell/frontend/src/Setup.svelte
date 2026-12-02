@@ -7,12 +7,14 @@
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
   import './styles.css';
 
-  type Field = { name:string; label:string; type?:'password'|'email'|'number'|'textarea'; optional?:boolean; initial?:string };
+  type Field = { name:string; label:string; type?:'password'|'email'|'number'|'textarea'|'smtp-mode'; optional?:boolean; initial?:string };
   const clients: Field[] = [{name:'client_id',label:'Client ID'},{name:'secret',label:'Client secret',type:'password'}];
   const methods: Record<string,{label:string;fields:Field[]}> = {
     github: {label:'GitHub',fields:clients}, google:{label:'Google',fields:clients},
     oidc:{label:'OpenID Connect',fields:[...clients,{name:'metadata',label:'Provider discovery document (JSON)',type:'textarea'}]},
     email:{label:'Email',fields:[{name:'hostname',label:'SMTP hostname'},{name:'port',label:'SMTP port',type:'number',initial:'587'},
+      {name:'secure',label:'SMTP connection security',type:'smtp-mode'},
+      {name:'ca_pem',label:'Additional trusted CA certificates (PEM)',type:'textarea',optional:true},
       {name:'sender',label:'Sender email address',type:'email'},{name:'username',label:'SMTP username',optional:true},{name:'password',label:'SMTP password',type:'password',optional:true}]},
     ldap:{label:'LDAP',fields:[{name:'url',label:'Directory URL (ldaps://)'},{name:'base',label:'Search base DN'},{name:'attribute',label:'Username attribute',initial:'uid'},
       {name:'bind_dn',label:'Search account DN'},{name:'password',label:'Search account password',type:'password'},{name:'ca',label:'Private CA certificate (PEM)',type:'textarea',optional:true}]},
@@ -53,7 +55,11 @@
   }
   function save(form:HTMLFormElement) {
     const fields:Record<string,unknown>=Object.fromEntries(new FormData(form));
-    if(provider==='email') fields.port=Number(fields.port);
+    if(provider==='email') {
+      fields.port=Number(fields.port);
+      if(fields.secure==='') delete fields.secure;
+      else fields.secure=fields.secure==='implicit';
+    }
     void run(async()=>{
       await request('provider',{...fields,provider});
       form.reset();
@@ -94,6 +100,13 @@
         {#each methods[provider].fields as field}
           <label for={'setup-'+field.name}>{field.label}{field.optional?' (optional)':''}</label>
           {#if field.type==='textarea'}<textarea name={field.name} id={'setup-'+field.name} required={!field.optional} disabled={busy} rows="4"></textarea>
+          {:else if field.type==='smtp-mode'}
+            <select name={field.name} id={'setup-'+field.name} disabled={busy}>
+              <option value="">Automatic (legacy configuration)</option>
+              <option value="implicit">Implicit TLS</option>
+              <option value="starttls">STARTTLS</option>
+            </select>
+            <small>In STARTTLS mode, credentials or additional CA certificates require a TLS upgrade. Anonymous connections without an additional CA upgrade when the relay offers STARTTLS.</small>
           {:else}<TextInput id={'setup-'+field.name} name={field.name} type={field.type || 'text'} required={!field.optional} disabled={busy} value={field.initial || ''} autocomplete={field.type==='password'?'new-password':'off'} />{/if}
         {/each}
         <Button type="submit" disabled={busy}>Enable {methods[provider].label} sign-in</Button>

@@ -799,6 +799,14 @@
     },
     "emailConfig": {
       "name": "Email configuration",
+      "security": {
+        "label": "SMTP connection security",
+        "auto": "Automatic (legacy configuration)",
+        "implicit": "Implicit TLS",
+        "starttls": "STARTTLS",
+        "help": "In STARTTLS mode, credentials or additional CA certificates require a TLS upgrade. Anonymous connections without an additional CA upgrade when the relay offers STARTTLS.",
+        "caPem": "Additional trusted CA certificates (PEM)"
+      },
       "subtext": "How email gets sent to users.",
       "newAdminEmailConfig": {
         "outbound": {

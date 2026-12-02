@@ -17,10 +17,19 @@ macro_rules! config_text {
         fn read_fields(input: api::configuration::Reader<'_>) -> capnp::Result<Document> {
             let mut fields = Document::new();
             $(fields.insert($key, input.$get()?.to_str()?.trim());)*
+            // Older clients omit these pointers. A present empty string clears the override.
+            if input.has_smtp_tls_mode() {
+                fields.insert("smtpTlsMode", input.get_smtp_tls_mode()?.to_str()?);
+            }
+            if input.has_smtp_ca_pem() {
+                fields.insert("smtpCaPem", input.get_smtp_ca_pem()?.to_str()?);
+            }
             Ok(fields)
         }
         fn write_fields(fields: &Document, out: &mut api::configuration::Builder<'_>) {
             $(out.$set(fields.get_str($key).unwrap_or_default());)*
+            out.set_smtp_tls_mode(fields.get_str("smtpTlsMode").unwrap_or_default());
+            out.set_smtp_ca_pem(fields.get_str("smtpCaPem").unwrap_or_default());
         }
     };
 }
@@ -161,6 +170,7 @@ impl api::Server for Service {
         let recipient = input.get_recipient()?.to_str()?.trim();
         let outcome = async {
             let config = self.repo()?.identity_test_mail(&self.0.token, edit).await?;
+            let config = crate::mail::configuration(config, std::env::var("MAIL_URL").ok().as_deref())?;
             send_test_message(&config, recipient).await
         }
         .await;
@@ -186,6 +196,20 @@ async fn send_test_message(
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn omitted_smtp_fields_preserve_overrides_and_empty_fields_clear_them() {
+        let mut message = capnp::message::Builder::new_default();
+        let mut config = message.init_root::<api::configuration::Builder>();
+        let fields = read_fields(config.reborrow_as_reader()).unwrap();
+        assert!(!fields.contains_key("smtpTlsMode"));
+        assert!(!fields.contains_key("smtpCaPem"));
+        config.set_smtp_tls_mode("");
+        config.set_smtp_ca_pem("");
+        let fields = read_fields(config.into_reader()).unwrap();
+        assert_eq!(fields.get_str("smtpTlsMode").unwrap(), "");
+        assert_eq!(fields.get_str("smtpCaPem").unwrap(), "");
+    }
 
     #[tokio::test]
     async fn sends_the_candidate_configuration_to_a_loopback_relay() {
