@@ -34,7 +34,9 @@ export class ShellService {
   constructor(private changed: (state: ShellState) => void) {
     clearStoredTemplateOffers();
     this.connection = new ShellConnection({
+      connected: () => this.update({rpcReady: true}),
       reset: () => {
+        this.update({rpcReady: false});
         this.grainList.clear();
         this.notificationList.clear();
         this.grains.reset();
@@ -106,6 +108,7 @@ export class ShellService {
   }
   renameGrain(id: string, title: string) { return this.grains.rename(id, title); }
   powerbox(id: string) { return this.grains.powerbox(id); }
+  frameReloaded(id: string) { this.grains.frameReloaded(id); }
   viewOffers(id: string) { return this.grains.viewOffers(id); }
   sharing(id: string) { return this.grains.sharing(id); }
   renderTemplate(id: string, input: unknown) { return this.grains.renderTemplate(id, input); }

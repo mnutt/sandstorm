@@ -1,7 +1,7 @@
 import { frameUrl } from './frame-url';
 import type { ShareGrant } from './sharing';
 import { sharingState, writeRole } from './sharing-client';
-import { unwrap, applicationErrorMessage } from './results';
+import { ApplicationError, unwrap, applicationErrorMessage } from './results';
 import { writeTokenOptions } from './template-options';
 import { PowerboxRequests } from './powerbox-client';
 import type { PowerboxActions, PowerboxState } from './powerbox-native';
@@ -20,7 +20,8 @@ export class GrainService {
   private session?: GrainSession$Client;
   private sharing?: Sharing$Client;
   private active: ActiveGrain | null = null;
-  private opening = false;
+  private opening?: {id:string; path:string; row?:Grain};
+  private initialDocument = true;
   private renaming = false;
   private generation = 0;
   private cleanup: Promise<void> = Promise.resolve();
@@ -37,7 +38,7 @@ export class GrainService {
     try { if (release) this.session?.client.close(); } catch { /* already disconnected */ }
     this.session = undefined;
     this.active = null;
-    this.opening = false;
+    this.opening = undefined;
     this.cleanup = Promise.resolve();
     this.changed({ activeGrain: null, openingGrain: false,
       ...(error ? {grainError:error} : this.renaming ? { grainError: 'Could not confirm rename. Check the current title before trying again.' } : {}),
@@ -63,7 +64,8 @@ export class GrainService {
   async open(grainId: string, path: string, menu: Grain[]) {
     if (this.opening || this.active) return;
     const generation = ++this.generation;
-    this.opening = true;
+    this.initialDocument = true;
+    const pending = this.opening = {id:grainId, path, row:menu.find(grain => grain.key === grainId)};
     this.changed({ openingGrain: true, grainError: '' });
     let reference: ViewReference$Client | undefined;
     try {
@@ -82,8 +84,8 @@ export class GrainService {
         void this.release(result.session);
         throw error;
       }
-      url.searchParams.set('path', path);
-      const known = menu.find(grain => grain.key === grainId);
+      url.searchParams.set('path', pending.path);
+      const known = pending.row;
       const session = this.session = result.session;
       this.viewOffers = new ViewOffers(session);
       this.active = {
@@ -91,7 +93,7 @@ export class GrainService {
         owned: result.view.owned,
         backupWarning: result.view.backupWarning,
         iconSrc: result.view.iconSrc || known?.iconSrc || '',
-        grainId, path, origin: result.view.origin, url: url.href,
+        grainId, path:pending.path, origin: result.view.origin, url: url.href,
         title: result.view.title || known?.title || 'Grain',
         ownerTitle: result.view.ownerTitle || known?.ownerTitle || '',
         mainHref: result.view.mainHref || known?.href || location.origin + '/main-shell',
@@ -99,10 +101,14 @@ export class GrainService {
       this.changed({ activeGrain: this.active });
       void session.whenReady().promise().then(response => {
         unwrap(response.result);
-        if (generation !== this.generation || !this.active) return;
+        if (generation !== this.generation || !this.active || !this.initialDocument) return;
         this.active = {...this.active, ready: true};
         this.changed({activeGrain:this.active});
-      }).catch(() => { /* Iframe load and the existing slow-load UI remain available. */ });
+      }).catch(error => {
+        if (!(error instanceof ApplicationError) || generation !== this.generation || !this.active || !this.initialDocument) return;
+        this.reset(false, error.message);
+        void this.release(session);
+      });
 
       const ended = () => {
         if (generation !== this.generation) return;
@@ -114,15 +120,27 @@ export class GrainService {
     } finally {
       reference?.client.close();
       if (generation === this.generation) {
-        this.opening = false;
+        this.opening = undefined;
         this.changed({ openingGrain: false });
       }
     }
+  }
+  frameReloaded() { this.initialDocument = false; }
+  navigate(path: string) {
+    if (this.opening) this.opening.path = path;
+    if (!this.active || this.active.path === path) return;
+    this.frameReloaded();
+    const url = new URL(this.active.url);
+    url.searchParams.set('path', path);
+    this.active = {...this.active, path, url:url.href, ready:false, frameRevision:(this.active.frameRevision ?? 0) + 1};
+    this.changed({activeGrain:this.active});
   }
   pathChanged(path: string) {
     if (this.active) { this.active = { ...this.active, path }; this.changed({activeGrain:this.active}); }
   }
   applyMenu(grains: Grain[]) {
+    const pending = this.opening;
+    if (pending) pending.row = grains.find(row => row.key === pending.id);
     const active = this.active;
     const updated = active && grains.find(grain => grain.key === active.grainId);
     if (active && updated && (active.title !== updated.title || active.ownerTitle !== updated.ownerTitle || active.iconSrc !== updated.iconSrc)) {

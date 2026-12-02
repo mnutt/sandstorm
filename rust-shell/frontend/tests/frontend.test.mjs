@@ -761,13 +761,66 @@ test('workspace reload restores account-scoped tabs with fresh sessions without 
   workspace.close('b');assert.deepEqual(readTabs('alice','grains'),[{id:'a',path:'/draft?edit=1#part'}]);
   workspace.reset();workspace.restore([]);await turn();
   assert.equal(opened.length,2,'transport recovery must not replay opens');
+  assert.deepEqual(state.retryTabs,[{grainId:'a',path:'/draft?edit=1#part'}]);
   assert.equal(readTabs('alice','grains').length,1,'transport reset must preserve reload intent');
   workspace.selectAccount('bob');workspace.restore([]);await turn();
   assert.deepEqual(state.openGrains.map(g=>g.grainId),['private']);
   workspace.selectAccount(null);assert.equal(state.openGrains.length,0);
+  assert.deepEqual(state.retryTabs,[]);
   storage.set('sandstorm.workspace.grains.bad','[{"id":"ok","path":"//evil.test"},{"id":"x","path":"/safe"}]');
   assert.deepEqual(readTabs('bad','grains'),[{id:'x',path:'/safe'}]);
   storage.set('sandstorm.workspace.grains.bad','invalid');assert.deepEqual(readTabs('bad','grains'),[]);
+});
+
+test('a superseded disposition check cannot retire a later saved-tab retry', async t => {
+  browserGlobals(t);
+  const storage = new Map(), checks = [];
+  globalThis.sessionStorage = {getItem:key=>storage.get(key) ?? null, setItem:(key,value)=>storage.set(key,value)};
+  saveTabs('alice','grains',[{id:'a',path:'/draft'}]);
+  const shell = {
+    ...viewFactory(()=>({promise:async()=>{throw new Error('Temporary open failure');}})),
+    grain:()=>({getHandle:()=>({client:{close(){}},read:()=>{
+      const check = deferred();
+      checks.push(check);
+      return {promise:()=>check.promise};
+    }})}),
+  };
+  let state = initialShellState();
+  const workspace = new GrainWorkspace({shell,run:p=>p},patch=>{state={...state,...patch};});
+  workspace.selectAccount('alice');
+  await workspace.restore([]);
+  await workspace.open('a','/draft',[]);
+  assert.equal(checks.length,2);
+  checks[0].resolve(valueResult({disposition:2}));
+  await turn();
+  assert.deepEqual(state.retryTabs,[{grainId:'a',path:'/draft'}]);
+  checks[1].resolve(valueResult({disposition:2}));
+  await turn();
+  assert.deepEqual(state.retryTabs,[]);
+  assert.deepEqual(readTabs('alice','grains'),[]);
+});
+
+test('selecting a pending restored tab opens the latest explicit path on that lease', async t => {
+  browserGlobals(t);
+  const request = deferred(), ready = deferred();
+  let calls = 0, state = initialShellState();
+  const session = {...viewOfferLease().session,whenReady:()=>({promise:()=>ready.promise})};
+  const connection = {run:p=>p,shell:viewFactory(()=>{++calls;return {promise:()=>request.promise};})};
+  const workspace = new GrainWorkspace(connection,patch=>{state={...state,...patch};});
+  workspace.selectAccount('alice');
+  const opening = workspace.open('a','/saved',[],true);
+  await workspace.open('a','/requested',[]);
+  workspace.applyMenu([{key:'a',title:'A title from the snapshot'}]);
+  request.resolve(valueResult({session,view:{url:'https://app.test/init',origin:'https://app.test'}}));
+  await opening;
+  assert.equal(calls,1);
+  assert.equal(new URL(state.activeGrain.url).searchParams.get('path'),'/requested');
+  assert.equal(state.activeGrain.title,'A title from the snapshot');
+  workspace.frameReloaded('a');
+  ready.resolve({result:{_isFailure:true,failure:{code:FailureCode.NOT_FOUND,message:'Old document failed'}}});
+  await turn();
+  assert.equal(state.activeGrain.path,'/requested');
+  assert.equal(state.grainError,'');
 });
 
 function viewOfferLease() {

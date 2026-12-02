@@ -12,6 +12,7 @@ interface Tab { service: GrainService; grain: ActiveGrain | null; opening: boole
 // authority between tabs; app RPC callbacks always address their original tab.
 export class GrainWorkspace {
   private tabs = new Map<string, Tab>();
+  private dispositionChecks = new Map<string, symbol>();
   private selected: string | null = null;
   private account: string | null = null;
   private saved = new Map<string,string>();
@@ -19,15 +20,20 @@ export class GrainWorkspace {
   private generation = 0;
   selectAccount(account:string | null) {
     if (account === this.account) return;
-    this.reset();
     this.account = account;
     this.saved = new Map(account ? readTabs(account,'grains').map(tab=>[tab.id,tab.path]) : []);
     this.restorePending = !!account;
+    this.reset();
   }
-  restore(menu:Grain[], current?:string) {
+  async restore(menu:Grain[], current?:string) {
     if (!this.restorePending) return;
     this.restorePending = false;
-    for (const [id,path] of this.saved) if (id !== current) void this.open(id,path,menu,true);
+    const generation = this.generation;
+    for (const id of [...this.saved.keys()]) {
+      if (generation !== this.generation) return;
+      const path = this.saved.get(id);
+      if (id !== current && path && !this.tabs.has(id)) await this.open(id,path,menu,true);
+    }
   }
   private persist() {
     if (this.account) saveTabs(this.account,'grains',[...this.saved].map(([id,path])=>({id,path})));
@@ -36,6 +42,7 @@ export class GrainWorkspace {
   private publish() {
     const tab = this.selected ? this.tabs.get(this.selected) : undefined;
     this.changed({ activeGrain: tab?.grain ?? null, openingGrain: tab?.opening ?? false,
+      retryTabs: [...this.saved].filter(([id]) => !this.tabs.has(id)).map(([grainId,path]) => ({grainId,path})),
       openGrains: [...this.saved.keys()].flatMap(id => { const grain=this.tabs.get(id)?.grain; return grain ? [grain] : []; }) });
   }
   select(id: string | null) {
@@ -51,50 +58,61 @@ export class GrainWorkspace {
     ++this.generation;
     const tabs = [...this.tabs.values()];
     this.tabs.clear();
+    this.dispositionChecks.clear();
     for (const tab of tabs) tab.service.reset();
     this.publish();
   }
   close(id = this.selected) {
     const tab = id ? this.tabs.get(id) : undefined;
-    if (id) { this.tabs.delete(id); this.saved.delete(id); this.persist(); }
+    if (id) { this.tabs.delete(id); this.saved.delete(id); this.dispositionChecks.delete(id); this.persist(); }
     tab?.service.close();
     this.publish();
   }
   async open(id: string, path: string, menu: Grain[], background = false) {
     if (!background) this.selected = id;
-    if (this.tabs.has(id)) { this.publish(); return; }
-    const generation = this.generation;
+    const existing = this.tabs.get(id);
+    if (existing) {
+      if (!background) existing.service.navigate(path);
+      this.publish();
+      return;
+    }
+    this.dispositionChecks.delete(id);
     const tab: Tab = { grain: null, opening: true, background, service: undefined! };
     tab.service = new GrainService(this.connection, patch => {
       if (this.tabs.get(id) !== tab) return;
-      const wasLive = !!tab.grain;
       if ('activeGrain' in patch) tab.grain = patch.activeGrain ?? null;
       if ('openingGrain' in patch) tab.opening = !!patch.openingGrain;
-      if (patch.grainError !== undefined) this.changed({grainError:patch.grainError});
+      if (patch.grainError !== undefined && (!background || this.selected === id)) this.changed({grainError:patch.grainError});
       if (tab.grain && this.saved.get(id) !== tab.grain.path) { this.saved.set(id,tab.grain.path); this.persist(); }
       if (!tab.grain && !tab.opening) {
         this.tabs.delete(id);
-        if (wasLive && !this.connection.signal?.aborted) void grainDisposition(this.connection,id).then(state=>{
-          if (generation === this.generation && !this.tabs.has(id) && state !== GrainDisposition.ACTIVE) {
-            this.saved.delete(id); this.persist();
-          }
-        }).catch(()=>{});
+        if (this.saved.has(id) && !this.connection.signal?.aborted) void this.checkDisposition(id);
       }
       this.publish();
     });
     this.tabs.set(id, tab);
     await tab.service.open(id, path, menu);
     if (!tab.grain && this.tabs.get(id) === tab) this.tabs.delete(id);
-    if (!tab.grain && generation === this.generation && this.account && this.saved.has(id) && !this.tabs.has(id)) {
-      // Denied or deleted grains should not be attempted on every reload.
-      this.saved.delete(id); this.persist();
-    }
+  }
+  private async checkDisposition(id: string) {
+    const check = Symbol();
+    this.dispositionChecks.set(id, check);
+    try {
+      const state = await grainDisposition(this.connection, id);
+      if (this.dispositionChecks.get(id) === check && state !== GrainDisposition.ACTIVE) {
+        this.saved.delete(id);
+        this.persist();
+        this.publish();
+      }
+    } catch { /* A failed check leaves the saved path available for retry. */ }
+    finally { if (this.dispositionChecks.get(id) === check) this.dispositionChecks.delete(id); }
   }
   applyMenu(menu: Grain[]) { for (const tab of this.tabs.values()) tab.service.applyMenu(menu); }
   pathChanged(id: string, path: string) {
     const tab = this.tabs.get(id);
     tab?.service.pathChanged(path);
   }
+  frameReloaded(id: string) { this.tabs.get(id)?.service.frameReloaded(); }
   viewOffers(id: string) { return this.tabs.get(id)?.service.viewOffers; }
   rename(id: string, title: string) { return this.service(id).rename(title); }
   powerbox(id: string): PowerboxActions {

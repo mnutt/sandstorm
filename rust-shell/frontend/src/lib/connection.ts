@@ -7,6 +7,7 @@ import { WebSocketTransport } from './transport';
 interface SessionInfo { hasMainShell?: boolean; fixture: boolean; account: { name: string; key: string; pictureUrl?: string } | null }
 interface ConnectionEvents {
   reset: () => void;
+  connected: () => void;
   session: (session: SessionInfo) => void;
   status: (status: ConnectionStatus, error: string) => void;
   snapshot: (snapshot: Snapshot) => void;
@@ -104,6 +105,7 @@ export class ShellConnection {
         const conn = this.conn = new Conn(new WebSocketTransport(socket, () => fail(new Error('Connection interrupted. Reconnecting…'))));
         conn.onError = () => fail(new Error('Connection interrupted. Reconnecting…'));
         const shell = this.client = conn.bootstrap(Shell);
+        this.events.connected();
         const observer = new Observer.Server({ replace: async params => {
           if (generation !== this.generation) return;
           clearTimeout(this.startupTimer);

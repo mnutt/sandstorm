@@ -57,7 +57,6 @@
       }
       return;
     }
-    if (model.status === 'ready') service.restoreWorkspace(current.page === 'grain' ? current.grainId : undefined);
     if (model.status === 'ready' || model.status === 'signed-out') {
       const account = model.accountKey || 'guest';
       if (sharedAccount !== account) {
@@ -104,11 +103,18 @@
     },
   });
   let route = $state(navigation.route);
-  const connecting = $derived(!model.activeGrain && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
+  const connecting = $derived(!model.activeGrain && !(route.page === 'grain' && model.rpcReady) && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
   const pageTitle = $derived(model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
-  $effect(() => { route; navigation.sync(model); });
-  const bannerApp = $derived(model.grains.find(grain => grain.key===model.activeGrain?.grainId)?.appTitle || '');
+  $effect(() => {
+    const current = route;
+    navigation.sync(model);
+    if (model.status === 'ready' && !model.openingGrain && !['login','oauth-complete','grainlog'].includes(current.page)) {
+      void service.restoreWorkspace(current.page === 'grain' ? current.grainId : undefined);
+    }
+  });
+  const menuById = $derived(new Map(model.grains.map(grain => [grain.key,grain])));
+  const bannerApp = $derived(model.activeGrain && menuById.get(model.activeGrain.grainId)?.appTitle || '');
   const homeLabel = $derived($presentation.whitelabelUseServerTitleForHomeText && $presentation.serverTitle || 'Sandstorm');
   const navigate = (path: string) => navigation.navigate(path);
   onMount(() => {
@@ -159,6 +165,13 @@
             <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>
           </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${grain.title}`} title={`Close ${grain.title}`} onclick={() => closeTab(grain.grainId)}><ShellIcon name="close" /></Button></div></li>
         {/each}
+        {#each model.retryTabs as tab (tab.grainId)}
+          {@const title = menuById.get(tab.grainId)?.title || tab.grainId}
+          <li><a href={grainRoute(tab.grainId, tab.path)} aria-label={`Reopen ${title}`}
+            onclick={event => navigation.link(event, grainRoute(tab.grainId, tab.path))}>
+            <GrainIcon src="" /><span>{title}</span>
+          </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${title}`} onclick={() => closeTab(tab.grainId)}><ShellIcon name="close" /></Button></div></li>
+        {/each}
         {#each sharedTabs as tab (tab.webkey)}
           <li class:current={route.page === 'shared' && route.webkey === tab.webkey}>
             <a href={sharedRoute(tab.webkey,tab.path)} aria-label={`Switch to ${tab.title}`} title={tab.title}
@@ -186,9 +199,9 @@
         {toolbarTarget} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
         metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
     {/each}
-    {#each model.openGrains as grain (grain.url)}
+    {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
       <GrainFrame {toolbarTarget} active={model.activeGrain?.grainId === grain.grainId}
-        viewOffers={service.viewOffers(grain.grainId)}
+        onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}
         openOffer={target => {
           if (navigation.route.page === 'grain' && navigation.route.grainId === grain.grainId && model.activeGrain?.url === grain.url) navigate(target);
         }}
@@ -239,7 +252,7 @@
         <p><a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a> to open this grain.</p>
       {:else if model.status === 'waiting'}
         <LoadingStatus label="Waiting for Sandstorm…" detail="Your login will be checked when the server returns." />
-      {:else if model.status !== 'ready' || model.openingGrain}<LoadingStatus label="Opening grain…" detail="Starting the app and establishing its session." />
+      {:else if !model.rpcReady || model.openingGrain}<LoadingStatus label="Opening grain…" detail="Starting the app and establishing its session." />
       {:else}<Button onclick={() => navigation.reopen()}>Reopen grain</Button>{/if}
       <Button variant="secondary" onclick={() => navigate('/grains')}>Back to grains</Button>
     </Panel>
