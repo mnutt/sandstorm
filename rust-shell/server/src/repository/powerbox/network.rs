@@ -3,7 +3,7 @@ use super::*;
 use crate::powerbox::descriptor::Clause;
 use crate::sandstorm_capnp::ip_capnp::{ip_interface, ip_network};
 use capnp::traits::HasTypeId;
-use serde_json::{json, Value};
+use crate::powerbox::candidate::Candidate;
 
 pub(super) fn from_root(root: &Document) -> Result<Option<NetworkChoice>, Error> {
     if let Some(value) = at(root, "frontendRef.ipInterface") {
@@ -71,13 +71,13 @@ impl NetworkChoice {
         })
     }
 
-    fn card(self) -> (ServiceChoice, Value) {
+    fn card(self) -> (ServiceChoice, Candidate) {
         let title = match self {
             Self::Interface => "Accept incoming network connections",
             Self::Plain => "Connect to the network",
             Self::Tls => "Connect to the network using TLS",
         };
-        (ServiceChoice::Network(self), json!({"title":title}))
+        (ServiceChoice::Network(self), Candidate::titled(title))
     }
 }
 
@@ -94,15 +94,13 @@ fn encryption(bytes: &[u8]) -> capnp::Result<Option<NetworkChoice>> {
     }))
 }
 
-pub(super) fn choices(clauses: &[Clause]) -> Result<Vec<(ServiceChoice, Value)>, Error> {
+pub(super) fn choices(clauses: &[Clause]) -> Result<Vec<(ServiceChoice, Candidate)>, Error> {
     let mut result = Vec::new();
-    if matching::accepted(
-        clauses
-            .iter()
-            .filter(|c| c.only(ip_interface::Client::TYPE_ID))
-            .map(|c| c.quality),
-    ) {
-        result.push(NetworkChoice::Interface.card());
+    use crate::powerbox::descriptor::{best_rule, interface_quality};
+    if let Some(quality) = interface_quality(clauses, ip_interface::Client::TYPE_ID)? {
+        let (choice, mut card) = NetworkChoice::Interface.card();
+        card.preferred = quality == Quality::Preferred;
+        result.push((choice, card));
     }
     let mut plain = Vec::new();
     let mut tls = Vec::new();
@@ -119,20 +117,29 @@ pub(super) fn choices(clauses: &[Clause]) -> Result<Vec<(ServiceChoice, Value)>,
                 None => (),
             }
         }
+        let specificity = if clause.tags.is_empty() {
+            0
+        } else if allows_plain && allows_tls {
+            1
+        } else {
+            2
+        };
         if allows_plain {
-            plain.push(clause.quality);
+            plain.push((specificity, clause.quality));
         }
-        // An unconstrained request offers the legacy default. An unconstrained
-        // exclusion, however, rules out both network modes.
-        if allows_tls && (!allows_plain || clause.quality == Quality::Unacceptable) {
-            tls.push(clause.quality);
+        // A request for IpNetwork without encryption selects its legacy default.
+        if allows_tls
+            && (clause.tags.is_empty() || !allows_plain || clause.quality == Quality::Unacceptable)
+        {
+            tls.push((specificity, clause.quality));
         }
     }
-    if matching::accepted(plain.into_iter()) {
-        result.push(NetworkChoice::Plain.card());
-    }
-    if matching::accepted(tls.into_iter()) {
-        result.push(NetworkChoice::Tls.card());
+    for (rules, mode) in [(plain, NetworkChoice::Plain), (tls, NetworkChoice::Tls)] {
+        if let Some((_, quality)) = best_rule(&rules, |a, b| a.0 <= b.0, |r| r.1) {
+            let (choice, mut card) = mode.card();
+            card.preferred = quality == &Quality::Preferred;
+            result.push((choice, card));
+        }
     }
     Ok(result)
 }
@@ -171,7 +178,10 @@ mod tests {
         );
         let mut deny_all = wildcard();
         deny_all.quality = Quality::Unacceptable;
-        assert!(offered(&[clause(NetworkChoice::Tls), deny_all]).is_empty());
+        assert_eq!(
+            offered(&[clause(NetworkChoice::Tls), deny_all]),
+            [NetworkChoice::Tls]
+        );
         let mut conflicting = clause(NetworkChoice::Tls);
         conflicting.tags.extend(clause(NetworkChoice::Plain).tags);
         assert!(offered(&[conflicting]).is_empty());

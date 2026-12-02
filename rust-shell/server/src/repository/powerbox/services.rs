@@ -12,7 +12,7 @@ use base64::{
     Engine,
 };
 use capnp::traits::HasTypeId;
-use serde_json::{json, Value};
+use crate::powerbox::candidate::{Candidate, Role};
 
 #[derive(Clone)]
 pub(crate) enum ServiceChoice {
@@ -42,7 +42,7 @@ pub(crate) struct IdentityRole {
     mask: Vec<bool>,
 }
 #[derive(Default)]
-pub(crate) struct IdentityRules(Vec<(Quality, Vec<bool>)>);
+pub(crate) struct IdentityRules(Vec<(Quality, Vec<bool>, bool)>);
 impl IdentityRules {
     fn parse(clauses: &[Clause]) -> Result<Self, Error> {
         let mut rules = Vec::new();
@@ -65,22 +65,25 @@ impl IdentityRules {
                 };
                 parse().map_err(|_| Error::Invalid("Invalid identity query."))?;
             }
-            rules.push((c.quality, bits));
+            rules.push((c.quality, bits, !c.tags.is_empty()));
         }
         Ok(Self(rules))
     }
-    fn accepts(&self, mask: &[bool]) -> bool {
-        super::matching::accepted(
-            self.0
-                .iter()
-                .filter(|(_, required)| {
-                    required
-                        .iter()
-                        .enumerate()
-                        .all(|(i, b)| !*b || mask.get(i) == Some(&true))
-                })
-                .map(|(q, _)| *q),
+    fn quality(&self, mask: &[bool]) -> Option<Quality> {
+        let subset = |need: &[bool], have: &[bool]| {
+            need.iter()
+                .enumerate()
+                .all(|(i, bit)| !bit || have.get(i) == Some(&true))
+        };
+        crate::powerbox::descriptor::best_rule(
+            self.0.iter().filter(|(_, bits, _)| subset(bits, mask)),
+            |a, b| (!a.2 || b.2) && subset(&a.1, &b.1),
+            |r| r.0,
         )
+        .map(|r| r.0)
+    }
+    fn accepts(&self, mask: &[bool]) -> bool {
+        self.quality(mask).is_some()
     }
 }
 
@@ -208,30 +211,28 @@ impl Repository {
         chain: &[String],
         account: &Account,
         clauses: &[Clause],
+        after_identity: Option<&str>,
+    ) -> Result<(Vec<(ServiceChoice, Candidate)>, Option<String>), Error> {
+        let mut result = Vec::new();
         let mut next = None;
         if after_identity.is_none() {
-        after_identity: Option<&str>,
-    ) -> Result<(Vec<(ServiceChoice, Value)>, Option<String>), Error> {
-        let mut result = Vec::new();
-        if account.user.get_bool("isAdmin").unwrap_or(false) {
-            result.extend(super::network::choices(clauses)?);
-        }
-        if super::matching::accepted(
-            clauses
-                .iter()
-                .filter(|c| c.only(email_verifier::Client::TYPE_ID))
-                .map(|c| c.quality),
-        }
-        ) {
-            for service in self.verifier_services(tx).await? {
-                result.push((
+            if account.user.get_bool("isAdmin").unwrap_or(false) {
+                result.extend(super::network::choices(clauses)?);
+            }
+            if let Some(quality) = crate::powerbox::descriptor::interface_quality(
+                clauses,
+                email_verifier::Client::TYPE_ID,
+            )? {
+                for service in self.verifier_services(tx).await? {
+                    result.push((
                     ServiceChoice::Verifier(service.clone()),
-                    json!({"title":"Verify email addresses","detail":service.unwrap_or_default()}),
+                    Candidate { detail:service.unwrap_or_default(), preferred:quality == Quality::Preferred, ..Candidate::titled("Verify email addresses") },
                 ));
+                }
             }
         }
         let rules = std::sync::Arc::new(IdentityRules::parse(clauses)?);
-        if rules.0.iter().any(|(q, _)| *q != Quality::Unacceptable) {
+        if rules.0.iter().any(|(q, _, _)| *q != Quality::Unacceptable) {
             let (_, roles, _) = self
                 .identity_roles(
                     tx,
@@ -242,12 +243,17 @@ impl Repository {
                 )
                 .await?;
             let offered = std::sync::Arc::new(roles);
+            let preferred = offered
+                .iter()
+                .any(|role| rules.quality(&role.mask) == Some(Quality::Preferred));
             let roles: Vec<_> = offered
                 .iter()
-                .map(|role| json!({ "key":role.key,"title":role.title }))
+                .map(|role| Role { key:role.key.clone(), title:role.title.clone() })
                 .collect();
             if !roles.is_empty() {
-                let (people, cursor) = self.contacts_page(tx, account, after_identity, None).await?;
+                let (people, cursor) = self
+                    .contacts_page(tx, account, after_identity, None)
+                    .await?;
                 next = cursor;
                 for person in people {
                     let choice = ServiceChoice::Identity {
@@ -255,11 +261,11 @@ impl Repository {
                         rules: rules.clone(),
                         offered: offered.clone(),
                     };
-                    let card = json!({
-                        "identity": true, "title": string(&person,"profile.name"),
-                        "detail": string(&person,"profile.handle"), "iconSrc": self.canonical_picture(&person,24),
-                        "roles": roles,
-                    });
+                    let card = Candidate {
+                        identity:true, title:string(&person,"profile.name"),
+                        detail:string(&person,"profile.handle"), icon_src:self.canonical_picture(&person,24),
+                        roles:roles.clone(), preferred, ..Candidate::default()
+                    };
                     result.push((choice, card));
                 }
             }
@@ -393,7 +399,8 @@ impl Repository {
             } => {
                 let person = self
                     .contacts_page(tx, account, None, Some(target))
-                    .await?.0
+                    .await?
+                    .0
                     .pop()
                     .ok_or(Error::GrainUnavailable)?;
                 let (grain, roles, width) = self

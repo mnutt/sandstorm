@@ -6,6 +6,12 @@ use capnp::{
     traits::FromPointerReader,
 };
 
+mod semantics;
+use semantics::Relation;
+pub(crate) use semantics::{
+    best_rule, grain_quality, interface_quality, may_match_interface, parse_query, MatchBudget,
+};
+
 pub(crate) fn decode_descriptor(
     packed: &str,
 ) -> capnp::Result<capnp::message::Reader<capnp::serialize::OwnedSegments>> {
@@ -30,24 +36,41 @@ impl<'a> FromPointerReader<'a> for Pointer<'a> {
     }
 }
 
-fn matches(query: PointerReader<'_>, candidate: PointerReader<'_>) -> capnp::Result<bool> {
+fn matches(
+    query: PointerReader<'_>,
+    candidate: PointerReader<'_>,
+    mode: Relation,
+    budget: &mut MatchBudget,
+) -> capnp::Result<bool> {
     use PointerType::*;
+    budget.check()?;
     Ok(
         match (query.get_pointer_type()?, candidate.get_pointer_type()?) {
-            (Null, _) | (_, Null) => true,
-            (Struct, Struct) => {
-                struct_matches(query.get_struct(None)?, candidate.get_struct(None)?)?
-            }
-            (List, List) => list_matches(any_list(query)?, any_list(candidate)?)?,
+            (Null, Null) => true,
+            (Null, _) => mode != Relation::Exact,
+            (_, Null) => mode == Relation::Matches,
+            (Struct, Struct) => struct_matches(
+                query.get_struct(None)?,
+                candidate.get_struct(None)?,
+                mode,
+                budget,
+            )?,
+            (List, List) => list_matches(any_list(query)?, any_list(candidate)?, mode, budget)?,
             _ => false,
         },
     )
 }
-fn struct_matches(query: StructReader<'_>, candidate: StructReader<'_>) -> capnp::Result<bool> {
+fn struct_matches(
+    query: StructReader<'_>,
+    candidate: StructReader<'_>,
+    mode: Relation,
+    budget: &mut MatchBudget,
+) -> capnp::Result<bool> {
     let (a, b) = (
         query.get_data_section_as_blob(),
         candidate.get_data_section_as_blob(),
     );
+    budget.check()?;
     let common = a.len().min(b.len());
     if a[..common] != b[..common]
         || a[common..]
@@ -57,13 +80,19 @@ fn struct_matches(query: StructReader<'_>, candidate: StructReader<'_>) -> capnp
     {
         return Ok(false);
     }
-    for i in 0..query
-        .get_pointer_section_size()
-        .min(candidate.get_pointer_section_size())
-    {
+    let width = if mode == Relation::Exact {
+        query
+            .get_pointer_section_size()
+            .max(candidate.get_pointer_section_size())
+    } else {
+        query.get_pointer_section_size()
+    };
+    for i in 0..width {
         if !matches(
             query.get_pointer_field(i as usize),
             candidate.get_pointer_field(i as usize),
+            mode,
+            budget,
         )? {
             return Ok(false);
         }
@@ -80,7 +109,12 @@ fn any_list(p: PointerReader<'_>) -> capnp::Result<ListReader<'_>> {
         other => other,
     }
 }
-fn list_matches(query: ListReader<'_>, candidate: ListReader<'_>) -> capnp::Result<bool> {
+fn list_matches(
+    query: ListReader<'_>,
+    candidate: ListReader<'_>,
+    mode: Relation,
+    budget: &mut MatchBudget,
+) -> capnp::Result<bool> {
     use ElementSize::*;
     let query_raw = any_pointer_list::Reader { reader: query };
     let candidate_raw = any_pointer_list::Reader { reader: candidate };
@@ -89,10 +123,31 @@ fn list_matches(query: ListReader<'_>, candidate: ListReader<'_>) -> capnp::Resu
         return Ok(false);
     }
     if size == InlineComposite {
+        if mode == Relation::Exact {
+            if query.len() != candidate.len() {
+                return Ok(false);
+            }
+            for i in 0..query.len() {
+                if !struct_matches(
+                    query.get_struct_element(i),
+                    candidate.get_struct_element(i),
+                    mode,
+                    budget,
+                )? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         for i in 0..query.len() {
             let mut found = false;
             for j in 0..candidate.len() {
-                if struct_matches(query.get_struct_element(i), candidate.get_struct_element(j))? {
+                if struct_matches(
+                    query.get_struct_element(i),
+                    candidate.get_struct_element(j),
+                    mode,
+                    budget,
+                )? {
                     found = true;
                     break;
                 }
@@ -111,6 +166,8 @@ fn list_matches(query: ListReader<'_>, candidate: ListReader<'_>) -> capnp::Resu
             if !matches(
                 query.get_pointer_element(i),
                 candidate.get_pointer_element(i),
+                Relation::Exact,
+                budget,
             )? {
                 return Ok(false);
             }
@@ -121,6 +178,7 @@ fn list_matches(query: ListReader<'_>, candidate: ListReader<'_>) -> capnp::Resu
         capnp::raw::get_list_bytes(query_raw),
         capnp::raw::get_list_bytes(candidate_raw),
     );
+    budget.check()?;
     if size == Bit && !query.len().is_multiple_of(8) {
         let last = a.len() - 1;
         let mask = (1 << (query.len() % 8)) - 1;
@@ -139,23 +197,30 @@ pub(crate) fn query_tags(packed: &str) -> capnp::Result<Vec<Tag>> {
     Ok(query_clause(packed)?.tags)
 }
 
+#[derive(Clone)]
 pub(crate) struct Clause {
     pub tags: Vec<Tag>,
     pub quality: powerbox_descriptor::MatchQuality,
 }
 impl Clause {
     pub fn only(&self, id: u64) -> bool {
-        !self.tags.is_empty() && self.tags.iter().all(|tag| tag.id.parse() == Ok(id))
+        self.tags.iter().all(|tag| tag.id.parse() == Ok(id))
     }
 }
 
+#[cfg(test)]
 pub(crate) fn query_clause(packed: &str) -> capnp::Result<Clause> {
+    read_clause(packed, &mut MatchBudget::default())
+}
+fn read_clause(packed: &str, budget: &mut MatchBudget) -> capnp::Result<Clause> {
+    budget.check()?;
     let message = decode_descriptor(packed)?;
     let descriptor = message.get_root::<powerbox_descriptor::Reader>()?;
     let tags = descriptor
         .get_tags()?
         .iter()
         .map(|tag| {
+            budget.check()?;
             let value = tag.get_value();
             let bytes = if value.is_null() {
                 None
@@ -175,10 +240,41 @@ pub(crate) fn query_clause(packed: &str) -> capnp::Result<Clause> {
         quality: descriptor.get_quality()?,
     })
 }
+fn read_value(
+    mut bytes: &[u8],
+) -> capnp::Result<capnp::message::Reader<capnp::serialize::NoAllocSliceSegments<'_>>> {
+    let message = capnp::serialize::read_message_from_flat_slice_no_alloc(
+        &mut bytes,
+        crate::transport::options(),
+    )?;
+    if !bytes.is_empty() {
+        return Err(capnp::Error::failed("Trailing tag value data".into()));
+    }
+    Ok(message)
+}
+fn compare_values(
+    query: &[u8],
+    candidate: &[u8],
+    mode: Relation,
+    budget: &mut MatchBudget,
+) -> capnp::Result<bool> {
+    let a = read_value(query)?;
+    let b = read_value(candidate)?;
+    matches(
+        a.get_root::<Pointer>()?.0,
+        b.get_root::<Pointer>()?.0,
+        mode,
+        budget,
+    )
+}
+#[cfg(test)]
 pub(crate) fn value_matches(query: &[u8], candidate: &[u8]) -> capnp::Result<bool> {
-    let a = capnp::serialize::read_message(query, crate::transport::options())?;
-    let b = capnp::serialize::read_message(candidate, crate::transport::options())?;
-    matches(a.get_root::<Pointer>()?.0, b.get_root::<Pointer>()?.0)
+    compare_values(
+        query,
+        candidate,
+        Relation::Matches,
+        &mut MatchBudget::default(),
+    )
 }
 #[cfg(test)]
 mod tests {
