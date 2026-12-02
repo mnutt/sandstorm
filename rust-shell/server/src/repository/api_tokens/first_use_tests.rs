@@ -180,3 +180,112 @@ async fn gateway_first_use_is_atomic_across_api_and_browser_admission() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "owns an isolated mongod replica set and a temporary backend socket"]
+async fn pending_api_open_releases_backend_on_cancellation_and_revocation() {
+    use crate::{
+        app_router::Router,
+        backend::Backend,
+        sandstorm_capnp::backend_capnp::{backend, gateway_router},
+    };
+    use capnp_rpc::{rpc_twoparty_capnp::Side, twoparty, RpcSystem};
+    use std::rc::Rc;
+    use tokio::{net::UnixListener, sync::oneshot};
+    use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+    struct Stalled(tokio::sync::Notify);
+    impl backend::Server for Stalled {
+        async fn start_grain(
+            self: Rc<Self>,
+            _: backend::StartGrainParams,
+            _: backend::StartGrainResults,
+        ) -> capnp::Result<()> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    struct Legacy;
+    impl gateway_router::Server for Legacy {}
+
+    let (dir, _mongo, repo) = fixture().await;
+    let relay = dir.path().join("backend.sock");
+    let listener = UnixListener::bind(&relay).unwrap();
+    repo.grain_session_changes
+        .subscribe()
+        .wait_for(|s| s.ready)
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {
+            "_id":"grain","userId":"owner","appId":"app","packageId":"pkg","private":true
+        })
+        .await
+        .unwrap();
+    repo.db.collection::<Document>("packages").insert_one(doc! {
+        "_id":"pkg","appId":"app","status":"ready","manifest":{"continueCommand":{"argv":["/app"]}}
+    }).await.unwrap();
+    let key = "pending-open";
+    let hash = token_hash(key);
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    tokens
+        .insert_one(doc! {"_id":&hash,"grainId":"grain","accountId":"owner","forSharing":true})
+        .await
+        .unwrap();
+
+    let check = async {
+        let router: gateway_router::Client = capnp_rpc::new_client(Router {
+            repo,
+            backend: Backend::new(relay),
+            legacy: capnp_rpc::new_client(Legacy),
+            dns: Default::default(),
+        });
+        for abandon in [true, false] {
+            let mut request = router.open_api_session_request();
+            request.get().set_api_token(key);
+            let mut open = request.send().promise;
+            let (stream, _) = tokio::select! {
+                result = &mut open => panic!("open returned before backend connection: {:?}", result.err()),
+                result = listener.accept() => result.unwrap(),
+            };
+            let stub = Rc::new(Stalled(Default::default()));
+            let service: backend::Client = capnp_rpc::new_client_from_rc(stub.clone());
+            let (r, w) = stream.into_split();
+            let net = twoparty::VatNetwork::new(
+                r.compat(),
+                w.compat_write(),
+                Side::Server,
+                crate::transport::options(),
+            );
+            let (closed, disconnected) = oneshot::channel();
+            tokio::task::spawn_local(async move {
+                let _ = RpcSystem::new(Box::new(net), Some(service.client)).await;
+                let _ = closed.send(());
+            });
+            tokio::select! {
+                _ = stub.0.notified() => {},
+                result = &mut open => panic!("backend did not stall: {:?}", result.err()),
+            }
+            if abandon {
+                drop(open);
+            } else {
+                tokens
+                    .update_one(doc! {"_id":&hash}, doc! {"$set":{"revoked":true}})
+                    .await
+                    .unwrap();
+                assert_eq!(open.await.unwrap().get().unwrap().get_denial_status(), 403);
+            }
+            tokio::time::timeout(Duration::from_secs(3), disconnected)
+                .await
+                .expect("abandoned or revoked open retained backend")
+                .unwrap();
+        }
+    };
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::task::LocalSet::new().run_until(check),
+    )
+    .await
+    .unwrap();
+}
