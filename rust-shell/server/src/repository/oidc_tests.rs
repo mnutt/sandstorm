@@ -116,7 +116,13 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
     })).route("/userinfo",get(move |headers:HeaderMap| {let control=info_control.clone();async move {
         assert_eq!(headers["authorization"],"Bearer access");
         let control=control.lock().unwrap();
-        Json(serde_json::json!({"sub":if control.mode=="subject" {"someone-else"} else {"subject1"},"id":"legacy-id","preferred_username":"native-oidc","name":"OIDC Person","email":"oidc@example.test"}))
+        let mut info = serde_json::json!({"sub":if control.mode=="subject" {"someone-else"} else {"subject1"},"id":"legacy-id","preferred_username":"native-oidc","name":"OIDC Person","email":"oidc@example.test"});
+        match control.method.as_str() {
+            "client_secret_post" => info["email_verified"] = false.into(),
+            "none" => info["email_verified"] = true.into(),
+            _ => {}
+        }
+        Json(info)
     }})).route("/forbidden",get(move ||{let calls=redirect_calls.clone();async move {calls.fetch_add(1,Ordering::SeqCst);StatusCode::BAD_REQUEST}}));
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
@@ -157,6 +163,10 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
             .callback(repo, &start.request, Some("proof"))
             .await
             .is_err());
+        let Verified::Oidc(oidc) = &*identity else {
+            panic!("expected OIDC identity")
+        };
+        assert_eq!(oidc.email_verified, method == "none");
         verified = Some(identity);
     }
     for mode in [
@@ -221,11 +231,19 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
     let account = repo.authorize(&login.token).await.unwrap();
     assert_eq!(account.name, "Existing OIDC Name");
     assert!(!account.user.contains_key("signupKey"));
+    assert!(repo
+        .account_settings(&login.token)
+        .await
+        .unwrap()
+        .emails
+        .iter()
+        .any(|e| e.email == "oidc@example.test" && e.verified && e.primary));
     let mut changed = (*identity).clone();
     if let Verified::Oidc(verified) = &mut changed {
         verified.refresh_token = None;
         verified.id = crate::oidc::AccountId::Text("changed-provider-alias".into());
         verified.email = Some("changed@example.test".into());
+        verified.email_verified = false;
     }
     let reopened = repo
         .login_with_oauth(&changed, Some(&login.token))
@@ -235,6 +253,13 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
         repo.authorize(&reopened.token).await.unwrap().account_id,
         account.account_id
     );
+    assert!(!repo
+        .account_settings(&reopened.token)
+        .await
+        .unwrap()
+        .emails
+        .iter()
+        .any(|e| e.verified));
     let stored = repo
         .db
         .collection::<Document>("users")

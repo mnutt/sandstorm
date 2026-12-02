@@ -34,6 +34,7 @@ import { SHA256 } from "meteor/sha";
 import { ServiceConfiguration } from "meteor/service-configuration";
 import "/imports/oidc/oidc-server";
 import { globalDb } from "/imports/db-deprecated";
+import { SandstormDb } from "/imports/sandstorm-db/db";
 import { httpCallAsync } from "/imports/server/http-helpers";
 import { checkAuthAsync, clearAdminToken } from "/imports/server/auth";
 import { setAccountSuspensionEmailSenderForTests } from "/imports/server/account-suspension";
@@ -557,6 +558,15 @@ if(isTesting) {
       const configurations = ServiceConfiguration.configurations;
       const indexName = "services.oidc.id_1";
       const desiredKey = { "services.oidc.id": 1 };
+
+      const email = "oidc-claim@example.test";
+      for (const [claims, verified] of [[{}, false], [{ email_verified: false }, false], [{ email_verified: true }, true]]) {
+        const credential = { services: { oidc: { email, ...claims } } };
+        const addresses = SandstormDb.getVerifiedEmailsForCredential(credential);
+        if (addresses.some(row => row.email === email) !== verified) {
+          throw new Meteor.Error("oidc-verification", "OIDC email verification did not match the provider claim.");
+        }
+      }
 
       await configurations.removeAsync({ service: "oidc" });
 

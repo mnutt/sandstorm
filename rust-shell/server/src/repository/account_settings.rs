@@ -28,7 +28,7 @@ pub(super) fn verified_emails(credential: &Document, ldap_field: &str) -> Vec<St
     };
     if at(credential, "services.google.verified_email") == Some(&Bson::Boolean(true)) {
         one("services.google.email")
-    } else if at(credential, "services.oidc").is_some() {
+    } else if at(credential, "services.oidc.email_verified") == Some(&Bson::Boolean(true)) {
         one("services.oidc.email")
     } else if at(credential, "services.email").is_some() {
         one("services.email.email")
@@ -331,8 +331,13 @@ mod tests {
                 doc! {"services":{"google":{"email":"a@test","verified_email":false}}},
                 vec![],
             ),
+            (doc! {"services":{"oidc":{"email":"a@test"}}}, vec![]),
             (
-                doc! {"services":{"oidc":{"email":"a@test"}}},
+                doc! {"services":{"oidc":{"email":"a@test","email_verified":false}}},
+                vec![],
+            ),
+            (
+                doc! {"services":{"oidc":{"email":"a@test","email_verified":true}}},
                 vec!["a@test"],
             ),
             (

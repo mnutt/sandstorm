@@ -97,6 +97,7 @@ const oidcServiceHandler = async ({code}) => {
     expiresAt  : expiresIn === undefined
       ? undefined
       : Math.floor(Date.now() / 1000) + expiresIn,
+    email_verified: !!meteorUserinfo.email && userinfo.email_verified === true,
     email      : meteorUserinfo.email
   }
 

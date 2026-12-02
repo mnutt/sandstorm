@@ -125,7 +125,7 @@ fn credential_pipeline(membership: &Document, ldap: &str) -> Vec<Document> {
     let github = doc! {"$map":{"input":{"$filter":{"input":{"$ifNull":["$services.github.emails",[]]},"as":"e","cond":{"$eq":["$$e.verified",true]}}},"as":"e","in":"$$e.email"}};
     let addresses = doc! {"$switch":{"branches":[
         {"case":{"$eq":["$services.google.verified_email",true]},"then":["$services.google.email"]},
-        {"case":exists("$services.oidc"),"then":["$services.oidc.email"]},
+        {"case":{"$eq":["$services.oidc.email_verified",true]},"then":["$services.oidc.email"]},
         {"case":exists("$services.email"),"then":["$services.email.email"]},
         {"case":exists("$services.github"),"then":github},
         {"case":exists("$services.ldap"),"then":[{"$getField":{"field":{"$literal":ldap},"input":"$services.ldap.rawAttrs"}}]},
@@ -498,8 +498,9 @@ mod tests {
             .await
             .unwrap();
         users.insert_many([
-            doc! {"_id":"org","type":"account","primaryEmail":"work@team.example.org","loginCredentials":[{"id":"missing"},{"id":"mail"}],"nonloginCredentials":[{"id":"github"}]},
+            doc! {"_id":"org","type":"account","primaryEmail":"work@team.example.org","loginCredentials":[{"id":"missing"},{"id":"mail"}],"nonloginCredentials":[{"id":"github"},{"id":"federated"}]},
             doc! {"_id":"mail","type":"credential","lastActive":now,"services":{"email":{"email":"work@team.example.org","tokens":[{"digest":"secret"}]}}},
+            doc! {"_id":"federated","type":"credential","services":{"oidc":{"id":"federated-id","email":"federated@test"}}},
             doc! {"_id":"github","type":"credential","createdAt":now,"services":{"github":{"username":"octo","emails":[{"email":"verified@test","verified":true},{"email":"hidden@test","verified":false}]}},"unverifiedEmail":"claimed@test"},
         ]).await.unwrap();
         users.insert_many((0..52).map(|i|doc! {"_id":format!("visitor-{i:02}"),"type":"account","createdAt":now,"loginCredentials":[],"profile":{"name":"Equal timestamps"}})).await.unwrap();
@@ -517,7 +518,25 @@ mod tests {
         let row = &page.users[0];
         assert_eq!(row.effective_access, DirectAccess::Member);
         assert_eq!(row.last_active, date(Some(&Bson::DateTime(now))));
-        assert_eq!(row.identities.len(), 3);
+        assert_eq!(row.identities.len(), 4);
+        assert!(row.identities[3].emails.is_empty());
+        for verified in [true, false] {
+            users
+                .update_one(
+                    doc! {"_id":"federated"},
+                    doc! {"$set":{"services.oidc.email_verified":verified}},
+                )
+                .await
+                .unwrap();
+            let detail = repo.read_user(&admin, "org").await.unwrap();
+            assert_eq!(
+                detail.identities[3]
+                    .emails
+                    .iter()
+                    .any(|e| e.email == "federated@test" && e.verified),
+                verified
+            );
+        }
         assert_eq!(row.identities[0].id, "missing");
         assert!(row.identities[0].service.is_empty());
         let mail = &row.identities[1];
