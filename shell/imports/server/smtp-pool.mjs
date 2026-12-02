@@ -65,7 +65,7 @@ export function smtpTransportOptions(config) {
   };
 }
 
-export function smtpDelivery(readConfig, createPool) {
+export function smtpDelivery(readConfig, createPool, canCache = () => true) {
   let current = {};
   function invalidate() {
     const retired = current;
@@ -74,8 +74,10 @@ export function smtpDelivery(readConfig, createPool) {
   }
 
   async function send(mail, override, beforeDispatch) {
-    if (override) {
-      const pool = createPool(override);
+    if (override || !canCache()) {
+      const config = override || await readConfig();
+      if (!config) throw new Error("SMTP pool is misconfigured.");
+      const pool = createPool(config);
       try {
         if (beforeDispatch) await beforeDispatch();
         return await pool.sendMail(mail);

@@ -7,17 +7,18 @@ import { globalDb } from "/imports/db-deprecated";
 
 import { smtpDelivery, smtpSettings, smtpTransportOptions } from "./smtp-pool.mjs";
 
+let observing = false;
 const delivery = smtpDelivery(async () => {
   const config = await globalDb.collections.settings.findOneAsync({ _id: "smtpConfig" });
   return smtpSettings(config?.value, process.env.MAIL_URL);
-}, config => nodemailer.createTransport(smtpTransportOptions(config)));
+}, config => nodemailer.createTransport(smtpTransportOptions(config)), () => observing);
 
 Meteor.startup(function () {
   globalDb.collections.settings.find({ _id: "smtpConfig" }).observeChangesAsync({
     added: delivery.invalidate,
     changed: delivery.invalidate,
     removed: delivery.invalidate,
-  }).catch(err => console.error("Failed to observe smtpConfig changes:", err));
+  }).then(() => { observing = true; }).catch(err => console.error("Failed to observe smtpConfig changes:", err));
 });
 
 // From http://emailregex.com/, which claims this is the W3C standard for the HTML input element,
