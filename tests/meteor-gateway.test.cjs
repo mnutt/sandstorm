@@ -47,13 +47,26 @@ test("Meteor API admission and discovery", async t => {
   await t.test("paired inserts roll back, removal preserves independent pairs, upgrade withdraws orphans", async () => {
     const { insertDiscovery, removeApiTokens, withdrawOrphanDiscovery } = await import(
         "../shell/imports/sandstorm-db/api-discovery.mjs");
-    const insert = (id, host = id) => insertDiscovery(client, tokens, hosts,
-        { _id: id, hasApiHost: true }, { _id: host, hash2: hash(id) });
+    const insert = (id, host = id, group) => insertDiscovery(client, tokens, hosts,
+        { _id: id, hasApiHost: true, group }, { _id: host, hash2: hash(id) });
     await insert("keep");
     await assert.rejects(insert("duplicate", "keep"), { code: 11000 });
     assert.equal(await tokens.countDocuments({ _id: "duplicate" }), 0);
-    await insert("remove");
-    await Promise.all([removeApiTokens(client, db, { _id: "remove" }), insert("other")]);
+    await insert("remove", "remove", "selected");
+    // Insert another matching pair after the transaction selected its rows.
+    let inserted = false;
+    const concurrent = { collection(name) {
+      if (name !== "apiHosts") return db.collection(name);
+      return { async deleteMany(...args) {
+        if (!inserted) {
+          inserted = true;
+          await insert("other", "other", "selected");
+        }
+        return hosts.deleteMany(...args);
+      } };
+    } };
+    await removeApiTokens(client, concurrent, { group: "selected" });
+    assert.equal(inserted, true);
     assert.equal(await hosts.countDocuments({ _id: "remove" }), 0);
     await hosts.insertOne({ _id: "orphan", hash2: hash("no-token") });
     await withdrawOrphanDiscovery(client, db);
