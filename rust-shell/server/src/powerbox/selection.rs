@@ -129,3 +129,45 @@ impl Outcome {
         }
     }
 }
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn payment_selection_preserves_the_legacy_bridge_fields() {
+        let mut message = capnp::message::Builder::new_default();
+        let mut input = message.init_root::<powerbox_selection::Builder>();
+        input.set_key("payment-acceptor");
+        let mut invoice = input.reborrow().init_accept_payments();
+        invoice.set_sender("billing");
+        invoice.set_return_address("billing@example.org");
+        invoice.set_settings_url("https://example.org/settings");
+        let selection = Selection::read(input.into_reader()).unwrap();
+        assert_eq!(
+            json!(selection),
+            json!({
+                "key":"payment-acceptor", "mode":"acceptPayments",
+                "invoice":{"sender":"billing","returnAddress":"billing@example.org","settingsUrl":"https://example.org/settings"}
+            })
+        );
+    }
+
+    #[test]
+    fn legacy_webkey_without_descriptor_writes_complete_union() {
+        let outcome: Outcome =
+            serde_json::from_value(json!({"status":"complete","token":"example"})).unwrap();
+        let mut message = capnp::message::Builder::new_default();
+        outcome.write(message.init_root());
+        let state = message
+            .get_root_as_reader::<api::powerbox_state::Reader>()
+            .unwrap();
+        let api::powerbox_state::Which::Complete(value) = state.which().unwrap() else {
+            panic!("expected complete selection");
+        };
+        let value = value.unwrap();
+        assert_eq!(value.get_token().unwrap().to_str().unwrap(), "example");
+        assert_eq!(value.get_descriptor().unwrap().to_str().unwrap(), "");
+    }
+}
