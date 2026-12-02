@@ -2,7 +2,7 @@
 
 PACKAGE_TEST ?= tests/rust-grain-session.js
 package_tests := $(patsubst ../tests/%,%,$(filter-out ../tests/tests/rust-recovery.js,$(wildcard ../tests/tests/rust-*.js)))
-recovery_cases := managed-dns rust-only api-sessions cold-owner-open guest-referral powerbox powerbox-disabled-billing inbound-network outbound-network
+recovery_cases := managed-dns rust-only api-sessions cold-owner-open guest-referral powerbox powerbox-disabled-billing inbound-network outbound-network grain-debug-log
 
 cpp-fixture: target/cpp-fixture
 

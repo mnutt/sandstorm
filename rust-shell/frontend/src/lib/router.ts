@@ -1,5 +1,5 @@
 import {adminPages, isAdminSection, type AdminSection} from './admin-pages';
-export type Route = {page:'admin'; section?:AdminSection} | { page: 'users'; id?: string } | { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
+export type Route = {page:'admin'; section?:AdminSection} | { page: 'users'; id?: string } | { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grainlog'; grainId: string } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
 export function appPath(value: string): string | null {
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
   const url = new URL(value, 'https://app.invalid');
@@ -32,6 +32,8 @@ export function readRoute(url = new URL(location.href)): Route {
     const path = appPath((shared[2] || '/') + url.search + url.hash);
     if (path) return {page:'shared',webkey:shared[1],path};
   }
+  const log = url.pathname.match(/^\/grainlog\/([a-zA-Z0-9_-]+)$/);
+  if (log) return {page:'grainlog', grainId:log[1]};
   const match = url.pathname.match(/^\/grain\/([^/]+)(\/.*)?$/);
   if (match) {
     let id;
@@ -41,6 +43,7 @@ export function readRoute(url = new URL(location.href)): Route {
   }
   return { page: 'missing' };
 }
+export function grainLogRoute(id: string) { return '/grainlog/' + encodeURIComponent(id); }
 export function grainRoute(id: string, path = '/') { return '/grain/' + encodeURIComponent(id) + (path === '/' ? '' : path); }
 export function sharedRoute(webkey:string,path='/') { return '/shared/' + encodeURIComponent(webkey) + (path === '/' ? '' : path); }
 export function appRoute(id: string) { return '/apps/' + encodeURIComponent(id); }
@@ -54,6 +57,7 @@ export function routeKey(route: Route): string {
     case 'install': return route.packageId ? installRoute(route.packageId, route.url) : '/install';
     case 'apps': return route.appId ? appRoute(route.appId) : '/apps';
     case 'shared': return sharedRoute(route.webkey, route.path);
+    case 'grainlog': return grainLogRoute(route.grainId);
     case 'grain': return grainRoute(route.grainId, route.path);
     default: return '/' + route.page;
   }

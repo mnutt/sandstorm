@@ -3870,6 +3870,115 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
   };
 }
 
+async function verifyGrainDebugLog(directory, page, grainId) {
+  await isolated(directory);
+  assert.match(grainId, /^[a-zA-Z0-9_-]+$/);
+  await page.goto(origin + '/grain/' + grainId);
+  await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'}))
+    .toBeVisible({timeout:30000});
+  await isolatedProcess(directory, 'grain', grainId);
+  const path = join(directory, 'var/sandstorm/grains', grainId, 'log');
+  assert.match(await readFile(path, 'utf8'), /SANDSTORM SUPERVISOR/);
+  const marker = 'grain-debug-log-' + randomBytes(16).toString('hex');
+  await appendFile(path, marker + '\n');
+
+  // Accept finite backlogs and streaming responses without waiting for a live
+  // stream to close. Keep log contents out of assertion diagnostics.
+  const endpoint = '/api/grains/' + grainId + '/log';
+  const read = credentials => page.evaluate(async ({endpoint, marker, credentials}) => {
+    const response = await fetch(endpoint, {credentials, cache:'no-store', signal:AbortSignal.timeout(10000)});
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let tail = '';
+    try {
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        tail += decoder.decode(value, {stream:true});
+        if (tail.includes(marker)) return {status:response.status, marker:true};
+        tail = tail.slice(-marker.length);
+      }
+      return {status:response.status, marker:false};
+    } finally {
+      await reader.cancel();
+    }
+  }, {endpoint, marker, credentials});
+  const owner = await read('same-origin');
+  const anonymous = await read('omit');
+
+  assert.deepEqual(owner, {status:200, marker:true}, 'owner GET must serve the live grain backlog');
+  assert.deepEqual(anonymous, {status:401, marker:false}, 'anonymous GET must be denied');
+  const url = origin + endpoint;
+  for (const headers of [{Origin:mainOrigin}, {'Sec-Fetch-Site':'same-site'}]) {
+    assert.equal((await page.request.get(url, {headers, timeout:5000, maxRedirects:0})).status(),
+      403, 'the owner cookie must not authorize a cross-origin or same-site subresource request');
+  }
+  assert.equal((await page.request.head(url, {timeout:5000, maxRedirects:0})).status(),
+    405, 'HEAD must not open a grain log watcher');
+  const link = page.getByRole('link', {name:'Open debug log'});
+  await expect(link).toHaveAttribute('href', '/grainlog/' + grainId);
+  const [viewer] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
+  try {
+    await expect(viewer).toHaveURL(origin + '/grainlog/' + grainId);
+    const pane = viewer.getByRole('region', {name:'Grain debug log'});
+    await expect.poll(() => pane.evaluate((el, text) => el.textContent.includes(text), marker))
+      .toBe(true);
+    const next = 'live-' + randomBytes(16).toString('hex');
+    await appendFile(path, next + '\n');
+    await expect.poll(() => pane.evaluate((el, text) => el.textContent.includes(text), next))
+      .toBe(true);
+  } finally {
+    await viewer.close();
+  }
+
+  // Use an independent owner login and a page without the shell's reconnect
+  // machinery. EOF must come from the server while this reader remains attached.
+  const initiating = await page.context().browser().newContext({ignoreHTTPSErrors:true});
+  try {
+    assert.equal((await initiating.request.get(origin + '/auth/options')).status(), 200);
+    const login = await initiating.request.post(origin + '/auth/native', {
+      headers:{Origin:origin}, data:{operation:'dev', data:{name:'Alice'}},
+    });
+    assert.equal(login.status(), 200);
+    const cookie = async context => (await context.cookies(origin))
+      .find(c => c.name === '__Host-sandstorm-rust-session')?.value;
+    const token = await cookie(initiating);
+    const original = await cookie(page.context());
+    assert.ok(token && original && token !== original, 'revocation requires a distinct owner session');
+    const key = createHash('sha256').update(token).digest('hex');
+    const probe = await initiating.newPage();
+    await probe.goto(origin + '/auth/options');
+    const reader = await probe.evaluateHandle(async endpoint => {
+      const response = await fetch(endpoint, {cache:'no-store', signal:AbortSignal.timeout(20000)});
+      if (response.status !== 200) throw new Error('Owner stream returned HTTP ' + response.status);
+      return response.body.getReader();
+    }, endpoint);
+    const attached = 'before-revocation-' + randomBytes(16).toString('hex');
+    await appendFile(path, attached + '\n');
+    assert.ok(await reader.evaluate(async (reader, marker) => {
+      const decoder = new TextDecoder();
+      let tail = '';
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) return false;
+        tail += decoder.decode(value, {stream:true});
+        if (tail.includes(marker)) return true;
+        tail = tail.slice(-marker.length);
+      }
+    }, attached), 'initiating reader received fresh output');
+
+    const removed = await mongoValue(directory,
+      `db.rustShellLinkedSessions.deleteOne({_id:${JSON.stringify(key)},accountId:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId}).deletedCount`);
+    assert.equal(removed, 1, 'revoked exactly the initiating linked session');
+    await reader.evaluate(async reader => { while (!(await reader.read()).done) {} });
+    await reader.dispose();
+    assert.equal((await initiating.request.get(origin + endpoint)).status(), 401);
+    assert.deepEqual(await read('same-origin'), {status:200, marker:true}, 'original owner session still works');
+  } finally {
+    await initiating.close();
+  }
+}
+
 export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
   await isolated(directory);
   assert.ok(bundle && grainId && meteorToken);
@@ -4016,6 +4125,19 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken);
       console.log('Verified authenticated API sessions, WebSession fallback, and cached-session revocation');
       if (recoveryCase) return;
+    }
+    if (recoveryCase === 'grain-debug-log') {
+      const meteor = await isolatedProcess(directory);
+      process.kill(meteor, 'SIGSTOP');
+      try {
+        await expect.poll(async () => /^State:\s+T\b/m.test(await readFile(`/proc/${meteor}/status`, 'utf8')))
+          .toBe(true);
+        await verifyGrainDebugLog(directory, page, grainId);
+      } finally {
+        process.kill(meteor, 'SIGCONT');
+      }
+      console.log('Verified owner grain log backlog, live output, admission checks and closure on session revocation with Meteor paused');
+      return;
     }
     if (recoveryCase === 'inbound-network') {
       await inboundNetwork(directory,page,grainId);

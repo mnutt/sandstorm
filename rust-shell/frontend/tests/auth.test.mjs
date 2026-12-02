@@ -765,6 +765,9 @@ async function runWorkflow(name) {
     await management.goto(proxy.origin+'/grains');
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    const debugLog = management.getByRole('link',{name:'Open debug log'});
+    await expect(debugLog).toHaveAttribute('href','/grainlog/alice-grain');
+    await expect(debugLog).toHaveAttribute('target','_blank');
     await management.getByRole('button',{name:'Download backup',exact:true}).click();
     const backupDialog = management.getByRole('dialog',{name:'Download backup',exact:true});
     const backupLink = backupDialog.getByRole('link',{name:'Download ZIP',exact:true});
@@ -862,6 +865,7 @@ async function runWorkflow(name) {
     await workspacePage.reload();
     await expect(workspacePage.locator('iframe')).toHaveCount(2);
     await expect(workspacePage.locator('iframe:visible')).toHaveAttribute('title','Zebra shared');
+    await expect(workspacePage.getByRole('link',{name:'Open debug log'})).toHaveCount(0);
     await expect(workspacePage.getByRole('link',{name:'Switch to Alice grain'})).toHaveAttribute('href','/grain/alice-grain/saved?edit=1#part');
     const restoredFrames=await workspacePage.locator('iframe').evaluateAll(frames=>frames.map(frame=>frame.src));
     assert.ok(restoredFrames.every(url=>!oldFrames.includes(url)),'reload establishes fresh sessions');

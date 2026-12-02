@@ -1,4 +1,5 @@
 //! Private privileged backend connection. Browser capabilities never receive it.
+mod grain_log;
 mod packages;
 use crate::sandstorm_capnp::backend_capnp::backend;
 use capnp_rpc::{rpc_twoparty_capnp, twoparty, RpcSystem};
