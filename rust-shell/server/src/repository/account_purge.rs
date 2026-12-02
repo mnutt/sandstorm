@@ -435,7 +435,7 @@ mod tests {
         let grains = repo.db.collection::<Document>("grains");
         grains
             .insert_many([
-                doc! {"_id":"mine","userId":"doomed","appId":"app","lastUsed":old},
+                doc! {"_id":"mine-grain","userId":"doomed","appId":"app","lastUsed":old},
                 doc! {"_id":"theirs","userId":"other","appId":"app"},
             ])
             .await
@@ -445,7 +445,7 @@ mod tests {
             .insert_many([
                 doc! {"_id":"mine","owner":{"user":{"accountId":"doomed"}}},
                 doc! {"_id":"keep","grainId":"theirs","owner":{"user":{"accountId":"other"}}},
-                doc! {"_id":"webkey","grainId":"mine","owner":{"webkey":null},"hasApiHost":true},
+                doc! {"_id":"webkey","grainId":"mine-grain","owner":{"webkey":null},"hasApiHost":true},
             ])
             .await
             .unwrap();
@@ -468,11 +468,11 @@ mod tests {
         );
         assert!(repo.finish_account_purge("doomed").await.is_err());
         assert_eq!(repo.claim_due_accounts().await.unwrap(), ["doomed"]);
-        let jobs = repo.pending_grain_deletes().await.unwrap();
+        let jobs = repo.grain_deletion_page(None).await.unwrap().jobs;
         assert_eq!(jobs.len(), 1);
         assert_eq!(
             (&jobs[0].owner_id[..], &jobs[0].grain_id[..]),
-            ("doomed", "mine")
+            ("doomed", "mine-grain")
         );
         assert_eq!(
             repo.db
@@ -495,7 +495,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(repo.pending_grain_deletes().await.unwrap().len(), 1);
+        assert_eq!(repo.grain_deletion_page(None).await.unwrap().jobs.len(), 1);
         repo.finish_grain_delete(&jobs[0]).await.unwrap();
         assert_eq!(
             repo.purge_next_grain("doomed").await.unwrap(),

@@ -84,32 +84,6 @@ impl Repository {
         Ok(result)
     }
 
-    pub(crate) async fn pending_upgrades(
-        &self,
-        installation: Option<(&str, &str)>,
-    ) -> Result<Vec<UpgradeShutdown>, Error> {
-        let mut query = doc! {"rustPendingUpgrade":{"$exists":true}};
-        if let Some((owner, package)) = installation {
-            query.extend(doc! {"userId":owner,"packageId":package});
-        }
-        self.aggregate(
-            "grains",
-            vec![
-                doc! {"$match":query},
-                doc! {"$project":{"rustUpgradeGeneration":1}},
-            ],
-        )
-        .await?
-        .iter()
-        .map(|row| {
-            Ok(UpgradeShutdown {
-                grain: row.get_str("_id").map_err(|_| unavailable())?.into(),
-                generation: upgrade_generation(row)?,
-            })
-        })
-        .collect()
-    }
-
     pub(crate) async fn upgrade_pending(&self, job: &UpgradeShutdown) -> Result<bool, Error> {
         Ok(self
             .db

@@ -11,6 +11,7 @@ mod error;
 use error::storage_error;
 pub use error::StorageFailure;
 mod backups;
+mod file_cleanup;
 mod restores;
 
 use crate::domain::BackupInfo;
@@ -368,6 +369,7 @@ impl Repository {
 
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
+        self.ensure_file_cleanup_indexes().await?;
         self.ensure_inbound_mail_indexes().await?;
         for (name, field, ttl) in [
             (

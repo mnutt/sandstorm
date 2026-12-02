@@ -1,10 +1,8 @@
 //! Reserve cleanup before the first backend start. Only acknowledged starts can publish.
-use crate::domain::PendingGrainDeletion;
 use crate::repository::{
     app_updates::number, error::storage_error, grain_sessions::Command, login::secret,
-    records::GrainDeletionRecord, writes, Error, GrainStart, Repository,
+    writes, Error, GrainStart, Repository,
 };
-use futures::TryStreamExt;
 use mongodb::{
     bson::{doc, DateTime, Document},
     ClientSession,
@@ -207,23 +205,6 @@ impl Repository {
             write.finish(outcome).await
         })
         .await
-    }
-
-    pub(crate) async fn unfinished_grain_creations(
-        &self,
-    ) -> Result<Vec<PendingGrainDeletion>, Error> {
-        self.db
-            .collection::<GrainDeletionRecord>(JOBS)
-            .find(doc! {"creating":true})
-            .await
-            .map_err(storage_error("grain.unfinished"))?
-            .map_ok(|r| PendingGrainDeletion {
-                grain_id: r.id,
-                owner_id: r.owner_id,
-            })
-            .try_collect()
-            .await
-            .map_err(storage_error("grain.unfinished"))
     }
 
     // The caller holds the backend creation guard. A stale scan can

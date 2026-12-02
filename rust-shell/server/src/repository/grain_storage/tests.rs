@@ -116,12 +116,12 @@ async fn migrated_grains_reconcile_from_remaining_files_after_delete() {
             cleanup::delete_grain(&repo,&backend,&job).await.unwrap();
             disk.offline.set(true);
             assert!(recount(&repo,&backend,&owner).await.is_err());
-            assert!(repo.pending_storage_recounts().await.unwrap().contains(&owner));
+            assert!(repo.storage_recount_page(None, false).await.unwrap().jobs.contains(&owner));
             disk.offline.set(false);
             recount(&repo,&backend,&owner).await.unwrap();
             assert!(!repo.finish_storage_refresh(stale,Some(200)).await.unwrap());
             assert!(users.find_one(doc!{"_id":&owner,"storageUsage":100,"rustShellWholeStorage":false}).await.unwrap().is_some());
-            assert!(repo.pending_storage_recounts().await.unwrap().is_empty());
+            assert!(repo.storage_recount_page(None, false).await.unwrap().jobs.is_empty());
             let mut measured=disk.measured.take(); measured.sort();
             assert_eq!(measured,["already-gone","idle"]);
             grains.delete_many(doc!{"userId":&owner}).await.unwrap();
@@ -333,9 +333,9 @@ async fn quota_check_repairs_a_cold_account_even_when_admission_aborts() {
                 ));
                 tx.abort_transaction().await.unwrap();
                 assert!(repo
-                    .pending_storage_recounts()
+                    .storage_recount_page(None, true)
                     .await
-                    .unwrap()
+                    .unwrap().jobs
                     .contains(&owner));
                 recount(&repo, &backend, &owner).await.unwrap();
                 let expected = if whole { 160 } else { 100 };
@@ -346,7 +346,7 @@ async fn quota_check_repairs_a_cold_account_even_when_admission_aborts() {
                     .await
                     .unwrap()
                     .is_some());
-                assert!(repo.pending_storage_recounts().await.unwrap().is_empty());
+                assert!(repo.storage_recount_page(None, true).await.unwrap().jobs.is_empty());
             }
         })
         .await;

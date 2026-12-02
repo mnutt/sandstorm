@@ -129,33 +129,6 @@ impl Repository {
         Ok(())
     }
 
-    pub(crate) async fn pending_storage_recounts(&self) -> Result<Vec<String>, Error> {
-        let mut owners: std::collections::BTreeSet<String> = self
-            .db
-            .collection::<Document>("users")
-            .find(doc! {"rustShellStoragePending":true})
-            .projection(doc! {"_id":1})
-            .await
-            .map_err(db_error)?
-            .map_ok(|d| d.get_str("_id").unwrap_or_default().to_owned())
-            .try_collect()
-            .await
-            .map_err(db_error)?;
-        let checks: Vec<String> = self
-            .db
-            .collection::<Document>("rustShellMaintenance")
-            .find(doc! {"_id":{"$regex":"^storage:"}})
-            .projection(doc! {"storageOwner":1})
-            .await
-            .map_err(db_error)?
-            .map_ok(|d| d.get_str("storageOwner").unwrap_or_default().to_owned())
-            .try_collect()
-            .await
-            .map_err(db_error)?;
-        owners.extend(checks);
-        Ok(owners.into_iter().collect())
-    }
-
     pub(crate) async fn begin_storage_refresh(
         &self,
         owner: &str,
