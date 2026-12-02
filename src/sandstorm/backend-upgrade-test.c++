@@ -3,6 +3,7 @@
 #include "util.h"
 #include <kj/test.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace sandstorm {
@@ -72,6 +73,43 @@ KJ_TEST("a grain creation handle can outlive the backend") {
     hold = result.getHold();
   }
   hold = nullptr;
+}
+
+KJ_TEST("a forked first start keeps its creation reservation across backend replacement") {
+  KJ_REQUIRE(getenv("SANDSTORM_UPGRADE_TEST_PRIVATE_VAR") != nullptr);
+  auto io = kj::setupAsyncIo();
+  auto backend = [&]() -> Backend::Client {
+    return kj::heap<BackendImpl>(*io.lowLevelProvider, io.provider->getNetwork(),
+        kj::heap<Factory>(), nullptr, nullptr, false, false);
+  };
+  auto claim = [&](Backend::Client& service) {
+    auto req = service.tryHoldGrainCreationRequest();
+    req.setGrainId("creation-fork");
+    return req.send().wait(io.waitScope);
+  };
+  int pipeFds[2];
+  KJ_SYSCALL(pipe(pipeFds));
+  kj::AutoCloseFd reader(pipeFds[0]), writer(pipeFds[1]);
+  pid_t child;
+  {
+    auto original = backend();
+    auto reservation = claim(original);
+    KJ_REQUIRE(reservation.hasHold());
+    KJ_SYSCALL(child = fork());
+    if (child == 0) {
+      close(writer);
+      char byte;
+      _exit(read(reader, &byte, 1) == 0 ? 0 : 1);
+    }
+  }
+  auto replacement = backend();
+  bool blocked = !claim(replacement).hasHold();
+  writer = nullptr;
+  int status;
+  KJ_SYSCALL(waitpid(child, &status, 0));
+  KJ_EXPECT(blocked);
+  KJ_EXPECT(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  KJ_EXPECT(claim(replacement).hasHold());
 }
 
 class TestSupervisor final: public Supervisor::Server {

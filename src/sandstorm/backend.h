@@ -81,7 +81,8 @@ private:
 
   kj::LowLevelAsyncIoProvider& ioProvider;
   // Exported creation handles may outlive this backend.
-  std::shared_ptr<std::set<std::string>> creationHolds = std::make_shared<std::set<std::string>>();
+  using CreationHolds = std::map<std::string, std::shared_ptr<kj::AutoCloseFd>>;
+  std::shared_ptr<CreationHolds> creationHolds = std::make_shared<CreationHolds>();
   kj::Network& network;
   SandstormCoreFactory::Client coreFactory;
   class GrainCore;
@@ -143,7 +144,7 @@ private:
 
   kj::Promise<Supervisor::Client> bootGrain(kj::StringPtr grainId, kj::StringPtr packageId,
       spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProce,
-      uint32_t generation, bool isRetry);
+      uint32_t generation, bool isRetry, int creationFd);
 
   static kj::Promise<void> ignoreAll(kj::AsyncInputStream& input);
   static kj::Promise<kj::String> readAll(kj::AsyncInputStream& input,

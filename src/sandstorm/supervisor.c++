@@ -564,7 +564,7 @@ void registerSignalHandlers() {
 // =======================================================================================
 
 SupervisorMain::SupervisorMain(kj::ProcessContext& context)
-    : context(context), systemConnector(&DEFAULT_CONNECTOR_INSTANCE) {
+    : context(context), systemConnector(&defaultConnector) {
   // Make sure we didn't inherit a weird signal mask from the parent process.  Gotta do this as
   // early as possible so as not to confuse KJ code that deals with signals.
   sigset_t sigset;
@@ -604,6 +604,8 @@ kj::MainFunc SupervisorMain::getMain() {
                  "Dump libseccomp PFC output.")
       .addOption({'n', "new"}, [this]() { setIsNew(true); return true; },
                  "Initializes a new grain.  (Otherwise, runs an existing one.)")
+      .addOption({"creation-lock"}, [this]() { defaultConnector.creationLock = true; return true; },
+                 "Inherit the backend startup lock on fd 3 until the supervisor listens.")
       .addOption({"use-experimental-seccomp-filter"},
                  [this]() { useExperimentalSeccompFilter = true; return true; },
                  "Use the new, experimental seccomp filter.")
@@ -686,6 +688,10 @@ kj::MainBuilder::Validity SupervisorMain::addCommandArg(kj::StringPtr arg) {
 // =====================================================================================
 
 kj::MainBuilder::Validity SupervisorMain::run() {
+  if (defaultConnector.creationLock) {
+    KJ_REQUIRE(isNew, "creation lock is only valid for a new grain");
+    KJ_SYSCALL(fcntl(3, F_SETFD, FD_CLOEXEC));
+  }
   setupSupervisor();
 
   // Exits if another supervisor is still running in this sandbox.
@@ -726,6 +732,7 @@ kj::MainBuilder::Validity SupervisorMain::run() {
   KJ_SYSCALL(childPid = fork());
   if (childPid == 0) {
     // We're in the child.
+    if (defaultConnector.creationLock) { KJ_SYSCALL(close(3)); }
     KJ_SYSCALL(close(fds[0]));  // just to be safe, even though it's CLOEXEC.
     runChild(fds[1], kj::mv(startEventFd), argv, env);
   } else {
@@ -845,7 +852,7 @@ void SupervisorMain::closeFds() {
   int saveFd = systemConnector->getSaveFd().orDefault(0);
 
   for (int fd: fds) {
-    if (fd != saveFd) {
+    if (fd != saveFd && !(defaultConnector.creationLock && fd == 3)) {
       // Ignore close errors -- we don't care, as long as the file is closed.  (Also, one close()
       // will always return EBADF because it's the directory FD closed in closedir().)
       close(fd);
@@ -2482,7 +2489,7 @@ private:
 
 // -----------------------------------------------------------------------------
 
-constexpr SupervisorMain::DefaultSystemConnector SupervisorMain::DEFAULT_CONNECTOR_INSTANCE;
+
 
 class SupervisorMain::DefaultSystemConnector::ErrorHandlerImpl: public kj::TaskSet::ErrorHandler {
 public:
@@ -2499,8 +2506,9 @@ kj::Promise<void> SupervisorMain::DefaultSystemConnector::run(
 
   unlink("socket");  // Clear stale socket, if any.
   return ioContext.provider->getNetwork().parseAddress("unix:socket", 0).then(
-      [KJ_MVCAP(listener)](kj::Own<kj::NetworkAddress>&& addr) mutable {
+      [this, KJ_MVCAP(listener)](kj::Own<kj::NetworkAddress>&& addr) mutable {
     auto serverPort = addr->listen();
+    if (creationLock) { KJ_SYSCALL(close(3)); }
 
     // The front-end knows we're ready to accept connections when we write something to stdout.
     KJ_SYSCALL(write(STDOUT_FILENO, "Listening...\n", strlen("Listening...\n")));
