@@ -1005,6 +1005,8 @@ public:
     auto objId = context.getParams().getObjectId();
     switch(objId.which()) {
       case ObjectId::TEXT:
+        if (objId.getText() == "fixture-empty-restore") return kj::READY_NOW;
+        KJ_REQUIRE(objId.getText() != "fixture-rejected-restore", "Fixture rejected restore");
         context.getResults().setCap(kj::heap<TestPowerboxCapImpl>(
             kj::str(objId.getText())
         ));

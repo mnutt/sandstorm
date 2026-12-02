@@ -1,5 +1,6 @@
 //! Resolve a requester-sealed grant and capture the authority needed to restore it.
 use super::*;
+#[derive(PartialEq)]
 pub(crate) enum Claim {
     Supervisor {
         bytes: Vec<u8>,
@@ -23,6 +24,27 @@ pub(crate) enum Claim {
 }
 
 impl Repository {
+    // Preparation only needs a snapshot. Admission must prove the same target
+    // and spend every first-use deadline in one transaction.
+    pub(super) async fn object_admission_session(
+        &self,
+        admitting: bool,
+    ) -> Result<ClientSession, Error> {
+        if !admitting {
+            return self.gateway_snapshot().await;
+        }
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
+            .await
+            .map_err(storage_error("powerbox.admission"))?;
+        tx.start_transaction()
+            .await
+            .map_err(storage_error("powerbox.admission"))?;
+        Ok(tx)
+    }
+
     pub(crate) async fn claim_powerbox(
         &self,
         session: &str,
@@ -31,7 +53,23 @@ impl Repository {
         requirement: &Document,
     ) -> Result<Claim, Error> {
         let hash = token_hash(secret);
-        writes::retry_aborted(|| self.try_claim(session, grain, &hash, secret, requirement)).await
+        Box::pin(self.try_claim(session, grain, &hash, secret, requirement, None)).await
+    }
+
+    pub(crate) async fn admit_powerbox_claim(
+        &self,
+        session: &str,
+        grain: &str,
+        secret: &str,
+        requirement: &Document,
+        expected: &Claim,
+    ) -> Result<(), Error> {
+        let hash = token_hash(secret);
+        writes::retry_aborted(|| {
+            Box::pin(self.try_claim(session, grain, &hash, secret, requirement, Some(expected)))
+        })
+        .await?;
+        Ok(())
     }
 
     async fn try_claim(
@@ -41,16 +79,9 @@ impl Repository {
         hash: &str,
         secret: &str,
         requirement: &Document,
+        expected: Option<&Claim>,
     ) -> Result<Claim, Error> {
-        let mut tx = self
-            .db
-            .client()
-            .start_session()
-            .await
-            .map_err(storage_error("powerbox.claim_session"))?;
-        tx.start_transaction()
-            .await
-            .map_err(storage_error("powerbox.claim_begin"))?;
+        let mut tx = self.object_admission_session(expected.is_some()).await?;
         let row = self.sharing_token(&mut tx, hash).await?;
         let seal = row
             .get_document("owner")
@@ -163,8 +194,32 @@ impl Repository {
             .map_err(|_| Error::Unavailable)?;
             Claim::Platform { snapshot }
         };
-        self.consume_first_uses(&mut tx, first_uses).await?;
-        writes::commit_once_more_if_unknown(&mut tx).await?;
+        if let Some(expected) = expected {
+            if expected != &claim {
+                return Err(Error::GrainUnavailable);
+            }
+            let authority = Box::pin(self.session_authority(&mut tx, session)).await?;
+            let (principal_field, principal_id) = match &authority.principal {
+                super::super::shared_links::Principal::Account(id) => ("accountId", id),
+                super::super::shared_links::Principal::Token(id) => ("tokenId", id),
+            };
+            let held = requirement
+                .get_document("permissionsHeld")
+                .map_err(|_| Error::GrainUnavailable)?;
+            if authority.row.get_str("grainId").ok() != Some(grain)
+                || held.get_str("grainId").ok() != Some(grain)
+                || held.get_str(principal_field).ok() != Some(principal_id.as_str())
+            {
+                return Err(Error::GrainUnavailable);
+            }
+            Box::pin(self.check_grant_conditions(&mut tx, &doc! {"requirements":[requirement]}))
+                .await?;
+            if authority.until <= DateTime::now().timestamp_millis() {
+                return Err(Error::GrainUnavailable);
+            }
+            self.consume_first_uses(&mut tx, first_uses).await?;
+            writes::commit_once_more_if_unknown(&mut tx).await?;
+        }
         Ok(claim)
     }
 }

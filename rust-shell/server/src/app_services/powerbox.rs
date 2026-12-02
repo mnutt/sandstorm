@@ -203,45 +203,64 @@ impl session_context::Server for Services {
         let bits: Vec<_> = required.iter().collect();
         self.require_powerbox_permissions(&bits).await?;
         let token = p.get_request_token()?.to_str()?;
+        let requirement = self.launch.powerbox_requirement(&bits);
         let claim = self
             .repo
-            .claim_powerbox(
-                &self.id,
-                &self.launch.start.grain,
-                token,
-                &self.launch.powerbox_requirement(&bits),
-            )
+            .claim_powerbox(&self.id, &self.launch.start.grain, token, &requirement)
             .await
             .map_err(error)?;
-        let capability = match claim {
-            Claim::Identity(grant) => self.identity(grant).client,
-            Claim::Email(kind, template) => {
-                super::email::client(self.repo.clone(), Some(self.clone()), kind, template)
-            }
+        let capability = match &claim {
+            Claim::Identity(grant) => self.identity(grant.clone()).client,
+            Claim::Email(kind, template) => super::email::client(
+                self.repo.clone(),
+                Some(self.clone()),
+                kind.clone(),
+                template.clone(),
+            ),
             Claim::View { template } => {
-                super::view::client(self.repo.clone(), Some(self.clone()), template)
+                super::view::client(self.repo.clone(), Some(self.clone()), template.clone())
             }
-            Claim::Network { kind, template } => {
-                super::network::client(self.repo.clone(), template, kind, Some(self.clone()))
+            Claim::Network { kind, template } => super::network::client(
+                self.repo.clone(),
+                template.clone(),
+                *kind,
+                Some(self.clone()),
+            ),
+            Claim::Http(grant) => {
+                super::http::client(self.repo.clone(), Some(self.clone()), grant.clone())
             }
-            Claim::Http(grant) => super::http::client(self.repo.clone(), Some(self.clone()), grant),
             Claim::NotificationHandle(template) => {
-                self.backend.claimed_notification_handle(&template).await?
+                let handle = self
+                    .backend
+                    .admit_notification_handle(
+                        &self.id,
+                        &self.launch.start.grain,
+                        token,
+                        &requirement,
+                        template,
+                    )
+                    .await?;
+                results.get().get_cap().set_as_capability(handle.hook);
+                return Ok(());
             }
             Claim::Platform { snapshot } => {
                 let mut request = self.legacy.materialize_powerbox_driver_request();
                 request.get().set_request_token(token);
-                request.get().set_snapshot(&snapshot);
-                capnp::capability::Client {
-                    hook: request.send().pipeline.get_cap().as_cap(),
-                }
+                request.get().set_snapshot(snapshot);
+                request
+                    .send()
+                    .promise
+                    .await?
+                    .get()?
+                    .get_cap()
+                    .get_as_capability()?
             }
             Claim::Supervisor {
                 bytes,
                 provider,
                 template,
             } => {
-                let supervisor = match &provider {
+                let supervisor = match provider {
                     Some(provider) => self.backend.supervisor(provider)?,
                     None => self.supervisor.clone(),
                 };
@@ -252,14 +271,19 @@ impl session_context::Server for Services {
                     .as_str();
                 let revoked = self
                     .repo
-                    .prepare_object_watch(&template, grain, None)
+                    .prepare_object_watch(template, grain, None)
                     .await
                     .map_err(error)?;
                 let (observer, lost) = crate::app_router::Observer::for_claim(revoked);
                 let open = async {
-                    let cap =
-                        restore_object(supervisor, &bytes, self.repo.clone(), grain, template)
-                            .await?;
+                    let cap = restore_object(
+                        supervisor,
+                        bytes,
+                        self.repo.clone(),
+                        grain,
+                        template.clone(),
+                    )
+                    .await?;
                     let mut wrap = cap.add_requirements_request();
                     self.launch.write_powerbox_requirement(
                         &bits,
@@ -278,7 +302,18 @@ impl session_context::Server for Services {
                 }
             }
         };
+        capability.when_resolved().await?;
         self.require_powerbox_permissions(&bits).await?;
+        self.repo
+            .admit_powerbox_claim(
+                &self.id,
+                &self.launch.start.grain,
+                token,
+                &requirement,
+                &claim,
+            )
+            .await
+            .map_err(error)?;
         results.get().get_cap().set_as_capability(capability.hook);
         Ok(())
     }

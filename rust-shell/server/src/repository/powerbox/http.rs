@@ -78,11 +78,13 @@ fn credential(auth: &mut Document) -> Result<Option<&mut Bson>, Error> {
     Err(Error::GrainUnavailable)
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct HttpGrant {
     pub url: String,
     pub authorization: HttpAuth,
     pub template: Document,
 }
+#[derive(Clone, PartialEq)]
 pub(crate) enum HttpAuth {
     None,
     Bearer(String),

@@ -6,7 +6,7 @@ use super::{
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 
-#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct WakeLock {
     pub grain: String,
     pub id: u32,

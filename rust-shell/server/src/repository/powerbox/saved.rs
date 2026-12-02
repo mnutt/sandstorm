@@ -1,6 +1,7 @@
 //! Restore and drop grain-owned native driver tokens over the private backend RPC.
 use super::*;
 
+#[derive(PartialEq)]
 pub(crate) enum SavedDriver {
     Legacy,
     WakeLock(super::super::WakeLock, Document),
@@ -17,6 +18,7 @@ pub(crate) enum SavedDriver {
     Email(EmailCapability, Document),
 }
 
+#[derive(Clone, Copy)]
 enum RestoreOwner<'a> {
     Grain(&'a str),
     Scheduler(&'a str),
@@ -285,20 +287,6 @@ impl Repository {
         })
     }
 
-    pub(crate) async fn object_revoked(
-        self: &std::sync::Arc<Self>,
-        template: &Document,
-        provider: &str,
-        scheduler: Option<&str>,
-    ) {
-        if let Ok(watch) = self
-            .prepare_object_watch(template, provider, scheduler)
-            .await
-        {
-            watch.await;
-        }
-    }
-
     pub(crate) async fn drop_driver(
         &self,
         grain: &str,
@@ -401,7 +389,7 @@ impl Repository {
         if grain.is_empty() {
             return Err(Error::Forbidden);
         }
-        self.restore_owned_driver(RestoreOwner::Grain(grain), token)
+        self.restore_owned_driver(RestoreOwner::Grain(grain), token, None)
             .await
     }
 
@@ -410,26 +398,41 @@ impl Repository {
         grain: &str,
         token: &str,
     ) -> Result<SavedDriver, Error> {
-        self.restore_owned_driver(RestoreOwner::Scheduler(grain), token)
+        self.restore_owned_driver(RestoreOwner::Scheduler(grain), token, None)
             .await
+    }
+
+    pub(crate) async fn admit_driver(
+        &self,
+        grain: &str,
+        token: &str,
+        expected: &SavedDriver,
+    ) -> Result<(), Error> {
+        self.restore_owned_driver(RestoreOwner::Grain(grain), token, Some(expected))
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn admit_scheduled_callback(
+        &self,
+        grain: &str,
+        token: &str,
+        expected: &SavedDriver,
+    ) -> Result<(), Error> {
+        self.restore_owned_driver(RestoreOwner::Scheduler(grain), token, Some(expected))
+            .await?;
+        Ok(())
     }
 
     async fn restore_owned_driver(
         &self,
         caller: RestoreOwner<'_>,
         token: &str,
+        expected: Option<&SavedDriver>,
     ) -> Result<SavedDriver, Error> {
         let hash = token_hash(token);
         writes::retry_aborted(|| async {
-            let mut tx = self
-                .db
-                .client()
-                .start_session()
-                .await
-                .map_err(storage_error("driver.restore"))?;
-            tx.start_transaction()
-                .await
-                .map_err(storage_error("driver.restore"))?;
+            let mut tx = self.object_admission_session(expected.is_some()).await?;
             let row = self.sharing_token(&mut tx, &hash).await?;
             let owner = row.get_document("owner").map_err(|_| Error::Forbidden)?;
             let permitted = match caller {
@@ -532,15 +535,64 @@ impl Repository {
                     })
                 }) {
                     // The legacy restorer consumes first use after it rechecks the presented token.
-                    return Ok(SavedDriver::Legacy);
+                    SavedDriver::Legacy
                 } else {
                     return Err(Error::GrainUnavailable);
                 }
             };
-            self.consume_first_uses(&mut tx, first).await?;
-            writes::commit_once_more_if_unknown(&mut tx).await?;
+            if let Some(expected) = expected {
+                if expected != &driver {
+                    return Err(Error::GrainUnavailable);
+                }
+                self.consume_first_uses(&mut tx, first).await?;
+                writes::commit_once_more_if_unknown(&mut tx).await?;
+            }
             Ok(driver)
         })
         .await
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn driver_admission_spends_only_for_the_prepared_target() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let id = token_hash("saved-identity");
+    let until = DateTime::from_millis(DateTime::now().timestamp_millis() + 120_000);
+    tokens
+        .insert_one(doc! {"_id":&id,"frontendRef":{"identity":"first"},
+        "owner":{"grain":{"grainId":"requester"}},"expiresIfUnused":until})
+        .await
+        .unwrap();
+    let prepared = repo
+        .restore_driver("requester", "saved-identity")
+        .await
+        .unwrap();
+    let unused = doc! {"_id":&id,"expiresIfUnused":until};
+    assert!(tokens.find_one(unused.clone()).await.unwrap().is_some());
+    tokens
+        .update_one(
+            doc! {"_id":&id},
+            doc! {"$set":{"frontendRef.identity":"second"}},
+        )
+        .await
+        .unwrap();
+    assert!(repo
+        .admit_driver("requester", "saved-identity", &prepared)
+        .await
+        .is_err());
+    assert!(tokens.find_one(unused.clone()).await.unwrap().is_some());
+    let current = repo
+        .restore_driver("requester", "saved-identity")
+        .await
+        .unwrap();
+    repo.admit_driver("requester", "saved-identity", &current)
+        .await
+        .unwrap();
+    assert!(tokens.find_one(unused).await.unwrap().is_none());
+    repo.admit_driver("requester", "saved-identity", &current)
+        .await
+        .unwrap();
 }

@@ -1,10 +1,12 @@
 //! Redeem the one-use save made by an email proof, preserving both grants' conditions.
 use super::*;
 
+#[derive(Clone, PartialEq)]
 pub(crate) enum EmailCapability {
     Proof,
     Verifier(EmailVerifier),
 }
+#[derive(Clone, PartialEq)]
 pub(crate) struct EmailVerifier {
     pub id: String,
     pub restricted: bool,

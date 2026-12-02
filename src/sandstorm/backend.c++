@@ -68,6 +68,14 @@ BackendImpl::BackendImpl(
       tasks(*this)
     {}
 
+kj::Promise<void> BackendImpl::admitNotificationHandle(AdmitNotificationHandleContext context) {
+  auto req = driverSource().admitNotificationHandleRequest();
+  req.setClaim(context.getParams().getClaim());
+  return req.send().then([context](auto result) mutable {
+    context.getResults().setHandle(result.getHandle());
+  });
+}
+
 kj::Promise<void> BackendImpl::claimedNotificationHandle(ClaimedNotificationHandleContext context) {
   auto req = driverSource().claimedNotificationHandleRequest();
   req.setSaveTemplate(context.getParams().getSaveTemplate());

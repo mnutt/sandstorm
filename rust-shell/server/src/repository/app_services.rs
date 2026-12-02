@@ -12,6 +12,7 @@ pub(super) enum GrantSource {
     Powerbox,
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct IdentityGrant {
     pub(super) source: GrantSource,
     pub account: String,
@@ -408,5 +409,41 @@ mod claim_tests {
             .await
             .unwrap();
         assert!(repo.check_powerbox_grant(&derived).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn failed_notification_admission_preserves_dismissal_ownership() {
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let now = DateTime::now();
+        let until = DateTime::from_millis(now.timestamp_millis() + 120_000);
+        let tokens = repo.db.collection::<Document>("apiTokens");
+        let notices = repo.db.collection::<Document>("notifications");
+        notices.insert_one(doc! {"_id":"notice"}).await.unwrap();
+        let id = super::super::token_hash("temporary");
+        tokens.insert_one(doc! {"_id":&id,"created":now,"expiresIfUnused":until,
+            "frontendRef":{"notificationHandle":"notice"},"owner":{"clientPowerboxRequest":{"sessionId":"closed"}}}).await.unwrap();
+        let requirement =
+            doc! {"permissionsHeld":{"grainId":"grain","accountId":"account","permissions":[]}};
+        let payload = mongodb::bson::serialize_to_vec(&doc! {
+            "token":"temporary", "session":"closed","grain":"grain","requirement":&requirement,
+            "template":{"frontendRef":{"notificationHandle":"notice"},"requirements":[requirement]}
+        })
+        .unwrap();
+        assert!(
+            crate::app_services::notification_handle::admit(repo.clone(), &payload)
+                .await
+                .is_err()
+        );
+        assert!(tokens
+            .find_one(doc! {"_id":id,"expiresIfUnused":until})
+            .await
+            .unwrap()
+            .is_some());
+        assert!(notices
+            .find_one(doc! {"_id":"notice","handleDropRevision":{"$exists":false}})
+            .await
+            .unwrap()
+            .is_some());
     }
 }

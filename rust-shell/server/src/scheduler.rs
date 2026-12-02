@@ -51,25 +51,36 @@ async fn invoke(repo: &Arc<Repository>, backend: &Backend, job: &JobRun) -> JobO
     let (Ok(grain), Ok(token)) = (job.grain(), job.callback()) else {
         return JobOutcome::Failed("failed");
     };
-    let (bytes, provider, parent) = match repo.scheduled_callback(grain, token).await {
-        Ok(SavedDriver::Object {
-            bytes,
-            provider,
-            parent,
-        }) => (bytes, provider, parent),
+    let driver = match repo.scheduled_callback(grain, token).await {
+        Ok(driver) => driver,
         Err(crate::repository::Error::Storage(_)) => return JobOutcome::Disconnected,
-        _ => return JobOutcome::Failed("failed"),
+        Err(_) => return JobOutcome::Failed("failed"),
+    };
+    let SavedDriver::Object {
+        bytes,
+        provider,
+        parent,
+    } = &driver
+    else {
+        return JobOutcome::Failed("failed");
     };
     let rpc = async {
         let (cap, supervisor) = crate::app_services::restore_saved_object(
             repo.clone(),
             backend,
-            &provider,
-            &bytes,
-            &parent,
+            provider,
+            bytes,
+            parent,
             Some(grain),
         )
         .await?;
+        cap.client.when_resolved().await?;
+        repo.admit_scheduled_callback(grain, token, &driver)
+            .await
+            .map_err(|e| match e {
+                crate::repository::Error::Storage(_) => capnp::Error::disconnected(e.to_string()),
+                _ => capnp::Error::failed(e.to_string()),
+            })?;
         let callback: callback::Client = capnp::capability::FromClientHook::new(cap.client.hook);
         let mut call = callback.run_request().send().promise;
         loop {
