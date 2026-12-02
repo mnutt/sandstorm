@@ -147,3 +147,27 @@ async fn owner_renewal_accounts_for_activity_without_waking_unrelated_proofs() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "owns an isolated Mongo replica set"]
+async fn cancelled_native_close_finishes_deleting_the_lease() {
+    let (_dir, _mongo, repo) = fixture().await;
+    let lease = "ro-closing";
+    let rows = repo.db.collection::<Document>("sessions");
+    rows.insert_one(doc! {"_id":lease,"rustShellSession":true,"rustOwnerLogin":"owner"})
+        .await
+        .unwrap();
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            // No Lease capability or TTL can perform a second cleanup in this fixture.
+            crate::grain::tests::cancel_native_close(repo, lease).await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while rows.find_one(doc! {"_id":lease}).await.unwrap().is_some() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        })
+        .await;
+}
