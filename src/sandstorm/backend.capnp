@@ -42,6 +42,10 @@ interface Backend {
              -> (supervisor :Supervisor);
   # Start a grain.
 
+  tryHoldGrainCreation @21 (grainId :Text) -> (hold :Util.Handle);
+  # Returns null if another caller holds this grain ID. Dropping the last reference
+  # to the handle releases the ID for another creation attempt.
+
   getGrain @1 (ownerId :Text, grainId :Text) -> (supervisor :Supervisor);
   # Get the grain if it's running, or throw a DISCONNECTED exception otherwise.
 

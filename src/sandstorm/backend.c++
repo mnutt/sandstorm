@@ -447,6 +447,18 @@ BackendImpl::RunningGrain::~RunningGrain() noexcept(false) {
   }
 }
 
+kj::Promise<void> BackendImpl::tryHoldGrainCreation(TryHoldGrainCreationContext context) {
+  auto grainId = validateId(context.getParams().getGrainId());
+  auto inserted = creationHolds->emplace(grainId.cStr());
+  if (inserted.second) {
+    auto release = kj::defer([holds = creationHolds, entry = inserted.first]() {
+      holds->erase(entry);
+    });
+    context.getResults().setHold(kj::heap<Handle::Server>().attach(kj::mv(release)));
+  }
+  return kj::READY_NOW;
+}
+
 kj::Promise<void> BackendImpl::ping(PingContext context) {
   return kj::READY_NOW;
 }
