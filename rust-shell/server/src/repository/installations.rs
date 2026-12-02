@@ -3,12 +3,13 @@ use super::{
     error::storage_error,
     grain_policy::credential_in_organization,
     presentation::{at, string, truth},
-    sessions::Account,
+    sessions::{session_key, Account},
     unavailable, Error, Repository,
 };
 use crate::read_model::{InstallCatalog, InstallPermissions, InstallUpdate, InstallationState};
 use mongodb::bson::{doc, Bson, Document};
 use std::{collections::HashMap, time::Duration};
+use tokio::sync::broadcast;
 
 pub(super) fn validate_package_id(id: &str) -> Result<(), Error> {
     if id.len() != 32
@@ -168,8 +169,22 @@ impl Repository {
     ) -> Result<InstallationState, Error> {
         validate_package_id(id)?;
         let account = self.authorize(token).await?;
-        let permissions = self.install_permissions(&account).await?;
-        let package = self.find("packages", doc! {"_id":id}).await?;
+        let state = self.installation_for(&account, id).await?;
+        self.authorize(token).await?;
+        Ok(state)
+    }
+    async fn installation_for(
+        &self,
+        account: &Account,
+        id: &str,
+    ) -> Result<InstallationState, Error> {
+        let permissions = self.install_permissions(account).await?;
+        let package = self.db.collection::<Document>("packages")
+            .find_one(doc! {"_id":id})
+            .projection(doc! {"appId":1,"status":1,"progress":1,"error":1,"authorPgpKeyFingerprint":1,
+                "manifest.appVersion":1,"manifest.appTitle.defaultText":1,"manifest.appMarketingVersion.defaultText":1,
+                "manifest.metadata.shortDescription.defaultText":1,"manifest.metadata.icons.appGrid":1})
+            .await.map_err(storage_error("installations.package"))?;
         let mut state = InstallationState {
             permissions,
             package_id: id.into(),
@@ -205,7 +220,10 @@ impl Repository {
             let actions = self
                 .aggregate(
                     "userActions",
-                    vec![doc! {"$match":{"userId":&account.account_id,"appId":&state.app_id}}],
+                    vec![
+                        doc! {"$match":{"userId":&account.account_id,"appId":&state.app_id}},
+                        doc! {"$project":{"packageId":1,"appVersion":1,"_id":0}},
+                    ],
                 )
                 .await?;
             state.installed = actions.iter().any(|row| string(row, "packageId") == id);
@@ -222,35 +240,127 @@ impl Repository {
                 state.older_grains = count.try_into().unwrap_or(u32::MAX);
             }
         }
-        self.authorize(token).await?;
         Ok(state)
     }
-    pub async fn watch_installation(
+    pub(crate) fn installation_watch(
         &self,
         token: &str,
         id: &str,
+    ) -> Result<InstallationWatch, Error> {
+        validate_package_id(id)?;
+        Ok(InstallationWatch {
+            key: session_key(token)?,
+            id: id.into(),
+            events: self.installation_events.subscribe(),
+            previous: None,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum InstallChange {
+    All,
+    Session(String),
+    User(String),
+    Package(String),
+    AccountApp(String, String),
+}
+
+struct Dependencies {
+    account: String,
+    credentials: Vec<String>,
+    app: String,
+    expires: i64,
+}
+
+impl Dependencies {
+    fn includes(&self, event: &InstallChange, key: &str, id: &str) -> bool {
+        match event {
+            InstallChange::All => true,
+            InstallChange::Session(changed) => changed == key,
+            InstallChange::Package(changed) => changed == id,
+            InstallChange::User(user) => user == &self.account || self.credentials.contains(user),
+            InstallChange::AccountApp(account, app) => account == &self.account && app == &self.app,
+        }
+    }
+}
+
+pub(crate) struct InstallationWatch {
+    key: String,
+    id: String,
+    events: broadcast::Receiver<InstallChange>,
+    previous: Option<Dependencies>,
+}
+
+impl InstallationWatch {
+    pub(crate) async fn next(
+        &mut self,
+        repo: &Repository,
         after: Option<&InstallationState>,
     ) -> Result<InstallationState, Error> {
-        let mut changes = self.installation_changes.subscribe();
         loop {
-            let observed = *changes.borrow_and_update();
+            if let Some(previous) = &self.previous {
+                let now = mongodb::bson::DateTime::now().timestamp_millis();
+                let expiry = tokio::time::sleep(Duration::from_millis(
+                    previous.expires.saturating_sub(now).max(0) as u64,
+                ));
+                tokio::pin!(expiry);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut expiry => break,
+                        change = self.events.recv() => match change {
+                            Ok(event) if !previous.includes(&event, &self.key, &self.id) => continue,
+                            Err(broadcast::error::RecvError::Closed) => return Err(unavailable()),
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            self.previous = None;
+            // Capture changes from before authority lookup, including changes to
+            // the credential list or app ID that the first reads will discover.
+            self.events = self.events.resubscribe();
+            let before = *repo.installation_changes.borrow();
+            if !before.ready {
+                return Err(unavailable());
+            }
+            let account = repo.authorize_key(&self.key).await?;
+            let state = repo.installation_for(&account, &self.id).await?;
+            let current = repo.authorize_key(&self.key).await?;
+            let deps = Dependencies {
+                account: account.account_id,
+                credentials: account
+                    .user
+                    .get_array("loginCredentials")
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Bson::as_document)
+                    .map(|cred| string(cred, "id"))
+                    .collect(),
+                app: state.app_id.clone(),
+                expires: current.expires,
+            };
+            let observed = *repo.installation_changes.borrow();
             if !observed.ready {
                 return Err(unavailable());
             }
-            let state = self.installation_state(token, id).await?;
-            if !changes.borrow().ready {
-                return Err(unavailable());
-            }
-            if changes.borrow().epoch != observed.epoch {
+            if before.epoch != observed.epoch || deps.account != current.account_id {
                 continue;
             }
-            if after != Some(&state) {
-                return Ok(state);
-            }
-            loop {
-                tokio::select! {
-                    result = changes.changed() => {result.map_err(|_| unavailable())?;break;}
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {self.authorize(token).await?;}
+            let invalidated = loop {
+                match self.events.try_recv() {
+                    Ok(event) if !deps.includes(&event, &self.key, &self.id) => continue,
+                    Err(broadcast::error::TryRecvError::Empty) => break false,
+                    Err(broadcast::error::TryRecvError::Closed) => return Err(unavailable()),
+                    _ => break true,
+                }
+            };
+            if !invalidated {
+                self.previous = Some(deps);
+                if after != Some(&state) {
+                    return Ok(state);
                 }
             }
         }
@@ -260,6 +370,107 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn idle_installation_skips_unrelated_reads_and_expires() {
+        use crate::repository::test_replica::fixture;
+        use mongodb::bson::DateTime;
+        use tokio::time::timeout;
+
+        let (_dir, _mongo, repo) = fixture().await;
+        let db = &repo.db;
+        let token = "e".repeat(64);
+        let id = "a".repeat(32);
+        let now = DateTime::now();
+        let key = session_key(&token).unwrap();
+        let sessions = db.collection::<Document>("rustShellLinkedSessions");
+        sessions.insert_one(doc! {"_id":&key,"accountId":"owner","loginHash":"install","expires":now.timestamp_millis()+60_000}).await.unwrap();
+        let users = db.collection::<Document>("users");
+        users
+            .insert_one(
+                doc! {"_id":"owner","type":"account","signupKey":"invited","loginCredentials":[],
+                "services":{"resume":{"loginTokens":[{"hashedToken":"install","when":now}]}}},
+            )
+            .await
+            .unwrap();
+        let packages = db.collection::<Document>("packages");
+        packages
+            .insert_one(doc! {"_id":&id,"appId":"app","status":"ready","manifest":{"appVersion":1}})
+            .await
+            .unwrap();
+        let mut tls = repo.tls_changes.subscribe();
+        tls.wait_for(|s| s.ready).await.unwrap();
+        let settings = db.collection::<Document>("settings");
+        let barrier = async |tls: &mut tokio::sync::watch::Receiver<super::super::Observation>| {
+            settings
+                .update_one(doc! {"_id":"tlsKeys"}, doc! {"$inc":{"sequence":1}})
+                .upsert(true)
+                .await
+                .unwrap();
+            timeout(Duration::from_secs(5), tls.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        };
+        barrier(&mut tls).await;
+        let mut cursor = repo.installation_watch(&token, &id).unwrap();
+        let first = cursor.next(&repo, None).await.unwrap();
+        let reads = doc! {"$or":[
+            {"command.find":{"$in":["packages","users","rustShellLinkedSessions"]}},
+            {"command.aggregate":{"$in":["grains","userActions"]}}
+        ]};
+        db.run_command(doc! {"profile":2,"filter":reads.clone()})
+            .await
+            .unwrap();
+
+        users.insert_one(doc! {"_id":"other"}).await.unwrap();
+        packages.insert_one(doc! {"_id":"other"}).await.unwrap();
+        db.collection::<Document>("grains")
+            .insert_one(doc! {"_id":"g","userId":"owner","appId":"other"})
+            .await
+            .unwrap();
+        barrier(&mut tls).await;
+
+        assert!(timeout(
+            Duration::from_millis(1200),
+            cursor.next(&repo, Some(&first))
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            db.collection::<Document>("system.profile")
+                .count_documents(reads)
+                .await
+                .unwrap(),
+            0
+        );
+        // Deliver a relevant change during callback delivery, then let the
+        // shortened session expire without another database write.
+        packages
+            .update_one(doc! {"_id":&id}, doc! {"$set":{"status":"unpack"}})
+            .await
+            .unwrap();
+        let changed = timeout(Duration::from_secs(5), cursor.next(&repo, Some(&first)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.status, "unpack");
+        sessions
+            .update_one(
+                doc! {"_id":&key},
+                doc! {"$set":{"expires":DateTime::now().timestamp_millis()+400}},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(5), cursor.next(&repo, Some(&changed)))
+                .await
+                .unwrap()
+                .unwrap_err(),
+            Error::Unauthorized
+        );
+    }
+
     #[test]
     fn display_limits_match_javascript_without_shortening_unicode_names() {
         let title = "é".repeat(256);

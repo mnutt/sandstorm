@@ -144,6 +144,7 @@ pub struct Repository {
     changes: watch::Sender<Observation>,
     tls_changes: watch::Sender<Observation>,
     installation_changes: watch::Sender<Observation>,
+    installation_events: tokio::sync::broadcast::Sender<installations::InstallChange>,
     file_changes: watch::Sender<bool>,
 }
 
@@ -335,6 +336,7 @@ impl Repository {
             changes,
             tls_changes,
             installation_changes,
+            installation_events: tokio::sync::broadcast::channel(128).0,
             file_changes,
         });
         if let Some(schema) = standalone {

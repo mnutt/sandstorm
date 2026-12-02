@@ -5082,7 +5082,8 @@ async fn exercise_installations(repo: &Repository) {
         catalog.updates[0].url,
         format!("https://app-index.sandstorm.io/packages/{update_id}")
     );
-    let first = repo.watch_installation(&token, &id, None).await.unwrap();
+    let mut installation = repo.installation_watch(&token, &id).unwrap();
+    let first = installation.next(repo, None).await.unwrap();
     assert_eq!(first.title, "Native package");
     assert_eq!(first.description, "Description");
     assert!(first.installed && !first.newer_installed);
@@ -5098,7 +5099,7 @@ async fn exercise_installations(repo: &Repository) {
         repo.installation_state(&token, "INVALID").await,
         Err(Error::Invalid(_))
     ));
-    let pending = repo.watch_installation(&token, &id, Some(&first));
+    let pending = installation.next(repo, Some(&first));
     tokio::pin!(pending);
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut pending)
@@ -5125,8 +5126,8 @@ async fn exercise_installations(repo: &Repository) {
         )
         .await
         .unwrap();
-    let denied = repo
-        .watch_installation(&token, &id, Some(&changed))
+    let denied = installation
+        .next(repo, Some(&changed))
         .await
         .unwrap();
     assert!(!denied.permissions.can_install && !denied.permissions.can_upload);
@@ -5168,7 +5169,9 @@ async fn exercise_installations(repo: &Repository) {
         .await
         .unwrap();
     let current = repo.installation_state(&token, &id).await.unwrap();
-    let pending = repo.watch_installation(&token, &id, Some(&current));
+    let mut installation = repo.installation_watch(&token, &id).unwrap();
+    assert_eq!(installation.next(repo, None).await.unwrap(), current);
+    let pending = installation.next(repo, Some(&current));
     tokio::pin!(pending);
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut pending)
@@ -6661,6 +6664,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         changes: repo.changes.clone(),
         tls_changes: repo.tls_changes.clone(),
         installation_changes: repo.installation_changes.clone(),
+        installation_events: repo.installation_events.clone(),
         file_changes: repo.file_changes.clone(),
     };
     assert!(permitted
