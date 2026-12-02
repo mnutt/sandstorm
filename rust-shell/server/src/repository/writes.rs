@@ -31,6 +31,23 @@ pub(super) async fn retry_aborted<T, F: std::future::Future<Output = Result<T, E
     }
 }
 
+/// A detached owner can retry idempotent cleanup even when Mongo could not confirm the last write.
+pub(super) async fn retry_cleanup<T, F: std::future::Future<Output = Result<T, Error>>>(
+    mut release: impl FnMut() -> F,
+) -> Result<T, Error> {
+    use std::time::Duration;
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match release().await {
+            Err(Error::Storage(failure)) if failure.is_retryable_cleanup() => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(30));
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 impl Repository {
     pub(super) async fn begin_write(&self, token: &str) -> Result<AuthorizedTransaction, Error> {
         self.begin_write_with_key(&hash(token)).await

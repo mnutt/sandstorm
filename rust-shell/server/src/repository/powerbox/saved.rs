@@ -226,8 +226,25 @@ impl Repository {
         let mut row = template.clone();
         http::seal_template(&mut row, &secret)?;
         row.extend(doc! {"_id":token_hash(&secret),"owner":owner,"created":DateTime::now()});
-        writes::retry_aborted(|| self.insert_checked_grant(&row, Some(grain))).await?;
+        let saved = writes::retry_aborted(|| self.insert_checked_grant(&row, Some(grain))).await;
+        if matches!(&saved, Err(Error::Storage(failure))
+            if failure.kind == super::super::error::StorageFailureKind::CommitUnknown)
+        {
+            // Even a lost commit reply can leave this child in Mongo. Only the issuer knows its key.
+            self.release_undelivered_wake_child(&string(&row, "owner.grain.grainId"), &secret)
+                .await?;
+        }
+        saved?;
         Ok(secret)
+    }
+
+    pub(crate) async fn release_undelivered_wake_child(
+        &self,
+        holder: &str,
+        token: &str,
+    ) -> Result<(), Error> {
+        writes::retry_cleanup(|| self.drop_driver(holder, token)).await?;
+        Ok(())
     }
 
     async fn object_deadline(
