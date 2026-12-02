@@ -122,3 +122,37 @@ async fn standalone_saml_subject_lookups_use_index_on_install_and_upgrade() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "uses a disposable Mongo replica set"]
+async fn recipient_grants_select_by_both_keys_in_creation_order() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    repo.initialize_schema(true, false).await.unwrap();
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    tokens.insert_many((0..2000).map(|i| {
+        let grain = if i < 1000 { format!("other-{i}") } else { "shared".into() };
+        let account = if i > 1000 { format!("other-{i}") } else { "viewer".into() };
+        doc! {"grainId":grain,"owner":{"user":{"accountId":account}},"created":DateTime::from_millis(i)}
+    })).await.unwrap();
+    let filter = doc! {"grainId":"shared","owner.user.accountId":"viewer","objectId":{"$exists":false},"trashed":{"$exists":false}};
+    let sorted =
+        doc! {"find":"apiTokens","filter":filter.clone(),"sort":{"created":1,"_id":1},"limit":1};
+    let mut eligible = filter;
+    eligible.extend(
+        doc! {"frontendRef":{"$exists":false},"revoked":{"$ne":true},"suspended":{"$ne":true}},
+    );
+    for find in [sorted, doc! {"find":"apiTokens","filter":eligible}] {
+        let plan = repo
+            .db
+            .run_command(doc! {"explain":find, "verbosity":"executionStats"})
+            .await
+            .unwrap();
+        let winning = &plan.get_document("queryPlanner").unwrap()["winningPlan"];
+        let stats = plan.get_document("executionStats").unwrap();
+        assert!(has_stage(winning, "IXSCAN"));
+        assert!(!has_stage(winning, "SORT"));
+        assert_eq!(stats.get_i32("nReturned").unwrap(), 1);
+        assert_eq!(stats.get_i32("totalDocsExamined").unwrap(), 1);
+        assert_eq!(stats.get_i32("totalKeysExamined").unwrap(), 1);
+    }
+}

@@ -426,6 +426,22 @@ impl Repository {
             )
             .await
             .map_err(storage_error("indexes.grain_public_id"))?;
+        self.db
+            .collection::<Document>("apiTokens")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"grainId":1,"owner.user.accountId":1,"created":1,"_id":1})
+                    .options(
+                        IndexOptions::builder()
+                            .partial_filter_expression(
+                                doc! {"owner.user.accountId":{"$exists":true}},
+                            )
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await
+            .map_err(storage_error("indexes.recipient_grants"))?;
         // Older bell records can share a group. Index them for adoption, and
         // enforce uniqueness only on groups that native delivery has claimed.
         let group = doc! {"userId":1,"grainId":1,"eventType":1,"path":1,"threadPath":1};
