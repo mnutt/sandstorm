@@ -3,7 +3,7 @@
 
 namespace sandstorm::util::http {
 
-// Native picture handlers can reject a request before reading its body.
+// Native upload handlers can reject a request before reading its body.
 kj::Own<kj::HttpService> newNativeShellHttpService(kj::HttpClient& client, kj::String staticHost);
 
 class ExtraHeadersResponse final : public kj::HttpService::Response {

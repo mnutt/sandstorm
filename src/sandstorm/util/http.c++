@@ -3,6 +3,16 @@
 namespace sandstorm::util::http {
 
 namespace {
+bool isNativeUpload(kj::StringPtr url) {
+  auto path = url.slice(0, url.findFirst('?').orDefault(url.size()));
+  if (path == "/profile-picture"_kj.asArray() || path == "/upload-package"_kj.asArray()) {
+    return true;
+  }
+  constexpr auto backupPrefix = "/upload-backup/"_kj;
+  if (!url.startsWith(backupPrefix) || path.size() <= backupPrefix.size()) return false;
+  return path.slice(backupPrefix.size(), path.size()).findFirst('/') == nullptr;
+}
+
 class NativeShellHttpService final: public kj::HttpService {
 public:
   NativeShellHttpService(kj::HttpClient& client, kj::String staticHost)
@@ -12,7 +22,7 @@ public:
                             kj::AsyncInputStream& body, Response& response) override {
     if (method != kj::HttpMethod::POST || headers.isWebSocket() ||
         (headers.get(kj::HttpHeaderId::HOST).orDefault("") != staticHost &&
-         url != "/profile-picture" && !url.startsWith("/profile-picture?"))) {
+         !isNativeUpload(url))) {
       return fallback->request(method, url, headers, body, response);
     }
 
