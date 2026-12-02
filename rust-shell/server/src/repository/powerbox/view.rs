@@ -5,6 +5,13 @@ use base64::{engine::general_purpose::URL_SAFE, Engine};
 use capnp::traits::HasTypeId;
 use sha2::{Digest, Sha256};
 
+#[derive(Clone)]
+pub(crate) struct OfferedView {
+    pub target: String,
+    pub title: String,
+    pub revision: [u8; 32],
+}
+
 fn descriptor(title: &str) -> Result<String, Error> {
     let mut message = capnp::message::Builder::new_default();
     let mut tag = message
@@ -77,11 +84,9 @@ impl Repository {
         &self,
         login: &str,
         chain: &[String],
-        target: &str,
+        offered: &OfferedView,
         role: &str,
         token: &str,
-        expected_title: &str,
-        expected_revision: &[u8; 32],
     ) -> Result<String, Error> {
         writes::retry_aborted(|| async {
             let mut write = self.begin_write(login).await?;
@@ -94,7 +99,7 @@ impl Repository {
                     .db
                     .collection::<Document>("grains")
                     .find_one_and_update(
-                        doc! {"_id":target,"trashed":{"$exists":false},"suspended":{"$ne":true},"rustPendingUpgrade":{"$exists":false}},
+                        doc! {"_id":&offered.target,"trashed":{"$exists":false},"suspended":{"$ne":true},"rustPendingUpgrade":{"$exists":false}},
                         doc! {"$inc":{"rustSharingRevision":1}},
                     )
                     .projection(doc! {"title":1,"userId":1,"packageId":1,"packageSalt":1,"rustUpgradeGeneration":1,"cachedViewInfo.roles":1,"cachedViewInfo.permissions":1})
@@ -102,7 +107,7 @@ impl Repository {
                     .await
                     .map_err(storage_error("powerbox.view_grain"))?
                     .ok_or(Error::GrainUnavailable)?;
-                if &Self::powerbox_view_revision(&grain)? != expected_revision {
+                if Self::powerbox_view_revision(&grain)? != offered.revision {
                     return Err(Error::Invalid("The grain’s permissions have changed. Choose the grain again."));
                 }
                 let title = if grain.get_str("userId").ok() == Some(&account.account_id) {
@@ -110,12 +115,12 @@ impl Repository {
                 } else {
                     self.account_grain_display(tx, &account.account_id, &grain).await?.0
                 };
-                if title != expected_title {
+                if title != offered.title {
                     return Err(Error::Invalid("The grain’s title has changed. Choose the grain again."));
                 }
                 let descriptor = descriptor(&title)?;
                 self.db.collection::<Document>("apiTokens").insert_one(doc! {
-                    "_id":token_hash(token),"grainId":target,"accountId":&account.account_id,
+                    "_id":token_hash(token),"grainId":&offered.target,"accountId":&account.account_id,
                     "roleAssignment":assignment(&grain, role)?,"petname":"selected via Powerbox",
                     "created":DateTime::now(),"expires":Bson::Null,
                     "owner":owner,
@@ -184,7 +189,7 @@ impl Repository {
             let grain = self
                 .db
                 .collection::<Document>("grains")
-                .find_one(doc! {"_id":target,"trashed":{"$exists":false},"suspended":{"$ne":true}})
+                .find_one(doc! {"_id":&offered.target,"trashed":{"$exists":false},"suspended":{"$ne":true}})
                 .projection(doc! {"packageId":1,"userId":1,"title":1,"private":1,"identityId":1})
                 .session(tx)
                 .await

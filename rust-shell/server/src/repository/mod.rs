@@ -24,7 +24,7 @@ mod powerbox;
 pub(crate) use powerbox::network::NetworkChoice;
 pub use powerbox::PowerboxDelivery;
 pub(crate) use powerbox::{
-    CandidateCursor, Claim, EmailCapability, EmailQuery, EmailVerifier, GrainMatches, ServiceChoice,
+    CandidateCursor, Claim, EmailCapability, EmailQuery, EmailVerifier, GrainMatches, OfferedView, ServiceChoice,
 };
 pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 pub(crate) use powerbox::{ViewOffer, ViewOfferLease};
