@@ -243,11 +243,18 @@ identity with that grain. Signing out on the custom domain ends those sessions
 and preserves the primary login.
 
 In this mode the existing gateway also terminates SMTP STARTTLS and forwards
-mail to Rust over a private Unix socket. Rust resolves envelope recipients to
-grain public IDs and delivers a HackEmailSession to each distinct grain. The
-receiver spools DATA to disk and applies the grain RPC reader's 64 MiB bound
-to both the unstuffed message and its encoded representation. SMTP replies
-with 552 for oversized mail and 451 for temporary delivery failures.
+mail to Rust over a private Unix socket. The standalone and Meteor receivers
+resolve each SMTP recipient to its grain and owner at RCPT time. An unknown mailbox gets
+550. A temporary lookup failure or paused mailbox gets 451. Other accepted
+recipients can still receive the message. The receiver returns 250 after Mongo
+durably stores the message and a job for each distinct recipient. Both shells
+can resume the queue after restart or a change of mode. Delivery workers retry
+recipients independently. If a grain receives the message but its acknowledgment
+is lost, that recipient can receive another copy.
+
+Rust spools DATA to disk and bounds concurrent MIME conversion. The unstuffed
+message is limited to 64 MiB. The encoded message also reserves space for
+the RPC envelope. An oversized message gets 552.
 
 In primary-shell mode Rust maintains the installation's managed DNS address.
 It uses the existing Sandhost webkey and signing key, or the legacy Sandcats UDP

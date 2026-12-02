@@ -1,7 +1,7 @@
 use crate::{
     app_services::session_mail::{self, MailAuthority},
     backend::Backend,
-    repository::{GrainStart, Repository},
+    repository::{inbound_mail::Job, GrainStart, Repository},
     sandstorm_capnp::{
         email_capnp::{email_address, email_message, email_send_port},
         grain_capnp::{session_context, ui_session},
@@ -96,13 +96,23 @@ impl email_send_port::Server for Context {
 pub(super) async fn deliver(
     repo: Arc<Repository>,
     backend: &Backend,
-    public_id: &str,
+    job: &Job,
     mut encoded: &[u8],
 ) -> capnp::Result<()> {
+    let public_id = &job.public_id;
     let grain = repo.published_grain(public_id).await.map_err(error)?;
+    if grain.grain != job.grain_id || grain.owner != job.owner_id {
+        return Err(error("Grain mailbox changed"));
+    }
     let (live, released) = tokio::sync::oneshot::channel();
+    let (acknowledged, outcome) = tokio::sync::oneshot::channel();
     let connection = backend.connect().await.map_err(error)?.bind_session(async {
-        let _ = released.await;
+        // An unsuccessful or canceled delivery cuts off its outstanding calls.
+        // After success the app can retain the context for subsequent replies.
+        tokio::select! {
+            _ = released => {},
+            Err(_) = outcome => {},
+        }
     });
     let supervisor = connection.supervisor(&grain)?;
     let view = supervisor
@@ -125,14 +135,31 @@ pub(super) async fn deliver(
     params
         .init_session_params()
         .init_as::<email_address::Builder>();
-    let ui_session::Client { client } = request.send().pipeline.get_session();
+    let ui_session::Client { client } = request.send().promise.await?.get()?.get_session()?;
+    if !context
+        .repo
+        .publisher_current(public_id, &context.grain)
+        .await
+        .map_err(error)?
+    {
+        return Err(error("Grain mailbox changed"));
+    }
     let port = email_send_port::Client { client };
     let mut send = port.send_request();
     let message =
         capnp::serialize::read_message_from_flat_slice(&mut encoded, crate::transport::options())?;
     send.get()
         .set_email(message.get_root::<email_message::Reader>()?)?;
+    if !context
+        .repo
+        .inbound_mail_lease_current(job)
+        .await
+        .map_err(error)?
+    {
+        return Err(error("Mail delivery lease expired"));
+    }
     send.send().promise.await?;
+    let _ = acknowledged.send(());
     drop(context);
     Ok(())
 }
