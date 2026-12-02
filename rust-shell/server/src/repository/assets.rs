@@ -16,7 +16,8 @@ pub struct Image {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PublicAsset {
-    pub content: Binary,
+    pub content: Option<Binary>,
+    pub length: usize,
     pub mime_type: String,
     pub encoding: Option<String>,
 }
@@ -33,11 +34,19 @@ impl Repository {
             .is_some())
     }
 
-    pub(crate) async fn public_asset(&self, id: &str) -> Result<Option<PublicAsset>, Error> {
+    pub(crate) async fn public_asset(
+        &self,
+        id: &str,
+        with_content: bool,
+    ) -> Result<Option<PublicAsset>, Error> {
+        let mut projection = doc! {"mimeType":1,"encoding":1,"length":{"$binarySize":"$content"}};
+        if with_content {
+            projection.insert("content", 1);
+        }
         self.db
             .collection::<PublicAsset>("staticAssets")
             .find_one(doc! {"_id":id})
-            .projection(doc! {"content":1,"mimeType":1,"encoding":1})
+            .projection(projection)
             .await
             .map_err(super::storage_error("assets.public"))
     }
@@ -88,14 +97,39 @@ mod tests {
     async fn static_host_revalidates_assets_and_rejects_unknown_uploads_before_reading() {
         let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
         let host = "static.example.org";
+        let content = Binary {
+            subtype: mongodb::bson::spec::BinarySubtype::Generic,
+            bytes: b"fixture".to_vec(),
+        };
         repo.db.collection::<mongodb::bson::Document>("staticAssets")
-            .insert_one(doc! {"_id":"known", "mimeType":"text/plain", "content":Binary {subtype:mongodb::bson::spec::BinarySubtype::Generic, bytes:b"fixture".to_vec()}}).await.unwrap();
+            .insert_one(doc! {"_id":"known", "mimeType":"text/plain", "content":content})
+            .await
+            .unwrap();
+        let metadata = repo.public_asset("known", false).await.unwrap().unwrap();
+        assert!(metadata.content.is_none());
         let app = Router::new()
             .fallback(|| async { StatusCode::BAD_GATEWAY })
             .layer(middleware::from_fn_with_state(
                 (Arc::<str>::from(host), repo),
                 crate::static_host::dispatch,
             ));
+        for method in [axum::http::Method::GET, axum::http::Method::HEAD] {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri("/known")
+                .header(header::HOST, host)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], "7");
+            let body = axum::body::to_bytes(response.into_body(), 7).await.unwrap();
+            if method == axum::http::Method::HEAD {
+                assert!(body.is_empty());
+            } else {
+                assert_eq!(body.as_ref(), b"fixture");
+            }
+        }
         for (path, status) in [
             ("/known", StatusCode::NOT_MODIFIED),
             ("/gone", StatusCode::NOT_FOUND),
