@@ -76,24 +76,29 @@ impl Backend {
         request.get().set_backup_id(&plan.id);
         request.get().set_owner_id(&plan.owner_id);
         request.get().set_grain_id(&plan.grain_id);
+        request.get().set_report_invalid_archive(true);
         let response = connection
             .run("restore backup", request.send().promise)
-            .await
-            .map_err(|error| match error {
-                Error::Uncertain {
-                    source: Some(source),
-                    ..
-                } if source.kind == capnp::ErrorKind::Failed => Error::InvalidArchive(source),
-                error => error,
-            })?;
+            .await?;
+        let result = response
+            .get()
+            .map_err(rpc_error("decode restored backup"))?;
+        if result.get_invalid_archive() {
+            return Err(Error::InvalidArchive(capnp::Error::failed(
+                "Invalid Sandstorm backup archive".into(),
+            )));
+        }
+        if !result.has_info() {
+            return Err(rpc_error("decode restored backup")(capnp::Error::failed(
+                "Restore response is missing grain metadata".into(),
+            )));
+        }
         read_backup_info(
-            response
-                .get()
-                .map_err(rpc_error("decode restored backup"))?
+            result
                 .get_info()
                 .map_err(rpc_error("decode restored backup"))?,
         )
-        .map_err(rpc_error("decode restored backup"))
+        .map_err(Error::InvalidArchive)
     }
     pub async fn delete_backup(&self, id: &str) -> Result<(), Error> {
         let mut connection = self.connect().await?;
@@ -482,6 +487,78 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn restore_distinguishes_confirmed_bad_input_from_backend_failure() {
+        struct Restore;
+        impl backend::Server for Restore {
+            async fn restore_grain(
+                self: Rc<Self>,
+                params: backend::RestoreGrainParams,
+                mut results: backend::RestoreGrainResults,
+            ) -> capnp::Result<()> {
+                let p = params.get()?;
+                assert!(p.get_report_invalid_archive());
+                match p.get_backup_id()?.to_str()? {
+                    "invalid" => results.get().set_invalid_archive(true),
+                    "operational" => return Err(capnp::Error::failed("Restore failed".into())),
+                    "invalid-text" => results
+                        .get()
+                        .init_info()
+                        .set_title(capnp::text::Reader(&[0xff])),
+                    "missing-info" => (),
+                    _ => results.get().init_info().set_title("Restored"),
+                }
+                Ok(())
+            }
+        }
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("backend.sock");
+                let listener = tokio::net::UnixListener::bind(&path).unwrap();
+                let backend = Backend::new(path);
+                for id in [
+                    "valid",
+                    "invalid",
+                    "operational",
+                    "invalid-text",
+                    "missing-info",
+                ] {
+                    let plan = crate::domain::RestorePlan {
+                        id: id.into(),
+                        owner_id: "owner".into(),
+                        grain_id: "grain".into(),
+                    };
+                    let serve = async {
+                        let (socket, _) = listener.accept().await.unwrap();
+                        let (read, write) = socket.into_split();
+                        let network = twoparty::VatNetwork::new(
+                            read.compat(),
+                            write.compat_write(),
+                            rpc_twoparty_capnp::Side::Server,
+                            crate::transport::options(),
+                        );
+                        let service: backend::Client = capnp_rpc::new_client(Restore);
+                        RpcSystem::new(Box::new(network), Some(service.client)).await
+                    };
+                    let result = tokio::select! {
+                        result = backend.restore_backup(&plan) => result,
+                        result = serve => panic!("server ended before response: {result:?}"),
+                    };
+                    match id {
+                        "invalid" | "invalid-text" => {
+                            assert!(matches!(result, Err(Error::InvalidArchive(_))))
+                        }
+                        "operational" | "missing-info" => {
+                            assert!(matches!(result, Err(Error::Uncertain { .. })))
+                        }
+                        _ => assert_eq!(result.unwrap().title, "Restored"),
+                    }
+                }
+            })
+            .await;
     }
 
     fn serve(service: Service) -> (UnixStream, tokio::task::JoinHandle<capnp::Result<()>>) {
