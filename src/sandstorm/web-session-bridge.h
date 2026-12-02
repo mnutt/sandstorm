@@ -156,6 +156,9 @@ private:
     bool hadIfNoneMatch = false;
   };
 
+  template <typename Request>
+  kj::Promise<void> sendBuffered(Request& req, ContextInitInfo&& ctx, Response& response);
+
   ContextInitInfo initContext(
       WebSession::Context::Builder context, const kj::HttpHeaders& headers);
 

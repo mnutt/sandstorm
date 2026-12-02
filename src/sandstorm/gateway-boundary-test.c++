@@ -3,6 +3,7 @@
 #include <sandstorm/api-session.capnp.h>
 #include <arpa/inet.h>
 #include <kj/test.h>
+#include <kj/compat/gzip.h>
 
 namespace sandstorm {
 namespace {
@@ -67,6 +68,28 @@ public:
     ctx.getResults().initNoContent();
     return kj::READY_NOW;
   }
+  class Stream final: public WebSession::RequestStream::Server {
+  public:
+    Stream(size_t& written): written(written) {}
+    kj::Promise<void> write(WriteContext ctx) override {
+      written += ctx.getParams().getData().size();
+      return kj::READY_NOW;
+    }
+    kj::Promise<void> done(DoneContext) override { return kj::READY_NOW; }
+    kj::Promise<void> getResponse(GetResponseContext ctx) override {
+      ctx.getResults().initNoContent();
+      return kj::READY_NOW;
+    }
+  private:
+    size_t& written;
+  };
+  kj::Promise<void> postStreaming(PostStreamingContext ctx) override {
+    if (!streaming) KJ_UNIMPLEMENTED("streaming");
+    ctx.getResults().setStream(kj::heap<Stream>(written));
+    return kj::READY_NOW;
+  }
+  bool streaming = false;
+  size_t written = 0;
   uint mutations = 0;
 private:
   template <typename Context>
@@ -271,6 +294,43 @@ KJ_TEST("initialization validates request before emitting redirect and cookie") 
     KJ_EXPECT(result.headers.get(kj::HttpHeaderId::LOCATION) == nullptr);
     result.headers.forEach([](kj::StringPtr name, kj::StringPtr) { KJ_EXPECT(strcasecmp(name.cStr(), "Set-Cookie") != 0); });
   }
+}
+
+KJ_TEST("whole-message reader detects overflow before dispatch and preserves exact-limit bodies") {
+  Fixture f;
+  for (bool known: {false, true}) {
+    Input exact(17, known), over(24, known);
+    auto data = gatewayHttp::readBounded(exact, 17).wait(f.io.waitScope);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(data).size() == 17);
+    KJ_EXPECT(gatewayHttp::readBounded(over, 17).wait(f.io.waitScope) == nullptr);
+    KJ_EXPECT(over.consumed == (known ? 0 : 18));
+  }
+  kj::VectorOutputStream compressed;
+  {
+    kj::GzipOutputStream encoder(compressed);
+    encoder.write("123456789012345678", 18);
+  }
+  for (size_t limit: {17u, 18u}) {
+    Input wire(compressed.getArray());
+    kj::GzipAsyncInputStream decoded(wire);
+    auto data = gatewayHttp::readBounded(decoded, limit).wait(f.io.waitScope);
+    KJ_EXPECT((data != nullptr) == (limit == 18));
+  }
+  f.headers.set(kj::HttpHeaderId::HOST, "api.example.org");
+  f.headers.set(f.auth, "Bearer example");
+  for (auto method: {kj::HttpMethod::POST, kj::HttpMethod::PUT, kj::HttpMethod::PATCH,
+                     kj::HttpMethod::MKCOL, kj::HttpMethod::REPORT, kj::HttpMethod::PROPFIND}) {
+    // The data alone fits the 64 MiB reader, but its RPC envelope would not.
+    Input body(64 * 1024 * 1024 - 1);
+    Response out(*f.table);
+    f.gateway.request(method, "/", f.headers, body, out).wait(f.io.waitScope);
+    KJ_EXPECT(out.code == 413 && body.consumed == 0);
+  }
+  f.app.streaming = true;
+  Input upload(65536);
+  Response success(*f.table);
+  f.gateway.request(kj::HttpMethod::POST, "/", f.headers, upload, success).wait(f.io.waitScope);
+  KJ_EXPECT(success.code == 204 && f.app.written == 65536);
 }
 
 } // namespace

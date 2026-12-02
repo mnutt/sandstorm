@@ -125,6 +125,32 @@ void WebSessionBridge::restrictParentFrame(kj::StringPtr parent, kj::StringPtr s
   }
 }
 
+namespace {
+constexpr uint64_t RPC_WORDS = capnp::ReaderOptions().traversalLimitInWords;
+// Reserve space for the RPC envelope before allocating a body. sendBuffered checks
+// the full parameters (including the actual headers, context and path) before sending.
+constexpr uint64_t RPC_PARAMETER_WORDS = RPC_WORDS - 256;
+constexpr uint64_t RPC_BODY_LIMIT = RPC_PARAMETER_WORDS * sizeof(capnp::word);
+
+template <typename Func>
+kj::Promise<void> withRpcBody(kj::AsyncInputStream& body, kj::HttpService::Response& response,
+                              const kj::HttpHeaderTable& table, Func&& func) {
+  return gatewayHttp::readBounded(body, RPC_BODY_LIMIT)
+      .then([&response, &table, func = kj::mv(func)](auto data) mutable -> kj::Promise<void> {
+    KJ_IF_MAYBE(bytes, data) { return func(kj::mv(*bytes)); }
+    return response.sendError(413, "Payload Too Large", table);
+  });
+}
+}  // namespace
+
+template <typename Request>
+kj::Promise<void> WebSessionBridge::sendBuffered(Request& req, ContextInitInfo&& ctx, Response& response) {
+  if (req.totalSize().wordCount > RPC_PARAMETER_WORDS) {
+    return response.sendError(413, "Payload Too Large", tables.headerTable);
+  }
+  return handleResponse(req.send(), kj::mv(ctx), response);
+}
+
 kj::Promise<void> WebSessionBridge::request(
     kj::HttpMethod method, kj::StringPtr path, const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody, Response& response) {
@@ -149,8 +175,7 @@ kj::Promise<void> WebSessionBridge::request(
 
     case kj::HttpMethod::POST: {
       auto doNonStreaming = [this,path,&headers,&requestBody,&response]() {
-        return requestBody.readAllBytes()
-            .then([this,path,&headers,&response]
+        return withRpcBody(requestBody, response, tables.headerTable, [this,path,&headers,&response]
                   (kj::Array<byte>&& data) mutable {
           auto req = session.postRequest();
           req.setPath(path);
@@ -158,7 +183,7 @@ kj::Promise<void> WebSessionBridge::request(
           content.setContent(data);
           initContent(content, headers);
           auto streamer = initContext(req.initContext(), headers);
-          return handleResponse(req.send(), kj::mv(streamer), response);
+          return sendBuffered(req, kj::mv(streamer), response);
         });
       };
 
@@ -198,8 +223,7 @@ kj::Promise<void> WebSessionBridge::request(
 
     case kj::HttpMethod::PUT: {
       auto doNonStreaming = [this,path,&headers,&requestBody,&response]() {
-        return requestBody.readAllBytes()
-            .then([this,path,&headers,&response]
+        return withRpcBody(requestBody, response, tables.headerTable, [this,path,&headers,&response]
                   (kj::Array<byte>&& data) mutable {
           auto req = session.putRequest();
           req.setPath(path);
@@ -207,7 +231,7 @@ kj::Promise<void> WebSessionBridge::request(
           content.setContent(data);
           initContent(content, headers);
           auto streamer = initContext(req.initContext(), headers);
-          return handleResponse(req.send(), kj::mv(streamer), response);
+          return sendBuffered(req, kj::mv(streamer), response);
         });
       };
 
@@ -253,8 +277,7 @@ kj::Promise<void> WebSessionBridge::request(
     }
 
     case kj::HttpMethod::PATCH: {
-      return requestBody.readAllBytes()
-          .then([this,path,&headers,&response]
+      return withRpcBody(requestBody, response, tables.headerTable, [this,path,&headers,&response]
                 (kj::Array<byte>&& data) mutable {
         auto req = session.patchRequest();
         req.setPath(path);
@@ -262,7 +285,7 @@ kj::Promise<void> WebSessionBridge::request(
         content.setContent(data);
         initContent(content, headers);
         auto streamer = initContext(req.initContext(), headers);
-        return handleResponse(req.send(), kj::mv(streamer), response);
+        return sendBuffered(req, kj::mv(streamer), response);
       });
     }
 
@@ -285,7 +308,7 @@ kj::Promise<void> WebSessionBridge::request(
           req.setXmlContent(*b);
           req.setShallow(davShallow(headers));
           auto streamer = initContext(req.initContext(), headers);
-          return handleResponse(req.send(), kj::mv(streamer), response);
+          return sendBuffered(req, kj::mv(streamer), response);
         } else {
           return kj::READY_NOW;
         }
@@ -293,15 +316,14 @@ kj::Promise<void> WebSessionBridge::request(
     }
 
     case kj::HttpMethod::MKCOL: {
-      return requestBody.readAllBytes()
-          .then([this,path,&headers,&response](kj::Array<byte> data) {
+      return withRpcBody(requestBody, response, tables.headerTable, [this,path,&headers,&response](kj::Array<byte> data) {
         auto req = session.mkcolRequest();
         req.setPath(path);
         auto content = req.initContent();
         content.setContent(data);
         initContent(content, headers);
         auto streamer = initContext(req.initContext(), headers);
-        return handleResponse(req.send(), kj::mv(streamer), response);
+        return sendBuffered(req, kj::mv(streamer), response);
       });
     }
 
@@ -323,7 +345,7 @@ kj::Promise<void> WebSessionBridge::request(
           req.setXmlContent(*b);
           req.setDepth(davPropfindDepth(headers));
           auto streamer = initContext(req.initContext(), headers);
-          return handleResponse(req.send(), kj::mv(streamer), response);
+          return sendBuffered(req, kj::mv(streamer), response);
         } else {
           return kj::READY_NOW;
         }
@@ -338,7 +360,7 @@ kj::Promise<void> WebSessionBridge::request(
           req.setPath(path);
           req.setXmlContent(*b);
           auto streamer = initContext(req.initContext(), headers);
-          return handleResponse(req.send(), kj::mv(streamer), response);
+          return sendBuffered(req, kj::mv(streamer), response);
         } else {
           return kj::READY_NOW;
         }
@@ -363,7 +385,7 @@ kj::Promise<void> WebSessionBridge::request(
           req.setPath(path);
           req.setXmlContent(*b);
           auto streamer = initContext(req.initContext(), headers);
-          return handleResponse(req.send(), kj::mv(streamer), response);
+          return sendBuffered(req, kj::mv(streamer), response);
         } else {
           return kj::READY_NOW;
         }
@@ -371,15 +393,14 @@ kj::Promise<void> WebSessionBridge::request(
     }
 
     case kj::HttpMethod::REPORT: {
-      return requestBody.readAllBytes()
-          .then([this,path,&headers,&response](kj::Array<byte> data) {
+      return withRpcBody(requestBody, response, tables.headerTable, [this,path,&headers,&response](kj::Array<byte> data) {
         auto req = session.reportRequest();
         req.setPath(path);
         auto content = req.initContent();
         content.setContent(data);
         initContent(content, headers);
         auto streamer = initContext(req.initContext(), headers);
-        return handleResponse(req.send(), kj::mv(streamer), response);
+        return sendBuffered(req, kj::mv(streamer), response);
       });
     }
 
@@ -488,17 +509,24 @@ kj::Promise<kj::Maybe<kj::String>> WebSessionBridge::davXmlContent(
         .then([]() -> kj::Maybe<kj::String> { return nullptr; });
   }
 
+  auto readXml = [this,&response](kj::AsyncInputStream& stream) {
+    return gatewayHttp::readBounded(stream, RPC_BODY_LIMIT)
+        .then([this,&response](auto data) -> kj::Promise<kj::Maybe<kj::String>> {
+      KJ_IF_MAYBE(bytes, data) { return kj::Maybe<kj::String>(kj::heapString(bytes->asChars())); }
+      return response.sendError(413, "Payload Too Large", tables.headerTable)
+          .then([]() -> kj::Maybe<kj::String> { return nullptr; });
+    });
+  };
   KJ_IF_MAYBE(enc, headers.get(tables.hContentEncoding)) {
-    KJ_REQUIRE(*enc == "gzip", "unknown Content-Encoding", *enc);
-
-    auto zstream = kj::heap<kj::GzipAsyncInputStream>(body);
-    auto promise = zstream->readAllText();
-    return promise.attach(kj::mv(zstream))
-        .then([](kj::String str) -> kj::Maybe<kj::String> { return kj::mv(str); });
-  } else {
-    return body.readAllText()
-        .then([](kj::String str) -> kj::Maybe<kj::String> { return kj::mv(str); });
+    if (*enc != "gzip") {
+      return response.sendError(415, "Unsupported Content-Encoding", tables.headerTable)
+          .then([]() -> kj::Maybe<kj::String> { return nullptr; });
+    }
+    auto stream = kj::heap<kj::GzipAsyncInputStream>(body);
+    auto result = readXml(*stream);
+    return result.attach(kj::mv(stream));
   }
+  return readXml(body);
 }
 
 namespace {
