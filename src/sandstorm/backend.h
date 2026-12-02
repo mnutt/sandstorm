@@ -49,6 +49,7 @@ protected:
   kj::Promise<void> getGrain(GetGrainContext context) override;
   kj::Promise<void> claimedNotificationHandle(ClaimedNotificationHandleContext context) override;
   kj::Promise<void> finishWakeLock(FinishWakeLockContext context) override;
+  kj::Promise<void> pinGrainShutdown(PinGrainShutdownContext context) override;
   kj::Promise<void> shutdownGrain(ShutdownGrainContext context) override;
   kj::Promise<void> deleteGrain(DeleteGrainContext context) override;
   kj::Promise<void> transferGrain(TransferGrainContext context) override;
@@ -130,7 +131,7 @@ private:
 
   kj::Promise<Supervisor::Client> bootGrain(kj::StringPtr grainId, kj::StringPtr packageId,
       spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProce,
-      bool isRetry);
+      uint32_t generation, bool isRetry);
 
   static kj::Promise<void> ignoreAll(kj::AsyncInputStream& input);
   static kj::Promise<kj::String> readAll(kj::AsyncInputStream& input,

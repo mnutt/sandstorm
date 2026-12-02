@@ -137,6 +137,14 @@ sandstorm_add_executable(test-app test-app/test-app.c++)
 sandstorm_make_static(test-app)
 
 if(BUILD_TESTING)
+  find_program(BWRAP_EXECUTABLE bwrap)
+  if(BWRAP_EXECUTABLE)
+    add_executable(sandstorm-backend-upgrade-test backend-upgrade-test.c++)
+    target_link_libraries(sandstorm-backend-upgrade-test PRIVATE sandstorm_core CapnProto::kj-test)
+    add_test(NAME sandstorm/backend-upgrade COMMAND "${BWRAP_EXECUTABLE}"
+      --ro-bind / / --dev /dev --tmpfs /var --dir /var/sandstorm/grains
+      --setenv SANDSTORM_UPGRADE_TEST_PRIVATE_VAR 1 -- "$<TARGET_FILE:sandstorm-backend-upgrade-test>")
+  endif()
   foreach(_test IN ITEMS appid-replacements config id-to-text util)
     set(_target "sandstorm-${_test}-test")
     add_executable("${_target}" "${_test}-test.c++")

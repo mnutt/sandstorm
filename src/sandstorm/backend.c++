@@ -20,6 +20,8 @@
 #include "spk.h"
 #include <capnp/serialize.h>
 #include <capnp/serialize-async.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <stdio.h>  // rename()
 
 namespace sandstorm {
@@ -200,17 +202,48 @@ void BackendImpl::taskFailed(kj::Exception&& exception) {
 
 // =======================================================================================
 
+// The grain directory is private to the supervisor. The app and the backup
+// format only see its sandbox subdirectory. Store the generation here so a
+// delayed start cannot resurrect the old package after a backend restart.
+static void requireLaunchGeneration(kj::StringPtr grainId, uint32_t generation) {
+  auto path = kj::str("/var/sandstorm/grains/", grainId, "/upgrade-generation");
+  KJ_IF_MAYBE(file, raiiOpenIfExists(path, O_RDONLY | O_NOFOLLOW)) {
+    KJ_REQUIRE(generation >= sandstorm::readAll(*file).parseAs<uint32_t>(), "stale grain launch");
+  }
+}
+
+static void advanceLaunchGeneration(kj::StringPtr grainId, uint32_t generation) {
+  auto path = kj::str("/var/sandstorm/grains/", grainId);
+  // Meteor publishes the row before its asynchronous first start creates the
+  // directory. Leave the Mongo obligation pending until that start can be fenced.
+  auto dir = kj::newDiskDirectory(raiiOpen(path, O_RDONLY | O_DIRECTORY));
+  auto field = kj::Path::parse("upgrade-generation");
+  KJ_IF_MAYBE(file, dir->tryOpenFile(field)) {
+    if ((*file)->readAllText().parseAs<uint32_t>() >= generation) {
+      // A previous attempt may have renamed the file but failed to sync the directory.
+      dir->sync();
+      return;
+    }
+  }
+  auto replacement = dir->replaceFile(field, kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+  replacement->get().writeAll(kj::str(generation));
+  replacement->get().sync();
+  replacement->commit();
+  dir->sync();
+}
+
 kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
     kj::StringPtr grainId, kj::StringPtr packageId,
     spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProc,
-    bool isRetry) {
+    uint32_t generation, bool isRetry) {
+  requireLaunchGeneration(grainId, generation);
   auto iter = supervisors.find(grainId);
   if (iter != supervisors.end()) {
     KJ_SWITCH_ONEOF(iter->second) {
       KJ_CASE_ONEOF(g, BackingUpGrain) {
         // Wait until it's done backing up, and try again.
         return g.promise.addBranch().then([=]() {
-            return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, isRetry);
+            return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, generation, isRetry);
         });
       }
       KJ_CASE_ONEOF(g, StartingGrain) {
@@ -235,7 +268,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
               // re-run.
               KJ_ASSERT(!isRetry, "retry supervisor startup logic failed");
               return kj::evalLater([=]() mutable {
-                return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, true);
+                return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, generation, true);
               });
             } else {
               return kj::mv(exception);
@@ -351,6 +384,10 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
     kj::mv(finalPromise)
   };
   kj::StringPtr grainIdPtr = startingGrain.grainId;
+  // A failed boot never constructs a RunningGrain to unregister it. Keeping
+  // the rejected promise here would make every subsequent shutdown pin fail.
+  tasks.add(startingGrain.promise.addBranch().then([](Supervisor::Client) {},
+      [this, id = kj::str(grainId)](kj::Exception&&) { supervisors.erase(id); }));
   auto result = startingGrain.promise.addBranch();
   KJ_ASSERT(supervisors.insert(std::make_pair(grainIdPtr, kj::mv(startingGrain))).second);
 
@@ -405,7 +442,7 @@ kj::Promise<void> BackendImpl::startGrain(StartGrainContext context) {
   auto params = context.getParams();
   return bootGrain(validateId(params.getGrainId()),
                    validateId(params.getPackageId()), params.getCommand(),
-                   params.getIsNew(), params.getDevMode(), params.getMountProc(), false)
+                   params.getIsNew(), params.getDevMode(), params.getMountProc(), params.getGeneration(), false)
       .then([context](Supervisor::Client client) mutable {
     context.getResults().setSupervisor(kj::mv(client));
   });
@@ -469,6 +506,76 @@ kj::Promise<void> BackendImpl::finishWakeLock(FinishWakeLockContext context) {
   KJ_UNREACHABLE;
 }
 
+namespace {
+kj::Promise<void> stopSupervisor(Supervisor::Client client) {
+  return client.shutdownRequest().send().ignoreResult().then([]() -> kj::Promise<void> {
+    return KJ_EXCEPTION(FAILED, "expected shutdown() to throw disconnected exception");
+  }, [](kj::Exception&& e) -> kj::Promise<void> {
+    if (e.getType() == kj::Exception::Type::DISCONNECTED) return kj::READY_NOW;
+    return kj::mv(e);
+  });
+}
+
+class PinnedShutdown final: public Backend::ShutdownTarget::Server {
+public:
+  explicit PinnedShutdown(Supervisor::Client supervisor): supervisor(kj::mv(supervisor)) {}
+
+  kj::Promise<void> stop(StopContext context) override {
+    return stopSupervisor(supervisor);
+  }
+
+private:
+  Supervisor::Client supervisor;
+};
+}  // namespace
+
+kj::Promise<void> BackendImpl::pinGrainShutdown(PinGrainShutdownContext context) {
+  auto grainId = validateId(context.getParams().getGrainId());
+  advanceLaunchGeneration(grainId, context.getParams().getGeneration());
+  auto iter = supervisors.find(grainId);
+  if (iter != supervisors.end()) {
+    KJ_SWITCH_ONEOF(iter->second) {
+      KJ_CASE_ONEOF(g, BackingUpGrain) {
+        return g.promise.addBranch().then([this, context]() { return pinGrainShutdown(context); });
+      }
+      KJ_CASE_ONEOF(g, StartingGrain) {
+        return g.promise.addBranch().then([context](Supervisor::Client client) mutable {
+          context.getResults().setTarget(kj::heap<PinnedShutdown>(kj::mv(client)));
+        });
+      }
+    }
+  }
+
+  // A supervisor can survive a backend restart. Probe the same socket used by
+  // bootGrain(), without starting (or accidentally adopting) a replacement.
+  sockaddr_un address = {};
+  address.sun_family = AF_UNIX;
+  auto path = kj::str("/var/sandstorm/grains/", grainId, "/socket");
+  KJ_REQUIRE(path.size() < sizeof(address.sun_path));
+  memcpy(address.sun_path, path.cStr(), path.size() + 1);
+  int socketFd;
+  KJ_SYSCALL(socketFd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+  kj::AutoCloseFd fd(socketFd);
+  KJ_SYSCALL_HANDLE_ERRORS(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address))) {
+    case ENOENT:
+    case ECONNREFUSED:
+      return kj::READY_NOW;
+    default:
+      KJ_FAIL_SYSCALL("connect supervisor", error);
+  }
+  // Accepting this connection redirects the supervisor's SandstormCore. Keep
+  // the normal core bootstrap alive even if the shell abandons the shutdown.
+  auto grain = kj::heap<RunningGrain>(*this, kj::str(grainId), ioProvider.wrapSocketFd(kj::mv(fd)),
+                                      coreForGrain(grainId));
+  auto client = grain->getSupervisor();
+  StartingGrain adopted = { kj::str(grainId), kj::Promise<Supervisor::Client>(kj::cp(client)).fork() };
+  kj::StringPtr key = adopted.grainId;
+  KJ_ASSERT(supervisors.insert(std::make_pair(key, kj::mv(adopted))).second);
+  tasks.add(grain->onDisconnect().attach(kj::mv(grain)));
+  context.getResults().setTarget(kj::heap<PinnedShutdown>(kj::mv(client)));
+  return kj::READY_NOW;
+}
+
 kj::Promise<void> BackendImpl::shutdownGrain(ShutdownGrainContext context) {
   return stopGrain(kj::str(validateId(context.getParams().getGrainId())));
 }
@@ -484,12 +591,7 @@ kj::Promise<void> BackendImpl::stopGrain(kj::String grainId) {
     }
     KJ_CASE_ONEOF(g, StartingGrain) {
       return g.promise.addBranch().then([](Supervisor::Client client) mutable {
-        return client.shutdownRequest().send().ignoreResult();
-      }).then([]() -> kj::Promise<void> {
-        return KJ_EXCEPTION(FAILED, "expected shutdown() to throw disconnected exception");
-      }, [](kj::Exception&& e) -> kj::Promise<void> {
-        if (e.getType() == kj::Exception::Type::DISCONNECTED) return kj::READY_NOW;
-        return kj::mv(e);
+        return stopSupervisor(kj::mv(client));
       });
     }
   }
