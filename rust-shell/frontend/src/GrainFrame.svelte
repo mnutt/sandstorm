@@ -40,6 +40,7 @@
   let reloadDocument = $state.raw<{url: string; restarted: boolean} | null>(null);
   let reloadState = $state<'idle' | 'loading' | 'timed-out'>('idle');
   function reloadFrame(restarted: boolean) {
+    cancelPowerbox();
     onFrameReload?.();
     const url = new URL(grain.url);
     url.searchParams.set('path', path);
@@ -107,31 +108,56 @@
     catch (error) { renameError = error instanceof Error ? error.message : 'Could not confirm rename. Check the current title before trying again.'; }
     finally { renaming = false; }
   }
-  let nativeRequest = $state<PowerboxRequest>();
-  function finishPowerbox(result: Record<string, unknown>) {
-    nativeRequest = undefined;
-    frame?.contentWindow?.postMessage(result, grain.origin);
+  type PendingRequest = {
+    request: PowerboxRequest;
+    source: Window;
+    origin: string;
+    commitPending: boolean;
+    chooser?: PowerboxChooser;
+  };
+  let pending = $state.raw<PendingRequest>();
+  let choosing = $state(false);
+  function finishPowerbox(owner: PendingRequest, result: Record<string, unknown>) {
+    if (pending !== owner) return;
+    pending = undefined;
+    choosing = false;
+    owner.source.postMessage(result, owner.origin);
   }
-  function requestPowerbox(value: unknown) {
+  function cancelPowerbox(documentChanged = false) {
+    const owner = pending;
+    if (!owner) return;
+    // A navigation inside the iframe keeps its WindowProxy. Once the new
+    // document has loaded, even a cancellation belongs to the old document.
+    if (documentChanged) { pending = undefined; choosing = false; }
+    if (owner.chooser) owner.chooser.cancel();
+    else finishPowerbox(owner, owner.commitPending
+      ? {rpcId:owner.request.rpcId, error:'Could not confirm whether access was shared. Check who has access before trying again.'}
+      : {rpcId:owner.request.rpcId, canceled:true});
+  }
+  function startLegacy(owner: PendingRequest, open = false) {
+    if (pending !== owner) return;
+    owner.chooser = new PowerboxChooser(new URL(grain.mainHref).origin, new URL(grain.url).searchParams.get('sessionid') || '',
+      result => finishPowerbox(owner, result), value => { if (pending === owner) choosing = value; });
+    owner.chooser.request(owner.request);
+    if (open) owner.chooser.open();
+  }
+  function requestPowerbox(value: unknown, source: Window, origin: string) {
     const data = record(value);
     if (!data || !rpcId(data.rpcId)) return;
-    if (nativeRequest || choosing) { frame?.contentWindow?.postMessage({rpcId:data.rpcId,error:'A Powerbox request is already open.'}, grain.origin); return; }
+    const reply = (result: Record<string, unknown>) => source.postMessage({rpcId:data.rpcId,...result}, origin);
+    if (!canManage) { reply({error:'Powerbox requests are unavailable in shared-link views.'}); return; }
+    if (!active) { reply({canceled:true}); return; }
+    if (pending) { reply({error:'A Powerbox request is already open.'}); return; }
     const request = powerboxRequest(value);
-    if (!request) { frame?.contentWindow?.postMessage({rpcId:data.rpcId,error:'Invalid Powerbox request.'},grain.origin); return; }
-    if (!active) { frame?.contentWindow?.postMessage({rpcId:request.rpcId,canceled:true},grain.origin); return; }
-    if (powerboxActions) nativeRequest = request;
-    else chooser?.request(value);
+    if (!request) { reply({error:'Invalid Powerbox request.'}); return; }
+    const owner = {request, source, origin, commitPending:false};
+    pending = owner;
+    if (!powerboxActions) startLegacy(owner);
   }
-  $effect(() => { if (!active && nativeRequest) finishPowerbox({rpcId:nativeRequest.rpcId,canceled:true}); });
-  let choosing = $state(false);
-  let chooser: PowerboxChooser;
-  onMount(() => {
-    chooser = new PowerboxChooser(new URL(grain.mainHref).origin, new URL(grain.url).searchParams.get('sessionid') || '',
-      result => frame?.contentWindow?.postMessage(result, grain.origin), value => { choosing = value; });
-    return () => { titles.clear(); chooser.cancel(); };
-  });
+  $effect(() => { if (!active) cancelPowerbox(); });
+  onMount(() => () => { titles.clear(); cancelPowerbox(); });
   function message(event: MessageEvent) {
-    chooser?.message(event);
+    if (active) pending?.chooser?.message(event);
     if (event.origin !== grain.origin || event.source !== frame?.contentWindow) return;
     const data = record(event.data);
     if (!data) return;
@@ -141,7 +167,7 @@
       if (next) { path = next; pathChanged(path); }
     }
     if (data.getGrainTitle) titles.request(data.rpcId, data.getGrainTitle, data.subscribe);
-    if (data.powerboxRequest && canManage) requestPowerbox(data.powerboxRequest);
+    if (data.powerboxRequest) requestPowerbox(data.powerboxRequest, event.source as Window, event.origin);
     const template = record(data.renderTemplate);
     if (template && typeof template.rpcId === 'string') {
       const source = event.source as Window;
@@ -196,11 +222,16 @@
     </div>{/if}
   </div>
   {#if sharing && sharingActions}<SharingDialog request={sharing} actions={sharingActions} title={grain.title} onclose={() => { sharing = undefined; }} />{/if}
-  {#if nativeRequest && powerboxActions}<PowerboxDialog request={nativeRequest} actions={powerboxActions} title={grain.title} finish={finishPowerbox}
-    legacy={() => { const request = nativeRequest; nativeRequest = undefined; chooser.request(request); chooser.open(); }} />{/if}
+  {#if pending && !choosing && powerboxActions}
+    {@const owner = pending}
+    <PowerboxDialog request={owner.request} actions={powerboxActions} title={grain.title}
+      finish={result => finishPowerbox(owner, result)}
+      onCommitPending={value => { owner.commitPending = value; }}
+      legacy={() => startLegacy(owner, true)} />
+  {/if}
   {#if choosing}<div role="status"><p>This app wants you to choose a capability.</p>
-    <Button onclick={() => chooser.open()}>Choose in Sandstorm</Button>
-    <Button onclick={() => chooser.cancel()}>Cancel request</Button></div>{/if}
+    <Button onclick={() => pending?.chooser?.open()}>Choose in Sandstorm</Button>
+    <Button onclick={() => cancelPowerbox()}>Cancel request</Button></div>{/if}
   {#if offerFailed}
     <div role="alert">Could not open the offered grain.
       <Button variant="secondary" onclick={() => viewOffers?.reconnect()}>Reconnect grain links</Button>
@@ -213,7 +244,7 @@
   <div class="frame-stage">
     {#key reloadDocument}
       <iframe bind:this={frame} title={grain.title} src={frameUrl} referrerpolicy="no-referrer" aria-busy={loading} onload={event => {
-        if (event.currentTarget === frame) { frameLoaded = true; reloadState = 'idle'; }
+        if (event.currentTarget === frame) { cancelPowerbox(true); frameLoaded = true; reloadState = 'idle'; }
       }}></iframe>
     {/key}
     {#if reloadState === 'timed-out'}
