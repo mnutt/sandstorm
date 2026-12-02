@@ -88,7 +88,8 @@ impl Repository {
         ) -> Result<f64, Error> {
             let mut cursor = sessions
                 .aggregate([
-                    doc! {"$match":{field:{"$type":"string","$ne":""}}},
+                    doc! {"$match":{field:{"$type":"string","$ne":""},"denied":{"$exists":false},"rustPowerboxClosing":{"$ne":true},
+                    "$or":[{"rustShellSession":{"$ne":true}},{"rustShellLeaseExpires":{"$gt":DateTime::now().timestamp_millis()}}]}},
                     doc! {"$group":{"_id":format!("${field}")}},
                     doc! {"$count":"n"},
                 ])

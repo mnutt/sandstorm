@@ -328,14 +328,17 @@ interface AdminConfiguration {
     appMarketUrl @0 :Text;
     appUpdatesEnabled @1 :Bool;
     appIndexUrl @2 :Text;
+    revision @3 :Text;
   }
   struct Maintenance {
     adminAlert @0 :Text;
     adminAlertTime @1 :Text;
     adminAlertUrl @2 :Text;
+    revision @3 :Text;
   }
   struct Networking {
     ipBlacklist @0 :Text;
+    revision @1 :Text;
   }
   struct Personalization {
     serverTitle @0 :Text;
@@ -348,6 +351,7 @@ interface AdminConfiguration {
     whitelabelHideTroubleshooting @7 :Bool;
     whiteLabelHideAbout @8 :Bool;
     whitelabelUseServerTitleForHomeText @9 :Bool;
+    revision @10 :Text;
   }
   struct Organization {
     emailEnabled @0 :Bool;
@@ -359,11 +363,13 @@ interface AdminConfiguration {
     oidcEnabled @6 :Bool;
     disallowGuests @7 :Bool;
     shareContacts @8 :Bool;
+    revision @9 :Text;
   }
   struct HostingManagement {
     quotaEnabled @0 :Bool;
     quotaLdapAttribute @1 :Text;
     billingPromptUrl @2 :Text;
+    revision @3 :Text;
   }
   struct Providers {
     emailToken @0 :Bool;
@@ -518,7 +524,7 @@ interface AdminResources {
   struct Link { url @0 :Text; }
   apps @0 () -> (result :Result(List(App)));
   saveApps @1 (changes :List(AppChange)) -> (result :Result(Empty));
-  grants @2 () -> (result :Result(List(Grant)));
+  grants @2 (after :Text) -> (result :Result(List(Grant)), next :Text);
   grant @3 (kind :Kind) -> (result :Result(Link));
   revoke @4 (id :Text) -> (result :Result(Empty));
 }

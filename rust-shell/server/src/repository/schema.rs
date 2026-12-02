@@ -88,7 +88,19 @@ impl Repository {
                     "trashed",
                 ]
                 .map(|field| sparse(field, false))
-                .into(),
+                .into_iter()
+                .chain([IndexModel::builder()
+                    .keys(doc! {"created":-1,"_id":1})
+                    .options(
+                        IndexOptions::builder()
+                            .partial_filter_expression(doc! {"$or":[
+                                {"frontendRef.ipInterface":{"$exists":true}},
+                                {"frontendRef.ipNetwork":{"$exists":true}}
+                            ]})
+                            .build(),
+                    )
+                    .build()])
+                .collect(),
             ),
             (
                 "notifications",

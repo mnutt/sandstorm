@@ -17,12 +17,12 @@
   }
   function unpack(value:AdminConfiguration_State) {
     return {
-      appSources:pick(value.appSources, 'appMarketUrl', 'appUpdatesEnabled', 'appIndexUrl'),
-      maintenance:pick(value.maintenance, 'adminAlert', 'adminAlertTime', 'adminAlertUrl'),
-      networking:pick(value.networking, 'ipBlacklist'),
-      personalization:pick(value.personalization, 'serverTitle', 'splashUrl', 'signupDialog', 'termsUrl', 'privacyUrl', 'whitelabelCustomLoginProviderName', 'whitelabelHideSendFeedback', 'whitelabelHideTroubleshooting', 'whiteLabelHideAbout', 'whitelabelUseServerTitleForHomeText'),
-      organization:pick(value.organization, 'emailEnabled', 'emailDomain', 'googleEnabled', 'googleDomain', 'ldapEnabled', 'samlEnabled', 'oidcEnabled', 'disallowGuests', 'shareContacts'),
-      hostingManagement:pick(value.hostingManagement, 'quotaEnabled', 'quotaLdapAttribute', 'billingPromptUrl'),
+      appSources:pick(value.appSources, 'revision', 'appMarketUrl', 'appUpdatesEnabled', 'appIndexUrl'),
+      maintenance:pick(value.maintenance, 'revision', 'adminAlert', 'adminAlertTime', 'adminAlertUrl'),
+      networking:pick(value.networking, 'revision', 'ipBlacklist'),
+      personalization:pick(value.personalization, 'revision', 'serverTitle', 'splashUrl', 'signupDialog', 'termsUrl', 'privacyUrl', 'whitelabelCustomLoginProviderName', 'whitelabelHideSendFeedback', 'whitelabelHideTroubleshooting', 'whiteLabelHideAbout', 'whitelabelUseServerTitleForHomeText'),
+      organization:pick(value.organization, 'revision', 'emailEnabled', 'emailDomain', 'googleEnabled', 'googleDomain', 'ldapEnabled', 'samlEnabled', 'oidcEnabled', 'disallowGuests', 'shareContacts'),
+      hostingManagement:pick(value.hostingManagement, 'revision', 'quotaEnabled', 'quotaLdapAttribute', 'billingPromptUrl'),
       providers:pick(value.providers, 'emailToken', 'google', 'ldap', 'saml', 'oidc'),
       logoUrl:value.logoUrl, defaultIpBlacklist:value.defaultIpBlacklist,
     };
@@ -59,9 +59,9 @@
 
   function restore() {
     if (!draft) return;
-    if (section==='app-sources') draft.appSources={appMarketUrl:'https://apps.sandstorm.io', appIndexUrl:'https://app-index.sandstorm.io', appUpdatesEnabled:true};
+    if (section==='app-sources') draft.appSources={...draft.appSources,appMarketUrl:'https://apps.sandstorm.io', appIndexUrl:'https://app-index.sandstorm.io', appUpdatesEnabled:true};
     if (section==='networking') draft.networking.ipBlacklist=draft.defaultIpBlacklist;
-    if (section==='hosting-management') draft.hostingManagement={quotaEnabled:false, quotaLdapAttribute:'quota', billingPromptUrl:''};
+    if (section==='hosting-management') draft.hostingManagement={...draft.hostingManagement,quotaEnabled:false, quotaLdapAttribute:'quota', billingPromptUrl:''};
     notice=''; error='';
   }
 
@@ -90,8 +90,9 @@
       if (!request) throw new Error('Unknown configuration section');
       unwrap((await connection.run(request.promise(),'Save configuration')).result);
       if (current!==generation) return;
-      if (section==='maintenance') value.maintenance.adminAlertTime=time;
-      saved=snapshot(value); notice='Saved changes.';
+      const latest=unwrap((await connection.run(api.read().promise(),'Read saved configuration')).result);
+      if (current!==generation) return;
+      draft=unpack(latest); saved=snapshot(draft); notice='Saved changes.';
       window.dispatchEvent(new Event('sandstorm-configuration-changed'));
     } catch(e) {
       if (current===generation) error=applicationErrorMessage(e,'Could not confirm the change. Reload to check the saved settings.');
