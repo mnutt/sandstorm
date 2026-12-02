@@ -156,3 +156,40 @@ async fn recipient_grants_select_by_both_keys_in_creation_order() {
         assert_eq!(stats.get_i32("totalKeysExamined").unwrap(), 1);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn unread_bell_skips_read_history() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    let notes = repo.db.collection::<Document>("notifications");
+    notes
+        .insert_many((0..1000).map(|id| doc! {"_id":id, "userId":"owner", "isUnread":false}))
+        .await
+        .unwrap();
+    for unread in [false, true] {
+        if unread {
+            notes
+                .update_one(doc! {"_id":100}, doc! {"$set":{"isUnread":true}})
+                .await
+                .unwrap();
+        }
+        let explain = repo
+            .db
+            .run_command(doc! {
+                "explain":{"find":"notifications", "filter":{"userId":"owner","isUnread":true},
+                    "projection":{"_id":1}, "limit":1}, "verbosity":"executionStats"
+            })
+            .await
+            .unwrap();
+        let stats = explain.get_document("executionStats").unwrap();
+        assert_eq!(stats.get_i32("nReturned").unwrap(), i32::from(unread));
+        assert_eq!(
+            stats.get_i32("totalDocsExamined").unwrap(),
+            i32::from(unread)
+        );
+        assert_eq!(
+            stats.get_i32("totalKeysExamined").unwrap(),
+            i32::from(unread)
+        );
+    }
+}

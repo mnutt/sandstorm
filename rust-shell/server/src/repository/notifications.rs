@@ -188,6 +188,8 @@ impl Repository {
             let mut selector = doc! {"userId":&account.account_id};
             if let Some(key) = key {
                 selector.insert("_id", key);
+            } else {
+                selector.insert("isUnread", true);
             }
             // Missing/foreign individual notices remain harmless no-ops, as in Meteor.
             self.db
