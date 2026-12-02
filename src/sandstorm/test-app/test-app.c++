@@ -146,9 +146,9 @@ static uint scheduledCallbackSaves = 0;
 class ScheduledJobCallbackImpl final: public PersistentCallback::Server {
 public:
 
-  // Create a one-shot job
-  ScheduledJobCallbackImpl(kj::String refStr, bool shouldCancel)
-    : refStr(kj::mv(refStr)), shouldCancel(shouldCancel) {}
+  ScheduledJobCallbackImpl(kj::String refStr, bool shouldCancel,
+                           sandstorm::SandstormApi<>::Client api)
+    : refStr(kj::mv(refStr)), shouldCancel(shouldCancel), api(kj::mv(api)) {}
 
   kj::Promise<void> save(SaveContext context) override {
     auto results = context.getResults();
@@ -163,11 +163,19 @@ public:
   kj::Promise<void> run(RunContext context) override {
     std::cout << "Running job " << refStr.cStr() << std::endl;
     context.getResults().setCancelFutureRuns(shouldCancel);
+    if (refStr == "cold-activity") {
+      auto request = api.backgroundActivityRequest();
+      auto event = request.initEvent();
+      event.setType(0);
+      event.setPath("scheduled/activity");
+      return request.send().ignoreResult();
+    }
     return kj::READY_NOW;
   }
 private:
   kj::String refStr;
   bool shouldCancel;
+  sandstorm::SandstormApi<>::Client api;
 };
 
 // =======================================================================================
@@ -864,15 +872,15 @@ public:
       auto refStr = headerMap["x-sandstorm-app-test-schedule-refstr"];
       auto req = api.scheduleRequest();
       req.initName().setDefaultText(refStr);
-      req.setCallback(kj::heap(ScheduledJobCallbackImpl(kj::heapString(refStr), cancel)));
+      req.setCallback(kj::heap<ScheduledJobCallbackImpl>(kj::heapString(refStr), cancel, api));
       auto sched = req.getSchedule();
       if(oneShot) {
         struct timeval tv;
         KJ_SYSCALL(gettimeofday(&tv, nullptr));
-        // Add 30 seconds to make sure we don't specify something that's in the past by
-        // the time sandstorm sees it:
-        uint64_t when = tv.tv_sec + 30;
-        when *= 1e9; // Convert to nanosecods.
+        // Leave time for registration. The cold-activity fixture explicitly makes
+        // its job due after the supervisor restarts.
+        uint64_t when = tv.tv_sec + (refStr == "cold-activity" ? 86400 : 30);
+        when *= 1000000000; // Convert to nanoseconds.
 
         auto os = sched.initOneShot();
         os.setWhen(when);
@@ -1036,10 +1044,7 @@ public:
         {
           auto sc = objId.getScheduledCallback();
           context.getResults().setCap(kj::heap<ScheduledJobCallbackImpl>(
-            ScheduledJobCallbackImpl(
-                kj::heapString(sc.getRefStr().cStr()),
-                sc.getShouldCancel()
-          )));
+              kj::heapString(sc.getRefStr()), sc.getShouldCancel(), api));
           break;
         }
       default:

@@ -1127,6 +1127,42 @@ async function nativeProviderLogins(directory, context, page) {
   await nativeDirectoryLogin(directory,context);
 }
 
+// The first app action after this simulated upgrade comes from a restored
+// scheduler capability. No browser opens a view to populate the new schema.
+async function verifyColdScheduledActivity(directory, page, grainId) {
+  await page.goto(origin + '/grain/' + grainId);
+  const frame = page.frameLocator('.frame-stage iframe');
+  await expect(frame.getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+  await frame.locator('body').evaluate(() => postScheduledJob({
+    shouldCancel:true, refStr:'cold-activity',
+  }));
+  await expect(frame.locator('#sched-response')).toContainText('Success: true');
+  await page.goto('about:blank');
+  const grain = JSON.stringify(grainId);
+  const row = `{grainId:${grain},"name.defaultText":"cold-activity"}`;
+  const pid = await isolatedProcess(directory, 'grain', grainId);
+  process.kill(pid, 'SIGTERM');
+  await expect.poll(async () => {
+    try { await isolatedProcess(directory, 'grain', grainId, 0); return true; }
+    catch { return false; }
+  }, {timeout:30000}).toBe(true);
+  const generation = await mongoValue(directory, `Number(db.grains.findOneAndUpdate(
+    {_id:${grain}}, {$inc:{rustUpgradeGeneration:NumberInt(1)}, $unset:{cachedViewInfo:1}},
+    {returnDocument:"after"}).rustUpgradeGeneration)`);
+  assert.equal(await mongoValue(directory,
+    `db.notifications.countDocuments({grainId:${grain},path:"scheduled/activity"})`), 0);
+  assert.equal(await mongoValue(directory, `db.scheduledJobs.updateOne(
+    {...${row},rustJobLease:{$exists:false},rustClaimableAt:{$gt:new Date()}},
+    {$set:{nextPeriodStart:new Date(0),rustClaimableAt:new Date(0)}}).modifiedCount`), 1);
+  await expect.poll(() => mongoValue(directory,
+    `db.notifications.countDocuments({userId:db.grains.findOne({_id:${grain}}).userId,
+      grainId:${grain},path:"scheduled/activity","text.defaultText":"posted a message"})`),
+    {timeout:60000}).toBe(1);
+  assert.equal(await mongoValue(directory,
+    `Number(db.grains.findOne({_id:${grain}}).cachedViewInfo.rustBackgroundActivity.generation)`), generation);
+  await expect.poll(() => mongoValue(directory, `db.scheduledJobs.countDocuments(${row})`)).toBe(0);
+}
+
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
   const pid = await isolatedProcess(directory);
@@ -4268,6 +4304,13 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
+    if (recoveryCase === 'cold-activity') {
+      const meteor = await isolatedProcess(directory);
+      process.kill(meteor, 'SIGSTOP');
+      try { await verifyColdScheduledActivity(directory, page, grainId); }
+      finally { process.kill(meteor, 'SIGCONT'); }
+      return;
+    }
     if (recoveryCase === 'login-providers') {
       await nativeLoginHandoff(directory, context, meteorToken);
       const source = createHash('sha256').update(meteorToken).digest('base64');
