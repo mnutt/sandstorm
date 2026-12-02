@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { selectionResult } from "../shell/imports/server/rust-shell-mutations.mjs";
 import { createGrainLeases } from "../shell/imports/server/rust-shell-grain-leases.mjs";
 
 test("a held hosted wait permits nested selection and survives lost poll and acknowledgment replies", async () => {
@@ -44,4 +45,38 @@ test("a held hosted wait permits nested selection and survives lost poll and ack
   assert.equal(closed, 0);
   await invoke("cancel");
   assert.equal(closed, 1);
+});
+
+test("Powerbox retries pre-publication denials and disposes a request after an ambiguous write", async () => {
+  const scope = "1".repeat(64), request = "2".repeat(64);
+  const signal = new AbortController().signal;
+  let writes = 0, closes = 0;
+  const denied = () => Object.assign(new Error("denied"), {status:403});
+  const leases = createGrainLeases({
+    open: async () => ({handle:{}, view:{}}), keep: async () => {}, validate: async () => {},
+    close: async () => {}, powerbox: {
+      open: async () => ({handle:{}, view:{status:"choices"}}),
+      select: (_request, input) => selectionResult(markPublishing => {
+        if (input.key === "invalid") throw denied();
+        markPublishing();
+        ++writes;
+        if (input.key === "late") throw denied();
+        return {status:"complete", token:"issued"};
+      }),
+      close: async () => { ++closes; },
+    },
+  });
+  const {lease} = await leases.open("login", "account", {scope, grainId:"grain"}, signal);
+  const invoke = (operation, key) => leases.powerbox("login", {scope, lease, request, operation, key}, signal);
+  await invoke("begin");
+  assert.deepEqual(await invoke("select", "invalid"), {status:"rejected", code:403, message:"denied"});
+  assert.equal(writes, 0);
+  assert.equal(closes, 0);
+  assert.equal((await invoke("select", "corrected")).token, "issued");
+  await invoke("cancel");
+  await invoke("begin");
+  await assert.rejects(invoke("select", "late"), {status:403});
+  await assert.rejects(invoke("select", "corrected"), {status:410});
+  assert.equal(writes, 2);
+  assert.equal(closes, 2);
 });
