@@ -6,6 +6,8 @@ native Mongo-backed session validation, profile operations, notifications, and g
 Standalone runs use fixtures, including a separate C++ capability fixture for
 browser → Rust → C++ RPC. Installed sign-in runs in Rust. Grain sessions and other unported commands use a private Meteor bridge.
 
+Run the full Rust shell suite from the repository root with `make test-rust-shell`. See [Validation](#validation) for the shorter development loop and individual suites.
+
 ## Storage boundary
 
 `server/src/read_model.rs` defines typed application read models; RPC builders and
@@ -1490,15 +1492,19 @@ quotas or claims of a formal upper bound on RPC allocations.
 
 ## Validation
 
-From the repository root, run the complete Rust shell suite with
-`make -C rust-shell test-all`. It builds the dev bundle and test app, runs the
-Rust, frontend, Mongo, and Vite-auth checks, then runs the installed Rust tests
-and each recovery scenario in sequence. For the standard Rust and frontend
-checks alone, use:
+From the repository root:
 
-```sh
-make -C rust-shell test
-```
+| Command | Use it for |
+| --- | --- |
+| `make test-rust-shell` | Full Rust shell suite. Builds the package, runs the checks below plus isolated Mongo tests, then exercises standalone bootstrap, the installed shell, and every registered recovery case. |
+| `make -C rust-shell test` | Day-to-day checks. Builds the shell and RPC fixture, checks formatting and types, runs Clippy, and runs the default Rust and frontend tests. |
+
+The full command also works under its original name, `make -C rust-shell test-all`.
+Installed tests recreate `tests/tmp-sandstorm` and use fixed ports, so run one full
+suite at a time. To rerun a single installed recovery case after building the
+package, use e.g. `make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
+List the available cases with `node rust-shell/frontend/tests/recovery-cases.cjs`.
+The repository-wide native CTest suite is separate.
 
 Browser tests launch the compiled server on a temporary loopback port and use
 `/usr/bin/chromium`; set `CHROMIUM=/path/to/chromium` for another installation.

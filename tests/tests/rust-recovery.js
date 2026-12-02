@@ -5,11 +5,12 @@ module.exports = {
   // Never run it as part of a suite pointed at an existing server.
   '@disabled': process.env.RUN_RUST_RECOVERY !== '1',
   async 'Installed Rust shell survives restart and bundle update'(browser) {
+    const {needsTestGrain} = require('../../rust-shell/frontend/tests/recovery-cases.cjs');
     const {prepareRecovery,runRecovery}=await import('../../rust-shell/frontend/tests/recovery.mjs');
     const directory=process.env.SANDSTORM_DIR;
     const keys=await prepareRecovery(directory);
     await browser.loginDevAccount('Alice',true);
-    if (!['collections-click', 'login-providers', 'dev-mounts'].includes(process.env.RUST_RECOVERY_CASE)) await browser.uploadTestApp().frame(null);
+    if (needsTestGrain(process.env.RUST_RECOVERY_CASE)) await browser.uploadTestApp().frame(null);
     await browser.timeouts('script',30000);
     let setup;
     await browser.executeAsync(async function(keys,done) {

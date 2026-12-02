@@ -87,6 +87,10 @@ $(eval $(call cmake_target,meteor-testapp-spk,meteor-testapp-spk))
 $(eval $(call cmake_target,meteor-testapp-dev,meteor-testapp-dev))
 $(eval $(call cmake_target,tests/assets/meteor-testapp.spk,meteor-testapp-spk))
 
+.PHONY: test-rust-shell
+test-rust-shell:
+	$(MAKE) -C rust-shell test-all
+
 release-gate-upgrade-308:
 	@echo "release-gate-upgrade-308 has not been migrated to CMake." >&2
 	@echo "Run tests/release-gates/upgrade-from-308.sh manually with CMake-built packages." >&2
