@@ -109,9 +109,10 @@ impl Shell {
             return std::future::pending().await;
         };
         let mut version = self.version.clone();
+        let mut watch = session.shell_watch();
         loop {
             // Reads revalidate authority while waiting and before returning data.
-            let Ok(snapshot) = session.watch(&version, Pages::default()).await else {
+            let Ok(snapshot) = watch.snapshot(&version, Pages::default()).await else {
                 return;
             };
             version = snapshot.version.clone();
@@ -212,21 +213,11 @@ impl shell::Server for Shell {
             .ok_or_else(|| capnp::Error::failed("Sign in to browse grains".into()))?;
         let subscription = self.observations.spawn(
             async move {
-                let mut version = "0".repeat(64);
+                let mut watch = session.grain_list_watch();
                 let mut previous = None;
                 let mut revision = 0;
                 loop {
-                    let snapshot = session
-                        .watch_query(
-                            &version,
-                            Pages {
-                                grains: page,
-                                ..Pages::default()
-                            },
-                            Some(filter.clone()),
-                        )
-                        .await;
-                    let snapshot = match snapshot {
+                    let signature = match watch.grains(page, &filter).await {
                         Ok(value) => value,
                         Err(error) => {
                             let mut request = observer.update_request();
@@ -240,26 +231,25 @@ impl shell::Server for Shell {
                             return Ok(());
                         }
                     };
-                    version = snapshot.version.clone();
-                    let signature = (snapshot.grains.clone(), snapshot.grains_limited);
                     if previous.as_ref() == Some(&signature) {
                         continue;
                     }
+                    let (grains, grains_limited) = &signature;
                     revision += 1;
                     let delta = crate::list_delta::Changes::between(
                         previous.as_ref().map(|p| p.0.as_slice()),
-                        &snapshot.grains,
+                        grains,
                         |row| row.key.clone(),
                     )?;
                     let mut request = observer.update_request();
                     {
                         let mut out = request.get().init_result().init_value();
                         out.set_page(page);
-                        out.set_has_more(snapshot.grains_limited);
+                        out.set_has_more(*grains_limited);
                         delta.write(revision, out.reborrow().init_delta());
                         let mut list = out.init_upserts(delta.upserts.len() as u32);
                         for (i, index) in delta.upserts.iter().enumerate() {
-                            write_grain(&snapshot.grains[*index], list.reborrow().get(i as u32));
+                            write_grain(&grains[*index], list.reborrow().get(i as u32));
                         }
                     }
                     tokio::time::timeout(Duration::from_secs(10), request.send().promise)
@@ -287,21 +277,11 @@ impl shell::Server for Shell {
             .ok_or_else(|| capnp::Error::failed("Sign in to browse notifications".into()))?;
         let subscription = self.observations.spawn(
             async move {
-                let mut version = "0".repeat(64);
+                let mut watch = session.notification_list_watch();
                 let mut previous = None;
                 let mut revision = 0;
                 loop {
-                    let snapshot = session
-                        .watch_query(
-                            &version,
-                            Pages {
-                                notifications: page,
-                                ..Pages::default()
-                            },
-                            None,
-                        )
-                        .await;
-                    let snapshot = match snapshot {
+                    let signature = match watch.notifications(page).await {
                         Ok(value) => value,
                         Err(error) => {
                             let mut request = observer.update_request();
@@ -315,29 +295,25 @@ impl shell::Server for Shell {
                             return Ok(());
                         }
                     };
-                    version = snapshot.version.clone();
-                    let signature = (snapshot.entries.clone(), snapshot.total);
                     if previous.as_ref() == Some(&signature) {
                         continue;
                     }
+                    let (entries, total) = &signature;
                     revision += 1;
                     let delta = crate::list_delta::Changes::between(
                         previous.as_ref().map(|p| p.0.as_slice()),
-                        &snapshot.entries,
+                        entries,
                         |row| row.key.clone(),
                     )?;
                     let mut request = observer.update_request();
                     {
                         let mut out = request.get().init_result().init_value();
                         out.set_page(page);
-                        out.set_total(snapshot.total);
+                        out.set_total(*total);
                         delta.write(revision, out.reborrow().init_delta());
                         let mut list = out.init_upserts(delta.upserts.len() as u32);
                         for (i, index) in delta.upserts.iter().enumerate() {
-                            write_notification(
-                                &snapshot.entries[*index],
-                                list.reborrow().get(i as u32),
-                            );
+                            write_notification(&entries[*index], list.reborrow().get(i as u32));
                         }
                     }
                     tokio::time::timeout(Duration::from_secs(10), request.send().promise)

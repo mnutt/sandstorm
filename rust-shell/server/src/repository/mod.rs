@@ -101,6 +101,7 @@ mod schema;
 mod sessions;
 pub(crate) mod setup;
 mod snapshot;
+pub(crate) use snapshot::ProjectionWatch;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -126,6 +127,8 @@ pub struct Repository {
     wildcard: String,
     network_watches: Arc<observation::NetworkWatches>,
     grain_session_changes: watch::Sender<Observation>,
+    grain_list_changes: watch::Sender<Observation>,
+    notification_list_changes: watch::Sender<Observation>,
     changes: watch::Sender<Observation>,
     tls_changes: watch::Sender<Observation>,
     installation_changes: watch::Sender<Observation>,
@@ -283,6 +286,8 @@ impl Repository {
             wildcard: wildcard.to_owned(),
             network_watches: Default::default(),
             grain_session_changes: watch::channel(Observation::default()).0,
+            grain_list_changes: watch::channel(Observation::default()).0,
+            notification_list_changes: watch::channel(Observation::default()).0,
             changes,
             tls_changes,
             installation_changes,
@@ -509,31 +514,8 @@ impl Repository {
         pages: Pages,
         query: Option<&GrainQuery>,
     ) -> Result<Snapshot, Error> {
-        let mut changes = self.changes.subscribe();
-        loop {
-            let observed = *changes.borrow_and_update();
-            if !observed.ready {
-                return Err(unavailable());
-            }
-            let account = self.authorize(token).await?;
-            let value = self.snapshot(&account, pages, query).await?;
-            self.authorize(token).await?;
-            if !changes.borrow().ready {
-                return Err(unavailable());
-            }
-            if changes.borrow().epoch != observed.epoch {
-                continue;
-            }
-            if after != Some(value.version.as_str()) {
-                return Ok(value);
-            }
-            // Auth remains live even when no UI data changes (including expiry).
-            loop {
-                tokio::select! {
-                    result = changes.changed() => { result.map_err(|_| unavailable())?; break; }
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => { self.authorize(token).await?; }
-                }
-            }
-        }
+        self.shell_watch()
+            .snapshot(self, token, after, pages, query)
+            .await
     }
 }
