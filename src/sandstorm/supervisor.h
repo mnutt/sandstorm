@@ -132,6 +132,7 @@ private:
 
   class DefaultSystemConnector: public SystemConnector {
   public:
+    bool creationLock = false;
     kj::Promise<void> run(kj::AsyncIoContext& ioContext, Supervisor::Client mainCapability,
                           kj::Own<CapRedirector> coreRedirector) const override;
     void checkIfAlreadyRunning() const override;
@@ -145,7 +146,7 @@ private:
                                  kj::TaskSet& taskSet);
   };
 
-  static constexpr DefaultSystemConnector DEFAULT_CONNECTOR_INSTANCE = DefaultSystemConnector();
+  DefaultSystemConnector defaultConnector;
 };
 
 }  // namespace sandstorm

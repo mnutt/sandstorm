@@ -323,7 +323,7 @@ static void advanceLaunchGeneration(kj::StringPtr grainId, uint32_t generation) 
 kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
     kj::StringPtr grainId, kj::StringPtr packageId,
     spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProc,
-    uint32_t generation, bool isRetry) {
+    uint32_t generation, bool isRetry, int creationFd) {
   requireLaunchGeneration(grainId, generation);
   auto iter = supervisors.find(grainId.cStr());
   if (iter != supervisors.end()) {
@@ -348,7 +348,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
           // re-run.
           KJ_ASSERT(!isRetry, "retry supervisor startup logic failed");
           return kj::evalLater([=]() mutable {
-            return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, generation, true);
+            return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, generation, true, creationFd);
           });
         } else {
           return kj::mv(exception);
@@ -372,6 +372,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
 
   if (isNew) {
     argv.add(kj::heapString("-n"));
+    if (creationFd >= 0) argv.add(kj::heapString("--creation-lock"));
   }
 
   if (devMode) {
@@ -409,6 +410,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
 
   Subprocess::Options options(KJ_MAP(a, argv) -> const kj::StringPtr { return a; });
   options.executable = "/sandstorm";
+  if (creationFd >= 0) options.moreFds = kj::arrayPtr(&creationFd, 1);
 
   if (sandboxUid != nullptr) {
     // Supervisor must run as root since user namespaces are not available.
@@ -508,7 +510,23 @@ BackendImpl::RunningGrain::~RunningGrain() noexcept(false) {
 
 kj::Promise<void> BackendImpl::tryHoldGrainCreation(TryHoldGrainCreationContext context) {
   auto grainId = validateId(context.getParams().getGrainId());
-  auto inserted = creationHolds->emplace(grainId.cStr());
+  // An open-file-description lock survives a backend restart if the supervisor
+  // has forked but has not yet published its socket. Use a stable byte offset
+  // per grain in a single private file. A hash collision only delays admission.
+  uint64_t hash = 14695981039346656037ull;
+  for (auto c: grainId) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+  auto fd = std::make_shared<kj::AutoCloseFd>(raiiOpen(
+      "/var/sandstorm/.grain-creation-locks", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+  struct flock lock = {};
+  lock.l_type = F_WRLCK;
+  lock.l_whence = SEEK_SET;
+  lock.l_start = hash & 0x3fffffffffffffffull;
+  lock.l_len = 1;
+  KJ_SYSCALL_HANDLE_ERRORS(fcntl(*fd, F_OFD_SETLK, &lock)) {
+    case EAGAIN: case EACCES: return kj::READY_NOW;
+    default: KJ_FAIL_SYSCALL("fcntl(F_OFD_SETLK)", error);
+  }
+  auto inserted = creationHolds->emplace(grainId.cStr(), kj::mv(fd));
   if (inserted.second) {
     auto release = kj::defer([holds = creationHolds, entry = inserted.first]() {
       holds->erase(entry);
@@ -524,10 +542,16 @@ kj::Promise<void> BackendImpl::ping(PingContext context) {
 
 kj::Promise<void> BackendImpl::startGrain(StartGrainContext context) {
   auto grainId = validateId(context.getParams().getGrainId());
-  return serialize(grainId, [this, context, grainId]() mutable {
+  std::shared_ptr<kj::AutoCloseFd> hold;
+  if (context.getParams().getIsNew()) {
+    auto it = creationHolds->find(grainId.cStr());
+    if (it != creationHolds->end()) hold = it->second;
+  }
+  return serialize(grainId, [this, context, grainId, hold]() mutable {
     auto params = context.getParams();
     return bootGrain(grainId, validateId(params.getPackageId()), params.getCommand(),
-        params.getIsNew(), params.getDevMode(), params.getMountProc(), params.getGeneration(), false)
+        params.getIsNew(), params.getDevMode(), params.getMountProc(), params.getGeneration(), false,
+        hold ? static_cast<int>(*hold) : -1)
         .then([context](Supervisor::Client client) mutable {
       context.getResults().setSupervisor(kj::mv(client));
     });
