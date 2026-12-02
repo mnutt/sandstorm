@@ -9,16 +9,26 @@ use std::{
     sync::{Mutex, Weak},
 };
 
-// A read-state change reaches bell subscribers but cannot change a package reference.
-pub(super) fn read_state_only(event: &ChangeStreamEvent<Document>) -> bool {
-    event.operation_type == OperationType::Update
-        && event.update_description.as_ref().is_some_and(|u| {
-            let set = u.updated_fields.len() == 1
-                && u.updated_fields.contains_key("isUnread")
-                && u.removed_fields.is_empty();
-            let unset = u.updated_fields.is_empty() && u.removed_fields == ["isUnread"];
-            (set || unset) && u.truncated_arrays.as_ref().is_none_or(Vec::is_empty)
-        })
+// Package cleanup reads appUpdates.<app>.packageId. Inserts carry the full
+// document, while deletes and replacements may remove an old reference.
+pub(super) fn bell_only(event: &ChangeStreamEvent<Document>) -> bool {
+    if event.operation_type == OperationType::Insert {
+        return event
+            .full_document
+            .as_ref()
+            .is_some_and(|d| !d.contains_key("appUpdates"));
+    }
+    super::changes_only(event, |field| {
+        matches!(
+            field,
+            "isUnread"
+                | "count"
+                | "timestamp"
+                | "nativeBackgroundGroup"
+                | "nativeSessionGroup"
+                | "text"
+        ) || field.starts_with("text.")
+    })
 }
 
 pub(super) fn route(
@@ -150,6 +160,101 @@ impl PendingUpdates {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn activity_markers_wake_grain_lists_and_grouped_bells_wake_the_recipient() {
+        let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            check_activity_routing(&repo),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn check_activity_routing(repo: &Repository) {
+        let grains = repo.db.collection::<Document>("grains");
+        let tokens = repo.db.collection::<Document>("apiTokens");
+        let notes = repo.db.collection::<Document>("notifications");
+        let mut bell = repo.account_notices.subscribe("recipient");
+        let mut files = repo.subscribe_file_changes();
+        files.wait_for(|ready| *ready).await.unwrap();
+        grains
+            .insert_one(doc! {"_id":"g","ownerSeenAllActivity":true})
+            .await
+            .unwrap();
+        tokens
+            .insert_one(
+                doc! {"_id":"t","owner":{"user":{"accountId":"recipient","seenAllActivity":true}}},
+            )
+            .await
+            .unwrap();
+        // Observe a later event on the same stream before subscribing to the
+        // broad signals. Initial grain/token inserts must not affect assertions.
+        notes
+            .insert_one(doc! {"_id":"barrier","userId":"recipient"})
+            .await
+            .unwrap();
+        bell.changes.changed().await.unwrap();
+        let proof = repo.network_watch(None);
+        let mut proof_changes = proof.changes.subscribe();
+        let mut grains_changed = repo.grain_list_changes.subscribe();
+        let notices_changed = repo.notification_list_changes.subscribe();
+        let mut shell = repo.changes.subscribe();
+        let installs = repo.installation_changes.subscribe();
+        let unrelated = repo.account_notices.subscribe("other");
+        for (collection, id, marker) in [
+            (&grains, "g", "ownerSeenAllActivity"),
+            (&tokens, "t", "owner.user.seenAllActivity"),
+        ] {
+            for change in ["$unset", "$set"] {
+                collection
+                    .update_one(doc! {"_id":id}, doc! {change:{marker:true}})
+                    .await
+                    .unwrap();
+                // A later insert is a barrier on the same change stream. Check
+                // each marker and direction before issuing the next write.
+                notes.insert_one(doc! {"userId":"recipient"}).await.unwrap();
+                bell.changes.changed().await.unwrap();
+                assert!(grains_changed.has_changed().unwrap(), "{marker} {change}");
+                assert!(shell.has_changed().unwrap(), "{marker} {change}");
+                grains_changed.borrow_and_update();
+                shell.borrow_and_update();
+            }
+        }
+        notes
+            .insert_one(doc! {"_id":"n","userId":"recipient","grainId":"g",
+            "nativeBackgroundGroup":true,"count":1,"isUnread":true})
+            .await
+            .unwrap();
+        bell.changes.changed().await.unwrap();
+        notes
+            .update_one(
+                doc! {"_id":"n"},
+                doc! {"$inc":{"count":1},"$set":{
+                "timestamp":mongodb::bson::DateTime::now(),"text":{"defaultText":"posted"}}},
+            )
+            .await
+            .unwrap();
+        bell.changes.changed().await.unwrap();
+        assert!(!proof_changes.has_changed().unwrap());
+        assert!(!grains_changed.has_changed().unwrap());
+        assert!(!notices_changed.has_changed().unwrap());
+        assert!(!shell.has_changed().unwrap());
+        assert!(!installs.has_changed().unwrap());
+        assert!(!files.has_changed().unwrap());
+        assert!(!unrelated.changes.has_changed().unwrap());
+        tokens
+            .update_one(
+                doc! {"_id":"t"},
+                doc! {"$unset":{"owner.user.seenAllActivity":1},
+                "$set":{"revoked":true}},
+            )
+            .await
+            .unwrap();
+        proof_changes.changed().await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]

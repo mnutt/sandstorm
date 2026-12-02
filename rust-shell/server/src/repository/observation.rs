@@ -2,13 +2,29 @@
 //! Deletes often carry only an ID, so collection-level routing is conservative.
 use super::{storage_error, Repository};
 use futures::TryStreamExt;
-use mongodb::change_stream::event::OperationType;
+use mongodb::{
+    bson::Document,
+    change_stream::event::{ChangeStreamEvent, OperationType},
+};
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Observation {
     pub ready: bool,
     pub epoch: u64,
+}
+
+// Only a described field update can bypass the conservative collection routing.
+fn changes_only(event: &ChangeStreamEvent<Document>, allowed: impl Fn(&str) -> bool) -> bool {
+    event.operation_type == OperationType::Update
+        && event.update_description.as_ref().is_some_and(|u| {
+            (!u.updated_fields.is_empty() || !u.removed_fields.is_empty())
+                && u.truncated_arrays.as_ref().is_none_or(Vec::is_empty)
+                && u.updated_fields
+                    .keys()
+                    .chain(&u.removed_fields)
+                    .all(|k| allowed(k))
+        })
 }
 
 fn authority_collection(collection: Option<&str>) -> bool {
@@ -372,14 +388,19 @@ impl Repository {
                     let Some(repo) = owner.upgrade() else {
                         return Ok(());
                     };
-                    // Shell grain and app lists display lastUsed. Neither permission
-                    // proofs nor notification and install projections use activity dates.
-                    let activity_field = match collection {
-                        Some("grains" | "apiTokens") => Some("lastUsed"),
-                        Some("users") => Some("lastActive"),
-                        _ => None,
+                    // Grain lists display activity dates and unread markers. These
+                    // fields do not change authority, notifications or installations.
+                    let activity_only = match collection {
+                        Some("grains") => changes_only(&event, |k| {
+                            matches!(k, "lastUsed" | "ownerSeenAllActivity")
+                        }),
+                        Some("apiTokens") => changes_only(&event, |k| {
+                            matches!(k, "lastUsed" | "owner.user.seenAllActivity")
+                        }),
+                        Some("users") => only_sets("lastActive"),
+                        _ => false,
                     };
-                    if activity_field.is_some_and(only_sets) {
+                    if activity_only {
                         if collection != Some("users") {
                             repo.changes.send_modify(|_| {});
                             repo.grain_list_changes.send_modify(|_| {});
@@ -504,8 +525,7 @@ impl Repository {
                     {
                         repo.tls_changes.send_modify(|state| state.epoch += 1);
                     }
-                    if collection == Some("notifications") && notifications::read_state_only(&event)
-                    {
+                    if collection == Some("notifications") && notifications::bell_only(&event) {
                         continue;
                     }
                     let storage_recount = collection == Some("users")
