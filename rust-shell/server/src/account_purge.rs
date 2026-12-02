@@ -1,5 +1,6 @@
 //! Standalone account-deletion scheduler and post-commit admin notification.
 use crate::{backend::Backend, domain::MailSettings, repository::Repository};
+use futures::{stream, StreamExt};
 use lettre::{message::header::ContentType, Message};
 use std::{sync::Arc, time::Duration};
 
@@ -16,18 +17,24 @@ pub(crate) async fn purge(
     backend: &Backend,
     id: &str,
 ) -> Result<bool, crate::cleanup::Error> {
-    loop {
+    for _ in 0..16 {
         match repo.purge_next_grain(id).await? {
             GrainProgress::Queued => continue,
             GrainProgress::Waiting => return Ok(false),
             GrainProgress::Gone => return Ok(true),
             GrainProgress::Ready => {
-                backend.delete_user(id).await?;
+                let Ok(result) =
+                    tokio::time::timeout(Duration::from_secs(60), backend.delete_user(id)).await
+                else {
+                    return Ok(false);
+                };
+                result?;
                 repo.finish_account_purge(id).await?;
                 return Ok(true);
             }
         }
     }
+    Ok(false)
 }
 
 pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
@@ -35,24 +42,30 @@ pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
     let retry = Duration::from_secs(60);
     loop {
         let mut delay = day;
-        match repo.claim_due_accounts().await {
-            Ok(ids) => {
-                for id in ids {
-                    match purge(&repo, &backend, &id).await {
-                        Ok(true) => (),
-                        Ok(false) => delay = retry,
-                        Err(error) => {
-                            eprintln!(
-                                "Could not finish scheduled account deletion for {id}: {error:?}"
-                            );
-                            delay = retry;
-                        }
+        let mut after = String::new();
+        loop {
+            let ids = match repo.claim_due_accounts(&after).await {
+                Ok(ids) => ids,
+                Err(error) => {
+                    eprintln!("Could not scan scheduled account deletions: {error}");
+                    delay = retry;
+                    break;
+                }
+            };
+            let Some(last) = ids.last() else { break };
+            after.clone_from(last);
+            let mut work = stream::iter(ids.iter())
+                .map(|id| purge(&repo, &backend, id))
+                .buffer_unordered(4);
+            while let Some(result) = work.next().await {
+                match result {
+                    Ok(true) => (),
+                    Ok(false) => delay = retry,
+                    Err(error) => {
+                        eprintln!("Could not finish scheduled account deletion: {error:?}");
+                        delay = retry;
                     }
                 }
-            }
-            Err(error) => {
-                eprintln!("Could not scan scheduled account deletions: {error}");
-                delay = retry;
             }
         }
         tokio::time::sleep(delay).await;
@@ -62,7 +75,7 @@ pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
 pub(crate) struct DeletionMail {
     pub target_name: String,
     pub admin_name: String,
-    pub recipients: Vec<String>,
+    pub recipients: Vec<(String, String)>,
 }
 
 impl DeletionMail {
@@ -109,7 +122,11 @@ pub(crate) async fn notify_admins(repo: &Repository, target: &str, admin: &str, 
         eprintln!("Could not prepare the mail relay for account deletion notices");
         return;
     };
-    for to in &notice.recipients {
+    for (id, to) in &notice.recipients {
+        if !matches!(repo.current_deletion_recipient(id).await, Ok(Some(current)) if &current == to)
+        {
+            continue;
+        }
         let Some(message) = notice.message(&settings, to, origin, target) else {
             eprintln!("Could not construct admin account deletion notice");
             continue;
@@ -131,7 +148,10 @@ mod tests {
         let notice = DeletionMail {
             admin_name: "Alice".into(),
             target_name: "userId=123".into(),
-            recipients: vec!["alice@example.org".into(), "bob@example.org".into()],
+            recipients: vec![
+                ("alice".into(), "alice@example.org".into()),
+                ("bob".into(), "bob@example.org".into()),
+            ],
         };
         let settings = MailSettings {
             server_title: "Cloud".into(),
@@ -141,7 +161,7 @@ mod tests {
             username: String::new(),
             ..Default::default()
         };
-        for to in &notice.recipients {
+        for (_, to) in &notice.recipients {
             let message = notice
                 .message(&settings, to, "https://example.org/", "123")
                 .unwrap();

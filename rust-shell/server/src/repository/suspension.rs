@@ -37,7 +37,9 @@ impl Repository {
         let users = self.db.collection::<Document>("users");
         let target = users
             .find_one(doc! {"_id":id,"type":"account"})
-            .projection(doc! {"loginCredentials":1,"nonloginCredentials":1,"suspended":1})
+            .projection(
+                doc! {"loginCredentials":1,"nonloginCredentials":1,"suspended":1,"payments.id":1},
+            )
             .session(&mut *tx)
             .await
             .map_err(storage_error("suspend.account"))?
@@ -59,6 +61,11 @@ impl Repository {
             return Err(Error::Invalid("Choose a different account state."));
         }
         let activate = change == Activate;
+        if !activate && !super::presentation::string(&target, "payments.id").is_empty() {
+            return Err(Error::Invalid(
+                "Retire this account's billing relationship before suspending it.",
+            ));
+        }
         let stamp = doc! {"timestamp":DateTime::now(),"admin":&admin.account_id,"accountId":id};
         let mut suspension = stamp.clone();
         suspension.insert("willDelete", change == ScheduleDeletion);

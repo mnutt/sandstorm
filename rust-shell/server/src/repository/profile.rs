@@ -85,7 +85,9 @@ impl Repository {
             if !edit.expected_version.is_empty()
                 && self.profile_projection(&account.user).version != edit.expected_version
             {
-                return Err(Error::Invalid("Your profile changed. Refresh before saving."));
+                return Err(Error::Invalid(
+                    "Your profile changed. Refresh before saving.",
+                ));
             }
             let fields = doc! {
                 "profile.name": edit.name,
@@ -240,9 +242,21 @@ impl Repository {
             .as_ref()
             .map(|row| string(row, field))
             .unwrap_or_default();
+        self.release_picture(transaction, &old).await
+    }
+
+    pub(super) async fn release_picture(
+        &self,
+        transaction: &mut mongodb::ClientSession,
+        old: &str,
+    ) -> Result<(), Error> {
+        let assets = self.db.collection::<Document>("staticAssets");
         if !old.is_empty() {
             assets
-                .update_one(doc! {"_id":&old}, doc! {"$inc":{"refcount":-1}})
+                .update_one(
+                    doc! {"_id":old,"refcount":{"$gt":0}},
+                    doc! {"$inc":{"refcount":-1}},
+                )
                 .session(&mut *transaction)
                 .await
                 .map_err(storage_error("profile.update_picture"))?;

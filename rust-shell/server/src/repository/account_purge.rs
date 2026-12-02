@@ -26,12 +26,13 @@ fn eligible(now: DateTime) -> Document {
     doc! {
         "loginCredentials": {"$type":"array"},
         "suspended.willDelete": true,
+        "payments.id":{"$in":[Bson::Null,""]},
         "suspended.timestamp": {"$lt": DateTime::from_millis(now.timestamp_millis().saturating_sub(WEEK_MS))},
     }
 }
 
 fn claimed(id: &str) -> Document {
-    doc! {"_id":id, "loginCredentials":{"$type":"array"}, "suspended.purging":true}
+    doc! {"_id":id, "loginCredentials":{"$type":"array"}, "suspended.purging":true,"payments.id":{"$in":[Bson::Null,""]}}
 }
 
 fn db_error(e: mongodb::error::Error) -> Error {
@@ -39,16 +40,15 @@ fn db_error(e: mongodb::error::Error) -> Error {
 }
 
 impl Repository {
-    pub(crate) async fn claim_due_accounts(&self) -> Result<Vec<String>, Error> {
+    pub(crate) async fn claim_due_accounts(&self, after: &str) -> Result<Vec<String>, Error> {
         let users = self.db.collection::<Document>("users");
-        let mut due = eligible(DateTime::now());
-        due.insert("suspended.purging", doc! {"$ne":true});
-        users
-            .update_many(due, doc! {"$set":{"suspended.purging":true}})
-            .await
-            .map_err(db_error)?;
+        let due = eligible(DateTime::now());
+        let mut previously_claimed = claimed("");
+        previously_claimed.remove("_id");
         let mut cursor = users
-            .find(doc! {"suspended.purging":true,"loginCredentials":{"$type":"array"}})
+            .find(doc! {"_id":{"$gt":after},"$or":[&due,previously_claimed]})
+            .sort(doc! {"_id":1})
+            .limit(32)
             .projection(doc! {"_id":1})
             .await
             .map_err(db_error)?;
@@ -59,6 +59,15 @@ impl Repository {
                     .map_err(|_| Error::Invalid("Invalid account ID."))?
                     .to_owned(),
             );
+        }
+        if !ids.is_empty() {
+            let mut selector = due;
+            selector.insert("_id", doc! {"$in":&ids});
+            selector.insert("suspended.purging", doc! {"$ne":true});
+            users
+                .update_many(selector, doc! {"$set":{"suspended.purging":true}})
+                .await
+                .map_err(db_error)?;
         }
         Ok(ids)
     }
@@ -121,6 +130,12 @@ impl Repository {
         let id = grain
             .get_str("_id")
             .map_err(|_| Error::Invalid("Invalid grain ID."))?;
+        // Serialize destructive work with a concurrent change to the account's billing state.
+        users
+            .update_one(claimed(owner), doc! {"$inc":{"rustShellWriteRevision":1}})
+            .session(&mut *tx)
+            .await
+            .map_err(db_error)?;
         self.retire_producer_wakes(tx, id).await?;
         let callbacks = self.scheduled_callback_ids(id, tx).await?;
         self.remove_held_tokens(
@@ -212,6 +227,8 @@ impl Repository {
                 return Err(Error::Invalid("Account grain deletion is still pending."));
             }
         }
+        self.release_picture(tx, &string(&user, "profile.picture"))
+            .await?;
         self.retire_ongoing_notices(tx, doc! {"userId":id}).await?;
         self.remove_held_tokens(doc! {"owner.user.accountId":id}, tx)
             .await?;
@@ -266,7 +283,9 @@ impl Repository {
                 .map_err(db_error)?;
             if users.find_one(doc! {"$or":[{"loginCredentials.id":&credential},{"nonloginCredentials.id":&credential}]})
                 .projection(doc! {"_id":1}).session(&mut *tx).await.map_err(db_error)?.is_none() {
-                users.delete_one(selector).session(&mut *tx).await.map_err(db_error)?;
+                if let Some(removed) = users.find_one_and_delete(selector).session(&mut *tx).await.map_err(db_error)? {
+                    self.release_picture(tx, &string(&removed,"profile.picture")).await?;
+                }
             }
         }
         Ok(())
@@ -282,9 +301,23 @@ impl Repository {
         Ok(
             account_emails(&credentials, &string(account, "primaryEmail"), ldap)
                 .into_iter()
-                .find(|e| e.primary)
+                .find(|e| e.primary && e.verified)
                 .map(|e| e.email),
         )
+    }
+
+    pub(crate) async fn current_deletion_recipient(
+        &self,
+        id: &str,
+    ) -> Result<Option<String>, Error> {
+        let mut tx = self.purge_transaction().await?;
+        let result = async {
+            let user = self.db.collection::<Document>("users").find_one(doc!{"_id":id,"isAdmin":true,"suspended":{"$exists":false},"loginCredentials":{"$type":"array"}}).session(&mut tx).await.map_err(db_error)?;
+            let Some(user) = user else { return Ok(None) };
+            let ldap = self.authentication_settings(&mut tx,false).await?.ldap_email_field;
+            self.deletion_email_address(&user,&ldap,&mut tx).await
+        }.await;
+        finish(&mut tx, result).await
     }
 
     pub(crate) async fn deletion_mail(
@@ -313,11 +346,11 @@ impl Repository {
             .await
             .map_err(db_error)?
             .ok_or(Error::NotFound)?;
-        let mut admins = users.find(doc! {"isAdmin":true}).await.map_err(db_error)?;
+        let mut admins = users.find(doc! {"isAdmin":true,"suspended":{"$exists":false},"loginCredentials":{"$type":"array"}}).await.map_err(db_error)?;
         let mut recipients = Vec::new();
         while let Some(account) = admins.try_next().await.map_err(db_error)? {
             match self.deletion_email_address(&account, &ldap, &mut tx).await {
-                Ok(Some(email)) => recipients.push(email),
+                Ok(Some(email)) => recipients.push((string(&account, "_id"), email)),
                 Ok(None) => eprintln!(
                     "No deletion email address for admin {}",
                     string(&account, "_id")
@@ -340,6 +373,42 @@ impl Repository {
 mod tests {
     use super::super::{test_replica::fixture, token_hash};
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn purge_claims_one_page_and_continues_past_pending_accounts() {
+        let (_dir, _process, repo) = fixture().await;
+        let users = repo.db.collection::<Document>("users");
+        users
+            .insert_many((0..65).map(|i| {
+                doc! {"_id":format!("due-{i:02}"),"loginCredentials":[],
+                "suspended":{"willDelete":true,"timestamp":DateTime::from_millis(0)}}
+            }))
+            .await
+            .unwrap();
+        let first = repo.claim_due_accounts("").await.unwrap();
+        assert_eq!(first.len(), 32);
+        assert_eq!(
+            users
+                .count_documents(doc! {"suspended.purging":true})
+                .await
+                .unwrap(),
+            32
+        );
+        let second = repo
+            .claim_due_accounts(first.last().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(second.len(), 32);
+        assert_eq!(
+            repo.claim_due_accounts(second.last().unwrap())
+                .await
+                .unwrap(),
+            ["due-64"]
+        );
+        assert!(repo.claim_due_accounts("due-64").await.unwrap().is_empty());
+        assert_eq!(repo.claim_due_accounts("").await.unwrap(), first);
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]
     async fn scheduling_projects_deadline_and_claim_blocks_cancellation() {
@@ -368,6 +437,18 @@ mod tests {
         assert!(repo.network_deadline(&requirement).await.is_ok());
         let schedule = || repo.change_user_state(&cookie, "subject", Activate, ScheduleDeletion);
         let cancel = || repo.change_user_state(&cookie, "subject", ScheduleDeletion, Activate);
+        users
+            .update_one(
+                doc! {"_id":"subject"},
+                doc! {"$set":{"payments.id":"customer"}},
+            )
+            .await
+            .unwrap();
+        assert!(schedule().await.is_err());
+        users
+            .update_one(doc! {"_id":"subject"}, doc! {"$unset":{"payments":1}})
+            .await
+            .unwrap();
         let (row, _) = schedule().await.unwrap();
         assert!(row.suspended && row.deletion_pending && !row.purging);
         assert_eq!(row.suspension_initiator, "operator");
@@ -390,9 +471,26 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(repo.claim_due_accounts().await.unwrap(), ["subject"]);
+        assert_eq!(repo.claim_due_accounts("").await.unwrap(), ["subject"]);
         assert!(repo.read_user(&cookie, "subject").await.unwrap().purging);
         assert!(cancel().await.is_err());
+        users
+            .update_one(
+                doc! {"_id":"subject"},
+                doc! {"$set":{"payments.id":"customer"}},
+            )
+            .await
+            .unwrap();
+        assert!(repo.claim_due_accounts("").await.unwrap().is_empty());
+        assert_eq!(
+            repo.purge_next_grain("subject").await.unwrap(),
+            GrainProgress::Gone
+        );
+        repo.finish_account_purge("subject").await.unwrap();
+        assert_eq!(
+            users.count_documents(doc! {"_id":"subject"}).await.unwrap(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -404,10 +502,10 @@ mod tests {
         let old = DateTime::from_millis(0);
         let suspended = doc! {"willDelete":true,"timestamp":old};
         users.insert_many([
-            doc! {"_id":"doomed","loginCredentials":[{"id":"login"}],"nonloginCredentials":[{"id":"shared"},{"id":"private"}],"suspended":&suspended},
+            doc! {"_id":"doomed","profile":{"picture":"shared-picture"},"loginCredentials":[{"id":"login"}],"nonloginCredentials":[{"id":"shared"},{"id":"private"}],"suspended":&suspended},
             doc! {"_id":"other","loginCredentials":[{"id":"shared"}],"isAdmin":true,"profile":{"name":"Alice"}},
             doc! {"_id":"login","services":{"email":{"email":"doomed@example.org"}}},
-            doc! {"_id":"private","suspended":&suspended},
+            doc! {"_id":"private","profile":{"picture":"private-picture"},"suspended":&suspended},
             doc! {"_id":"shared","services":{"email":{"email":"admin@example.org"}}},
             doc! {"_id":"fresh","loginCredentials":[],"suspended":{"willDelete":true,"timestamp":DateTime::now()}},
             doc! {"_id":"suspended","loginCredentials":[],"suspended":{"timestamp":old}},
@@ -428,11 +526,39 @@ mod tests {
                 .unwrap(),
             1
         );
+        let assets = repo.db.collection::<Document>("staticAssets");
+        assets
+            .insert_many([
+                doc! {"_id":"shared-picture","refcount":2},
+                doc! {"_id":"private-picture","refcount":1},
+            ])
+            .await
+            .unwrap();
+        users.insert_many([
+            doc!{"_id":"unverified-admin","isAdmin":true,"loginCredentials":[{"id":"unverified"}]},
+            doc!{"_id":"unverified","unverifiedEmail":"unverified@example.org"},
+            doc!{"_id":"suspended-admin","isAdmin":true,"suspended":{"timestamp":old},"loginCredentials":[{"id":"shared"}]}
+        ]).await.unwrap();
         let (_, mail) = repo.deletion_mail("doomed", "other").await.unwrap();
         assert_eq!(mail.target_name, "doomed@example.org");
         assert_eq!(mail.admin_name, "Alice");
-        assert_eq!(mail.recipients, ["admin@example.org"]);
-        assert_eq!(repo.claim_due_accounts().await.unwrap(), ["doomed"]);
+        assert_eq!(
+            mail.recipients,
+            [("other".into(), "admin@example.org".into())]
+        );
+        assert_eq!(
+            repo.current_deletion_recipient("other")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("admin@example.org")
+        );
+        assert!(repo
+            .current_deletion_recipient("suspended-admin")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(repo.claim_due_accounts("").await.unwrap(), ["doomed"]);
         let grains = repo.db.collection::<Document>("grains");
         grains
             .insert_many([
@@ -468,7 +594,7 @@ mod tests {
             GrainProgress::Waiting
         );
         assert!(repo.finish_account_purge("doomed").await.is_err());
-        assert_eq!(repo.claim_due_accounts().await.unwrap(), ["doomed"]);
+        assert_eq!(repo.claim_due_accounts("").await.unwrap(), ["doomed"]);
         let jobs = repo.grain_deletion_page(None).await.unwrap().jobs;
         assert_eq!(jobs.len(), 1);
         assert_eq!(
@@ -507,7 +633,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(repo.claim_due_accounts().await.unwrap(), ["doomed"]);
+        assert_eq!(repo.claim_due_accounts("").await.unwrap(), ["doomed"]);
         repo.finish_account_purge("doomed").await.unwrap();
         repo.finish_account_purge("doomed").await.unwrap();
         assert_eq!(
@@ -519,7 +645,22 @@ mod tests {
                 .unwrap(),
             5
         );
-        assert_eq!(users.count_documents(doc! {}).await.unwrap(), 5);
+        assert_eq!(users.count_documents(doc! {}).await.unwrap(), 8);
+        assert_eq!(
+            assets
+                .find_one(doc! {"_id":"shared-picture"})
+                .await
+                .unwrap()
+                .unwrap()
+                .get_i32("refcount")
+                .unwrap(),
+            1
+        );
+        assert!(assets
+            .find_one(doc! {"_id":"private-picture"})
+            .await
+            .unwrap()
+            .is_none());
         assert_eq!(
             grains
                 .find_one(doc! {})
