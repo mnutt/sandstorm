@@ -20,13 +20,18 @@ function state(value: WireState): PowerboxState {
 
 /** UI correlation IDs stay local. Remote authority is carried by request capabilities. */
 export class PowerboxRequests {
-  private requests = new Map<string,{client:PowerboxRequest$Client;parent?:string}>();
-  private generation = 0;
+  private requests = new Map<string,{client?:PowerboxRequest$Client; parent?:string}>();
   constructor(private connection:ShellConnection) {}
   reset() {
-    ++this.generation;
-    for (const {client} of this.requests.values()) this.release(client);
+    for (const {client} of this.requests.values()) if (client) this.release(client);
     this.requests.clear();
+  }
+  private cancel(id:string) {
+    const entry=this.requests.get(id);
+    if (!entry) return;
+    this.requests.delete(id);
+    for (const [child,request] of this.requests) if (request.parent===id) this.cancel(child);
+    if (entry.client) this.release(entry.client);
   }
   private release(client:PowerboxRequest$Client) {
     void this.connection.run(client.cancel().promise(),'Cancel connection request').catch(()=>{}).finally(()=>client.client.close());
@@ -36,24 +41,38 @@ export class PowerboxRequests {
       const view=await this.call(session,String(input.nestedRequest),input.nestedOperation as Parameters<PowerboxActions['call']>[1],input.nestedInput as Record<string,unknown>,id);
       return {status:'nested',view};
     }
-    const generation=this.generation;
     if (operation==='begin') {
       if (this.requests.has(id)) throw new Error('Connection request is already open.');
       const query=(input.query || []) as string[];
       const fill=(p:{_initQuery:(length:number)=>{set:(index:number,value:string)=>void}})=>{const list=p._initQuery(query.length);query.forEach((v,i)=>list.set(i,v));};
       const parentRequest=parent ? this.requests.get(parent)?.client : undefined;
       if (parent && !parentRequest) throw new Error('Provider request closed.');
-      const request=parentRequest ? parentRequest.nested(fill) : session.beginPowerbox(fill);
-      const result=await this.connection.run(request.promise(),'Open connection request',{onLateResult:r=>{if(r.result._isValue)this.release(r.request);}});
-      if (generation!==this.generation) {if(result.result._isValue)this.release(result.request);throw new Error('Grain session changed.');}
-      try {const view=state(unwrap(result.result));this.requests.set(id,{client:result.request,parent});return view;}
-      catch(error) {if(result.result._isValue)this.release(result.request);throw error;}
+      const entry: {client?:PowerboxRequest$Client; parent?:string} = {parent};
+      this.requests.set(id,entry);
+      try {
+        const request=parentRequest ? parentRequest.nested(fill) : session.beginPowerbox(fill);
+        const result=await this.connection.run(request.promise(),'Open connection request',{onLateResult:r=>{if(r.result._isValue)this.release(r.request);}});
+        const value=unwrap(result.result);
+        try {
+          if (this.requests.get(id)!==entry) throw new Error('Connection request closed.');
+          const view=state(value);
+          entry.client=result.request;
+          return view;
+        } catch (error) {
+          this.release(result.request);
+          throw error;
+        }
+      } catch (error) {
+        if (this.requests.get(id)===entry) this.requests.delete(id);
+        throw error;
+      }
     }
     const current=this.requests.get(id);
     if (!current) {if(operation==='cancel') return {status:'waiting'};throw new Error('Connection request closed.');}
     if (current.parent!==parent) throw new Error('Connection request belongs to another provider.');
+    if (operation==='cancel') {this.cancel(id);return {status:'waiting'};}
     const client=current.client;
-    if (operation==='cancel') {this.requests.delete(id);this.release(client);return {status:'waiting'};}
+    if (!client) throw new Error('Connection request is still opening.');
     const request=operation==='poll' ? client.poll() : client.select(p=>{
       const selection=p._initSelection();selection.key=String(input.key || '');
       switch(input.mode) {
@@ -77,7 +96,7 @@ export class PowerboxRequests {
       }
     });
     const result=await this.connection.run(request.promise(),'Connection request');
-    if (generation!==this.generation) throw new Error('Grain session changed.');
+    if (this.requests.get(id)!==current) throw new Error('Connection request closed.');
     return state(unwrap(result.result));
   }
 }
