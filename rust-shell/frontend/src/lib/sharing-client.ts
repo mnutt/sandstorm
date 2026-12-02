@@ -15,7 +15,7 @@ function role(value: ShareRole): string {
 }
 export function sharingState(value: WireState): SharingState {
   return {
-    roles: [...value.roles].map(row => ({key:String(row.id),title:row.title,description:row.description})),
+    roles: [...value.roles].map(row => ({key:String(row.id),title:row.title,description:row.description,obsolete:row.obsolete})),
     defaultRole: role(value.defaultRole), owner:value.owner, private:value.private,
     grants: [...value.grants].map(row => {
       const kind = row.kind === ShareGrantKind.LINK ? 'link' : row.kind === ShareGrantKind.PERSON ? 'person'
@@ -23,7 +23,7 @@ export function sharingState(value: WireState): SharingState {
       if (!kind) throw new Error('Invalid sharing grant.');
       return {id:row.id,label:row.label,role:row._isCustom ? 'custom' : role(row.role),kind,
         recipient:row.recipient,recipientPictureUrl:row.recipientPictureUrl,
-        editable:row.editable,inherited:row.inherited,created:row.created};
+        editable:row.editable,revocable:row.revocable,roleVersion:row.roleVersion,inherited:row.inherited,created:row.created};
     }),
   };
 }

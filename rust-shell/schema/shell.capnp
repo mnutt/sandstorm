@@ -671,16 +671,13 @@ struct ShareRole {
     roleId @2 :UInt32;
   }
 }
-struct ShareRoleChange {
-  union {
-    unchanged @0 :Void;
-    set @1 :ShareRole;
-  }
-}
+struct ShareLabelEdit { expected @0 :Text; value @1 :Text; }
+struct ShareRoleEdit { expectedVersion @0 :Text; value @1 :ShareRole; }
 struct ShareRoleDefinition {
   id @0 :UInt32;
   title @1 :Text;
   description @2 :Text;
+  obsolete @3 :Bool;
 }
 enum ShareGrantKind { link @0; person @1; grain @2; }
 struct ShareGrant {
@@ -696,6 +693,8 @@ struct ShareGrant {
   editable @7 :Bool;
   inherited @8 :Bool;
   created @9 :Text;
+  revocable @10 :Bool;
+  roleVersion @11 :Text;
 }
 struct SharingState {
   roles @0 :List(ShareRoleDefinition);
@@ -709,8 +708,8 @@ interface Sharing {
   read @0 () -> (result :Result(SharingState));
   create @1 (label :Text, role :ShareRole) -> (result :Result(ShareLink));
   # This bearer token is for trusted shell UI only; never forward it to the app.
-  edit @2 (id :Text, label :Text, role :ShareRoleChange) -> (result :Result(Empty));
-  # Unchanged preserves custom permissions during label-only edits.
+  edit @2 (id :Text, label :ShareLabelEdit, role :ShareRoleEdit) -> (result :Result(Empty));
+  # An absent edit preserves the field. Each changed field compares its original value.
   revoke @3 (id :Text) -> (result :Result(Empty));
   # Mutation outcomes must not be replayed automatically after transport failure.
 }

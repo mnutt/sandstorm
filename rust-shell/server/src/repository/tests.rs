@@ -1254,7 +1254,7 @@ async fn native_reads_and_session_revocation_without_meteor() {
         &issued,
         "access-root",
         GrantChange::Edit {
-            label: "  New label ",
+            label: Some(("Unlabeled link", "  New label ")),
             role: None,
         },
     ))

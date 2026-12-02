@@ -22,7 +22,9 @@ impl From<crate::repository::Error> for Error {
             | crate::repository::Error::CredentialNotOwned
             | crate::repository::Error::AdminRequired
             | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
-            crate::repository::Error::GrainNotTrashed => StatusCode::CONFLICT,
+            crate::repository::Error::GrainNotTrashed | crate::repository::Error::GrantChanged => {
+                StatusCode::CONFLICT
+            }
             crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
             crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
             crate::repository::Error::Storage(_) | crate::repository::Error::Unavailable => {

@@ -28,7 +28,7 @@ export async function closedSharing() {
     const results = await Promise.all([
       sharing.read().promise(),
       sharing.create(p => {p.label = 'closed'; p._initRole().all = true;}).promise(),
-      sharing.edit(p => {p.id = 'downstream'; p.label = 'closed';}).promise(),
+      sharing.edit(p => {p.id = 'downstream'; p._initLabel().value = 'closed';}).promise(),
       sharing.revoke(p => {p.id = 'downstream';}).promise(),
     ]);
     return results.every(result => result.result._isFailure && result.result.failure.message === 'Grain session closed');
