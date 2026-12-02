@@ -944,6 +944,11 @@ public:
     tag.setId(capnp::typeId<TestPowerboxCap>());
     tag.initValue().setAs<TestPowerboxCap::PowerboxTag>(TEST_TAG);
 
+    // The packaged test observes removal of its one-shot marker before
+    // changing the grant. The supervisor stays responsive throughout.
+    if (unlink("/var/stall-next-view-info") == 0) {
+      return timer.afterDelay(30 * kj::SECONDS);
+    }
     return kj::READY_NOW;
   }
 
