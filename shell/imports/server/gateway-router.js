@@ -1085,17 +1085,22 @@ export async function createRustTemplateToken(db, handle, options) {
 }
 
 export async function keepRustGrainSession(db, handle) {
-  const row = await db.collections.sessions.findOneAsync({ _id: handle.sessionId, userId: handle.accountId });
   const grain = await db.collections.grains.findOneAsync({ _id: handle.grainId });
-  if (!row || row.denied || !grain || grain.trashed || grain.suspended ||
+  if (!grain || grain.trashed || grain.suspended ||
       !await SandstormPermissions.mayOpenGrainAsync(db,
           { grain: { _id: handle.grainId, accountId: handle.accountId } })) {
     throw new Meteor.Error(403, "Grain access has ended.");
   }
-  await bumpSession(handle.sessionId);
-  const expires = Date.now() + 45000;
-  await db.collections.sessions.updateAsync({ _id: handle.sessionId, userId: handle.accountId },
-      { $set: { rustShellLeaseExpires: Date.now() + 45000 } });
+  const now = Date.now();
+  const renewed = await db.collections.sessions.updateAsync({ _id: handle.sessionId, userId: handle.accountId,
+    grainId: handle.grainId, rustShellSession: true, rustShellLeaseExpires: { $gt: now },
+    denied: { $exists: false }, rustPowerboxClosing: { $ne: true },
+    ...(handle.requester ? { "powerboxRequest.requestingSession": handle.requester } : {}),
+  }, { $set: { timestamp: now, rustShellLeaseExpires: now + 45000 } });
+  if (!renewed) throw new Meteor.Error(403, "Grain session ended.");
+  globalThis.globalBackend.updateLastActive(handle.grainId, handle.accountId).catch(err => {
+    console.error("Failed updating last active for grain session:", err);
+  });
 }
 
 export async function closeRustGrainSession(db, handle) {
