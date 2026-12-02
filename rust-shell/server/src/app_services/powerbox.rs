@@ -11,6 +11,7 @@ use capnp::{any_pointer, primitive_list, traits::HasTypeId};
 use std::rc::Rc;
 
 struct ClaimPersistence {
+    provider: String,
     repo: std::sync::Arc<crate::repository::Repository>,
     template: mongodb::bson::Document,
 }
@@ -28,6 +29,30 @@ impl claim_persistence::Server for ClaimPersistence {
             .repo
             .save_claimed_object(
                 &self.template,
+                params.get_owner()?,
+                params.get_requirements()?,
+            )
+            .await
+            .map_err(error)?;
+        results.get().set_token(token.as_bytes());
+        Ok(())
+    }
+
+    async fn save_derived(
+        self: Rc<Self>,
+        params: claim_persistence::SaveDerivedParams,
+        mut results: claim_persistence::SaveDerivedResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        if !params.has_owner() {
+            return Err(error("A saved capability requires an owner"));
+        }
+        let token = self
+            .repo
+            .save_derived_object(
+                &self.template,
+                &self.provider,
+                params.get_object_id(),
                 params.get_owner()?,
                 params.get_requirements()?,
             )
@@ -220,21 +245,37 @@ impl session_context::Server for Services {
                     Some(provider) => self.backend.supervisor(provider)?,
                     None => self.supervisor.clone(),
                 };
-                let cap = restore_object(supervisor, &bytes, self.repo.clone(), template).await?;
-                let mut wrap = cap.add_requirements_request();
-                self.launch.write_powerbox_requirement(
-                    &bits,
-                    wrap.get()
-                        .init_requirements(1)
-                        .get(0)
-                        .init_permissions_held(),
-                );
-                // This observer lives with this membrane. Session revocation closes the
-                // shared backend connection, releasing every claim's revocation handle.
-                wrap.get()
-                    .set_observer(crate::app_router::Observer::for_claim());
-                let wrapped = wrap.send().promise.await?;
-                wrapped.get()?.get_cap()?.client
+                let grain = provider
+                    .as_ref()
+                    .unwrap_or(&self.launch.start)
+                    .grain
+                    .as_str();
+                let revoked = self
+                    .repo
+                    .prepare_object_watch(&template, grain, None)
+                    .await
+                    .map_err(error)?;
+                let (observer, lost) = crate::app_router::Observer::for_claim(revoked);
+                let open = async {
+                    let cap =
+                        restore_object(supervisor, &bytes, self.repo.clone(), grain, template)
+                            .await?;
+                    let mut wrap = cap.add_requirements_request();
+                    self.launch.write_powerbox_requirement(
+                        &bits,
+                        wrap.get()
+                            .init_requirements(1)
+                            .get(0)
+                            .init_permissions_held(),
+                    );
+                    wrap.get().set_observer(observer);
+                    Ok::<_, capnp::Error>(wrap.send().promise.await?.get()?.get_cap()?.client)
+                };
+                tokio::select! {
+                    biased;
+                    _ = lost => return Err(error("Powerbox object is no longer available")),
+                    result = open => result?,
+                }
             }
         };
         self.require_powerbox_permissions(&bits).await?;
@@ -255,20 +296,20 @@ pub(crate) async fn restore_saved_object(
     crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
 )> {
     let template = mongodb::bson::doc! {"parentToken": parent, "requirements":[]};
-    let watch_repo = repo.clone();
-    let conditions = template.clone();
-    let scheduling_grain = scheduling_grain.map(str::to_owned);
-    let grain = provider.grain.clone();
+    let revoked = repo
+        .prepare_object_watch(&template, &provider.grain, scheduling_grain)
+        .await
+        .map_err(error)?;
     let (observer, released) = crate::app_router::Observer::until_released();
     let connection = backend
         .connect()
         .await
         .map_err(|e| capnp::Error::disconnected(e.to_string()))?;
     let backend = connection.bind_session(async move {
-        tokio::select! { _ = released => {}, _ = watch_repo.object_revoked(&conditions, &grain, scheduling_grain.as_deref()) => {} }
+        tokio::select! { _ = released => {}, _ = revoked => {} }
     });
     let supervisor = backend.supervisor(provider)?;
-    let cap = restore_object(supervisor.clone(), bytes, repo, template).await?;
+    let cap = restore_object(supervisor.clone(), bytes, repo, &provider.grain, template).await?;
     let mut wrap = cap.add_requirements_request();
     wrap.get()
         .init_requirements(1)
@@ -282,6 +323,7 @@ pub(crate) async fn restore_object(
     supervisor: crate::sandstorm_capnp::supervisor_capnp::supervisor::Client,
     bytes: &[u8],
     repo: std::sync::Arc<crate::repository::Repository>,
+    provider: &str,
     template: mongodb::bson::Document,
 ) -> capnp::Result<crate::sandstorm_capnp::supervisor_capnp::system_persistent::Client> {
     let mut restore = supervisor.restore_request();
@@ -297,8 +339,17 @@ pub(crate) async fn restore_object(
         .set_as::<any_pointer::Owned>(message.get_root::<any_pointer::Reader>()?)?;
     restore
         .get()
-        .set_claim_persistence(capnp_rpc::new_client(ClaimPersistence { repo, template }));
+        .set_claim_persistence(capnp_rpc::new_client(ClaimPersistence {
+            repo,
+            template,
+            provider: provider.into(),
+        }));
     let restored = restore.send().promise.await?;
+    if !restored.get()?.get_persists_claim_descendants() {
+        return Err(error(
+            "The provider supervisor needs to restart to restore this object",
+        ));
+    }
     restored
         .get()?
         .get_cap()

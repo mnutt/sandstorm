@@ -115,6 +115,36 @@ impl Repository {
         )
         .await
     }
+    pub(crate) async fn save_derived_object(
+        &self,
+        claim: &Document,
+        provider: &str,
+        object: capnp::any_pointer::Reader<'_>,
+        owner: crate::sandstorm_capnp::supervisor_capnp::api_token_owner::Reader<'_>,
+        additional: capnp::struct_list::Reader<
+            '_,
+            crate::sandstorm_capnp::supervisor_capnp::membrane_requirement::Owned,
+        >,
+    ) -> Result<String, Error> {
+        // This is a new app object. A parentToken would restore the original
+        // object instead, so preserve that parent's authority as a requirement.
+        let mut requirements = claim
+            .get_array("requirements")
+            .map_err(|_| Error::GrainUnavailable)?
+            .clone();
+        if let Some(parent) = claim.get("parentToken") {
+            requirements.push(doc! {"tokenValid":parent}.into());
+        }
+        let reference = super::package_manifest::stored_pointer(object)
+            .map_err(|_| Error::Invalid("Invalid supervisor object ID."))?;
+        let mut template =
+            doc! {"grainId":provider,"objectId":{"appRef":reference},"requirements":requirements};
+        if let Some(deadline) = claim.get("expires") {
+            template.insert("expires", deadline.clone());
+        }
+        self.save_claimed_object(&template, owner, additional).await
+    }
+
     pub(super) async fn save_grant(
         &self,
         mut token: Document,
@@ -306,5 +336,77 @@ impl Repository {
             url,
             truth(at(&owner, "expires")),
         ))
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+    use crate::sandstorm_capnp::supervisor_capnp::claim_persistence;
+    use mongodb::bson::DateTime;
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn saved_descendant_retains_parent_authority_and_its_own_object_id() {
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let tokens = repo.db.collection::<Document>("apiTokens");
+        tokens
+            .insert_one(doc! {"_id":"claim-parent"})
+            .await
+            .unwrap();
+        let until = DateTime::from_millis(DateTime::now().timestamp_millis() + 120_000);
+        let claim = doc! {"parentToken":"claim-parent","expires":until,"requirements":[]};
+        let mut message = capnp::message::Builder::new_default();
+        let mut params = message.init_root::<claim_persistence::save_derived_params::Builder>();
+        params
+            .reborrow()
+            .init_owner()
+            .init_grain()
+            .set_grain_id("requester");
+        params
+            .reborrow()
+            .get_object_id()
+            .set_as::<capnp::text::Owned>("derived")
+            .unwrap();
+        let params = params.into_reader();
+        let secret = repo
+            .save_derived_object(
+                &claim,
+                "provider",
+                params.get_object_id(),
+                params.get_owner().unwrap(),
+                params.get_requirements().unwrap(),
+            )
+            .await
+            .unwrap();
+        let derived = tokens
+            .find_one(doc! {"_id":super::super::token_hash(&secret)})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(derived.get_str("grainId").unwrap(), "provider");
+        assert_eq!(derived.get_datetime("expires").unwrap(), &until);
+        assert!(!derived.contains_key("parentToken"));
+        let bytes = derived
+            .get_document("objectId")
+            .unwrap()
+            .get_binary_generic("appRef")
+            .unwrap();
+        let object =
+            capnp::serialize::read_message(bytes.as_slice(), crate::transport::options()).unwrap();
+        assert_eq!(
+            object
+                .get_root::<capnp::text::Reader>()
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "derived"
+        );
+        repo.check_powerbox_grant(&derived).await.unwrap();
+        tokens
+            .update_one(doc! {"_id":"claim-parent"}, doc! {"$set":{"revoked":true}})
+            .await
+            .unwrap();
+        assert!(repo.check_powerbox_grant(&derived).await.is_err());
     }
 }

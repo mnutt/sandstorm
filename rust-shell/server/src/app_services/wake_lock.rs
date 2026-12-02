@@ -29,17 +29,17 @@ pub(crate) async fn restore(
     wake: WakeLock,
     template: Document,
 ) -> capnp::Result<capnp::capability::Client> {
+    let revoked = repo
+        .prepare_object_watch(&template, &wake.grain, None)
+        .await
+        .map_err(error)?;
     let connection = backend
         .connect()
         .await
         .map_err(|e| capnp::Error::disconnected(e.to_string()))?;
     let (live, released) = tokio::sync::oneshot::channel();
-    let watch = repo.clone();
-    let conditions =
-        mongodb::bson::doc! {"parentToken":template.get_str("parentToken").map_err(error)?};
-    let grain = wake.grain.clone();
     let session = connection.bind_session(async move {
-        tokio::select! { _ = released => {}, _ = watch.object_revoked(&conditions, &grain, None) => {} }
+        tokio::select! { _ = released => {}, _ = revoked => {} }
     });
     let supervisor = session.running_supervisor(&wake.grain);
     let callback = live_callback(&supervisor, &wake).await?;

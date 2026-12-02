@@ -186,6 +186,11 @@ public:
     return kj::READY_NOW;
   }
 
+  kj::Promise<void> derive(DeriveContext context) override {
+    context.getResults().setCap(kj::heap<TestPowerboxCapImpl>(kj::str(text, " child")));
+    return kj::READY_NOW;
+  }
+
   kj::Promise<void> read(ReadContext context) override {
     context.getResults().setText(text);
     return kj::READY_NOW;
@@ -526,7 +531,11 @@ public:
         content.setMimeType("text/plain");
         content.getBody().setBytes(result.getToken());
       });
-    } else if (path == "restore-claimed-object" || path == "held-object") {
+    } else if (path == "derive-claimed-object" || path == "restore-claimed-object" ||
+               path == "held-object") {
+      if (path == "derive-claimed-object") {
+        claimedObject = claimedObject.deriveRequest().send().getCap();
+      }
       if (path == "restore-claimed-object") {
         auto req = api.restoreRequest();
         req.setToken(params.getContent().getContent());
