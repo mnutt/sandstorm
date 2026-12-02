@@ -41,7 +41,7 @@ async fn expired_or_reclaimed_lease_cannot_dispatch() {
     jobs.insert_one(doc! {"_id":"job","callback":"test","rustClaimableAt":due})
         .await
         .unwrap();
-    let old = repo.claim_due_job().await.unwrap().unwrap();
+    let old = repo.claim_due_job(&[]).await.unwrap().unwrap();
     let calls = Rc::new(Cell::new(0));
     let heartbeat = Rc::new(Notify::new());
     let callback: callback::Client = capnp_rpc::new_client(Callback {
@@ -66,7 +66,7 @@ async fn expired_or_reclaimed_lease_cannot_dispatch() {
     repo.finish_job(&old, JobOutcome::Ran { cancel: true })
         .await
         .unwrap();
-    let current = repo.claim_due_job().await.unwrap().unwrap();
+    let current = repo.claim_due_job(&[]).await.unwrap().unwrap();
     assert!(dispatch(&old).await.is_err());
     assert_eq!(calls.get(), 0);
     assert!(
@@ -84,7 +84,18 @@ async fn scheduled_backlog_claims_only_available_slots() {
     let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
     let jobs = repo.db.collection::<Document>("scheduledJobs");
     let capacity = crate::scheduler::MAX_CONCURRENT_JOBS;
-    jobs.insert_many((0..capacity+1).map(|i| doc! {"_id":i as i32,"grainId":i.to_string(),"rustClaimableAt":DateTime::from_millis(0)})).await.unwrap();
+    let grain_limit = crate::scheduler::MAX_JOBS_PER_GRAIN;
+    // All five jobs for the busy grain are older than every competing job.
+    jobs.insert_many((0..capacity + 2).map(|i| {
+        let grain = if i <= grain_limit {
+            "busy".to_owned()
+        } else {
+            format!("other-{i}")
+        };
+        doc! {"_id":i as i32,"grainId":grain,"rustClaimableAt":DateTime::from_millis(i as i64)}
+    }))
+    .await
+    .unwrap();
     let plan = repo
         .db
         .run_command(doc! {"explain":{"find":"scheduledJobs","filter":due_jobs(),
@@ -99,9 +110,9 @@ async fn scheduled_backlog_claims_only_available_slots() {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let queue = repo.clone();
             let worker = tokio::task::spawn_local(async move {
-                crate::scheduler::run_queue(&queue, move |_job| {
+                crate::scheduler::run_queue(&queue, move |job| {
                     let (release, wait) = tokio::sync::oneshot::channel::<()>();
-                    tx.send(release).unwrap();
+                    tx.send((job.grain().unwrap().to_owned(), release)).unwrap();
                     async move {
                         let _ = wait.await;
                     }
@@ -123,11 +134,26 @@ async fn scheduled_backlog_claims_only_available_slots() {
                     .unwrap(),
                 capacity as u64
             );
-            active.pop().unwrap().send(()).unwrap();
-            let _last = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            assert_eq!(
+                active.iter().filter(|(grain, _)| grain == "busy").count(),
+                grain_limit
+            );
+            assert_eq!(
+                jobs.count_documents(doc! {"grainId":"busy","rustJobLease":{"$exists":false}})
+                    .await
+                    .unwrap(),
+                1
+            );
+            let slot = active
+                .iter()
+                .position(|(grain, _)| grain == "busy")
+                .unwrap();
+            active.swap_remove(slot).1.send(()).unwrap();
+            let (grain, _last) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(grain, "busy");
             worker.abort();
         })
         .await;

@@ -5,9 +5,10 @@ use crate::{
     repository::{JobOutcome, JobRun, Repository, SavedDriver},
     sandstorm_capnp::{grain_capnp::scheduled_job::callback, supervisor_capnp::supervisor},
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
-pub(super) const MAX_CONCURRENT_JOBS: usize = 8;
+pub(super) const MAX_CONCURRENT_JOBS: usize = 24;
+pub(super) const MAX_JOBS_PER_GRAIN: usize = 4;
 const HEARTBEAT: Duration = Duration::from_secs(60);
 
 pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
@@ -23,21 +24,44 @@ pub(super) async fn run_queue<F: std::future::Future<Output = ()> + 'static>(
         tokio::time::sleep(Duration::from_secs(15)).await;
     }
     let mut workers = tokio::task::JoinSet::new();
+    // Keep the grain associated with the Tokio task ID so even a panicking
+    // callback releases its admission slot when joined.
+    let mut active: HashMap<_, String> = HashMap::new();
     loop {
-        if workers.len() >= MAX_CONCURRENT_JOBS {
-            if let Some(Err(error)) = workers.join_next().await {
-                eprintln!("Rust shell scheduler task: {error}");
+        if workers.len() < MAX_CONCURRENT_JOBS {
+            let mut counts = HashMap::new();
+            for grain in active.values() {
+                *counts.entry(grain).or_insert(0usize) += 1;
+            }
+            let saturated: Vec<&str> = counts
+                .into_iter()
+                .filter(|(_, count)| *count >= MAX_JOBS_PER_GRAIN)
+                .map(|(grain, _)| grain.as_str())
+                .collect();
+            match repo.claim_due_job(&saturated).await {
+                Ok(Some(job)) => {
+                    let grain = job.grain().unwrap_or_default().to_owned();
+                    let task = workers.spawn_local(execute(job));
+                    active.insert(task.id(), grain);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("Rust shell scheduler claim: {e}"),
             }
         }
-        match repo.claim_due_job().await {
-            Ok(Some(job)) => {
-                workers.spawn_local(execute(job));
-                continue;
+        tokio::select! {
+            Some(result) = workers.join_next_with_id(), if !workers.is_empty() => {
+                let id = match result {
+                    Ok((id, ())) => id,
+                    Err(error) => {
+                        eprintln!("Rust shell scheduler task: {error}");
+                        error.id()
+                    }
+                };
+                active.remove(&id);
             }
-            Ok(None) => {}
-            Err(e) => eprintln!("Rust shell scheduler claim: {e}"),
+            _ = tokio::time::sleep(Duration::from_secs(15)), if active.len() < MAX_CONCURRENT_JOBS => {}
         }
-        tokio::time::sleep(Duration::from_secs(15)).await;
     }
 }
 

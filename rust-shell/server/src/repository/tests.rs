@@ -2621,18 +2621,18 @@ async fn exercise_scheduled_runs(repo: &std::sync::Arc<Repository>) {
         .insert_one(doc! {"_id":&hash,"owner":{"frontend":Bson::Null}})
         .await
         .unwrap();
-    let (a, b) = tokio::join!(repo.claim_due_job(), repo.claim_due_job());
+    let (a, b) = tokio::join!(repo.claim_due_job(&[]), repo.claim_due_job(&[]));
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_ne!(a.is_some(), b.is_some());
     let first = a.or(b).unwrap();
     repo.finish_job(&first, JobOutcome::Disconnected)
         .await
         .unwrap();
-    assert!(repo.claim_due_job().await.unwrap().is_none());
+    assert!(repo.claim_due_job(&[]).await.unwrap().is_none());
     jobs.update_one(doc! {"_id":id}, doc! {"$set":{"rustClaimableAt":past}})
         .await
         .unwrap();
-    let second = repo.claim_due_job().await.unwrap().unwrap();
+    let second = repo.claim_due_job(&[]).await.unwrap().unwrap();
     assert!(!repo.renew_job(&first).await.unwrap());
     assert!(repo.renew_job(&second).await.unwrap());
     repo.finish_job(&first, JobOutcome::Ran { cancel: true })
@@ -2657,12 +2657,12 @@ async fn exercise_scheduled_runs(repo: &std::sync::Arc<Repository>) {
     )
     .await
     .unwrap();
-    let exhausted = repo.claim_due_job().await.unwrap().unwrap();
+    let exhausted = repo.claim_due_job(&[]).await.unwrap().unwrap();
     assert!(exhausted.exhausted());
     repo.finish_job(&exhausted, JobOutcome::Disconnected)
         .await
         .unwrap();
-    assert!(repo.claim_due_job().await.unwrap().is_none());
+    assert!(repo.claim_due_job(&[]).await.unwrap().is_none());
     assert!(jobs
         .find_one(doc! {"_id":id,"rustJobStopped":true,"previousError.type":"disconnected"})
         .await
