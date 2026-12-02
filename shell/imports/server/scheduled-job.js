@@ -16,7 +16,6 @@
 
 import { Meteor } from "meteor/meteor";
 
-import { fetchApiToken } from "/imports/server/persistent";
 import Capnp from "/imports/server/capnp";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
@@ -78,15 +77,10 @@ export const runDueJobs = async (nowMillis) => {
       }
     }
 
-    const token = await fetchApiToken(db, job.callback);
-    if (!token) {
-      throw new Error("could not find ApiToken for callback", job.callback);
-    }
-
     let intervalHandle;
 
     promises.push(Promise.resolve().then(async () => {
-      let callback = (await globalThis.restoreInternal(db, job.callback, { frontend: null }, [], token)).cap;
+      let callback = (await globalThis.restoreInternal(db, job.callback, { frontend: null })).cap;
       callback = callback.castAs(ScheduledJob.Callback);
 
       intervalHandle = Meteor.setInterval(() => {
