@@ -1093,7 +1093,8 @@ export async function keepRustGrainSession(db, handle) {
   }
   const now = Date.now();
   const renewed = await db.collections.sessions.updateAsync({ _id: handle.sessionId, userId: handle.accountId,
-    grainId: handle.grainId, rustShellSession: true, rustShellLeaseExpires: { $gt: now },
+    grainId: handle.grainId, rustShellSession: true,
+    $expr: { $gt: ["$rustShellLeaseExpires", { $toLong: "$$NOW" }] },
     denied: { $exists: false }, rustPowerboxClosing: { $ne: true },
     ...(handle.requester ? { "powerboxRequest.requestingSession": handle.requester } : {}),
   }, { $set: { timestamp: now, rustShellLeaseExpires: now + 45000 } });
