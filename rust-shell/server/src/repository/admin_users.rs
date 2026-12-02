@@ -30,23 +30,29 @@ fn projection() -> Document {
     doc! {"profile.name":1,"profile.handle":1,"profile.picture":1,"profile.identicon":1,"isAdmin":1,"signupKey":1,"expires":1,"suspended":1}
 }
 
+pub(super) fn require_admin(user: &Document) -> Result<(), Error> {
+    if user.get_bool("isAdmin").unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(Error::AdminRequired)
+    }
+}
+
 impl Repository {
     pub(super) async fn begin_admin_write(
         &self,
         token: &str,
     ) -> Result<super::writes::AuthorizedTransaction, Error> {
         let mut write = self.begin_write(token).await?;
-        if !write.parts().1.user.get_bool("isAdmin").unwrap_or(false) {
-            return write.abort(Err(Error::AdminRequired)).await;
+        if let Err(error) = require_admin(&write.parts().1.user) {
+            return write.abort(Err(error)).await;
         }
         Ok(write)
     }
 
     pub(super) async fn admin_id(&self, token: &str) -> Result<String, Error> {
         let account = self.authorize(token).await?;
-        if !account.user.get_bool("isAdmin").unwrap_or(false) {
-            return Err(Error::AdminRequired);
-        }
+        require_admin(&account.user)?;
         Ok(account.account_id)
     }
 
