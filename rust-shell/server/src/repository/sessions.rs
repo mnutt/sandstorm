@@ -1,12 +1,14 @@
 use super::error::storage_error;
 use super::presentation::{at, clipped, millis, string};
 use super::*;
+use mongodb::ClientSession;
 
 pub(super) struct Account {
     pub account_id: String,
     pub name: String,
     pub picture: String,
     pub expires: i64,
+    login_issued_at: mongodb::bson::DateTime,
     pub user: Document,
 }
 impl Repository {
@@ -63,9 +65,8 @@ impl Repository {
             .ok_or_else(denied)?;
         // Sandstorm does not override Meteor's 90-day login lifetime. The linked
         // session's own (shorter) expiry remains authoritative too.
-        let login_expires = millis(at(login, "when"))
-            .ok_or_else(denied)?
-            .saturating_add(90 * 24 * 60 * 60 * 1000);
+        let issued = millis(at(login, "when")).ok_or_else(denied)?;
+        let login_expires = issued.saturating_add(90 * 24 * 60 * 60 * 1000);
         let expires = expires
             .min(login_expires)
             .min(millis(at(&user, "expires")).unwrap_or(i64::MAX));
@@ -74,6 +75,7 @@ impl Repository {
         }
         Ok(Account {
             account_id,
+            login_issued_at: mongodb::bson::DateTime::from_millis(issued),
             name: clipped(&string(&user, "profile.name"), 160, "Sandstorm account"),
             picture: self.picture(&user),
             expires,
@@ -128,11 +130,8 @@ impl Repository {
         linked.insert("expiresAt", DateTime::from_millis(expiry));
         let sessions = self.db.collection::<Document>("rustShellLinkedSessions");
         if let Some(previous) = previous {
-            sessions
-                .delete_one(doc! {"_id":hash(previous)})
-                .session(&mut tx)
-                .await
-                .map_err(storage_error("handoff.replace"))?;
+            self.revoke_linked_session_by_key(&mut tx, &hash(previous))
+                .await?;
         }
         sessions
             .insert_one(linked)
@@ -143,20 +142,122 @@ impl Repository {
         Ok(token)
     }
 
-    pub async fn revoke(&self, token: &str) -> Result<(), Error> {
-        self.db
-            .collection::<Document>("rustShellLinkedSessions")
-            .delete_one(doc! {"_id":hash(token)})
+    pub(crate) async fn logout_other_sessions(&self, token: &str) -> Result<(), Error> {
+        let key = hash(token);
+        let mut write = self.begin_write_with_key(&key).await?;
+        let (tx, account) = write.parts();
+        let id = &account.account_id;
+        let users = self.db.collection::<Document>("users");
+        let links = self.db.collection::<Document>("rustShellLinkedSessions");
+        // A handoff and its original Meteor client can share the same resume token.
+        // Rotate it behind this cookie, keeping the original authentication deadline.
+        let fresh = token_hash(&super::login::secret()?);
+        let err = |error| storage_error("sessions.logout_others")(error);
+        let resume = doc! {"hashedToken": &fresh, "when": account.login_issued_at};
+        users
+            .update_one(
+                doc! {"_id": id},
+                doc! {"$set":{"services.resume.loginTokens":[resume]}},
+            )
+            .session(&mut *tx)
             .await
-            .map_err(storage_error("sessions.revoke"))?;
-        // Issuance writes the linked login in the same transaction as the row.
-        // Once the login is removed, no new rows can be committed for it.
-        let login = hash(token);
-        self.db
-            .collection::<Document>("sessions")
-            .delete_many(doc! {"$or":[{"rustSharedLogin":&login},{"rustRecipientLogin":login}]})
+            .map_err(err)?;
+        links
+            .update_one(doc! {"_id":&key}, doc! {"$set":{"loginHash":fresh}})
+            .session(&mut *tx)
             .await
-            .map_err(storage_error("sessions.close_linked_views"))?;
+            .map_err(err)?;
+        links
+            .delete_many(doc! {"accountId":id,"_id":{"$ne":&key}})
+            .session(&mut *tx)
+            .await
+            .map_err(err)?;
+        self.db
+            .collection::<Document>("rustShellLoginGrants")
+            .delete_many(doc! {"accountId":id})
+            .session(&mut *tx)
+            .await
+            .map_err(err)?;
+        let credentials =
+            super::account_settings::credential_ids(&account.user, "loginCredentials");
+        users
+            .update_many(
+                doc! {"_id":{"$in":credentials},"loginCredentials":{"$exists":false},"type":{"$ne":"account"},
+                    "services.resume.loginTokens":{"$exists":true}},
+                doc! {"$unset":{"services.resume.loginTokens":1}},
+            )
+            .session(&mut *tx)
+            .await
+            .map_err(err)?;
+
+        let others = doc! {"userId":id,"rustOwnerLogin":{"$ne":&key},
+        "rustRecipientLogin":{"$ne":&key},"rustSharedLogin":{"$ne":&key}};
+        self.delete_views(tx, others).await?;
+        write.finish(Ok(())).await
+    }
+
+    pub(super) async fn delete_views(
+        &self,
+        tx: &mut ClientSession,
+        filter: Document,
+    ) -> Result<(), Error> {
+        let views = self.db.collection::<Document>("sessions");
+        let err = |error| storage_error("sessions.close_linked_views")(error);
+        let mut pending = filter.clone();
+        pending.insert("powerboxView.fulfill.token", doc! {"$exists":true});
+        let mut cursor = views
+            .find(pending)
+            .projection(doc! {"powerboxView.fulfill.token":1,"powerboxRequest.requestingSession":1})
+            .session(&mut *tx)
+            .await
+            .map_err(err)?;
+        while let Some(row) = cursor.next(&mut *tx).await.transpose().map_err(err)? {
+            self.revoke_pending_result(tx, &row).await?;
+        }
+        views
+            .delete_many(filter)
+            .session(&mut *tx)
+            .await
+            .map_err(err)?;
         Ok(())
     }
+
+    pub(super) async fn revoke_linked_session_by_key(
+        &self,
+        tx: &mut ClientSession,
+        key: &str,
+    ) -> Result<(), Error> {
+        // View issuance writes the same link before publishing a bound view.
+        self.db
+            .collection::<Document>("rustShellLinkedSessions")
+            .delete_one(doc! {"_id":key})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("sessions.revoke"))?;
+        let bound = doc! {"$or":[
+            {"rustOwnerLogin":key}, {"rustRecipientLogin":key}, {"rustSharedLogin":key}
+        ]};
+        self.delete_views(tx, bound).await
+    }
+
+    pub async fn revoke(&self, token: &str) -> Result<(), Error> {
+        super::writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("sessions.revoke_begin"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("sessions.revoke_begin"))?;
+            self.revoke_linked_session_by_key(&mut tx, &hash(token))
+                .await?;
+            super::writes::commit_once_more_if_unknown(&mut tx).await
+        })
+        .await
+    }
 }
+
+#[cfg(test)]
+mod tests;

@@ -121,12 +121,11 @@ impl Repository {
             .session(&mut tx)
             .await
             .map_err(storage_error("standalone.end"))?;
-        self.db
-            .collection::<Document>("sessions")
-            .delete_many(doc! {"rustStandaloneLogin":digest,"parentOrigin":origin})
-            .session(&mut tx)
-            .await
-            .map_err(storage_error("standalone.end"))?;
+        self.delete_views(
+            &mut tx,
+            doc! {"rustStandaloneLogin":digest,"parentOrigin":origin},
+        )
+        .await?;
         super::writes::commit_once_more_if_unknown(&mut tx).await
     }
 }

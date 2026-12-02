@@ -508,6 +508,7 @@ interface AdminResources {
 }
 
 interface Account {
+  logoutOtherSessions @27 () -> (result :Result(Empty));
   changeUserState @21 (id :Text, expected :AccountStateChange, change :AccountStateChange) -> (result :Result(ManagedUser));
   adminConfiguration @22 () -> (service :AdminConfiguration);
   adminIdentity @23 () -> (service :AdminIdentity);

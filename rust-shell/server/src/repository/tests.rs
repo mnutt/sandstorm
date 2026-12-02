@@ -2198,7 +2198,38 @@ async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str)
             .unwrap(),
         None
     );
+    let views = repo.db.collection::<Document>("sessions");
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    let pending = token_hash("standalone-pending-result");
+    views
+        .insert_one(
+            doc! {"_id":"standalone-provider", "rustStandaloneLogin":hash(&cookie),
+            "parentOrigin":origin, "powerboxRequest":{"requestingSession":"standalone-requester"},
+            "powerboxView":{"fulfill":{"token":"standalone-pending-result"}}},
+        )
+        .await
+        .unwrap();
+    tokens.insert_one(doc! {"_id":&pending,"owner":{"clientPowerboxRequest":{"sessionId":"standalone-requester"}}})
+        .await.unwrap();
+    repo.end_standalone_login("https://other.test", &cookie)
+        .await
+        .unwrap();
+    assert!(tokens
+        .find_one(doc! {"_id":&pending})
+        .await
+        .unwrap()
+        .is_some());
     repo.end_standalone_login(origin, &cookie).await.unwrap();
+    assert!(views
+        .find_one(doc! {"_id":"standalone-provider"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(tokens
+        .find_one(doc! {"_id":pending})
+        .await
+        .unwrap()
+        .is_none());
     assert!(repo
         .issue_shared_session(
             webkey,

@@ -336,6 +336,52 @@ impl Repository {
         Ok(())
     }
 
+    async fn apply_saml_logout(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        request: &Request,
+        now: DateTime,
+    ) -> Result<(), Error> {
+        let receipt = format!("logout:{}", hash(&request.id));
+        let record = doc! {
+            "samlSubject":&request.subject, "indexes":&request.indexes,
+            "appliesUntil":request.applies_until,
+            "expires":request.applies_until.max(DateTime::from_millis(now.timestamp_millis()+2*WINDOW_MS+1000)),
+        };
+        let first = self
+            .db
+            .collection::<Document>("rustShellSamlAttempts")
+            .update_one(doc! {"_id":receipt}, doc! {"$setOnInsert":record})
+            .upsert(true)
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("slo.receipt"))?;
+        if first.upserted_id.is_some() {
+            let mut filter = doc! {"saml.subject":&request.subject};
+            if !request.indexes.is_empty() {
+                filter.insert("saml.sessionIndexes", doc! {"$in":&request.indexes});
+            }
+            let mut links = self
+                .db
+                .collection::<Document>("rustShellLinkedSessions")
+                .find(filter)
+                .projection(doc! {"_id":1})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("slo.sessions"))?;
+            while let Some(row) = links
+                .next(&mut *tx)
+                .await
+                .transpose()
+                .map_err(storage_error("slo.sessions"))?
+            {
+                let key = row.get_str("_id").map_err(|_| Error::Unavailable)?;
+                self.revoke_linked_session_by_key(tx, key).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn provider_saml_logout(&self, query: String, origin: &str) -> Result<String, Error> {
         let config = self.saml_config().await?;
         let location = format!("{origin}/auth/saml/logout");
@@ -376,32 +422,7 @@ impl Repository {
         {
             return Err(INVALID);
         }
-        let receipt = format!("logout:{}", hash(&request.id));
-        let record = doc! {
-            "samlSubject":&request.subject, "indexes":&request.indexes,
-            "appliesUntil":request.applies_until,
-            "expires":request.applies_until.max(DateTime::from_millis(now.timestamp_millis()+2*WINDOW_MS+1000)),
-        };
-        let first = self
-            .db
-            .collection::<Document>("rustShellSamlAttempts")
-            .update_one(doc! {"_id":receipt}, doc! {"$setOnInsert":record})
-            .upsert(true)
-            .session(&mut tx)
-            .await
-            .map_err(storage_error("slo.receipt"))?;
-        if first.upserted_id.is_some() {
-            let mut filter = doc! {"saml.subject":request.subject};
-            if !request.indexes.is_empty() {
-                filter.insert("saml.sessionIndexes", doc! {"$in":request.indexes});
-            }
-            self.db
-                .collection::<Document>("rustShellLinkedSessions")
-                .delete_many(filter)
-                .session(&mut tx)
-                .await
-                .map_err(storage_error("slo.sessions"))?;
-        }
+        self.apply_saml_logout(&mut tx, &request, now).await?;
         commit_once_more_if_unknown(&mut tx).await?;
         let destination = endpoint(&config.logout_endpoint)?;
         let signer = self.saml_signer().await?;
@@ -425,6 +446,94 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::endpoint;
+    use super::{hash, DateTime, Document, Repository, Request};
+    use crate::repository::{test_replica::fixture, token_hash};
+    use mongodb::bson::doc;
+
+    async fn seed_saml_link(repo: &Repository, cookie: &str, subject: &str, indexes: &[&str]) {
+        let key = hash(cookie);
+        repo.db
+            .collection::<Document>("rustShellLinkedSessions")
+            .insert_one(doc! {
+                "_id":&key,"saml":{"subject":subject,"sessionIndexes":indexes.to_vec()}
+            })
+            .await
+            .unwrap();
+        repo.db.collection::<Document>("sessions").insert_one(doc! {
+            "_id":cookie,"rustOwnerLogin":&key,"powerboxRequest":{"requestingSession":"requester"},
+            "powerboxView":{"fulfill":{"token":cookie}}
+        }).await.unwrap();
+        repo.db
+            .collection::<Document>("apiTokens")
+            .insert_one(doc! {
+                "_id":token_hash(cookie),"owner":{"clientPowerboxRequest":{"sessionId":"requester"}}
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn apply_request(repo: &Repository, request: &Request) {
+        let mut tx = repo.db.client().start_session().await.unwrap();
+        tx.start_transaction().await.unwrap();
+        repo.apply_saml_logout(&mut tx, request, DateTime::now())
+            .await
+            .unwrap();
+        tx.commit_transaction().await.unwrap();
+    }
+
+    async fn assert_session(repo: &Repository, cookie: &str, present: bool) {
+        for (collection, id) in [
+            ("rustShellLinkedSessions", hash(cookie)),
+            ("sessions", cookie.to_owned()),
+            ("apiTokens", token_hash(cookie)),
+        ] {
+            assert_eq!(
+                repo.find(collection, doc! {"_id":id})
+                    .await
+                    .unwrap()
+                    .is_some(),
+                present,
+                "{collection} for {cookie}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn slo_scopes_cleanup_to_matching_links_and_applies_receipt_once() {
+        let (_dir, _process, repo) = fixture().await;
+        seed_saml_link(&repo, "first", "subject", &["a", "b"]).await;
+        seed_saml_link(&repo, "second", "subject", &["b"]).await;
+        seed_saml_link(&repo, "other-index", "subject", &["c"]).await;
+        seed_saml_link(&repo, "other-subject", "unrelated", &["b"]).await;
+        let request = Request {
+            id: "indexed".into(),
+            subject: "subject".into(),
+            indexes: vec!["b".into()],
+            applies_until: DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000),
+            relay: None,
+        };
+        apply_request(&repo, &request).await;
+        assert_session(&repo, "first", false).await;
+        assert_session(&repo, "second", false).await;
+        assert_session(&repo, "other-index", true).await;
+        assert_session(&repo, "other-subject", true).await;
+
+        seed_saml_link(&repo, "later", "subject", &["b"]).await;
+        apply_request(&repo, &request).await;
+        assert_session(&repo, "later", true).await;
+
+        let subject_only = Request {
+            id: "subject-wide".into(),
+            indexes: Vec::new(),
+            ..request
+        };
+        apply_request(&repo, &subject_only).await;
+        assert_session(&repo, "later", false).await;
+        assert_session(&repo, "other-index", false).await;
+        assert_session(&repo, "other-subject", true).await;
+    }
+
     #[test]
     fn logout_rejects_unsafe_or_ambiguous_destinations() {
         for url in [

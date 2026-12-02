@@ -153,6 +153,22 @@ try {
       }
       await guest.close();
     }
+    const otherBrowser = await browser.newPage();
+    try {
+      await otherBrowser.goto(origin + '/login');
+      await signIn(otherBrowser, smtp, 'operator@example.test');
+      await expect(otherBrowser).toHaveURL(origin + '/');
+      const sessionStatus = view => view.evaluate(async () => (await fetch('/auth/session', {cache:'no-store'})).status);
+      assert.equal(await sessionStatus(otherBrowser), 200);
+      await page.goto(origin + '/account');
+      await page.getByRole('button', {name:'Log out all other sessions', exact:true}).click();
+      await expect(page.getByRole('status').filter({hasText:'Logged out all other sessions.'})).toBeVisible();
+      assert.equal(await sessionStatus(otherBrowser), 401);
+      assert.equal(await sessionStatus(page), 200);
+      console.log('Verified that signing out other sessions preserves the initiating browser.');
+    } finally {
+      await otherBrowser.close();
+    }
     await verifyAdmin(page, origin, smtp, certificate);
     console.log('Verified administrator invitation creation, signed-out return, redemption and rejection of reuse.');
   } finally { await smtp.close(); }

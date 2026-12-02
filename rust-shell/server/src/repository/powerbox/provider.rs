@@ -167,7 +167,7 @@ impl Repository {
         Ok(())
     }
 
-    async fn revoke_pending_result(
+    pub(in crate::repository) async fn revoke_pending_result(
         &self,
         tx: &mut ClientSession,
         row: &Document,

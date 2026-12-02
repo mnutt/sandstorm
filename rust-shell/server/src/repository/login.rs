@@ -8,13 +8,11 @@ use super::{
     writes::commit_once_more_if_unknown,
     Error, Repository,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use mongodb::{
     bson::{doc, oid::ObjectId, DateTime, Document},
     options::ReturnDocument,
     ClientSession,
 };
-use sha2::{Digest, Sha256};
 
 enum LoginProof<'a> {
     Saml(&'a super::saml::SamlIdentity),
@@ -104,7 +102,7 @@ impl Repository {
         let token = secret()?;
         // Match Meteor's base64 SHA-256 resume-token representation. The secret
         // itself is never published: this login belongs only to the Rust shell.
-        let login_hash = STANDARD.encode(Sha256::digest(secret()?.as_bytes()));
+        let login_hash = super::token_hash(&secret()?);
         let mut tx = self
             .db
             .client()
@@ -318,11 +316,8 @@ impl Repository {
             .await
             .map_err(storage_error("login.expired_sessions"))?;
         if let Some(previous) = previous {
-            sessions
-                .delete_one(doc! {"_id":hash(previous)})
-                .session(&mut *tx)
-                .await
-                .map_err(storage_error("login.replace"))?;
+            self.revoke_linked_session_by_key(tx, &hash(previous))
+                .await?;
         }
         linked_session.extend(
             doc! {"_id":hash(token),"accountId":id,"loginHash":login_hash,"expires":expires},

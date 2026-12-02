@@ -298,9 +298,13 @@ impl Repository {
             ("rustShellStandaloneLogins", "cookie"),
             ("apiTokens", "frontendRef.notificationHandle"),
             ("rustShellLinkedSessions", "saml.subject"),
+            ("rustShellLinkedSessions", "accountId"),
+            ("rustShellLoginGrants", "accountId"),
+            ("sessions", "userId"),
             ("rustShellSamlAttempts", "samlSubject"),
             ("sessions", "rustSharedLogin"),
             ("sessions", "rustStandaloneLogin"),
+            ("sessions", "rustOwnerLogin"),
             ("sessions", "rustRecipientLogin"),
             ("sessions", "powerboxRequest.requestingSession"),
         ] {

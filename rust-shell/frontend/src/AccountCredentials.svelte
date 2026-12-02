@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { authorizePopup, providerRequest, signInProviders, type SignInProviderName } from './lib/oauth';
   import type { AccountService, AccountState } from './lib/account';
+  import { applicationErrorMessage } from './lib/results';
   import Avatar from './components/ui/Avatar.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
@@ -29,6 +30,25 @@
   $effect(() => { if (ready) void settings.call(); });
   const lifetime = new AbortController();
   onDestroy(() => lifetime.abort());
+  let logoutPending = $state(false);
+  let logoutError = $state('');
+  let logoutNotice = $state('');
+  async function logoutOtherSessions() {
+    if (!ready || logoutPending) return;
+    logoutPending = true;
+    logoutError = '';
+    logoutNotice = '';
+    try {
+      await settings.logoutOtherSessions();
+      if (!lifetime.signal.aborted) logoutNotice = 'Logged out all other sessions.';
+    } catch (error) {
+      if (!lifetime.signal.aborted) {
+        logoutError = applicationErrorMessage(error, 'Could not confirm whether other sessions were logged out.');
+      }
+    } finally {
+      logoutPending = false;
+    }
+  }
   let oauthPending = $state<SignInProviderName | null>(null);
   let oauthError = $state('');
   async function oauth(provider:SignInProviderName) {
@@ -121,6 +141,14 @@
   {/if}
   {#if model.error}<div role="alert">{model.error} <Button variant="secondary" disabled={model.pending} onclick={() => settings.call()}>Reload settings</Button></div>{/if}
   {#if model.notice}<p role="status">{model.notice}</p>{/if}
+</section>
+<section aria-labelledby="account-sessions-title">
+  <h3 id="account-sessions-title">Sessions</h3>
+  <Button variant="secondary" disabled={!ready || logoutPending} onclick={logoutOtherSessions}>
+    {logoutPending ? 'Logging out other sessions…' : 'Log out all other sessions'}
+  </Button>
+  {#if logoutError}<p role="alert">{logoutError}</p>{/if}
+  {#if logoutNotice}<p role="status">{logoutNotice}</p>{/if}
 </section>
 <style>
   section { margin-top: 1.5rem; }
