@@ -30,6 +30,7 @@ for (;;) {
 
   if (fs.existsSync(`${path}/node_modules/capnp.node`)) {
     Capnp = Npm.require(`${path}/node_modules/capnp.js`);
+    Capnp.sameCapability = Npm.require(`${path}/node_modules/capnp.node`).sameCapability;
     break;
   }
 
