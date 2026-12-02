@@ -24,6 +24,11 @@
 
 namespace sandstorm {
 
+void resolveClaimPermissions(capnp::List<PermissionDef>::Reader definitions,
+                             capnp::List<capnp::Text>::Reader requested,
+                             capnp::List<bool>::Builder bits);
+// Throws if any requested name is absent from the current manifest.
+
 kj::Own<kj::HttpService> newBridgeProxy(
     kj::Timer& timer,
     SandstormApi<BridgeObjectId>::Client sandstormApi,
