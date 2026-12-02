@@ -16,8 +16,8 @@ use reqwest::{
     header::{self, HeaderMap},
     Method, Url,
 };
-use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
-use tokio::{sync::Mutex, time::Instant};
+use std::{cell::RefCell, future::Future, rc::Rc, sync::Arc, time::Duration};
+use tokio::{sync::watch, time::Instant};
 
 #[derive(serde::Deserialize)]
 struct Token {
@@ -26,29 +26,94 @@ struct Token {
 }
 
 #[derive(Default)]
-struct TokenCache(Mutex<Option<(Instant, String)>>);
+struct CacheState {
+    valid: Option<(Instant, Arc<str>)>,
+    pending: Option<watch::Receiver<Option<capnp::Result<Arc<str>>>>>,
+}
+
+#[derive(Default)]
+struct TokenCache(RefCell<CacheState>);
 impl TokenCache {
     async fn get(
         &self,
         refresh: impl Future<Output = capnp::Result<Token>>,
-    ) -> capnp::Result<String> {
-        // Hold the lock through the exchange so concurrent callers share the renewal.
-        let mut cache = self.0.lock().await;
-        let now = Instant::now();
-        if let Some((expiry, value)) = cache.as_ref() {
-            if now < *expiry {
-                return Ok(value.clone());
+    ) -> capnp::Result<Arc<str>> {
+        let started = Instant::now();
+        let sender = loop {
+            let mut pending = {
+                let mut cache = self.0.borrow_mut();
+                if let Some((expiry, value)) = &cache.valid {
+                    if Instant::now() < *expiry {
+                        return Ok(value.clone());
+                    }
+                }
+                if let Some(active) = cache.pending.as_ref().filter(|rx| rx.has_changed().is_ok()) {
+                    active.clone()
+                } else {
+                    let (sender, receiver) = watch::channel(None);
+                    cache.pending = Some(receiver);
+                    break sender;
+                }
+            };
+            // A cancelled leader drops its sender. A waiter then takes over using
+            // its own refresh future. An uncacheable result still reaches all waiters.
+            if let Ok(value) = pending.wait_for(Option::is_some).await {
+                return value.as_ref().unwrap().clone();
+            };
+        };
+        let result = refresh.await.and_then(|token| {
+            if token.access_token.is_empty()
+                || !token
+                    .access_token
+                    .bytes()
+                    .all(|b| (0x21..=0x7e).contains(&b))
+            {
+                return Err(error("Invalid OAuth response"));
+            }
+            let value: Arc<str> = token.access_token.into();
+            self.0.borrow_mut().valid = token
+                .expires_in
+                .and_then(|s| started.checked_add(Duration::from_secs(s)))
+                .filter(|expiry| *expiry > Instant::now())
+                .map(|expiry| (expiry, value.clone()));
+            Ok(value)
+        });
+        self.0.borrow_mut().pending = None;
+        sender.send_replace(Some(result.clone()));
+        result
+    }
+
+    async fn dispatch(
+        &self,
+        refresh: Option<impl Future<Output = capnp::Result<Token>>>,
+        prepare: impl Future<Output = capnp::Result<reqwest::RequestBuilder>>,
+    ) -> capnp::Result<reqwest::Response> {
+        let credential = match refresh {
+            Some(exchange) => Some(self.get(exchange).await?),
+            None => None,
+        };
+        // Acquire the policy-approved transport after any credential wait.
+        let mut request = prepare.await?;
+        if let Some(token) = &credential {
+            request = request.bearer_auth(token.as_ref());
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|_| error("Outbound HTTP request failed"))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            if let Some(rejected) = credential {
+                let mut cache = self.0.borrow_mut();
+                if cache
+                    .valid
+                    .as_ref()
+                    .is_some_and(|(_, current)| Arc::ptr_eq(current, &rejected))
+                {
+                    cache.valid = None;
+                }
             }
         }
-        let token = refresh.await?;
-        if token.access_token.is_empty() {
-            return Err(error("Invalid OAuth response"));
-        }
-        *cache = token
-            .expires_in
-            .and_then(|s| now.checked_add(Duration::from_secs(s)))
-            .map(|expiry| (expiry, token.access_token.clone()));
-        Ok(token.access_token)
+        Ok(response)
     }
 }
 
@@ -113,38 +178,44 @@ impl HttpSession {
     ) -> capnp::Result<()> {
         self.authorize().await?;
         let url = request_url(&self.grant.url, path)?;
-        let client = self
-            .transport
-            .client(&self.repo, &url)
-            .await
-            .map_err(error)?;
         let head = method == Method::HEAD;
-        let mut request = client
-            .request(method, url.clone())
-            .header(header::USER_AGENT, "sandstorm app")
-            .headers(headers(context)?);
-        request = match &self.grant.authorization {
-            HttpAuth::None => request,
-            HttpAuth::Basic(user, password) => request.basic_auth(user, Some(password)),
-            HttpAuth::Bearer(value) => request.bearer_auth(value),
-            HttpAuth::Refresh(refresh) => {
-                request.bearer_auth(self.access_token.get(self.refresh(&url, refresh)).await?)
-            }
+        let headers = headers(context)?;
+        let refresh = match &self.grant.authorization {
+            HttpAuth::Refresh(token) => Some(self.refresh(&url, token)),
+            _ => None,
         };
-        if let Some(body) = body {
-            if !body.mime.is_empty() {
-                request = request.header(header::CONTENT_TYPE, body.mime);
-            }
-            if !body.encoding.is_empty() {
-                request = request.header(header::CONTENT_ENCODING, body.encoding);
-            }
-            request = request.body(body.bytes.to_vec());
-        }
-        self.authorize().await?;
-        let response = request
-            .send()
-            .await
-            .map_err(|_| error("Outbound HTTP request failed"))?;
+        let response = self
+            .access_token
+            .dispatch(refresh, async {
+                let client = self
+                    .transport
+                    .client(&self.repo, &url)
+                    .await
+                    .map_err(error)?;
+                self.authorize().await?;
+                let mut request = client
+                    .request(method, url.clone())
+                    .header(header::USER_AGENT, "sandstorm app")
+                    .headers(headers);
+                match &self.grant.authorization {
+                    HttpAuth::Basic(user, password) => {
+                        request = request.basic_auth(user, Some(password))
+                    }
+                    HttpAuth::Bearer(value) => request = request.bearer_auth(value),
+                    HttpAuth::None | HttpAuth::Refresh(_) => {}
+                }
+                if let Some(body) = body {
+                    if !body.mime.is_empty() {
+                        request = request.header(header::CONTENT_TYPE, body.mime);
+                    }
+                    if !body.encoding.is_empty() {
+                        request = request.header(header::CONTENT_ENCODING, body.encoding);
+                    }
+                    request = request.body(body.bytes.to_vec());
+                }
+                Ok(request)
+            })
+            .await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let bytes = if head || matches!(status, 204 | 205 | 301 | 302 | 303 | 304 | 307 | 308 | 412)
@@ -592,7 +663,7 @@ fn write_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -668,7 +739,7 @@ mod tests {
             let token = cache.get(exchange).await.unwrap();
             client
                 .post(format!("{origin}/api"))
-                .bearer_auth(token)
+                .bearer_auth(token.as_ref())
                 .send()
                 .await
                 .unwrap()
@@ -683,6 +754,151 @@ mod tests {
             ["Bearer token-1", "Bearer token-2", "Bearer token-2"]
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn uncacheable_exchanges_reach_waiters_and_cancellation_allows_takeover() {
+        use futures::{poll, task::Poll};
+        let cache = TokenCache::default();
+        for expires_in in [None, Some(0)] {
+            let (done, wait) = tokio::sync::oneshot::channel();
+            let first = cache.get(async { wait.await.unwrap() });
+            let second = cache.get(async { panic!("exchange must be shared") });
+            tokio::pin!(first, second);
+            assert!(matches!(poll!(&mut first), Poll::Pending));
+            assert!(matches!(poll!(&mut second), Poll::Pending));
+            done.send(Ok(Token {
+                access_token: "shared".into(),
+                expires_in,
+            }))
+            .ok()
+            .unwrap();
+            let a = first.await.unwrap();
+            assert!(Arc::ptr_eq(&a, &second.await.unwrap()));
+        }
+        let mut canceled = Box::pin(cache.get(std::future::pending()));
+        let takeover = cache.get(async {
+            Ok(Token {
+                access_token: "renewed".into(),
+                expires_in: None,
+            })
+        });
+        tokio::pin!(takeover);
+        assert!(poll!(&mut canceled).is_pending());
+        assert!(poll!(&mut takeover).is_pending());
+        drop(canceled);
+        assert_eq!(takeover.await.unwrap().as_ref(), "renewed");
+        assert!(cache
+            .get(async {
+                Ok(Token {
+                    access_token: "invalid token".into(),
+                    expires_in: Some(3600),
+                })
+            })
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn unauthorized_posts_are_sent_once_and_only_clear_their_own_credential() {
+        use axum::{routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let delayed = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let app = Router::new().route(
+            "/{action}",
+            post({
+                let attempts = attempts.clone();
+                let delayed = delayed.clone();
+                let resume = resume.clone();
+                move |axum::extract::Path(action): axum::extract::Path<String>| {
+                    let resume = resume.clone();
+                    let delayed = delayed.clone();
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if action == "slow" {
+                            delayed.notify_one();
+                            resume.notified().await;
+                        }
+                        if action == "ok" {
+                            reqwest::StatusCode::OK
+                        } else {
+                            reqwest::StatusCode::UNAUTHORIZED
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cache = TokenCache::default();
+        let exchanges = std::cell::Cell::new(0);
+        let call = |path| {
+            cache.dispatch(
+                Some(async {
+                    exchanges.set(exchanges.get() + 1);
+                    // Distinct exchanges may legitimately issue identical token text.
+                    Ok(Token {
+                        access_token: "same".into(),
+                        expires_in: Some(3600),
+                    })
+                }),
+                std::future::ready(Ok(client.post(format!("{origin}/{path}")))),
+            )
+        };
+        let (late, ()) = tokio::join!(call("slow"), async {
+            delayed.notified().await;
+            assert_eq!(call("deny").await.unwrap().status(), 401);
+            assert_eq!(call("ok").await.unwrap().status(), 200);
+            resume.notify_one();
+        });
+        assert_eq!(late.unwrap().status(), 401);
+        assert_eq!(call("ok").await.unwrap().status(), 200);
+        assert_eq!(exchanges.get(), 2);
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        server.abort();
+    }
+
+    pub(crate) async fn deferred_refresh_checks_policy(
+        repo: &Repository,
+        block: impl Future<Output = ()>,
+    ) {
+        use futures::poll;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let transport = SessionTransport::default();
+        transport.client(&repo, &url).await.unwrap();
+        let cache = TokenCache::default();
+        let (release, waiting) = tokio::sync::oneshot::channel();
+        let request = cache.dispatch(
+            Some(async {
+                waiting.await.unwrap();
+                Ok(Token {
+                    access_token: "fixture".into(),
+                    expires_in: Some(30),
+                })
+            }),
+            async {
+                Ok(transport
+                    .client(&repo, &url)
+                    .await
+                    .map_err(error)?
+                    .post(url.clone()))
+            },
+        );
+        tokio::pin!(request);
+        assert!(poll!(&mut request).is_pending());
+        block.await;
+        release.send(()).unwrap();
+        assert!(request.await.unwrap_err().to_string().contains("blocked"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[test]

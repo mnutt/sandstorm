@@ -11,6 +11,28 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+#[tokio::test]
+#[ignore = "requires bundled mongod7"]
+async fn deferred_refresh_checks_the_current_destination_policy_before_post() {
+    let (_dir, _mongo, repo) = super::test_replica::fixture().await;
+    let settings = repo.db.collection::<Document>("settings");
+    settings
+        .update_one(doc! {"_id":"ipBlacklist"}, doc! {"$set":{"value":""}})
+        .upsert(true)
+        .await
+        .unwrap();
+    crate::app_services::http::tests::deferred_refresh_checks_policy(&repo, async {
+        settings
+            .update_one(
+                doc! {"_id":"ipBlacklist"},
+                doc! {"$set":{"value":"127.0.0.0/8"}},
+            )
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
 struct Mongo {
     process: Child,
     directory: PathBuf,
