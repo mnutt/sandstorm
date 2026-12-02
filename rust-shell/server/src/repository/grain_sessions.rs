@@ -743,7 +743,7 @@ impl Repository {
         Ok(GrainStart {
             grain: string(grain, "_id"),
             owner: owner.to_owned(),
-            package: string(&pkg, "_id"),
+            package: super::dev_packages::package_id(&pkg)?.to_owned(),
             dev: is_dev,
             mount_proc: is_dev && truth(pkg.get("mountProc")),
             command: mongodb::bson::deserialize_from_document(command.clone())

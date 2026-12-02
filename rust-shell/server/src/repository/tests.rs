@@ -4509,7 +4509,25 @@ async fn exercise_restore_policy(repo: &Repository) {
     .await
     .unwrap();
     let second = repo.claim_restore(&token, &second).await.unwrap();
+    let mounts = repo.db.collection::<Document>("devpackages");
+    mounts
+        .insert_one(
+            doc! {"_id":"dev-policy-package","appId":"policy-app","manifest":{"appVersion":2}},
+        )
+        .await
+        .unwrap();
     repo.publish_restore(&token, &plan, &info).await.unwrap();
+    mounts
+        .delete_one(doc! {"_id":"dev-policy-package"})
+        .await
+        .unwrap();
+    let restored = grains
+        .find_one(doc! {"_id":&plan.grain_id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.get_str("packageId").unwrap(), "dev-policy-package");
+    assert_eq!(restored.get_i64("appVersion").unwrap(), 2);
     assert_eq!(
         repo.publish_restore(&token, &second, &info)
             .await
