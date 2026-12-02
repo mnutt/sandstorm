@@ -81,7 +81,7 @@ impl Repository {
         tx: &mut ClientSession,
         account: &Account,
     ) -> Result<bool, Error> {
-        if truth(account.user.get("isAdmin")) {
+        if super::admin_users::require_admin(&account.user).is_ok() {
             return Ok(false);
         }
         self.quotas_configured(tx).await
@@ -149,7 +149,7 @@ impl Repository {
             .await
             .map_err(storage_error("grain_policy.owner_quota"))?
             .ok_or(Error::GrainUnavailable)?;
-        if truth(user.get("isAdmin")) {
+        if super::admin_users::require_admin(&user).is_ok() {
             return Ok(());
         }
         self.check_enabled_quota(tx, owner, &user, true).await
@@ -192,29 +192,50 @@ impl Repository {
                 .ok_or_else(unavailable)?;
             plan_quota(user, &plan)?
         };
-        if quota.grains < f64::INFINITY {
+        let threshold = (quota.grains * if resuming { 2.0 } else { 1.0 }).ceil();
+        if threshold <= 0.0 {
+            return Err(exceeded());
+        }
+        // Mongo's count and limit are signed 64-bit integers. A larger
+        // threshold (including an unlimited plan) cannot be reached.
+        if threshold < i64::MAX as f64 {
+            let limit = threshold as u64;
             let count = self
                 .db
                 .collection::<Document>("grains")
                 .count_documents(doc! {"userId":owner,"trashed":{"$exists":false}})
+                .limit(limit)
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("grain_policy.check_restore_policy"))?;
-            // A creation already admitted to the backend owns one unpublished slot.
-            let pending = if resuming {
-                0
-            } else {
-                self.db
-                    .collection::<Document>("rustShellPendingGrainDeletes")
-                    .count_documents(doc! {"ownerId":owner,"creating":true})
-                    .session(&mut *tx)
-                    .await
-                    .map_err(storage_error("grain_policy.reservations"))?
-            };
-            if count.saturating_add(pending) as f64
-                >= quota.grains * if resuming { 2.0 } else { 1.0 }
-            {
+            if count >= limit {
                 return Err(exceeded());
+            }
+            if !resuming {
+                let mut remaining = limit - count;
+                for (collection, filter) in [
+                    (
+                        "rustShellPendingGrainDeletes",
+                        doc! {"ownerId":owner,"creating":true},
+                    ),
+                    (
+                        "rustShellBackups",
+                        doc! {"accountId":owner,"state":super::BackupState::Restoring},
+                    ),
+                ] {
+                    let reserved = self
+                        .db
+                        .collection::<Document>(collection)
+                        .count_documents(filter)
+                        .limit(remaining)
+                        .session(&mut *tx)
+                        .await
+                        .map_err(storage_error("grain_policy.reservations"))?;
+                    if reserved >= remaining {
+                        return Err(exceeded());
+                    }
+                    remaining -= reserved;
+                }
             }
         }
         let mut used = number_or_zero(user.get("storageUsage"))?;
