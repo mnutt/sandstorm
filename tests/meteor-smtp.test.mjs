@@ -24,6 +24,9 @@ test("URL mode survives custom ports and upgrades of matching legacy SMTP settin
   assert.equal(smtpTransportOptions(smtpConfigFromMailUrl("smtp://localhost:465")).secure, false);
   assert.equal(smtpTransportOptions({hostname:"localhost",port:"465"}).secure, true);
   assert.equal(smtpConfigFromMailUrl("https://mail.example"), undefined);
+  assert.equal(smtpConfigFromMailUrl("smtp://mail.example:0"), undefined);
+  assert.equal(smtpSettings({hostname:"",caPem:"fixture"}, url).caPem, "fixture");
+  assert.equal(smtpSettings({hostname:"localhost",port:25}, "invalid"), undefined);
   assert.equal(smtpConfigFromMailUrl("smtp://%FF:password@mail.example"), undefined);
 });
 
