@@ -610,12 +610,10 @@ on entry/reconnect and page changes. Choose an action and title to create and op
 a grain here. Installation and upgrades also have native UI; development-only app
 actions remain in the main shell.
 
-The browser supplies only an action ID and title. Meteor resolves the command
-and package from that account's installed action, then uses the same
-`createGrainForUser` implementation as the legacy `newGrain` method. Signup/demo,
-quota, and package checks retain their existing owner. The Rust bridge rechecks
-the linked login and request connection immediately before inserting the grain.
-It admits one in-flight creation per account to prevent overlapping writes.
+The browser supplies only an action ID and title. Rust resolves the package and
+command from the signed-in account’s installed action, checks invitation and quota
+policy, and starts the new grain through the backend RPC. The browser receives
+the grain ID once the native shell has published it in Mongo.
 
 `Shell.action(key).create(title)` returns `Result(CreatedGrain)` and `GrainSession.rename`
 returns `Result(GrainTitle)`. Policy denials carry typed failures and readable
@@ -637,9 +635,9 @@ idempotency or recovery of a creation result across restart.
 
 The browser suite covers creation, route restoration, and a failed response
 without replay. Bridge tests cover admission, cancellation and logout before
-commit. The packaged test checks account-scoped actions and opens a real grain
-created through the production adapter. Run it against the fast bundle with
-`make -C rust-shell test-package`; it starts an isolated test server.
+commit. The standalone bootstrap test downloads a locally built test app, creates a grain
+from its installed action, opens the iframe, and reopens the grain from the list.
+Run `make -C rust-shell test-standalone-bootstrap` against a fast bundle.
 
 ### Embedded grain UI sessions
 

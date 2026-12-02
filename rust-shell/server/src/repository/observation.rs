@@ -20,7 +20,7 @@ fn shell_collection(collection: Option<&str>) -> bool {
                 | "grains"
                 | "apiTokens"
                 | "packages"
-                | "devPackages"
+                | "devpackages"
                 | "userActions"
         )
     )

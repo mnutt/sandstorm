@@ -265,7 +265,7 @@ impl Repository {
         let mut package = Document::new();
         for (collection, filter) in [
             ("packages", doc! {"_id":target.get("packageId")}),
-            ("devPackages", doc! {"appId":grain.get("appId")}),
+            ("devpackages", doc! {"appId":grain.get("appId")}),
         ] {
             if let Some(row) = self
                 .db

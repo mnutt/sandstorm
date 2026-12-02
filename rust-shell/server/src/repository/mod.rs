@@ -203,6 +203,24 @@ pub(super) fn unavailable() -> Error {
 pub(super) fn denied() -> Error {
     Error::Unauthorized
 }
+/// Meteor Random.id uses this alphabet and excludes ambiguous characters.
+pub(crate) fn random_id(length: usize) -> Result<String, getrandom::Error> {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut result = String::with_capacity(length);
+    while result.len() < length {
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes)?;
+        for b in bytes {
+            if usize::from(b) < 256 - 256 % ALPHABET.len() {
+                result.push(ALPHABET[usize::from(b) % ALPHABET.len()] as char);
+                if result.len() == length {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(result)
+}
 pub(crate) fn new_sturdy_ref() -> Result<String, Error> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let mut bytes = [0; 32];

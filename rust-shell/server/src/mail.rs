@@ -15,27 +15,14 @@ fn failure() -> Error {
     (StatusCode::FAILED_DEPENDENCY, FAILURE.into())
 }
 pub(crate) fn code() -> Result<String, Error> {
-    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
-    let mut result = String::new();
-    while result.len() < 12 {
-        let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes).map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Could not create a verification code.".into(),
-            )
-        })?;
-        for b in bytes {
-            if usize::from(b) < 256 - 256 % ALPHABET.len() {
-                result.push(ALPHABET[usize::from(b) % ALPHABET.len()] as char);
-                if result.len() == 12 {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(result)
+    crate::repository::random_id(12).map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not create a verification code.".into(),
+        )
+    })
 }
+
 pub(crate) fn valid_email(email: &str) -> bool {
     let Some((local, domain)) = email.split_once('@') else {
         return false;

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {expect} from '@playwright/test';
+import {verifyGrainCreation} from './standalone-grain.mjs';
 import {serveProbe} from './harness.mjs';
 
 async function save(page, section) {
@@ -76,9 +77,9 @@ export async function verifyConfiguration(page, origin) {
   const id = randomUUID();
   await roundTrip(page, origin, 'app-sources', 'appMarketUrl', () => origin + '/fixture-market/' + id);
   await roundTrip(page, origin, 'networking', 'ipBlacklist', original => {
-    // An additional documentation-only address preserves every existing block.
-    return original + (original && !original.endsWith('\n') ? '\n' : '') + '192.0.2.253/32';
-  });
+    // Allow the loopback package fixture only during this disposable install test.
+    return [...original.split('\n').filter(cidr => cidr && cidr !== '127.0.0.0/8'), '192.0.2.253/32'].join('\n');
+  }, () => verifyGrainCreation(page, origin));
   await roundTrip(page, origin, 'organization', 'emailDomain', () => id + '.example.test');
   await roundTrip(page, origin, 'hosting-management', 'billingPromptUrl', () => origin + '/fixture-quota/' + id);
 

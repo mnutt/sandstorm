@@ -399,7 +399,7 @@ impl Repository {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq, Eq)]
 pub struct Command {
     #[serde(default, alias = "args")]
     pub argv: Vec<String>,
@@ -408,7 +408,7 @@ pub struct Command {
     #[serde(default)]
     pub environ: Vec<Environment>,
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq, Eq)]
 pub struct Environment {
     pub key: String,
     pub value: String,
@@ -419,6 +419,7 @@ pub struct ProviderRequest {
     pub requesting_session: String,
     pub descriptors: Vec<String>,
 }
+#[derive(PartialEq, Eq)]
 pub struct GrainStart {
     pub grain: String,
     pub owner: String,
@@ -712,7 +713,7 @@ impl Repository {
         let fields = doc! {"manifest.continueCommand":1,"mountProc":1};
         let dev = self
             .db
-            .collection::<Document>("devPackages")
+            .collection::<Document>("devpackages")
             .find_one(doc! {"appId":string(grain,"appId")})
             .projection(fields.clone())
             .session(&mut *tx)

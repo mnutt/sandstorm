@@ -65,6 +65,23 @@ impl Backend {
         Self(path)
     }
 
+    pub(crate) async fn first_start(
+        &self,
+        launch: &crate::repository::GrainStart,
+    ) -> Result<(), Error> {
+        let mut connection = self.connect().await?;
+        let mut request = connection.client.start_grain_request();
+        write_start(launch, true, request.get()).map_err(rpc_error("encode new grain command"))?;
+        let response = connection
+            .run("create grain", request.send().promise)
+            .await?;
+        response
+            .get()
+            .and_then(|r| r.get_supervisor())
+            .map_err(rpc_error("create grain"))?;
+        Ok(())
+    }
+
     pub async fn create_backup(&self, plan: &crate::domain::BackupPlan) -> Result<(), Error> {
         let mut connection = self.connect().await?;
         let mut request = connection.client.backup_grain_request();
@@ -353,42 +370,51 @@ impl SessionBackend {
         launch: &crate::repository::GrainStart,
     ) -> capnp::Result<crate::sandstorm_capnp::supervisor_capnp::supervisor::Client> {
         let mut start = self.0.start_grain_request();
-        let mut params = start.get();
-        params.set_owner_id(&launch.owner);
-        params.set_grain_id(&launch.grain);
-        params.set_package_id(&launch.package);
-        params.set_dev_mode(launch.dev);
-        params.set_mount_proc(launch.mount_proc);
-        let mut cmd = params.init_command();
-        if !launch.command.executable.is_empty() {
-            cmd.set_deprecated_executable_path(&launch.command.executable)
-        }
-        let mut argv = cmd.reborrow().init_argv(
-            launch
-                .command
-                .argv
-                .len()
-                .try_into()
-                .map_err(|_| capnp::Error::failed("Invalid manifest".into()))?,
-        );
-        for (i, arg) in launch.command.argv.iter().enumerate() {
-            argv.set(i as u32, arg)
-        }
-        let mut env = cmd.init_environ(
-            launch
-                .command
-                .environ
-                .len()
-                .try_into()
-                .map_err(|_| capnp::Error::failed("Invalid manifest".into()))?,
-        );
-        for (i, pair) in launch.command.environ.iter().enumerate() {
-            let mut entry = env.reborrow().get(i as u32);
-            entry.set_key(&pair.key);
-            entry.set_value(&pair.value)
-        }
+        write_start(launch, false, start.get())?;
         Ok(start.send().pipeline.get_supervisor())
     }
+}
+
+fn write_start(
+    launch: &crate::repository::GrainStart,
+    is_new: bool,
+    mut params: backend::start_grain_params::Builder<'_>,
+) -> capnp::Result<()> {
+    params.set_is_new(is_new);
+    params.set_owner_id(&launch.owner);
+    params.set_grain_id(&launch.grain);
+    params.set_package_id(&launch.package);
+    params.set_dev_mode(launch.dev);
+    params.set_mount_proc(launch.mount_proc);
+    let mut cmd = params.init_command();
+    if !launch.command.executable.is_empty() {
+        cmd.set_deprecated_executable_path(&launch.command.executable)
+    }
+    let mut argv = cmd.reborrow().init_argv(
+        launch
+            .command
+            .argv
+            .len()
+            .try_into()
+            .map_err(|_| capnp::Error::failed("Invalid manifest".into()))?,
+    );
+    for (i, arg) in launch.command.argv.iter().enumerate() {
+        argv.set(i as u32, arg)
+    }
+    let mut env = cmd.init_environ(
+        launch
+            .command
+            .environ
+            .len()
+            .try_into()
+            .map_err(|_| capnp::Error::failed("Invalid manifest".into()))?,
+    );
+    for (i, pair) in launch.command.environ.iter().enumerate() {
+        let mut entry = env.reborrow().get(i as u32);
+        entry.set_key(&pair.key);
+        entry.set_value(&pair.value)
+    }
+    Ok(())
 }
 
 #[cfg(test)]
