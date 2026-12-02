@@ -267,11 +267,12 @@ impl Repository {
         let due = after.and_then(|key| key.strip_prefix("due:"));
         if due.is_none() {
             let page = self
-                .cleanup_page(
+                .indexed_cleanup_page(
                     "rustShellBackups",
                     doc! {"state":BackupState::Cleanup},
                     projection,
                     after.and_then(|key| key.strip_prefix("id:")),
+                    Some("rust_backup_state_id"),
                 )
                 .await?;
             let mut page = page.filter_map(cleanup_backup_id);
