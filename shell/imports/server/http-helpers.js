@@ -1,3 +1,4 @@
+import { BoundedBody } from "./drivers/http-limits.mjs";
 import { fetchWithTimeout, withSsrfSafeFetch } from "/imports/server/networking";
 
 async function limitedContent(response, limit, binary) {
@@ -9,25 +10,11 @@ async function limitedContent(response, limit, binary) {
     throw tooLarge();
   }
 
-  // Coalesce fragments as they arrive, so a small chunk size cannot grow a
-  // separate array of per-chunk objects far beyond the byte allowance.
-  let bytes = Buffer.alloc(0);
-  let length = 0;
+  const bytes = new BoundedBody(limit, tooLarge);
   if (response.body) {
-    for await (const chunk of response.body) {
-      const end = length + chunk.byteLength;
-      if (end > limit) throw tooLarge();
-      if (end > bytes.length) {
-        const next = Buffer.allocUnsafe(Math.min(limit, Math.max(end, 4096, bytes.length * 2)));
-        bytes.copy(next, 0, 0, length);
-        bytes = next;
-      }
-      bytes.set(chunk, length);
-      length = end;
-    }
+    for await (const chunk of response.body) bytes.append(chunk);
   }
-
-  const content = bytes.subarray(0, length);
+  const content = bytes.content();
   return binary ? content : new TextDecoder().decode(content);
 }
 
