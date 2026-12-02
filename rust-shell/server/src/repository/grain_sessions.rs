@@ -71,6 +71,19 @@ impl Repository {
         parent_origin: &str,
         request: Option<(&[String], ProviderQuery<'_>)>,
     ) -> Result<crate::grain::View, Error> {
+        self.with_resume_quota(|| {
+            self.try_issue_account_session_once(token, grain_id, parent_origin, request)
+        })
+        .await
+    }
+
+    async fn try_issue_account_session_once(
+        &self,
+        token: &str,
+        grain_id: &str,
+        parent_origin: &str,
+        request: Option<(&[String], ProviderQuery<'_>)>,
+    ) -> Result<crate::grain::View, Error> {
         validate_id(grain_id)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
@@ -399,7 +412,9 @@ impl Repository {
                 .db
                 .collection::<Document>("sessions")
                 .find_one(query.clone())
-                .projection(doc! {"denied":1,"hasLoaded":1,"rustOpenFailed":1,"rustShellLeaseExpires":1})
+                .projection(
+                    doc! {"denied":1,"hasLoaded":1,"rustOpenFailed":1,"rustShellLeaseExpires":1},
+                )
                 .await
                 .map_err(storage_error("grain_sessions.response"))?
                 .ok_or(Error::GrainUnavailable)?;
@@ -458,7 +473,10 @@ impl Command {
     pub(super) fn read(row: &Document) -> Result<Self, mongodb::bson::error::Error> {
         let mut row = row.clone();
         // Some classic manifests contain both names. The modern field takes precedence.
-        for (old, new) in [("args", "argv"), ("executablePath", "deprecatedExecutablePath")] {
+        for (old, new) in [
+            ("args", "argv"),
+            ("executablePath", "deprecatedExecutablePath"),
+        ] {
             if row.contains_key(new) {
                 row.remove(old);
             }
@@ -771,6 +789,11 @@ impl Repository {
     }
 
     pub(crate) async fn published_grain(&self, public_id: &str) -> Result<GrainStart, Error> {
+        self.with_resume_quota(|| self.published_grain_once(public_id))
+            .await
+    }
+
+    async fn published_grain_once(&self, public_id: &str) -> Result<GrainStart, Error> {
         let mut tx = self.gateway_snapshot().await?;
         let grain = self
             .db
@@ -820,7 +843,9 @@ impl Repository {
         grain: &Document,
     ) -> Result<(GrainStart, ViewGeneration), Error> {
         if grain.contains_key("rustPendingUpgrade") {
-            return Err(Error::Invalid("The grain is being upgraded. Try again shortly."));
+            return Err(Error::Invalid(
+                "The grain is being upgraded. Try again shortly.",
+            ));
         }
         let owner = grain
             .get_str("userId")
@@ -865,6 +890,11 @@ impl Repository {
         Ok((start, version))
     }
     pub async fn app_launch(&self, id: &str, base: &str) -> Result<AppLaunch, Error> {
+        self.with_resume_quota(|| self.app_launch_once(id, base))
+            .await
+    }
+
+    async fn app_launch_once(&self, id: &str, base: &str) -> Result<AppLaunch, Error> {
         let mut tx = self.gateway_snapshot().await?;
         let authority = self.session_authority(&mut tx, id).await?;
         let identity = authority.identity()?;

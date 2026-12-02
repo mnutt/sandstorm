@@ -381,7 +381,7 @@ impl Repository {
             .installation_events
             .send(super::installations::InstallChange::All);
         self.upload_changes.notify_all();
-        self.file_changes.send_replace(ready);
+        self.file_changes.notify(None, ready);
     }
 
     pub(super) async fn observe(owner: std::sync::Weak<Self>, db: mongodb::Database) {
@@ -588,11 +588,16 @@ impl Repository {
                         continue;
                     }
                     let storage_recount = collection == Some("users")
-                        && event.update_description.as_ref().is_some_and(|u| {
-                            u.updated_fields
-                                .get_bool("rustShellStoragePending")
-                                .unwrap_or(false)
-                        });
+                        && (matches!(event.operation_type, OperationType::Replace)
+                            || (event.operation_type == OperationType::Insert
+                                && event.full_document.as_ref().is_none_or(|d| {
+                                    d.get_bool("rustShellStoragePending").unwrap_or(false)
+                                }))
+                            || event.update_description.as_ref().is_some_and(|u| {
+                                u.updated_fields
+                                    .get_bool("rustShellStoragePending")
+                                    .unwrap_or(false)
+                            }));
                     if storage_recount
                         || matches!(
                             collection,
@@ -611,14 +616,18 @@ impl Repository {
                             )
                         )
                         || (collection == Some("grains")
-                            && (matches!(
-                                event.operation_type,
-                                mongodb::change_stream::event::OperationType::Replace
-                            ) || event.update_description.as_ref().is_some_and(|u| {
-                                u.updated_fields.contains_key("rustUpgradeGeneration")
-                            })))
+                            && (matches!(event.operation_type, OperationType::Replace)
+                                || (event.operation_type == OperationType::Insert
+                                    && event
+                                        .full_document
+                                        .as_ref()
+                                        .is_none_or(|d| d.contains_key("rustPendingUpgrade")))
+                                || event.update_description.as_ref().is_some_and(|u| {
+                                    u.updated_fields.contains_key("rustUpgradeGeneration")
+                                        || u.updated_fields.contains_key("rustPendingUpgrade")
+                                })))
                     {
-                        repo.file_changes.send_replace(true);
+                        repo.file_changes.notify(collection, true);
                     }
                 }
                 Ok::<_, super::Error>(())

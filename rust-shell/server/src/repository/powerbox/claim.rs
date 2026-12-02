@@ -81,6 +81,21 @@ impl Repository {
         requirement: &Document,
         expected: Option<&Claim>,
     ) -> Result<Claim, Error> {
+        self.with_resume_quota(|| {
+            self.try_claim_once(session, grain, hash, secret, requirement, expected)
+        })
+        .await
+    }
+
+    async fn try_claim_once(
+        &self,
+        session: &str,
+        grain: &str,
+        hash: &str,
+        secret: &str,
+        requirement: &Document,
+        expected: Option<&Claim>,
+    ) -> Result<Claim, Error> {
         let mut tx = self.object_admission_session(expected.is_some()).await?;
         let row = self.sharing_token(&mut tx, hash).await?;
         let seal = row

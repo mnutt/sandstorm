@@ -11,6 +11,9 @@ use rustls::{
 };
 use std::sync::Arc;
 
+mod resume;
+pub(super) use resume::quota_recent;
+
 pub struct Identity {
     directory: Directory,
     dn: String,
@@ -56,6 +59,22 @@ fn scoped_id(namespace: &str, dn: &str) -> String {
 impl Directory {
     fn value(&self, key: &str) -> &str {
         self.0.get_str(key).unwrap_or("")
+    }
+    async fn storage_quota(&self, email: &str) -> Option<f64> {
+        let attribute = self.value("quotaLdapAttribute");
+        let entry = self
+            .lookup("mail", email, None, vec![attribute])
+            .await
+            .ok()?;
+        entry
+            .attrs
+            .get(attribute)
+            .filter(|v| v.len() == 1)?
+            .first()?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| !v.is_nan())
     }
     async fn lookup(
         &self,
@@ -359,16 +378,7 @@ impl Repository {
         let Some(email) = quota_email(&settings) else {
             return Ok(());
         };
-        let Ok(entry) = directory.lookup("mail", email, None, vec![attribute]).await else {
-            return Ok(());
-        };
-        let Some(quota) = entry
-            .attrs
-            .get(attribute)
-            .filter(|v| v.len() == 1)
-            .and_then(|v| v[0].trim().parse::<f64>().ok())
-            .filter(|v| !v.is_nan())
-        else {
+        let Some(quota) = directory.storage_quota(email).await else {
             return Ok(());
         };
         super::writes::retry_aborted(|| self.cache_directory_quota(token, &directory, email, quota))
@@ -384,32 +394,55 @@ impl Repository {
     ) -> Result<(), Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
-        let outcome = async {
-            self.db.collection::<Document>("settings").update_one(doc! {"_id":"ldap"},
-                doc! {"$inc":{"rustShellRevision":1}}).upsert(true).session(&mut *tx).await
-                .map_err(storage_error("ldap.quota_config_guard"))?;
-            if &self.directory_in_session(tx).await? != expected { return Ok(()); }
-            let current = self.account_settings_projection(&account.user, tx).await?;
-            if quota_email(&current) == Some(email) {
-                // The account guard covers link/primary changes. Also serialize with
-                // provider updates to the credentials used by this projection.
-                let users = self.db.collection::<Document>("users");
-                let ids = current.credentials.iter().map(|c| c.id.as_str()).collect::<Vec<_>>();
-                users.update_many(doc! {"_id":{"$in":ids},"loginCredentials":{"$exists":false},"type":{"$ne":"account"}},
-                    doc! {"$inc":{"rustShellWriteRevision":1}}).session(&mut *tx).await.map_err(storage_error("ldap.quota_credentials"))?;
-                users
-                    .update_one(
-                        doc! {"_id":&account.account_id},
-                        doc! {"$set":{"cachedStorageQuota":quota}},
-                    )
-                    .session(tx)
-                    .await
-                    .map_err(storage_error("ldap.quota"))?;
-            }
-            Ok(())
-        }
-        .await;
+        let outcome = self
+            .publish_directory_quota(tx, &account.user, expected, Some(email), Some(quota))
+            .await;
         write.finish(outcome).await
+    }
+
+    async fn publish_directory_quota(
+        &self,
+        tx: &mut ClientSession,
+        user: &Document,
+        expected: &Directory,
+        email: Option<&str>,
+        quota: Option<f64>,
+    ) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("settings")
+            .update_one(doc! {"_id":"ldap"}, doc! {"$inc":{"rustShellRevision":1}})
+            .upsert(true)
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("ldap.quota_config_guard"))?;
+        if &self.directory_in_session(tx).await? != expected {
+            return Ok(());
+        }
+        let current = self.account_settings_projection(user, tx).await?;
+        if quota_email(&current) != email {
+            return Ok(());
+        }
+        let users = self.db.collection::<Document>("users");
+        let ids = current
+            .credentials
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>();
+        users.update_many(doc! {"_id":{"$in":ids},"loginCredentials":{"$exists":false},"type":{"$ne":"account"}},
+            doc! {"$inc":{"rustShellWriteRevision":1}}).session(&mut *tx).await.map_err(storage_error("ldap.quota_credentials"))?;
+        let mut fields = doc! {"rustLdapQuotaCheckedAt":mongodb::bson::DateTime::now()};
+        if let Some(quota) = quota {
+            fields.insert("cachedStorageQuota", quota);
+        }
+        users
+            .update_one(
+                doc! {"_id":user.get_str("_id").map_err(|_|Error::Unauthorized)?},
+                doc! {"$set":fields},
+            )
+            .session(tx)
+            .await
+            .map_err(storage_error("ldap.quota"))?;
+        Ok(())
     }
 }
 

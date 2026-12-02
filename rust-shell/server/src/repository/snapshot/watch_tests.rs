@@ -241,7 +241,8 @@ async fn scoped_list_watches_only_read_their_projection() {
         )
         .await
         .unwrap();
-    let session = crate::repository::tests::session_without_bridge(repo.clone(), &token).await;
+    let session =
+        crate::repository::tests::session_without_bridge(repo.clone(), &token, "Alice").await;
     tokio::task::LocalSet::new()
         .run_until(timeout(
             Duration::from_secs(10),

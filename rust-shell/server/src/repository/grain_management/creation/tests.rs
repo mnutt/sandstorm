@@ -155,7 +155,8 @@ async fn creation_rpc_acknowledgement_quota_and_cleanup() {
                         Side::Server,
                         crate::transport::options(),
                     );
-                    let service: backend::Client = capnp_rpc::new_client(Stub(send.clone(), holds.clone()));
+                    let service: backend::Client =
+                        capnp_rpc::new_client(Stub(send.clone(), holds.clone()));
                     tokio::task::spawn_local(RpcSystem::new(Box::new(net), Some(service.client)));
                 }
             });
@@ -198,7 +199,12 @@ async fn creation_rpc_acknowledgement_quota_and_cleanup() {
                 FailureCode::NotFound
             );
             assert!(events.try_recv().is_err());
-            assert!(repo.grain_creation_page(None).await.unwrap().jobs.is_empty());
+            assert!(repo
+                .grain_creation_page(None)
+                .await
+                .unwrap()
+                .jobs
+                .is_empty());
 
             let new_request = |s: Session| {
                 tokio::task::spawn_local(async move { rpc_create(&s, "action").await })
@@ -217,11 +223,17 @@ async fn creation_rpc_acknowledgement_quota_and_cleanup() {
                 .all(|b| b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz".contains(&b)));
             let cleanup =
                 tokio::task::spawn_local(cleanup::run(repo.clone(), backend, Default::default()));
-            assert!(repo.grain_deletion_page(None).await.unwrap().jobs.is_empty());
+            assert!(repo
+                .grain_deletion_page(None)
+                .await
+                .unwrap()
+                .jobs
+                .is_empty());
             let row = repo
                 .grain_creation_page(None)
                 .await
-                .unwrap().jobs
+                .unwrap()
+                .jobs
                 .pop()
                 .unwrap();
             assert!(matches!(
@@ -252,7 +264,12 @@ async fn creation_rpc_acknowledgement_quota_and_cleanup() {
             assert_eq!(identity.len(), 64);
             assert!(identity.bytes().all(|b| b"0123456789abcdef".contains(&b)));
             assert!(grain.get_bool("private").unwrap());
-            assert!(repo.grain_creation_page(None).await.unwrap().jobs.is_empty());
+            assert!(repo
+                .grain_creation_page(None)
+                .await
+                .unwrap()
+                .jobs
+                .is_empty());
             let (code, message) = rpc_create(&session, "action").await.unwrap().unwrap_err();
             assert_eq!(code, FailureCode::QuotaExceeded);
             assert!(!message.contains("restore"));
@@ -309,7 +326,12 @@ async fn concurrent_reservations_consume_only_available_slots_and_recover_after_
     assert_eq!(plans.len(), 2);
     let jobs = repo.grain_creation_page(None).await.unwrap().jobs;
     assert_eq!(jobs.len(), 2);
-    assert!(repo.grain_deletion_page(None).await.unwrap().jobs.is_empty());
+    assert!(repo
+        .grain_deletion_page(None)
+        .await
+        .unwrap()
+        .jobs
+        .is_empty());
     let published = &plans[0];
     repo.publish_grain_creation(&token, "action", "Grain", published)
         .await

@@ -50,6 +50,7 @@ impl Drop for Mongo {
 pub(super) async fn session_without_bridge(
     repo: Arc<Repository>,
     token: &str,
+    name: &str,
 ) -> crate::session::Session {
     use axum::{http::header, routing::get, Router};
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError};
@@ -104,7 +105,7 @@ pub(super) async fn session_without_bridge(
         .await
         .unwrap();
     assert_eq!(value["fixture"], false);
-    assert_eq!(value["account"]["name"], "Alice");
+    assert_eq!(value["account"]["name"], name);
 
     let request = |cookie: Option<&str>| {
         let mut req = format!("ws://{host}/rpc").into_client_request().unwrap();
@@ -369,7 +370,7 @@ async fn exercise_native_repository() {
         doc!{"_id":"other-notice","userId":"bob","timestamp":now,"isUnread":true},
     ]).await.unwrap();
     // No Meteor process or bridge socket exists in this test.
-    let session = session_without_bridge(repo.clone(), &cookie).await;
+    let session = session_without_bridge(repo.clone(), &cookie, "Alice").await;
     let primary_mount = SharedMount {
         origin: &session.origin,
         domain: None,
@@ -4021,7 +4022,7 @@ async fn exercise_grain_size(repo: &Repository) {
         .is_some());
 
     // A reconciled local account has established a per-grain baseline.
-    users.update_one(doc! {"_id":owner},doc! {"$set":{"rustShellWholeStorage":false,"rustShellStorageEpoch":*super::grain_storage::STORAGE_EPOCH},"$unset":{"rustShellStoragePending":""}}).await.unwrap();
+    users.update_one(doc! {"_id":owner},doc! {"$set":{"rustShellWholeStorage":false,"rustShellStorageEpoch":repo.storage_epoch},"$unset":{"rustShellStoragePending":""}}).await.unwrap();
     // A historical double baseline and concurrent absolute measurements must telescope.
     grains
         .update_one(doc! {"_id":grain}, doc! {"$set":{"size":20.0}})
@@ -4068,7 +4069,7 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
     let grains = repo.db.collection::<Document>("grains");
     let tokens = repo.db.collection::<Document>("apiTokens");
     let now = DateTime::now();
-    repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"storageUsage":100,"rustShellWholeStorage":false,"rustShellStorageEpoch":*super::grain_storage::STORAGE_EPOCH,"experiments":{"test":"group"},"loginCredentials":[{"id":"delete-credential"}]}}).await.unwrap();
+    repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"storageUsage":100,"rustShellWholeStorage":false,"rustShellStorageEpoch":repo.storage_epoch,"experiments":{"test":"group"},"loginCredentials":[{"id":"delete-credential"}]}}).await.unwrap();
     grains.insert_many([
         doc! {"_id":"delete-owned","userId":"alice","appId":"delete-app","size":40,"lastUsed":now},
         doc! {"_id":"delete-shared","userId":"bob","title":"Owner data","trashed":now},
@@ -4266,7 +4267,7 @@ async fn claimed_backup_streams_while_cleanup_is_pending() {
         .await
         .unwrap()
         .token;
-    let session = session_without_bridge(repo.clone(), &login).await;
+    let session = session_without_bridge(repo.clone(), &login, "Alice Dev Admin").await;
     let owner = repo.authorize(&login).await.unwrap().account_id;
     let backups = repo.db.collection::<Document>("rustShellBackups");
     let id = "test-download";
@@ -6726,6 +6727,8 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         .await
         .is_err());
     let permitted = Repository {
+        resume_quota_locks: Default::default(),
+        storage_epoch: repo.storage_epoch,
         saml_signer_cache: Default::default(),
         db: repo.db.clone(),
         main_url: repo.main_url.clone(),

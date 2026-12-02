@@ -63,6 +63,15 @@ impl Repository {
         token: &str,
         grain_id: &str,
     ) -> Result<GrainStart, Error> {
+        self.with_resume_quota(|| self.authorized_grain_log_once(token, grain_id))
+            .await
+    }
+
+    async fn authorized_grain_log_once(
+        &self,
+        token: &str,
+        grain_id: &str,
+    ) -> Result<GrainStart, Error> {
         validate_id(grain_id)?;
         let key = session_key(token)?;
         let mut tx = self.gateway_snapshot().await?;

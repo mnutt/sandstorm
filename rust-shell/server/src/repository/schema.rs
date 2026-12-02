@@ -369,7 +369,10 @@ impl Repository {
             if name.starts_with("system.") {
                 continue;
             }
-            let query = if name == "settings" {
+            let query = if name == "rustShellMaintenance" {
+                // A side-by-side worker may already have initialized storage accounting.
+                doc! {"_id":{"$ne":super::grain_storage::STORAGE_GENERATION}}
+            } else if name == "settings" {
                 // Provisioning scripts may install TLS keys before first startup.
                 doc! {"_id":{"$nin":["tlsKeys","acmeAccount","acmeChallenge","tlsStatus"]}}
             } else {

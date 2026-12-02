@@ -76,21 +76,29 @@ async fn create(
         ),
         other => crate::application_error::Error::from(other),
     };
-    if repo
-        .restore_needs_ldap_refresh(&session.token)
-        .await
-        .map_err(policy_error)?
-    {
-        repo.refresh_directory_quota(&session.token).await?;
-    }
+    let refresh_quota = async || -> Result<(), crate::application_error::Error> {
+        if repo
+            .restore_needs_ldap_refresh(&session.token)
+            .await
+            .map_err(policy_error)?
+        {
+            repo.refresh_directory_quota(&session.token).await?;
+        }
+        Ok(())
+    };
+    refresh_quota().await?;
     let grain = Repository::new_grain_id()?;
-    let mut hold = backend.try_hold_creation(&grain).await?.ok_or(Error::Unavailable)?;
+    let mut hold = backend
+        .try_hold_creation(&grain)
+        .await?
+        .ok_or(Error::Unavailable)?;
     let plan = repo
         .reserve_grain_creation(&session.token, action, &grain)
         .await
         .map_err(policy_error)?;
     let result = async {
         hold.first_start(&plan.start).await?;
+        refresh_quota().await?;
         repo.publish_grain_creation(&session.token, action, title, &plan)
             .await
             .map_err(policy_error)?;

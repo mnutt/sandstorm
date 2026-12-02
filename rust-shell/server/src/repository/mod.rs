@@ -12,7 +12,9 @@ use error::storage_error;
 pub use error::StorageFailure;
 mod backups;
 mod cleanup_deadlines;
+mod cleanup_pages;
 mod file_cleanup;
+pub(crate) use cleanup_pages::{cleanup_backend_id, CleanupPage, CLEANUP_PAGE_SIZE};
 mod restores;
 
 use crate::domain::BackupInfo;
@@ -32,15 +34,15 @@ pub(crate) use powerbox::{
 pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 pub(crate) use powerbox::{ViewOffer, ViewOfferLease};
 mod grain_deletion;
-mod trash_expiry;
 mod grain_log;
-pub(crate) mod inbound_mail;
 mod grain_management;
 mod grain_policy;
 mod grain_sessions;
 mod grain_storage;
+pub(crate) mod inbound_mail;
 mod scheduled_jobs;
 mod scheduled_task_list;
+mod trash_expiry;
 pub(crate) use scheduled_jobs::{JobOutcome, JobRegistration, JobRun};
 mod shared_links;
 mod standalone;
@@ -130,6 +132,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 pub struct Repository {
+    storage_epoch: i64,
+    resume_quota_locks: [tokio::sync::Mutex<()>; 32],
     saml_signer_cache: saml_slo::SignerCache,
     db: Database,
     main_url: reqwest::Url,
@@ -149,7 +153,7 @@ pub struct Repository {
     tls_changes: watch::Sender<Observation>,
     installation_changes: watch::Sender<Observation>,
     installation_events: tokio::sync::broadcast::Sender<installations::InstallChange>,
-    file_changes: watch::Sender<bool>,
+    file_changes: cleanup_pages::FileChanges,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +180,7 @@ pub enum Error {
     PackageUploadForbidden,
     PackageSourceForbidden,
     RestoreQuotaExceeded,
+    ResumeQuotaRefresh(String),
     Invalid(&'static str),
 }
 impl std::fmt::Display for Error {
@@ -184,6 +189,7 @@ impl std::fmt::Display for Error {
             Self::Storage(failure) if failure.kind == error::StorageFailureKind::CommitUnknown => {
                 "Could not confirm the operation. Check its current status before trying again."
             }
+            Self::ResumeQuotaRefresh(_) => "The grain quota changed. Try opening the grain again.",
             Self::Storage(_) | Self::Unavailable => "The database is temporarily unavailable.",
             Self::Invalid(message) => message,
             Self::BackupOwnerRequired => "Only the owner can back up this grain.",
@@ -319,10 +325,12 @@ impl Repository {
         );
         let (changes, _) = watch::channel(Observation::default());
         let (tls_changes, _) = watch::channel(Observation::default());
-        let (file_changes, _) = watch::channel(false);
+        let file_changes = cleanup_pages::FileChanges::default();
         let (installation_changes, _) = watch::channel(Observation::default());
         let (observation_owner, _) = watch::channel(());
-        let repo = Arc::new(Self {
+        let mut repo = Self {
+            storage_epoch: 0,
+            resume_quota_locks: Default::default(),
             saml_signer_cache: Default::default(),
             observation_owner,
             account_notices: Default::default(),
@@ -343,13 +351,15 @@ impl Repository {
             installation_changes,
             installation_events: tokio::sync::broadcast::channel(128).0,
             file_changes,
-        });
+        };
         if let Some(schema) = standalone {
             repo.initialize_schema(schema.testing, schema.dev_accounts)
                 .await?;
             repo.adopt_classic_package_jobs().await?;
         }
         repo.ensure_indexes().await?;
+        repo.storage_epoch = repo.begin_storage_epoch().await?;
+        let repo = Arc::new(repo);
         // Earlier native issuers stored only milliseconds. The existing TTL
         // index covers missing expiresAt keys, including on subsequent starts.
         repo.db
@@ -602,7 +612,9 @@ impl Repository {
         self.db
             .collection::<Document>("scheduledJobs")
             .create_indexes([
-                IndexModel::builder().keys(doc! {"grainId":1, "_id":1}).build(),
+                IndexModel::builder()
+                    .keys(doc! {"grainId":1, "_id":1})
+                    .build(),
                 IndexModel::builder()
                     .keys(doc! {"rustClaimableAt":1})
                     .options(
@@ -638,18 +650,24 @@ impl Repository {
             .create_index(
                 IndexModel::builder()
                     .keys(doc! {"expires":1,"_id":1})
-                    .options(IndexOptions::builder()
-                        .partial_filter_expression(cleanup_deadlines::live_backup_states()).build())
+                    .options(
+                        IndexOptions::builder()
+                            .partial_filter_expression(cleanup_deadlines::live_backup_states())
+                            .build(),
+                    )
                     .build(),
             )
-            .await.map_err(storage_error("indexes.backup_deadlines"))?;
+            .await
+            .map_err(storage_error("indexes.backup_deadlines"))?;
         for (collection, field) in [
             ("rustShellPendingPowerboxResults", "checkAt"),
             ("rustShellPendingWakeAcquires", "deadline"),
         ] {
-            self.db.collection::<Document>(collection)
+            self.db
+                .collection::<Document>(collection)
                 .create_index(IndexModel::builder().keys(doc! {(field):1,"_id":1}).build())
-                .await.map_err(storage_error("indexes.cleanup_deadlines"))?;
+                .await
+                .map_err(storage_error("indexes.cleanup_deadlines"))?;
         }
         // These are ordinary indexes, never TTL: cleanup obligations must survive
         // expiry until the backend acknowledges filesystem deletion.

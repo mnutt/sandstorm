@@ -335,7 +335,8 @@ async fn quota_check_repairs_a_cold_account_even_when_admission_aborts() {
                 assert!(repo
                     .storage_recount_page(None, true)
                     .await
-                    .unwrap().jobs
+                    .unwrap()
+                    .jobs
                     .contains(&owner));
                 recount(&repo, &backend, &owner).await.unwrap();
                 let expected = if whole { 160 } else { 100 };
@@ -346,8 +347,38 @@ async fn quota_check_repairs_a_cold_account_even_when_admission_aborts() {
                     .await
                     .unwrap()
                     .is_some());
-                assert!(repo.storage_recount_page(None, true).await.unwrap().jobs.is_empty());
+                assert!(repo
+                    .storage_recount_page(None, true)
+                    .await
+                    .unwrap()
+                    .jobs
+                    .is_empty());
             }
         })
         .await;
+}
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7"]
+async fn older_workers_can_maintain_a_new_workers_verified_total() {
+    let (_dir, _mongo, repo) = fixture().await;
+    let (owner, _) = owner(&repo).await;
+    let next_epoch = repo.begin_storage_epoch().await.unwrap();
+    assert!(next_epoch > repo.storage_epoch);
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {"_id":"measured-grain","userId":&owner,"size":25_i64})
+        .await
+        .unwrap();
+    let refresh = repo.begin_storage_refresh(&owner).await.unwrap().unwrap();
+    assert!(repo.finish_storage_refresh(refresh, None).await.unwrap());
+    repo.report_grain_size("measured-grain", 30).await.unwrap();
+    let user = repo
+        .find("users", doc! {"_id":owner})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.get_i64("rustShellStorageEpoch").unwrap(), next_epoch);
+    assert_eq!(user.get_i64("storageUsage").unwrap(), 30);
+    assert!(!user.contains_key("rustShellStoragePending"));
 }

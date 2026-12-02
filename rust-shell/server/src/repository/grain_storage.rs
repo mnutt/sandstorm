@@ -7,13 +7,13 @@ use mongodb::{
     ClientSession,
 };
 
-// A previous shell process may have been followed by a Meteor interval, during
-// which quota-disabled size reports updated grain sizes without updating the owner.
-pub(super) static STORAGE_EPOCH: std::sync::LazyLock<mongodb::bson::oid::ObjectId> =
-    std::sync::LazyLock::new(mongodb::bson::oid::ObjectId::new);
+// An account verified after this worker started can be maintained by every older
+// live worker. A fresh worker first reconciles possible intervening Meteor writes.
+pub(super) const STORAGE_GENERATION: &str = "grainStorageGeneration";
 
 pub(crate) struct StorageRefresh {
     owner: String,
+    epoch: i64,
     write_revision: Bson,
     storage_revision: Bson,
 }
@@ -29,6 +29,21 @@ fn db_error(error: mongodb::error::Error) -> Error {
 }
 
 impl Repository {
+    pub(super) async fn begin_storage_epoch(&self) -> Result<i64, Error> {
+        self.db
+            .collection::<Document>("rustShellMaintenance")
+            .find_one_and_update(
+                doc! {"_id":STORAGE_GENERATION},
+                doc! {"$inc":{"generation":1_i64}},
+            )
+            .upsert(true)
+            .return_document(mongodb::options::ReturnDocument::After)
+            .await
+            .map_err(db_error)?
+            .and_then(|r| r.get_i64("generation").ok())
+            .ok_or(Error::Unavailable)
+    }
+
     pub(super) async fn request_storage_recount(
         &self,
         tx: &mut ClientSession,
@@ -53,7 +68,7 @@ impl Repository {
         if let Some(old) = old {
             let filter = doc! {
                 "_id": owner, "storageUsage": {"$exists":true}, "rustShellWholeStorage": false,
-                "rustShellStorageEpoch": *STORAGE_EPOCH, "rustShellStoragePending": {"$ne":true}
+                "rustShellStorageEpoch": {"$gte":self.storage_epoch}, "rustShellStoragePending": {"$ne":true}
             };
             let delta = doc! {"$subtract":[size,{"$ifNull":[{"$literal":old},0]}]};
             let update = doc! {"$set":{
@@ -169,7 +184,17 @@ impl Repository {
                 return Ok(None);
             }
         }
+        let epoch = self
+            .db
+            .collection::<Document>("rustShellMaintenance")
+            .find_one(doc! {"_id":STORAGE_GENERATION})
+            .projection(doc! {"generation":1})
+            .await
+            .map_err(db_error)?
+            .and_then(|r| r.get_i64("generation").ok())
+            .ok_or(Error::Unavailable)?;
         Ok(Some(StorageRefresh {
+            epoch,
             owner: owner.to_owned(),
             write_revision: user
                 .get("rustShellWriteRevision")
@@ -253,7 +278,7 @@ impl Repository {
         };
         let applied = self.db.collection::<Document>("users").update_one(doc! {
                 "_id":&refresh.owner,"rustShellWriteRevision":refresh.write_revision,"rustShellStorageRevision":refresh.storage_revision
-            },doc! {"$set":{"storageUsage":size,"rustShellWholeStorage":whole.is_some(),"rustShellStorageEpoch":*STORAGE_EPOCH},
+            },doc! {"$set":{"storageUsage":size,"rustShellWholeStorage":whole.is_some(),"rustShellStorageEpoch":refresh.epoch},
                 "$inc":{"rustShellStorageRevision":1},"$unset":{"rustShellStoragePending":""}})
             .session(&mut tx).await.map_err(db_error)?;
         if applied.matched_count == 1 {

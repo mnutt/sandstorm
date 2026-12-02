@@ -144,7 +144,7 @@ impl Repository {
         let user = self.db
             .collection::<Document>("users")
             .find_one(doc!{"_id":owner})
-            .projection(doc!{"isAdmin":1,"expires":1,"plan":1,"planBonus":1,"experiments":1,"storageUsage":1,"rustShellStoragePending":1,"rustShellStorageEpoch":1,"rustShellWholeStorage":1,"cachedStorageQuota":1,"referredAccountIds":1})
+            .projection(doc!{"isAdmin":1,"expires":1,"plan":1,"planBonus":1,"experiments":1,"storageUsage":1,"rustShellStoragePending":1,"rustShellStorageEpoch":1,"rustShellWholeStorage":1,"rustLdapQuotaCheckedAt":1,"cachedStorageQuota":1,"referredAccountIds":1})
             .session(&mut *tx)
             .await
             .map_err(storage_error("grain_policy.owner_quota"))?
@@ -170,6 +170,16 @@ impl Repository {
             }
         };
         let quota = if truth(self.policy_setting(tx, "quotaLdapEnabled").await?.as_ref()) {
+            if resuming
+                && !super::ldap::quota_recent(user)
+                && truth(
+                    self.policy_setting(tx, "quotaLdapAttribute")
+                        .await?
+                        .as_ref(),
+                )
+            {
+                return Err(Error::ResumeQuotaRefresh(owner.to_owned()));
+            }
             Quota {
                 grains: f64::INFINITY,
                 storage: number_or_zero(user.get("cachedStorageQuota"))?,
@@ -239,8 +249,9 @@ impl Repository {
             }
         }
         let mut used = number_or_zero(user.get("storageUsage"))?;
-        let current = user.get_object_id("rustShellStorageEpoch").ok()
-            == Some(*super::grain_storage::STORAGE_EPOCH);
+        let current = user
+            .get_i64("rustShellStorageEpoch")
+            .is_ok_and(|epoch| epoch >= self.storage_epoch);
         let pending = user.get_bool("rustShellStoragePending").unwrap_or(false);
         if !current && !pending {
             self.queue_storage_check(owner).await?;
@@ -405,3 +416,6 @@ mod tests {
         assert!(plan_quota(&doc! {}, &doc! {"grains":f64::NAN,"storage":100}).is_err());
     }
 }
+
+#[cfg(test)]
+mod quota_tests;
