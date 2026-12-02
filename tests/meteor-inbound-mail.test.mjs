@@ -153,6 +153,10 @@ test("decoded MIME budget stops text, HTML and attachments during input and pres
   }
   const upper = Buffer.from("Subject: " + "a".repeat(2000) + "\r\n\r\nhello");
   await assert.rejects(encode(upper, 500), { responseCode: 552 });
+  // The existing mailsplit per-node header bound is a permanent MIME refusal.
+  const largeHeader = Buffer.from("X-Notes: notes\r\n" + (" " + "x".repeat(990) + "\r\n").repeat(1060) +
+      "\r\nbody\r\n");
+  await assert.rejects(encode(largeHeader, 8192), { responseCode: 552, message: "Mail exceeds MIME structure limit" });
   const parts = ["Content-Type: multipart/related; boundary=outer", "", "--outer",
     "Content-Type: multipart/alternative; boundary=choice", "", "--choice", "Content-Type: text/plain",
     "", "plain body", "--choice", "Content-Type: text/html", "", '<p>html body<img src="cid:logo"></p>',

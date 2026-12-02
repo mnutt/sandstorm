@@ -12,6 +12,9 @@ class BudgetedMailParser extends MailParser {
   constructor(limit) {
     super();
     this.remaining = limit;
+    // During final flush mailparser can finish its outer stream even if the
+    // inner MIME splitter rejected the last part. Propagate that parse failure.
+    this.splitter.on("error", error => this.destroy(error));
   }
 
   charge(bytes) {
@@ -94,6 +97,9 @@ export async function parseIncomingMime(raw, limit) {
         part.release();
       }
     }
+  }).catch(error => {
+    if (error.code === "EMAXLEN") throw smtpError(552, "Mail exceeds MIME structure limit");
+    throw error;
   });
   const remaining = limit - attachmentBytes - Buffer.byteLength(text || "");
   if (remaining < 0) throw tooLarge();
