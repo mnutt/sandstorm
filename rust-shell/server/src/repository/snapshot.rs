@@ -76,27 +76,6 @@ impl ProjectionWatch {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn snapshot(
-        &mut self,
-        repo: &Repository,
-        token: &str,
-        after: Option<&str>,
-        pages: Pages,
-        query: Option<&GrainQuery>,
-    ) -> Result<Snapshot, Error> {
-        loop {
-            let value = self
-                .read(repo, token, async |repo, account, _| {
-                    repo.snapshot(account, pages, query).await
-                })
-                .await?;
-            if after != Some(value.version.as_str()) {
-                return Ok(value);
-            }
-        }
-    }
-
     pub(crate) async fn grains(
         &mut self,
         repo: &Repository,
@@ -163,7 +142,7 @@ impl RootWatch {
                         Some(CachedMenu {
                             account: account.account_id.clone(),
                             observed,
-                            snapshot: repo.menu_snapshot(account, Pages::default(), None).await?,
+                            snapshot: repo.menu_snapshot(account).await?,
                         })
                     };
                     Ok((menu, unread))
@@ -199,13 +178,9 @@ fn version_snapshot(snapshot: &mut Snapshot) -> Result<(), Error> {
 impl Repository {
     pub(crate) fn root_watch(&self) -> RootWatch {
         RootWatch {
-            cursor: self.shell_watch(),
+            cursor: ProjectionWatch::new(&self.changes, true),
             cached: None,
         }
-    }
-
-    pub(crate) fn shell_watch(&self) -> ProjectionWatch {
-        ProjectionWatch::new(&self.changes, true)
     }
 
     pub(crate) fn grain_list_watch(&self) -> ProjectionWatch {
@@ -214,26 +189,6 @@ impl Repository {
 
     pub(crate) fn notification_list_watch(&self) -> ProjectionWatch {
         ProjectionWatch::new(&self.notification_list_changes, true)
-    }
-
-    #[cfg(test)]
-    pub(super) async fn snapshot(
-        &self,
-        account: &Account,
-        pages: Pages,
-        query: Option<&GrainQuery>,
-    ) -> Result<Snapshot, Error> {
-        let mut session = self.notification_snapshot().await?;
-        let (entries, total) = self
-            .notification_page(&account.account_id, pages.notifications, &mut session)
-            .await?;
-        let unread = self.has_unread(&account.account_id, &mut session).await?;
-        let mut snapshot = self.menu_snapshot(account, pages, query).await?;
-        snapshot.entries = entries;
-        snapshot.total = total;
-        snapshot.has_unread = unread;
-        version_snapshot(&mut snapshot)?;
-        Ok(snapshot)
     }
 
     async fn has_unread(
@@ -252,14 +207,8 @@ impl Repository {
             .is_some())
     }
 
-    async fn menu_snapshot(
-        &self,
-        account: &Account,
-        pages: Pages,
-        query: Option<&GrainQuery>,
-    ) -> Result<Snapshot, Error> {
-        let grain_page = pages.grains;
-        let (grains, grains_limited) = self.grains(&account.account_id, grain_page, query).await?;
+    async fn menu_snapshot(&self, account: &Account) -> Result<Snapshot, Error> {
+        let (grains, grains_limited) = self.grains(&account.account_id, 0, None).await?;
         // Hash the account's material app projection, never a global DB revision.
         // Other users' writes must not reveal their activity in our app version.
         let apps = self.apps(&account.account_id, None, "").await?;
@@ -271,8 +220,8 @@ impl Repository {
             entries: Vec::new(),
             total: 0,
             has_unread: false,
-            notification_page: pages.notifications,
-            grain_page,
+            notification_page: 0,
+            grain_page: 0,
             grains,
             grains_limited,
             version: String::new(),

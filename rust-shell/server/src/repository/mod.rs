@@ -116,7 +116,7 @@ mod tls;
 pub(crate) use tls::TlsKeys;
 mod writes;
 
-use crate::read_model::{AccountInfo, AppList, GrainQuery, Pages, SessionInfo, Snapshot};
+use crate::read_model::{AccountInfo, AppList, GrainQuery, SessionInfo, Snapshot};
 use futures::TryStreamExt;
 use mongodb::{
     bson::{doc, Document},
@@ -680,20 +680,5 @@ impl Repository {
         let apps = self.apps(&account.account_id, Some(page), app_id).await?;
         self.authorize(token).await?;
         Ok(apps)
-    }
-
-    /// Subscribe before reading so a write during projection cannot be missed.
-    /// Versions describe material account data, never the global stream position.
-    #[cfg(test)]
-    pub async fn watch(
-        &self,
-        token: &str,
-        after: Option<&str>,
-        pages: Pages,
-        query: Option<&GrainQuery>,
-    ) -> Result<Snapshot, Error> {
-        self.shell_watch()
-            .snapshot(self, token, after, pages, query)
-            .await
     }
 }

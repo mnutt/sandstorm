@@ -607,24 +607,6 @@ impl Session {
             }
         }
     }
-    #[cfg(test)]
-    pub async fn snapshot(&self) -> Result<Snapshot, Error> {
-        match &self.repository {
-            Some(repo) => Ok(repo
-                .watch(&self.token, None, Pages::default(), None)
-                .await?),
-            None => self.read("snapshot", json!({})).await,
-        }
-    }
-
-    #[cfg(test)]
-    pub async fn watch(&self, version: &str, pages: Pages) -> Result<Snapshot, Error> {
-        match &self.repository {
-            Some(repo) => Ok(repo.watch(&self.token, Some(version), pages, None).await?),
-            None => self.bridge_watch(version, pages, None).await,
-        }
-    }
-
     pub(crate) fn root_watch(&self) -> RootWatch<'_> {
         match &self.repository {
             Some(repo) => RootWatch::Summary {

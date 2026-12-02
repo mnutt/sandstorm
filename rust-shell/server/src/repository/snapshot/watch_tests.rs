@@ -110,12 +110,6 @@ async fn scoped_list_watches_only_read_their_projection() {
     );
     assert_eq!(count("command.aggregate", "grains").await, 1);
 
-    // With the root and page watches active, only the root reads the catalog.
-    let mut root = repo.shell_watch();
-    let initial = root
-        .snapshot(&repo, &token, None, Pages::default(), None)
-        .await
-        .unwrap();
     notes
         .update_one(
             doc! {"_id":"n"},
@@ -123,25 +117,16 @@ async fn scoped_list_watches_only_read_their_projection() {
         )
         .await
         .unwrap();
-    let (snapshot, page) = timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            root.snapshot(
-                &repo,
-                &token,
-                Some(&initial.version),
-                Pages::default(),
-                None
-            ),
-            notices.notifications(&repo, &token, 0)
-        )
-    })
+    let (rows, total) = timeout(
+        Duration::from_secs(5),
+        notices.notifications(&repo, &token, 0),
+    )
     .await
+    .unwrap()
     .unwrap();
-    let snapshot = snapshot.unwrap();
-    assert_ne!(snapshot.version, initial.version);
-    assert_eq!(page.unwrap(), (snapshot.entries, snapshot.total));
+    assert_eq!(total, 1);
+    assert_eq!(rows[0].body, "updated");
     assert!(!grains.changes.has_changed().unwrap());
-    assert_eq!(count("command.aggregate", "userActions").await, 2);
 
     // The browser root watches the badge while its page independently hydrates rows.
     let mut browser = repo.root_watch();
@@ -449,12 +434,9 @@ async fn addressed_notifications_leave_other_accounts_idle() {
     };
     timeout(Duration::from_secs(10), async {
         barrier(&mut tls).await;
-        let mut root = repo.shell_watch();
+        let mut root = repo.root_watch();
         let mut page = repo.notification_list_watch();
-        let initial = root
-            .snapshot(&repo, &token, None, Pages::default(), None)
-            .await
-            .unwrap();
+        let initial = root.root_snapshot(&repo, &token, None).await.unwrap();
         page.notifications(&repo, &token, 0).await.unwrap();
         let mut addressed = repo.account_notices.subscribe("recipient");
         db.run_command(doc! {"profile":2, "filter":{"$or":[
@@ -477,13 +459,7 @@ async fn addressed_notifications_leave_other_accounts_idle() {
         let (root_wait, page_wait) = tokio::join!(
             timeout(
                 Duration::from_millis(150),
-                root.snapshot(
-                    &repo,
-                    &token,
-                    Some(&initial.version),
-                    Pages::default(),
-                    None
-                )
+                root.root_snapshot(&repo, &token, Some(&initial.version))
             ),
             timeout(
                 Duration::from_millis(150),
@@ -528,17 +504,14 @@ async fn addressed_notifications_leave_other_accounts_idle() {
         // A transfer must wake the old and new recipients. A delete without
         // any recipient in its event also wakes every affected projection.
         notes
-            .update_one(doc! {"_id":"n"}, doc! {"$set":{"userId":"idle"}})
+            .update_one(
+                doc! {"_id":"n"},
+                doc! {"$set":{"userId":"idle","isUnread":true}},
+            )
             .await
             .unwrap();
         let moved = root
-            .snapshot(
-                &repo,
-                &token,
-                Some(&initial.version),
-                Pages::default(),
-                None,
-            )
+            .root_snapshot(&repo, &token, Some(&initial.version))
             .await
             .unwrap();
         assert_eq!(
@@ -548,8 +521,7 @@ async fn addressed_notifications_leave_other_accounts_idle() {
                 .unwrap(),
             (vec![], 0)
         );
-        assert_eq!(moved.total, 1);
-        assert!(!moved.has_unread);
+        assert!(moved.has_unread);
         assert_eq!(page.notifications(&repo, &token, 0).await.unwrap().1, 1);
         repo.dismiss_notification(&token, "n").await.unwrap();
         assert_eq!(

@@ -1508,15 +1508,21 @@ async fn exercise_native_repository() {
         session.restart_grain("owned").await.unwrap_err().0,
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
-    let initial = session.snapshot().await.unwrap();
+    let mut root = repo.root_watch();
+    let initial = root.root_snapshot(&repo, &cookie, None).await.unwrap();
     assert_eq!(initial.grains.len(), 2);
     let shared = initial.grains.iter().find(|g| g.key == "shared").unwrap();
     assert_eq!(shared.title, "Personal title");
     assert_eq!(shared.owner_title, "New owner title");
-    assert_eq!(initial.total, 1);
+    let (entries, total) = session
+        .notification_list_watch()
+        .notifications(0)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
     assert!(initial.has_unread);
-    assert_eq!(initial.entries[0].native_path, "/grain/owned");
-    assert_eq!(initial.entries[0].href, "https://example.test/grain/owned");
+    assert_eq!(entries[0].native_path, "/grain/owned");
+    assert_eq!(entries[0].href, "https://example.test/grain/owned");
     assert_eq!(
         initial.profile_version,
         hash(r#"["Alice","alice","female",""]"#)
@@ -1529,25 +1535,24 @@ async fn exercise_native_repository() {
         search: "[literal]".into(),
         ..Default::default()
     };
-    let searched = repo
-        .watch(&cookie, None, Pages::default(), Some(&query))
-        .await
-        .unwrap();
-    assert_eq!(searched.grains.len(), 1);
-    assert_eq!(searched.grains[0].key, "owned");
+    let (searched, _) = session.grain_list_watch().grains(0, &query).await.unwrap();
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].key, "owned");
     let trash = GrainQuery {
         trash: true,
         ..Default::default()
     };
     assert_eq!(
-        repo.watch(&cookie, None, Pages::default(), Some(&trash))
+        session
+            .grain_list_watch()
+            .grains(0, &trash)
             .await
             .unwrap()
-            .grains[0]
+            .0[0]
             .key,
         "trash"
     );
-    let pending = session.watch(&initial.version, Pages::default());
+    let pending = root.root_snapshot(&repo, &cookie, Some(&initial.version));
     let change = async {
         collection("grains")
             .update_one(
@@ -1576,21 +1581,26 @@ async fn exercise_native_repository() {
         .await
         .unwrap();
     assert_eq!(
-        session.snapshot().await.unwrap().apps_version,
+        session
+            .root_watch()
+            .snapshot(None)
+            .await
+            .unwrap()
+            .apps_version,
         changed.apps_version
     );
     collection("grains")
         .update_one(doc! {"_id":"trash"}, doc! {"$unset":{"trashed":""}})
         .await
         .unwrap();
-    let updated = session
-        .watch(&changed.version, Pages::default())
+    let updated = root
+        .root_snapshot(&repo, &cookie, Some(&changed.version))
         .await
         .unwrap();
     assert_ne!(updated.apps_version, changed.apps_version);
     assert_eq!(session.apps(0, "").await.unwrap().actions[0].grain_count, 3);
     // Pending capabilities are invalidated by upstream token revocation.
-    let pending = repo.watch(&cookie, Some(&updated.version), Pages::default(), None);
+    let pending = root.root_snapshot(&repo, &cookie, Some(&updated.version));
     let revoke = async {
         collection("users")
             .update_one(
@@ -1649,11 +1659,12 @@ async fn exercise_native_repository() {
         )
         .await
         .unwrap();
-    let snapshot = session.snapshot().await.unwrap();
+    let mut expiring = repo.root_watch();
+    let snapshot = expiring.root_snapshot(&repo, &cookie, None).await.unwrap();
     assert_eq!(
         tokio::time::timeout(
             Duration::from_secs(5),
-            repo.watch(&cookie, Some(&snapshot.version), Pages::default(), None)
+            expiring.root_snapshot(&repo, &cookie, Some(&snapshot.version))
         )
         .await
         .unwrap()
@@ -1679,7 +1690,7 @@ async fn exercise_native_repository() {
     ));
     mongo.process = start();
     tokio::time::timeout(Duration::from_secs(30), async {
-        while session.snapshot().await.is_err() {
+        while session.root_watch().snapshot(None).await.is_err() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -2426,7 +2437,12 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     assert_eq!(updated.name, "Native Alice");
     assert_ne!(updated.version, before.version);
     assert_eq!(
-        session.snapshot().await.unwrap().profile_version,
+        session
+            .root_watch()
+            .snapshot(None)
+            .await
+            .unwrap()
+            .profile_version,
         updated.version
     );
     let alice = users.find_one(doc! {"_id":"alice"}).await.unwrap().unwrap();
@@ -3173,23 +3189,20 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         .unwrap()
         .get_bool("isUnread")
         .unwrap());
-    let before = session.snapshot().await.unwrap();
+    let mut page = session.notification_list_watch();
+    let (before, _) = page.notifications(0).await.unwrap();
+    assert!(before.iter().any(|n| n.key == "native-read" && n.unread));
     session.mark_notification_read("native-read").await.unwrap();
-    let after = tokio::time::timeout(
-        Duration::from_secs(10),
-        session.watch(&before.version, Pages::default()),
-    )
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (rows, _) = page.notifications(0).await.unwrap();
+            if rows.iter().any(|n| n.key == "native-read" && !n.unread) {
+                break;
+            }
+        }
+    })
     .await
-    .unwrap()
     .unwrap();
-    assert!(
-        !after
-            .entries
-            .iter()
-            .find(|n| n.key == "native-read")
-            .unwrap()
-            .unread
-    );
     assert_eq!(
         repo.dismiss_notification(&session.token, "foreign-notice")
             .await
@@ -3649,7 +3662,8 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
             Err(Error::Invalid(_))
         ));
     }
-    let before = session.snapshot().await.unwrap();
+    let mut root = session.root_watch();
+    let before = root.snapshot(None).await.unwrap();
     session.restore_grain("restore-owned").await.unwrap();
     assert_eq!(
         session.grain_state("restore-owned").await.unwrap(),
@@ -3669,7 +3683,7 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
         .contains_key("trashed"));
     let changed = tokio::time::timeout(
         Duration::from_secs(5),
-        session.watch(&before.version, Pages::default()),
+        root.snapshot(Some(&before.version)),
     )
     .await
     .unwrap()
@@ -3713,7 +3727,8 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
         .unwrap()
         .contains_key("trashed"));
     assert!(!session
-        .snapshot()
+        .root_watch()
+        .snapshot(None)
         .await
         .unwrap()
         .grains
