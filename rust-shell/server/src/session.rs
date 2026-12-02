@@ -38,20 +38,32 @@ pub(crate) enum ShellWatch<'a> {
     },
 }
 
-impl ShellWatch<'_> {
-    pub(crate) async fn snapshot(&mut self, after: &str, pages: Pages) -> Result<Snapshot, Error> {
+pub(crate) enum RootWatch<'a> {
+    Summary {
+        repo: &'a Repository,
+        token: &'a str,
+        cursor: Box<crate::repository::RootWatch>,
+    },
+    Bridge(&'a Session),
+}
+
+impl RootWatch<'_> {
+    pub(crate) async fn snapshot(&mut self, after: Option<&str>) -> Result<Snapshot, Error> {
         match self {
-            Self::Mongo {
+            Self::Summary {
                 repo,
                 token,
                 cursor,
-            } => Ok(cursor
-                .snapshot(repo, token, Some(after), pages, None)
-                .await?),
-            Self::Bridge { session, .. } => session.bridge_watch(after, pages, None).await,
+            } => Ok(cursor.root_snapshot(repo, token, after).await?),
+            Self::Bridge(session) => match after {
+                Some(version) => session.bridge_watch(version, Pages::default(), None).await,
+                None => session.read("snapshot", json!({})).await,
+            },
         }
     }
+}
 
+impl ShellWatch<'_> {
     pub(crate) async fn grains(
         &mut self,
         page: u32,
@@ -615,6 +627,7 @@ impl Session {
             }
         }
     }
+    #[cfg(test)]
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         match &self.repository {
             Some(repo) => Ok(repo
@@ -623,13 +636,24 @@ impl Session {
             None => self.read("snapshot", json!({})).await,
         }
     }
+
     #[cfg(test)]
     pub async fn watch(&self, version: &str, pages: Pages) -> Result<Snapshot, Error> {
-        self.shell_watch().snapshot(version, pages).await
+        match &self.repository {
+            Some(repo) => Ok(repo.watch(&self.token, Some(version), pages, None).await?),
+            None => self.bridge_watch(version, pages, None).await,
+        }
     }
 
-    pub(crate) fn shell_watch(&self) -> ShellWatch<'_> {
-        self.projection_watch(Repository::shell_watch)
+    pub(crate) fn root_watch(&self) -> RootWatch<'_> {
+        match &self.repository {
+            Some(repo) => RootWatch::Summary {
+                repo,
+                token: &self.token,
+                cursor: Box::new(repo.root_watch()),
+            },
+            None => RootWatch::Bridge(self),
+        }
     }
 
     async fn bridge_watch(

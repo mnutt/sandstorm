@@ -41,8 +41,9 @@ pub async fn serve(
     session: Option<crate::session::Session>,
     storage: Option<Rc<crate::storage_usage::StorageUsage>>,
 ) {
-    let initial = if let Some(session) = &session {
-        match session.snapshot().await {
+    let mut watch = session.as_ref().map(crate::session::Session::root_watch);
+    let initial = if let Some(watch) = &mut watch {
+        match watch.snapshot(None).await {
             Ok(value) => Some(value),
             Err(_) => return,
         }
@@ -51,7 +52,7 @@ pub async fn serve(
     };
     let link = Rc::new(crate::interop::Link::new(fixture_socket));
     let _scope = link.scope();
-    let Ok(service) = crate::service::Shell::new(link.clone(), session, initial) else {
+    let Ok(service) = crate::service::Shell::new(link.clone(), session.clone(), initial) else {
         return;
     };
     let bootstrap: crate::shell_capnp::shell::Client = capnp_rpc::new_client(service.clone());
@@ -62,7 +63,13 @@ pub async fn serve(
             std::future::pending::<()>().await;
         }
     };
-    serve_rpc(socket, bootstrap.client, service.synchronize(), maintain).await;
+    serve_rpc(
+        socket,
+        bootstrap.client,
+        service.synchronize(watch),
+        maintain,
+    )
+    .await;
     service.observations.close();
     if let Some(scope) = &service.grain {
         scope.close_all().await;
