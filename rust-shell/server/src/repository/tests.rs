@@ -6461,6 +6461,7 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         allow_uninvited: true,
         static_prefix: repo.static_prefix.clone(),
         wildcard: repo.wildcard.clone(),
+        observation_owner: repo.observation_owner.clone(),
         network_watches: repo.network_watches.clone(),
         grain_session_changes: repo.grain_session_changes.clone(),
         grain_list_changes: repo.grain_list_changes.clone(),

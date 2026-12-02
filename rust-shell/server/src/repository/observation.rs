@@ -2,12 +2,22 @@
 //! Deletes often carry only an ID, so collection-level routing is conservative.
 use super::{storage_error, Repository};
 use futures::TryStreamExt;
+use mongodb::change_stream::event::OperationType;
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Observation {
     pub ready: bool,
     pub epoch: u64,
+}
+
+fn authority_collection(collection: Option<&str>) -> bool {
+    matches!(
+        collection,
+        None | Some(
+            "sessions" | "settings" | "apiTokens" | "users" | "grains" | "rustShellLinkedSessions"
+        )
+    )
 }
 
 fn shell_collection(collection: Option<&str>) -> bool {
@@ -191,13 +201,12 @@ impl Repository {
         watch
     }
 
-    fn observation_health(&self, ready: bool) {
+    fn reset_observation(&self, ready: bool, authority_loss: bool) {
         for channel in [
             &self.changes,
             &self.grain_list_changes,
             &self.notification_list_changes,
             &self.tls_changes,
-            &self.grain_session_changes,
             &self.installation_changes,
         ] {
             channel.send_modify(|state| {
@@ -205,46 +214,65 @@ impl Repository {
                 state.epoch += 1;
             });
         }
-        self.network_watches.notify(None, |sender| {
-            sender.changes.send_modify(|state| {
-                state.ready = ready;
+        // For live capabilities an epoch change permanently revokes the
+        // connection. Unrelated DDL wakes proofs without revoking authority.
+        let authority = |state: &mut Observation| {
+            state.ready = ready;
+            if authority_loss {
                 state.epoch += 1;
-            });
-        });
+            }
+        };
+        self.grain_session_changes.send_modify(authority);
+        self.network_watches
+            .notify(None, |watch| watch.changes.send_modify(authority));
         self.file_changes.send_replace(ready);
     }
 
-    pub(super) async fn observe(self: Arc<Self>) {
+    pub(super) async fn observe(owner: std::sync::Weak<Self>, db: mongodb::Database) {
         loop {
             let outcome = async {
-                let mut stream = self
-                    .db
-                    .watch()
-                    .await
-                    .map_err(storage_error("observe.open"))?;
-                self.observation_health(true);
+                let mut stream = db.watch().await.map_err(storage_error("observe.open"))?;
+                if let Some(repo) = owner.upgrade() {
+                    repo.reset_observation(true, true);
+                } else {
+                    return Ok(());
+                }
                 while let Some(event) = stream
                     .try_next()
                     .await
                     .map_err(storage_error("observe.next"))?
                 {
                     let collection = event.ns.as_ref().and_then(|ns| ns.coll.as_deref());
+                    let Some(repo) = owner.upgrade() else {
+                        return Ok(());
+                    };
+                    if matches!(
+                        event.operation_type,
+                        OperationType::Rename
+                            | OperationType::Drop
+                            | OperationType::DropDatabase
+                            | OperationType::Invalidate
+                    ) {
+                        // A rename can replace a watched destination even when the
+                        // source is unrelated. In-flight authority proofs must retry.
+                        let authority_loss = authority_collection(collection)
+                            || (event.operation_type == OperationType::Rename
+                                && authority_collection(
+                                    event.to.as_ref().and_then(|ns| ns.coll.as_deref()),
+                                ))
+                            || matches!(
+                                event.operation_type,
+                                OperationType::Invalidate | OperationType::DropDatabase
+                            );
+                        repo.reset_observation(true, authority_loss);
+                        continue;
+                    }
                     let id = event
                         .document_key
                         .as_ref()
                         .and_then(|d| d.get_str("_id").ok());
-                    if matches!(
-                        collection,
-                        None | Some(
-                            "sessions"
-                                | "settings"
-                                | "apiTokens"
-                                | "users"
-                                | "grains"
-                                | "rustShellLinkedSessions"
-                        )
-                    ) {
-                        self.grain_session_changes.send_modify(|_| {});
+                    if authority_collection(collection) {
+                        repo.grain_session_changes.send_modify(|_| {});
                         // Session authority reads exactly one session document. Token and
                         // permission chains can be transitive, so invalidate conservatively.
                         let presentation_only =
@@ -264,15 +292,14 @@ impl Repository {
                         let lost_grant = collection == Some("apiTokens")
                             && (matches!(
                                 event.operation_type,
-                                mongodb::change_stream::event::OperationType::Delete
-                                    | mongodb::change_stream::event::OperationType::Replace
+                                OperationType::Delete | OperationType::Replace
                             ) || event.update_description.as_ref().is_some_and(|u| {
                                 u.updated_fields.get_bool("revoked").unwrap_or(false)
                                     || u.updated_fields.get_bool("suspended").unwrap_or(false)
                                     || u.updated_fields.contains_key("trashed")
                             }));
                         if !presentation_only {
-                            self.network_watches.notify(
+                            repo.network_watches.notify(
                                 if collection == Some("sessions") {
                                     id
                                 } else {
@@ -294,7 +321,7 @@ impl Repository {
                         }
                     }
                     if shell_collection(collection) {
-                        self.changes.send_modify(|_| {});
+                        repo.changes.send_modify(|_| {});
                         // Both lists use account authority, grain titles and shared token metadata.
                         if matches!(
                             collection,
@@ -302,12 +329,12 @@ impl Repository {
                                 "users" | "rustShellLinkedSessions" | "grains" | "apiTokens"
                             )
                         ) {
-                            self.grain_list_changes.send_modify(|_| {});
-                            self.notification_list_changes.send_modify(|_| {});
+                            repo.grain_list_changes.send_modify(|_| {});
+                            repo.notification_list_changes.send_modify(|_| {});
                         } else if collection == Some("packages") {
-                            self.grain_list_changes.send_modify(|_| {});
+                            repo.grain_list_changes.send_modify(|_| {});
                         } else if collection == Some("notifications") {
-                            self.notification_list_changes.send_modify(|_| {});
+                            repo.notification_list_changes.send_modify(|_| {});
                         }
                     }
                     if matches!(
@@ -321,12 +348,12 @@ impl Repository {
                                 | "rustShellLinkedSessions"
                         )
                     ) {
-                        self.installation_changes.send_modify(|_| {});
+                        repo.installation_changes.send_modify(|_| {});
                     }
                     if collection.is_none()
                         || (collection == Some("settings") && id.is_none_or(|id| id == "tlsKeys"))
                     {
-                        self.tls_changes.send_modify(|state| state.epoch += 1);
+                        repo.tls_changes.send_modify(|state| state.epoch += 1);
                     }
                     if matches!(
                         collection,
@@ -342,7 +369,7 @@ impl Repository {
                                 | "notifications"
                         )
                     ) {
-                        self.file_changes.send_replace(true);
+                        repo.file_changes.send_replace(true);
                     }
                 }
                 Ok::<_, super::Error>(())
@@ -353,7 +380,11 @@ impl Repository {
             }
             // Epochs detect a lost observation window even if false/true health
             // notifications coalesce while a snapshot is being read.
-            self.observation_health(false);
+            if let Some(repo) = owner.upgrade() {
+                repo.reset_observation(false, true);
+            } else {
+                return;
+            }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
@@ -442,6 +473,46 @@ mod tests {
             })
             .await;
         assert!(unavailable.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn replacing_a_collection_invalidates_proofs_and_dropping_repo_stops_observation() {
+        use mongodb::bson::{doc, Document};
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let mut shell = repo.changes.subscribe();
+        let proof = repo.network_watch(Some("session"));
+        let mut authority = proof.changes.subscribe();
+        let db = repo.db.clone();
+        let notes = db.collection::<Document>("notifications");
+        let staging = db.collection::<Document>("staging");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            shell.wait_for(|s| s.ready).await.unwrap();
+            notes.insert_one(doc! {"_id":"old"}).await.unwrap();
+            staging.insert_one(doc! {"_id":"new"}).await.unwrap();
+            let initial = shell.borrow().epoch;
+            let proof_epoch = authority.borrow_and_update().epoch;
+            db.client()
+                .database("admin")
+                .run_command(doc! {
+                    "renameCollection":staging.namespace().to_string(),
+                    "to":notes.namespace().to_string(),"dropTarget":true
+                })
+                .await
+                .unwrap();
+            shell.wait_for(|s| s.epoch > initial).await.unwrap();
+            authority.changed().await.unwrap();
+            assert_eq!(authority.borrow().epoch, proof_epoch);
+            db.client().database("admin").run_command(doc! {
+                "renameCollection":notes.namespace().to_string(),
+                "to":db.collection::<Document>("apiTokens").namespace().to_string(),"dropTarget":true
+            }).await.unwrap();
+            authority.wait_for(|s| s.epoch > proof_epoch).await.unwrap();
+            drop(repo);
+            while shell.changed().await.is_ok() {}
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
