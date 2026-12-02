@@ -88,7 +88,7 @@ function(sandstorm_add_node_capnp)
       "Node headers not found in ${SANDSTORM_NODE_INCLUDE_DIR}")
   endif()
 
-  # Carry the directional comparison alongside the frozen addon until its next update.
+  # Carry the Powerbox matcher and local capability comparison with the frozen addon.
   set(_addon_source "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/capnp.cc")
   set(_matcher_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NodeCapnpPowerbox.patch")
   find_program(_patch_program patch REQUIRED)
