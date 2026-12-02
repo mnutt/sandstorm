@@ -72,7 +72,7 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
         assert_eq!(matches.cards.len(), count);
         for (id, card) in matches.cards {
             assert!(matches.view_revisions.contains_key(&id));
-            assert_eq!(card["uiView"], true);
+            assert!(card.ui_view);
             seen.push(id);
         }
         assert_eq!(next.has_more(), page < 2);

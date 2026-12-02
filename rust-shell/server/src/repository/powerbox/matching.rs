@@ -4,6 +4,7 @@ use super::super::{
     sharing::localized,
     storage_error, Error, Repository,
 };
+use crate::powerbox::candidate::{Candidate, Role};
 use crate::powerbox::descriptor::{self, Clause, MatchBudget};
 use crate::sandstorm_capnp::{grain_capnp::ui_view, payments_capnp};
 use capnp::traits::HasTypeId;
@@ -12,7 +13,6 @@ use mongodb::{
     bson::{doc, Bson, Document},
     ClientSession,
 };
-use serde_json::{json, Value};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{
@@ -57,9 +57,9 @@ impl CandidateCursor {
 
 #[derive(Default)]
 pub(crate) struct GrainMatches {
-    pub(crate) http: Vec<(super::HttpChoice, Value)>,
-    pub(crate) services: Vec<(super::ServiceChoice, Value)>,
-    pub(crate) cards: Vec<(String, Value)>,
+    pub(crate) http: Vec<(super::HttpChoice, Candidate)>,
+    pub(crate) services: Vec<(super::ServiceChoice, Candidate)>,
+    pub(crate) cards: Vec<(String, Candidate)>,
     pub(crate) view_revisions: HashMap<String, ([u8; 32], String)>,
     pub(crate) email: Option<(super::EmailQuery, super::EmailChoices)>,
     pub(crate) payment_source: bool,
@@ -331,10 +331,9 @@ impl Repository {
                     .enumerate()
                     .filter_map(|(i, role)| {
                         let role = role.as_document()?;
-                        (!truth(role.get("obsolete"))).then(|| {
-                            json!({
-                                "key": i.to_string(), "title": localized(role.get("title"), "")
-                            })
+                        (!truth(role.get("obsolete"))).then(|| Role {
+                            key: i.to_string(),
+                            title: localized(role.get("title"), ""),
                         })
                     })
                     .collect::<Vec<_>>();
@@ -342,10 +341,15 @@ impl Repository {
                 let revision = view
                     .map(|_| Repository::powerbox_view_revision(&grain))
                     .transpose()?;
-                let card = json!({
-                    "title":title, "iconSrc":icon, "roles":roles, "uiView":view.is_some(),
-                    "hostedObject":hosted.is_some(), "preferred":preferred
-                });
+                let card = Candidate {
+                    title: title.clone(),
+                    icon_src: icon,
+                    roles,
+                    ui_view: view.is_some(),
+                    hosted_object: hosted.is_some(),
+                    preferred,
+                    ..Candidate::default()
+                };
                 cards.push((string(&grain, "_id"), card, revision.map(|r| (r, title))));
             }
             Ok::<_, Error>(cards)

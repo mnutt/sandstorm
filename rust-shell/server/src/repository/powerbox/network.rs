@@ -1,9 +1,9 @@
 //! Administrator-only IP service cards. Discovery and issuance share the same choices.
 use super::*;
+use crate::powerbox::candidate::Candidate;
 use crate::powerbox::descriptor::Clause;
 use crate::sandstorm_capnp::ip_capnp::{ip_interface, ip_network};
 use capnp::traits::HasTypeId;
-use crate::powerbox::candidate::Candidate;
 
 pub(super) fn from_root(root: &Document) -> Result<Option<NetworkChoice>, Error> {
     if let Some(value) = at(root, "frontendRef.ipInterface") {

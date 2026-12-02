@@ -1,6 +1,7 @@
 //! Native Powerbox service cards and the grants they authorize.
 pub(super) mod contacts;
 use super::*;
+use crate::powerbox::candidate::{Candidate, Role};
 use crate::{
     powerbox::descriptor::Clause,
     sandstorm_capnp::{
@@ -12,7 +13,6 @@ use base64::{
     Engine,
 };
 use capnp::traits::HasTypeId;
-use crate::powerbox::candidate::{Candidate, Role};
 
 #[derive(Clone)]
 pub(crate) enum ServiceChoice {
@@ -225,9 +225,13 @@ impl Repository {
             )? {
                 for service in self.verifier_services(tx).await? {
                     result.push((
-                    ServiceChoice::Verifier(service.clone()),
-                    Candidate { detail:service.unwrap_or_default(), preferred:quality == Quality::Preferred, ..Candidate::titled("Verify email addresses") },
-                ));
+                        ServiceChoice::Verifier(service.clone()),
+                        Candidate {
+                            detail: service.unwrap_or_default(),
+                            preferred: quality == Quality::Preferred,
+                            ..Candidate::titled("Verify email addresses")
+                        },
+                    ));
                 }
             }
         }
@@ -248,7 +252,10 @@ impl Repository {
                 .any(|role| rules.quality(&role.mask) == Some(Quality::Preferred));
             let roles: Vec<_> = offered
                 .iter()
-                .map(|role| Role { key:role.key.clone(), title:role.title.clone() })
+                .map(|role| Role {
+                    key: role.key.clone(),
+                    title: role.title.clone(),
+                })
                 .collect();
             if !roles.is_empty() {
                 let (people, cursor) = self
@@ -262,9 +269,13 @@ impl Repository {
                         offered: offered.clone(),
                     };
                     let card = Candidate {
-                        identity:true, title:string(&person,"profile.name"),
-                        detail:string(&person,"profile.handle"), icon_src:self.canonical_picture(&person,24),
-                        roles:roles.clone(), preferred, ..Candidate::default()
+                        identity: true,
+                        title: string(&person, "profile.name"),
+                        detail: string(&person, "profile.handle"),
+                        icon_src: self.canonical_picture(&person, 24),
+                        roles: roles.clone(),
+                        preferred,
+                        ..Candidate::default()
                     };
                     result.push((choice, card));
                 }

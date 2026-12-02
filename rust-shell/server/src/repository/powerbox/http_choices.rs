@@ -193,7 +193,10 @@ impl Repository {
         let mut result = Vec::new();
         for (choice, quality) in choices(clauses)? {
             let mut card = match &choice {
-                HttpChoice::Custom => Candidate {url_input:true,..Candidate::titled("Connect to a URL")},
+                HttpChoice::Custom => Candidate {
+                    url_input: true,
+                    ..Candidate::titled("Connect to a URL")
+                },
                 HttpChoice::Direct(url) => Candidate::titled(url),
                 HttpChoice::OAuth {
                     provider, scopes, ..
@@ -201,11 +204,29 @@ impl Repository {
                     let enabled = self.policy_setting(tx, provider.name()).await?
                         == Some(Bson::Boolean(true));
                     let (title, kind) = match provider {
-                        Provider::Github => ("Connect to GitHub", crate::shell_capnp::HttpOAuthProvider::Github),
-                        Provider::Google => ("Connect to Google", crate::shell_capnp::HttpOAuthProvider::Google),
-                        Provider::Oidc => return Err(Error::Invalid("Unsupported HTTP authorization provider.")),
+                        Provider::Github => (
+                            "Connect to GitHub",
+                            crate::shell_capnp::HttpOAuthProvider::Github,
+                        ),
+                        Provider::Google => (
+                            "Connect to Google",
+                            crate::shell_capnp::HttpOAuthProvider::Google,
+                        ),
+                        Provider::Oidc => {
+                            return Err(Error::Invalid("Unsupported HTTP authorization provider."))
+                        }
                     };
-                    Candidate { oauth_provider:Some(kind), detail:scopes.join(", "), disabled_reason:if enabled {""} else {"An administrator must enable this sign-in provider before it can be used."}.into(), ..Candidate::titled(title) }
+                    let reason = if enabled {
+                        ""
+                    } else {
+                        "An administrator must enable this sign-in provider before it can be used."
+                    };
+                    Candidate {
+                        oauth_provider: Some(kind),
+                        detail: scopes.join(", "),
+                        disabled_reason: reason.into(),
+                        ..Candidate::titled(title)
+                    }
                 }
             };
             card.preferred = quality == Quality::Preferred;

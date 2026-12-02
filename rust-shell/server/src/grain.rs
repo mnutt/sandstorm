@@ -552,7 +552,7 @@ impl grain_session::Server for Lease {
         .await
         {
             Ok((request, value)) => {
-                crate::powerbox::write(&value, results.get().init_result().init_value())?;
+                value.write(results.get().init_result().init_value())?;
                 results.get().set_request(capnp_rpc::new_client(request));
             }
             Err(error) => {

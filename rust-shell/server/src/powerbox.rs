@@ -1,3 +1,5 @@
+pub(crate) mod candidate;
+use candidate::{Candidate, Choices};
 mod selection;
 use selection::{Action, Outcome, Selection};
 pub(crate) mod catalog;
@@ -109,6 +111,23 @@ pub(crate) fn query(input: capnp::text_list::Reader<'_>) -> capnp::Result<Vec<St
         .collect::<capnp::Result<_>>()?;
     Ok(result)
 }
+pub(crate) enum OpenResult {
+    Choices(Choices),
+    Bridge(Value),
+}
+
+impl OpenResult {
+    pub fn write(&self, out: api::powerbox_state::Builder<'_>) -> capnp::Result<()> {
+        match self {
+            Self::Choices(choices) => {
+                choices.write(out);
+                Ok(())
+            }
+            Self::Bridge(value) => write(value, out),
+        }
+    }
+}
+
 impl Request {
     pub(crate) async fn open(
         grain: Rc<Lease>,
@@ -116,7 +135,7 @@ impl Request {
         requesters: Vec<String>,
         expires: tokio::time::Instant,
         query: Vec<String>,
-    ) -> Result<(Self, Value), crate::application_error::Error> {
+    ) -> Result<(Self, OpenResult), crate::application_error::Error> {
         let mut path = parent.as_ref().map(|p| p.path.clone()).unwrap_or_default();
         path.push(nonce().map_err(|_| {
             (
@@ -163,7 +182,7 @@ impl Request {
             let state = request
                 .call("begin", json!({"query":request.descriptors}))
                 .await?;
-            return Ok((request, state));
+            return Ok((request, OpenResult::Bridge(state)));
         }
         let clauses = tokio::select! {
             _ = request.page_cancel.cancelled() => return Err(closed()),
@@ -175,11 +194,16 @@ impl Request {
         request.payment_acceptor = matches.payment_acceptor;
         let mut rows = Vec::new();
         if matches.payment_acceptor {
-            rows.push(json!({"key":"payment-acceptor","title":"Accept payments through the server’s Stripe account","paymentAcceptor":true,"preferred":matches.prefer_payment_acceptor}));
+            rows.push(Candidate {
+                key: "payment-acceptor".into(),
+                payment_acceptor: true,
+                preferred: matches.prefer_payment_acceptor,
+                ..Candidate::titled("Accept payments through the server’s Stripe account")
+            });
         }
         for (i, (choice, mut card)) in matches.http.drain(..).enumerate() {
             let key = format!("http-{i}");
-            card["key"] = json!(key);
+            card.key = key.clone();
             rows.push(card);
             request.http.insert(key, choice);
         }
@@ -187,19 +211,34 @@ impl Request {
             request.email_query = Some(query);
             for (i, address) in choices.addresses.into_iter().enumerate() {
                 let key = format!("email-{i}");
-                rows.push(json!({"key":key,"title":address,"preferred":choices.preferred_addresses.contains(&address)}));
+                rows.push(Candidate {
+                    key: key.clone(),
+                    preferred: choices.preferred_addresses.contains(&address),
+                    ..Candidate::titled(&address)
+                });
                 request.email_addresses.insert(key, address);
             }
             if choices.add {
                 request.can_add_email = choices.enabled;
-                rows.push(json!({"key":"email-new","title":"Verify a new email address","emailInput":true,"preferred":choices.prefer_add,"disabledReason":if choices.enabled {""} else {"An administrator must enable email sign-in before email verification can be used."}}));
+                let reason = if choices.enabled {
+                    ""
+                } else {
+                    "An administrator must enable email sign-in before email verification can be used."
+                };
+                rows.push(Candidate {
+                    key: "email-new".into(),
+                    email_input: true,
+                    preferred: choices.prefer_add,
+                    disabled_reason: reason.into(),
+                    ..Candidate::titled("Verify a new email address")
+                });
             }
         }
         request.check_live()?;
         let catalog = request.catalog.get_mut();
         catalog.append(&mut matches, cursor, rows);
         let reply = catalog.reply(matches.payment_source);
-        Ok((request, reply))
+        Ok((request, OpenResult::Choices(reply)))
     }
 
     async fn select(
@@ -690,46 +729,9 @@ async fn bridge_call(
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
-pub(crate) fn write(v: &Value, mut out: api::powerbox_state::Builder<'_>) -> capnp::Result<()> {
+fn write(v: &Value, mut out: api::powerbox_state::Builder<'_>) -> capnp::Result<()> {
     match text(v, "status") {
-        "choices" => {
-            let mut choices = out.init_choices();
-            choices.set_limited(v["limited"].as_bool().unwrap_or(false));
-            choices.set_has_more(v["hasMore"].as_bool().unwrap_or(false));
-            choices.set_legacy(v["legacy"].as_bool().unwrap_or(false));
-            let rows = v["candidates"]
-                .as_array()
-                .ok_or_else(|| capnp::Error::failed("Invalid candidates".into()))?;
-            let mut list = choices.init_candidates(rows.len() as u32);
-            for (i, row) in rows.iter().enumerate() {
-                let mut item = list.reborrow().get(i as u32);
-                item.set_key(text(row, "key"));
-                item.set_preferred(row["preferred"].as_bool().unwrap_or(false));
-                item.set_title(text(row, "title"));
-                item.set_detail(text(row, "detail"));
-                item.set_icon_src(text(row, "iconSrc"));
-                item.set_disabled_reason(text(row, "disabledReason"));
-                item.set_identity(row["identity"].as_bool().unwrap_or(false));
-                item.set_ui_view(row["uiView"].as_bool().unwrap_or(false));
-                item.set_hosted_object(row["hostedObject"].as_bool().unwrap_or(false));
-                item.set_payment_acceptor(row["paymentAcceptor"].as_bool().unwrap_or(false));
-                item.set_url_input(row["urlInput"].as_bool().unwrap_or(false));
-                item.set_email_input(row["emailInput"].as_bool().unwrap_or(false));
-                item.set_oauth_provider(match row["oauthProvider"].as_str() {
-                    Some("github") => api::HttpOAuthProvider::Github,
-                    Some("google") => api::HttpOAuthProvider::Google,
-                    _ => api::HttpOAuthProvider::None,
-                });
-                if let Some(roles) = row["roles"].as_array() {
-                    let mut list = item.init_roles(roles.len() as u32);
-                    for (j, role) in roles.iter().enumerate() {
-                        let mut item = list.reborrow().get(j as u32);
-                        item.set_key(text(role, "key"));
-                        item.set_title(text(role, "title"));
-                    }
-                }
-            }
-        }
+        "choices" => Choices::from_bridge(v)?.write(out),
         "provider" => {
             let mut item = out.init_provider();
             item.set_title(text(v, "title"));
@@ -788,7 +790,10 @@ impl powerbox_request::Server for Request {
         mut results: powerbox_request::MoreResults,
     ) -> capnp::Result<()> {
         match self.next_candidates().await {
-            Ok(state) => write(&state, results.get().init_result().init_value()),
+            Ok(choices) => {
+                choices.write(results.get().init_result().init_value());
+                Ok(())
+            }
             Err(error) => {
                 crate::workflow::failure(error, results.get().init_result().init_failure())
             }
@@ -889,7 +894,7 @@ impl powerbox_request::Server for Request {
         .await;
         match opened {
             Ok((child, value)) => {
-                write(&value, results.get().init_result().init_value())?;
+                value.write(results.get().init_result().init_value())?;
                 results.get().set_request(capnp_rpc::new_client(child));
             }
             Err(error) => {
