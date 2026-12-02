@@ -739,19 +739,20 @@ impl Repository {
         let row = self
             .db
             .collection::<Document>("grains")
-            .find_one(
-                doc! {"publicId":public_id,"trashed":{"$exists":false},"suspended":{"$ne":true}},
-            )
-            .projection(doc! {"userId":1})
+            .find_one(doc! {"publicId":public_id})
+            .projection(doc! {"userId":1,"trashed":1,"suspended":1,"rustPendingUpgrade":1})
             .await
             .map_err(storage_error("mail.recipient"))?
             .ok_or(Error::GrainUnavailable)?;
+        if super::inbound_mail::paused(&row) {
+            return Err(Error::Unavailable);
+        }
         Ok((
             row.get_str("_id")
-                .map_err(|_| Error::GrainUnavailable)?
+                .map_err(|_| Error::Unavailable)?
                 .to_owned(),
             row.get_str("userId")
-                .map_err(|_| Error::GrainUnavailable)?
+                .map_err(|_| Error::Unavailable)?
                 .to_owned(),
         ))
     }

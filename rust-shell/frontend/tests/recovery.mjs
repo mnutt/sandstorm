@@ -4167,9 +4167,13 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       const message = {from:'sender@example.test',to:publicId+'@local.sandstorm.io',subject:'Incoming mail',
         text:'.First line',attachments:[{filename:'example.bin',content:Buffer.from('attachment contents')}]};
       try {
-        await incoming.sendMail({...message, messageId:'<ordinary@example.test>'});
+        const absent = 'absent@local.sandstorm.io';
+        const mixed = await incoming.sendMail({...message, messageId:'<ordinary@example.test>',
+          envelope:{from:message.from,to:[absent,message.to]}});
+        assert.deepEqual(mixed.accepted,[message.to]);
+        assert.deepEqual(mixed.rejected,[absent]);
         await incoming.sendMail({...message, messageId:'<bounce@example.test>', envelope:{from:'',to:message.to}});
-        await assert.rejects(incoming.sendMail({...message,to:'absent@local.sandstorm.io'}),e=>e.responseCode===451);
+        await assert.rejects(incoming.sendMail({...message,to:'absent@local.sandstorm.io'}),e=>e.responseCode===550);
         const chunk = Buffer.alloc(64*1024, 0x61);
         const oversized = Readable.from((async function* () {
           yield 'Subject: oversized\r\n\r\n';

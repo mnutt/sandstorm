@@ -1,45 +1,92 @@
 //! The gateway terminates STARTTLS. This private socket receives plaintext SMTP.
 mod delivery;
 mod message;
+mod queue;
 
 use crate::{backend::Backend, repository::Repository};
 use mailin::{response, Action, Handler, Response, SessionBuilder};
 use std::{
-    cell::RefCell, collections::BTreeSet, io, net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration,
+    cell::RefCell, collections::BTreeMap, io, net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
+    sync::Semaphore,
 };
+
+type Destinations = BTreeMap<String, (String, String)>;
+
+// Limit active connections separately from transactions using a spool and MIME workspace.
+const CONNECTIONS: usize = 32;
+const RECEIVERS: usize = 2;
 
 #[derive(Default)]
 struct Envelope {
     sender: String,
-    destinations: BTreeSet<String>,
+    destinations: Destinations,
+    lookup: Option<String>,
 }
+
 struct Receiver(Rc<RefCell<Envelope>>);
+
 impl Handler for Receiver {
-    fn rcpt(&mut self, to: &str) -> Response {
-        if to
-            .split_once('@')
-            .is_some_and(|(local, host)| !local.is_empty() && !host.is_empty())
-        {
-            response::OK
-        } else {
-            response::BAD_MAILBOX
-        }
-    }
-    fn data_start(&mut self, _: &str, from: &str, _: bool, to: &[String]) -> Response {
-        *self.0.borrow_mut() = Envelope {
-            sender: from.to_owned(),
-            destinations: to
-                .iter()
-                .filter_map(|s| s.split_once('@'))
-                .map(|(local, _)| local.to_owned())
-                .collect(),
-        };
+    fn mail(&mut self, _: std::net::IpAddr, _: &str, _: &str) -> Response {
+        *self.0.borrow_mut() = Envelope::default();
         response::OK
     }
+
+    fn rcpt(&mut self, to: &str) -> Response {
+        let Some((local, domain)) = to.split_once('@') else {
+            return response::BAD_MAILBOX;
+        };
+        if local.is_empty() || domain.is_empty() {
+            return response::BAD_MAILBOX;
+        }
+        let mut envelope = self.0.borrow_mut();
+        // mailin retains the MAIL/RCPT state on an error. First ask the async
+        // caller to resolve the parsed mailbox, then admit a new recipient on replay.
+        if envelope.lookup.take().is_some() {
+            return response::OK;
+        }
+        envelope.lookup = Some(local.to_owned());
+        response::INTERNAL_ERROR
+    }
+
+    fn data_start(&mut self, _: &str, from: &str, _: bool, _: &[String]) -> Response {
+        self.0.borrow_mut().sender = from.to_owned();
+        response::OK
+    }
+}
+
+async fn command(
+    smtp: &mut mailin::Session<Receiver>,
+    envelope: &RefCell<Envelope>,
+    line: &[u8],
+    resolve: impl AsyncFnOnce(&str) -> Result<(String, String), crate::repository::Error>,
+) -> Response {
+    let response = smtp.process(line);
+    let Some(public_id) = envelope.borrow().lookup.clone() else {
+        return response;
+    };
+    // mailin retains every accepted RCPT until DATA. A duplicate mailbox is
+    // already in its transaction, including aliases differing only by domain.
+    let result = if envelope.borrow().destinations.contains_key(&public_id) {
+        response::OK
+    } else {
+        match resolve(&public_id).await {
+            Ok(identity) => {
+                envelope
+                    .borrow_mut()
+                    .destinations
+                    .insert(public_id, identity);
+                smtp.process(line)
+            }
+            Err(crate::repository::Error::GrainUnavailable) => response::NO_MAILBOX,
+            Err(_) => response::INTERNAL_ERROR,
+        }
+    };
+    envelope.borrow_mut().lookup = None;
+    result
 }
 
 async fn reply(stream: &mut UnixStream, response: &Response) -> io::Result<()> {
@@ -99,7 +146,6 @@ async fn data(
 
 async fn received(
     repo: Arc<Repository>,
-    backend: &Backend,
     host: String,
     envelope: Envelope,
     mut file: std::fs::File,
@@ -109,28 +155,22 @@ async fn received(
         let mut raw = Vec::new();
         file.rewind()?;
         file.read_to_end(&mut raw)?;
-        message::encode(&raw, &envelope.sender, &host)
+        Ok::<_, io::Error>(message::encode(&raw, &envelope.sender, &host))
     })
     .await
     .map_err(|e| capnp::Error::failed(e.to_string()))??;
-    let Some(encoded) = encoded else {
-        return Ok(response::NO_STORAGE);
+    let encoded = match encoded {
+        Ok(bytes) => bytes,
+        Err(rejection) => return Ok(rejection),
     };
-    // Each outbound Cap'n Proto request owns its message. Keep one encoded
-    // payload in flight at a time, even for a large recipient list.
-    let mut result = Ok(());
-    for recipient in &envelope.destinations {
-        if let Err(e) = delivery::deliver(repo.clone(), backend, recipient, &encoded).await {
-            result = Err(e);
-        }
-    }
-    result.map(|()| response::OK)
+    queue::enqueue(&repo, &envelope.destinations, &encoded).await?;
+    Ok(response::OK)
 }
 
 async fn connection(
     socket: UnixStream,
     repo: Arc<Repository>,
-    backend: Backend,
+    capacity: Arc<Semaphore>,
     host: Rc<str>,
 ) -> io::Result<()> {
     let envelope = Rc::new(RefCell::new(Envelope::default()));
@@ -156,7 +196,10 @@ async fn connection(
         if null_sender {
             line.splice(11..11, b"postmaster".iter().copied());
         }
-        let res = smtp.process(&line);
+        let res = command(&mut smtp, &envelope, &line, async |public_id| {
+            repo.mailbox_grain(public_id).await
+        })
+        .await;
         if res.code == 250
             && line
                 .get(..5)
@@ -164,37 +207,26 @@ async fn connection(
         {
             bounce = null_sender;
         }
-        if res.code == 354 {
-            let destinations = envelope.borrow().destinations.clone();
-            let mut valid = true;
-            for recipient in destinations {
-                if repo.mailbox_grain(&recipient).await.is_err() {
-                    valid = false;
-                    break;
-                }
-            }
-            if !valid {
-                smtp.process(b".\r\n");
-                reply(reader.get_mut(), &response::INTERNAL_ERROR).await?;
-                continue;
-            }
-        }
         reply(reader.get_mut(), &res).await?;
         if res.action == Action::Close {
             return Ok(());
         }
         if res.code == 354 {
+            let mut transaction = std::mem::take(&mut *envelope.borrow_mut());
             let file = data(&mut reader, RPC_WORDS * 8).await?;
             smtp.process(b".\r\n");
             let Some(file) = file else {
                 reply(reader.get_mut(), &response::NO_STORAGE).await?;
                 continue;
             };
-            let mut envelope = std::mem::take(&mut *envelope.borrow_mut());
             if bounce {
-                envelope.sender.clear();
+                transaction.sender.clear();
             }
-            let result = received(repo.clone(), &backend, host.to_string(), envelope, file).await;
+            // Completed DATA remains on disk while earlier messages are being
+            // decoded and persisted. Receiving clients can continue to spool.
+            let permit = capacity.acquire().await.expect("listener owns semaphore");
+            let result = received(repo.clone(), host.to_string(), transaction, file).await;
+            drop(permit);
             let res = match result {
                 Ok(ack) => ack,
                 Err(e) => {
@@ -214,20 +246,112 @@ pub(crate) async fn serve(
     host: String,
 ) -> io::Result<()> {
     let host: Rc<str> = host.into();
+    let connections = Arc::new(Semaphore::new(CONNECTIONS));
+    let capacity = Arc::new(Semaphore::new(RECEIVERS));
+    tokio::task::spawn_local(queue::run(repo.clone(), backend));
     loop {
-        let (stream, _) = listener.accept().await?;
-        tokio::task::spawn_local(connection(
-            stream,
-            repo.clone(),
-            backend.clone(),
-            host.clone(),
-        ));
+        let slot = connections
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("listener owns semaphore");
+        let (stream, _) = accept_with_retry(|| listener.accept()).await?;
+        let client = connection(stream, repo.clone(), capacity.clone(), host.clone());
+        tokio::task::spawn_local(async move {
+            let _slot = slot;
+            let _ = client.await;
+        });
+    }
+}
+
+async fn accept_with_retry<T, F: std::future::Future<Output = io::Result<T>>>(
+    mut accept: impl FnMut() -> F,
+) -> io::Result<T> {
+    let mut backoff = Duration::from_millis(10);
+    loop {
+        match accept().await {
+            Ok(stream) => return Ok(stream),
+            Err(err)
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
+                ) =>
+            {
+                return Err(err)
+            }
+            Err(err) => {
+                eprintln!("Inbound SMTP accept failed: {err}");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(1));
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn rcpt_preserves_accepted_mailboxes_and_reports_each_lookup_result() {
+        let envelope = Rc::new(RefCell::new(Envelope::default()));
+        let mut smtp = SessionBuilder::new("localhost")
+            .build(Ipv4Addr::LOCALHOST.into(), Receiver(envelope.clone()));
+        let calls = std::cell::Cell::new(0);
+        let lookup = async |id: &str| {
+            calls.set(calls.get() + 1);
+            match id {
+                "temp" => Err(crate::repository::Error::Unavailable),
+                "absent" => Err(crate::repository::Error::GrainUnavailable),
+                _ => Ok(("grain".into(), "owner".into())),
+            }
+        };
+        for (line, code) in [
+            ("EHLO test", 250),
+            ("MAIL FROM:<user@test>", 250),
+            ("RCPT TO:<absent@test>", 550),
+            ("RCPT TO:<real@test>", 250),
+            ("RCPT TO:<temp@test>", 451),
+            ("RCPT TO:<real@alias>", 250),
+            ("DATA", 354),
+        ] {
+            assert_eq!(
+                command(
+                    &mut smtp,
+                    &envelope,
+                    format!("{line}\r\n").as_bytes(),
+                    &lookup
+                )
+                .await
+                .code,
+                code
+            );
+        }
+        assert_eq!(calls.get(), 3);
+        assert_eq!(
+            envelope.borrow().destinations,
+            Destinations::from([("real".into(), ("grain".into(), "owner".into()))])
+        );
+        smtp.process(b".\r\n");
+        assert_eq!(smtp.process(b"MAIL FROM:<second@test>\r\n").code, 250);
+        assert!(envelope.borrow().destinations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn accept_recovers_from_temporary_errors_and_reports_invalid_listener() {
+        let mut results = [Err(io::Error::from_raw_os_error(libc::EMFILE)), Ok(7)].into_iter();
+        assert_eq!(
+            accept_with_retry(|| std::future::ready(results.next().unwrap()))
+                .await
+                .unwrap(),
+            7
+        );
+        let result = accept_with_retry(|| {
+            std::future::ready(Err::<(), _>(io::Error::from_raw_os_error(libc::EBADF)))
+        })
+        .await;
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EBADF));
+    }
+
     #[tokio::test]
     async fn spool_counts_unstuffed_bytes_and_preserves_the_next_command() {
         use std::io::{Read, Seek};

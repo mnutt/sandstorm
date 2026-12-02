@@ -1,6 +1,7 @@
 //! Convert the SMTP envelope and MIME message into the app-facing EmailMessage.
 use crate::sandstorm_capnp::email_capnp::{email_address, email_message};
 use mail_parser::{AddressList, Mailbox, MessageParser, TextList};
+use mailin::{response, Response};
 use std::borrow::Cow;
 
 fn set_address(mut out: email_address::Builder<'_>, mailbox: Mailbox<'_>) {
@@ -10,9 +11,8 @@ fn set_address(mut out: email_address::Builder<'_>, mailbox: Mailbox<'_>) {
     }
 }
 
-fn length(n: usize) -> capnp::Result<u32> {
-    n.try_into()
-        .map_err(|_| capnp::Error::failed("Email exceeds the RPC representation".into()))
+fn length(n: usize) -> Result<u32, Response> {
+    n.try_into().map_err(|_| response::NO_STORAGE)
 }
 
 // A mixed message can contain several inline parts in each representation.
@@ -28,10 +28,19 @@ fn join_bodies<'a>(mut parts: impl Iterator<Item = Cow<'a, str>>) -> Option<Cow<
 }
 
 // Produce ordinary bytes on a blocking worker so MIME decoding never stalls the RPC executor.
-pub(super) fn encode(raw: &[u8], sender: &str, host: &str) -> capnp::Result<Option<Vec<u8>>> {
+pub(super) fn encode(raw: &[u8], sender: &str, host: &str) -> Result<Vec<u8>, Response> {
+    encode_with_limit(raw, sender, host, super::queue::MAX_BYTES)
+}
+
+fn encode_with_limit(
+    raw: &[u8],
+    sender: &str,
+    host: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, Response> {
     let mail = MessageParser::default()
         .parse(raw)
-        .ok_or_else(|| capnp::Error::failed("Invalid email".into()))?;
+        .ok_or(response::TRANSACTION_FAILED)?;
     let mut message = capnp::message::Builder::new_default();
     let mut out = message.init_root::<email_message::Builder>();
     let date = mail
@@ -67,7 +76,10 @@ pub(super) fn encode(raw: &[u8], sender: &str, host: &str) -> capnp::Result<Opti
     if let Some(id) = mail.message_id() {
         out.set_message_id(format!("<{id}>"));
     } else {
-        out.set_message_id(format!("{}@{host}", crate::powerbox::nonce()?));
+        out.set_message_id(format!(
+            "{}@{host}",
+            crate::powerbox::nonce().map_err(|_| response::INTERNAL_ERROR)?
+        ));
     }
     for (reference, list) in [(true, mail.references()), (false, mail.in_reply_to())] {
         if let Some(list) = list {
@@ -121,15 +133,30 @@ pub(super) fn encode(raw: &[u8], sender: &str, host: &str) -> capnp::Result<Opti
         }
         file.set_content(&part.decoded());
     }
-    if capnp::serialize::compute_serialized_size_in_words(&message) > super::RPC_WORDS {
-        return Ok(None);
+    if capnp::serialize::compute_serialized_size_in_words(&message) > max_bytes / 8 {
+        return Err(response::NO_STORAGE);
     }
-    Ok(Some(capnp::serialize::write_message_to_words(&message)))
+    Ok(capnp::serialize::write_message_to_words(&message))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_message_fits_with_room_for_the_rpc_envelope() {
+        let raw = b"Message-ID: <m@test>\r\nSubject: test\r\n\r\nhello";
+        let size = encode(raw, "", "localhost").unwrap().len();
+        assert!(encode_with_limit(raw, "", "localhost", size).is_ok());
+        assert_eq!(
+            encode_with_limit(raw, "", "localhost", size - 1).unwrap_err(),
+            response::NO_STORAGE
+        );
+        assert_eq!(
+            encode(&[], "", "localhost").unwrap_err(),
+            response::TRANSACTION_FAILED
+        );
+    }
 
     #[test]
     fn mixed_sections_survive_in_both_representations() {
@@ -146,7 +173,7 @@ mod tests {
             "--two\r\nContent-Type: text/html\r\n\r\n<p>second</p>\r\n--two--\r\n",
             "--mixed--\r\n",
         );
-        let encoded = encode(raw.as_bytes(), "", "example.test").unwrap().unwrap();
+        let encoded = encode(raw.as_bytes(), "", "example.test").unwrap();
         let message = capnp::serialize::read_message_from_flat_slice(
             &mut encoded.as_slice(),
             crate::transport::options(),
