@@ -92,15 +92,40 @@ impl Repository {
         request: Option<(&str, &[String])>,
     ) -> Result<crate::grain::View, Error> {
         let grains = self.db.collection::<Document>("grains");
-        let grain = grains
-            .find_one(active_grain(grain_id))
-            .projection(
-                doc! {"userId":1,"identityId":1,"title":1,"appId":1,"packageId":1,"private":1},
-            )
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("grain_sessions.grain"))?
-            .ok_or(Error::GrainUnavailable)?;
+        let mut projection =
+            doc! {"userId":1,"identityId":1,"title":1,"appId":1,"packageId":1,"private":1};
+        let grain = if let Some((_, descriptors)) = request {
+            let mut filter = active_grain(grain_id);
+            filter.insert("rustPendingUpgrade", doc! {"$exists":false});
+            projection.insert("cachedViewInfo.matchRequests", 1);
+            // Fence the provider's advertisement through publication of the child lease.
+            let mut provider = grains
+                .find_one_and_update(filter, doc! {"$inc":{"rustSharingRevision":1}})
+                .projection(projection)
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("grain_sessions.powerbox_provider"))?
+                .ok_or(Error::GrainUnavailable)?;
+            let advertised = provider
+                .get_document_mut("cachedViewInfo")
+                .ok()
+                .and_then(|info| info.remove("matchRequests"));
+            let Some(mongodb::bson::Bson::Array(advertised)) = advertised else {
+                return Err(Error::GrainUnavailable);
+            };
+            if !Self::matches_hosted_request(descriptors, advertised).await? {
+                return Err(Error::GrainUnavailable);
+            }
+            provider
+        } else {
+            grains
+                .find_one(active_grain(grain_id))
+                .projection(projection)
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("grain_sessions.grain"))?
+                .ok_or(Error::GrainUnavailable)?
+        };
         let owner = grain
             .get_str("userId")
             .map_err(|_| Error::GrainUnavailable)?;
