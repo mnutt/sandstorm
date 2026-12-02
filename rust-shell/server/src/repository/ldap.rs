@@ -14,6 +14,19 @@ use std::sync::Arc;
 mod resume;
 pub(super) use resume::quota_recent;
 
+pub(super) fn ca_roots(ca: &str) -> Result<RootCertStore, Error> {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
+        roots
+            .add(cert.map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?)
+            .map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?;
+    }
+    if roots.is_empty() {
+        return Err(Error::Invalid("Missing LDAP CA certificate."));
+    }
+    Ok(roots)
+}
+
 pub struct Identity {
     directory: Directory,
     dn: String,
@@ -584,17 +597,4 @@ mod tests {
             250.0
         );
     }
-}
-
-pub(super) fn ca_roots(ca: &str) -> Result<RootCertStore, Error> {
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
-        roots
-            .add(cert.map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?)
-            .map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?;
-    }
-    if roots.is_empty() {
-        return Err(Error::Invalid("Missing LDAP CA certificate."));
-    }
-    Ok(roots)
 }
