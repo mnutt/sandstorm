@@ -28,6 +28,8 @@ test('authenticated shell browser workflows', { concurrency: 2 }, async t => {
 });
 
 const viteSmoke = 'Vite sign-in, private notifications, and reload';
+const installWatch = 'Installation recovers from failed status watches and delayed actions';
+test(installWatch, {timeout:60000}, () => runWorkflow(installWatch));
 const notices = 'Notification page clamp and delayed fallback navigation';
 test(notices, {timeout:60000}, () => runWorkflow(notices));
 test(viteSmoke, { timeout: 60000 }, () => runWorkflow(viteSmoke));
@@ -104,6 +106,8 @@ async function runWorkflow(name) {
   const installState = {permissions:installPermissions,packageId:installId,status:'missing',appId:'test-app',title:'Install test app',description:'A verified package',version:'2.0',iconSrc:'',fingerprint:'test-key',progress:0,installed:false,newerInstalled:false,olderGrains:2};
   const installCalls = [];
   let denyInstall = true;
+  let failInstallRead = false;
+  let delayConfirm;
   const accountEmails = [{email:'alice@example.test',verified:true,primary:true},{email:'second@example.test',verified:true,primary:false}];
   const accountCredentials = [{id:'email-alice',service:'email',name:'alice@example.test',pictureUrl:fixtureAvatar,login:true}];
   const accountCalls = [];
@@ -147,13 +151,23 @@ async function runWorkflow(name) {
     },
     install: async (id,operation,data,beforeWrite) => {
       assert.equal(id,'alice'); installCalls.push(operation);
+      if (failInstallRead && (operation === 'status' || operation === 'catalog')) {
+        throw Object.assign(new Error('Package lookup unavailable.'), {status:503});
+      }
       if (operation === 'catalog') return {permissions:installPermissions,marketUrl:'https://apps.example.test/',updates:[{packageId:installId,title:'Install test app',version:'2.0',url:'https://packages.example.test/test.spk'}]};
       if (operation === 'upload') return {uploadUrl:'/upload-package'};
       assert.equal(data.packageId,installId);
       await beforeWrite();
       if (operation === 'download') { installState.status = 'download'; setTimeout(() => { installState.status = 'ready'; },200); }
       if (operation === 'confirm' && denyInstall) throw Object.assign(new Error('Your account needs an invitation before you can install apps. Ask the server administrator to grant you access.'),{status:403});
-      if (operation === 'confirm') installState.installed = true;
+      if (operation === 'confirm') {
+        installState.installed = true;
+        if (delayConfirm) {
+          const result = {...installState};
+          await delayConfirm();
+          return result;
+        }
+      }
       if (operation === 'upgrade') installState.olderGrains = 0;
       return {...installState};
     },
@@ -317,7 +331,7 @@ async function runWorkflow(name) {
   };
   let bridge = createRustShellBridge(bridgeOptions);
   try {
-    if (name === viteSmoke || name === notices) {
+    if (name === viteSmoke || name === notices || name === installWatch) {
       const root=fileURLToPath(new URL('..',import.meta.url));
       vite=await createViteServer({root,cacheDir:join(directory,'vite'),configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port:await availablePort(),fs:{allow:[root,join(directory,'vite')]}}});
       await vite.listen(); vitePort=vite.httpServer.address().port;
@@ -405,7 +419,7 @@ async function runWorkflow(name) {
       await page.goto(proxy.origin + '/login');
       await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
       await page.getByRole('heading', {name:/Alice notification/}).waitFor();
-      if (name !== viteSmoke && name !== notices) {
+      if (name !== viteSmoke && name !== notices && name !== installWatch) {
         await page.getByRole('link', {name:'Grains', exact:true}).click();
         await page.getByRole('link', {name:'Alice grain', exact:true}).waitFor();
       }
@@ -416,6 +430,7 @@ async function runWorkflow(name) {
       'Sign-in, account and apps': signInAccountAndApps,
       'Grain management': grainManagement,
       [viteSmoke]: verifyViteReload,
+      [installWatch]: verifyInstallWatch,
       [notices]: verifyNotifications,
     };
     await workflows[name]();
@@ -483,6 +498,47 @@ async function runWorkflow(name) {
     rows.get('bob-real-id').href = mainOrigin + '/admin'; changed();
     await link.click();
     await page.waitForURL(mainOrigin + '/admin');
+  }
+
+  async function verifyInstallWatch() {
+    const retry = page.getByRole('button', {name:'Retry loading app details'});
+    const install = page.getByRole('button', {name:'Install app', exact:true});
+    failInstallRead = true;
+    await page.goto(proxy.origin + '/install');
+    await retry.waitFor();
+    await expect(page.getByRole('link', {name:'Browse app market'})).toHaveCount(0);
+    failInstallRead = false;
+    await retry.click();
+    await page.getByRole('button', {name:'Review update'}).waitFor();
+
+    failInstallRead = true;
+    await page.getByRole('button', {name:'Review update'}).click();
+    await retry.waitFor();
+    failInstallRead = false;
+    installState.status = 'ready';
+    await retry.click();
+    await install.waitFor();
+    failInstallRead = true;
+    await retry.waitFor();
+    await expect(install).toHaveCount(0);
+    assert.equal(installCalls.includes('confirm'), false);
+    failInstallRead = false;
+    await retry.click();
+    await install.waitFor();
+
+    // A later state is observed while an older action result is in flight.
+    denyInstall = false;
+    const held = Promise.withResolvers();
+    delayConfirm = () => held.promise;
+    await install.click();
+    await page.getByText('Installed for your account.', {exact:true}).waitFor();
+    installState.olderGrains = 0;
+    const upgrade = page.getByRole('button', {name:/Upgrade .*existing grains/});
+    await expect(upgrade).toHaveCount(0);
+    held.resolve();
+    await expect(page.getByRole('button', {name:'Open app'})).toBeEnabled();
+    await expect(upgrade).toHaveCount(0);
+    assert.equal(installCalls.filter(call => call === 'confirm').length, 1);
   }
 
   async function verifyViteReload() {
