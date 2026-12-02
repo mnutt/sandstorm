@@ -14,7 +14,7 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
 function invalid(): never { throw new Error('Invalid template request.'); }
 
 // Validate before encoding so unsupported fields cannot silently lose authority
-// restrictions. Header/path syntax and discovery size are checked by Meteor.
+// restrictions. The issuer validates header and path syntax and the discovery size bound.
 export function tokenOptions(call: TemplateRequest): TokenOptions {
   const role = object(call.roleAssignment ?? { allAccess: null },
     ['none', 'allAccess', 'roleId', 'addPermissions', 'removePermissions']);

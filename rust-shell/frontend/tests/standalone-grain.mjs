@@ -1,9 +1,70 @@
 // Download the locally built test app through the normal installer on the disposable Node-free site.
+import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {expect} from '@playwright/test';
+
+async function verifyClientOffer(page, origin) {
+  const app = page.frameLocator('.frame-stage iframe:visible');
+  await app.locator('body').evaluate((body, shellOrigin) => {
+    window.addEventListener('message', function receive(event) {
+      if (event.source !== parent || event.origin !== shellOrigin || event.data?.rpcId !== 'client-offer') return;
+      window.removeEventListener('message', receive);
+      if (event.data.error) {
+        body.append(document.createTextNode(event.data.error));
+        return;
+      }
+      const frame = document.createElement('iframe');
+      frame.id = 'client-offer';
+      frame.src = event.data.uri;
+      body.append(frame);
+    });
+    parent.postMessage({renderTemplate:{
+      rpcId:'client-offer', template:'Connect client', clientapp:'davros',
+      roleAssignment:{none:null}, unauthenticated:{
+        resources:{'/client.status':{type:'text/plain', language:'en', body:'available'}},
+        options:{dav:['1', 'calendar-access']},
+      },
+    }}, shellOrigin);
+  }, origin);
+  // Read the configuration from the shell-owned offer frame just as a desktop client would.
+  const link = app.frameLocator('#client-offer').getByRole('link', {name:'Connect client'});
+  await expect(link).toBeVisible();
+  const href = await link.getAttribute('href');
+  assert.ok(href.startsWith('clientapp-davros:'));
+  const endpoint = new URL(href.slice('clientapp-davros:'.length));
+  const token = endpoint.hash.slice(1);
+  const expected = new URL(origin);
+  expected.hostname = 'api-' + createHash('sha256').update('x' + token).digest('hex').slice(0,32) + '.' + expected.hostname;
+  assert.equal(endpoint.origin, expected.origin);
+
+  const client = await page.context().browser().newPage();
+  try {
+    const status = await client.goto(endpoint.origin + '/client.status');
+    assert.equal(status.status(), 200);
+    assert.equal(await status.text(), 'available');
+    const result = await client.evaluate(async token => {
+      const request = (path, init) => fetch(path, {credentials:'omit', ...init});
+      const authorization = {Authorization:'Bearer ' + token};
+      const head = await request('/client.status', {method:'HEAD'});
+      const options = await request('/', {method:'OPTIONS'});
+      const renewal = await request('/', {method:'POST', headers:{...authorization, 'X-Sandstorm-Token-Keepalive':'300000'}});
+      const visitor = await request('/visitor', {headers:authorization});
+      const permission = await request('/editing-permission', {headers:authorization});
+      return {length:head.headers.get('Content-Length'), dav:options.headers.get('DAV'),
+        renewed:renewal.status, visitor:await visitor.text(), permission:await permission.text()};
+    }, token);
+    assert.equal(result.length, '9');
+    assert.equal(result.dav, '1, calendar-access');
+    assert.equal(result.renewed, 200);
+    assert.match(result.visitor, /\/id\/cap$/);
+    assert.equal(result.permission, 'viewer');
+  } finally {
+    await client.close();
+  }
+}
 
 export async function verifyGrainCreation(page, origin) {
   const bytes = await readFile(new URL('../../../build/dev/packages/test-app.spk', import.meta.url));
@@ -34,6 +95,8 @@ export async function verifyGrainCreation(page, origin) {
     await link.click();
     await expect(page).toHaveURL(destination);
     await expect(heading).toBeVisible();
+    await verifyClientOffer(page, origin);
+    console.log('Verified signed-in client offer, discovery, renewal and scoped API access.');
     console.log('Verified app action creation, first start and reopening on a Node-free installation.');
   } finally {
     await new Promise(resolve => server.close(resolve));

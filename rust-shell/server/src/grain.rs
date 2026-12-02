@@ -122,6 +122,7 @@ impl GrainScope {
             closed: Cell::new(false),
             powerbox_slot: Default::default(),
             renaming: Cell::new(false),
+            rendering: Default::default(),
         });
         Ok((view, client))
     }
@@ -237,6 +238,7 @@ pub(crate) struct Lease {
     lease: String,
     closed: Cell<bool>,
     renaming: Cell<bool>,
+    rendering: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 impl Lease {
     pub(crate) fn session(&self) -> &Session {
@@ -616,6 +618,50 @@ impl grain_session::Server for Lease {
         mut results: grain_session::RenderTemplateResults,
     ) -> capnp::Result<()> {
         let options = crate::template::options(params.get()?.get_options()?)?;
+        if self.scope.session.bridge.is_none() {
+            if let Some(repo) = &self.scope.session.repository {
+                let failure =
+                    |message: &str| (axum::http::StatusCode::CONFLICT, message.to_owned());
+                let result = results.get().init_result();
+                if self.closed.get() || *self.scope.ended.borrow() {
+                    return crate::workflow::failure(
+                        failure("Grain session closed"),
+                        result.init_failure(),
+                    );
+                }
+                let Ok(rendering) = self.rendering.clone().try_lock_owned() else {
+                    return crate::workflow::failure(
+                        failure("A template request is already pending"),
+                        result.init_failure(),
+                    );
+                };
+                let pending = crate::template::issue(
+                    repo.clone(),
+                    self.scope.session.token.clone(),
+                    self.lease.clone(),
+                    options,
+                    rendering,
+                )
+                .await;
+                let offer = match pending {
+                    Ok(offer) => offer,
+                    Err(error) => {
+                        return crate::workflow::failure(error.into(), result.init_failure())
+                    }
+                };
+                if self.closed.get() || *self.scope.ended.borrow() {
+                    return crate::workflow::failure(
+                        failure("Grain session closed"),
+                        result.init_failure(),
+                    );
+                }
+                let mut out = result.init_value();
+                out.set_token(offer.token);
+                out.set_host(offer.host);
+                let _ = offer.delivered.send(());
+                return Ok(());
+            }
+        }
         let value = match self
             .bridge_call("renderTemplate", json!({"options": options}))
             .await
@@ -949,6 +995,7 @@ pub(crate) mod tests {
                     closed: Cell::new(false),
                     powerbox_slot: Default::default(),
                     renaming: Cell::new(false),
+                    rendering: Default::default(),
                 });
                 let response = grain.begin_powerbox_request().send().promise.await.unwrap();
                 let request = response.get().unwrap().get_request().unwrap();
@@ -1000,6 +1047,7 @@ pub(crate) mod tests {
                     closed: Cell::new(false),
                     powerbox_slot: Default::default(),
                     renaming: Cell::new(false),
+                    rendering: Default::default(),
                 });
                 let ready = tokio::task::spawn_local(client.when_ready_request().send().promise);
                 tokio::time::timeout(Duration::from_secs(1), entered.notified())
@@ -1054,6 +1102,7 @@ pub(crate) mod tests {
                     closed: Cell::new(false),
                     powerbox_slot: Default::default(),
                     renaming: Cell::new(false),
+                    rendering: Default::default(),
                 });
                 let terminal =
                     tokio::task::spawn_local(client.when_closed_request().send().promise);
