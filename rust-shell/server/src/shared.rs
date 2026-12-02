@@ -414,6 +414,40 @@ fn write_shared_view(
 
 struct SharedLease(Rc<SharedShell>);
 impl shared_session::Server for SharedLease {
+    async fn acknowledge_activity(
+        self: Rc<Self>,
+        _: shared_session::AcknowledgeActivityParams,
+        mut results: shared_session::AcknowledgeActivityResults,
+    ) -> capnp::Result<()> {
+        let shell = &self.0;
+        let outcome = async {
+            let row = shell
+                .session_row
+                .get()
+                .filter(|r| r.reveal_identity && shell.phase.get() == Phase::Active)
+                .ok_or(Error::Unauthorized)?;
+            let binding = crate::repository::ViewOfferLease::Shared {
+                scope: &shell.key,
+                webkey: &row.webkey,
+                login_key: shell.revealed_login(true)?,
+                mount: shell.mount(),
+            };
+            shell
+                .repository
+                .acknowledge_grain_activity(&row.id, binding, None)
+                .await
+        }
+        .await;
+        let result = results.get().init_result();
+        match outcome {
+            Ok(()) => {
+                result.init_value();
+                Ok(())
+            }
+            Err(error) => crate::workflow::failure(error.into(), result.init_failure()),
+        }
+    }
+
     async fn wait_for_view_offer(
         self: Rc<Self>,
         _: shared_session::WaitForViewOfferParams,

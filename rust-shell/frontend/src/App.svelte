@@ -159,10 +159,10 @@
       <a href="/grains" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => navigation.link(event, '/grains')}><ShellIcon name="grains" /><span>Grains</span></a>
       <ul class="open-grains" aria-label="Open grains">
         {#each model.openGrains as grain (grain.url)}
-          <li class:current={model.activeGrain?.grainId === grain.grainId}><a href={grainRoute(grain.grainId, grain.path)} aria-label={`Switch to ${grain.title}`} title={grain.title}
+          <li class:current={model.activeGrain?.grainId === grain.grainId}><a href={grainRoute(grain.grainId, grain.path)} aria-label={`Switch to ${grain.title}${menuById.get(grain.grainId)?.unread ? ", unread activity" : ""}`} title={grain.title}
             aria-current={model.activeGrain?.grainId === grain.grainId ? 'page' : undefined}
             onclick={event => navigation.link(event, grainRoute(grain.grainId, grain.path))}>
-            <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>
+            <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>{#if menuById.get(grain.grainId)?.unread}<small aria-hidden="true">●</small>{/if}
           </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${grain.title}`} title={`Close ${grain.title}`} onclick={() => closeTab(grain.grainId)}><ShellIcon name="close" /></Button></div></li>
         {/each}
         {#each model.retryTabs as tab (tab.grainId)}
@@ -194,13 +194,15 @@
   {/if}
   {#if toolbarTarget}
     {#each sharedTabs.filter(tab => tab.opened) as tab (tab.webkey)}
-      <SharedGrain webkey={tab.webkey} path={tab.path} active={route.page==='shared' && route.webkey===tab.webkey}
+      <SharedGrain unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} active={route.page==='shared' && route.webkey===tab.webkey}
         openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
         {toolbarTarget} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
         metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
     {/each}
     {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
-      <GrainFrame {toolbarTarget} active={model.activeGrain?.grainId === grain.grainId}
+      <GrainFrame {toolbarTarget} active={route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
+        unread={menuById.get(grain.grainId)?.unread}
+        acknowledgeActivity={() => service.acknowledgeActivity(grain)}
         onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}
         openOffer={target => {
           if (navigation.route.page === 'grain' && navigation.route.grainId === grain.grainId && model.activeGrain?.url === grain.url) navigate(target);

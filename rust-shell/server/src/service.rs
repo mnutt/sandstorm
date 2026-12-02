@@ -651,6 +651,7 @@ fn write_grain(grain: &crate::read_model::Grain, mut out: crate::shell_capnp::gr
     out.set_owner_title(&grain.owner_title);
     out.set_href(&grain.href);
     out.set_owned(grain.owned);
+    out.set_unread(grain.unread);
     out.set_last_used(&grain.last_used);
     out.set_app_title(&grain.app_title);
     out.set_app_id(&grain.app_id);

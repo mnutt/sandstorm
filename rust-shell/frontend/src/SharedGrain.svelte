@@ -14,8 +14,8 @@
   import GrainFrame from './GrainFrame.svelte';
   import Panel from './components/ui/Panel.svelte';
   import Button from './components/ui/Button.svelte';
-  let { openOffer, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
-    {openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
+  let { openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
+    {unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
       pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string)=>void} = $props();
   let phase = $state<'loading'|'choice'|'opening'|'open'|'error'>('loading');
   let info = $state({title:'Shared grain',signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
@@ -97,6 +97,7 @@
     if (standalone && info.signedIn) void open(true);
     else if (!info.signedIn && info.guestsAllowed) void open(false);
   });
+  let revealedIdentity = $state(false);
   async function open(revealIdentity:boolean) {
     if (phase !== 'choice' || !client) return;
     phase = 'opening';
@@ -107,6 +108,7 @@
       const result = unwrap(response.result);
       if (current !== generation) {result.session.client.close();return;}
       session = result.session;
+      revealedIdentity = revealIdentity;
       viewOffers = new ViewOffers(session);
       const url = frameUrl(result.view.url, result.view.origin);
       url.searchParams.set('path',path);
@@ -128,7 +130,10 @@
 <div class="shared-view" hidden={!active}>
   {#if grain}
     {#key frameRevision}
-      <GrainFrame {grain} {active} {toolbarTarget} pathChanged={appPathChanged} onFrameReload={() => { initialDocument = false; }} canManage={false} {viewOffers}
+      <GrainFrame {grain} {active} unread={revealedIdentity ? unreadFor?.(grain.grainId) : false}
+        acknowledgeActivity={revealedIdentity ? async () => {
+          if (session && active) unwrap((await session.acknowledgeActivity().promise()).result);
+        } : undefined} {toolbarTarget} pathChanged={appPathChanged} onFrameReload={() => { initialDocument = false; }} canManage={false} {viewOffers}
         openOffer={(target, mainHref) => { if (accountKey === selectedAccount && active) return openOffer(target, mainHref); }}
         rename={async () => {throw new Error('Shared-link views cannot rename grains.');}}
         renderTemplate={async () => {throw new Error('API templates are not available in shared-link views.');}} />

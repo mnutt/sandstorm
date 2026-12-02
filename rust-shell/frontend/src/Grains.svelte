@@ -144,7 +144,7 @@
               <tr class="grain-item">
                 <td><input type="checkbox" aria-label={`Select ${grain.title}`} checked={selected.includes(grain.key)} disabled={working} onchange={event=>toggle(grain.key,event.currentTarget.checked)} /></td>
                 <td>{#if trash}<span class="grain-name"><GrainIcon src={grain.iconSrc} /><span>{grain.title}</span></span>{:else}<a class="grain-name" href={grainRoute(grain.key)} onclick={event => openGrain(event, grain.key)} title={grain.title}>
-                  <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>
+                  <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>{#if grain.unread}<small aria-label="Unread activity" title="Unread activity">●</small>{/if}
                 </a>{/if}</td>
                 <td class="app-name"><span title={grain.appTitle}>{grain.appTitle || 'Unknown app'}</span></td>
                 <td><span class="access" class:shared={!grain.owned}>{grain.owned ? 'Owned by you' : 'Shared with you'}</span></td>

@@ -144,6 +144,34 @@ pub struct GrainHandle {
     pub grain_id: String,
 }
 impl api::grain_handle::Server for GrainHandle {
+    async fn acknowledge_activity(
+        self: Rc<Self>,
+        params: api::grain_handle::AcknowledgeActivityParams,
+        mut results: api::grain_handle::AcknowledgeActivityResults,
+    ) -> capnp::Result<()> {
+        let lease = params.get()?.get_lease()?.to_str()?;
+        let binding = crate::repository::ViewOfferLease::Account {
+            login: &self.session.token,
+        };
+        let outcome = async {
+            self.session
+                .repository
+                .as_ref()
+                .ok_or(crate::repository::Error::Unavailable)?
+                .acknowledge_grain_activity(lease, binding, Some(&self.grain_id))
+                .await
+        }
+        .await;
+        let result = results.get().init_result();
+        match outcome {
+            Ok(()) => {
+                result.init_value();
+                Ok(())
+            }
+            Err(error) => crate::workflow::failure(error.into(), result.init_failure()),
+        }
+    }
+
     async fn read(
         self: Rc<Self>,
         _: api::grain_handle::ReadParams,

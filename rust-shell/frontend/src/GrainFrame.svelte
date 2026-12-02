@@ -19,7 +19,7 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup }: { grain: ActiveGrain; active: boolean; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, unread, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup }: { grain: ActiveGrain; active: boolean; unread?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -67,6 +67,14 @@
   let frameTitle = $state('');
   const frameUrl = $derived(reloadDocument?.url ?? grain.url);
   let frameLoaded = $state(false);
+  let focused = $state(document.hasFocus());
+  const shouldAcknowledge = $derived(active && visible && focused && frameLoaded && unread !== false);
+  $effect(() => {
+    if (shouldAcknowledge) untrack(() => {
+      // The marker stays unread on failure. A later foreground transition can retry.
+      void acknowledgeActivity?.().catch(() => {});
+    });
+  });
   let slow = $state(false);
   let showFrame = $state(false);
   const loading = $derived(reloadState === 'loading' || (!reloadDocument && !grain.ready && !frameLoaded));
@@ -182,7 +190,7 @@
 </script>
 
 <svelte:document onvisibilitychange={() => { visible = document.visibilityState === 'visible'; }} />
-<svelte:window onmessage={message} />
+<svelte:window onmessage={message} onfocus={() => { focused = true; }} onblur={() => { focused = document.hasFocus(); }} />
 <section class="grain-view" aria-label="Open grain" hidden={!active}>
   <div class="toolbar" use:portal={toolbarTarget} hidden={!active}>
     <div class="grain-title">
