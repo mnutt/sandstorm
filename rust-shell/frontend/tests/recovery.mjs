@@ -222,14 +222,15 @@ async function nativeBackups(directory, page, context, grainId) {
     await mongo(directory, `if(!db.grains.findOne({_id:${JSON.stringify(restored)}})) throw new Error('Native restore was not published');`);
     await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },restored);
   } finally { await page.evaluate(async path => (await import('/grain-management-probe.js')).closeRestore(path),upload); }
-  const archive = join(directory,'var/sandstorm/backups',path.split('/').pop());
-  await assert.rejects(stat(archive), {code:'ENOENT'});
+  const waitForCleanup = downloadPath => expect.poll(async () => {
+    const archive = join(directory, 'var/sandstorm/backups', downloadPath.split('/').pop());
+    try { await stat(archive); return false; }
+    catch (error) { if (error.code === 'ENOENT') return true; throw error; }
+  }, {timeout:15000}).toBe(true);
+  await waitForCleanup(path);
   const expired = await prepare(grainId);
   await mongo(directory, `db.rustShellBackups.updateOne({_id:${JSON.stringify(expired.split('/').pop())}},{$set:{expires:new Date(0)}})`);
-  await expect.poll(async () => {
-    try { await stat(join(directory,'var/sandstorm/backups',expired.split('/').pop())); return false; }
-    catch(error) { if(error.code==='ENOENT') return true; throw error; }
-  },{timeout:15000}).toBe(true);
+  await waitForCleanup(expired);
   assert.equal((await context.request.get(origin+expired)).status(),404);
   await mongo(directory, `db.grains.insertOne({_id:'native-backup-missing',userId:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId,title:'Missing files',appId:'test'})`);
   try {
