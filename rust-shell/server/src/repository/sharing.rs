@@ -239,7 +239,8 @@ impl Repository {
         lease: &str,
         account: &str,
     ) -> Result<Document, Error> {
-        let (grain, _) = Box::pin(self.lock_sharing_context(tx, login, lease, account, doc! {})).await?;
+        let (grain, _) =
+            Box::pin(self.lock_sharing_context(tx, login, lease, account, doc! {})).await?;
         Ok(grain)
     }
 
@@ -251,7 +252,8 @@ impl Repository {
         account: &str,
         fields: Document,
     ) -> Result<(Document, Document), Error> {
-        let (grain, session) = Box::pin(self.sharing_context(tx, login, lease, account, fields)).await?;
+        let (grain, session) =
+            Box::pin(self.sharing_context(tx, login, lease, account, fields)).await?;
         let id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
         // Conflicting lease closure, grain transfer, and native sharing writes must serialize.
         for (collection, key) in [("sessions", lease), ("grains", id)] {

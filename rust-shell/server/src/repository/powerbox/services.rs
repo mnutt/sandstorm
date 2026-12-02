@@ -217,7 +217,12 @@ impl Repository {
         } else {
             Some(Self::powerbox_view_revision(&grain_doc)?)
         };
-        Ok(IdentityRoles { grain, roles, width, revision })
+        Ok(IdentityRoles {
+            grain,
+            roles,
+            width,
+            revision,
+        })
     }
     pub(super) async fn service_choices(
         &self,
@@ -431,7 +436,12 @@ impl Repository {
                     .0
                     .pop()
                     .ok_or(Error::GrainUnavailable)?;
-                let IdentityRoles { grain, roles, width, revision: current_revision } = self
+                let IdentityRoles {
+                    grain,
+                    roles,
+                    width,
+                    revision: current_revision,
+                } = self
                     .identity_roles(
                         tx,
                         login,
@@ -460,7 +470,9 @@ impl Repository {
                 if let Some(user) = user {
                     // Only a new recipient share relies on the displayed role definition.
                     if current_revision.is_none() || current_revision != *revision {
-                        return Err(Error::Invalid("The grain’s permissions have changed. Choose the person again."));
+                        return Err(Error::Invalid(
+                            "The grain’s permissions have changed. Choose the person again.",
+                        ));
                     }
                     share.insert("owner", user);
                     tokens
