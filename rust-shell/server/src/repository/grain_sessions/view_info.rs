@@ -40,7 +40,8 @@ impl Repository {
         super::super::observation::network_read("devpackages", "*");
         self.db.collection::<Document>("devpackages")
             .find_one(doc! {"appId":app})
-            .projection(doc! {"manifest.continueCommand":1,"mountProc":1,"timestamp":1,"rustViewRevision":1})
+            .sort(doc! {"_id":1})
+            .projection(doc! {"rustMountId":1,"manifest.continueCommand":1,"mountProc":1,"timestamp":1,"rustViewRevision":1})
             .session(tx).await.map_err(storage_error("gateway.dev_package"))
     }
 
