@@ -224,12 +224,13 @@ impl Request {
                 "Finish or cancel the current authorization.".into(),
             ));
         }
-        if self.selection_reserved.replace(true) {
-            return Err((
-                StatusCode::CONFLICT,
-                "This request already has a selection.".into(),
-            ));
-        }
+        run_selection(&self.selection_reserved, self.select_reserved(data)).await
+    }
+
+    async fn select_reserved(
+        self: &Rc<Self>,
+        data: Value,
+    ) -> Result<Value, crate::application_error::Error> {
         if data["mode"] == "hosted" && self.grain.session().repository.is_some() {
             let key = text(&data, "key");
             let grain_id = self
@@ -284,7 +285,6 @@ impl Request {
                         };
                         self.check_live()?;
                         self.oauth.replace(Some(pending));
-                        self.selection_reserved.set(false);
                         return Ok(
                             json!({"status":"oauth","request":started.request,"url":started.url}),
                         );
@@ -300,7 +300,6 @@ impl Request {
                         self.check_live()?;
                         let Some(credential) = credential else {
                             self.oauth.replace(Some(pending));
-                            self.selection_reserved.set(false);
                             return Ok(json!({"status":"waiting"}));
                         };
                         (url.as_str(), Some(credential))
@@ -389,7 +388,6 @@ impl Request {
                     nonce,
                     digest,
                 }));
-                self.selection_reserved.set(false);
                 return Ok(json!({"status":"email","address":address}));
             }
             ("verifyEmail", _) if key == "email-new" && self.can_add_email => {
@@ -401,7 +399,6 @@ impl Request {
                 let code = text(&data, "code").trim();
                 let bound_code = format!("{}:{code}", challenge.nonce);
                 if crate::repository::hash(&bound_code) != challenge.digest {
-                    self.selection_reserved.set(false);
                     return Err((StatusCode::BAD_REQUEST, "Invalid verification code.".into()));
                 }
                 Some(GrantChoice::Email {
@@ -426,11 +423,10 @@ impl Request {
         if session.repository.is_some() {
             return Err((StatusCode::BAD_REQUEST, "Unknown Powerbox option.".into()));
         }
-        let selected = self.call("select", data).await?;
-        if matches!(text(&selected, "status"), "waiting" | "oauth" | "email") {
-            self.selection_reserved.set(false);
-        }
-        Ok(selected)
+        // The bridge can report a policy error after performing an external write.
+        self.call("select", data)
+            .await
+            .map_err(unconfirmed_selection)
     }
 
     async fn issue_grant(
@@ -510,7 +506,9 @@ impl Request {
             session: view.lease.clone(),
         }));
         if let Err(closed) = self.check_live() {
-            repo.close_provider(requester, &view.lease).await?;
+            repo.close_provider(requester, &view.lease)
+                .await
+                .map_err(|e| unconfirmed_selection(e.into()))?;
             return Err(closed);
         }
         Ok(json!({"status":"provider","origin":view.origin,"title":view.title,"url":view.url}))
@@ -596,6 +594,46 @@ impl Request {
         }
         Ok(())
     }
+}
+
+fn correctable_selection(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 403 | 404 | 413 | 422)
+}
+
+fn unconfirmed_selection(
+    error: crate::application_error::Error,
+) -> crate::application_error::Error {
+    if correctable_selection(error.0) {
+        (
+            StatusCode::FAILED_DEPENDENCY,
+            "The selection outcome could not be confirmed. Close the request before trying again."
+                .into(),
+        )
+    } else {
+        error
+    }
+}
+
+async fn run_selection(
+    reserved: &Cell<bool>,
+    operation: impl Future<Output = Result<Value, crate::application_error::Error>>,
+) -> Result<Value, crate::application_error::Error> {
+    if reserved.replace(true) {
+        return Err((
+            StatusCode::CONFLICT,
+            "This request already has a selection.".into(),
+        ));
+    }
+    // A dropped RPC can leave a detached grant write in flight. Release only
+    // after a definite rejection or a response requesting more user input.
+    let result = operation.await;
+    if match &result {
+        Ok(state) => matches!(text(state, "status"), "waiting" | "oauth" | "email"),
+        Err((status, _)) => correctable_selection(*status),
+    } {
+        reserved.set(false);
+    }
+    result
 }
 
 fn closed() -> crate::application_error::Error {
@@ -813,6 +851,57 @@ impl Drop for Request {
             tokio::task::spawn_local(async move {
                 let _ = cleanup.await;
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use std::future::{pending, ready};
+
+    #[tokio::test]
+    async fn selection_reopens_only_after_a_definite_rejection_or_next_step() {
+        let reserved = Cell::new(false);
+        for code in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+        ] {
+            let failure = (code, "rejected".into());
+            assert_eq!(
+                run_selection(&reserved, ready(Err(failure.clone()))).await,
+                Err(failure)
+            );
+            assert!(!reserved.get());
+        }
+        run_selection(&reserved, ready(Ok(json!({"status":"email"}))))
+            .await
+            .unwrap();
+        assert!(!reserved.get());
+        run_selection(&reserved, ready(Ok(json!({"status":"complete"}))))
+            .await
+            .unwrap();
+        assert!(reserved.get());
+    }
+
+    #[tokio::test]
+    async fn lost_replies_and_uncertain_selection_errors_keep_the_reservation() {
+        let reserved = Cell::new(false);
+        {
+            let mut first = Box::pin(run_selection(&reserved, pending()));
+            assert!(futures::poll!(&mut first).is_pending());
+            let second = run_selection(&reserved, async { panic!("duplicate write") }).await;
+            assert_eq!(second.unwrap_err().0, StatusCode::CONFLICT);
+        }
+        assert!(reserved.get());
+        for error in [
+            (StatusCode::BAD_GATEWAY, "lost response".into()),
+            unconfirmed_selection((StatusCode::FORBIDDEN, "late bridge rejection".into())),
+        ] {
+            let reserved = Cell::new(false);
+            assert!(run_selection(&reserved, ready(Err(error))).await.is_err());
+            assert!(reserved.get());
         }
     }
 }
