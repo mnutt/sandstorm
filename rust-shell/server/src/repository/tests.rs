@@ -5099,8 +5099,7 @@ async fn exercise_installations(repo: &Repository) {
         repo.installation_state(&token, "INVALID").await,
         Err(Error::Invalid(_))
     ));
-    let pending = installation.next(repo, Some(&first));
-    tokio::pin!(pending);
+    let mut pending = Box::pin(installation.next(repo, Some(&first)));
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut pending)
             .await
