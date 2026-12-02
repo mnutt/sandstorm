@@ -14,9 +14,21 @@ impl Repository {
         expected: AccountStateChange,
         change: AccountStateChange,
     ) -> Result<(ManagedUser, String), Error> {
-        use AccountStateChange::*;
         let mut write = self.begin_admin_write(token).await?;
         let (tx, admin) = write.parts();
+        let outcome = self.apply_user_state(tx, admin, id, expected, change).await;
+        write.finish(outcome).await
+    }
+
+    async fn apply_user_state(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        admin: &super::sessions::Account,
+        id: &str,
+        expected: AccountStateChange,
+        change: AccountStateChange,
+    ) -> Result<(ManagedUser, String), Error> {
+        use AccountStateChange::*;
         if id == admin.account_id {
             return Err(Error::Invalid(
                 "You cannot suspend or delete your own account here.",
@@ -148,7 +160,6 @@ impl Repository {
                 .map_err(storage_error("suspend.credential_sessions"))?;
         }
         let result = self.directory_detail(id, &admin.account_id, tx).await?;
-        let admin_id = admin.account_id.clone();
-        write.finish(Ok((result, admin_id))).await
+        Ok((result, admin.account_id.clone()))
     }
 }

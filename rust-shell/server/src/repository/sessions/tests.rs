@@ -384,3 +384,38 @@ async fn replacing_and_revoking_cookies_closes_only_their_bound_views() {
     assert_cookie_state(&repo, &sibling, true).await;
     assert_eq!(repo.authorize(&sibling).await.unwrap().account_id, alice);
 }
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn native_logout_reclaims_only_its_own_resume_token() {
+    let (_dir, _process, repo) = fixture().await;
+    let first = repo
+        .login_with_dev_account("Bob", true, None)
+        .await
+        .unwrap();
+    let account = repo.authorize(&first.token).await.unwrap();
+    let users = repo.db.collection::<Document>("users");
+    let owner = doc! {"_id":&account.account_id};
+    let now = DateTime::now();
+    let expired = DateTime::from_millis(now.timestamp_millis() - super::RESUME_LIFETIME_MS - 1);
+    let meteor = resume("live-meteor-session", now);
+    users.update_one(owner.clone(), doc! {"$push":{"services.resume.loginTokens":{"$each":[
+        &meteor, resume("abandoned",expired), doc!{"hashedToken":"old-numeric","when":expired.timestamp_millis()}
+    ]}}}).await.unwrap();
+    let second = repo
+        .login_with_dev_account("Bob", true, Some(&first.token))
+        .await
+        .unwrap();
+    assert!(repo.authorize(&first.token).await.is_err());
+    repo.expire_resume_tokens().await.unwrap();
+    assert!(repo.authorize(&second.token).await.is_ok());
+    repo.revoke(&second.token).await.unwrap();
+    let user = users.find_one(owner).await.unwrap().unwrap();
+    assert_eq!(
+        super::at(&user, "services.resume.loginTokens")
+            .unwrap()
+            .as_array()
+            .unwrap(),
+        &vec![mongodb::bson::Bson::Document(meteor)]
+    );
+}

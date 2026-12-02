@@ -417,6 +417,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let standalone_admin = state.auth.bridge.is_none();
+    let resume_expiry = state.auth.repository.clone().filter(|_| standalone_admin);
     let file_jobs = state.auth.file_jobs.clone();
     let file_cleanup = state
         .auth
@@ -520,6 +521,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Axum hands Send sockets to this LocalSet; all capability state stays local.
     tokio::task::LocalSet::new()
         .run_until(async move {
+            if let Some(repo) = resume_expiry {
+                tokio::task::spawn_local(auth::expire_resume_tokens(repo));
+            }
             tokio::task::spawn_local(package_install::uploads(package_requests));
             let storage_usage = package_worker.clone().map(|(repo, backend)| storage_usage::StorageUsage::new(repo, backend));
             if let Some((repo, backend)) = package_worker {
