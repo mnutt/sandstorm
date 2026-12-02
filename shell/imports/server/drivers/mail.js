@@ -26,6 +26,7 @@ import { simpleParser } from "mailparser";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 import { PersistentImpl } from "/imports/server/persistent";
+import { admitGrainMail } from "/imports/server/grain-mail";
 import { rawSend } from "/imports/server/email";
 import { shouldRestartGrain } from "/imports/server/backend";
 import { inMeteor } from "/imports/server/async-helpers";
@@ -267,20 +268,14 @@ globalThis.hackSendEmail = (session, email) => {
           "Please feel free to contact us if this is a problem for you.");
     }
 
-    const grainAddress = await session._getAddress();
-    const userAddress = await session._getUserAddress();
+    const publicId = await session._getPublicId();
+    const grainAddress = publicId + "@" + HOSTNAME;
 
     // Overwrite the 'from' address with the grain's address.
     if (!email.from) {
       email.from = {
         address: grainAddress,
       };
-    }
-
-    if (email.from.address !== grainAddress && email.from.address !== userAddress.address) {
-      throw new Error(
-        "FROM header in outgoing emails need to equal either " + grainAddress + " or " +
-        userAddress.address + ". Yours was: " + email.from.address);
     }
 
     // Unpack fields
@@ -339,11 +334,9 @@ globalThis.hackSendEmail = (session, email) => {
       options.attachments = attachments;
     }
 
-    const grain = await globalDb.collections.grains.findOneAsync(session.grainId);
-    if (!grain) throw new Error("Grain does not exist.");
-    await globalDb.incrementDailySentMailCount(grain.userId);
-
-    await rawSend(options);
+    const ownerSender = from.address === grainAddress ? undefined : from.address;
+    if (typeof from.address !== "string" || recipientCount === 0) throw new Error("Missing sender or recipient.");
+    await rawSend(options, undefined, () => admitGrainMail(globalDb, session, publicId, ownerSender));
   }).bind(this)).catch((err) => {
     console.error("Error sending e-mail:", err.stack);
     throw err;

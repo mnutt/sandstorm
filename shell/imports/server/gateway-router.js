@@ -154,6 +154,11 @@ function liveWebkey(hashedToken) {
   };
 }
 
+function mailWebkeySelector(token) {
+  return { ...liveWebkey(token._id), grainId: token.grainId, accountId: token.accountId ?? null,
+    forSharing: token.forSharing ? true : { $ne: true } };
+}
+
 function unusedDeadlineUpdate(replacement) {
   return [{ $set: { expiresIfUnused: { $cond: [
     { $eq: [{ $type: "$expiresIfUnused" }, "date"] }, replacement, "$expiresIfUnused",
@@ -323,7 +328,19 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
   userInfo.permissions = permissionsResult.permissions;
   userInfo.deprecatedPermissionsBlob = boolListToBuffer(permissionsResult.permissions);
 
-  return { uiView, userInfo, viewInfo: viewInfo || {} };
+  return { uiView, userInfo, viewInfo: viewInfo || {}, owner: grain.userId, recheck: permissionsResult.recheck };
+}
+
+// The context passed into newSession and the returned UI session must both
+// cross the observer's membrane.
+function boundUiView(uiView, requirements, observer) {
+  const persistent = uiView.castAs(SystemPersistent);
+  const wrapped = persistent.addRequirements(requirements, observer).cap;
+  const view = wrapped.castAs(UiView);
+  wrapped.close();
+  persistent.close();
+  uiView.close();
+  return view;
 }
 
 class GatewayRouterImpl {
@@ -410,37 +427,33 @@ class GatewayRouterImpl {
         vertex = { grain: { _id: session.grainId, accountId: actingAccountId } };
       }
 
-      const { uiView, userInfo, viewInfo } = await getUiViewAndUserInfo(
+      const { uiView, userInfo, viewInfo, owner, recheck } = await getUiViewAndUserInfo(
           session.grainId, vertex, actingAccountId, session.identityId, sessionId, observer);
 
       const serializedParams = Capnp.serialize(WebSession.Params, params);
 
       let rawSession;
-      const sessionContext = makeHackSessionContext(
-          session.grainId, sessionId, actingAccountId, session.tabId);
-      if (session.powerboxRequest) {
-        rawSession = (await uiView.newRequestSession(userInfo, sessionContext,
-             WebSession.typeId, serializedParams, session.powerboxRequest.descriptors,
-             new Buffer(session.tabId, "hex"))).session;
-      } else {
-        rawSession = (await uiView.newSession(userInfo, sessionContext,
-             WebSession.typeId, serializedParams, new Buffer(session.tabId, "hex"))).session;
+      const view = boundUiView(uiView, [], observer);
+      const sessionContext = makeHackSessionContext(session.grainId, sessionId, actingAccountId, session.tabId, {
+        owner, observer, session, recheck,
+        webkeySelector: token && mailWebkeySelector(token),
+      });
+      let webSession;
+      try {
+        if (session.powerboxRequest) {
+          rawSession = (await view.newRequestSession(userInfo, sessionContext,
+               WebSession.typeId, serializedParams, session.powerboxRequest.descriptors,
+               Buffer.from(session.tabId, "hex"))).session;
+        } else {
+          rawSession = (await view.newSession(userInfo, sessionContext,
+               WebSession.typeId, serializedParams, Buffer.from(session.tabId, "hex"))).session;
+        }
+        webSession = rawSession.castAs(WebSession);
+      } finally {
+        rawSession?.close();
+        view.close();
       }
-
-      let persistent = rawSession.castAs(SystemPersistent);
-
-      // TODO(security): List the user's permissions as a requirement here, in case save()
-      //   is called. Currently nothing obtained through a WebSession can be saved anyway, so
-      //   this is not relevant.
-      let cap = persistent.addRequirements([], observer).cap;
-
       let hasLoaded = session.hasLoaded;
-      let webSession = cap.castAs(WebSession);
-
-      rawSession.close();
-      persistent.close();
-      cap.close();
-      uiView.close();
 
       if (session.denied) {
         // Apparently access was denied in the past, but this time it succeded, so remove the error
@@ -498,11 +511,15 @@ class GatewayRouterImpl {
     });
   }
 
-  prepareApiSession(hashedToken, grainId, actingAccountId, expiresMillis, observer) {
+  prepareApiSession(hashedToken, grainId, actingAccountId, expiresMillis, observer, initialToken) {
     return inMeteor(async () => {
       const tabId = Crypto.createHash("sha256").update("tab:").update(hashedToken)
           .digest("hex").slice(0, 32);
 
+      const token = initialToken || await readWebkey(hashedToken);
+      if (token.grainId !== grainId || (token.forSharing ? null : token.accountId || null) !== (actingAccountId || null)) {
+        throw new Meteor.Error(403, "Sharing link changed");
+      }
       const deadline = Number(expiresMillis);
       if (deadline) {
         if (deadline <= Date.now()) throw new Meteor.Error(403, "Authorization token expired");
@@ -511,19 +528,17 @@ class GatewayRouterImpl {
 
       await awaitRateLimit("API", tabId, actingAccountId);
 
-      const { uiView, userInfo, viewInfo } = await getUiViewAndUserInfo(
+      const { uiView, userInfo, viewInfo, owner, recheck } = await getUiViewAndUserInfo(
           grainId, { token: { _id: hashedToken, grainId } }, actingAccountId || null, null, null, observer);
 
       // Bound the view before newSession so both the context sent into the grain and
       // the session returned from it cross the same revocable supervisor membrane.
-      const persistent = uiView.castAs(SystemPersistent);
-      const wrapped = persistent.addRequirements([{ tokenValid: hashedToken }], observer).cap;
-      const view = wrapped.castAs(UiView);
-      wrapped.close();
-      persistent.close();
-      uiView.close();
+      const view = boundUiView(uiView, [{ tokenValid: hashedToken }], observer);
       return { launch: { authorized: {
-        view, userInfo, viewInfo, context: makeHackSessionContext(grainId, null, actingAccountId || null, tabId),
+        view, userInfo, viewInfo, context: makeHackSessionContext(grainId, null, actingAccountId || null, tabId, {
+          owner, observer, recheck,
+          webkeySelector: mailWebkeySelector(token), deadline,
+        }),
         tabId: Buffer.from(tabId, "hex"),
       } } };
     }).catch(err => {
@@ -543,7 +558,7 @@ class GatewayRouterImpl {
         const token = await readWebkey(hash);
         const actingAccountId = token.forSharing ? null : token.accountId;
         const { launch } = await this.prepareApiSession(hash, token.grainId,
-            actingAccountId, token.expires?.getTime() || 0, observer);
+            actingAccountId, token.expires?.getTime() || 0, observer, token);
         if (launch.denied) return { denialStatus: launch.denied };
         view = launch.authorized.view;
         const serializedParams = Capnp.serialize(ApiSession.Params, params);

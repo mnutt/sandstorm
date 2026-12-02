@@ -381,7 +381,7 @@ SandstormDb.prototype.getAccountIntrinsicNamesAsync = async function (account, u
 SandstormDb.getVerifiedEmailsForCredential = function (credential, ldapEmailField) {
   const services = credential.services;
   if (services.google && services.google.email &&
-      services.google.verified_email) { // jscs:ignore requireCamelCaseOrUpperCaseIdentifiers
+      services.google.verified_email === true) { // jscs:ignore requireCamelCaseOrUpperCaseIdentifiers
     return [{ email: services.google.email, primary: true }];
   } else if (services.oidc && services.oidc.email && services.oidc.email_verified === true) {
     return [{ email: services.oidc.email, primary: true }];
@@ -389,7 +389,7 @@ SandstormDb.getVerifiedEmailsForCredential = function (credential, ldapEmailFiel
     return [{ email: services.email.email, primary: true }];
   } else if (services.github && services.github.emails) {
     return services.github.emails
-      .filter((email) => email.verified)
+      .filter((email) => email.verified === true)
       .map((email) => pick(email, "email", "primary"));
   } else if (services.ldap) {
     // TODO(cleanup): don't create a new SandstormDb here, make this non-static

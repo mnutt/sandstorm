@@ -803,6 +803,7 @@ describe("permissions", function() {
       const result = await prove(invalidate);
       try {
         chai.assert.deepEqual(result.permissions, [true, true, true]);
+        chai.assert.equal(await result.recheck(), Infinity);
         if (change === "role") {
           await globalDb.collections.grains.updateAsync(source.id,
               { $set: { "cachedViewInfo.roles.1.permissions": [false, false, false] } });
@@ -811,6 +812,9 @@ describe("permissions", function() {
           chai.assert.isFalse(await globalDb.isAdminById(admin.id));
         }
         await revoked;
+        let rejected;
+        try { await result.recheck(); } catch (error) { rejected = error; }
+        chai.assert.equal(rejected?.error, 403);
         chai.assert.isNull((await prove()).permissions);
       } finally {
         result.observeHandle.stop();

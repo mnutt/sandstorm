@@ -77,6 +77,7 @@ test("Meteor API admission and discovery", async t => {
 
   let guestObserver, stopped, released, failure, uiToken, denyFinalProof;
   const calls = [];
+  let lastMailContext;
   const raw = { castAs() { return view; }, close() {} };
   const view = { close() {}, castAs() { return this; }, getViewInfo: async () => ({}),
     addRequirements(_requirements, observer) {
@@ -102,7 +103,7 @@ test("Meteor API admission and discovery", async t => {
         return { stop() { stopped = true; } };
       },
     }) },
-    grains: { findOneAsync: async () => ({ packageId: "p" }), updateAsync: async () => {} },
+    grains: { findOneAsync: async () => ({ packageId: "p", userId: "owner" }), updateAsync: async () => {} },
     packages: { findOneAsync: async () => ({ status: "ready" }) },
   } };
   const Capnp = { serialize: () => Buffer.alloc(0), importSystem: () => ({
@@ -116,19 +117,25 @@ test("Meteor API admission and discovery", async t => {
   } }, "meteor/check": { Match: { Where() {} }, check() {} }, "meteor/random": { Random: {} },
   "/imports/server/async-helpers": { inMeteor: fn => Promise.resolve().then(fn) },
   "/imports/sandstorm-identicons/helpers": { iconSrcForPackage() {} },
-  "/imports/shared/collection-utils": { omit: row => row }, "/imports/server/capnp": { default: Capnp },
-  "/imports/sandstorm-db/db": { SandstormDb: { periodicCleanup() {} } },
+  "/imports/shared/collection-utils": { omit: row => row, findWhere() {},
+    pick: (row, ...keys) => Object.fromEntries(keys.map(key => [key, row[key]])) }, "/imports/server/capnp": { default: Capnp },
+  "meteor/accounts-base": { Accounts: {} }, "/imports/sandstorm-identicons/identicon": { default: class {} },
+  "/imports/sandstorm-db/db": { SandstormDb: class { static periodicCleanup() {} } },
   "/imports/db-deprecated": { globalDb }, "/imports/sandstorm-permissions/permissions": {
     atDeadline() {}, SandstormPermissions: { prepareGrainOpen: async () => ({}),
       grainPermissionsAsync: async (_db, _vertex, _info, _observe, _admission, session) =>
-          ({ permissions: session && denyFinalProof ? null : [true] }) },
+          ({ permissions: session && denyFinalProof ? null : [true], recheck: async tx => { assert.ok(tx.inTransaction()); return Infinity; } }) },
   }, "/imports/server/web-session": { responseCodes: { 403: true } },
-  "/imports/server/hack-session": { makeHackSessionContext() {} } };
+  "/imports/server/hack-session": { makeHackSessionContext(grainId, sessionId, accountId, tabId, mailOrigin) {
+    lastMailContext = { grainId, sessionId, accountId, mailOrigin };
+    return lastMailContext;
+  } } };
   globalThis.gatewayTestModules = stubs;
   globalThis.globalBackend = { useGrain: async (_id, use) => use({ getMainView: () => ({ view }) }),
     updateLastActive: async () => {} };
   const hooks = registerHooks({
     resolve(specifier, context, next) {
+      if (specifier === "./db" && context.parentURL.endsWith("/sandstorm-db/profile.js")) specifier = "/imports/sandstorm-db/db";
       return stubs[specifier] ? { url: "fixture:" + specifier, shortCircuit: true } : next(specifier, context);
     },
     load(url, context, next) {
@@ -181,6 +188,48 @@ test("Meteor API admission and discovery", async t => {
     assert.equal((await tokens.findOne({ _id: uiToken })).expiresIfUnused, undefined);
     guestObserver.changed({ value: { disallowGuests: true } });
     await Promise.resolve();
+  });
+  await t.test("outgoing mail binds quota to the current sender, grain and original web session", async () => {
+    const { admitGrainMail } = await import("../shell/imports/server/grain-mail.js");
+    const users = db.collection("users"), sessions = db.collection("sessions");
+    const grains = db.collection("grains");
+    const { chargeMailAllowance } = await import("../shell/imports/sandstorm-db/mail-allowance.mjs");
+    const adapter = { collections: { ...globalDb.collections,
+      users: { rawCollection: () => users }, grains: { rawCollection: () => grains },
+      sessions: { rawCollection: () => sessions } },
+      incrementDailySentMailCount: (owner, session, until) => chargeMailAllowance(users, owner, session, until) };
+    Meteor.isServer = true;
+    globalThis.Npm = { require };
+    process.env.ROOT_URL ||= "http://fixture.invalid";
+    await import("../shell/imports/sandstorm-db/profile.js");
+    await users.insertMany([{ _id: "owner", loginCredentials: [{id:"credential"}], nonloginCredentials: [] },
+      { _id: "credential", unverifiedEmail: "owner@example.test" }]);
+    await grains.insertOne({ _id: "g", userId: "owner", publicId: "box" });
+    await sessions.insertOne({ _id: "ui", hashedToken: uiToken, grainId: "g" });
+    assert.ok((await router.openUiSession("ui", {})).session);
+    const original = lastMailContext;
+    const charge = (sender, context = original) => admitGrainMail(adapter, context, "box", sender);
+    await assert.rejects(charge("owner@example.test"), { error: 403 });
+    await users.updateOne({ _id: "credential" }, { $set: {
+      services: { google: { email: "owner@example.test", verified_email: "false" } } } });
+    await assert.rejects(charge("owner@example.test"), { error: 403 });
+    await users.updateOne({ _id: "credential" }, { $set: { services: { email: { email: "owner@example.test" } } } });
+    await charge("owner@example.test");
+    await tokens.updateOne({ _id: uiToken }, { $set: { forSharing: true } });
+    await assert.rejects(charge(undefined), { error: 403 });
+    await tokens.updateOne({ _id: uiToken }, { $unset: { forSharing: 1 } });
+    await users.updateOne({ _id: "credential" }, { $unset: { "services.email": 1 } });
+    await assert.rejects(charge("owner@example.test"), { error: 403 });
+    const expired = { ...original, mailOrigin: { ...original.mailOrigin, recheck: async () => Date.now() - 1 } };
+    await assert.rejects(charge(undefined, expired));
+    // A valid mailbox authority remains independent of a closed web session.
+    await sessions.deleteOne({ _id: "ui" });
+    await assert.rejects(charge(undefined), { error: 403 });
+    const mailbox = { grainId: "g", mailOrigin: { mailbox: { owner: "owner", publicId: "box" } } };
+    await charge(undefined, mailbox);
+    await grains.updateOne({ _id: "g" }, { $set: { trashed: true } });
+    await assert.rejects(charge(undefined, mailbox), { error: 403 });
+    assert.equal((await users.findOne({ _id: "owner" })).dailySentMailCount, 2);
   });
   await t.test("keepalive requires a scalar string grainId", async () => {
     for (const [key, grainId, valid] of [["scalar", "g", true], ["array", ["g"], false], ["null", null, false]]) {
