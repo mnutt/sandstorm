@@ -1628,6 +1628,7 @@ async function verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admis
 
   let resultPermissions;
   let observeHandle;
+  let recheck;
   let onInvalidatedActive = false;
 
   const startTime = new Date();
@@ -1721,6 +1722,9 @@ async function verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admis
 
     if (invalidated || context.proofExpired(needed)) resultPermissions = null;
     if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
+      if (onInvalidated && !requirements) {
+        recheck = permissionRecheck(db, grainId, vertexId, needed, resultPermissions);
+      }
       break;
     }
   }
@@ -1729,8 +1733,30 @@ async function verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admis
   const result = {};
   result.permissions = (resultPermissions && resultPermissions.array) || null;
   result.observeHandle = observeHandle || new CompoundObserveHandle();
+  result.recheck = recheck;
   measureElapsedTime();
   return result;
+}
+
+// A reverse capability keeps only the IDs supporting its original session.
+// Re-prove those grants inside the transaction that admits its effect.
+function permissionRecheck(db, grainId, vertexId, needed, expected) {
+  return async session => {
+    const context = new Context();
+    await loadProofSnapshot(db, needed, context, session);
+    const mask = await context.tryToProveAsync(grainId, vertexId, expected, undefined);
+    if (!mask || !expected.isSubsetOf(mask)) throw new Meteor.Error(403, "Session permissions changed.");
+    let deadline = Infinity;
+    for (const id of needed.tokenIds) {
+      const token = context.tokensById[id];
+      if (token) deadline = Math.min(deadline, tokenDeadline(token));
+    }
+    for (const id of needed.validityIds) {
+      const token = context.validityTokens.get(id);
+      if (token) deadline = Math.min(deadline, tokenDeadline(token));
+    }
+    return deadline;
+  };
 }
 
 SandstormPermissions.downstreamTokens = async function (db, root) {

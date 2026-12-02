@@ -274,8 +274,9 @@ Meteor.methods({
 });
 
 class HackSessionContextImpl extends SessionContextImpl {
-  constructor(grainId, sessionId, accountId, tabId) {
+  constructor(grainId, sessionId, accountId, tabId, mailOrigin) {
     super(grainId, sessionId, accountId, tabId);
+    this.mailOrigin = mailOrigin;
   }
 
   async _getPublicId() {
@@ -394,9 +395,9 @@ class HackSessionContextImpl extends SessionContextImpl {
   }
 }
 
-export const makeHackSessionContext = (grainId, sessionId, accountId, tabId) => {
+export const makeHackSessionContext = (grainId, sessionId, accountId, tabId, mailOrigin) => {
   // TODO(security): Ensure that the session context is revoked if the session is revoked.
-  return new Capnp.Capability(new HackSessionContextImpl(grainId, sessionId, accountId, tabId),
+  return new Capnp.Capability(new HackSessionContextImpl(grainId, sessionId, accountId, tabId, mailOrigin),
                               HackSessionContext);
 };
 

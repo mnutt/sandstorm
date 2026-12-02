@@ -16,6 +16,7 @@
 
 // This file defines the database schema.
 
+import { chargeMailAllowance } from "./mail-allowance.mjs";
 import { deleteClaimedAccount, deleteOrphanCredential } from "./credential-cleanup";
 import { Meteor } from "meteor/meteor";
 import { Mongo, MongoInternals } from "meteor/mongo";
@@ -1843,34 +1844,9 @@ Object.assign(SandstormDb.prototype, {
     return result;
   },
 
-  async incrementDailySentMailCount(accountId) {
+  async incrementDailySentMailCount(accountId, session, deadline) {
     check(accountId, String);
-
-    const limit = 50;
-    // Use Mongo's clock for both admission and rollover. Concurrent senders compete
-    // for the last slot on the same account document, including across midnight.
-    const today = { $dateTrunc: { date: "$$NOW", unit: "day" } };
-    const previousDay = { $lt: [{ $ifNull: ["$dailySentMailDay", today] }, today] };
-    const count = { $ifNull: ["$dailySentMailCount", 0] };
-    const used = { $cond: [previousDay, 0, count] };
-    const updated = await Meteor.users.rawCollection().updateOne({
-      _id: accountId,
-      $expr: { $lt: [used, limit] },
-    }, [{ $set: {
-      dailySentMailDay: { $max: ["$dailySentMailDay", today] },
-      dailySentMailCount: { $add: [used, 1] },
-    } }]);
-
-    if (updated.matchedCount === 0) {
-      if (!await Meteor.users.findOneAsync({ _id: accountId })) {
-        throw new Error("Couldn't update daily sent mail count.");
-      }
-
-      throw new Error(
-          "Sorry, you've reached your e-mail sending limit for today. Currently, Sandstorm " +
-          "limits each user to " + limit + " e-mails per day for spam control reasons. " +
-          "Please feel free to contact us if this is a problem.");
-    }
+    return chargeMailAllowance(Meteor.users.rawCollection(), accountId, session, deadline);
   },
 
   async getLdapUrl() {
