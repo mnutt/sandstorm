@@ -297,8 +297,8 @@ impl Repository {
         while let Some(row) = rows.next(&mut snapshot).await {
             let row = row.map_err(storage_error("schema.discovery"))?;
             let id = row.get("_id").ok_or_else(super::unavailable)?;
-            let selector =
-                doc! {"_id":id.clone(),"hash2":{"$eq":row.get("hash2").cloned().unwrap_or(Bson::Null)}};
+            let hash2 = row.get("hash2").cloned().unwrap_or(Bson::Null);
+            let selector = doc! {"_id":id.clone(),"hash2":{"$eq":hash2}};
             unmatched
                 .entry(row.get_str("hash2").unwrap_or_default().to_owned())
                 .or_insert_with(Vec::new)
