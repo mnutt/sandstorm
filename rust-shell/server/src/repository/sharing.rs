@@ -238,7 +238,19 @@ impl Repository {
         lease: &str,
         account: &str,
     ) -> Result<Document, Error> {
-        let (grain, _) = Box::pin(self.sharing_context(tx, login, lease, account, doc! {})).await?;
+        let (grain, _) = Box::pin(self.lock_sharing_context(tx, login, lease, account, doc! {})).await?;
+        Ok(grain)
+    }
+
+    pub(super) async fn lock_sharing_context(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        login: &str,
+        lease: &str,
+        account: &str,
+        fields: Document,
+    ) -> Result<(Document, Document), Error> {
+        let (grain, session) = Box::pin(self.sharing_context(tx, login, lease, account, fields)).await?;
         let id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
         // Conflicting lease closure, grain transfer, and native sharing writes must serialize.
         for (collection, key) in [("sessions", lease), ("grains", id)] {
@@ -249,7 +261,7 @@ impl Repository {
                 .await
                 .map_err(storage_error("sharing.lock"))?;
         }
-        Ok(grain)
+        Ok((grain, session))
     }
 
     pub async fn update_share(
