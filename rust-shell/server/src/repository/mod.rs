@@ -39,8 +39,8 @@ mod standalone;
 pub(crate) use shared_links::SharedMount;
 pub use shared_links::SharedRenewal;
 mod sharing;
-pub(crate) use grain_sessions::SessionProof;
 pub use grain_sessions::{AppLaunch, GrainStart};
+pub(crate) use grain_sessions::{BearerAdmission, SessionProof};
 pub use sharing::GrantChange;
 mod grain_titles;
 

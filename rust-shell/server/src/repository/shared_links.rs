@@ -77,6 +77,28 @@ fn is_token_vertex(token: &Document) -> bool {
     }
 }
 
+// Collect only the presented chain. A permissionsHeld or tokenValid dependency
+// may constrain the proof without itself being redeemed.
+tokio::task_local! {
+    static FIRST_USES: (String, std::cell::RefCell<HashSet<String>>);
+}
+
+pub(super) async fn gateway_first_uses<T>(
+    principal: &Principal,
+    proof: impl std::future::Future<Output = Result<T, Error>>,
+) -> Result<(T, Vec<String>), Error> {
+    let Principal::Token(hash) = principal else {
+        return Ok((proof.await?, Vec::new()));
+    };
+    FIRST_USES
+        .scope((hash.clone(), Default::default()), async {
+            let result = proof.await?;
+            let ids = FIRST_USES.with(|(_, ids)| ids.take().into_iter().collect());
+            Ok((result, ids))
+        })
+        .await
+}
+
 fn check_token_expiration(token: &Document) -> Result<(), Error> {
     let now = DateTime::now();
     for field in ["expires", "expiresIfUnused"] {
@@ -399,6 +421,13 @@ impl Repository {
             .map_err(|_| Error::SharedLinkUnavailable)?
             .to_owned();
         loop {
+            if token.get_datetime("expiresIfUnused").is_ok() {
+                let _ = FIRST_USES.try_with(|(presented, ids)| {
+                    if presented == hash {
+                        ids.borrow_mut().insert(id.clone());
+                    }
+                });
+            }
             if !seen.insert(id) || token.get_str("grainId").ok() != Some(grain_id.as_str()) {
                 return Err(Error::SharedLinkUnavailable);
             }

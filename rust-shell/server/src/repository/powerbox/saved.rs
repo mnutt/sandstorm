@@ -92,7 +92,7 @@ impl Repository {
             return Err(Error::Forbidden);
         }
         first.retain(|id| Some(id.as_str()) != leaf.get_str("_id").ok());
-        self.consume_powerbox_first_uses(tx, first).await?;
+        self.consume_first_uses(tx, first).await?;
         Ok(account)
     }
 
@@ -473,7 +473,7 @@ impl Repository {
                     return Err(Error::GrainUnavailable);
                 }
             };
-            self.consume_powerbox_first_uses(&mut tx, first).await?;
+            self.consume_first_uses(&mut tx, first).await?;
             writes::commit_once_more_if_unknown(&mut tx).await?;
             Ok(driver)
         })

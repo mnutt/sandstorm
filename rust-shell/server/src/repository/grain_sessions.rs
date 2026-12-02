@@ -420,13 +420,34 @@ pub struct GrainStart {
     pub mount_proc: bool,
     pub command: Command,
 }
+pub(crate) struct BearerAdmission {
+    watch: std::sync::Weak<super::NetworkWatch>,
+    saw_first_use: bool,
+    until: i64,
+    changes: tokio::sync::watch::Receiver<super::Observation>,
+    epoch: u64,
+}
+
 pub(crate) struct SessionProof {
+    saw_first_use: bool,
     pub info: Document,
     pub mask: Vec<bool>,
     until: i64,
     watch: std::sync::Arc<super::NetworkWatch>,
     changes: tokio::sync::watch::Receiver<super::Observation>,
     epoch: u64,
+}
+
+impl SessionProof {
+    pub(crate) fn bearer_admission(&self) -> BearerAdmission {
+        BearerAdmission {
+            watch: std::sync::Arc::downgrade(&self.watch),
+            saw_first_use: self.saw_first_use,
+            until: self.until,
+            changes: self.changes.clone(),
+            epoch: self.epoch,
+        }
+    }
 }
 
 pub struct AppLaunch {
@@ -778,17 +799,6 @@ impl Repository {
         if base != origin {
             return Err(Error::GrainUnavailable);
         }
-        if let Principal::Token(hash) = &principal {
-            // Inspecting or renewing a link must not consume its first-use deadline.
-            self.db
-                .collection::<Document>("apiTokens")
-                .update_one(
-                    doc! {"_id":hash,"expiresIfUnused":{"$gt":DateTime::now()}},
-                    doc! {"$set":{"expiresIfUnused":mongodb::bson::Bson::Null}},
-                )
-                .await
-                .map_err(storage_error("gateway.use_webkey"))?;
-        }
         let start = self.grain_start(&mut tx, &grain).await?;
         let request = row
             .get("powerboxRequest")
@@ -811,6 +821,85 @@ impl Repository {
             expires,
         })
     }
+    /// The backend has returned a session. Commit first use before exposing it to
+    /// the gateway. The ongoing session proof remains responsible for revocation.
+    pub(crate) async fn admit_gateway_bearer(
+        &self,
+        id: &str,
+        launch: &AppLaunch,
+        info: &Document,
+        mask: &[bool],
+        proof: &BearerAdmission,
+    ) -> Result<(), Error> {
+        let Principal::Token(_) = &launch.principal else {
+            return Ok(());
+        };
+        let mut changes = proof.changes.clone();
+        let current = *changes.borrow();
+        if !current.ready || current.epoch != proof.epoch {
+            return Err(Error::GrainUnavailable);
+        }
+        if !changes.has_changed().map_err(|_| Error::GrainUnavailable)? {
+            if proof.until <= DateTime::now().timestamp_millis() {
+                return Err(Error::GrainUnavailable);
+            }
+            if !proof.saw_first_use {
+                return Ok(());
+            }
+        }
+        // As in stable_proof, discard a snapshot invalidated while it was being
+        // read. A hard revocation ends this backend session even after a regrant.
+        for _ in 0..4 {
+            let before = *changes.borrow_and_update();
+            if !before.ready || before.epoch != proof.epoch {
+                return Err(Error::GrainUnavailable);
+            }
+            let committed_watch = super::writes::retry_aborted(|| async {
+                let mut tx = self
+                    .db
+                    .client()
+                    .start_session()
+                    .await
+                    .map_err(storage_error("gateway.admit"))?;
+                tx.start_transaction()
+                    .read_concern(mongodb::options::ReadConcern::snapshot())
+                    .await
+                    .map_err(storage_error("gateway.admit"))?;
+                let ((current, until, _), unused) = super::shared_links::gateway_first_uses(
+                    &launch.principal,
+                    Box::pin(self.gateway_permissions_in(&mut tx, id, launch, info, mask.len())),
+                )
+                .await?;
+                if current != mask {
+                    return Err(Error::GrainUnavailable);
+                }
+                self.consume_first_uses(&mut tx, unused).await?;
+                if changes.borrow().epoch != proof.epoch
+                    || until <= DateTime::now().timestamp_millis()
+                {
+                    return Err(Error::GrainUnavailable);
+                }
+                if changes.has_changed().map_err(|_| Error::GrainUnavailable)? {
+                    tx.abort_transaction()
+                        .await
+                        .map_err(storage_error("gateway.admit"))?;
+                    return Ok(None);
+                }
+                let watch = proof.watch.upgrade().ok_or(Error::GrainUnavailable)?;
+                super::writes::commit_once_more_if_unknown(&mut tx).await?;
+                Ok(Some(watch))
+            })
+            .await?;
+            if let Some(watch) = committed_watch {
+                // Let the bound observer replace its pre-admission deadline
+                // immediately, without waiting for Mongo change-stream delivery.
+                watch.changes.send_modify(|_| {});
+                return Ok(());
+            }
+        }
+        Err(Error::Unavailable)
+    }
+
     pub async fn gateway_permissions(
         &self,
         id: &str,
@@ -895,15 +984,19 @@ impl Repository {
         let watch = self.network_watch(Some(id));
         let mut changes = watch.changes.subscribe();
         let epoch = changes.borrow().epoch;
-        let (mask, until) = watch
+        let ((mask, until), first_uses) = watch
             .stable_proof(&mut changes, || {
-                Box::pin(self.gateway_permissions(id, launch, &info, width))
+                super::shared_links::gateway_first_uses(
+                    &launch.principal,
+                    Box::pin(self.gateway_permissions(id, launch, &info, width)),
+                )
             })
             .await?;
         if changes.borrow().epoch != epoch {
             return Err(Error::GrainUnavailable);
         }
         Ok(SessionProof {
+            saw_first_use: !first_uses.is_empty(),
             info,
             mask,
             until,
