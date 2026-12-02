@@ -4167,8 +4167,8 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       const message = {from:'sender@example.test',to:publicId+'@local.sandstorm.io',subject:'Incoming mail',
         text:'.First line',attachments:[{filename:'example.bin',content:Buffer.from('attachment contents')}]};
       try {
-        await incoming.sendMail(message);
-        await incoming.sendMail({...message,envelope:{from:'',to:message.to}});
+        await incoming.sendMail({...message, messageId:'<ordinary@example.test>'});
+        await incoming.sendMail({...message, messageId:'<bounce@example.test>', envelope:{from:'',to:message.to}});
         await assert.rejects(incoming.sendMail({...message,to:'absent@local.sandstorm.io'}),e=>e.responseCode===451);
         const chunk = Buffer.alloc(64*1024, 0x61);
         const oversized = Readable.from((async function* () {
@@ -4179,6 +4179,15 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         await assert.rejects(incoming.sendMail({envelope:{from:message.from,to:message.to},raw:oversized}),
           e=>e.responseCode===552);
       } finally {incoming.close();}
+      // SMTP can acknowledge durable receipt before the app has accepted delivery.
+      const delivered = join(directory, 'var/sandstorm/grains', grainId, 'sandbox/delivered-mail');
+      await expect.poll(async () => {
+        const ids = (await readFile(delivered, 'utf8').catch(e => {
+          if (e.code === 'ENOENT') return '';
+          throw e;
+        })).split('\n');
+        return ids.includes('<ordinary@example.test>') && ids.includes('<bounce@example.test>');
+      }, {timeout:30000}).toBe(true);
       console.log('Verified STARTTLS, MIME delivery to a grain, and rejection of unknown mailboxes');
       const standalone = 'https://standalone.test:9443';
       const secret = randomBytes(32).toString('hex');
