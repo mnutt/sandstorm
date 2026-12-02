@@ -4193,24 +4193,23 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:${JSON.stringify(owner)},hashedToken:${JSON.stringify(hash)}})`),1);
       // Use the same browser cookie jar for two outstanding consent pages.
       const begin = async path => {
-        const start = await visitor.request.get(standalone + '/_sandstorm/viewer/login', {
-          params:{path}, maxRedirects:0,
-        });
-        assert.equal(start.status(),303);
-        const approval = new URL(start.headers().location);
-        assert.equal(approval.origin,mainOrigin);
-        const response = await visitor.request.post(approval.href, {
-          headers:{Origin:mainOrigin}, form:{id:approval.searchParams.get('id')}, maxRedirects:0,
-        });
-        assert.equal(response.status(),303);
-        return response.headers().location;
+        const tab = await visitor.newPage();
+        await tab.goto(standalone+'/_sandstorm/viewer/login?path='+encodeURIComponent(path));
+        await expect(tab.getByRole('heading',{name:'Share your Sandstorm identity?'})).toBeVisible();
+        assert.equal(new URL(tab.url()).origin,mainOrigin);
+        return tab;
       };
       const earlier = await begin('/first');
       const later = await begin('/second');
-      for (const [url,path] of [[later,'/second'],[earlier,'/first']]) {
-        const completed = await visitor.request.get(url,{maxRedirects:0});
-        assert.equal(completed.status(),303);
-        assert.equal(completed.headers().location,standalone+path);
+      for (const [tab,path] of [[later,'/second'],[earlier,'/first']]) {
+        // Observe the redirect without opening an additional grain session on arrival.
+        await tab.route(standalone+path, route => route.fulfill({contentType:'text/html',body:'Returned'}));
+        const completed = tab.waitForResponse(r => r.url().startsWith(standalone+'/_sandstorm/viewer/complete?'));
+        await tab.getByRole('button',{name:'Continue to grain'}).click();
+        const exchange = await completed;
+        assert.equal(exchange.status(),303);
+        assert.equal(await exchange.headerValue('location'),standalone+path);
+        await tab.close();
       }
       assert.equal(await mongoValue(directory,`db.sessions.countDocuments({parentOrigin:${JSON.stringify(standalone)},userId:${JSON.stringify(owner)}})`),0);
       await page.reload();
