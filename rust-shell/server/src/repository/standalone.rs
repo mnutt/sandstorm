@@ -4,7 +4,7 @@ use super::{denied, hash, login::secret, storage_error, token_hash, Error, Repos
 use mongodb::bson::{doc, DateTime, Document};
 use serde::Deserialize;
 
-use crate::standalone::COOKIE_AGE;
+use super::LOGIN_LIFETIME_SECONDS;
 
 const ATTEMPTS: &str = "rustShellStandaloneLogins";
 
@@ -111,7 +111,7 @@ impl Repository {
     ) -> Result<(), Error> {
         self.db.collection::<Document>(ATTEMPTS).update_one(
             doc! {"_id":browser_slot(browser)},
-            doc! {"$setOnInsert":{"origin":origin},"$max":{"expires":DateTime::from_millis(DateTime::now().timestamp_millis() + i64::from(COOKIE_AGE) * 1000)}}
+            doc! {"$setOnInsert":{"origin":origin},"$max":{"expires":DateTime::from_millis(DateTime::now().timestamp_millis() + i64::from(LOGIN_LIFETIME_SECONDS) * 1000)}}
         ).upsert(true).await.map_err(storage_error("standalone.browser"))?;
         Ok(())
     }
@@ -372,7 +372,8 @@ mod tests {
         repo.db.collection::<Document>("users").insert_one(doc! {
             "_id":"visitor","loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"source","when":now}]}}
         }).await.unwrap();
-        links.insert_one(doc! {"_id":&primary,"accountId":"visitor","loginHash":"source","expires":now.timestamp_millis()+3_600_000}).await.unwrap();
+        let primary_deadline = now.timestamp_millis() + 2 * 86_400_000;
+        links.insert_one(doc! {"_id":&primary,"accountId":"visitor","loginHash":"source","expires":primary_deadline}).await.unwrap();
 
         let prepare = async |browser: &str, path: &str| {
             let nonce = repo
@@ -404,6 +405,17 @@ mod tests {
             Some((browser.to_owned(), primary.clone()))
         );
         let old = open(browser, "/first").await;
+        let active = repo
+            .db
+            .collection::<Document>(ATTEMPTS)
+            .find_one(doc! {"cookie":hash(&old)})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            active.get_datetime("expires").unwrap().timestamp_millis(),
+            primary_deadline
+        );
         assert!(repo
             .standalone_login_key(origin, browser, webkey)
             .await

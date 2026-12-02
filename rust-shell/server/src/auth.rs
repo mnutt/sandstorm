@@ -1,3 +1,4 @@
+use crate::repository::LOGIN_LIFETIME_SECONDS;
 use crate::{bridge::Bridge, session::Session, AppState};
 use axum::{
     extract::{Form, State},
@@ -234,7 +235,7 @@ pub async fn native_login(
         Ok(value) => {
             if let Some(token) = value["token"].as_str().filter(|value| valid(value)) {
                 let mut response = Json(json!({"signedIn":true})).into_response();
-                set_cookie(&mut response, SESSION, token, 12 * 60 * 60);
+                set_cookie(&mut response, SESSION, token, LOGIN_LIFETIME_SECONDS);
                 set_cookie(&mut response, FLOW, "", 0);
                 response
             } else {
@@ -752,7 +753,7 @@ pub async fn login(
         }
     }
     let mut response = Redirect::to(&destination).into_response();
-    set_cookie(&mut response, SESSION, &token, 12 * 60 * 60);
+    set_cookie(&mut response, SESSION, &token, LOGIN_LIFETIME_SECONDS);
     set_cookie(&mut response, HANDOFF, "", 0);
     response
 }

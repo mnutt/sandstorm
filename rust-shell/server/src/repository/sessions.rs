@@ -3,7 +3,9 @@ use super::presentation::{at, clipped, millis, string};
 use super::*;
 use mongodb::ClientSession;
 
-const RESUME_LIFETIME_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+// Meteor accounts-base dates resume-token expiry from the original sign-in.
+pub(crate) const LOGIN_LIFETIME_SECONDS: u32 = 90 * 24 * 60 * 60;
+pub(super) const RESUME_LIFETIME_MS: i64 = LOGIN_LIFETIME_SECONDS as i64 * 1000;
 
 pub(super) struct Account {
     pub account_id: String,
@@ -70,7 +72,7 @@ impl Repository {
             })
             .ok_or_else(denied)?;
         // Sandstorm does not override Meteor's 90-day login lifetime. The linked
-        // session's own (shorter) expiry remains authoritative too.
+        // session can expire earlier, for example when limited by its provider.
         let issued = millis(at(login, "when")).ok_or_else(denied)?;
         let login_expires = issued.saturating_add(RESUME_LIFETIME_MS);
         let expires = expires
@@ -131,7 +133,7 @@ impl Repository {
             doc! {"_id":account,"suspended":{"$exists":false},"loginCredentials":{"$exists":true},"services.resume.loginTokens.hashedToken":login},
             doc! {"$inc":{"rustShellWriteRevision":1}}).session(&mut tx).await
             .map_err(storage_error("handoff.authorize"))?.ok_or_else(denied)?;
-        let mut linked = doc! {"_id":hash(&token),"accountId":account,"loginHash":login,"expires":DateTime::now().timestamp_millis() + 12*60*60*1000};
+        let mut linked = doc! {"_id":hash(&token),"accountId":account,"loginHash":login,"expires":DateTime::now().timestamp_millis() + RESUME_LIFETIME_MS};
         let expiry = self.account_from_documents(&linked, user)?.expires;
         linked.insert("expires", expiry);
         linked.insert("expiresAt", DateTime::from_millis(expiry));

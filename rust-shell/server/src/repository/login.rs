@@ -299,7 +299,7 @@ impl Repository {
                 "This account has been suspended. Contact the server administrator.",
             ));
         }
-        let expires = (now.timestamp_millis() + 12 * 60 * 60 * 1000)
+        let expires = (now.timestamp_millis() + super::sessions::RESUME_LIFETIME_MS)
             .min(provider_deadline)
             .min(millis(at(&account, "expires")).unwrap_or(i64::MAX));
         if expires <= now.timestamp_millis() {

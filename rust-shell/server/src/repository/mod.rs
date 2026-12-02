@@ -111,6 +111,7 @@ mod saml_metadata;
 mod saml_slo;
 mod schema;
 mod sessions;
+pub(crate) use sessions::LOGIN_LIFETIME_SECONDS;
 pub(crate) mod setup;
 mod snapshot;
 pub(crate) use snapshot::{ProjectionWatch, RootWatch};

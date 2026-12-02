@@ -1744,6 +1744,7 @@ async function runWorkflow(name) {
     await page.getByRole('heading', { name: /Alice notification/ }).waitFor();
     await expect.poll(() => liveGrains.size).toBe(1);
     const cookie = (await context.cookies()).find((cookie) => cookie.name === '__Host-sandstorm-rust-session');
+    assert.ok(Math.abs(cookie.expires - Date.now() / 1000 - 90 * 86400) < 300, 'login cookie lasts 90 days');
     assert.equal(cookie.httpOnly, true); assert.equal(cookie.secure, true); assert.equal(cookie.sameSite, 'Lax');
     assert.equal(await page.evaluate(() => document.cookie.includes('__Host-sandstorm-rust-session')), false);
     await page.evaluate(() => sessionStorage.setItem('rustOfferTemplate:orphaned-before-reload', 'stale credential'));

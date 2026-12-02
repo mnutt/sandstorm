@@ -67,7 +67,7 @@ export function createRustShellBridge({ authorize, nativeAuth, confirmOAuth, log
         }
         const token = secret();
         const linked = { accountId: record.accountId, loginHash: record.loginHash,
-          expires: Math.min(account.expires, now() + 12 * 60 * 60 * 1000) };
+          expires: account.expires };
         await sessions.put(hash(token), linked);
         return { token, account: { name: account.name, pictureUrl: account.pictureUrl || "", key: hash(record.accountId) }, expires: linked.expires };
       }
