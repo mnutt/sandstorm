@@ -4570,6 +4570,11 @@ async fn exercise_restores(
         )
         .await
         .unwrap();
+    // A known abort after extraction can retry the Mongo publication in place.
+    repo.db.client().database("admin").run_command(doc! {
+        "configureFailPoint":"failCommand","mode":{"times":1},
+        "data":{"failCommands":["findAndModify"],"errorCode":112,"errorLabels":["TransientTransactionError"]}
+    }).await.unwrap();
     repo.publish_restore(&session.token, &plan, info)
         .await
         .unwrap();
@@ -4585,6 +4590,7 @@ async fn exercise_restores(
         .publish_restore(&session.token, &plan, info)
         .await
         .is_err());
+    repo.abandon_restore_claim(&plan).await.unwrap();
     assert!(repo.restore_cleanup_target(&id).await.unwrap().is_none());
     let abandoned = repo.prepare_restore(&session.token).await.unwrap();
     repo.advance_restore(
