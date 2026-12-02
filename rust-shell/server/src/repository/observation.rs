@@ -432,7 +432,7 @@ impl Repository {
                                         matches!(
                                             (collection, k.as_str()),
                                             (Some("grains"), "lastUsed" | "title")
-                                                | (Some("sessions"), "timestamp" | "hasLoaded")
+                                                | (Some("sessions"), "timestamp" | "hasLoaded" | "rustOpenAttempt" | "rustOpenFailed")
                                         ) || (collection == Some("sessions")
                                             && matches!(k.split('.').next(), Some("viewInfo" | "permissions")))
                                     })

@@ -9,6 +9,8 @@ use super::{
 };
 use mongodb::bson::{doc, DateTime, Document};
 #[cfg(test)]
+mod readiness_tests;
+#[cfg(test)]
 mod renewal_tests;
 mod view_info;
 use view_info::ViewGeneration;
@@ -349,7 +351,7 @@ impl Repository {
                 .db
                 .collection::<Document>("sessions")
                 .find_one(query.clone())
-                .projection(doc! {"denied":1,"hasLoaded":1,"rustShellLeaseExpires":1})
+                .projection(doc! {"denied":1,"hasLoaded":1,"rustOpenFailed":1,"rustShellLeaseExpires":1})
                 .await
                 .map_err(storage_error("grain_sessions.response"))?
                 .ok_or(Error::GrainUnavailable)?;
@@ -362,7 +364,10 @@ impl Repository {
             if health.borrow().epoch != before.epoch {
                 continue;
             }
-            if truth(row.get("hasLoaded")) || truth(row.get("denied")) {
+            if truth(row.get("rustOpenFailed")) || truth(row.get("denied")) {
+                return Err(Error::GrainUnavailable);
+            }
+            if truth(row.get("hasLoaded")) {
                 return Ok(());
             }
             tokio::select! {
@@ -1087,14 +1092,65 @@ impl Repository {
             }
         }
     }
-    pub async fn app_loaded(&self, id: &str) -> Result<(), Error> {
+    /// Validate the frame origin before replacing a prior attempt. This check
+    /// also covers failures in app_launch before it can return an AppLaunch.
+    pub(crate) async fn begin_browser_open(&self, id: &str, base: &str) -> Result<String, Error> {
+        if !["ro-", "rr-", "rs-"]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+        {
+            return Err(Error::GrainUnavailable);
+        }
+        let sessions = self.db.collection::<Document>("sessions");
+        // Build the same origin as app_launch from the stored host ID. Match
+        // it in the update so a rejected request cannot rearm the real frame.
+        let template = format!("{}://{}", self.main_url.scheme(), self.wildcard);
+        let selector = doc! {
+            "_id":id,"rustShellSession":true,"rustShellLeaseExpires":{"$gt":DateTime::now().timestamp_millis()},
+            "hostId":{"$type":"string"},
+            "$expr":{"$eq":[{"$literal":base},{"$replaceAll":{
+                "input":{"$literal":template},"find":"*","replacement":{"$concat":["ui-","$hostId"]}
+            }}]}
+        };
+        let attempt = secret()?;
+        let result = sessions
+            .update_one(
+                selector,
+                doc! {
+                    "$set":{"rustOpenAttempt":&attempt,"hasLoaded":false},
+                    "$unset":{"rustOpenFailed":""}
+                },
+            )
+            .await
+            .map_err(storage_error("grain_sessions.open_attempt"))?;
+        if result.matched_count == 0 {
+            return Err(Error::GrainUnavailable);
+        }
+        Ok(attempt)
+    }
+
+    pub(crate) async fn finish_browser_open(
+        &self,
+        id: &str,
+        attempt: &str,
+        loaded: bool,
+    ) -> Result<(), Error> {
+        let field = if loaded {
+            "hasLoaded"
+        } else {
+            "rustOpenFailed"
+        };
         self.db
             .collection::<Document>("sessions")
-            .update_one(doc! {"_id":id}, doc! {"$set":{"hasLoaded":true}})
+            .update_one(
+                doc! {"_id":id,"rustOpenAttempt":attempt},
+                doc! {"$set":{(field):true},"$unset":{"rustOpenAttempt":""}},
+            )
             .await
-            .map_err(storage_error("grain_sessions.loaded"))?;
+            .map_err(storage_error("grain_sessions.open_result"))?;
         Ok(())
     }
+
     pub fn session_view_info(view: capnp::dynamic_struct::Reader<'_>) -> capnp::Result<Document> {
         super::package_manifest::structure(view)
     }

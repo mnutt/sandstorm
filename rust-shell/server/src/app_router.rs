@@ -45,14 +45,23 @@ impl supervisor::Server for StaticPublisher {
     }
 }
 
-struct FirstResponse(Arc<Repository>, String);
+struct FirstResponse {
+    repo: Arc<Repository>,
+    id: String,
+    attempt: String,
+    opened: bool,
+}
 impl handle::Server for FirstResponse {}
 impl Drop for FirstResponse {
     fn drop(&mut self) {
-        let repo = self.0.clone();
-        let id = self.1.clone();
+        let repo = self.repo.clone();
+        let id = self.id.clone();
+        let attempt = self.attempt.clone();
+        let opened = self.opened;
         tokio::task::spawn_local(async move {
-            let _ = repo.app_loaded(&id).await;
+            if let Err(error) = repo.finish_browser_open(&id, &attempt, opened).await {
+                eprintln!("Rust shell browser readiness: {error}");
+            }
         });
     }
 }
@@ -330,9 +339,24 @@ impl Router {
         let p = params.get()?;
         let id = p.get_session_cookie()?.to_str()?.to_owned();
         let web = p.get_params()?;
+        let base = web.get_base_path()?.to_str()?;
+        let attempt = self
+            .repo
+            .begin_browser_open(&id, base)
+            .await
+            .map_err(public_error)?;
+        // Until the successful handoff below, returning early or dropping this
+        // RPC reports failure for this attempt. The gateway releases a handed
+        // off indicator on its first response.
+        let mut indicator = FirstResponse {
+            repo: self.repo.clone(),
+            id: id.clone(),
+            attempt,
+            opened: false,
+        };
         let (launch, opening) = self
             .repo
-            .observed_app_launch(&id, web.get_base_path()?.to_str()?)
+            .observed_app_launch(&id, base)
             .await
             .map_err(public_error)?;
         let mut prepared = self
@@ -390,7 +414,8 @@ impl Router {
                 .as_deref()
                 .ok_or_else(|| public_error("Missing browser session origin"))?,
         );
-        out.set_loading_indicator(capnp_rpc::new_client(FirstResponse(self.repo.clone(), id)));
+        indicator.opened = true;
+        out.set_loading_indicator(capnp_rpc::new_client(indicator));
         prepared.published = true;
         Ok(())
     }
