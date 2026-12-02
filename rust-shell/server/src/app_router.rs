@@ -109,9 +109,31 @@ impl Observer {
         self.handles.borrow_mut().clear();
         self.live.take();
     }
-    /// The supervisor holds this observer as long as it holds this claim's membrane.
-    pub fn for_claim() -> system_persistent::revocation_observer::Client {
-        capnp_rpc::new_client(Self::default())
+    pub(crate) fn for_claim(
+        revoked: impl std::future::Future<Output = ()> + 'static,
+    ) -> (
+        system_persistent::revocation_observer::Client,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let (live, released) = tokio::sync::oneshot::channel();
+        let observer = Rc::new(Self {
+            live: Cell::new(Some(live)),
+            ..Default::default()
+        });
+        let weak = Rc::downgrade(&observer);
+        let (lost, loss) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_local(async move {
+            tokio::select! {
+                _ = released => {},
+                _ = revoked => {
+                    if let Some(observer) = weak.upgrade() {
+                        observer.revoke();
+                    }
+                    let _ = lost.send(());
+                }
+            }
+        });
+        (capnp_rpc::new_client_from_rc(observer), loss)
     }
 }
 impl system_persistent::revocation_observer::Server for Observer {
@@ -689,14 +711,21 @@ mod tests {
             req.send().promise.await.unwrap();
             weak
         }
-        let a = Observer::for_claim();
-        let b = Observer::for_claim();
-        let a_handle = register(&a).await;
-        let b_handle = register(&b).await;
-        drop(a);
-        assert!(a_handle.upgrade().is_none());
-        assert!(b_handle.upgrade().is_some());
-        drop(b);
-        assert!(b_handle.upgrade().is_none());
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (revoke, revoked) = tokio::sync::oneshot::channel();
+                let (a, lost) = Observer::for_claim(async { revoked.await.unwrap() });
+                let (b, _) = Observer::for_claim(std::future::pending());
+                let a_handle = register(&a).await;
+                let b_handle = register(&b).await;
+                revoke.send(()).unwrap();
+                lost.await.unwrap();
+                assert!(register(&a).await.upgrade().is_none());
+                assert!(a_handle.upgrade().is_none());
+                assert!(b_handle.upgrade().is_some());
+                drop(b);
+                assert!(b_handle.upgrade().is_none());
+            })
+            .await;
     }
 }

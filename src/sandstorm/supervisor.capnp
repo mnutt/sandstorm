@@ -57,7 +57,7 @@ interface Supervisor {
 
   restore @5 (ref :SupervisorObjectId, obsolete :List(MembraneRequirement), parentToken :Data,
               claimPersistence :ClaimPersistence)
-          -> (cap :Capability);
+          -> (cap :Capability, persistsClaimDescendants :Bool);
   # Wraps `MainView.restore()`. Can also restore capabilities hosted by the supervisor.
   #
   # `obsolete` will always be an empty list. (Sandstorm will call `addRequirements()` immediately
@@ -69,6 +69,7 @@ interface Supervisor {
   # this in memory in order to pass to `SandstormCore.makeChildToken()` later, if the live
   # capability is saved again. Powerbox restores instead supply claimPersistence,
   # which retains the claim's save template after its temporary token expires.
+  # persistsClaimDescendants confirms that saves of returned objects also inherit the claim.
 
   finishWakeLock @10 (id :UInt32, token :Data, cancel :Bool);
   # Cancel only the matching live registration, including after a supervisor restart.
@@ -183,6 +184,10 @@ interface WakeLockRegistrar {
 interface ClaimPersistence {
   # Save a claimed app object for the supplied owner with the membrane's accumulated conditions.
   save @0 (owner :ApiTokenOwner, requirements :List(MembraneRequirement)) -> (token :Data);
+  # A capability returned by a method can identify a different app object.
+  # Save that object with the authority of this claim.
+  saveDerived @1 (objectId :AnyPointer, owner :ApiTokenOwner,
+                  requirements :List(MembraneRequirement)) -> (token :Data);
 }
 
 struct MembraneRequirement {

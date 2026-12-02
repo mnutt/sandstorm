@@ -3298,6 +3298,9 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       }
       if (checkObjectSave) {
         const saved = await readGrant('/save-claimed-object');
+        assert.equal(await identityCall('/derive-claimed-object', ''), expected + ' child');
+        const derived = await identityCall('/save-claimed-object', '');
+        assert.equal(await identityCall('/restore-claimed-object', derived), expected + ' child');
         if (beforeRestore) await beforeRestore();
         assert.equal(await identityCall('/restore-claimed-object', saved), expected);
         const child = await identityCall('/save-claimed-object', '');
@@ -3305,6 +3308,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
         assert.equal(await mongoValue(directory, `db.apiTokens.findOne({_id:${JSON.stringify(idOf(child))}}).parentToken`), idOf(saved));
         await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$set:{revoked:true}})`);
         await expect.poll(async ()=>(await postIdentity('/held-object','')).status()).toBeGreaterThanOrEqual(400);
+        assert.ok((await postIdentity('/restore-claimed-object',derived)).status() >= 400);
         assert.ok((await postIdentity('/save-claimed-object','')).status() >= 400);
         assert.ok((await postIdentity('/restore-claimed-object',child)).status() >= 400);
         await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(source))}},{$unset:{revoked:1}})`);

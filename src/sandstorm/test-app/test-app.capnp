@@ -28,6 +28,7 @@ interface TestPowerboxCap @0xdf9518c9479ddfcb extends(Grain.AppPersistent(Object
   }
 
   read @0 () -> (text: Text);
+  derive @1 () -> (cap :TestPowerboxCap);
 }
 
 interface PersistentCallback extends(Grain.ScheduledJob.Callback, Grain.AppPersistent(ObjectId)) {}
