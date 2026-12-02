@@ -245,3 +245,36 @@ test("TCP write RPC completes only after Node flushes the write", async t => {
   assert.equal(finished, true);
   auth.revoke();
 });
+
+test("idle UDP bindings retire and late send completions cannot extend a reply", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1700000000000 });
+  const auth = authority();
+  const keep = auth.grant.retain();
+  t.after(keep);
+  let complete, submitted;
+  let sent = new Promise(resolve => { submitted = resolve; });
+  const create = dgram.createSocket;
+  t.mock.method(dgram, "createSocket", (...args) => {
+    const socket = create(...args);
+    socket.send = (_message, _port, _address, callback) => { complete = callback; submitted(); };
+    return socket;
+  });
+
+  const first = sendUdp(auth.grant, "127.0.0.1", 12345, Buffer.from("first"), {id: 1});
+  await sent;
+  complete(null);
+  await first;
+  t.mock.timers.tick(120001);
+  await delay(0);
+  assert.equal(auth.grant.bindings.size, 0);
+
+  sent = new Promise(resolve => { submitted = resolve; });
+  const send = sendUdp(auth.grant, "127.0.0.1", 12345, Buffer.from("late"), {id: 2},
+      new AbortController().signal, Date.now() + 50);
+  await sent;
+  const [binding] = auth.grant.bindings;
+  t.mock.timers.tick(51);
+  complete(null);
+  await assert.rejects(send);
+  assert.equal(binding.peers.size, 0);
+});
