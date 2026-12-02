@@ -454,6 +454,19 @@ pub struct Command {
     #[serde(default)]
     pub environ: Vec<Environment>,
 }
+impl Command {
+    pub(super) fn read(row: &Document) -> Result<Self, mongodb::bson::error::Error> {
+        let mut row = row.clone();
+        // Some classic manifests contain both names. The modern field takes precedence.
+        for (old, new) in [("args", "argv"), ("executablePath", "deprecatedExecutablePath")] {
+            if row.contains_key(new) {
+                row.remove(old);
+            }
+        }
+        mongodb::bson::deserialize_from_document(row)
+    }
+}
+
 #[derive(serde::Deserialize, PartialEq, Eq)]
 pub struct Environment {
     pub key: String,
@@ -846,7 +859,7 @@ impl Repository {
             package: super::dev_packages::package_id(pkg)?.to_owned(),
             dev: is_dev,
             mount_proc: is_dev && truth(pkg.get("mountProc")),
-            command: mongodb::bson::deserialize_from_document(command.clone())
+            command: Command::read(command)
                 .map_err(|_| Error::Invalid("Invalid continue command."))?,
         };
         Ok((start, version))
