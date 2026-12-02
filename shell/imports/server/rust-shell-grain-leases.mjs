@@ -97,7 +97,7 @@ export function createGrainLeases({ open, keep, close, waitForResponse, template
     async powerbox(token, input, signal) {
       const record = get(token, input.scope, input.lease);
       if (!powerbox || !valid(input.lease) || !valid(input.request) || !record?.handle || record.closed || record.expires <= now()) throw failure(410, "Grain session expired.");
-      if (!["begin", "select", "poll", "cancel"].includes(input.operation)) throw failure(400, "Invalid Powerbox operation.");
+      if (!["begin", "select", "poll", "cancel", "acknowledge"].includes(input.operation)) throw failure(400, "Invalid Powerbox operation.");
       if (input.operation === "cancel") {
         if (record.powerbox?.id === input.request) await closePowerbox(record);
         return {};
@@ -105,12 +105,22 @@ export function createGrainLeases({ open, keep, close, waitForResponse, template
       let request = record.powerbox;
       if (input.operation === "begin") {
         if (request) throw failure(409, "A Powerbox request is already open.");
-        request = {id:input.request,expires:now()+300000,closed:false,handle:null,busy:false,complete:false};
+        request = {id:input.request,expires:now()+300000,closed:false,handle:null,active:new Set(),complete:false};
         record.powerbox = request;
       }
       if (!request || request.id !== input.request || request.closed || request.complete) throw failure(410, "Powerbox request ended.");
-      if (request.busy) throw failure(409, "A Powerbox operation is already pending.");
-      request.busy = true;
+      // Each nested requester has its own poll and selection lane.
+      let operation = input.operation;
+      let nested = input;
+      const path = [];
+      while (operation === "select" && nested?.mode === "nested") {
+        path.push(nested.nestedRequest);
+        operation = nested.nestedOperation;
+        nested = nested.nestedInput;
+      }
+      const lane = JSON.stringify([...path, operation === "poll" ? "wait" : "write"]);
+      if (request.active.has(lane)) throw failure(409, "A Powerbox operation is already pending.");
+      request.active.add(lane);
       const handle = record.handle;
       const checkLive = async () => {
         await validate(token);
@@ -126,18 +136,19 @@ export function createGrainLeases({ open, keep, close, waitForResponse, template
           result = opened.view;
         } else result = await powerbox[input.operation](request.handle, input, checkLive);
         await checkLive();
-        if (result.status === "complete") {
+        if (result.status === "complete" && input.operation !== "poll") {
           request.complete = true;
           request.handle.delivered = true;
         }
         return result;
       } catch (error) {
+        if (["poll", "acknowledge"].includes(operation) && !request.closed && !record.closed) throw error;
         // A selection may have produced a result while cancellation was in flight.
         // Finish that cleanup before disposing anything the late operation created.
         if (request.closing) await request.closing;
         await closePowerbox(record, request);
         throw error;
-      } finally { request.busy = false; }
+      } finally { request.active.delete(lane); }
     },
     async sharing(token, input, signal, operation) {
       const record = get(token, input.scope, input.lease);
