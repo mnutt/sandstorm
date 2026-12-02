@@ -61,7 +61,9 @@ async fn upgrade_pages_requeue_only_the_packages_grains_left() {
     grains.insert_one(doc! {"_id":"foreign","userId":"other","appId":"app","appVersion":1,"packageId":"alternate"}).await.unwrap();
     let views = repo.db.collection::<Document>("sessions");
     views
-        .insert_many(["batch-000", "upgrade-grain", "foreign"].map(|id| doc! {"_id":id,"grainId":id}))
+        .insert_many(
+            ["batch-000", "upgrade-grain", "foreign"].map(|id| doc! {"_id":id,"grainId":id}),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -224,7 +226,10 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
             .unwrap();
         repo.db
             .collection::<Document>("grains")
-            .update_one(doc! {"_id":"upgrade-grain"}, doc! {"$set":{"publicId":"example"}})
+            .update_one(
+                doc! {"_id":"upgrade-grain"},
+                doc! {"$set":{"publicId":"example"}},
+            )
             .await
             .unwrap();
         assert!(matches!(
@@ -276,7 +281,13 @@ async fn interrupted_upgrade_reconciles_without_stopping_a_replacement() {
             .unwrap();
         timeout(duration, stopped.recv()).await.unwrap().unwrap();
         timeout(duration, async {
-            while !repo.upgrade_shutdown_page(None).await.unwrap().jobs.is_empty() {
+            while !repo
+                .upgrade_shutdown_page(None)
+                .await
+                .unwrap()
+                .jobs
+                .is_empty()
+            {
                 tokio::task::yield_now().await;
             }
         })

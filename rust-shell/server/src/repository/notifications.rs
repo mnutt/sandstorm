@@ -66,7 +66,10 @@ impl Repository {
         }
         self.db
             .collection::<Document>("rustShellWakeReleases")
-            .update_one(doc! {"_id":super::token_hash(&wake.token)}, doc! {"$set":fields})
+            .update_one(
+                doc! {"_id":super::token_hash(&wake.token)},
+                doc! {"$set":fields},
+            )
             .upsert(true)
             .session(tx)
             .await

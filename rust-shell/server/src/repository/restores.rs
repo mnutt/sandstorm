@@ -64,7 +64,8 @@ impl Repository {
                 return Err(Error::BackupUnavailable);
             }
 
-            self.request_storage_recount(tx, &account.account_id).await?;
+            self.request_storage_recount(tx, &account.account_id)
+                .await?;
             Ok(RestorePlan {
                 id: id.into(),
                 owner_id: account.account_id.clone(),
