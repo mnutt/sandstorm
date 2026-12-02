@@ -24,7 +24,7 @@ pub(crate) enum ServiceChoice {
     Verifier(Option<String>),
     Http {
         url: String,
-        credential: Option<crate::oauth::HttpCredential>,
+        credential: Option<crate::oauth::HttpProof>,
     },
     Identity {
         target: String,
@@ -450,7 +450,17 @@ impl Repository {
                 )
             }
             ServiceChoice::Http { url, credential } => {
-                let http = super::http_choices::reference(url, credential.as_ref(), token)?;
+                if let Some(proof) = credential {
+                    self.guard_provider_enabled(tx, proof.provider.name())
+                        .await?;
+                    self.guard_oauth_config(tx, proof.provider, proof.config)
+                        .await?;
+                }
+                let http = super::http_choices::reference(
+                    url,
+                    credential.as_ref().map(|p| &p.credential),
+                    token,
+                )?;
                 (
                     doc! {"http":http},
                     vec![],

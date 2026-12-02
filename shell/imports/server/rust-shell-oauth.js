@@ -27,7 +27,7 @@ export const oauthEnabled = provider => {
   oauthProvider(provider);
   return !!Accounts.loginServices[provider]?.isEnabled();
 };
-export async function startOAuth(provider, binding, scopes = oauthProvider(provider).scopes, {offline = false} = {}) {
+export async function startOAuth(provider, binding, scopes = oauthProvider(provider).scopes, {offline = false, browser = binding} = {}) {
   const definition = oauthProvider(provider);
   if (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string' || !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope))) fail('Invalid OAuth scopes.');
   if (!oauthEnabled(provider)) throw new Meteor.Error(403,definition.label+' sign-in is disabled.');
@@ -40,10 +40,10 @@ export async function startOAuth(provider, binding, scopes = oauthProvider(provi
   if (provider === 'oidc') {
     const url = new URL(await resolveOidcSigninUrl(state));
     if (!['https:','http:'].includes(url.protocol) || url.username || url.password || url.hash) fail('Invalid OIDC authorization endpoint.');
-    requests.set(key,{provider,binding,origin});
+    requests.set(key,{provider,binding,browser,origin});
     return {request:key,url:url.href};
   }
-  requests.set(key,{provider,binding,origin});
+  requests.set(key,{provider,binding,browser,origin});
   const url = new URL(definition.url);
   const parameters = provider === 'google' ? {...config.loginUrlParameters} : {};
   if (provider === 'google') {
@@ -62,10 +62,25 @@ export async function finishOAuth(provider,binding,key) {
   if (!request || request.binding !== binding || request.provider !== provider) throw new Meteor.Error(403,'Authorization does not belong to this session.');
   if (!oauthEnabled(provider)) { await requests.discard(key); fail('Authorization expired.'); }
   if (request.error) { await requests.discard(key); fail(oauthProvider(provider).label+' authorization was not completed.'); }
-  if (!request.secret) return null;
+  if (!request.confirmed) return null;
   requests.take(key); // Transfer exactly once to the existing login/capability exchange.
   return {credentialToken:key,credentialSecret:request.secret};
 }
+export async function confirmOAuth({provider, state, receipt, bindings}) {
+  const request = requests.get(state);
+  const denied = () => new Meteor.Error(403, 'Invalid or expired authorization confirmation.');
+  if (!request || request.provider !== provider || !request.receipt || request.receipt !== receipt) {
+    throw denied();
+  }
+  delete request.receipt;
+  if (!bindings.includes(request.browser)) {
+    await requests.discard(state);
+    throw denied();
+  }
+  request.confirmed = true;
+  return {};
+}
+
 export async function cancelOAuth(provider,binding,key) {
   const request = requests.get(key);
   if (request?.binding === binding && request.provider === provider) await requests.discard(key);
@@ -78,17 +93,24 @@ OAuth._endOfLoginResponse = async (res,details) => {
   let key;
   try { key = OAuth._credentialTokenFromQuery(details.query); } catch { return originalEnd(res,details); }
   const request = requests.get(key);
-  if (!request) {
+  if (!request || request.secret || request.error) {
     if (typeof key !== 'string' || !key.startsWith(nativePrefix)) return originalEnd(res,details);
-    await OAuth.retrieveCredential(key,details.credentials?.secret || null);
+    if (!request || request.secret !== details.credentials?.secret) {
+      await OAuth.retrieveCredential(key,details.credentials?.secret || null);
+    }
     res.writeHead(410,{'Content-Type':'text/plain','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
     res.end('Authorization ended. Close this window and start again.');
     return;
   }
-  if (!request.secret && !request.error) {
-    request.secret = details.credentials?.secret;
-    request.error = !!details.error || !request.secret;
+  request.secret = details.credentials?.secret;
+  request.error = !!details.error || !request.secret;
+  let location = request.origin + '/oauth-complete';
+  if (!request.error) {
+    request.receipt = Crypto.randomBytes(32).toString('hex');
+    const confirm = new URL('/auth/oauth/confirm/' + request.provider, request.origin);
+    confirm.search = new URLSearchParams({state:key,receipt:request.receipt}).toString();
+    location = confirm.href;
   }
-  res.writeHead(303,{'Location':request.origin+'/oauth-complete','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+  res.writeHead(303,{'Location':location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
   res.end();
 };

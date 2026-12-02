@@ -16,6 +16,7 @@ use mongodb::{
     options::ReturnDocument,
     ClientSession,
 };
+#[derive(Clone, Copy)]
 pub enum ProviderIdentity<'a> {
     OAuth(&'a Verified),
     Saml(&'a super::saml::SamlIdentity),
@@ -37,8 +38,12 @@ impl Repository {
             )
             .await?
             .ok_or(Error::Invalid("OAuth provider is not configured."))?;
-        let client_id = string(&config, "clientId");
-        let secret = string(&config, "secret");
+        Self::parse_oauth_configuration(provider, &config)
+    }
+
+    fn parse_oauth_configuration(provider: Provider, config: &Document) -> Result<Config, Error> {
+        let client_id = string(config, "clientId");
+        let secret = string(config, "secret");
         let oidc = if provider == Provider::Oidc {
             let invalid = || Error::Invalid("OpenID Connect is not configured correctly.");
             let metadata = serde_json::from_value(
@@ -126,21 +131,50 @@ impl Repository {
         tx: &mut ClientSession,
         identity: &Verified,
     ) -> Result<Document, Error> {
+        let (provider, expected) = match identity {
+            Verified::Github(v) => (Provider::Github, v.config),
+            Verified::Google(v) => (Provider::Google, v.config),
+            Verified::Oidc(v) => (Provider::Oidc, v.config),
+        };
+        self.guard_oauth_config(tx, provider, expected).await?;
         match identity {
             Verified::Github(identity) => self.github_credential(tx, identity).await,
             Verified::Google(identity) => self.google_credential(tx, identity).await,
             Verified::Oidc(identity) => self.oidc_credential(tx, identity).await,
         }
     }
-    pub(super) async fn publish_provider_credential(
+    pub(super) async fn guard_oauth_config(
         &self,
         tx: &mut ClientSession,
-        provider: &'static str,
-        service: Document,
-        defaults: (&str, &str, &str),
-        id: &str,
-    ) -> Result<Document, Error> {
-        let (name, handle, pronoun) = defaults;
+        provider: Provider,
+        expected: [u8; 32],
+    ) -> Result<(), Error> {
+        // Serialize publication with both native and Meteor configuration edits.
+        let config = self
+            .db
+            .collection::<Document>("meteor_accounts_loginServiceConfiguration")
+            .find_one_and_update(
+                doc! {"service":provider.name()},
+                doc! {"$inc":{"rustShellRevision":1}},
+            )
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("oauth.config_guard"))?
+            .ok_or(Error::Invalid(
+                "Provider configuration changed. Start again.",
+            ))?;
+        if Self::parse_oauth_configuration(provider, &config)?.fingerprint() != expected {
+            return Err(Error::Invalid(
+                "Provider configuration changed. Start again.",
+            ));
+        }
+        Ok(())
+    }
+    pub(super) async fn guard_provider_enabled(
+        &self,
+        tx: &mut ClientSession,
+        provider: &str,
+    ) -> Result<(), Error> {
         let settings = self.db.collection::<Document>("settings");
         if settings
             .update_one(
@@ -155,6 +189,19 @@ impl Repository {
         {
             return Err(Error::Invalid("Provider sign-in is disabled."));
         }
+        Ok(())
+    }
+    pub(super) async fn publish_provider_credential(
+        &self,
+        tx: &mut ClientSession,
+        provider: &'static str,
+        service: Document,
+        defaults: (&str, &str, &str),
+        id: &str,
+    ) -> Result<Document, Error> {
+        let (name, handle, pronoun) = defaults;
+        let settings = self.db.collection::<Document>("settings");
+        self.guard_provider_enabled(tx, provider).await?;
         let updates: Document = service
             .iter()
             .map(|(key, value)| (format!("services.{}.{key}", provider), value.clone()))
@@ -227,6 +274,14 @@ impl Repository {
         Ok(credential)
     }
     pub async fn link_provider_credential(
+        &self,
+        token: &str,
+        identity: ProviderIdentity<'_>,
+    ) -> Result<AccountSettings, Error> {
+        super::writes::retry_aborted(|| self.link_provider_once(token, identity)).await
+    }
+
+    async fn link_provider_once(
         &self,
         token: &str,
         identity: ProviderIdentity<'_>,

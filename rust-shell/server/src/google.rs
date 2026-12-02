@@ -22,6 +22,7 @@ pub struct Identity {
 }
 #[derive(Clone)]
 pub struct Verified {
+    pub(crate) config: [u8; 32],
     pub identity: Identity,
     pub access_token: String,
     pub refresh_token: Option<String>,
@@ -89,6 +90,7 @@ pub async fn exchange(
         .map(str::to_owned)
         .collect();
     Ok(Verified {
+        config: config.fingerprint(),
         identity,
         access_token: token.access_token,
         refresh_token: token.refresh_token,

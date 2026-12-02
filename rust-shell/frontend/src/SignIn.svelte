@@ -32,12 +32,16 @@
     })();
     return () => { lifetime.abort(); password = ''; code = ''; };
   });
-  function finishLogin() {
+  function loginDestination() {
     const query = new URLSearchParams(location.search);
-    if (query.get('setup') === '1') { location.assign('/setup'); return; }
+    if (query.get('setup') === '1') return {query:'?setup=1', path:'/setup'};
     const attempt = query.get('standalone');
-    location.assign(attempt && /^[0-9a-f]{64}$/.test(attempt) ? '/_sandstorm/standalone/authorize?id=' + attempt : '/');
+    if (attempt && /^[0-9a-f]{64}$/.test(attempt)) {
+      return {query:'?standalone='+attempt, path:'/_sandstorm/standalone/authorize?id='+attempt};
+    }
+    return {query:'', path:'/'};
   }
+  function finishLogin() { location.assign(loginDestination().path); }
   async function oauth(provider:SignInProviderName) {
     if (pending) return;
     pending = true; error = '';
@@ -105,7 +109,7 @@
   {/if}
   {#if pending}<p role="status">Working…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
-  {#if options?.hasMainShell}<p><a href="/auth/start">Use main shell sign-in</a> to reuse an existing session.</p>{/if}
+  {#if options?.hasMainShell}<p><a href={'/auth/start'+loginDestination().query}>Use main shell sign-in</a> to reuse an existing session.</p>{/if}
   <nav aria-label="Sign-in help">
     {#if $presentation.status==='ready' && !$presentation.whitelabelHideTroubleshooting}<a href="https://docs.sandstorm.org/en/latest/administering/faq/" target="_blank" rel="noreferrer">Troubleshooting</a>{/if}
     {#if $presentation.status==='ready' && !$presentation.whiteLabelHideAbout}<a href="https://sandstorm.io/" target="_blank" rel="noreferrer">About Sandstorm</a>{/if}

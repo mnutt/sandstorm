@@ -41,11 +41,11 @@ export function rustPowerbox(db) {
     return row?.powerboxView?.fulfill;
   }
   const api = {
-    async open(parent, input, beforeWrite) {
+    async open(parent, input, beforeWrite, sessionToken) {
       check(input.query, [String]);
       await validate(parent);
       const options = await queryPowerboxOptions(db, globalFrontendRefRegistry, parent.accountId, input.query);
-      const request = {parent, options:new Map(), provider:null, result:null, delivered:false,oauthBinding:'powerbox:'+parent.sessionId+':'+Crypto.randomBytes(32).toString('hex')};
+      const request = {parent, sessionToken, options:new Map(), provider:null, result:null, delivered:false,oauthBinding:'powerbox:'+parent.sessionId+':'+Crypto.randomBytes(32).toString('hex')};
       const candidates = [];
       const session = await db.collections.sessions.findOneAsync(parent.sessionId);
       const requesterRoles = displayRoles(session?.viewInfo?.roles || []);
@@ -111,7 +111,7 @@ export function rustPowerbox(db) {
           if (input.mode === 'oauthStart') {
             if (request.oauth) fail('Authorization is already in progress.');
             const binding = request.oauthBinding;
-            const oauth = await startOAuth(provider,binding,option.oauthScopes.map(scope=>scope.name),{offline:true});
+            const oauth = await startOAuth(provider,binding,option.oauthScopes.map(scope=>scope.name),{offline:true,browser:'link:'+request.sessionToken});
             if (request.closed) { await cancelOAuth(provider,binding,oauth.request); fail('Connection request ended.'); }
             request.oauth = {...oauth,provider,binding,key:input.key};
             return {status:'oauth',...oauth};
@@ -197,7 +197,7 @@ export function rustPowerbox(db) {
         await checkLive();
         let result;
         if (input.nestedOperation === 'begin') {
-          const opened = await api.open(request.provider,input.nestedInput,checkLive);
+          const opened = await api.open(request.provider,input.nestedInput,checkLive,request.sessionToken);
           child.handle=opened.handle; result=opened.view;
         } else {
           if (!child.handle || child.handle.delivered) fail('Provider request ended.');

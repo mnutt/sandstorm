@@ -2017,11 +2017,25 @@ so key rotation does not depend on restarting Rust. Requests do not follow redir
 or retry a code exchange. HTTP providers remain supported when the administrator
 explicitly configures an HTTP issuer; HTTPS issuers cannot downgrade endpoints.
 
-Existing provider account IDs and profiles are retained. Native verification binds
-each credential to its issuer/subject pair, backed by a unique partial index; future
-logins use that pair even if a provider changes its optional ID alias. A conflicting
-binding is rejected. Refresh tokens survive grants that omit a replacement. OIDC
-email addresses retain the existing configured-provider trust policy.
+Rust and Meteor use the verified issuer and subject as the OIDC identity. An existing
+credential with both fields keeps its service ID, profile, and account links. A new
+identity gets an ID derived from that pair, even when a previous issuer used the same
+subject or provider alias. Both shells enforce a unique partial index on the pair.
+Refresh tokens survive grants that omit a replacement. An OIDC email address qualifies
+as verified only when UserInfo supplies the boolean `email_verified: true`.
+
+**Before upgrading a server with legacy OIDC credentials**, identify accounts whose
+linked `services.oidc` records lack an issuer or subject. While the original trusted
+provider is still configured, have affected users sign in to their existing accounts,
+add an independent login method, and verify that it opens the same account in a
+separate browser session. This step is especially important for OIDC-only accounts
+and administrators. After upgrading both shells, sign in with that method and use
+the account's login settings to link OIDC again. Verify access to the existing grains
+before removing the old credential. Signing in directly with an unbound OIDC identity
+can create a separate account. If a user has lost access to the original account,
+establish ownership through your account recovery process before relinking. A matching
+provider alias, email address, or subject from a replacement issuer cannot establish
+ownership of the legacy account.
 
 Disposable tests use locally signed RSA tokens, both rotated and deliberately
 incorrect signing keys, all three client-authentication methods, issuer/audience/

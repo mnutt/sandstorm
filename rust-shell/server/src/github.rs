@@ -25,6 +25,7 @@ pub struct Identity {
 // Constructed only after the provider's token and identity endpoints succeed.
 #[derive(Clone)]
 pub struct Verified {
+    pub(crate) config: [u8; 32],
     pub identity: Identity,
     pub emails: Vec<Email>,
     pub access_token: String,
@@ -80,6 +81,7 @@ pub async fn exchange(
     .await
     .unwrap_or_default();
     Ok(Verified {
+        config: config.fingerprint(),
         identity,
         emails,
         access_token: token.access_token,

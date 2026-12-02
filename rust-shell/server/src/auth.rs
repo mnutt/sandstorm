@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub(crate) const SESSION: &str = "__Host-sandstorm-rust-session";
+const HANDOFF: &str = "__Host-sandstorm-rust-handoff";
 const FLOW: &str = "__Host-sandstorm-rust-flow";
 
 #[derive(Clone)]
@@ -45,7 +46,7 @@ fn valid(value: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+fn single_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers
         .get_all(header::COOKIE)
         .iter()
@@ -55,10 +56,13 @@ pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .filter(|(key, _)| *key == name)
         .map(|(_, value)| value);
     let value = values.next()?;
-    if values.next().is_some() || !valid(value) {
-        return None;
-    }
-    Some(value.to_owned())
+    values.next().is_none().then_some(value)
+}
+
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    single_cookie(headers, name)
+        .filter(|value| valid(value))
+        .map(str::to_owned)
 }
 
 pub(crate) fn set_cookie(response: &mut Response, name: &str, value: &str, age: u32) {
@@ -534,7 +538,16 @@ pub async fn oauth_callback(
         None => return StatusCode::NOT_FOUND.into_response(),
     };
     match service.callback(repo, &query.state, code).await {
-        Ok(()) => Redirect::to(&format!("{}/oauth-complete", state.origin)).into_response(),
+        Ok(receipt) => {
+            let destination = match receipt {
+                Some(receipt) => format!(
+                    "{}/auth/oauth/confirm/{}?state={}&receipt={}",
+                    state.origin, provider, query.state, receipt
+                ),
+                None => format!("{}/oauth-complete", state.origin),
+            };
+            private_redirect(&destination)
+        }
         Err(_) => (
             StatusCode::GONE,
             "Authorization ended. Close this window and start again.",
@@ -543,7 +556,86 @@ pub async fn oauth_callback(
     }
 }
 
-pub async fn start(State(state): State<AppState>) -> Response {
+fn private_redirect(location: &str) -> Response {
+    let mut response = Redirect::to(location).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+#[derive(Deserialize)]
+pub struct OAuthConfirmation {
+    state: String,
+    receipt: String,
+}
+
+pub async fn oauth_confirm(
+    State(state): State<AppState>,
+    axum::extract::Path(provider): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<OAuthConfirmation>,
+    headers: HeaderMap,
+) -> Response {
+    let service = match crate::oauth::Provider::parse(&provider) {
+        Some(crate::oauth::Provider::Github) => &state.auth.github,
+        Some(crate::oauth::Provider::Google) => &state.auth.google,
+        Some(crate::oauth::Provider::Oidc) => &state.auth.oidc,
+        None => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let bindings: Vec<_> = cookie(&headers, FLOW)
+        .map(|c| format!("login:{c}"))
+        .into_iter()
+        .chain(cookie(&headers, SESSION).map(|c| format!("link:{c}")))
+        .collect();
+    if query.state.starts_with("rust_oauth_") {
+        let Some(bridge) = &state.auth.bridge else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        return match bridge
+            .call("oauthConfirm", json!({
+                "provider": provider, "state": query.state, "receipt": query.receipt,
+                "bindings": bindings
+            }))
+            .await
+        {
+            Ok(_) => private_redirect("/oauth-complete"),
+            Err(e) => error(e),
+        };
+    }
+    match service.confirm(&query.state, &query.receipt, &bindings) {
+        Ok(()) => private_redirect("/oauth-complete"),
+        Err(e) => error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LoginDestination {
+    standalone: Option<String>,
+    setup: Option<String>,
+}
+
+fn handoff_destination(headers: &HeaderMap, state: &str) -> Option<String> {
+    let value = single_cookie(headers, HANDOFF)?;
+    let (nonce, target) = value.split_once('.').unwrap_or((value, ""));
+    if nonce != state {
+        return None;
+    }
+    match target {
+        "" => Some("/".to_owned()),
+        "setup" => Some("/setup".to_owned()),
+        id if valid(id) => Some(format!("/_sandstorm/standalone/authorize?id={id}")),
+        _ => None,
+    }
+}
+
+pub async fn start(
+    State(state): State<AppState>,
+    axum::extract::Query(destination): axum::extract::Query<LoginDestination>,
+) -> Response {
     if state.origin == state.auth.main_origin {
         return Redirect::to("/login").into_response();
     }
@@ -559,7 +651,14 @@ pub async fn start(State(state): State<AppState>) -> Response {
         state.auth.main_url.trim_end_matches('/')
     ))
     .into_response();
-    set_cookie(&mut response, FLOW, &nonce, 120);
+    let value = if destination.setup.as_deref() == Some("1") {
+        format!("{nonce}.setup")
+    } else if let Some(id) = destination.standalone.filter(|id| valid(id)) {
+        format!("{nonce}.{id}")
+    } else {
+        nonce
+    };
+    set_cookie(&mut response, HANDOFF, &value, 120);
     response
 }
 
@@ -579,13 +678,18 @@ pub async fn login(
             != Some(state.auth.main_origin.as_str())
         || !valid(&form.code)
         || !valid(&form.state)
-        || cookie(&headers, FLOW).as_deref() != Some(form.state.as_str())
     {
         return error((
             StatusCode::FORBIDDEN,
             "Invalid sign-in handoff. Start again from the Rust shell.".into(),
         ));
     }
+    let Some(destination) = handoff_destination(&headers, &form.state) else {
+        return error((
+            StatusCode::FORBIDDEN,
+            "Invalid sign-in handoff. Start again from the Rust shell.".into(),
+        ));
+    };
     let previous = cookie(&headers, SESSION);
     let token = if let Some(repo) = &state.auth.repository {
         match repo
@@ -623,9 +727,9 @@ pub async fn login(
             });
         }
     }
-    let mut response = Redirect::to("/").into_response();
+    let mut response = Redirect::to(&destination).into_response();
     set_cookie(&mut response, SESSION, &token, 12 * 60 * 60);
-    set_cookie(&mut response, FLOW, "", 0);
+    set_cookie(&mut response, HANDOFF, "", 0);
     response
 }
 

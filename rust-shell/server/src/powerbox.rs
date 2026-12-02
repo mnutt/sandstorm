@@ -273,7 +273,9 @@ impl Request {
                             "powerbox:{}",
                             self.path.last().expect("Powerbox request ID")
                         );
-                        let started = service.start_http(repo, &binding, scopes).await?;
+                        let started = service
+                            .start_http(repo, &binding, &format!("link:{}", session.token), scopes)
+                            .await?;
                         let pending = PendingOAuth {
                             key: key.into(),
                             service: service.clone(),
@@ -294,8 +296,7 @@ impl Request {
                         ))?;
                         let credential = pending
                             .service
-                            .finish_http(repo, &pending.binding, &pending.request)
-                            .await?;
+                            .finish_http(&pending.binding, &pending.request)?;
                         self.check_live()?;
                         let Some(credential) = credential else {
                             self.oauth.replace(Some(pending));

@@ -59,31 +59,14 @@ impl Configuration {
         Ok(())
     }
 }
-// Some existing providers use an `id` alias distinct from the standard `sub`.
-// Preserve that account key, but bind it to the verified issuer and subject.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum AccountId {
-    Text(String),
-    Number(i64),
-}
-impl std::fmt::Display for AccountId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Text(id) => id.fmt(f),
-            Self::Number(id) => id.fmt(f),
-        }
-    }
-}
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct AdditionalClaims {
-    id: Option<AccountId>,
     username: Option<String>,
 }
 impl openidconnect::AdditionalClaims for AdditionalClaims {}
 #[derive(Clone)]
 pub struct Verified {
-    pub id: AccountId,
+    pub(crate) config: [u8; 32],
     pub issuer: String,
     pub subject: String,
     pub username: Option<String>,
@@ -171,12 +154,6 @@ pub async fn exchange(
         .request_async(http)
         .await
         .map_err(|_| unavailable())?;
-    let id = identity
-        .additional_claims()
-        .id
-        .clone()
-        .filter(|id| !id.to_string().is_empty())
-        .unwrap_or_else(|| AccountId::Text(claims.subject().to_string()));
     let expires_at = tokens
         .expires_in()
         .map(|ttl| {
@@ -189,7 +166,7 @@ pub async fn exchange(
         })
         .transpose()?;
     Ok(Verified {
-        id,
+        config: config.fingerprint(),
         issuer: oidc.metadata.issuer().to_string(),
         subject: claims.subject().to_string(),
         username: identity.additional_claims().username.clone().or_else(|| {

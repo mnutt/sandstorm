@@ -58,9 +58,8 @@ pub struct Config {
     pub oidc: Option<crate::oidc::Configuration>,
 }
 impl Config {
-    fn fingerprint(&self) -> Vec<u8> {
-        Sha256::digest(serde_json::to_vec(self).expect("OAuth configuration serialization"))
-            .to_vec()
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        Sha256::digest(serde_json::to_vec(self).expect("OAuth configuration serialization")).into()
     }
 }
 #[derive(Clone)]
@@ -68,23 +67,31 @@ pub(crate) enum HttpCredential {
     Bearer(String),
     Refresh(String),
 }
+#[derive(Clone)]
+pub(crate) struct HttpProof {
+    pub provider: Provider,
+    pub config: [u8; 32],
+    pub credential: HttpCredential,
+}
 enum Outcome {
     Identity(Box<Verified>),
-    Http(HttpCredential),
+    Http(HttpProof),
 }
 enum Progress {
     Pending,
     Exchanging,
+    AwaitingBrowser { receipt: String, outcome: Outcome },
     Ready(Outcome),
     Failed,
 }
 struct Attempt {
     binding: String,
+    browser: String,
     expires: Instant,
     verifier: String,
     nonce: String,
     callback: String,
-    config: Vec<u8>,
+    config: [u8; 32],
     progress: Progress,
     http: bool,
 }
@@ -192,23 +199,25 @@ impl Service {
             .expires = Instant::now() - Duration::from_secs(1);
     }
     pub async fn start(&self, repo: &Repository, binding: &str) -> Result<Authorization, Error> {
-        self.begin(repo, binding, None).await
+        self.begin(repo, binding, binding, None).await
     }
     pub(crate) async fn start_http(
         &self,
         repo: &Repository,
         binding: &str,
+        browser: &str,
         scopes: &[String],
     ) -> Result<Authorization, Error> {
         if self.provider == Provider::Oidc {
             return Err(invalid());
         }
-        self.begin(repo, binding, Some(scopes)).await
+        self.begin(repo, binding, browser, Some(scopes)).await
     }
     async fn begin(
         &self,
         repo: &Repository,
         binding: &str,
+        browser: &str,
         http_scopes: Option<&[String]>,
     ) -> Result<Authorization, Error> {
         let config = repo.oauth_configuration(self.provider).await?;
@@ -272,6 +281,7 @@ impl Service {
             request.clone(),
             Attempt {
                 binding: binding.into(),
+                browser: browser.into(),
                 expires: Instant::now() + LIFETIME,
                 verifier,
                 nonce,
@@ -300,7 +310,7 @@ impl Service {
         repo: &Repository,
         state: &str,
         code: Option<&str>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         let (verifier, nonce, callback, fingerprint, expires, http) = {
             let mut attempts = self.attempts.lock().unwrap();
             let attempt = attempts
@@ -312,7 +322,7 @@ impl Service {
                 std::mem::take(&mut attempt.verifier),
                 std::mem::take(&mut attempt.nonce),
                 attempt.callback.clone(),
-                attempt.config.clone(),
+                attempt.config,
                 attempt.expires,
                 attempt.http,
             )
@@ -343,12 +353,14 @@ impl Service {
                 {
                     return Err(unavailable());
                 }
-                return Ok(Outcome::Http(
-                    match token.refresh_token.filter(|s| !s.is_empty()) {
+                return Ok(Outcome::Http(HttpProof {
+                    provider: self.provider,
+                    config: fingerprint,
+                    credential: match token.refresh_token.filter(|s| !s.is_empty()) {
                         Some(value) => HttpCredential::Refresh(value),
                         None => HttpCredential::Bearer(token.access_token),
                     },
-                ));
+                }));
             }
             let identity = match self.provider {
                 Provider::Github => crate::github::exchange(
@@ -389,65 +401,89 @@ impl Service {
             .get_mut(state)
             .filter(|a| a.expires > Instant::now())
             .ok_or_else(invalid)?;
-        attempt.progress = match result {
-            Ok(identity) => Progress::Ready(identity),
-            Err(_) => Progress::Failed,
+        match result {
+            Ok(outcome) => {
+                let receipt = random().inspect_err(|_| attempt.progress = Progress::Failed)?;
+                attempt.progress = Progress::AwaitingBrowser {
+                    receipt: receipt.clone(),
+                    outcome,
+                };
+                Ok(Some(receipt))
+            }
+            Err(_) => {
+                attempt.progress = Progress::Failed;
+                Ok(None)
+            }
+        }
+    }
+
+    pub(crate) fn confirm(
+        &self,
+        state: &str,
+        receipt: &str,
+        bindings: &[String],
+    ) -> Result<(), Error> {
+        let mut attempts = self.attempts.lock().unwrap();
+        let attempt = attempts
+            .get_mut(state)
+            .filter(|a| a.expires > Instant::now())
+            .ok_or_else(invalid)?;
+        if !matches!(&attempt.progress, Progress::AwaitingBrowser { receipt: expected, .. } if receipt == expected)
+        {
+            return Err(invalid());
+        }
+        let Progress::AwaitingBrowser { outcome, .. } =
+            std::mem::replace(&mut attempt.progress, Progress::Failed)
+        else {
+            unreachable!()
         };
+        if !bindings.contains(&attempt.browser) {
+            return Err(invalid());
+        }
+        attempt.progress = Progress::Ready(outcome);
         Ok(())
     }
     pub async fn finish(
         &self,
-        repo: &Repository,
+        _repo: &Repository,
         binding: &str,
         request: &str,
     ) -> Result<Completion, Error> {
-        match self.take(repo, binding, request, false).await? {
+        match self.take(binding, request, false)? {
             None => Ok(Completion::Pending),
             Some(Outcome::Identity(id)) => Ok(Completion::Verified(id)),
             _ => Err(invalid()),
         }
     }
-    pub(crate) async fn finish_http(
+    pub(crate) fn finish_http(
         &self,
-        repo: &Repository,
         binding: &str,
         request: &str,
-    ) -> Result<Option<HttpCredential>, Error> {
-        match self.take(repo, binding, request, true).await? {
+    ) -> Result<Option<HttpProof>, Error> {
+        match self.take(binding, request, true)? {
             None => Ok(None),
             Some(Outcome::Http(credential)) => Ok(Some(credential)),
             _ => Err(invalid()),
         }
     }
-    async fn take(
-        &self,
-        repo: &Repository,
-        binding: &str,
-        request: &str,
-        http: bool,
-    ) -> Result<Option<Outcome>, Error> {
-        let config = match repo.oauth_configuration(self.provider).await {
-            Ok(config) => config,
-            Err(error) => {
-                self.cancel(binding, request);
-                return Err(error.into());
+    fn take(&self, binding: &str, request: &str, http: bool) -> Result<Option<Outcome>, Error> {
+        let attempt = {
+            let mut attempts = self.attempts.lock().unwrap();
+            let attempt = attempts
+                .get(request)
+                .filter(|a| a.http == http && a.binding == binding && a.expires > Instant::now())
+                .ok_or_else(invalid)?;
+            if matches!(
+                attempt.progress,
+                Progress::Pending | Progress::Exchanging | Progress::AwaitingBrowser { .. }
+            ) {
+                return Ok(None);
             }
+            attempts.remove(request).unwrap()
         };
-        let mut attempts = self.attempts.lock().unwrap();
-        let attempt = attempts
-            .get(request)
-            .filter(|a| a.http == http && a.binding == binding && a.expires > Instant::now())
-            .ok_or_else(invalid)?;
-        if attempt.config != config.fingerprint() {
-            attempts.remove(request);
-            return Err(invalid());
-        }
         match attempt.progress {
-            Progress::Pending | Progress::Exchanging => Ok(None),
-            _ => match attempts.remove(request).unwrap().progress {
-                Progress::Ready(outcome) => Ok(Some(outcome)),
-                _ => Err(unavailable()),
-            },
+            Progress::Ready(outcome) => Ok(Some(outcome)),
+            _ => Err(unavailable()),
         }
     }
     pub fn cancel(&self, binding: &str, request: &str) {

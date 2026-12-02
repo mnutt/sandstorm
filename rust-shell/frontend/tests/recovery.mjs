@@ -502,13 +502,18 @@ async function nativeLoginHandoff(directory, context, meteorToken) {
     const oldLogin = await client.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation:'dev',data:{name:'Bob'}}});
     assert.equal(oldLogin.status(),200);
     const oldToken = (await client.cookies()).find(c=>c.name==='__Host-sandstorm-rust-session').value;
-    const start = await client.request.get(origin+'/auth/start',{maxRedirects:0});
+    await client.request.get(origin+'/auth/options');
+    const nativeFlow = (await client.cookies()).find(c=>c.name==='__Host-sandstorm-rust-flow').value;
+    const approval = randomBytes(32).toString('hex');
+    const start = await client.request.get(origin+'/auth/start?standalone='+approval,{maxRedirects:0});
+    const handoff = (await client.cookies()).find(c=>c.name==='__Host-sandstorm-rust-handoff').value;
+    assert.equal((await client.cookies()).find(c=>c.name==='__Host-sandstorm-rust-flow').value,nativeFlow);
     const state = new URL(start.headers().location).searchParams.get('state');
     const issue = () => legacy.evaluate(s=>Meteor.callAsync('createRustShellGrant',s),state);
     const code = await issue(), expired = await issue(), revoked = await issue();
     await mongo(directory,`db.rustShellLoginGrants.updateOne({_id:${JSON.stringify(createHash('sha256').update(expired).digest('hex'))}},{$set:{expires:new Date(0)}})`);
     const post = (code, requestOrigin=mainOrigin) => client.request.post(origin+'/auth/login',{
-      headers:{Origin:requestOrigin,Cookie:`__Host-sandstorm-rust-flow=${state}; __Host-sandstorm-rust-session=${oldToken}`},
+      headers:{Origin:requestOrigin,Cookie:`__Host-sandstorm-rust-handoff=${handoff}; __Host-sandstorm-rust-session=${oldToken}`},
       form:{code,state},maxRedirects:0,
     });
     const pid = await isolatedProcess(directory);
@@ -518,6 +523,8 @@ async function nativeLoginHandoff(directory, context, meteorToken) {
       assert.equal((await post(expired)).status(),401);
       const results = await Promise.all([post(code),post(code)]);
       assert.deepEqual(results.map(r=>r.status()).sort(),[303,401]);
+      assert.equal(results.find(r=>r.status()===303).headers().location,'/_sandstorm/standalone/authorize?id='+approval);
+      assert.equal((await client.cookies()).find(c=>c.name==='__Host-sandstorm-rust-flow').value,nativeFlow);
       const status = await client.request.get(origin+'/auth/session');
       assert.equal((await status.json()).account.key,createHash('sha256').update(accountId).digest('hex'));
       assert.equal((await client.request.get(origin+'/auth/session',{headers:{Cookie:'__Host-sandstorm-rust-session='+oldToken}})).status(),401);
@@ -616,8 +623,9 @@ async function nativeOAuthLogin(directory, context, page, provider) {
     assert.equal((await callback(linkCanceled.request,{code:'must-not-exchange'})).status(),410);
     const disabled = await start();
     await mongo(directory,`db.settings.updateOne({_id:${JSON.stringify(provider)}},{$set:{value:false}});`);
-    assert.equal((await post(browser,'oauthFinish',disabled)).status(),400);
-    assert.equal((await callback(disabled,{code:'must-not-exchange'})).status(),410);
+    assert.deepEqual(await (await post(browser,'oauthFinish',disabled)).json(),{pending:true});
+    assert.equal((await callback(disabled,{code:'must-not-exchange'})).status(),303);
+    assert.equal((await post(browser,'oauthFinish',disabled)).status(),424);
     console.log(`Verified Meteor stopped: native ${provider} start, PKCE, original callback gateway routing, browser binding, cancellation, denial, replay and provider disablement`);
   } finally {
     await browser.close(); await stranger.close();
@@ -664,7 +672,15 @@ async function nativeOidcLogin(directory, context, page) {
   await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
   issuer='http://127.0.0.1:'+provider.address().port;
   const post=(operation,request)=>anonymous.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation,data:{provider:'oidc',...(request?{request}:{})}}});
-  const callback=request=>anonymous.request.get(mainOrigin+'/_oauth/oidc?'+new URLSearchParams({state:request,code:'fixture-proof'}),{maxRedirects:0});
+  const callback=(request, popup=anonymous)=>popup.request.get(mainOrigin+'/_oauth/oidc?'+new URLSearchParams({state:request,code:'fixture-proof'}),{maxRedirects:0});
+  const confirmed = async (request, popup) => {
+    const returned = await callback(request,popup);
+    assert.equal(returned.status(),303);
+    const destination = new URL(returned.headers().location);
+    assert.equal(destination.origin,origin);
+    assert.equal(destination.pathname,'/auth/oauth/confirm/oidc');
+    return popup.request.get(destination.href,{maxRedirects:0});
+  };
   const prepare=value=>{
     const url=new URL(value.url);assert.equal(url.origin,issuer);
     assert.equal(url.searchParams.get('redirect_uri'),mainOrigin+'/_oauth/oidc');
@@ -678,27 +694,31 @@ async function nativeOidcLogin(directory, context, page) {
       db.meteor_accounts_loginServiceConfiguration.insertOne({service:'oidc',clientId:'native-test',secret:'private-test-secret',issuer:${JSON.stringify(metadata)}});`);
     await anonymous.request.get(origin+'/auth/options');
     const start=await post('oauthStart');assert.equal(start.status(),200);const attempt=await start.json();prepare(attempt);
-    assert.equal((await callback(attempt.request)).status(),303);
+    assert.equal((await confirmed(attempt.request,anonymous)).status(),303);
     const finish=await post('oauthFinish',attempt.request);assert.equal(finish.status(),200);assert.deepEqual(await finish.json(),{signedIn:true});
     const account=(await (await anonymous.request.get(origin+'/auth/session')).json()).account;
     assert.equal(account.name,'Native OIDC Person');
     assert.equal((await callback(attempt.request)).status(),410);assert.equal(exchanges,1);
     await serveProbe(page,'./account-probe.ts','oidc-probe.js');
     const accountAttempt=(operation,request='')=>page.evaluate(async ({operation,request})=>(await import('/oidc-probe.js')).oauthAttempt(operation,request,'oidc'),{operation,request});
+    const mismatched=await accountAttempt('start');assert.equal(mismatched.ok,true);prepare(mismatched);
+    assert.equal((await confirmed(mismatched.request,anonymous)).status(),403);
+    assert.equal((await accountAttempt('finish',mismatched.request)).ok,false);
     const link=await accountAttempt('start');assert.equal(link.ok,true);prepare(link);
-    assert.equal((await callback(link.request)).status(),303);
+    assert.equal((await confirmed(link.request,context)).status(),303);
     assert.equal((await accountAttempt('finish',link.request)).ok,true);
     assert.equal((await anonymous.request.get(origin+'/auth/session')).status(),401,'Linking retires the unused new account and revokes its session');
     await anonymous.request.get(origin+'/auth/options');
-    const reopen=await (await post('oauthStart')).json();prepare(reopen);assert.equal((await callback(reopen.request)).status(),303);
+    const reopen=await (await post('oauthStart')).json();prepare(reopen);assert.equal((await confirmed(reopen.request,anonymous)).status(),303);
     assert.equal((await post('oauthFinish',reopen.request)).status(),200);
     const owner=(await (await context.request.get(origin+'/auth/session')).json()).account;
     assert.equal((await (await anonymous.request.get(origin+'/auth/session')).json()).account.key,owner.key,'OIDC must reopen the linked existing account');
     await anonymous.request.get(origin+'/auth/options');
     const disabled=await (await post('oauthStart')).json();
     await mongo(directory,"db.settings.updateOne({_id:'oidc'},{$set:{value:false}});");
-    assert.equal((await post('oauthFinish',disabled.request)).status(),400);
-    assert.equal((await callback(disabled.request)).status(),410);assert.equal(exchanges,3);assert.deepEqual(errors,[]);
+    assert.deepEqual(await (await post('oauthFinish',disabled.request)).json(),{pending:true});
+    assert.equal((await callback(disabled.request)).status(),303);
+    assert.equal((await post('oauthFinish',disabled.request)).status(),424);assert.equal(exchanges,4);assert.deepEqual(errors,[]);
     console.log('Verified Meteor stopped: signed OIDC login via original gateway callback, native cookie/session, one-use exchange, account-link RPC, existing-account reuse, and provider disablement');
   } finally {
     await anonymous.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
