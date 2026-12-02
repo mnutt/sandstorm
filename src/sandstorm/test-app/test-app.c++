@@ -237,10 +237,15 @@ void testSystemApi() {
 
 static uint wakeCancellations = 0;
 class TestOngoingNotification final: public sandstorm::OngoingNotification::Server {
+public:
+  explicit TestOngoingNotification(kj::Promise<void> reply): reply(kj::mv(reply).fork()) {}
+
   kj::Promise<void> cancel(CancelContext context) override {
     ++wakeCancellations;
-    return kj::READY_NOW;
+    return reply.addBranch();
   }
+private:
+  kj::ForkedPromise<void> reply;
 };
 
 class WebSessionImpl final: public sandstorm::WebSession::Server {
@@ -442,7 +447,13 @@ public:
     } else if (path == "hold-wake-lock") {
       auto req = api.stayAwakeRequest();
       req.initDisplayInfo().initCaption().setDefaultText("Test wake lock");
-      req.setNotification(kj::heap<TestOngoingNotification>());
+      kj::Promise<void> reply = kj::READY_NOW;
+      if (params.getContent().getContent().asChars() == "defer-cancel-reply"_kj) {
+        auto pending = kj::newPromiseAndFulfiller<void>();
+        wakeCancelReply = kj::mv(pending.fulfiller);
+        reply = kj::mv(pending.promise);
+      }
+      req.setNotification(kj::heap<TestOngoingNotification>(kj::mv(reply)));
       return req.send().then([this, context](auto result) mutable {
         wakeLock = result.getHandle();
         context.getResults().initContent().getBody().initBytes(0);
@@ -463,6 +474,12 @@ public:
       return wakeCallback.cancelRequest().send().then([context](auto) mutable {
         context.getResults().initNoContent();
       });
+    } else if (path == "finish-wake-cancel") {
+      KJ_REQUIRE(wakeCancelReply.get() != nullptr);
+      wakeCancelReply->fulfill();
+      wakeCancelReply = nullptr;
+      context.getResults().initNoContent();
+      return kj::READY_NOW;
     } else if (path == "wake-cancellations") {
       auto count = kj::str(wakeCancellations);
       context.getResults().initContent().getBody().setBytes(count.asBytes());
@@ -885,6 +902,7 @@ private:
   IpNetwork::Client claimedNetwork = nullptr;
   sandstorm::WebSession::Client claimedHttp = nullptr;
   sandstorm::OngoingNotification::Client wakeCallback = nullptr;
+  kj::Own<kj::PromiseFulfiller<void>> wakeCancelReply;
   sandstorm::UiView::Client claimedView = nullptr;
   sandstorm::Identity::Client claimedIdentity = nullptr;
   sandstorm::SessionContext::Client sessionContext;

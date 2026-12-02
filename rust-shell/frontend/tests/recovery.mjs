@@ -2994,7 +2994,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await identityCall('/release-wake-lock', '');
     await expect.poll(() => mongoValue(directory, wakeQuery)).toBeNull();
     assert.equal(await identityCall('/wake-cancellations', ''), '0');
-    await identityCall('/hold-wake-lock', '');
+    await identityCall('/hold-wake-lock', 'defer-cancel-reply');
     const key = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
     // Model a previous supervisor's record with the same numeric ID as today's live lock.
     const oldNotice = 'previous-supervisor-wake';
@@ -3015,7 +3015,10 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(wakeId)}})`), 0);
     assert.equal(await identityCall('/wake-cancellations', ''), '0');
     assert.equal(await dismiss(key), true);
-    assert.equal(await identityCall('/wake-cancellations', ''), '1');
+    await expect.poll(() => identityCall('/wake-cancellations', '')).toBe('1');
+    // The supervisor can retire the release while the app still owns its cancellation reply.
+    await expect.poll(() => mongoValue(directory, `db.rustShellWakeReleases.countDocuments({_id:${JSON.stringify(key)}})`)).toBe(0);
+    await identityCall('/finish-wake-cancel', '');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
     await identityCall('/release-wake-lock', '');
     assert.equal(await identityCall('/wake-cancellations', ''), '1');
@@ -3075,7 +3078,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(oldHash)}})`), 0);
     assert.ok((await postIdentity('/drop-grant', handle)).ok());
     await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
-    assert.equal(await identityCall('/wake-cancellations', ''), '2');
+    await expect.poll(() => identityCall('/wake-cancellations', '')).toBe('2');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
     await identityCall('/release-wake-lock', '');
   } finally {
@@ -3094,7 +3097,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       db.notifications.deleteOne({_id:${JSON.stringify(liveKey)}});
     `);
     assert.equal(await dismiss(oldLiveNotice), true);
-    assert.equal(await identityCall('/wake-cancellations', ''), '3');
+    await expect.poll(() => identityCall('/wake-cancellations', '')).toBe('3');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldLiveNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(liveKey)}})`), 0);
     await identityCall('/release-wake-lock', '');
     // Historical supervisors persisted a grain-owned notification handle for stayAwake.

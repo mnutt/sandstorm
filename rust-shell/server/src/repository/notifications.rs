@@ -48,14 +48,24 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         wake: &WakeLock,
     ) -> Result<(), Error> {
+        self.enqueue_wake(tx, wake, false).await
+    }
+
+    async fn enqueue_wake(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        wake: &WakeLock,
+        cancel: bool,
+    ) -> Result<(), Error> {
+        // The validated wake token supplies the identity even if an older pending row
+        // was incomplete. A passive release preserves an explicit cancellation.
+        let mut fields = doc! {"grain":&wake.grain,"id":i64::from(wake.id),"token":&wake.token};
+        if cancel {
+            fields.insert("cancel", true);
+        }
         self.db
             .collection::<Document>("rustShellWakeReleases")
-            .update_one(
-                doc! {"_id":super::token_hash(&wake.token)},
-                doc! {"$setOnInsert":{
-                    "grain":&wake.grain,"id":i64::from(wake.id),"token":&wake.token
-                }},
-            )
+            .update_one(doc! {"_id":super::token_hash(&wake.token)}, doc! {"$set":fields})
             .upsert(true)
             .session(tx)
             .await
@@ -206,11 +216,7 @@ impl Repository {
         write.finish(outcome).await
     }
 
-    pub async fn dismiss_notification(
-        &self,
-        token: &str,
-        key: &str,
-    ) -> Result<Option<WakeLock>, Error> {
+    pub async fn dismiss_notification(&self, token: &str, key: &str) -> Result<(), Error> {
         validate_key(key)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
@@ -226,7 +232,10 @@ impl Repository {
             if string(&notice, "userId") != account.account_id {
                 return Err(Error::Forbidden);
             }
-            self.dismiss_notice(tx, key, &notice, false).await
+            if let Some(wake) = self.dismiss_notice(tx, key, &notice).await? {
+                self.enqueue_wake(tx, &wake, true).await?;
+            }
+            Ok(())
         }
         .await;
         write.finish(outcome).await
@@ -290,7 +299,7 @@ impl Repository {
         if sibling.is_some() {
             return Ok(None);
         }
-        self.dismiss_notice(tx, key, &notice, true).await
+        self.dismiss_notice(tx, key, &notice).await
     }
 
     async fn dismiss_notice(
@@ -298,7 +307,6 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         key: &str,
         notice: &Document,
-        release_handle: bool,
     ) -> Result<Option<WakeLock>, Error> {
         let mut release = None;
         if truth(notice.get("ongoing")) {
@@ -324,9 +332,6 @@ impl Repository {
                     return Err(Error::GrainUnavailable);
                 }
                 let wake = WakeLock::from_record(grain, token, &row)?;
-                if !release_handle {
-                    return Ok(Some(wake));
-                }
                 release = Some(wake);
                 tokens
                     .delete_one(filter)

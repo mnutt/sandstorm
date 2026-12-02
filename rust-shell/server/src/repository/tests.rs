@@ -3208,12 +3208,52 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         .await
         .unwrap()
         .is_none());
-    assert_eq!(
-        repo.dismiss_notification(&session.token, "package-cleanup")
-            .await
-            .unwrap(),
-        None
-    );
+    repo.dismiss_notification(&session.token, "package-cleanup")
+        .await
+        .unwrap();
+    // The shell can acknowledge a user's dismissal while the backend is offline.
+    let secret = "dismiss-without-supervisor";
+    let wake_id = token_hash(secret);
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    tokens
+        .insert_one(
+            doc! {"_id":&wake_id,"owner":{"frontend":Bson::Null},"grainId":"provider",
+            "objectId":{"wakeLockNotification":7}},
+        )
+        .await
+        .unwrap();
+    notices
+        .insert_one(
+            doc! {"_id":"dismiss-live-wake","userId":"alice","ongoing":secret,
+            "grainId":"provider"},
+        )
+        .await
+        .unwrap();
+    let releases = repo.db.collection::<Document>("rustShellWakeReleases");
+    releases.insert_one(doc! {"_id":&wake_id}).await.unwrap();
+    session
+        .dismiss_notification("dismiss-live-wake")
+        .await
+        .unwrap();
+    assert!(notices
+        .find_one(doc! {"_id":"dismiss-live-wake"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(tokens
+        .find_one(doc! {"_id":&wake_id})
+        .await
+        .unwrap()
+        .is_none());
+    let queued = releases
+        .find_one(doc! {"_id":&wake_id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(queued.get_bool("cancel").unwrap());
+    assert_eq!(queued.get_str("token").unwrap(), secret);
+    assert_eq!(queued.get_str("grain").unwrap(), "provider");
+    assert_eq!(queued.get_i64("id").unwrap(), 7);
     // A malformed ongoing notice cannot be discarded without resolving its wake lock.
     assert!(session
         .dismiss_notification("ongoing-cleanup")
