@@ -170,7 +170,8 @@ impl api::Server for Service {
         let recipient = input.get_recipient()?.to_str()?.trim();
         let outcome = async {
             let config = self.repo()?.identity_test_mail(&self.0.token, edit).await?;
-            let config = crate::mail::configuration(config, std::env::var("MAIL_URL").ok().as_deref())?;
+            let config =
+                crate::mail::configuration(config, std::env::var("MAIL_URL").ok().as_deref())?;
             send_test_message(&config, recipient).await
         }
         .await;

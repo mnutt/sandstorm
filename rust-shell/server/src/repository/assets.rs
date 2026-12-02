@@ -101,7 +101,8 @@ mod tests {
             subtype: mongodb::bson::spec::BinarySubtype::Generic,
             bytes: b"fixture".to_vec(),
         };
-        repo.db.collection::<mongodb::bson::Document>("staticAssets")
+        repo.db
+            .collection::<mongodb::bson::Document>("staticAssets")
             .insert_one(doc! {"_id":"known", "mimeType":"text/plain", "content":content})
             .await
             .unwrap();

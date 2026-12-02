@@ -11,7 +11,6 @@ mod backend;
 mod backup;
 mod bridge;
 mod cleanup;
-mod scheduler;
 mod dev;
 mod domain;
 mod file_jobs;
@@ -41,6 +40,7 @@ mod resources;
 mod restore;
 mod rpc_protocol;
 mod sandcats;
+mod scheduler;
 mod service;
 mod session;
 mod setup;
@@ -440,9 +440,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(err.into()),
     };
-    let session_status = get(auth::status).layer::<_, std::convert::Infallible>(
-        SetResponseHeaderLayer::overriding(header::HeaderName::from_static("sandstorm-ui-build"), ui_build),
-    );
+    let session_status =
+        get(auth::status).layer::<_, std::convert::Infallible>(SetResponseHeaderLayer::overriding(
+            header::HeaderName::from_static("sandstorm-ui-build"),
+            ui_build,
+        ));
     let app = frontend
         // Keep the isolated offer-template document out of Vite's HTML transforms.
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))

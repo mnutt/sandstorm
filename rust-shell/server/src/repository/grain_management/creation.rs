@@ -1,7 +1,7 @@
 //! Reserve cleanup before the first backend start. Only acknowledged starts can publish.
 use crate::repository::{
-    app_updates::number, error::storage_error, grain_sessions::Command, login::secret,
-    writes, Error, GrainStart, Repository,
+    app_updates::number, error::storage_error, grain_sessions::Command, login::secret, writes,
+    Error, GrainStart, Repository,
 };
 use mongodb::{
     bson::{doc, DateTime, Document},
@@ -242,7 +242,9 @@ impl Repository {
                 } else {
                     self.request_storage_recount(tx, owner).await?;
                 }
-                self.db.collection::<Document>("grains").insert_one(row)
+                self.db
+                    .collection::<Document>("grains")
+                    .insert_one(row)
                     .session(&mut *tx)
                     .await
                     .map_err(storage_error("grain.publish"))?;

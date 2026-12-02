@@ -437,9 +437,11 @@ async fn exercise_native_repository() {
         .await
         .unwrap();
     let owner_launch = launch;
-    assert!(Box::pin(repo.app_launch(&issued.lease, "https://wrong.example.test"))
-        .await
-        .is_err());
+    assert!(
+        Box::pin(repo.app_launch(&issued.lease, "https://wrong.example.test"))
+            .await
+            .is_err()
+    );
     repo.keep_owner_session(&cookie, &issued.lease, "owned")
         .await
         .unwrap();
@@ -2434,7 +2436,10 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
         .unwrap();
     let updated = session.update_profile(edit()).await.unwrap();
     assert_eq!(updated.name, "Native Alice");
-    assert!(matches!(repo.update_profile(&session.token, edit()).await, Err(Error::Invalid(_))));
+    assert!(matches!(
+        repo.update_profile(&session.token, edit()).await,
+        Err(Error::Invalid(_))
+    ));
     assert_ne!(updated.version, before.version);
     assert_eq!(
         session
@@ -3116,9 +3121,11 @@ async fn exercise_interrupted_handle_drop(repo: &Repository) {
     repo.finish_wake_release(&unsaved).await.unwrap();
 
     // The commit runs, but neither acknowledgement tells the live handle it succeeded.
-    repo.db.collection::<Document>("grains")
+    repo.db
+        .collection::<Document>("grains")
         .insert_one(doc! {"_id":"uncertain-handle-holder"})
-        .await.unwrap();
+        .await
+        .unwrap();
     let key = "uncertain-handle";
     notices.insert_one(doc! {"_id":key}).await.unwrap();
     let request = "uncertain-request";
@@ -3152,7 +3159,9 @@ async fn exercise_interrupted_handle_drop(repo: &Repository) {
     );
     repo.release_unsaved_notification(key).await.unwrap();
     assert_eq!(notices.count_documents(doc! {"_id":key}).await.unwrap(), 1);
-    repo.drop_driver("uncertain-handle-holder", "uncertain-save").await.unwrap();
+    repo.drop_driver("uncertain-handle-holder", "uncertain-save")
+        .await
+        .unwrap();
     repo.discard_powerbox_grant("requester", request)
         .await
         .unwrap();
@@ -3369,8 +3378,13 @@ async fn native_tls() {
     let (_dir, _mongo, repo) = super::test_replica::fixture().await;
     let settings = repo.db.collection::<Document>("settings");
     let mut changes = repo.tls_changes.subscribe();
-    tokio::time::timeout(Duration::from_secs(10), changes.wait_for(|state| state.ready))
-        .await.unwrap().unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        changes.wait_for(|state| state.ready),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let absent = repo.tls_keys("").await.unwrap();
     assert!(absent.key.is_empty());
     assert!(!absent.version.is_empty());
@@ -3696,13 +3710,11 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
         .unwrap()
         .unwrap()
         .contains_key("trashed"));
-    let changed = tokio::time::timeout(
-        Duration::from_secs(5),
-        root.snapshot(Some(&before.version)),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let changed =
+        tokio::time::timeout(Duration::from_secs(5), root.snapshot(Some(&before.version)))
+            .await
+            .unwrap()
+            .unwrap();
     assert!(changed.grains.iter().any(|g| g.key == "restore-owned"));
     // Repeating an already-completed restore is a harmless no-op.
     session.restore_grain("restore-owned").await.unwrap();
@@ -4126,7 +4138,12 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
         repo.remove_grain(&session.token, "../delete-owned").await,
         Err(Error::Invalid(_))
     ));
-    assert!(repo.grain_deletion_page(None).await.unwrap().jobs.is_empty());
+    assert!(repo
+        .grain_deletion_page(None)
+        .await
+        .unwrap()
+        .jobs
+        .is_empty());
     grains
         .update_one(doc! {"_id":"delete-owned"}, doc! {"$set":{"trashed":now}})
         .await
@@ -4209,14 +4226,32 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
     assert_eq!(pending[0].grain_id, "delete-owned");
     assert_eq!(pending[0].owner_id, "alice");
     // Forgetting a trashed entry leaves a second live grant and its session intact.
-    tokens.update_one(doc! {"_id":"delete-mine2"}, doc! {"$unset":{"trashed":""}}).await.unwrap();
+    tokens
+        .update_one(doc! {"_id":"delete-mine2"}, doc! {"$unset":{"trashed":""}})
+        .await
+        .unwrap();
     let views = repo.db.collection::<Document>("sessions");
     views.insert_one(doc! {"_id":"recipient-view","grainId":"delete-shared","userId":"alice","rustShellSession":true}).await.unwrap();
     session.remove_grain("delete-shared").await.unwrap();
-    assert!(tokens.find_one(doc! {"_id":"delete-mine1"}).await.unwrap().is_none());
-    assert!(tokens.find_one(doc! {"_id":"delete-mine2"}).await.unwrap().is_some());
-    assert!(views.find_one(doc! {"_id":"recipient-view"}).await.unwrap().is_some());
-    assert!(matches!(repo.remove_grain(&session.token, "delete-shared").await,Err(Error::GrainNotTrashed)));
+    assert!(tokens
+        .find_one(doc! {"_id":"delete-mine1"})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(tokens
+        .find_one(doc! {"_id":"delete-mine2"})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(views
+        .find_one(doc! {"_id":"recipient-view"})
+        .await
+        .unwrap()
+        .is_some());
+    assert!(matches!(
+        repo.remove_grain(&session.token, "delete-shared").await,
+        Err(Error::GrainNotTrashed)
+    ));
     tokens
         .update_one(doc! {"_id":"delete-mine2"}, doc! {"$set":{"trashed":now}})
         .await
@@ -4228,7 +4263,11 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
         .unwrap()
         .unwrap();
     assert_eq!(shared.get_str("title").unwrap(), "Owner data");
-    assert!(views.find_one(doc! {"_id":"recipient-view"}).await.unwrap().is_none());
+    assert!(views
+        .find_one(doc! {"_id":"recipient-view"})
+        .await
+        .unwrap()
+        .is_none());
     let old = shared.get_array("oldUsers").unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(
@@ -4264,7 +4303,12 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
     assert_eq!(repo.grain_deletion_page(None).await.unwrap().jobs.len(), 1);
     repo.finish_grain_delete(&pending[0]).await.unwrap();
     repo.finish_grain_delete(&pending[0]).await.unwrap();
-    assert!(repo.grain_deletion_page(None).await.unwrap().jobs.is_empty());
+    assert!(repo
+        .grain_deletion_page(None)
+        .await
+        .unwrap()
+        .jobs
+        .is_empty());
 }
 
 #[tokio::test]
@@ -4568,7 +4612,9 @@ async fn exercise_restores(
         Err(Error::Invalid(_))
     ));
     // Cancellation from an old UI may race the already claimed extraction.
-    repo.cancel_restore_upload(&session.token, &id).await.unwrap();
+    repo.cancel_restore_upload(&session.token, &id)
+        .await
+        .unwrap();
     let actions = repo.db.collection::<Document>("userActions");
     actions.insert_one(doc! {"_id":"restore-action","userId":"alice","appId":&info.app_id,"packageId":"restore-package","appVersion":0}).await.unwrap();
     assert!(matches!(
@@ -5225,10 +5271,7 @@ async fn exercise_installations(repo: &Repository) {
         )
         .await
         .unwrap();
-    let denied = installation
-        .next(repo, Some(&changed))
-        .await
-        .unwrap();
+    let denied = installation.next(repo, Some(&changed)).await.unwrap();
     assert!(!denied.permissions.can_install && !denied.permissions.can_upload);
     users
         .update_one(
