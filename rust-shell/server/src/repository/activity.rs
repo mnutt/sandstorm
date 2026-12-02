@@ -2,7 +2,7 @@
 //! permission checks are evaluated together with publication in a Mongo transaction.
 use super::{
     presentation::{string, truth},
-    shared_links::Principal,
+    shared_links::{Principal, ProofRows},
     storage_error, writes, Error, Repository,
 };
 use crate::sandstorm_capnp::activity_capnp::activity_event;
@@ -164,6 +164,7 @@ impl Repository {
             .await
             .map_err(storage_error("activity.session"))?;
         tx.start_transaction()
+            .read_concern(mongodb::options::ReadConcern::snapshot())
             .await
             .map_err(storage_error("activity.begin"))?;
         let account = if let Some(session) = session {
@@ -201,16 +202,18 @@ impl Repository {
             r.can_view |= user.can_view;
             r.notify |= user.notify;
         }
-        if notify_subscribers {
+        let listed_only = matches!(visibility, Visibility::Explicit);
+        if notify_subscribers && (!listed_only || recipients.contains_key(owner)) {
             recipients.entry(owner.into()).or_default().notify = true;
         }
         // A matching mute also applies to an explicit mention.
-        if recipients.values().any(|r| r.notify) {
+        if (notify_subscribers && !recipients.is_empty()) || recipients.values().any(|r| r.notify) {
             self.activity_subscriptions(
                 &mut tx,
                 grain,
                 event.thread.as_deref(),
                 notify_subscribers,
+                listed_only,
                 &mut recipients,
             )
             .await?;
@@ -252,7 +255,7 @@ impl Repository {
         if let Some(account) = actor {
             seen.insert("owner.user.accountId", doc! {"$ne":account});
         }
-        if mark_unread && !matches!(visibility, Visibility::Everyone) {
+        if mark_unread && matches!(visibility, Visibility::Permission(_)) {
             recipients.entry(owner.into()).or_default();
             for id in tokens
                 .distinct("owner.user.accountId", seen.clone())
@@ -278,6 +281,7 @@ impl Repository {
                 _ => None,
             },
         };
+        let mut proof_rows = ProofRows::default();
         for (account, r) in recipients {
             if Some(account.as_str()) == actor {
                 continue;
@@ -293,8 +297,14 @@ impl Repository {
                 }
                 _ => {}
             }
-            match self
-                .check_permissions_held(&mut tx, grain, Principal::Account(account.clone()), bits)
+            match proof_rows
+                .permits(
+                    self,
+                    &mut tx,
+                    grain,
+                    Principal::Account(account.clone()),
+                    bits,
+                )
                 .await
             {
                 Ok(true) => {}
@@ -339,6 +349,7 @@ impl Repository {
         grain: &str,
         thread: Option<&str>,
         notify_subscribers: bool,
+        listed_only: bool,
         recipients: &mut BTreeMap<String, Recipient>,
     ) -> Result<(), Error> {
         let mut query = doc! {"grainId":grain};
@@ -355,6 +366,8 @@ impl Repository {
         }
         if !notify_subscribers {
             query.insert("mute", true);
+        }
+        if !notify_subscribers || listed_only {
             query.insert(
                 "accountId",
                 doc! {"$in":recipients.keys().collect::<Vec<_>>()},
@@ -461,3 +474,6 @@ struct ActivityDelivery<'a> {
     now: DateTime,
     user: Option<Document>,
 }
+
+#[cfg(test)]
+mod fanout_tests;

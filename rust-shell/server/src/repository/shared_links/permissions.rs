@@ -32,7 +32,7 @@ struct PermissionRequirement {
 }
 
 #[derive(Default)]
-struct ProofRows {
+pub(in crate::repository) struct ProofRows {
     grains: CachedRows,
     sharing: CachedRows,
     validity: CachedRows,
@@ -55,11 +55,9 @@ impl Repository {
         principal: Principal,
         bits: HashSet<usize>,
     ) -> Result<bool, Error> {
-        let mut until = i64::MAX;
-        let proven = self
-            .prove_permissions(snapshot, grain_id, principal, bits, &mut until, None)
-            .await?;
-        Ok(proven && until > mongodb::bson::DateTime::now().timestamp_millis())
+        ProofRows::default()
+            .permits(self, snapshot, grain_id, principal, bits)
+            .await
     }
 
     pub(super) async fn prove_permissions(
@@ -69,17 +67,53 @@ impl Repository {
         principal: Principal,
         bits: HashSet<usize>,
         until: &mut i64,
-        mut covered: Option<&mut HashSet<usize>>,
+        covered: Option<&mut HashSet<usize>>,
     ) -> Result<bool, Error> {
-        let root = PermissionRequirement {
-            grain: grain_id.to_owned(),
+        let root = PermissionRequirement::new(grain_id, principal, bits);
+        ProofRows::default()
+            .prove(self, snapshot, root, until, covered)
+            .await
+    }
+}
+
+impl PermissionRequirement {
+    fn new(grain: &str, principal: Principal, bits: HashSet<usize>) -> Self {
+        Self {
+            grain: grain.to_owned(),
             principal,
             bits: bits.into_iter().collect(),
-        };
+        }
+    }
+}
+
+impl ProofRows {
+    // Reuse only immutable reads within the same transaction. Each principal
+    // has an independent proof, including expiration and dynamic requirements.
+    pub(in crate::repository) async fn permits(
+        &mut self,
+        repo: &Repository,
+        snapshot: &mut ClientSession,
+        grain: &str,
+        principal: Principal,
+        bits: HashSet<usize>,
+    ) -> Result<bool, Error> {
+        let root = PermissionRequirement::new(grain, principal, bits);
+        let mut until = i64::MAX;
+        let proven = self.prove(repo, snapshot, root, &mut until, None).await?;
+        Ok(proven && until > mongodb::bson::DateTime::now().timestamp_millis())
+    }
+
+    async fn prove(
+        &mut self,
+        repo: &Repository,
+        snapshot: &mut ClientSession,
+        root: PermissionRequirement,
+        until: &mut i64,
+        mut covered: Option<&mut HashSet<usize>>,
+    ) -> Result<bool, Error> {
         // A condition can recur through another grain or token. Only successful
         // independent proofs wake their dependents; an ungrounded cycle goes idle.
         let mut proven = HashMap::new();
-        let mut rows = ProofRows::default();
         let mut root_until = i64::MAX;
         let mut dependents =
             HashMap::<PermissionRequirement, HashSet<PermissionRequirement>>::new();
@@ -90,9 +124,9 @@ impl Repository {
                 continue;
             }
             let mut attempt = ProofAttempt {
-                repo: self,
+                repo,
                 until: i64::MAX,
-                rows: &mut rows,
+                rows: self,
                 covered: if request == root {
                     if let Some(bits) = covered.as_deref_mut() {
                         bits.clear();
