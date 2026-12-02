@@ -2889,7 +2889,8 @@ private:
             "unix:/var/sandstorm/socket/rust-shell-http").wait(io.waitScope);
         rustClient = kj::newHttpClient(io.provider->getTimer(), *headerTable,
             *rustAddress, clientSettings);
-        rustService = kj::newHttpService(*rustClient);
+        rustService = util::http::newNativeShellHttpService(*rustClient,
+            WildcardMatcher(config.wildcardHost, primaryScheme).makeHost("static"));
         service.setRustShellService(*rustService, config.rustShellOnly);
         if (config.rustShellOnly && config.rustShellPort != nullptr) {
           // Existing secondary-port bookmarks follow the shell to its primary origin.
