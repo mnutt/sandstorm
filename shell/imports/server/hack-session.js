@@ -21,10 +21,11 @@ import Url from "url";
 
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
-import { pick, findWhere } from "/imports/shared/collection-utils";
+import { deepEqual, findWhere } from "/imports/shared/collection-utils";
 import { Random } from "meteor/random";
 
-import { hashSturdyRef, checkRequirements, fetchApiToken } from "/imports/server/persistent";
+import { hashSturdyRef, checkRequirements, uiViewUserOwner } from "/imports/server/persistent";
+import { powerboxTransaction, lockPowerboxSession, liveSessionSelector, requirePowerboxAccount, grantAuthority } from "/imports/server/powerbox-publication";
 import { inMeteor } from "/imports/server/async-helpers";
 import { ssrfSafeLookup } from "/imports/server/networking";
 import Capnp from "/imports/server/capnp";
@@ -83,6 +84,7 @@ class SessionContextImpl {
 
       const session = await globalDb.collections.sessions.findOneAsync({ _id: this.sessionId });
 
+      if (!session) throw new Meteor.Error(403, "Powerbox session ended.");
       if (!session.identityId && !session.hashedToken) {
         throw new Error("Session has neither an identityId nor a hashedToken.");
       }
@@ -150,63 +152,66 @@ class SessionContextImpl {
 
       await checkRequirements(globalDb, [requirement]);
 
-      const save = castedCap.save(apiTokenOwner);
-      const sturdyRef = (await save).sturdyRef;
-      await globalDb.collections.apiTokens.updateAsync(
-          { _id: hashSturdyRef(sturdyRef) }, { $push: { requirements: requirement } });
-
-      let powerboxView;
-      if (isFulfill) {
-        powerboxView = {
-          fulfill: {
-            token: sturdyRef.toString(),
-            descriptor: Capnp.serializePacked(Powerbox.PowerboxDescriptor, descriptor)
-                             .toString("base64"),
-          },
-        };
-      } else if (isUiView) {
-        if (session.identityId) {
-          // Deduplicate.
-          const newApiToken = await fetchApiToken(globalDb, sturdyRef.toString());
-          let tokenId = newApiToken._id;
-          const dupeQuery = pick(newApiToken, "grainId", "roleAssignment", "requirements",
-                                   "parentToken", "parentTokenKey", "accountId", "accountId");
-          dupeQuery._id = { $ne: newApiToken._id };
-          dupeQuery["owner.user.accountId"] = this.accountId;
-          dupeQuery.trashed = { $exists: false };
-          dupeQuery.revoked = { $exists: false };
-
-          const dupeToken = await globalDb.collections.apiTokens.findOneAsync(dupeQuery);
-          if (dupeToken) {
-            await globalDb.removeApiTokens({ _id: tokenId });
-            tokenId = dupeToken._id;
-          }
-
-          powerboxView = { offer: { uiView: { tokenId } } };
-        } else {
-          powerboxView = { offer: { uiView: { token: sturdyRef.toString() } } };
-        }
-      } else {
-        powerboxView = {
-          offer: {
-            token: sturdyRef.toString(),
-          },
-        };
+      const stage = { clientPowerboxOffer: { sessionId: Random.secret() } };
+      let sturdyRef;
+      try {
+        sturdyRef = (await castedCap.save(stage)).sturdyRef;
+      } finally {
+        castedCap.close();
       }
-
-      const nativeRequest = isFulfill && session.rustShellSession && session.powerboxRequest;
-      const target = nativeRequest ? { _id: this.sessionId, rustShellLeaseExpires: { $gt: Date.now() },
-        rustPowerboxClosing: { $ne: true }, "powerboxView.fulfill": { $exists: false } } : { _id: this.sessionId };
-      const updated = await globalDb.collections.sessions.updateAsync(target,
-        {
-          $set: {
-            powerboxView: powerboxView,
-          },
-        },
-      );
-      if (nativeRequest && !updated) {
-        await globalDb.removeApiTokens({ _id: hashSturdyRef(sturdyRef) });
-        throw new Error("Powerbox request closed or already fulfilled.");
+      const tokens = globalDb.collections.apiTokens.rawCollection();
+      const staged = { _id: hashSturdyRef(sturdyRef), owner: stage };
+      try {
+        const token = await tokens.findOne(staged);
+        if (!token) throw new Meteor.Error(403, "Capability save did not create the expected grant.");
+        if (apiTokenOwner.user) {
+          apiTokenOwner.user = await uiViewUserOwner(globalDb, token, apiTokenOwner.user);
+        }
+        await powerboxTransaction(async tx => {
+          const row = await lockPowerboxSession(globalDb, {
+            ...liveSessionSelector(this.sessionId), grainId: session.grainId, userId: session.userId ?? null,
+            identityId: session.identityId ?? null, hashedToken: session.hashedToken ?? null,
+            ...(isFulfill ? { "powerboxRequest.requestingSession": session.powerboxRequest.requestingSession,
+              "powerboxView.fulfill": { $exists: false } } : {}),
+          }, tx);
+          if (isFulfill) {
+            const requester = await lockPowerboxSession(globalDb,
+                { ...liveSessionSelector(session.powerboxRequest.requestingSession), userId: session.userId ?? null }, tx);
+            apiTokenOwner.clientPowerboxRequest.grainId = requester.grainId;
+          }
+          await checkRequirements(globalDb, [{ tokenValid: staged._id }, requirement], tx);
+          if (apiTokenOwner.user) await requirePowerboxAccount(globalDb, this.accountId, tx);
+          const grant = await tokens.findOneAndUpdate(staged,
+              { $set: { owner: apiTokenOwner }, $push: { requirements: requirement } },
+              { session: tx, returnDocument: "after", includeResultMetadata: false });
+          if (!grant) throw new Meteor.Error(403, "Powerbox grant ended.");
+          let powerboxView;
+          if (isFulfill) {
+            powerboxView = { fulfill: { token: sturdyRef.toString(),
+              descriptor: Capnp.serializePacked(Powerbox.PowerboxDescriptor, descriptor).toString("base64") } };
+          } else if (apiTokenOwner.user) {
+            let id = grant._id;
+            const prior = tokens.find({ _id: { $ne: id }, grainId: grant.grainId,
+              "owner.user.accountId": this.accountId, accountId: grant.accountId, parentToken: grant.parentToken ?? null },
+                { session: tx });
+            for await (const other of prior) {
+              if (deepEqual(grantAuthority(grant, true), grantAuthority(other, true))) {
+                await tokens.deleteOne({ _id: id }, { session: tx });
+                id = other._id;
+                break;
+              }
+            }
+            powerboxView = { offer: { uiView: { tokenId: id } } };
+          } else {
+            const offer = { token: sturdyRef.toString() };
+            powerboxView = { offer: isUiView ? { uiView: offer } : offer };
+          }
+          await globalDb.collections.sessions.rawCollection().updateOne({ _id: row._id },
+              { $set: { powerboxView } }, { session: tx });
+        });
+      } finally {
+        // An interrupted RPC before this point leaves only a short-lived staging owner.
+        await tokens.deleteOne(staged);
       }
 
     });
@@ -231,7 +236,7 @@ Meteor.methods({
   async finishPowerboxRequest(sessionId, webkeyUrl, saveLabel, obsolete, grainId) {
     check(sessionId, String);
     check(webkeyUrl, String);
-    check(saveLabel, Match.OneOf(undefined, null, String));
+    check(saveLabel, Match.Any);  // Obsolete; older clients also send LocalizedText.
     check(grainId, String);
 
     const db = this.connection.sandstormDb;

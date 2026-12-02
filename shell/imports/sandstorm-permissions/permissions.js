@@ -1608,14 +1608,15 @@ SandstormPermissions.grainPermissionsAsync = function (db, vertex, viewInfo, onI
   return verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admission, undefined, session);
 };
 
-SandstormPermissions.requirementsSatisfied = async function (db, requirements, restoreSession) {
-  if (requirements == null) return true;
+SandstormPermissions.observeRequirements = function (db, requirements, onInvalidated, session) {
   if (!Array.isArray(requirements)) throw new Meteor.Error(403, "Invalid capability requirements.");
-  if (!requirements.length) return true;
-  // A transient validity vertex makes the whole conjunction a single proof.
-  // It exists only inside this computation and is never looked up in Mongo.
   const token = { _id: Random.secret(), grainId: "tokenValid" };
-  const result = await verifyPermissionsAsync(db, { token }, {}, undefined, undefined, requirements, restoreSession);
+  return verifyPermissionsAsync(db, { token }, {}, onInvalidated, undefined, requirements, session);
+};
+
+SandstormPermissions.requirementsSatisfied = async function (db, requirements, restoreSession) {
+  if (requirements == null || (Array.isArray(requirements) && !requirements.length)) return true;
+  const result = await SandstormPermissions.observeRequirements(db, requirements, undefined, restoreSession);
   return result.permissions !== null;
 };
 
