@@ -87,6 +87,7 @@ private:
 
   kj::String appName;
   kj::String grainId;
+  uint32_t generation = 0;
   kj::String pkgPath;
   kj::String varPath;
   kj::Vector<kj::String> command;

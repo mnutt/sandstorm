@@ -136,7 +136,10 @@ public:
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 7) {
       auto req = backend.driverSource().backgroundActivityRequest();
       req.setGrainId(grainId);
-      req.setEvent(params.getAs<SandstormCore::BackgroundActivityParams>().getEvent());
+      auto activity = params.getAs<SandstormCore::BackgroundActivityParams>();
+      req.setGeneration(activity.getGeneration());
+      if (activity.hasView()) req.setView(activity.getView());
+      req.setEvent(activity.getEvent());
       return {req.send().ignoreResult(), false};
     }
     if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 8) {
@@ -292,6 +295,8 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
   kj::Vector<kj::String> argv;
 
   argv.add(kj::heapString("supervisor"));
+  argv.add(kj::heapString("--generation"));
+  argv.add(kj::str(generation));
 
   KJ_IF_MAYBE(u, sandboxUid) {
     argv.add(kj::heapString("--uid"));

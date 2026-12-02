@@ -1,5 +1,8 @@
 //! Private local gateway RPC. Never mounted on the HTTP router.
-use crate::app_services::{activity::read_activity, stage_capability};
+use crate::app_services::{
+    activity::{read_activity, Source as ActivitySource},
+    stage_capability,
+};
 use crate::{repository::Repository, sandstorm_capnp::tls_capnp::tls_key_source};
 use capnp_rpc::{rpc_twoparty_capnp, twoparty, RpcSystem};
 use std::{rc::Rc, sync::Arc};
@@ -99,7 +102,11 @@ impl tls_key_source::Server for Source {
         let p = params.get()?;
         let event = p.get_event()?;
         let grain = p.get_grain_id()?.to_str()?;
-        let Some(activity) = read_activity(&self.0, grain, event, None).await? else {
+        let source = ActivitySource::Background {
+            generation: p.get_generation(),
+            view: p.has_view().then(|| p.get_view()).transpose()?,
+        };
+        let Some(activity) = read_activity(&self.0, grain, event, source).await? else {
             return Ok(());
         };
         self.0

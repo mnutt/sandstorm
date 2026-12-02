@@ -109,7 +109,10 @@ async fn stale_launch_cannot_replace_view_info_or_prove_access() {
     )
     .await
     .unwrap();
-    assert_eq!(cached().await, current);
+    assert_eq!(
+        cached().await,
+        doc! {"roles":current.get_array("roles").unwrap(), "rustActivitySchemaGeneration":1i64}
+    );
     dev.update_one(doc! {"_id":"mount"}, doc! {"$inc":{"rustViewRevision":1}})
         .await
         .unwrap();
@@ -117,7 +120,10 @@ async fn stale_launch_cannot_replace_view_info_or_prove_access() {
     let refreshed = launch().await.unwrap();
     dev.delete_one(doc! {"_id":"mount"}).await.unwrap();
     reject(&refreshed).await;
-    assert_eq!(cached().await, current);
+    assert_eq!(
+        cached().await,
+        doc! {"roles":current.get_array("roles").unwrap(), "rustActivitySchemaGeneration":1i64}
+    );
     let restored = launch().await.unwrap();
     repo.cache_view_info(&restored, &info).await.unwrap();
     assert!(repo

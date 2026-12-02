@@ -2867,7 +2867,7 @@ async fn exercise_background_activity(repo: &Repository) {
     let mut message = capnp::message::Builder::new_default();
     let event =
         message.init_root::<crate::sandstorm_capnp::activity_capnp::activity_event::Builder>();
-    let event = GrainActivity::read(event.into_reader()).unwrap();
+    let event = GrainActivity::read(event.into_reader(), 0).unwrap();
     let legacy_group = doc! {"grainId":grain,"userId":"background-allowed","path":"","eventType":0};
     for id in ["old-notice-a", "old-notice-b"] {
         let mut notice = legacy_group.clone();
@@ -2959,9 +2959,12 @@ async fn exercise_background_activity(repo: &Repository) {
             .unwrap(),
         1
     );
-    assert!(!repo.activity_type_is_current(grain, 0).await.unwrap());
+    assert_eq!(
+        repo.activity_type_is_current(grain, 0, 0).await.unwrap(),
+        Some(false)
+    );
     assert!(matches!(
-        repo.activity_type_is_current(grain, 1).await,
+        repo.activity_type_is_current(grain, 1, 0).await,
         Err(Error::Invalid(_))
     ));
     grains

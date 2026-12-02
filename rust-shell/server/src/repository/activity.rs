@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub(crate) struct GrainActivity {
     kind: i32,
+    generation: u32,
     path: String,
     thread: Option<String>,
     caption: Document,
@@ -35,7 +36,7 @@ struct ActivityUser {
 }
 
 impl GrainActivity {
-    pub(crate) fn read(event: activity_event::Reader<'_>) -> capnp::Result<Self> {
+    pub(crate) fn read(event: activity_event::Reader<'_>, generation: u32) -> capnp::Result<Self> {
         let display = event.get_notification()?;
         let capnp::dynamic_value::Reader::Struct(caption) = display.get_caption()?.into() else {
             unreachable!()
@@ -46,6 +47,7 @@ impl GrainActivity {
         }
         Ok(Self {
             kind: event.get_type().into(),
+            generation,
             path: event.get_path()?.to_str()?.into(),
             thread: if event.has_thread() {
                 Some(event.get_thread()?.get_path()?.to_str()?.into())
@@ -100,6 +102,12 @@ impl Visibility {
     }
 }
 
+enum ActivityType {
+    Uncached,
+    Obsolete,
+    Current(String, Document, Option<Document>),
+}
+
 impl Repository {
     pub(crate) async fn record_activity(
         &self,
@@ -114,41 +122,143 @@ impl Repository {
         &self,
         grain: &str,
         kind: u16,
-    ) -> Result<bool, Error> {
-        Ok(self
-            .activity_type(grain, kind.into(), None)
-            .await?
-            .is_some())
+        generation: u32,
+    ) -> Result<Option<bool>, Error> {
+        Ok(
+            match self
+                .activity_type(grain, kind.into(), generation, None)
+                .await?
+            {
+                ActivityType::Uncached => None,
+                ActivityType::Obsolete => Some(false),
+                ActivityType::Current(..) => Some(true),
+            },
+        )
+    }
+
+    pub(crate) async fn cache_background_schema(
+        &self,
+        grain: &str,
+        generation: u32,
+        mut info: Document,
+    ) -> Result<(), Error> {
+        let mut filter = doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true},"rustPendingUpgrade":{"$exists":false}};
+        if generation == 0 {
+            filter.insert(
+                "$or",
+                [
+                    doc! {"rustUpgradeGeneration":{"$exists":false}},
+                    doc! {"rustUpgradeGeneration":0},
+                ]
+                .to_vec(),
+            );
+            filter.insert("cachedViewInfo.eventTypes", doc! {"$exists":false});
+        } else {
+            filter.insert("rustUpgradeGeneration", i64::from(generation));
+        }
+        filter.insert(
+            "cachedViewInfo.rustActivitySchemaGeneration",
+            doc! {"$ne":i64::from(generation)},
+        );
+        filter.insert(
+            "cachedViewInfo.rustBackgroundActivity.generation",
+            doc! {"$ne":i64::from(generation)},
+        );
+        let mut schema = doc! {"generation":i64::from(generation)};
+        for key in ["eventTypes", "roles", "permissions"] {
+            if let Some(value) = info.remove(key) {
+                schema.insert(key, value);
+            }
+        }
+        // A concurrent schema refresh wins. The caller rechecks the chosen
+        // type before staging and again when committing the activity.
+        self.db
+            .collection::<Document>("grains")
+            .update_one(
+                filter,
+                doc! {"$set":{"cachedViewInfo.rustBackgroundActivity":schema}},
+            )
+            .await
+            .map_err(storage_error("activity.refresh_schema"))?;
+        Ok(())
     }
 
     async fn activity_type(
         &self,
         grain: &str,
         kind: i32,
+        generation: u32,
         tx: Option<&mut ClientSession>,
-    ) -> Result<Option<(String, Document)>, Error> {
+    ) -> Result<ActivityType, Error> {
         let grains = self.db.collection::<Document>("grains");
+        let mut projection = doc! {"userId":1,"rustUpgradeGeneration":1,
+        "cachedViewInfo.rustActivitySchemaGeneration":1,"cachedViewInfo.eventTypes":{"$slice":[kind,1]},
+        "cachedViewInfo.rustBackgroundActivity.generation":1,
+        "cachedViewInfo.rustBackgroundActivity.eventTypes":{"$slice":[kind,1]}};
+        if tx.is_some() {
+            projection.extend(
+                doc! {"private":1,"cachedViewInfo.rustBackgroundActivity.roles":1,
+                "cachedViewInfo.rustBackgroundActivity.permissions":1},
+            );
+        }
         let query = grains
-            .find_one(doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true}})
-            .projection(doc! {"userId":1,"cachedViewInfo.eventTypes":{"$slice":[kind,1]}});
+            .find_one(doc! {"_id":grain,"trashed":{"$exists":false},"suspended":{"$ne":true},"rustPendingUpgrade":{"$exists":false}})
+            .projection(projection);
         let row = match tx {
             Some(tx) => query.session(tx).await,
             None => query.await,
         }
         .map_err(storage_error("activity.grain"))?
         .ok_or(Error::GrainUnavailable)?;
-        let kind = row
-            .get_document("cachedViewInfo")
+        if super::installation_upgrade::upgrade_generation(&row)? != generation {
+            return Err(Error::GrainUnavailable);
+        }
+        // A background service may start before getViewInfo refreshes the
+        // schema after an upgrade. Unstamped legacy schemas belong to generation zero.
+        let Ok(view) = row.get_document("cachedViewInfo") else {
+            return Ok(ActivityType::Uncached);
+        };
+        let stamp = view.get("rustActivitySchemaGeneration");
+        let legacy_schema = generation == 0 && stamp.is_none() && view.contains_key("eventTypes");
+        let (schema, background) =
+            if legacy_schema || stamp.and_then(Bson::as_i64) == Some(i64::from(generation)) {
+                (view, false)
+            } else if let Some(cold) = view
+                .get_document("rustBackgroundActivity")
+                .ok()
+                .filter(|cold| cold.get_i64("generation").ok() == Some(i64::from(generation)))
+            {
+                (cold, true)
+            } else {
+                return Ok(ActivityType::Uncached);
+            };
+        let kind = schema
+            .get_array("eventTypes")
             .ok()
-            .and_then(|info| info.get_array("eventTypes").ok())
             .and_then(|types| types.first())
             .and_then(Bson::as_document)
             .ok_or(Error::Invalid("Unknown grain activity type."))?;
         if truth(kind.get("obsolete")) {
-            return Ok(None);
+            return Ok(ActivityType::Obsolete);
         }
         let owner = row.get_str("userId").map_err(|_| Error::GrainUnavailable)?;
-        Ok(Some((owner.into(), kind.clone())))
+        // The cold schema is authoritative only for this supervisor's event.
+        // Seed its root permission proof without changing shared grant metadata.
+        let authority = background.then(|| {
+            let mut grain = doc! {"userId":owner};
+            if let Some(private) = row.get("private") {
+                grain.insert("private", private.clone());
+            }
+            let mut roles = Document::new();
+            for field in ["permissions", "roles"] {
+                if let Some(value) = schema.get(field) {
+                    roles.insert(field, value.clone());
+                }
+            }
+            grain.insert("cachedViewInfo", roles);
+            grain
+        });
+        Ok(ActivityType::Current(owner.into(), kind.clone(), authority))
     }
 
     async fn publish_activity(
@@ -186,9 +296,13 @@ impl Repository {
         };
         let actor = account.as_ref().and_then(|a| a.get_str("_id").ok());
         let grains = self.db.collection::<Document>("grains");
-        let Some((owner, kind)) = self.activity_type(grain, event.kind, Some(&mut tx)).await?
-        else {
-            return Ok(());
+        let (owner, kind, authority) = match self
+            .activity_type(grain, event.kind, event.generation, Some(&mut tx))
+            .await?
+        {
+            ActivityType::Uncached => return Err(Error::GrainUnavailable),
+            ActivityType::Obsolete => return Ok(()),
+            ActivityType::Current(owner, kind, authority) => (owner, kind, authority),
         };
         let owner = owner.as_str();
         let visibility = Visibility::read(&kind)?;
@@ -282,6 +396,9 @@ impl Repository {
             },
         };
         let mut proof_rows = ProofRows::default();
+        if let Some(authority) = authority {
+            proof_rows.set_grain(grain, authority);
+        }
         for (account, r) in recipients {
             if Some(account.as_str()) == actor {
                 continue;
@@ -477,3 +594,5 @@ struct ActivityDelivery<'a> {
 
 #[cfg(test)]
 mod fanout_tests;
+#[cfg(test)]
+mod generation_tests;

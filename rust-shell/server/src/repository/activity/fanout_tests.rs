@@ -36,7 +36,7 @@ async fn background_activity_fanout_shares_proof_rows_and_skips_unlisted_readers
     let profile = db.collection::<Document>("system.profile");
     let mut message = capnp::message::Builder::new_default();
     let mut builder = message.init_root::<activity_event::Builder>();
-    let mut explicit = GrainActivity::read(builder.reborrow_as_reader()).unwrap();
+    let mut explicit = GrainActivity::read(builder.reborrow_as_reader(), 0).unwrap();
     repo.record_activity("grain", &explicit, None)
         .await
         .unwrap();
@@ -92,7 +92,7 @@ async fn background_activity_fanout_shares_proof_rows_and_skips_unlisted_readers
     let lookups = doc! {"command.find":"grains","command.filter._id":"grain"};
     let before = profile.count_documents(lookups.clone()).await.unwrap();
     builder.set_type(1);
-    let restricted = GrainActivity::read(builder.into_reader()).unwrap();
+    let restricted = GrainActivity::read(builder.into_reader(), 0).unwrap();
     repo.record_activity("grain", &restricted, None)
         .await
         .unwrap();
