@@ -54,11 +54,13 @@ export function smtpTransportOptions(config) {
     options.ca = [...roots, config.caPem];
   }
 
+  const secure = config.secure ?? (Number(config.port) === 465);
+  const auth = config.auth?.user || config.auth?.pass ? config.auth : false;
   return {
-    pool: true, host, port: Number(config.port),
-    secure: config.secure ?? (Number(config.port) === 465),
+    pool: true, host, port: Number(config.port), secure,
+    requireTLS: !secure && !!(auth || config.caPem),
     tls: options,
-    auth: config.auth?.user || config.auth?.pass ? config.auth : false,
+    auth,
     maxRequeues: 0,
   };
 }

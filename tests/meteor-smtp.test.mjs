@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import tls from "node:tls";
+import { createServer } from "node:net";
 import { smtpConfigFromMailUrl, smtpDelivery, smtpSettings, smtpTransportOptions } from "../shell/imports/server/smtp-pool.mjs";
 
 const nodemailer = createRequire(new URL("../shell/package.json", import.meta.url))("nodemailer");
@@ -111,4 +112,44 @@ test("implicit TLS on a custom port verifies the CA and relay hostname", async t
   await assert.rejects(delivery.send(mail,{...config,hostname:"127.0.0.1",caPem}), /alternative|altnames/i);
   await delivery.send(mail,{...config,caPem});
   assert.equal(deliveries,1);
+});
+
+test("authenticated and privately trusted relays require STARTTLS before delivery", async t => {
+  const commands = [];
+  const relay = createServer(socket => {
+    socket.write("220 relay SMTP\r\n");
+    let buffer = "", data = false;
+    socket.on("data", chunk => {
+      buffer += chunk.toString();
+      let end;
+      while ((end = buffer.indexOf("\r\n")) !== -1) {
+        const line = buffer.slice(0,end);
+        buffer = buffer.slice(end+2);
+        if (data) {
+          if (line === ".") { data = false; socket.write("250 OK\r\n"); }
+          continue;
+        }
+        const command = line.split(" ")[0];
+        commands.push(command);
+        if (command === "EHLO") socket.write("250-localhost\r\n250 AUTH PLAIN\r\n");
+        else if (command === "STARTTLS") socket.write("502 No TLS\r\n");
+        else if (command === "DATA") { data = true; socket.write("354 Go ahead\r\n"); }
+        else if (command === "QUIT") socket.end("221 Bye\r\n");
+        else socket.write("250 OK\r\n");
+      }
+    });
+  });
+  relay.listen(0,"127.0.0.1"); await once(relay,"listening");
+  t.after(() => new Promise(resolve => relay.close(resolve)));
+  const config = {hostname:"127.0.0.1",port:relay.address().port,secure:false};
+  const delivery = smtpDelivery(async () => undefined, config => nodemailer.createTransport(smtpTransportOptions(config)));
+  const mail = {from:"alice@example.test",to:"bob@example.test",subject:"test",text:"fixture"};
+  for (const extra of [{auth:{user:"alice",pass:"password"}},{caPem:tls.rootCertificates[0]}]) {
+    commands.length = 0;
+    await assert.rejects(delivery.send(mail,{...config,...extra}), /STARTTLS|502/i);
+    assert.deepEqual(commands,["EHLO","STARTTLS"]);
+  }
+  commands.length = 0;
+  await delivery.send(mail,config);
+  assert.ok(commands.includes("DATA"));
 });
