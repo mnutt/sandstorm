@@ -151,7 +151,7 @@ impl NetworkWatch {
         self.stable_read(changes, epoch, proof).await
     }
 
-    pub(super) async fn stable_read<T, E, F, Fut>(
+    pub(crate) async fn stable_read<T, E, F, Fut>(
         &self,
         changes: &mut tokio::sync::watch::Receiver<Observation>,
         epoch: u64,

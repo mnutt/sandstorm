@@ -1,5 +1,7 @@
 //! IP capabilities granted through the administrator-only Powerbox cards.
 mod listener;
+#[cfg(test)]
+pub(crate) mod tests;
 mod udp;
 use super::{error, Services};
 use crate::{
@@ -13,10 +15,6 @@ use crate::{
         util_capnp::byte_stream,
     },
 };
-use futures::{
-    future::{LocalBoxFuture, Shared, WeakShared},
-    FutureExt,
-};
 use mongodb::bson::Document;
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer, ServerName},
@@ -24,6 +22,7 @@ use rustls::{
 };
 use std::{
     cell::RefCell,
+    future::Future,
     net::Ipv6Addr,
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -31,124 +30,178 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
-    sync::Mutex,
+    sync::{watch, Mutex},
     task::JoinHandle,
 };
 
-pub(crate) fn client(
+pub(crate) async fn client(
     repo: Arc<Repository>,
     template: Document,
     kind: NetworkChoice,
     session: Option<Rc<Services>>,
-) -> capnp::capability::Client {
-    let watch = repo.network_watch(session.as_ref().map(|s| s.id.as_str()));
-    let network = Network(Rc::new(Grant {
-        validity: Mutex::new((watch.changes.subscribe(), 0)),
-        watch,
-        udp: Default::default(),
-        revocation: Default::default(),
-        repo,
-        template,
-        tls: kind == NetworkChoice::Tls,
-        session,
-    }));
+) -> capnp::Result<capnp::capability::Client> {
+    let network = Network(Grant::open(repo, template, kind, session).await?);
     if kind == NetworkChoice::Interface {
         let interface: persistent_ip_interface::Client = capnp_rpc::new_client(network);
-        interface.client
+        Ok(interface.client)
     } else {
         let outbound: persistent_ip_network::Client = capnp_rpc::new_client(network);
-        outbound.client
+        Ok(outbound.client)
     }
 }
 
-type Revocation = LocalBoxFuture<'static, ()>;
-
 struct Grant {
-    revocation: RefCell<Option<WeakShared<Revocation>>>,
-    watch: Arc<crate::repository::NetworkWatch>,
+    authority: Rc<Authority>,
     udp: udp::Bindings,
-    validity: Mutex<(
-        tokio::sync::watch::Receiver<crate::repository::Observation>,
-        i64,
-    )>,
+    tls: bool,
+    _monitor: ReaderTask,
+}
+
+struct Authority {
+    watch: Arc<crate::repository::NetworkWatch>,
+    epoch: u64,
+    deadline: watch::Sender<i64>,
+    closed: tokio_util::sync::CancellationToken,
+    validity: Mutex<(watch::Receiver<crate::repository::Observation>, bool)>,
     repo: Arc<Repository>,
     template: Document,
-    tls: bool,
     session: Option<Rc<Services>>,
 }
-impl Grant {
-    // New connection attempts and saves always authorize against Mongo. Socket
-    // I/O can reuse the proof until a dependency changes or its deadline passes.
-    async fn check(&self, fresh: bool) -> capnp::Result<()> {
-        let mut validity = self.validity.lock().await;
-        let (changes, until) = &mut *validity;
-        if !fresh
-            && !changes.has_changed().unwrap_or(true)
-            && *until > mongodb::bson::DateTime::now().timestamp_millis()
-        {
-            return Ok(());
+
+async fn expiry(mut deadlines: watch::Receiver<i64>) {
+    loop {
+        let until = *deadlines.borrow_and_update();
+        let timer = async {
+            if until == i64::MAX {
+                std::future::pending::<()>().await;
+            }
+            let remaining = until.saturating_sub(mongodb::bson::DateTime::now().timestamp_millis());
+            if remaining > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            changed = deadlines.changed() => if changed.is_err() { return; },
+            _ = timer => return,
         }
-        *until = 0;
-        *until = self
-            .watch
-            .stable_proof(changes, || async {
-                let session_until = match &self.session {
-                    Some(session) => session.authorized_until().await?,
-                    None => i64::MAX,
-                };
-                let grant_until = self.repo.network_deadline(&self.template).await?;
-                Ok(session_until.min(grant_until))
-            })
-            .await
-            .map_err(error)?;
+    }
+}
+
+impl Authority {
+    fn live(&self) -> capnp::Result<()> {
+        let state = self.watch.changes.borrow();
+        if self.closed.is_cancelled()
+            || !state.ready
+            || state.epoch != self.epoch
+            || *self.deadline.borrow() <= mongodb::bson::DateTime::now().timestamp_millis()
+        {
+            self.closed.cancel();
+            return Err(error("Network grant revoked"));
+        }
         Ok(())
     }
 
-    // Every socket for this grant shares one observer and expiry timer. The
-    // observer never keeps a grant or socket alive after its last user leaves.
-    fn revoked(self: &Rc<Self>) -> Shared<Revocation> {
-        if let Some(existing) = self
-            .revocation
-            .borrow()
-            .as_ref()
-            .and_then(WeakShared::upgrade)
-        {
-            return existing;
-        }
-        let mut changes = self.watch.changes.subscribe();
-        let epoch = changes.borrow().epoch;
-        let grant = Rc::downgrade(self);
-        let revoked = async move {
-            loop {
-                if changes.borrow_and_update().epoch != epoch {
-                    return;
-                }
-                let until = {
-                    let Some(grant) = grant.upgrade() else { return };
-                    if grant.check(false).await.is_err() {
-                        return;
-                    }
-                    let validity = grant.validity.lock().await;
-                    validity.1
-                };
-                let expiry = async {
-                    if until == i64::MAX {
-                        std::future::pending::<()>().await;
-                    }
-                    let now = mongodb::bson::DateTime::now().timestamp_millis();
-                    let remaining = until.saturating_sub(now).max(0) as u64;
-                    tokio::time::sleep(std::time::Duration::from_millis(remaining)).await;
-                };
-                tokio::select! {
-                    _ = expiry => (),
-                    changed = changes.changed() => if changed.is_err() { return; },
-                }
+    async fn check(&self, fresh: bool) -> capnp::Result<()> {
+        self.live()?;
+        let proof = async {
+            let mut validity = self.validity.lock().await;
+            let (changes, cached) = &mut *validity;
+            self.live()?;
+            if !fresh && *cached && !changes.has_changed().unwrap_or(true) {
+                return Ok(());
             }
+            // Retain the previous deadline throughout the read. A cancelled
+            // read must leave the cache invalid even if it consumed a wake.
+            *cached = false;
+            let until = self
+                .watch
+                .stable_read(changes, self.epoch, || async {
+                    let session_until = match &self.session {
+                        Some(session) => session.authorized_until().await?,
+                        None => i64::MAX,
+                    };
+                    Ok::<_, crate::repository::Error>(
+                        session_until.min(self.repo.network_deadline(&self.template).await?),
+                    )
+                })
+                .await
+                .map_err(|e| {
+                    self.closed.cancel();
+                    error(e)
+                })?;
+            self.live()?;
+            self.deadline.send_if_modified(|previous| {
+                let changed = *previous != until;
+                *previous = until;
+                changed
+            });
+            self.live()?;
+            *cached = true;
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => Err(error("Network grant revoked")),
+            result = proof => result,
         }
-        .boxed_local()
-        .shared();
-        *self.revocation.borrow_mut() = revoked.downgrade();
-        revoked
+    }
+
+    async fn monitor(self: Rc<Self>, mut changes: watch::Receiver<crate::repository::Observation>) {
+        let mut health = changes.clone();
+        let recheck =
+            async { while changes.changed().await.is_ok() && self.check(false).await.is_ok() {} };
+        tokio::select! {
+            biased;
+            _ = health.wait_for(|state| !state.ready || state.epoch != self.epoch) => {},
+            _ = expiry(self.deadline.subscribe()) => {},
+            _ = recheck => {},
+        }
+        self.closed.cancel();
+    }
+}
+
+impl Grant {
+    async fn open(
+        repo: Arc<Repository>,
+        template: Document,
+        kind: NetworkChoice,
+        session: Option<Rc<Services>>,
+    ) -> capnp::Result<Rc<Self>> {
+        let watch = repo.network_watch(session.as_ref().map(|s| s.id.as_str()));
+        let changes = watch.changes.subscribe();
+        let epoch = changes.borrow().epoch;
+        let authority = Rc::new(Authority {
+            epoch,
+            validity: Mutex::new((changes.clone(), false)),
+            deadline: watch::channel(i64::MAX).0,
+            closed: Default::default(),
+            repo,
+            template,
+            watch,
+            session,
+        });
+        // Track the actual grant dependencies before handing out even an idle capability.
+        authority.check(true).await?;
+        let task = tokio::task::spawn_local(authority.clone().monitor(changes));
+        Ok(Rc::new(Grant {
+            authority,
+            udp: Default::default(),
+            tls: kind == NetworkChoice::Tls,
+            _monitor: ReaderTask(Some(task)),
+        }))
+    }
+    fn revoked(&self) -> tokio_util::sync::WaitForCancellationFutureOwned {
+        self.authority.closed.clone().cancelled_owned()
+    }
+
+    async fn run<T>(&self, operation: impl Future<Output = capnp::Result<T>>) -> capnp::Result<T> {
+        self.authority.live()?;
+        tokio::select! {
+            biased;
+            _ = self.revoked() => Err(error("Network grant revoked")),
+            result = operation => { self.authority.live()?; result }
+        }
     }
 }
 
@@ -165,17 +218,27 @@ impl persistent::Server<capnp::data::Owned, api_token_owner::Owned> for Network 
             persistent::save_results::Owned<capnp::data::Owned, api_token_owner::Owned>,
         >,
     ) -> capnp::Result<()> {
-        self.0.check(true).await?;
+        self.0.authority.check(true).await?;
         let p = params.get()?;
         if !p.has_seal_for() {
             return Err(error("A saved capability requires an owner"));
         }
         let token = self
             .0
+            .authority
             .repo
-            .save_powerbox_grant(self.0.template.clone(), p.get_seal_for()?)
+            .save_powerbox_grant(self.0.authority.template.clone(), p.get_seal_for()?)
             .await
             .map_err(error)?;
+        if let Err(denied) = self.0.authority.check(false).await {
+            self.0
+                .authority
+                .repo
+                .discard_unpublished_network_grant(&token)
+                .await
+                .map_err(error)?;
+            return Err(denied);
+        }
         results.get().set_sturdy_ref(token.as_bytes())
     }
 }
@@ -273,20 +336,28 @@ impl tcp_port::Server for Tcp {
         mut r: tcp_port::ConnectResults,
     ) -> capnp::Result<()> {
         let downstream = p.get()?.get_downstream()?;
-        self.host.grant.check(true).await?;
-        let stream = TcpStream::connect((self.host.address.as_str(), self.port))
-            .await
-            .map_err(error)?;
-        let upstream = if self.host.grant.tls {
-            let name = ServerName::try_from(self.host.address.clone()).map_err(error)?;
-            let stream = tokio_rustls::TlsConnector::from(tls_config())
-                .connect(name, stream)
-                .await
-                .map_err(error)?;
-            upstream(stream, downstream, self.host.grant.clone())
-        } else {
-            upstream(stream, downstream, self.host.grant.clone())
-        };
+        self.host.grant.authority.check(true).await?;
+        let upstream = self
+            .host
+            .grant
+            .run(async {
+                let stream = TcpStream::connect((self.host.address.as_str(), self.port))
+                    .await
+                    .map_err(error)?;
+                Ok(if self.host.grant.tls {
+                    let name = ServerName::try_from(self.host.address.clone()).map_err(error)?;
+                    let stream = tokio_rustls::TlsConnector::from(tls_config())
+                        .connect(name, stream)
+                        .await
+                        .map_err(error)?;
+                    self.host.grant.authority.check(false).await?;
+                    upstream(stream, downstream, self.host.grant.clone())
+                } else {
+                    self.host.grant.authority.check(false).await?;
+                    upstream(stream, downstream, self.host.grant.clone())
+                })
+            })
+            .await?;
         r.get().set_upstream(upstream);
         Ok(())
     }
@@ -341,7 +412,7 @@ fn upstream<S: AsyncRead + AsyncWrite + Unpin + 'static>(
                         break;
                     }
                     Ok(n) => {
-                        if check.check(false).await.is_err() {
+                        if check.authority.check(false).await.is_err() {
                             break;
                         }
                         let mut req = downstream.write_request();
@@ -369,7 +440,7 @@ impl<W: AsyncWrite + Unpin + 'static> byte_stream::Server for Upstream<W> {
         let send = async {
             let mut slot = self.write.lock().await;
             let write = slot.as_mut().ok_or_else(|| error("TCP stream closed"))?;
-            self.grant.check(false).await?;
+            self.grant.authority.check(false).await?;
             write.write_all(p.get()?.get_data()?).await.map_err(error)?;
             write.flush().await.map_err(error)
         };
