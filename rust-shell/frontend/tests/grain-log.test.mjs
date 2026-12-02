@@ -80,8 +80,9 @@ test('grain debug log streams safe text, follows the tail and cancels obsolete r
   await append(bulk);
   await append('still streaming');
   await expect.poll(() => pane.evaluate(el => el.lastChild.textContent.endsWith('still streaming'))).toBe(true);
-  assert.ok((await pane.textContent()) === prefix + bulk + 'still streaming', 'all streamed text remains visible');
-  assert.ok(await pane.evaluate(el => el.firstChild === window.firstLogNode), 'appends preserve earlier text nodes');
+  assert.equal(await pane.textContent(), (prefix + bulk + 'still streaming').slice(-256 * 1024));
+  await expect(page.getByText('Earlier log output has been trimmed.')).toBeVisible();
+  await expect.poll(bottomGap).toBeLessThanOrEqual(5);
 
   await navigate('/grainlog/second');
   await expect(page.getByRole('heading',{name:'Debug log for second'})).toBeVisible();

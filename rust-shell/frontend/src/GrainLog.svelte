@@ -9,23 +9,46 @@
   let error = $state('');
   let ended = $state(false);
   let attempt = $state(0);
+  let truncated = $state(false);
+  const scrollbackLimit = 256 * 1024;
+  const maxTextNodes = 1024;
   async function stream(id: string, signal: AbortSignal, viewport: HTMLPreElement) {
     const decoder = new LogText();
     let batch: string[] = [];
+    let retained = 0;
+    let pending = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function flush() {
       clearTimeout(timer);
       timer = undefined;
       if (!batch.length || signal.aborted) return;
       const follow = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 5;
-      viewport.appendChild(document.createTextNode(batch.join('')));
+      const previousTop = viewport.scrollTop;
+      const text = batch.join('');
+      viewport.appendChild(document.createTextNode(text));
+      retained += text.length;
+      const needsTrimming = () => retained > scrollbackLimit || viewport.childNodes.length > maxTextNodes;
+      const heightBeforeTrim = !follow && needsTrimming() ? viewport.scrollHeight : 0;
+      while (needsTrimming() && viewport.firstChild) {
+        const oldest = viewport.firstChild as Text;
+        const remove = viewport.childNodes.length > maxTextNodes
+          ? oldest.length : Math.min(oldest.length, retained - scrollbackLimit);
+        if (remove === oldest.length) oldest.remove();
+        else oldest.deleteData(0, remove);
+        retained -= remove;
+        truncated = true;
+      }
+      if (heightBeforeTrim) viewport.scrollTop = previousTop - (heightBeforeTrim - viewport.scrollHeight);
+      pending = 0;
       batch = [];
       if (follow) viewport.scrollTop = viewport.scrollHeight;
     }
     function enqueue(text: string) {
       if (!text || signal.aborted) return;
       batch.push(text);
-      timer ??= setTimeout(flush, 16);
+      pending += text.length;
+      if (pending >= scrollbackLimit) flush();
+      else timer ??= setTimeout(flush, 16);
     }
     try {
       const response = await fetch('/api/grains/' + encodeURIComponent(id) + '/log', {
@@ -70,7 +93,7 @@
     attempt;
     const controller = new AbortController();
     pane.replaceChildren();
-    error = ''; ended = false; status = 'Connecting to the grain log…';
+    truncated = false; error = ''; ended = false; status = 'Connecting to the grain log…';
     void stream(id, controller.signal, pane);
     return () => controller.abort();
   });
@@ -79,6 +102,7 @@
 <Panel>
   <h2>Debug log for {title}</h2>
   {#if error}<p role="alert">{error}</p>{:else}<p role="status">{status}</p>{/if}
+  {#if truncated}<p>Earlier log output has been trimmed.</p>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll through the log.) -->
   <pre bind:this={pane} tabindex="0" role="region" aria-label="Grain debug log"></pre>
   {#if ended}<Button variant="secondary" onclick={() => attempt++}>Reconnect to log</Button>{/if}
