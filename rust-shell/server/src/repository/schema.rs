@@ -92,7 +92,17 @@ impl Repository {
             ),
             (
                 "notifications",
-                vec![index(doc! {"userId":1,"timestamp":-1,"_id":1})],
+                vec![
+                    index(doc! {"userId":1,"timestamp":-1,"_id":1}),
+                    IndexModel::builder()
+                        .keys(doc! {"_id":1,"userId":1})
+                        .options(
+                            IndexOptions::builder()
+                                .partial_filter_expression(doc! {"appUpdates":{"$exists":true}})
+                                .build(),
+                        )
+                        .build(),
+                ],
             ),
             (
                 "userActions",
