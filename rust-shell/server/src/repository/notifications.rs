@@ -246,17 +246,7 @@ impl Repository {
 
     /// Releasing an unsaved direct claim dismisses the notice without calling cancel().
     pub(crate) async fn release_unsaved_notification(&self, key: &str) -> Result<(), Error> {
-        use std::time::Duration;
-        let mut delay = Duration::from_millis(100);
-        loop {
-            match self.try_release_unsaved_notification(key).await {
-                Err(Error::Storage(failure)) if failure.is_retryable_cleanup() => {
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(30));
-                }
-                outcome => return outcome,
-            }
-        }
+        super::writes::retry_cleanup(|| self.try_release_unsaved_notification(key)).await
     }
 
     async fn try_release_unsaved_notification(&self, key: &str) -> Result<(), Error> {
