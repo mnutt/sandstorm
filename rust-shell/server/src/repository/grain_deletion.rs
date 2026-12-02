@@ -126,6 +126,79 @@ impl Repository {
         Ok(callbacks)
     }
 
+    // The caller removed the grain in this transaction, fencing restore and ownership
+    // changes. Filesystem removal is acknowledged independently by the durable worker.
+    pub(super) async fn queue_deleted_grain(
+        &self,
+        tx: &mut ClientSession,
+        id: &str,
+        owner: &str,
+        grain: &Document,
+        experiments: Option<&Bson>,
+    ) -> Result<PendingGrainDeletion, Error> {
+        let mine = doc! {"grainId":id,"owner.user.accountId":owner,"trashed":{"$exists":true}};
+        self.retire_producer_wakes(tx, id).await?;
+        let callbacks = self.scheduled_callback_ids(id, tx).await?;
+        self.remove_held_tokens(
+            doc! {"$or":[
+                {"grainId":id,"owner":{"$exists":false}},
+                {"grainId":id,"owner":{"webkey":Bson::Null}},
+                {"owner.grain.grainId":id}, mine,
+                {"_id":{"$in":callbacks}},
+            ]},
+            &mut *tx,
+        )
+        .await?;
+        self.delete_views(tx, doc! {"grainId":id}).await?;
+        for collection in ["activitySubscriptions", "scheduledJobs"] {
+            self.db
+                .collection::<Document>(collection)
+                .delete_many(doc! {"grainId":id})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("grain_deletion.remove_grain"))?;
+        }
+        if truth(grain.get("lastUsed")) {
+            let mut stats = doc! {"_id":ObjectId::new().to_hex(),"type":"grain",
+            "lastActive":grain.get("lastUsed").cloned().unwrap_or(Bson::Null),"appId":string(grain,"appId")};
+            if let Some(experiments) = experiments {
+                stats.insert("experiments", experiments.clone());
+            }
+            self.db
+                .collection::<Document>("deleteStats")
+                .insert_one(stats)
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("grain_deletion.remove_grain"))?;
+        }
+        self.db
+            .collection::<Document>("packages")
+            .update_many(
+                doc! {"appId":string(grain,"appId"),"status":"ready"},
+                doc! {"$set":{"shouldCleanup":true}},
+            )
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("grain_deletion.remove_grain"))?;
+        self.account_grain_size(tx, owner, grain.get("size"), &Bson::Int32(0))
+            .await?;
+        self.db
+            .collection::<GrainDeletionRecord>("rustShellPendingGrainDeletes")
+            .insert_one(GrainDeletionRecord {
+                id: id.into(),
+                owner_id: owner.to_owned(),
+                created: DateTime::now(),
+            })
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("grain_deletion.remove_grain"))?;
+
+        Ok(PendingGrainDeletion {
+            grain_id: id.into(),
+            owner_id: owner.into(),
+        })
+    }
+
     pub async fn remove_grain(
         &self,
         token: &str,
@@ -137,6 +210,7 @@ impl Repository {
         let outcome = async {
             let grains = self.db.collection::<Document>("grains");
             let grain = grains.find_one(doc! {"_id":id,"userId":&account.account_id})
+                .projection(doc! {"trashed":1,"lastUsed":1,"appId":1,"size":1})
                 .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
             let mine = doc! {"grainId":id,"owner.user.accountId":&account.account_id,"trashed":{"$exists":true}};
             if let Some(grain) = grain {
@@ -144,34 +218,7 @@ impl Repository {
                 // Removing the document also serializes against concurrent restore/transfer.
                 grains.delete_one(doc! {"_id":id,"userId":&account.account_id})
                     .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                self.retire_producer_wakes(tx, id).await?;
-                let callbacks = self.scheduled_callback_ids(id, tx).await?;
-                self.remove_held_tokens(doc! {"$or":[
-                    {"grainId":id,"owner":{"$exists":false}},
-                    {"grainId":id,"owner":{"webkey":Bson::Null}},
-                    {"owner.grain.grainId":id}, mine,
-                    {"_id":{"$in":callbacks}},
-                ]}, &mut *tx).await?;
-                for collection in ["sessions", "activitySubscriptions", "scheduledJobs"] {
-                    self.db.collection::<Document>(collection).delete_many(doc! {"grainId":id})
-                        .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                }
-                if truth(grain.get("lastUsed")) {
-                    let mut stats = doc! {"_id":ObjectId::new().to_hex(),"type":"grain",
-                        "lastActive":grain.get("lastUsed").cloned().unwrap_or(Bson::Null),"appId":string(&grain,"appId")};
-                    if let Some(experiments) = account.user.get("experiments") { stats.insert("experiments",experiments.clone()); }
-                    self.db.collection::<Document>("deleteStats").insert_one(stats)
-                        .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                }
-                self.db.collection::<Document>("packages")
-                    .update_many(doc! {"appId":string(&grain,"appId"),"status":"ready"},doc! {"$set":{"shouldCleanup":true}})
-                    .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-                self.account_grain_size(tx, &account.account_id, grain.get("size"), &Bson::Int32(0)).await?;
-                self.db.collection::<GrainDeletionRecord>("rustShellPendingGrainDeletes")
-                    .insert_one(GrainDeletionRecord {id:id.into(),owner_id:account.account_id.clone(),created:DateTime::now()})
-                    .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
-
-                Ok(Some(PendingGrainDeletion {grain_id:id.into(),owner_id:account.account_id.clone()}))
+                self.queue_deleted_grain(tx, id, &account.account_id, &grain, account.user.get("experiments")).await.map(Some)
             } else {
                 let tokens = self.db.collection::<Document>("apiTokens");
                 let item = tokens.find_one(doc! {"grainId":id,"owner.user.accountId":&account.account_id,"objectId":{"$exists":false}})
