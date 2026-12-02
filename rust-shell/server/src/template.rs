@@ -115,6 +115,9 @@ pub(crate) async fn issue(
 /// Standalone installations own the same five-minute cleanup as the Meteor issuer.
 pub(crate) async fn expire_unused(repo: std::sync::Arc<crate::repository::Repository>) {
     loop {
+        if let Err(error) = repo.expire_temporary_powerbox_grants().await {
+            eprintln!("Could not expire temporary Powerbox grants: {error}");
+        }
         if let Err(error) = repo.expire_unused_offer_grants().await {
             eprintln!("Could not expire unused API offers: {error}");
         }
