@@ -200,7 +200,20 @@ impl Repository {
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("grain_policy.check_restore_policy"))?;
-            if count as f64 >= quota.grains * if resuming { 2.0 } else { 1.0 } {
+            // A creation already admitted to the backend owns one unpublished slot.
+            let pending = if resuming {
+                0
+            } else {
+                self.db
+                    .collection::<Document>("rustShellPendingGrainDeletes")
+                    .count_documents(doc! {"ownerId":owner,"creating":true})
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("grain_policy.reservations"))?
+            };
+            if count.saturating_add(pending) as f64
+                >= quota.grains * if resuming { 2.0 } else { 1.0 }
+            {
                 return Err(exceeded());
             }
         }

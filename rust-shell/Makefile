@@ -57,4 +57,5 @@ test-mongo:
 
 .PHONY: test-standalone-bootstrap
 test-standalone-bootstrap:
+	$(MAKE) -C .. test-app.spk CMAKE_PRESET=dev BUILD=0
 	bash server/tests/standalone-bootstrap.sh

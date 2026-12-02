@@ -151,7 +151,7 @@ impl Repository {
         let records = self
             .db
             .collection::<GrainDeletionRecord>("rustShellPendingGrainDeletes")
-            .find(doc! {})
+            .find(doc! {"creating":{"$ne":true}})
             .await
             .map_err(storage_error("grain_deletion.pending_grain_deletes"))?
             .try_collect::<Vec<_>>()
@@ -169,7 +169,7 @@ impl Repository {
     pub async fn finish_grain_delete(&self, job: &PendingGrainDeletion) -> Result<(), Error> {
         self.db
             .collection::<GrainDeletionRecord>("rustShellPendingGrainDeletes")
-            .delete_one(doc! {"_id":&job.grain_id,"ownerId":&job.owner_id})
+            .delete_one(doc! {"_id":&job.grain_id,"ownerId":&job.owner_id,"creating":{"$ne":true}})
             .await
             .map_err(storage_error("grain_deletion.finish_grain_delete"))?;
         Ok(())

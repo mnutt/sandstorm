@@ -11,25 +11,21 @@ impl api::app_action_handle::Server for Action {
         params: api::app_action_handle::CreateParams,
         mut results: api::app_action_handle::CreateResults,
     ) -> capnp::Result<()> {
-        let session = &self.session;
-        let input = params.get()?;
-        let action = &self.key;
-        let title = input.get_title()?.to_str()?;
-        let value = match session
-            .call(
-                "createGrain",
-                serde_json::json!({"actionId":action,"title":title}),
-            )
-            .await
-        {
-            Ok(value) => value,
+        let title = params.get()?.get_title()?.to_str()?.trim().to_owned();
+        let session = self.session.clone();
+        let action = self.key.clone();
+        // A browser disconnect cannot interrupt an issued first start or its
+        // publication/cleanup decision. Never retry the backend mutation.
+        let result =
+            tokio::task::spawn_local(async move { create(&session, &action, &title).await })
+                .await
+                .unwrap_or_else(|_| Err(crate::backend::uncertain().into()));
+        let grain_id = match result {
+            Ok(id) => id,
             Err(error) => {
                 return crate::workflow::failure(error, results.get().init_result().init_failure())
             }
         };
-        let grain_id = value["grainId"]
-            .as_str()
-            .ok_or_else(|| capnp::Error::failed("Missing created grain ID".into()))?;
         results
             .get()
             .init_result()
@@ -37,6 +33,78 @@ impl api::app_action_handle::Server for Action {
             .set_grain_id(grain_id);
         Ok(())
     }
+}
+
+async fn create(
+    session: &Session,
+    action: &str,
+    title: &str,
+) -> Result<String, crate::application_error::Error> {
+    use crate::{
+        backend,
+        repository::{Error, Repository},
+    };
+    use axum::http::StatusCode;
+    if title.is_empty() {
+        return Err(Error::Invalid("Enter a grain title.").into());
+    }
+    let Some(repo) = &session.repository else {
+        let value = session
+            .call(
+                "createGrain",
+                serde_json::json!({"actionId":action,"title":title}),
+            )
+            .await?;
+        return value["grainId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or((StatusCode::BAD_GATEWAY, "Missing created grain ID".into()));
+    };
+    let backend = session.backend.as_ref().ok_or_else(backend::unavailable)?;
+    let policy_error = |e| match e {
+        Error::RestoreInvitationRequired => (
+            StatusCode::FORBIDDEN,
+            "Only invited users or demo users can create grains.".into(),
+        ),
+        Error::RestoreQuotaExceeded => (
+            StatusCode::PAYMENT_REQUIRED,
+            "You are out of space. Delete some grains and try again.".into(),
+        ),
+        Error::GrainUnavailable => (
+            StatusCode::NOT_FOUND,
+            "This app action is no longer installed for your account.".into(),
+        ),
+        other => crate::application_error::Error::from(other),
+    };
+    if repo
+        .restore_needs_ldap_refresh(&session.token)
+        .await
+        .map_err(policy_error)?
+    {
+        repo.refresh_directory_quota(&session.token).await?;
+    }
+    let grain = Repository::new_grain_id()?;
+    let _guard = session.file_jobs.lock(&grain).await;
+    let plan = repo
+        .reserve_grain_creation(&session.token, action, &grain)
+        .await
+        .map_err(policy_error)?;
+    let result = async {
+        backend.first_start(&plan.start).await?;
+        repo.publish_grain_creation(&session.token, action, title, &plan)
+            .await
+            .map_err(policy_error)?;
+        Ok(grain.clone())
+    }
+    .await;
+    if result.is_err() {
+        // On an uncertain commit, this only touches an extant reservation.
+        // A published grain can never be queued by this path.
+        if let Err(error) = repo.abandon_grain_creation(&grain, &plan.start.owner).await {
+            eprintln!("Rust shell grain creation cleanup: {error}");
+        }
+    }
+    result
 }
 
 pub struct ViewReference {

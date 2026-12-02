@@ -203,7 +203,7 @@ mod tests {
                 .unwrap(),
             owner.expires
         );
-        coll("devPackages").insert_one(doc!{"_id":"dev","appId":"editor","mountProc":true,"manifest":{"continueCommand":{"args":["/dev-run"]}}}).await.unwrap();
+        coll("devpackages").insert_one(doc!{"_id":"dev","appId":"editor","mountProc":true,"manifest":{"continueCommand":{"args":["/dev-run"]}}}).await.unwrap();
         coll("grains")
             .update_one(doc! {"_id":"example"}, doc! {"$set":{"suspended":false}})
             .await

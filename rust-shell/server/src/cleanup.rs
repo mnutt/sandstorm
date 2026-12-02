@@ -69,6 +69,7 @@ async fn delete_backup(
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Job {
+    GrainCreation(String),
     Grain(String),
     Backup(String),
     Wake(String),
@@ -124,6 +125,24 @@ pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) 
     let mut retry = None;
     loop {
         changes.borrow_and_update();
+        match repo.unfinished_grain_creations().await {
+            Ok(pending) => {
+                for job in pending {
+                    let repo = repo.clone();
+                    let files = files.clone();
+                    jobs.start(Job::GrainCreation(job.grain_id.clone()), async move {
+                        let _guard = files.try_lock(&job.grain_id).ok_or(Error::Busy)?;
+                        repo.abandon_grain_creation(&job.grain_id, &job.owner_id)
+                            .await?;
+                        Ok(())
+                    });
+                }
+            }
+            Err(error) => {
+                eprintln!("Rust shell cleanup creation scan: {error}");
+                retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
         match repo.pending_grain_deletes().await {
             Ok(pending) => {
                 for job in pending {

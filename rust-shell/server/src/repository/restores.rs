@@ -117,7 +117,7 @@ impl Repository {
         let result = async {
             self.check_restore_policy(&mut *tx, account).await?;
             if account.account_id != plan.owner_id { return Err(Error::Unauthorized); }
-            let dev = self.db.collection::<Document>("devPackages").find_one(doc! {"appId": &info.app_id})
+            let dev = self.db.collection::<Document>("devpackages").find_one(doc! {"appId": &info.app_id})
                 .session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
             let (package, version) = if let Some(dev) = dev {
                 (string(&dev, "packageId"), number(&dev, "manifest.appVersion")?)

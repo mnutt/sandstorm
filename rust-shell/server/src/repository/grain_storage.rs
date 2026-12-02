@@ -14,7 +14,7 @@ impl Repository {
             tx.start_transaction()
                 .await
                 .map_err(storage_error("grain_storage.begin"))?;
-            let previous = self
+            let Some(previous) = self
                 .db
                 .collection::<Document>("grains")
                 .find_one_and_update(doc! {"_id":grain}, doc! {"$set":{"size":&size}})
@@ -22,7 +22,24 @@ impl Repository {
                 .session(&mut tx)
                 .await
                 .map_err(storage_error("grain_storage.measure"))?
-                .ok_or(Error::GrainUnavailable)?;
+            else {
+                // Initial supervisor measurements can precede the start acknowledgement.
+                // Publication takes the latest measurement and accounts for it exactly once.
+                let measured = self
+                    .db
+                    .collection::<Document>("rustShellPendingGrainDeletes")
+                    .update_one(
+                        doc! {"_id":grain,"creating":true},
+                        doc! {"$set":{"size":&size}},
+                    )
+                    .session(&mut tx)
+                    .await
+                    .map_err(storage_error("grain_storage.initial"))?;
+                if measured.matched_count != 1 {
+                    return Err(Error::GrainUnavailable);
+                }
+                return writes::commit_once_more_if_unknown(&mut tx).await;
+            };
 
             // Older grains without a baseline may already be counted in whole-account usage.
             if let Some(old) = previous.get("size") {

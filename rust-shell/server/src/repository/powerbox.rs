@@ -258,7 +258,7 @@ impl Repository {
             .await?;
         let package_id = string(grain, "packageId");
         let mut metadata = doc! {"appTitle":{"defaultText":""}};
-        for collection in ["packages", "devPackages"] {
+        for collection in ["packages", "devpackages"] {
             if let Some(pkg) = self
                 .db
                 .collection::<Document>(collection)
