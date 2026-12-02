@@ -22,7 +22,10 @@
   let error = $state('');
   let validationError = $state('');
   let sharingPending = $state(false);
-  let choices = $state<PowerboxCandidate[]>([]);
+  const seenChoices = new Set<string>();
+  let preferredChoices = $state<PowerboxCandidate[]>([]);
+  let otherChoices = $state<PowerboxCandidate[]>([]);
+  let interruptedShare = false;
   let selected = $state<PowerboxCandidate>();
   let provider = $state<Extract<PowerboxState,{status:'provider'}>>();
   let loaded = $state(false);
@@ -66,8 +69,9 @@
   }
   function providerLoaded() {
     if (loaded && nested) {
+      interruptedShare ||= nested.commitPending;
       nested = undefined;
-      setSharingPending(false);
+      setSharingPending(interruptedShare);
     }
     loaded = true;
   }
@@ -84,7 +88,7 @@
   let hasMore = $state(false);
   let paging = $state(false);
   let pageError = $state('');
-  const visibleChoices = $derived(choices.filter(item =>
+  const visibleChoices = $derived([...preferredChoices,...otherChoices].filter(item =>
     (item.title + ' ' + (item.detail || '')).toLowerCase().includes(search.toLowerCase())));
   let hasLegacy = $state(false);
   const lifetime = new AbortController();
@@ -95,8 +99,8 @@
   const id = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2,'0')).join('');
   const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   function setSharingPending(pending:boolean) {
-    sharingPending = pending;
-    onCommitPending?.(pending);
+    sharingPending = pending || interruptedShare;
+    onCommitPending?.(sharingPending);
   }
   function selectionFailed(failure:unknown) {
     if (!alive || completed) return;
@@ -118,6 +122,7 @@
     if (completed || !alive) return;
     completed = true;
     closeNested();
+    interruptedShare = false;
     setSharingPending(false);
     finish({rpcId:request.rpcId,...result});
   }
@@ -145,9 +150,11 @@
     }
   }
   function addChoices(page:Extract<PowerboxState,{status:'choices'}>) {
-    const byKey = new Map(choices.map(item => [item.key,item]));
-    for (const item of page.candidates) byKey.set(item.key,item);
-    choices = [...byKey.values()].sort((a,b) => Number(!!b.preferred) - Number(!!a.preferred));
+    for (const item of page.candidates) {
+      if (seenChoices.has(item.key)) continue;
+      seenChoices.add(item.key);
+      (item.preferred ? preferredChoices : otherChoices).push(item);
+    }
     hasMore = page.hasMore;
   }
   async function moreChoices() {
