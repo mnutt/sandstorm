@@ -398,6 +398,25 @@ impl Repository {
             )
             .await
             .map_err(storage_error("indexes.temporary_powerbox"))?;
+        self.db
+            .collection::<Document>("apiTokens")
+            .create_index(
+                IndexModel::builder()
+                    .keys(
+                        doc! {"rustCollectionVariant.slot":1,"rustCollectionVariant.generation":-1},
+                    )
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(
+                                doc! {"rustCollectionVariant.slot":{"$exists":true}},
+                            )
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await
+            .map_err(storage_error("indexes.collection_variants"))?;
         for (collection, field) in [
             ("users", "rustShellStoragePending"),
             ("rustShellPendingGrainDeletes", "ownerId"),

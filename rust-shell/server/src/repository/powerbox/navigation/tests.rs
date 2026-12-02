@@ -145,7 +145,7 @@ async fn saved_offer_wakes_only_bound_lease_and_is_taken_once() {
                 .unwrap(),
             "powerboxView.offer.uiView"
         )
-        .is_some());
+        .is_none());
     }
     sessions.delete_one(doc! {"_id":lease}).await.unwrap();
     assert!(timeout(Duration::from_secs(5), other)
@@ -169,6 +169,14 @@ fn shared<'a>(scope: &'a str, webkey: &'a str) -> ViewOfferLease<'a> {
             cookie: None,
         },
     }
+}
+
+#[test]
+fn guest_variant_uses_domain_separated_source_secret() {
+    assert_eq!(
+        variant_ref(SOURCE, b"webkey", b"fixed-vector"),
+        "vede80kwJ3s0QDhzXXLymmY2Epsy9q8b_6UP5VQ7PA4"
+    );
 }
 
 async fn stage(repo: &Repository, role: Document, child: bool) -> String {
@@ -295,6 +303,49 @@ async fn anonymous_accept_validates_source_and_reuses_only_equivalent_bearer_gra
             .as_deref(),
         Some(PARENT)
     );
+    let nonce = accepted
+        .get_document("rustCollectionVariant")
+        .unwrap()
+        .get_str("nonce")
+        .unwrap();
+    assert_eq!(fresh, variant_ref(SOURCE, b"webkey", nonce.as_bytes()));
+    assert_ne!(
+        fresh,
+        variant_ref(&token_hash(SOURCE), b"webkey", nonce.as_bytes())
+    );
+    stage(&repo, restricted, true).await;
+    assert_eq!(
+        wait(&repo, LEASE, binding).await.unwrap(),
+        ViewOffer::Shared(fresh.clone())
+    );
+    tokens
+        .update_one(
+            doc! {"_id":token_hash(&fresh)},
+            doc! {"$set":{"revoked":true}},
+        )
+        .await
+        .unwrap();
+    stage(&repo, doc! {"none":Bson::Null}, true).await;
+    let next = wait(&repo, LEASE, binding).await.unwrap();
+    assert_ne!(next, ViewOffer::Shared(fresh));
+    stage(&repo, doc! {"none":Bson::Null}, true).await;
+    assert_eq!(wait(&repo, LEASE, binding).await.unwrap(), next);
+    let mut current = next;
+    for _ in 0..17 {
+        let ViewOffer::Shared(key) = current else {
+            panic!("expected bearer")
+        };
+        tokens
+            .update_one(
+                doc! {"_id":token_hash(&key)},
+                doc! {"$set":{"revoked":true}},
+            )
+            .await
+            .unwrap();
+        stage(&repo, doc! {"none":Bson::Null}, true).await;
+        current = wait(&repo, LEASE, binding).await.unwrap();
+        assert_ne!(current, ViewOffer::Shared(key));
+    }
     // Even with the same role, the narrower membrane or a non-bearer owner
     // precludes reuse. The accepted copy retains the staged requirements.
     for changes in [
