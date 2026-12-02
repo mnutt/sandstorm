@@ -16,7 +16,7 @@ use mongodb::{
 
 #[derive(Clone, Copy)]
 enum LoginProof<'a> {
-    Saml(&'a super::saml::SamlIdentity),
+    Saml(&'a super::saml_flow::ConfirmedSaml),
     Ldap(&'a super::ldap::Identity),
     OAuth(&'a crate::oauth::Verified),
     Email {
@@ -41,7 +41,7 @@ pub(super) fn secret() -> Result<String, Error> {
 impl Repository {
     pub async fn login_with_saml(
         &self,
-        identity: &super::saml::SamlIdentity,
+        identity: &super::saml_flow::ConfirmedSaml,
         previous: Option<&str>,
     ) -> Result<LoginSession, Error> {
         self.login_with_proof(LoginProof::Saml(identity), previous)
@@ -140,12 +140,13 @@ impl Repository {
         let mut provider_deadline = i64::MAX;
         if let LoginProof::Saml(identity) = &proof {
             provider_deadline = identity
+                .identity
                 .session
                 .deadline
                 .map_or(i64::MAX, |d| d.timestamp_millis());
             linked_session.insert(
                 "saml",
-                mongodb::bson::serialize_to_document(&identity.session)
+                mongodb::bson::serialize_to_document(&identity.identity.session)
                     .map_err(|_| Error::Unavailable)?,
             );
         }
@@ -218,7 +219,7 @@ impl Repository {
                 if let LoginProof::Saml(identity) = proof {
                     if users
                         .find_one(
-                            doc! {"type":"credential","services.saml.id":&identity.session.name_id},
+                            doc! {"type":"credential","services.saml.id":&identity.identity.session.name_id},
                         )
                         .session(&mut *tx)
                         .await

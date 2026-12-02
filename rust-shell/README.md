@@ -562,8 +562,8 @@ Set the IdP's HTTPS logout URL in the existing SAML provider settings. Provision
 dedicated RSA signing key and X.509 certificate for Sandstorm in the private Mongo
 collection `rustShellSamlKeys`. The document has `_id: "signing"`, a PEM-encoded
 unencrypted `privateKey`, and its matching PEM-encoded `certificate`. Keep the
-private key in server-only storage and backups. The metadata handler reads only
-the public certificate. For example, with an SP key and certificate already in
+private key in server-only storage and backups. The signer validates the key and
+certificate together. Only the public certificate appears in metadata. With the pair in
 `sp-key.pem` and `sp-cert.pem`, run the following from their directory. It passes
 the key to the database on standard input.
 
@@ -580,8 +580,9 @@ PEM
 
 The provider setup page links to `/auth/saml/metadata` on the Rust origin. This
 public endpoint works before SAML is enabled and while Meteor is offline. It
-lists both assertion consumers with the main shell as the default, so an IdP
-can use one registration for both shells. Refresh the IdP’s copy of this URL. With the signing certificate
+lists the native callback as the default in standalone mode. With both shells
+enabled it lists both assertion consumers with the main shell as the default.
+With the signing certificate
 and logout URL configured, metadata includes the Rust origin's
 `/auth/saml/logout` HTTP-Redirect endpoint and its `/auth/saml/logout/response`
 response endpoint. Both outgoing message types carry RSA-SHA256 signatures.

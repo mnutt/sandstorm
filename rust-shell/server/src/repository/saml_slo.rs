@@ -211,13 +211,52 @@ pub(super) fn endpoint(value: &str) -> Result<Url, Error> {
 }
 
 pub(super) struct Signer {
-    key: String,
-    certificate: String,
+    key: Box<dyn rustls::sign::Signer>,
+    revision: Revision,
+    pub(super) certificate: String,
+}
+
+fn signing_error() -> Error {
+    Error::Invalid("Configure a matching SAML service-provider RSA key and certificate.")
+}
+
+type Revision = ([u8; 32], [u8; 32]);
+pub(super) type SignerCache =
+    tokio::sync::Mutex<Option<(Revision, Result<std::sync::Arc<Signer>, Error>)>>;
+
+fn signing_revision(key: &str, certificate: &str) -> Revision {
+    use sha2::{Digest, Sha256};
+    (
+        Sha256::digest(key.as_bytes()).into(),
+        Sha256::digest(certificate.as_bytes()).into(),
+    )
 }
 
 impl Signer {
+    fn from_pem(key: &str, certificate: &str) -> Result<Self, Error> {
+        use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+        let revision = signing_revision(key, certificate);
+        let der =
+            CertificateDer::from_pem_slice(certificate.as_bytes()).map_err(|_| signing_error())?;
+        let certificate = STANDARD.encode(der.as_ref());
+        let der_key = PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(|_| signing_error())?;
+        let key = rustls::crypto::ring::sign::any_supported_type(&der_key)
+            .map_err(|_| signing_error())?;
+        let pair = rustls::sign::CertifiedKey::new(vec![der], key);
+        pair.keys_match().map_err(|_| signing_error())?;
+        let key = pair
+            .key
+            .choose_scheme(&[rustls::SignatureScheme::RSA_PKCS1_SHA256])
+            .ok_or_else(signing_error)?;
+        Ok(Self {
+            key,
+            certificate,
+            revision,
+        })
+    }
+
     pub(super) async fn redirect(
-        self,
+        self: std::sync::Arc<Self>,
         url: Url,
         field: &'static str,
         xml: String,
@@ -236,11 +275,6 @@ impl Signer {
         relay: Option<&str>,
     ) -> Result<String, Error> {
         const ALGORITHM: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
-        let invalid = || {
-            Error::Invalid("Configure a matching SAML service-provider RSA key and certificate.")
-        };
-        let key =
-            saml_rs::crypto::keys::load_private_key(&self.key, None).map_err(|_| invalid())?;
         let mut binding = url.clone();
         binding.set_query(None);
         binding.query_pairs_mut().append_pair(
@@ -252,18 +286,11 @@ impl Signer {
         }
         binding.query_pairs_mut().append_pair("SigAlg", ALGORITHM);
         let octets = binding.query().ok_or(INVALID)?;
-        let signature = saml_rs::crypto::construct_message_signature(octets, &key, ALGORITHM)
-            .map_err(|_| invalid())?;
-        if !saml_rs::crypto::verify_message_signature(
-            octets,
-            &signature,
-            &self.certificate,
-            ALGORITHM,
-        )
-        .map_err(|_| invalid())?
-        {
-            return Err(invalid());
-        }
+        let signature = STANDARD.encode(
+            self.key
+                .sign(octets.as_bytes())
+                .map_err(|_| signing_error())?,
+        );
         url.query_pairs_mut()
             .extend_pairs(binding.query_pairs())
             .append_pair("Signature", &signature);
@@ -272,19 +299,70 @@ impl Signer {
 }
 
 impl Repository {
-    pub(super) async fn saml_signer(&self) -> Result<Signer, Error> {
-        let invalid =
-            || Error::Invalid("Configure the SAML service-provider signing key and certificate.");
-        let row = self
+    pub(super) async fn configured_saml_signer(
+        &self,
+    ) -> Result<Option<std::sync::Arc<Signer>>, Error> {
+        let Some(row) = self
             .find("rustShellSamlKeys", doc! {"_id":"signing"})
             .await?
-            .ok_or_else(invalid)?;
-        Ok(Signer {
-            key: row.get_str("privateKey").map_err(|_| invalid())?.into(),
-            certificate: row.get_str("certificate").map_err(|_| invalid())?.into(),
+        else {
+            return Ok(None);
+        };
+        let key = row.get_str("privateKey").map_err(|_| signing_error())?;
+        let certificate = row.get_str("certificate").map_err(|_| signing_error())?;
+        let revision = signing_revision(key, certificate);
+        let mut cache = self.saml_signer_cache.lock().await;
+        if let Some((previous, result)) = cache.as_ref() {
+            if previous == &revision {
+                return result.clone().map(Some);
+            }
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            Signer::from_pem(
+                row.get_str("privateKey").map_err(|_| signing_error())?,
+                row.get_str("certificate").map_err(|_| signing_error())?,
+            )
+            .map(std::sync::Arc::new)
         })
+        .await
+        .map_err(|_| Error::Unavailable)?;
+        *cache = Some((revision, result.clone()));
+        result.map(Some)
     }
 
+    async fn lock_signer_revision(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        expected: Revision,
+    ) -> Result<(), Error> {
+        // Operators may rotate this pair directly in Mongo without a version field.
+        let row = self
+            .db
+            .collection::<Document>("rustShellSamlKeys")
+            .find_one_and_update(
+                doc! {"_id":"signing"},
+                doc! {"$inc":{"rustShellRevision":1}},
+            )
+            .projection(doc! {"privateKey":1, "certificate":1})
+            .session(tx)
+            .await
+            .map_err(storage_error("slo.lock_signer"))?
+            .ok_or_else(signing_error)?;
+        if signing_revision(
+            row.get_str("privateKey").map_err(|_| signing_error())?,
+            row.get_str("certificate").map_err(|_| signing_error())?,
+        ) != expected
+        {
+            return Err(signing_error());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn saml_signer(&self) -> Result<std::sync::Arc<Signer>, Error> {
+        self.configured_saml_signer()
+            .await?
+            .ok_or_else(signing_error)
+    }
     pub async fn finish_saml_logout(&self, query: String, origin: &str) -> Result<(), Error> {
         let config = self.saml_config().await?;
         let destination = format!("{origin}/auth/saml/logout/response");
@@ -390,40 +468,6 @@ impl Repository {
             .await
             .map_err(|_| Error::Unavailable)??;
         let now = DateTime::now();
-        // A duplicate delivery may be acknowledged, but must never sign out
-        // sessions established after the first successful processing.
-        let mut tx = self
-            .db
-            .client()
-            .start_session()
-            .await
-            .map_err(storage_error("slo.begin"))?;
-        tx.start_transaction()
-            .await
-            .map_err(storage_error("slo.begin"))?;
-        // Credential publication writes the same provider setting. A concurrent
-        // sign-in either sees this receipt or conflicts with the logout transaction.
-        let settings = self.db.collection::<Document>("settings");
-        let enabled = settings
-            .update_one(
-                doc! {"_id":"saml","value":true},
-                doc! {"$inc":{"rustShellRevision":1}},
-            )
-            .session(&mut tx)
-            .await
-            .map_err(storage_error("slo.enabled"))?;
-        if enabled.matched_count != 1
-            || self
-                .policy_setting(&mut tx, "samlPublicCert")
-                .await?
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .as_ref()
-                != Some(&config.certificate)
-        {
-            return Err(INVALID);
-        }
-        self.apply_saml_logout(&mut tx, &request, now).await?;
-        commit_once_more_if_unknown(&mut tx).await?;
         let destination = endpoint(&config.logout_endpoint)?;
         let signer = self.saml_signer().await?;
         let mut nonce = [0u8; 16];
@@ -437,9 +481,31 @@ impl Repository {
             escape(&request.id),
             escape(&config.issuer)
         );
-        signer
-            .redirect(destination, "SAMLResponse", xml, request.relay)
+        let revision = signer.revision;
+        let response = signer
+            .redirect(destination, "SAMLResponse", xml, request.relay.clone())
+            .await?;
+        // A duplicate delivery may be acknowledged, but must never sign out
+        // sessions established after the first successful processing.
+        let mut tx = self
+            .db
+            .client()
+            .start_session()
             .await
+            .map_err(storage_error("slo.begin"))?;
+        tx.start_transaction()
+            .await
+            .map_err(storage_error("slo.begin"))?;
+        let current = self.lock_saml_config(&mut tx, true).await?;
+        if current.fingerprint() != config.fingerprint()
+            || current.logout_endpoint != config.logout_endpoint
+        {
+            return Err(INVALID);
+        }
+        self.lock_signer_revision(&mut tx, revision).await?;
+        self.apply_saml_logout(&mut tx, &request, now).await?;
+        commit_once_more_if_unknown(&mut tx).await?;
+        Ok(response)
     }
 }
 
@@ -450,7 +516,12 @@ mod tests {
     use crate::repository::{test_replica::fixture, token_hash};
     use mongodb::bson::doc;
 
-    async fn seed_saml_link(repo: &Repository, cookie: &str, subject: &str, indexes: &[&str]) {
+    pub(super) async fn seed_saml_link(
+        repo: &Repository,
+        cookie: &str,
+        subject: &str,
+        indexes: &[&str],
+    ) {
         let key = hash(cookie);
         repo.db
             .collection::<Document>("rustShellLinkedSessions")
@@ -481,7 +552,7 @@ mod tests {
         tx.commit_transaction().await.unwrap();
     }
 
-    async fn assert_session(repo: &Repository, cookie: &str, present: bool) {
+    pub(super) async fn assert_session(repo: &Repository, cookie: &str, present: bool) {
         for (collection, id) in [
             ("rustShellLinkedSessions", hash(cookie)),
             ("sessions", cookie.to_owned()),
@@ -547,3 +618,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod signing_tests;

@@ -19,7 +19,7 @@ use mongodb::{
 #[derive(Clone, Copy)]
 pub enum ProviderIdentity<'a> {
     OAuth(&'a Verified),
-    Saml(&'a super::saml::SamlIdentity),
+    Saml(&'a super::saml_flow::ConfirmedSaml),
 }
 
 impl Repository {
