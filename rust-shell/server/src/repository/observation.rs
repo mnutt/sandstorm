@@ -332,21 +332,35 @@ impl Repository {
                         }
                         _ => None,
                     };
-                    if event.operation_type == OperationType::Update
-                        && bookkeeping.is_some_and(|field| {
-                            event.update_description.as_ref().is_some_and(|u| {
+                    let only_sets = |field: &str| {
+                        event.operation_type == OperationType::Update
+                            && event.update_description.as_ref().is_some_and(|u| {
                                 u.updated_fields.len() == 1
                                     && u.updated_fields.contains_key(field)
                                     && u.removed_fields.is_empty()
                                     && u.truncated_arrays.as_ref().is_none_or(Vec::is_empty)
                             })
-                        })
-                    {
+                    };
+                    if bookkeeping.is_some_and(only_sets) {
                         continue;
                     }
                     let Some(repo) = owner.upgrade() else {
                         return Ok(());
                     };
+                    // Shell grain and app lists display lastUsed. Neither permission
+                    // proofs nor notification and install projections use activity dates.
+                    let activity_field = match collection {
+                        Some("grains" | "apiTokens") => Some("lastUsed"),
+                        Some("users") => Some("lastActive"),
+                        _ => None,
+                    };
+                    if activity_field.is_some_and(only_sets) {
+                        if collection != Some("users") {
+                            repo.changes.send_modify(|_| {});
+                            repo.grain_list_changes.send_modify(|_| {});
+                        }
+                        continue;
+                    }
                     if matches!(
                         event.operation_type,
                         OperationType::Rename

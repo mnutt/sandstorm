@@ -125,24 +125,32 @@ impl GrainScope {
         });
         Ok((view, client))
     }
-    async fn close(&self, lease: &str) -> capnp::Result<()> {
+    async fn close(self: &Rc<Self>, lease: &str) -> capnp::Result<()> {
         if self.active.borrow().as_deref() == Some(lease) {
             *self.active.borrow_mut() = None;
             self.ended.send_replace(true);
         }
         if self.native_grain.borrow().is_some() {
-            let repo = self.session.repository.as_ref().unwrap();
-            repo.discard_account_session(lease)
-                .await
-                .map_err(|e| capnp::Error::failed(e.to_string()))?;
-            if self.auxiliary.lock().await.take().is_none() {
-                return Ok(());
-            }
-            self.session
-                .call("closeGrain", json!({"scope":self.key}))
-                .await
-                .map_err(|(_, e)| capnp::Error::failed(e))?;
-            return Ok(());
+            // Disconnect can cancel either the close RPC or the renewal loop.
+            // Finish releasing the durable lease even after its caller goes away.
+            let scope = self.clone();
+            let lease = lease.to_owned();
+            return tokio::task::spawn_local(async move {
+                let repo = scope.session.repository.as_ref().unwrap();
+                repo.discard_account_session(&lease)
+                    .await
+                    .map_err(|e| capnp::Error::failed(e.to_string()))?;
+                if scope.auxiliary.lock().await.take().is_some() {
+                    scope
+                        .session
+                        .call("closeGrain", json!({"scope":scope.key}))
+                        .await
+                        .map_err(|(_, error)| capnp::Error::failed(error))?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| capnp::Error::failed("Grain close stopped".into()))?;
         }
         self.session
             .call("closeGrain", json!({ "scope": self.key, "lease": lease }))
@@ -150,7 +158,7 @@ impl GrainScope {
             .map_err(|(_, error)| capnp::Error::failed(error))?;
         Ok(())
     }
-    pub async fn close_all(&self) {
+    pub async fn close_all(self: &Rc<Self>) {
         self.ended.send_replace(true);
         let active = self.active.borrow().clone();
         if self.session.repository.is_some() {
@@ -166,47 +174,60 @@ impl GrainScope {
             .await;
         *self.active.borrow_mut() = None;
     }
-    async fn keep(&self, storage: Option<&Rc<crate::storage_usage::StorageUsage>>) {
-        let lease = self.active.borrow().clone();
-        if let Some(lease) = lease {
-            let native_grain = self.native_grain.borrow().clone();
-            if let Some((grain, owned)) = native_grain {
-                let repo = self.session.repository.as_ref().unwrap();
-                let renewed = if owned {
-                    repo.keep_owner_session(&self.session.token, &lease, &grain)
-                        .await
-                } else {
-                    repo.keep_recipient_session(&self.session.token, &lease, &grain)
-                        .await
-                        .map(|owner| {
-                            if let (Some(storage), Some(owner)) = (storage, owner) {
-                                storage.refresh(owner);
-                            }
-                        })
-                };
-                if renewed.is_err() {
-                    let _ = self.close(&lease).await;
-                } else if let Some(aux) = self.auxiliary.lock().await.as_ref() {
-                    let _ = self
-                        .session
-                        .call("keepGrain", json!({"scope":self.key,"lease":aux}))
-                        .await;
-                }
-                return;
+    async fn keep(
+        &self,
+        lease: &str,
+        storage: Option<&Rc<crate::storage_usage::StorageUsage>>,
+    ) -> bool {
+        let native_grain = self.native_grain.borrow().clone();
+        if let Some((grain, owned)) = native_grain {
+            let repo = self.session.repository.as_ref().unwrap();
+            let renewed = if owned {
+                repo.keep_owner_session(&self.session.token, lease, &grain)
+                    .await
+            } else {
+                repo.keep_recipient_session(&self.session.token, lease, &grain)
+                    .await
+            };
+            let Ok(owner) = renewed else { return false };
+            if let (Some(storage), Some(owner)) = (storage, owner) {
+                storage.refresh(owner);
             }
-            if self
-                .session
-                .call("keepGrain", json!({ "scope": self.key, "lease": lease }))
+            if let Some(aux) = self.auxiliary.lock().await.as_ref() {
+                let _ = self
+                    .session
+                    .call("keepGrain", json!({"scope":self.key,"lease":aux}))
+                    .await;
+            }
+            true
+        } else {
+            self.session
+                .call("keepGrain", json!({"scope":self.key,"lease":lease}))
                 .await
-                .is_err()
-                && self.active.borrow().as_deref() == Some(lease.as_str())
-            {
-                // Invalidate locally before cleanup; an unavailable backend must
-                // never leave the browser using a lease we cannot renew.
-                self.ended.send_replace(true);
-                let _ = self.close(&lease).await;
-            }
+                .is_ok()
         }
+    }
+
+    async fn maintain(
+        self: &Rc<Self>,
+        storage: Option<&Rc<crate::storage_usage::StorageUsage>>,
+        interval: Duration,
+    ) {
+        let Some(lease) = self.active.borrow().clone() else {
+            return;
+        };
+        let mut ended = self.ended.subscribe();
+        tokio::select! {
+            biased;
+            _ = ended.wait_for(|closed| *closed) => return,
+            _ = async {
+                loop {
+                    tokio::time::sleep(interval).await;
+                    if !self.keep(&lease, storage).await { break; }
+                }
+            } => {}
+        }
+        let _ = self.close(&lease).await;
     }
 }
 pub(crate) struct Lease {
@@ -643,11 +664,16 @@ impl Drop for Lease {
 pub struct Scope {
     session: Session,
     grains: RefCell<Vec<Rc<GrainScope>>>,
+    opened: futures::channel::mpsc::UnboundedSender<Rc<GrainScope>>,
+    renewals: RefCell<Option<futures::channel::mpsc::UnboundedReceiver<Rc<GrainScope>>>>,
 }
 impl Scope {
     pub fn new(session: Session) -> capnp::Result<Rc<Self>> {
+        let (opened, renewals) = futures::channel::mpsc::unbounded();
         Ok(Rc::new(Self {
             session,
+            opened,
+            renewals: RefCell::new(Some(renewals)),
             grains: RefCell::new(Vec::new()),
         }))
     }
@@ -668,9 +694,12 @@ impl Scope {
         }
         // A cancelled RPC can still commit the Mongo write. Let open finish
         // so close_all or the returned lease can release the gateway row.
+        let opened = self.opened.clone();
         tokio::task::spawn_local(async move {
             let result = grain.open(grain_id).await;
-            if result.is_err() {
+            if result.is_ok() {
+                let _ = opened.unbounded_send(grain);
+            } else {
                 grain.ended.send_replace(true);
             }
             result
@@ -690,12 +719,25 @@ impl Scope {
         }
     }
     pub async fn maintain(&self, storage: Option<&Rc<crate::storage_usage::StorageUsage>>) {
-        loop {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            let grains = self.grains.borrow().clone();
-            // A slow lease must not delay every other renewal.
-            futures::future::join_all(grains.iter().map(|grain| grain.keep(storage))).await;
-        }
+        self.maintain_at(storage, Duration::from_secs(10)).await;
+    }
+
+    async fn maintain_at(
+        &self,
+        storage: Option<&Rc<crate::storage_usage::StorageUsage>>,
+        interval: Duration,
+    ) {
+        use futures::StreamExt;
+        let renewals = self
+            .renewals
+            .borrow_mut()
+            .take()
+            .expect("one maintenance task per connection");
+        renewals
+            .for_each_concurrent(None, |grain| async move {
+                grain.maintain(storage, interval).await;
+            })
+            .await;
     }
 }
 
@@ -778,6 +820,61 @@ mod tests {
             token: "token".into(),
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn stalled_renewal_leaves_sibling_running_and_cancels_on_close() {
+        use axum::{routing::post, Json, Router};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renew.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let (calls, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().route(
+            "/keepGrain",
+            post(move |Json(input): Json<serde_json::Value>| {
+                let calls = calls.clone();
+                async move {
+                    let stalled = input["lease"] == "slow";
+                    calls.send(stalled).unwrap();
+                    if stalled {
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!({}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let slow = test_scope(path.clone());
+        let fast = test_scope(path);
+        slow.active.replace(Some("slow".into()));
+        fast.active.replace(Some("fast".into()));
+        let scope = Scope::new(fast.session.clone()).unwrap();
+        scope.opened.unbounded_send(slow.clone()).unwrap();
+        scope.opened.unbounded_send(fast.clone()).unwrap();
+        let maintain = scope.maintain_at(None, Duration::from_millis(5));
+        let check = async {
+            let mut slow_started = false;
+            let mut healthy = 0;
+            while !slow_started || healthy < 6 {
+                if seen.recv().await.unwrap() {
+                    slow_started = true;
+                } else {
+                    healthy += 1;
+                }
+            }
+            slow.ended.send_replace(true);
+            // Cancellation drops the pending renewal without waiting for the bridge.
+            while Rc::strong_count(&slow) != 1 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!seen.recv().await.unwrap());
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::select! { _ = maintain => panic!("maintenance ended"), _ = check => {} }
+        })
+        .await
+        .unwrap();
+        server.abort();
     }
 
     #[tokio::test]

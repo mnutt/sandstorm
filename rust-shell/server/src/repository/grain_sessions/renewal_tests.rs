@@ -1,0 +1,149 @@
+use super::*;
+use crate::repository::{observation::network_read, test_replica::fixture};
+use std::time::Duration;
+
+async fn drain_changes(repo: &Repository, id: &str) {
+    let mut marker = repo.session_readiness.subscribe(id);
+    repo.db
+        .collection::<Document>("sessions")
+        .insert_one(doc! {"_id":id})
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), marker.changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "owns an isolated Mongo replica set"]
+async fn owner_renewal_accounts_for_activity_without_waking_unrelated_proofs() {
+    let (_dir, _mongo, repo) = fixture().await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        repo.changes.subscribe().wait_for(|s| s.ready),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let cookie = repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .unwrap()
+        .token;
+    let account = repo.authorize(&cookie).await.unwrap().account_id;
+    let col = |name| repo.db.collection::<Document>(name);
+    col("settings")
+        .insert_one(doc! {"_id":"quotaEnabled","value":true})
+        .await
+        .unwrap();
+    col("grains").insert_one(doc! {"_id":"grain","userId":&account,"appId":"app","packageId":"pkg","identityId":"a".repeat(64)}).await.unwrap();
+    col("apiTokens")
+        .insert_one(doc! {"_id":"saved","grainId":"grain","owner":{"user":{"accountId":&account}}})
+        .await
+        .unwrap();
+    // Both representations occur in account-grain eligibility queries.
+    let view = repo
+        .issue_account_session(&cookie, "grain", "https://example.org")
+        .await
+        .unwrap();
+    repo.session_authority(&mut repo.gateway_snapshot().await.unwrap(), &view.lease)
+        .await
+        .unwrap();
+    col("grains")
+        .update_one(doc! {"_id":"grain"}, doc! {"$set":{"suspended":false}})
+        .await
+        .unwrap();
+    let view = repo
+        .issue_account_session(&cookie, "grain", "https://example.org")
+        .await
+        .unwrap();
+    repo.session_authority(&mut repo.gateway_snapshot().await.unwrap(), &view.lease)
+        .await
+        .unwrap();
+    let old = DateTime::from_millis(100);
+    col("grains")
+        .update_one(doc! {"_id":"grain"}, doc! {"$set":{"lastUsed":old}})
+        .await
+        .unwrap();
+    col("users")
+        .update_one(doc! {"_id":&account}, doc! {"$set":{"lastActive":old}})
+        .await
+        .unwrap();
+    drain_changes(&repo, "before-renewal").await;
+    let other = repo.network_watch(Some("other-view"));
+    let mut changes = other.changes.subscribe();
+    other
+        .stable_proof(&mut changes, || async {
+            network_read("apiTokens", "*");
+            network_read("users", &account);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let bell = repo.notification_list_changes.subscribe();
+    let installs = repo.installation_changes.subscribe();
+    let list = repo.grain_list_changes.subscribe();
+    assert_eq!(
+        repo.keep_owner_session(&cookie, &view.lease, "grain")
+            .await
+            .unwrap(),
+        Some(account.clone())
+    );
+    drain_changes(&repo, "after-renewal").await;
+    assert!(!changes.has_changed().unwrap());
+    assert!(!bell.has_changed().unwrap());
+    assert!(!installs.has_changed().unwrap());
+    assert!(list.has_changed().unwrap());
+    for (name, id, field) in [
+        ("grains", "grain", "lastUsed"),
+        ("users", account.as_str(), "lastActive"),
+        ("apiTokens", "saved", "lastUsed"),
+    ] {
+        let row = col(name).find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        assert!(row.get_datetime(field).unwrap() > &old);
+    }
+    col("apiTokens")
+        .update_one(
+            doc! {"_id":"saved"},
+            doc! {"$set":{"lastUsed":old,"revoked":true}},
+        )
+        .await
+        .unwrap();
+    drain_changes(&repo, "after-revoke").await;
+    assert!(changes.has_changed().unwrap());
+    for flag in [
+        mongodb::bson::Bson::Boolean(true),
+        mongodb::bson::Bson::String("malformed".into()),
+    ] {
+        col("grains")
+            .update_one(
+                doc! {"_id":"grain"},
+                doc! {"$set":{"suspended":flag,"lastUsed":old}},
+            )
+            .await
+            .unwrap();
+        assert!(repo
+            .keep_owner_session(&cookie, &view.lease, "grain")
+            .await
+            .is_err());
+        assert!(repo
+            .session_authority(&mut repo.gateway_snapshot().await.unwrap(), &view.lease)
+            .await
+            .is_err());
+        assert!(repo
+            .issue_account_session(&cookie, "grain", "https://example.org")
+            .await
+            .is_err());
+        assert_eq!(
+            col("grains")
+                .find_one(doc! {"_id":"grain"})
+                .await
+                .unwrap()
+                .unwrap()
+                .get_datetime("lastUsed")
+                .unwrap(),
+            &old
+        );
+    }
+}
