@@ -57,8 +57,10 @@ export async function verifyIdentity(page, origin, smtp) {
   const save = page.getByRole('button', {name:'Save configuration', exact:true});
   await expect(page.getByLabel('SMTP hostname')).toHaveValue('127.0.0.1');
   await expect(page.getByLabel('SMTP port')).toHaveValue(String(smtp.port));
-  await expect(username).toHaveValue('');
-  await expect(remove).toHaveCount(0);
+  await expect(page.getByLabel('SMTP connection security')).toHaveValue('starttls');
+  await expect(page.getByLabel('Additional trusted CA certificates')).toHaveValue(/BEGIN CERTIFICATE/);
+  await expect(username).toHaveValue('fixture');
+  await expect(remove).toBeVisible();
   const originalSender = await sender.inputValue();
   const savedSender = 'identity-saved@example.test';
   const draftSender = 'identity-draft@example.test';
@@ -83,9 +85,9 @@ export async function verifyIdentity(page, origin, smtp) {
     const expected = {sender:savedSender, username:'identity-fixture', hasSecret:true, secretDisclosed:false};
     assert.deepEqual(await readSmtp(), expected);
 
-    // The fixture accepts anonymous SMTP. All edits here apply only to this test send.
-    await username.fill('');
-    await remove.check();
+    // The draft uses the relay's credentials while the stored configuration keeps its new password.
+    await username.fill('fixture');
+    await password.fill('password');
     await sender.fill(draftSender);
     await recipient.fill(testRecipient);
     const beforeTest = smtp.messages.length;
@@ -104,11 +106,11 @@ export async function verifyIdentity(page, origin, smtp) {
     await expect(password).toHaveValue('');
     assert.deepEqual(await readSmtp(), expected);
   } finally {
-    // Later checks sign in by email using the original anonymous setup relay.
+    // Later checks sign in by email using the original setup credentials.
     await page.goto(origin + '/admin/email');
     await expect(sender).toBeVisible();
-    await username.fill('');
-    if (await remove.count()) await remove.check();
+    await username.fill('fixture');
+    await password.fill('password');
     await sender.fill(originalSender);
     await save.click();
     await expect(savedNotice).toBeVisible();

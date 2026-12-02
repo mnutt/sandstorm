@@ -19,7 +19,7 @@ import {collectionsClick} from './collections-click.mjs';
 import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
 import {serveProbe} from './harness.mjs';
-import {smtpFixture,textBody} from './smtp-harness.mjs';
+import {signedSmtpFixture,smtpFixture,textBody} from './smtp-harness.mjs';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
 const mainOrigin = 'https://local.sandstorm.io:9443';
@@ -410,7 +410,7 @@ async function nativeCredentialLink(directory,page,grainId) {
 async function nativeEmailDelivery(directory,page,context,ownerId) {
   const ids=['smtpConfig','serverTitle','emailToken'];
   const saved=await mongoValue(directory,`db.settings.find({_id:{$in:${JSON.stringify(ids)}}}).toArray()`);
-  const smtp=await smtpFixture({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))});
+  const smtp=await signedSmtpFixture(join(directory,'recovery-cert.pem'), join(directory,'recovery-key.pem'));
   const email='native-delivery@example.test';
   let viewer;
   try {
@@ -429,7 +429,7 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
     await mongo(directory,`const c=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
       if(c._id!==${JSON.stringify(createHash('sha256').update('email:'+email).digest('hex'))}||c.services.email.tokens.length!==1||c.services.email.tokens[0].digest!==${JSON.stringify(digest)})throw new Error('Native code issuance mismatch');`);
     smtp.startTls=true;smtp.reject=true;
-    await mongo(directory,`db.settings.updateOne({_id:'smtpConfig'},{$set:{'value.auth':{user:'fixture',pass:'password'}}});`);
+    await mongo(directory,`db.settings.updateOne({_id:'smtpConfig'},{$set:{'value.auth':{user:'fixture',pass:'password'},'value.caPem':${JSON.stringify(smtp.caPem)}}});`);
     const failure=await send();assert.equal(failure.sent,false);assert.match(failure.error,/Could not send the email/);
     assert.equal(smtp.authentications,1,'SMTP STARTTLS authentication');assert.equal(smtp.messages.length,2,'SMTP accepted and rejected attempts');assert.deepEqual(smtp.errors,[]);
     await mongo(directory,`const tokens=db.users.findOne({'services.email.email':${JSON.stringify(email)}}).services.email.tokens;

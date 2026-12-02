@@ -6,9 +6,9 @@ import {readFileSync} from 'node:fs';
 import {chromium, expect} from '@playwright/test';
 import {verifyAdmin} from './standalone-admin.mjs';
 import {verifyConfigurationDenied} from './standalone-admin-config.mjs';
-import {smtpFixture, textBody} from './smtp-harness.mjs';
+import {signedSmtpFixture, textBody} from './smtp-harness.mjs';
 
-const [control, origin, certificate] = process.argv.slice(2);
+const [control, origin, certificate, relayKey] = process.argv.slice(2);
 const {publicKey} = new X509Certificate(readFileSync(certificate));
 const pin = createHash('sha256').update(publicKey.export({format:'der', type:'spki'})).digest('base64');
 const browser = await chromium.launch({
@@ -31,7 +31,8 @@ async function signIn(page, smtp, address) {
 }
 
 try {
-  const smtp = await smtpFixture({});
+  const smtp = await signedSmtpFixture(certificate, relayKey);
+  smtp.startTls = true;
   try {
     const token = execFileSync(control, ['admin-token', '--quiet'], {encoding:'utf8'}).trim();
     const page = await browser.newPage();
@@ -44,10 +45,15 @@ try {
     const setupSession = (await page.context().cookies(origin)).find(c => c.name === '__Host-sandstorm-setup').value;
     await page.getByLabel('SMTP hostname').fill('127.0.0.1');
     await page.getByLabel('SMTP port').fill(String(smtp.port));
+    await page.getByLabel('SMTP connection security').selectOption('starttls');
+    await page.getByLabel('Additional trusted CA certificates').fill(smtp.caPem);
+    await page.getByLabel('SMTP username').fill('fixture');
+    await page.getByLabel('SMTP password').fill('password');
     await page.getByLabel('Sender email address').fill('sandstorm@example.test');
     await page.getByRole('button', {name:'Enable Email sign-in'}).click();
     await page.getByRole('link', {name:'Sign in to Sandstorm'}).click();
     await signIn(page, smtp, 'operator@example.test');
+    assert.ok(smtp.authentications > 0);
     await page.getByRole('button', {name:/Grant administrator access to/}).click();
     await expect(page).toHaveURL(origin+'/account');
     const logStatus = await page.evaluate(async token => (await fetch('/admin/status/log/tail', {
