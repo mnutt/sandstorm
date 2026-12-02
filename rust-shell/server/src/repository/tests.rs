@@ -3756,6 +3756,66 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
     users.update_one(doc! {"_id":"alice"},doc! {"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "owns an isolated mongod replica set"]
+async fn restored_grain_waits_for_its_own_shutdown_generation() {
+    let (_dir, _mongod, repo) = super::test_replica::fixture().await;
+    let login = repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .unwrap()
+        .token;
+    let owner = repo.authorize(&login).await.unwrap().account_id;
+    repo.db.collection::<Document>("packages").insert_one(doc! {
+        "_id":"pkg", "appId":"app", "status":"ready", "manifest":{"continueCommand":{"argv":["/app"]}}
+    }).await.unwrap();
+    repo.db.collection::<Document>("grains").insert_one(doc! {
+        "_id":"trash-owned", "userId":owner, "appId":"app", "packageId":"pkg", "publicId":"trash-fence"
+    }).await.unwrap();
+    assert_eq!(
+        repo.published_grain("trash-fence")
+            .await
+            .unwrap()
+            .generation,
+        0
+    );
+    let first = super::UpgradeShutdown {
+        grain: "trash-owned".into(),
+        generation: 1,
+    };
+    let second = super::UpgradeShutdown {
+        grain: "trash-owned".into(),
+        generation: 2,
+    };
+    repo.trash_grain(&login, "trash-owned").await.unwrap();
+    repo.restore_grain(&login, "trash-owned").await.unwrap();
+    assert!(repo.upgrade_pending(&first).await.unwrap());
+    assert!(matches!(
+        repo.published_grain("trash-fence").await,
+        Err(Error::Invalid(_)) | Err(Error::GrainUnavailable)
+    ));
+    repo.trash_grain(&login, "trash-owned").await.unwrap();
+    repo.restore_grain(&login, "trash-owned").await.unwrap();
+    repo.finish_upgrade_shutdown(&first).await.unwrap();
+    assert!(repo.upgrade_pending(&second).await.unwrap());
+    repo.finish_upgrade_shutdown(&second).await.unwrap();
+    let launch = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match repo.published_grain("trash-fence").await {
+                Ok(launch) => break launch,
+                // A snapshot can still see the pending marker just after its removal.
+                Err(Error::Invalid("The grain is being upgraded. Try again shortly.")) => {
+                    tokio::task::yield_now().await
+                }
+                Err(err) => panic!("restored grain could not start: {err}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(launch.generation, 2);
+}
+
 async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
     let grains = repo.db.collection::<Document>("grains");
     let tokens = repo.db.collection::<Document>("apiTokens");
@@ -3840,11 +3900,13 @@ async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
         .unwrap()
         .unwrap()
         .contains_key("trashed"));
-    // Backend failure cannot roll back the committed trash or trigger a fallback.
-    assert_eq!(
-        session.trash_grain("trash-owned").await.unwrap_err().0,
-        axum::http::StatusCode::BAD_GATEWAY
-    );
+    // No backend is available. The durable worker will finish this shutdown after restart.
+    session.trash_grain("trash-owned").await.unwrap();
+    let shutdown = super::UpgradeShutdown {
+        grain: "trash-owned".into(),
+        generation: 1,
+    };
+    assert!(repo.upgrade_pending(&shutdown).await.unwrap());
     let first = grains
         .find_one(doc! {"_id":"trash-owned"})
         .await
@@ -3872,12 +3934,10 @@ async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
         .unwrap()
         .unwrap()
         .contains_key("trashed"));
-    assert_eq!(
-        repo.trash_grain(&session.token, "trash-owned")
-            .await
-            .unwrap(),
-        Some("alice".into())
-    );
+    repo.trash_grain(&session.token, "trash-owned")
+        .await
+        .unwrap();
+    assert!(repo.upgrade_pending(&shutdown).await.unwrap());
     assert_eq!(
         *grains
             .find_one(doc! {"_id":"trash-owned"})
@@ -3888,12 +3948,15 @@ async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
             .unwrap(),
         first
     );
-    assert_eq!(
-        repo.trash_grain(&session.token, "trash-shared")
-            .await
-            .unwrap(),
-        None
-    );
+    repo.trash_grain(&session.token, "trash-shared")
+        .await
+        .unwrap();
+    assert!(!grains
+        .find_one(doc! {"_id":"trash-shared"})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("rustUpgradeGeneration"));
     let users = repo.db.collection::<Document>("users");
     session.restore_grain("trash-owned").await.unwrap();
     users
