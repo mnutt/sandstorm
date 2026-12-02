@@ -405,7 +405,13 @@ async fn native_reads_and_session_revocation_without_meteor() {
     repo.keep_owner_session(&cookie, &issued.lease, "owned")
         .await
         .unwrap();
-    repo.app_loaded(&issued.lease).await.unwrap();
+    let attempt = repo
+        .begin_browser_open(&issued.lease, &issued.origin)
+        .await
+        .unwrap();
+    repo.finish_browser_open(&issued.lease, &attempt, true)
+        .await
+        .unwrap();
     repo.session_response(&issued.lease, None).await.unwrap();
     let sessions = collection("sessions");
     // Meteor writes numeric millisecond deadlines as doubles.
