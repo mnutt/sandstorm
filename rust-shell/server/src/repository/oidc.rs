@@ -57,7 +57,7 @@ impl Repository {
             }
         }
         let mut service = doc! {"id":id,"issuer":&verified.issuer,"subject":&verified.subject,"username":&verified.username,
-        "name":&verified.name,"email":&verified.email,"accessToken":&verified.access_token};
+        "name":&verified.name,"email":&verified.email,"email_verified":verified.email_verified,"accessToken":&verified.access_token};
         if let Some(token) = &verified.refresh_token {
             if !token.is_empty() {
                 service.insert("refreshToken", token);

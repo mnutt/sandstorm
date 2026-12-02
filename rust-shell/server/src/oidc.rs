@@ -89,6 +89,7 @@ pub struct Verified {
     pub username: Option<String>,
     pub name: Option<String>,
     pub email: Option<String>,
+    pub email_verified: bool,
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_at: Option<i64>,
@@ -200,6 +201,7 @@ pub async fn exchange(
             .name()
             .and_then(|name| name.get(None))
             .map(|value| value.as_str().to_owned()),
+        email_verified: identity.email_verified() == Some(true),
         email: identity.email().map(|value| value.as_str().to_owned()),
         access_token: tokens.access_token().secret().clone(),
         refresh_token: tokens.refresh_token().map(|token| token.secret().clone()),
