@@ -242,6 +242,11 @@ pub(super) fn hash(value: &str) -> String {
         .collect()
 }
 
+pub struct StandaloneSchema {
+    pub testing: bool,
+    pub dev_accounts: bool,
+}
+
 impl Repository {
     pub(crate) fn primary_origin(&self) -> String {
         self.main_url.origin().ascii_serialization()
@@ -251,12 +256,32 @@ impl Repository {
         self.file_changes.subscribe()
     }
 
+    #[cfg(test)]
     pub async fn connect(
         uri: &str,
         main_url: &str,
         wildcard: &str,
         billing_enabled: bool,
         allow_uninvited: bool,
+    ) -> Result<Arc<Self>, Error> {
+        Self::connect_with_schema(
+            uri,
+            main_url,
+            wildcard,
+            billing_enabled,
+            allow_uninvited,
+            None,
+        )
+        .await
+    }
+
+    pub async fn connect_with_schema(
+        uri: &str,
+        main_url: &str,
+        wildcard: &str,
+        billing_enabled: bool,
+        allow_uninvited: bool,
+        standalone: Option<StandaloneSchema>,
     ) -> Result<Arc<Self>, Error> {
         let mut options = mongodb::options::ClientOptions::parse(uri)
             .await
@@ -293,6 +318,10 @@ impl Repository {
             installation_changes,
             file_changes,
         });
+        if let Some(schema) = standalone {
+            repo.initialize_schema(schema.testing, schema.dev_accounts)
+                .await?;
+        }
         repo.ensure_indexes().await?;
         tokio::spawn(repo.clone().observe());
         Ok(repo)

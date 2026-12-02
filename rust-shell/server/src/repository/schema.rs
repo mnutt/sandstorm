@@ -310,18 +310,7 @@ impl Repository {
         dev_accounts: bool,
     ) -> Result<(), Error> {
         let host = self.main_url.host_str().ok_or_else(super::unavailable)?;
-        let mut smtp = doc! {"hostname":"","port":25,"returnAddress":format!("no-reply@{host}")};
-        if let Ok(url) = std::env::var("MAIL_URL") {
-            let config = crate::mail::configuration(Default::default(), Some(&url))
-                .map_err(|_| Error::Invalid("Invalid initial SMTP configuration."))?;
-            if config.hostname != "localhost" {
-                smtp.insert("hostname", config.hostname);
-            }
-            smtp.insert("port", i32::from(config.port));
-            if !config.username.is_empty() || !config.password.is_empty() {
-                smtp.insert("auth", doc! {"user":config.username,"pass":config.password});
-            }
-        }
+        let smtp = initial_smtp(host, std::env::var("MAIL_URL").ok().as_deref());
         let mut defaults = vec![
             doc! {"_id":"serverTitle","value":host},
             doc! {"_id":"appMarketUrl","value":"https://apps.sandstorm.io"},
@@ -367,3 +356,27 @@ impl Repository {
         super::writes::commit_once_more_if_unknown(&mut tx).await
     }
 }
+
+fn initial_smtp(host: &str, mail_url: Option<&str>) -> Document {
+    let mut smtp = doc! {"hostname":"","port":25,"returnAddress":format!("no-reply@{host}")};
+    if let Some(url) = mail_url {
+        match crate::mail::configuration(Default::default(), Some(url)) {
+            Ok(config) => {
+                if config.hostname != "localhost" {
+                    smtp.insert("hostname", config.hostname);
+                }
+                smtp.insert("port", i32::from(config.port));
+                if !config.username.is_empty() || !config.password.is_empty() {
+                    smtp.insert("auth", doc! {"user":config.username,"pass":config.password});
+                }
+            }
+            Err(_) => eprintln!(
+                "Ignoring invalid initial MAIL_URL. Configure outgoing mail in server setup."
+            ),
+        }
+    }
+    smtp
+}
+
+#[cfg(test)]
+mod bootstrap_tests;
