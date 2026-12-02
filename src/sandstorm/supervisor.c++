@@ -1929,7 +1929,9 @@ public:
     if (it == wakelockMap.end() || it->second.token.asPtr() != token) return kj::READY_NOW;
     auto callback = kj::mv(it->second.ongoingNotification);
     drop(id);
-    if (cancel) return callback.cancelRequest().send().ignoreResult();
+    // The map entry is gone. App notification is best-effort and must not keep the
+    // durable release pending if this app never acknowledges cancellation.
+    if (cancel) tasks.add(callback.cancelRequest().send().ignoreResult());
     return kj::READY_NOW;
   }
 
