@@ -133,7 +133,8 @@ impl Repository {
             tx,
         )
         .await?;
-        for name in ["activitySubscriptions", "sessions", "scheduledJobs"] {
+        self.delete_views(tx, doc! {"grainId":id}).await?;
+        for name in ["activitySubscriptions", "scheduledJobs"] {
             self.db
                 .collection::<Document>(name)
                 .delete_many(doc! {"grainId":id})
@@ -234,10 +235,10 @@ impl Repository {
                 .await
                 .map_err(db_error)?;
         }
+        self.delete_views(tx, doc! {"userId":id}).await?;
         for (name, query) in [
             ("userActions", doc! {"userId":id}),
             ("notifications", doc! {"userId":id}),
-            ("sessions", doc! {"userId":id}),
             ("activitySubscriptions", doc! {"accountId":id}),
             ("rustShellLinkedSessions", doc! {"accountId":id}),
             ("rustShellLoginGrants", doc! {"accountId":id}),

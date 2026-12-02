@@ -4133,15 +4133,15 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].grain_id, "delete-owned");
     assert_eq!(pending[0].owner_id, "alice");
-    // An active recipient token must block forgetting, even when another is trashed.
-    tokens
-        .update_one(doc! {"_id":"delete-mine2"}, doc! {"$unset":{"trashed":""}})
-        .await
-        .unwrap();
-    assert!(matches!(
-        repo.remove_grain(&session.token, "delete-shared").await,
-        Err(Error::GrainNotTrashed)
-    ));
+    // Forgetting a trashed entry leaves a second live grant and its session intact.
+    tokens.update_one(doc! {"_id":"delete-mine2"}, doc! {"$unset":{"trashed":""}}).await.unwrap();
+    let views = repo.db.collection::<Document>("sessions");
+    views.insert_one(doc! {"_id":"recipient-view","grainId":"delete-shared","userId":"alice","rustShellSession":true}).await.unwrap();
+    session.remove_grain("delete-shared").await.unwrap();
+    assert!(tokens.find_one(doc! {"_id":"delete-mine1"}).await.unwrap().is_none());
+    assert!(tokens.find_one(doc! {"_id":"delete-mine2"}).await.unwrap().is_some());
+    assert!(views.find_one(doc! {"_id":"recipient-view"}).await.unwrap().is_some());
+    assert!(matches!(repo.remove_grain(&session.token, "delete-shared").await,Err(Error::GrainNotTrashed)));
     tokens
         .update_one(doc! {"_id":"delete-mine2"}, doc! {"$set":{"trashed":now}})
         .await
@@ -4153,6 +4153,7 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
         .unwrap()
         .unwrap();
     assert_eq!(shared.get_str("title").unwrap(), "Owner data");
+    assert!(views.find_one(doc! {"_id":"recipient-view"}).await.unwrap().is_none());
     let old = shared.get_array("oldUsers").unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(
