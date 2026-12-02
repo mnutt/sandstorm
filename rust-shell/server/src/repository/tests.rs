@@ -8947,6 +8947,9 @@ async fn check_provider_leases(
         .unwrap();
     assert_eq!(unchanged.get("writeRevision"), renewed.get("writeRevision"));
 
+    let next_check = std::cell::Cell::new(0);
+    let mut waiting = Box::pin(repo.wait_provider(login, root, &provider.lease, &next_check));
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut waiting).await.is_err());
     for (id, requester, token) in [
         (&nested.lease, &provider.lease, "cancel-result"),
         (&provider.lease, &parent.lease, "deliver-result"),
@@ -8981,23 +8984,32 @@ async fn check_provider_leases(
         .unwrap()
         .is_some());
     let (a, b) = tokio::join!(
-        Box::pin(repo.poll_provider(login, root, &provider.lease)),
+        waiting,
         Box::pin(repo.poll_provider(login, root, &provider.lease))
     );
+    let expected = Some(("deliver-result".to_owned(), "descriptor".to_owned()));
+    assert_eq!(a.unwrap(), expected);
+    assert_eq!(b.unwrap(), expected);
+    assert!(Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "wrong-result"))
+        .await.is_err());
+    for lease in [&parent.lease, &provider.lease] {
+        let before = sessions.find_one_and_update(doc! {"_id":lease},
+            doc! {"$set":{"rustNativeExpiresAt":DateTime::now()}}).await.unwrap().unwrap();
+        assert!(Box::pin(repo.poll_provider(login, root, &provider.lease)).await.is_err());
+        assert!(Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "deliver-result"))
+            .await.is_err());
+        sessions.update_one(doc! {"_id":lease},
+            doc! {"$set":{"rustNativeExpiresAt":*before.get_datetime("rustNativeExpiresAt").unwrap()}})
+            .await.unwrap();
+    }
+    assert!(repo.db.collection::<Document>("rustShellPendingPowerboxResults")
+        .find_one(doc! {"_id":super::token_hash("deliver-result")}).await.unwrap().is_some());
+    for _ in 0..2 {
+        Box::pin(repo.acknowledge_provider(login, root, &provider.lease, "deliver-result")).await.unwrap();
+    }
     assert!(tokens
         .find_one(doc! {"_id":super::token_hash("cancel-result")})
-        .await
-        .unwrap()
-        .is_none());
-    let delivered = [a, b]
-        .into_iter()
-        .filter_map(Result::ok)
-        .flatten()
-        .collect::<Vec<_>>();
-    assert_eq!(
-        delivered,
-        [("deliver-result".to_string(), "descriptor".to_string())]
-    );
+        .await.unwrap().is_none());
     for token in ["cancel-result", "deliver-result"] {
         assert!(repo
             .db

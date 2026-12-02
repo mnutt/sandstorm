@@ -31,7 +31,9 @@ impl Bridge {
         // Archive creation can take arbitrarily long, just as in the Meteor method.
         if !(action == "manageGrain" && input["operation"] == "backup") {
             request = request.timeout(Duration::from_secs(
-                if matches!(action, "watch" | "waitGrainResponse") {
+                if matches!(action, "watch" | "waitGrainResponse")
+                    || (action == "powerbox" && input["waitForResult"] == true)
+                {
                     30
                 } else if action == "nativeAuth" {
                     20

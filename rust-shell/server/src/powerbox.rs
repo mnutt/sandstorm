@@ -68,6 +68,7 @@ impl Drop for PendingOAuth {
 }
 struct HostedProvider {
     session: String,
+    next_check: Cell<i64>,
 }
 
 pub(crate) struct Request {
@@ -525,6 +526,7 @@ impl Request {
             .await?;
         *provider = Some(Rc::new(HostedProvider {
             session: view.lease.clone(),
+            next_check: Cell::new(0),
         }));
         if let Err(closed) = self.check_live() {
             repo.close_provider(requester, &view.lease)
@@ -539,29 +541,22 @@ impl Request {
         })
     }
 
-    async fn poll_hosted(&self) -> Result<Value, crate::application_error::Error> {
-        let session = self.grain.session();
-        let Some(repo) = &session.repository else {
-            return self.call("poll", json!({})).await;
-        };
-        let provider = self
-            .provider
-            .lock()
-            .await
-            .clone()
-            .ok_or((StatusCode::CONFLICT, "No provider is open".into()))?;
+    async fn poll_hosted(
+        &self,
+        repo: &crate::repository::Repository,
+    ) -> Result<Option<(String, String)>, crate::application_error::Error> {
         self.check_live()?;
-        Ok(
-            match repo
-                .poll_provider(&session.token, &self.requesters, &provider.session)
-                .await?
-            {
-                Some((token, descriptor)) => {
-                    json!({"status":"complete","token":token,"descriptor":descriptor})
-                }
-                None => json!({"status":"waiting"}),
-            },
-        )
+        let provider = self.provider.lock().await.clone().ok_or_else(closed)?;
+        let result = repo
+            .wait_provider(
+                &self.grain.session().token,
+                &self.requesters,
+                &provider.session,
+                &provider.next_check,
+            )
+            .await?;
+        self.check_live()?;
+        Ok(result)
     }
 
     // Own the cleanup inputs so Drop can finish the same operation after the
@@ -675,6 +670,7 @@ async fn bridge_call(
     operation: &str,
     mut data: Value,
 ) -> Result<Value, crate::application_error::Error> {
+    let wait_for_result = operation == "poll";
     let mut operation = operation.to_owned();
     for id in path.iter().skip(1).rev() {
         data = json!({"mode":"nested","nestedRequest":id,"nestedOperation":operation,"nestedInput":data});
@@ -682,6 +678,9 @@ async fn bridge_call(
     }
     data["request"] = json!(path[0]);
     data["operation"] = json!(operation);
+    if wait_for_result {
+        data["waitForResult"] = json!(true);
+    }
     let mut value = grain.bridge_call("powerbox", data).await?;
     for _ in path.iter().skip(1) {
         value = value["view"].take();
@@ -801,13 +800,52 @@ impl powerbox_request::Server for Request {
         _: powerbox_request::PollParams,
         mut results: powerbox_request::PollResults,
     ) -> capnp::Result<()> {
-        match self.poll_hosted().await {
-            Ok(value) => write(&value, results.get().init_result().init_value()),
-            Err(error) => {
-                crate::workflow::failure(error, results.get().init_result().init_failure())
+        let out = results.get().init_result();
+        if let Some(repo) = &self.grain.session().repository {
+            match self.poll_hosted(repo).await {
+                Ok(Some((token, descriptor))) => {
+                    let mut complete = out.init_value().init_complete();
+                    complete.set_token(&token);
+                    complete.set_descriptor(&descriptor);
+                }
+                Ok(None) => out.init_value().set_waiting(()),
+                Err(error) => return crate::workflow::failure(error, out.init_failure()),
+            }
+            Ok(())
+        } else {
+            match self.call("poll", json!({})).await {
+                Ok(value) => write(&value, out.init_value()),
+                Err(error) => crate::workflow::failure(error, out.init_failure()),
             }
         }
     }
+    async fn acknowledge(
+        self: Rc<Self>,
+        params: powerbox_request::AcknowledgeParams,
+        _: powerbox_request::AcknowledgeResults,
+    ) -> capnp::Result<()> {
+        let token = params.get()?.get_token()?.to_str()?;
+        let failed = |(_, message)| capnp::Error::failed(message);
+        self.check_live().map_err(failed)?;
+        let session = self.grain.session();
+        if let Some(repo) = &session.repository {
+            let provider = self
+                .provider
+                .lock()
+                .await
+                .clone()
+                .ok_or_else(|| failed(closed()))?;
+            repo.acknowledge_provider(&session.token, &self.requesters, &provider.session, token)
+                .await
+                .map_err(|error| failed(error.into()))?;
+        } else {
+            self.call("acknowledge", json!({"deliveredToken":token}))
+                .await
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
     async fn cancel(
         self: Rc<Self>,
         _: powerbox_request::CancelParams,
