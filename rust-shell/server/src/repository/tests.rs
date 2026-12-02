@@ -4573,6 +4573,24 @@ async fn exercise_restore_policy(repo: &Repository) {
     )
     .await
     .unwrap();
+    // Uploading does not reserve a grain. Both uploads can finish.
+    let second = repo.prepare_restore(&token).await.unwrap();
+    repo.advance_restore(
+        &token,
+        &second,
+        crate::repository::BackupState::AwaitingUpload,
+        crate::repository::BackupState::Receiving,
+    )
+    .await
+    .unwrap();
+    repo.advance_restore(
+        &token,
+        &second,
+        crate::repository::BackupState::Receiving,
+        crate::repository::BackupState::Uploaded,
+    )
+    .await
+    .unwrap();
     let plan = repo.claim_restore(&token, &id).await.unwrap();
     grains
         .insert_one(doc! {"_id":"policy-live-2","userId":"policy"})
@@ -4635,30 +4653,15 @@ async fn exercise_restore_policy(repo: &Repository) {
     users
         .update_one(
             doc! {"_id":"policy"},
-            doc! {"$set":{"isAdmin":false,"storageUsage":99}},
+            doc! {"$set":{"isAdmin":"false","storageUsage":99}},
         )
         .await
         .unwrap();
-    // Two candidates see room before extraction. Publication serializes against
-    // the account and rechecks the grain count; there is no unchecked second insert.
-    let second = repo.prepare_restore(&token).await.unwrap();
-    repo.advance_restore(
-        &token,
-        &second,
-        crate::repository::BackupState::AwaitingUpload,
-        crate::repository::BackupState::Receiving,
-    )
-    .await
-    .unwrap();
-    repo.advance_restore(
-        &token,
-        &second,
-        crate::repository::BackupState::Receiving,
-        crate::repository::BackupState::Uploaded,
-    )
-    .await
-    .unwrap();
-    let second = repo.claim_restore(&token, &second).await.unwrap();
+    // The first extraction owns the final slot until publication or abandonment.
+    assert!(matches!(
+        repo.claim_restore(&token, &second).await,
+        Err(Error::RestoreQuotaExceeded)
+    ));
     let mounts = repo.db.collection::<Document>("devpackages");
     mounts
         .insert_one(
@@ -4678,12 +4681,10 @@ async fn exercise_restore_policy(repo: &Repository) {
         .unwrap();
     assert_eq!(restored.get_str("packageId").unwrap(), "dev-policy-package");
     assert_eq!(restored.get_i64("appVersion").unwrap(), 2);
-    assert_eq!(
-        repo.publish_restore(&token, &second, &info)
-            .await
-            .unwrap_err(),
-        Error::RestoreQuotaExceeded
-    );
+    assert!(matches!(
+        repo.claim_restore(&token, &second).await,
+        Err(Error::RestoreQuotaExceeded)
+    ));
     settings
         .insert_one(doc! {"_id":"quotaLdapEnabled","value":true})
         .await
