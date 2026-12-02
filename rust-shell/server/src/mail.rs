@@ -270,7 +270,7 @@ pub async fn send_verification(
     let repo = session.repository.as_ref().ok_or_else(failure)?;
     let code = code()?;
     let issued = repo
-        .prepare_verification_email(&session.token, email, &code)
+        .prepare_verification_email(&session.token, email, &code, allow_login)
         .await?;
     send_issued(repo, issued, email, &code, &session.origin, allow_login).await?;
     session.account_settings().await

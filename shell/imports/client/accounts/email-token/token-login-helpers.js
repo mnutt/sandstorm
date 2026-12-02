@@ -56,7 +56,7 @@ const loginWithEmailToken = function (email, token, callback) {
  */
 const createAndEmailTokenForUser = function (email, options, callback) {
   check(email, String);
-  check(options, { resumePath: String, linking: Match.Optional({ allowLogin: Boolean }), });
+  check(options, { resumePath: String, linking: Match.Optional({ allowLogin: Boolean }), powerboxSession: Match.Optional(String), });
 
   options.rootUrl = window.location.protocol + "//" + window.location.host;
 

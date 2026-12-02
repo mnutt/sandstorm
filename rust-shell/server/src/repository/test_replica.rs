@@ -16,6 +16,12 @@ impl Drop for Fixture {
 
 // Own a fresh replica set. Never accept a connection string to an existing installation.
 pub(super) async fn fixture() -> (tempfile::TempDir, Fixture, std::sync::Arc<Repository>) {
+    fixture_with_signup(false).await
+}
+
+pub(super) async fn fixture_with_signup(
+    allow_uninvited: bool,
+) -> (tempfile::TempDir, Fixture, std::sync::Arc<Repository>) {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -83,7 +89,7 @@ pub(super) async fn fixture() -> (tempfile::TempDir, Fixture, std::sync::Arc<Rep
         "https://example.org",
         "*.example.org",
         false,
-        false,
+        allow_uninvited,
     )
     .await
     .unwrap();

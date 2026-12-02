@@ -6553,10 +6553,10 @@ async fn exercise_email_credentials(repo: &Repository, session: &crate::session:
     let now = DateTime::now();
     let email = "native-code@example.test";
     users.insert_one(doc!{"_id":"native-code-credential","type":"credential","profile":{},"services":{"email":{"email":email,"tokens":[
-        {"algorithm":"sha-256","digest":hash("valid-code"),"createdAt":now},
-        {"algorithm":"sha-256","digest":hash("expired-code"),"createdAt":DateTime::from_millis(now.timestamp_millis()-3600000)},
+        {"algorithm":"sha-256-scoped-v1","purpose":{"kind":"link","account":"alice","allowLogin":true},"digest":hash("valid-code"),"createdAt":now},
+        {"algorithm":"sha-256-scoped-v1","purpose":{"kind":"link","account":"alice","allowLogin":true},"digest":hash("expired-code"),"createdAt":DateTime::from_millis(now.timestamp_millis()-3600000)},
         {"algorithm":"unsupported","digest":hash("wrong-algorithm"),"createdAt":now},
-        {"algorithm":"sha-256","digest":hash("separate-code"),"createdAt":now}
+        {"algorithm":"sha-256-scoped-v1","purpose":{"kind":"link","account":"alice","allowLogin":false},"digest":hash("separate-code"),"createdAt":now}
     ]}}}).await.unwrap();
     for code in ["bad-code", "expired-code", "wrong-algorithm", ""] {
         assert_eq!(
@@ -6785,7 +6785,7 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
         doc!{"_id":"organizationMembership","value":{"emailToken":{"enabled":true,"domain":"example.test"}}},
     ]).await.unwrap();
     assert!(repo
-        .prepare_verification_email(&session.token, "outside@other.test", "code")
+        .prepare_verification_email(&session.token, "outside@other.test", "code", true)
         .await
         .is_err());
     assert!(users
@@ -6794,11 +6794,11 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
         .unwrap()
         .is_none());
     assert!(repo
-        .prepare_verification_email("wrong-session", "send@example.test", "code")
+        .prepare_verification_email("wrong-session", "send@example.test", "code", true)
         .await
         .is_err());
     let issued = repo
-        .prepare_verification_email(&session.token, "send@example.test", "first")
+        .prepare_verification_email(&session.token, "send@example.test", "first", true)
         .await
         .unwrap();
     assert_eq!(issued.credential_id, hash("email:send@example.test"));
@@ -6816,14 +6816,14 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
     assert_eq!(doc.get_str("type").unwrap(), "credential");
     assert!(doc.get_document("profile").unwrap().is_empty());
     assert!(!doc.to_string().contains("first"));
-    repo.prepare_verification_email(&session.token, "send@example.test", "second")
+    repo.prepare_verification_email(&session.token, "send@example.test", "second", true)
         .await
         .unwrap();
-    repo.prepare_verification_email(&session.token, "send@example.test", "third")
+    repo.prepare_verification_email(&session.token, "send@example.test", "third", true)
         .await
         .unwrap();
     assert!(repo
-        .prepare_verification_email(&session.token, "send@example.test", "fourth")
+        .prepare_verification_email(&session.token, "send@example.test", "fourth", true)
         .await
         .is_err());
     repo.discard_verification_email(&issued).await.unwrap();
@@ -6832,11 +6832,11 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
         .await
         .unwrap()
         .is_some());
-    repo.prepare_verification_email(&session.token, "send@example.test", "fourth")
+    repo.prepare_verification_email(&session.token, "send@example.test", "fourth", true)
         .await
         .unwrap();
     users.update_one(doc!{"_id":&issued.credential_id},doc!{"$set":{"services.email.tokens.0.createdAt":DateTime::from_millis(DateTime::now().timestamp_millis()-3600001)}}).await.unwrap();
-    repo.prepare_verification_email(&session.token, "send@example.test", "after-expiry")
+    repo.prepare_verification_email(&session.token, "send@example.test", "after-expiry", true)
         .await
         .unwrap();
     settings
@@ -6844,7 +6844,7 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
         .await
         .unwrap();
     assert!(repo
-        .prepare_verification_email(&session.token, "disabled@example.test", "code")
+        .prepare_verification_email(&session.token, "disabled@example.test", "code", true)
         .await
         .is_err());
     users
@@ -7323,6 +7323,10 @@ async fn exercise_oauth_login(
         Arc,
     };
     let root = repo.authorize(&session.token).await.unwrap();
+    repo.db.collection::<Document>("users").update_one(
+        doc! {"_id":"github-test-existing-login"},
+        doc! {"$setOnInsert":{"type":"credential","profile":{},"services":{"dev":{"name":"Existing login"}}}},
+    ).upsert(true).await.unwrap();
     repo.db
         .collection::<Document>("users")
         .update_one(

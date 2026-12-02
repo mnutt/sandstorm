@@ -205,18 +205,24 @@ impl Repository {
             if id.is_empty() || (!is_login && !nonlogin.iter().any(|value| value == id)) {
                 return Err(Error::CredentialNotOwned);
             }
-            if is_login
-                && change != CredentialChange::SetLoginAllowed(true)
-                && !login.iter().any(|value| value != id)
-            {
-                return Err(Error::Invalid("Keep at least one login method."));
-            }
             let users = self.db.collection::<Document>("users");
+            if is_login && change != CredentialChange::SetLoginAllowed(true) {
+                let alternatives: Vec<_> = login.iter().map(String::as_str).filter(|other| *other != id).collect();
+                let usable = !alternatives.is_empty() && users.find_one(doc! {
+                    "_id":{"$in":alternatives}, "type":{"$ne":"account"}, "loginCredentials":{"$exists":false},
+                    "suspended":{"$exists":false}, "expires":{"$exists":false}, "services.demo":{"$exists":false},
+                }).projection(doc! {"_id":1}).session(&mut *tx).await.map_err(storage_error("account.remaining_login"))?.is_some();
+                if !usable { return Err(Error::Invalid("Keep at least one login method.")); }
+            }
             // Native changes to a credential serialize across accounts as well as
             // against primary-email selection. The account write below protects
             // the last-login check even across distinct linked sessions.
+            let mut guard = doc! {"_id":id, "loginCredentials":{"$exists":false}, "type":{"$ne":"account"}};
+            if change == CredentialChange::SetLoginAllowed(true) {
+                guard.extend(doc! {"suspended":{"$exists":false},"expires":{"$exists":false},"services.demo":{"$exists":false}});
+            }
             let guarded = users
-                .update_one(doc! {"_id":id}, doc! {"$inc":{"rustShellWriteRevision":1}})
+                .update_one(guard, doc! {"$inc":{"rustShellWriteRevision":1}})
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("account.credential_guard"))?;

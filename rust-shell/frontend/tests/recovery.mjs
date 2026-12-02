@@ -391,7 +391,7 @@ async function nativeCredentialLink(directory,page,grainId) {
   const email='native-link@example.test',code='native-credential-link-test';
   const digest=createHash('sha256').update(code).digest('hex');
   await mongo(directory,`db.settings.updateOne({_id:'emailToken'},{$set:{value:true}},{upsert:true});
-    db.users.insertOne({_id:'native-link-email',type:'credential',profile:{name:'Native link'},services:{email:{email:${JSON.stringify(email)},tokens:[{algorithm:'sha-256',digest:${JSON.stringify(digest)},createdAt:new Date()}]}}});`);
+    db.users.insertOne({_id:'native-link-email',type:'credential',profile:{name:'Native link'},services:{email:{email:${JSON.stringify(email)},tokens:[{algorithm:'sha-256-scoped-v1',purpose:{kind:'link',account:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId,allowLogin:true},digest:${JSON.stringify(digest)},createdAt:new Date()}]}}});`);
   try {
     await serveProbe(page,'./account-probe.ts','account-probe.js');
     assert.deepEqual(await page.evaluate(async ({email,code})=>(await import('/account-probe.js')).linkEmail(email,code),{email,code}),

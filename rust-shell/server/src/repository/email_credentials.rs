@@ -1,14 +1,13 @@
 //! Consume an existing email code and publish its account link in one transaction.
 //! Sign-in uses the separate shared login transaction.
-use super::{error::storage_error, hash, presentation::string, Error, Repository};
+use super::{
+    email_delivery::EmailPurpose, error::storage_error, presentation::string, Error, Repository,
+};
 use crate::{
     domain::{CredentialProfile, VerifiedCredential},
     read_model::AccountSettings,
 };
-use mongodb::{
-    bson::{doc, DateTime, Document},
-    options::ReturnDocument,
-};
+use mongodb::bson::{doc, Document};
 
 // Match the existing email credential's profile defaults, including vanity domains.
 pub(super) fn filter_handle(value: &str) -> String {
@@ -65,7 +64,16 @@ impl Repository {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = self
-            .link_verified_email(tx, account, email, code, allow_login)
+            .link_verified_email(
+                tx,
+                account,
+                email,
+                code,
+                EmailPurpose::Link {
+                    account: &account.account_id,
+                    allow_login,
+                },
+            )
             .await;
         write.finish(outcome).await
     }
@@ -76,7 +84,7 @@ impl Repository {
         account: &super::sessions::Account,
         email: &str,
         code: &str,
-        allow_login: bool,
+        purpose: EmailPurpose<'_>,
     ) -> Result<AccountSettings, Error> {
         // Serialize against disabling email login while this code is checked.
         if self
@@ -94,18 +102,14 @@ impl Repository {
         {
             return Err(Error::Invalid("Email login is disabled."));
         }
-        let code = code.trim();
-        if email.is_empty() || code.is_empty() {
-            return Err(Error::InvalidEmailCode);
-        }
-        let digest = hash(code);
-        let cutoff = DateTime::from_millis(DateTime::now().timestamp_millis() - 60 * 60 * 1000);
-        let credential=self.db.collection::<Document>("users").find_one_and_update(doc!{
-                "services.email.email":email,
-                "services.email.tokens":{"$elemMatch":{"algorithm":"sha-256","digest":&digest,"createdAt":{"$gt":cutoff}}},
-            },doc!{"$pull":{"services.email.tokens":{"algorithm":"sha-256","digest":&digest}}})
-                .return_document(ReturnDocument::After).session(&mut *tx).await.map_err(storage_error("email.consume_code"))?
-                .ok_or(Error::InvalidEmailCode)?;
+        let allow_login = matches!(
+            purpose,
+            EmailPurpose::Link {
+                allow_login: true,
+                ..
+            }
+        );
+        let credential = self.consume_email_code(tx, email, code, purpose).await?;
         let id = string(&credential, "_id");
         let fallback = email_handle(email);
         let default = |field: &str, fallback: &str| {

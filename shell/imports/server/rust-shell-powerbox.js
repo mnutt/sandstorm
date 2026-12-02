@@ -126,12 +126,12 @@ export function rustPowerbox(db) {
             request.email = {key:input.key,address:input.email};
             if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
             await beforeWrite();
-            await createAndEmailTokenForUser(db,input.email,{rootUrl:process.env.ROOT_URL,resumePath:"/account",linking:{allowLogin:false}},request.parent.accountId);
+            await createAndEmailTokenForUser(db,input.email,{rootUrl:process.env.ROOT_URL,resumePath:"/account",linking:{allowLogin:false}},request.parent.accountId,request.oauthBinding);
             return {status:"email",address:input.email};
           }
           if (input.mode !== "verifyEmail" || request.email?.key !== input.key || typeof input.code !== "string" || !input.code) fail("Send a verification code first.");
           if (!Accounts.loginServices.email.isEnabled()) fail("Email login is disabled.");
-          await linkEmailCredentialForAccount(db, globalThis.globalBackend, request.parent.accountId, request.email.address, input.code, false, beforeWrite);
+          await linkEmailCredentialForAccount(db, request.parent.accountId, request.email.address, input.code, false, beforeWrite, request.oauthBinding);
         }
         if (option.grainId) {
           if (input.mode !== "view" || !option.uiView) fail("This grain cannot fulfill that request type.");

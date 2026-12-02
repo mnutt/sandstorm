@@ -158,7 +158,8 @@ function makeFakeSubscription(userId) {
 function makeTestTokenRecord(token) {
   return {
     digest: SHA256(token),
-    algorithm: "sha-256",
+    algorithm: "sha-256-scoped-v1",
+    purpose: {kind:"login"},
     createdAt: new Date(),
   };
 }
@@ -504,7 +505,7 @@ if(isTesting) {
       const credentialId = "test-email-link-credential-" + Random.id();
       const email = "email-link-test-" + Random.id() + "@example.com";
       const token = "email-link-token-" + Random.secret();
-      const originalLinkCredentialToAccount = Accounts.linkCredentialToAccount;
+      const originalLinkWithProof = Accounts.linkCredentialWithProof;
 
       await Meteor.users.insertAsync({
         _id: accountId,
@@ -521,13 +522,15 @@ if(isTesting) {
         services: {
           email: {
             email,
-            tokens: [{ digest: SHA256(token), algorithm: "sha-256", createdAt: new Date() }],
+            tokens: [{ digest: SHA256(token), algorithm: "sha-256-scoped-v1", purpose:{kind:"link",account:accountId,allowLogin:false}, createdAt: new Date() }],
           },
         },
       });
 
+      const emailSetting = await globalDb.collections.settings.findOneAsync("emailToken");
+      await globalDb.collections.settings.upsertAsync({ _id: "emailToken" }, { $set: { value: true } });
       try {
-        Accounts.linkCredentialToAccount = async function () {
+        Accounts.linkCredentialWithProof = async function () {
           await new Promise((resolve) => Meteor.setTimeout(resolve, 25));
           throw new Meteor.Error("test-link-failed", "Synthetic link failure.");
         };
@@ -544,29 +547,30 @@ if(isTesting) {
           }, [email, token, false]);
         } catch (err) {
           if (err && err.error === "test-link-failed") {
-            let linked = 0;
-            Accounts.linkCredentialToAccount = async () => { ++linked; };
-            await Meteor.users.updateAsync(credentialId, {$set:{'services.email.tokens':[
-              {digest:SHA256(token),algorithm:'sha-256',createdAt:new Date()},
-            ]}});
+            Accounts.linkCredentialWithProof = originalLinkWithProof;
             const invoke = () => handler.apply({userId:accountId,connection:{sandstormDb:globalDb,sandstormBackend:globalThis.globalBackend}},[email,token,false]);
             const outcomes = await Promise.allSettled([invoke(),invoke()]);
-            if (linked !== 1 || outcomes.filter(result=>result.status==='fulfilled').length !== 1) throw new Error('Email token was consumed more than once');
+            if (outcomes.filter(result=>result.status==='fulfilled').length !== 1) throw new Error('Email token was consumed more than once');
             await Meteor.users.updateAsync(credentialId, {$set:{'services.email.tokens':[
-              {digest:SHA256(token),algorithm:'sha-256',createdAt:new Date(Date.now()-7200000)},
+              {digest:SHA256(token),algorithm:'sha-256-scoped-v1',purpose:{kind:'link',account:accountId,allowLogin:false},createdAt:new Date(Date.now()-7200000)},
             ]}});
             let expired = false;
             try { await invoke(); } catch (error) { expired = error.error === 403; }
-            if (!expired || linked !== 1) throw new Error('Expired email token was accepted');
+            if (!expired) throw new Error('Expired email token was accepted');
             return true;
           }
           throw err;
         }
 
         throw new Meteor.Error("email-link-did-not-await",
-            "linkEmailCredentialToAccount returned before Accounts.linkCredentialToAccount settled.");
+            "linkEmailCredentialToAccount returned before Accounts.linkCredentialWithProof settled.");
       } finally {
-        Accounts.linkCredentialToAccount = originalLinkCredentialToAccount;
+        if (emailSetting) {
+          await globalDb.collections.settings.updateAsync("emailToken", { $set: { value: emailSetting.value } });
+        } else {
+          await globalDb.collections.settings.removeAsync("emailToken");
+        }
+        Accounts.linkCredentialWithProof = originalLinkWithProof;
         await Meteor.users.removeAsync({ _id: { $in: [accountId, credentialId] } });
       }
     },

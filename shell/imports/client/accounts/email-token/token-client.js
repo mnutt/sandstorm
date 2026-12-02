@@ -16,6 +16,7 @@
 
 import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
+import { Random } from "meteor/random";
 import { ReactiveVar } from "meteor/reactive-var";
 import { Router } from "meteor/vlasky:galvanized-iron-router";
 
@@ -66,7 +67,7 @@ Router.route("/_emailLinkCredential/:_email/:_token/:_accountId", function () {
     if (Meteor.userId() === this.params._accountId) {
       const allowLogin = this.params.query.allowLogin === "true";
       Meteor.call("linkEmailCredentialToAccount",
-                  this.params._email, this.params._token, allowLogin, (err, resumePath) => {
+                  this.params._email, this.params._token, allowLogin, this.params.query.powerbox || null, (err, resumePath) => {
                     if (err) {
                       this.state.set("error", err.toString());
                     } else {
@@ -86,6 +87,7 @@ Router.route("/_emailLinkCredential/:_email/:_token/:_accountId", function () {
 Template.addNewVerifiedEmailPowerboxConfiguration.onCreated(function () {
   this.state = new ReactiveVar({ enterEmail: true });
   this.email = new ReactiveVar(null);
+  this.emailRequest = Random.secret();
   this.token = new ReactiveVar(null);
   this.enterTokenMessage = new ReactiveVar(null);
   this.verifiedEmails = new ReactiveVar([]);
@@ -164,7 +166,7 @@ Template.addNewVerifiedEmailPowerboxConfiguration.events({
 
       const loc = window.location;
       const resumePath = loc.pathname + loc.search + loc.hash;
-      const options = { resumePath, linking: { allowLogin: false }, };
+      const options = { resumePath, linking: { allowLogin: false }, powerboxSession: instance.emailRequest };
       createAndEmailTokenForUser(email, options, function (err) {
         if (err && err.error === "alreadySentEmailToken") {
           instance.enterTokenMessage.set(err.reason);
@@ -187,7 +189,7 @@ Template.addNewVerifiedEmailPowerboxConfiguration.events({
     const token = form.token.value;
     const email = instance.email.get();
     instance.state.set({ sendingToken: true });
-    Meteor.call("linkEmailCredentialToAccount", email, token, false, function (err, result) {
+    Meteor.call("linkEmailCredentialToAccount", email, token, false, instance.emailRequest, function (err, result) {
       if (err && err.error !== "alreadyLinked") {
         instance.state.set({ enterToken: true, error: err.reason || "Unknown error", });
       }

@@ -63,20 +63,6 @@ Template.credentialLoginInterstitial.onCreated(function () {
   //                                (because associated accounts exist already), nor link an account
   //                                (because we have no linking token).  We require user input.
   //
-  // When in the credentialIsNotLoginCredential state, we also keep track of some additional substates
-  // in a separate variable, unlinkCredentialState:
-  //
-  //   * unlinkCredentialState     Object containing one of the following:
-  //       * { idle: true }           Awaiting input
-  //       * { confirming: Object }   Confirming that you want to unlink that credential
-  //       * { unlinking: Object }    We have sent a unlinkCredential call and are awaiting the reply
-  //       * { success: Object }      We have successfully unlinked a credential, details of which
-  //                                  are in the Object
-  //       * { error: Object }        Our unlinkCredential call failed.  The object contains both the
-  //                                  call's error reply at key "error" as well as any other keys
-  //                                  from the context that were in the `unlinking:` object, to
-  //                                  preserve the context-specific UI hints in the popup.
-  //
   // Note that linkingCredentialError is propagated up to the field in Session, since its lifecycle
   // starts and ends outside the scope of this particular interstitial, and regardless of whether
   // we succeed or fail to link a credential, we perform a token login back to the user's previous
@@ -84,7 +70,6 @@ Template.credentialLoginInterstitial.onCreated(function () {
   this._state = new ReactiveVar({ loading: true });
   this.createAccountError = new ReactiveVar(undefined);
   this.loginError = new ReactiveVar(undefined);
-  this.unlinkCredentialState = new ReactiveVar({ idle: true });
 
   this.loginWithCredential = (accountId, credentialId) => {
     this._state.set({ loggingInWithCredential: true });
@@ -179,10 +164,6 @@ Template.credentialLoginInterstitial.helpers({
     return Template.instance()._state.get();
   },
 
-  unlinkCredentialState() {
-    return Template.instance().unlinkCredentialState.get();
-  },
-
   currentCredential() {
     return Meteor.user();
   },
@@ -199,66 +180,11 @@ Template.credentialLoginInterstitial.helpers({
     });
     return accounts;
   },
-
-  modalContext() {
-    const instance = Template.instance();
-    const state = instance.unlinkCredentialState.get();
-    return state.confirming || state.unlinking || state.error;
-  },
-
-  cancelUnlink() {
-    const instance = Template.instance();
-    return () => {
-      instance.unlinkCredentialState.set({
-        idle: true,
-      });
-    };
-  },
 });
 
 Template.credentialLoginInterstitial.events({
   "click button.logout"() {
     Meteor.logout();
-  },
-
-  "click button.unlink"(evt, instance) {
-    const userId = this.account.accountId;
-    const name = this.credential.intrinsicName;
-    const user = Meteor.user();
-    const credentialId = user && user._id;
-    const loginCredential = LoginCredentialsOfLinkedAccounts.findOne({ loginAccountId: userId });
-
-    instance.unlinkCredentialState.set({
-      confirming: {
-        userId,
-        credentialId,
-        loginCredential,
-        name,
-      },
-    });
-  },
-
-  "click button[name=confirm-unlink]"(evt) {
-    const instance = Template.instance();
-    const oldState = instance.unlinkCredentialState.get();
-    const context = oldState.confirming;
-    instance.unlinkCredentialState.set({ unlinking: context });
-    Meteor.call("unlinkCredential", context.userId, context.credentialId, function (err, result) {
-      if (err) {
-        console.log("error: ", err);
-        const errorContext = Object.assign({ error: err }, context);
-        instance.unlinkCredentialState.set({ error: errorContext });
-      } else {
-        instance.unlinkCredentialState.set({ success: context });
-      }
-    });
-  },
-
-  "click button[name=cancel-unlink]"(evt) {
-    const instance = Template.instance();
-    instance.unlinkCredentialState.set({
-      idle: true,
-    });
   },
 });
 
@@ -344,20 +270,6 @@ Template.loginCredentialsOfLinkedAccounts.events({
 
   "click button.hide-other-accounts"(evt, instance) {
     instance._showOtherAccounts.set(false);
-  },
-
-  "click button.unlink"(evt, instance) {
-    const userId = evt.currentTarget.getAttribute("data-user-id");
-    const credentialId = instance.data._id;
-    const loginCredential = LoginCredentialsOfLinkedAccounts.findOne({ loginAccountId: userId });
-    if (window.confirm("Are you sure you want to unlink this credential from the account of " +
-                       loginCredential.intrinsicName + " ?")) {
-      Meteor.call("unlinkCredential", userId, credentialId, (err, result) => {
-        if (err) {
-          console.log("error: ", err);
-        }
-      });
-    }
   },
 });
 

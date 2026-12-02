@@ -75,9 +75,11 @@ impl Repository {
                     sparse("cachedViewInfo.matchRequests.tags.id", false),
                 ],
             ),
+            ("contacts", vec![sparse("ownerId", false)]),
             (
                 "apiTokens",
                 [
+                    "accountId",
                     "grainId",
                     "owner.user.accountId",
                     "frontendRef.emailVerifier.id",
