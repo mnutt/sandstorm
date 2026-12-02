@@ -121,7 +121,8 @@ test("restored HTTP capabilities check policy at dispatch and isolate call metad
   assert.equal(lookups, 1);
   await assert.rejects(session.get("?scope=duplicate", {}), /conflicts/);
   assert.equal(checks, 3);
-  await session.get("after-head", {});
+  await session.get("after-head??parameter=1", {});
+  assert.equal(received[2].path, "/api/after-head?scope=one%20two&?parameter=1");
   assert.equal(sockets.size, 1, "HEAD leaves an approved connection reusable");
 
   const began = Promise.withResolvers();
@@ -138,4 +139,9 @@ test("restored HTTP capabilities check policy at dispatch and isolate call metad
   await assert.rejects(pending, /Denied by fixture policy/);
   assert.equal(checks, 5);
   assert.equal(received.length, 3);
+
+  allowed = true;
+  const base = driver.restore({}, {}, { url: "http://fixture.invalid:" + port + "/api", auth: {} });
+  await base.get("??parameter=1", {});
+  assert.equal(received[3].path, "/api??parameter=1");
 });
