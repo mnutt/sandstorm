@@ -56,21 +56,27 @@ async function rememberIdentities(db, rows, session) {
 
 // hash2 cannot be reversed. Compare the two projected sets once at upgrade.
 export async function withdrawOrphanDiscovery(client, db) {
-  await client.withSession(session => session.withTransaction(async () => {
-    const hosts = db.collection("apiHosts");
+  const hosts = db.collection("apiHosts");
+  const orphans = await client.withSession({ snapshot: true }, async session => {
     const unmatched = new Map();
     for await (const host of hosts.find({}, { projection: { hash2: 1 }, session })) {
       if (!unmatched.has(host.hash2)) unmatched.set(host.hash2, []);
-      unmatched.get(host.hash2).push(host._id);
+      unmatched.get(host.hash2).push(host);
     }
-    if (!unmatched.size) return;
-    for await (const token of db.collection("apiTokens").find({ hasApiHost: true },
-        { projection: { _id: 1 }, session })) {
-      if (typeof token._id === "string") unmatched.delete(discoveryHash(token._id));
+    if (unmatched.size) {
+      for await (const token of db.collection("apiTokens").find({ hasApiHost: true },
+          { projection: { _id: 1 }, session })) {
+        if (typeof token._id === "string") unmatched.delete(discoveryHash(token._id));
+      }
     }
-    const ids = [...unmatched.values()].flat();
-    for (let i = 0; i < ids.length; i += 250) {
-      await hosts.deleteMany({ _id: { $in: ids.slice(i, i + 250) } }, { session });
-    }
-  }, { readConcern: { level: "snapshot" } }));
+    return [...unmatched.values()].flat();
+  });
+  // Issuance always inserts a fresh host. It cannot attach a token to an
+  // orphan in place. Match the original pair and avoid a long write transaction.
+  for (let i = 0; i < orphans.length; i += 250) {
+    const batch = orphans.slice(i, i + 250).map(host => ({
+      _id: host._id, hash2: { $eq: host.hash2 ?? null },
+    }));
+    await hosts.deleteMany({ $or: batch });
+  }
 }

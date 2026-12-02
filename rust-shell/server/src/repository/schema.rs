@@ -1,7 +1,7 @@
 //! Mongo invariants formerly installed by Sandstorm's Meteor collections.
 use super::{storage_error, Error, Repository};
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, Bson, Document},
     options::IndexOptions,
     IndexModel,
 };
@@ -190,7 +190,7 @@ impl Repository {
             version = 44;
         }
         if version == 44 {
-            super::writes::retry_aborted(|| self.withdraw_orphan_discovery()).await?;
+            self.withdraw_orphan_discovery().await?;
             revisions
                 .update_one(
                     doc! {"_id":"migrations_applied","value":44},
@@ -277,34 +277,32 @@ impl Repository {
     }
 
     async fn withdraw_orphan_discovery(&self) -> Result<(), Error> {
-        use mongodb::options::ReadConcern;
         use std::collections::HashMap;
 
         let hosts = self.db.collection::<Document>("apiHosts");
-        let mut tx = self
+        let mut snapshot = self
             .db
             .client()
             .start_session()
-            .await
-            .map_err(storage_error("schema.transaction"))?;
-        tx.start_transaction()
-            .read_concern(ReadConcern::snapshot())
+            .snapshot(true)
             .await
             .map_err(storage_error("schema.transaction"))?;
         let mut unmatched = HashMap::new();
         let mut rows = hosts
             .find(doc! {})
             .projection(doc! {"hash2":1})
-            .session(&mut tx)
+            .session(&mut snapshot)
             .await
             .map_err(storage_error("schema.discovery"))?;
-        while let Some(row) = rows.next(&mut tx).await {
+        while let Some(row) = rows.next(&mut snapshot).await {
             let row = row.map_err(storage_error("schema.discovery"))?;
-            let id = row.get("_id").ok_or_else(super::unavailable)?.clone();
+            let id = row.get("_id").ok_or_else(super::unavailable)?;
+            let selector =
+                doc! {"_id":id.clone(),"hash2":{"$eq":row.get("hash2").cloned().unwrap_or(Bson::Null)}};
             unmatched
                 .entry(row.get_str("hash2").unwrap_or_default().to_owned())
                 .or_insert_with(Vec::new)
-                .push(id);
+                .push(selector);
         }
         if !unmatched.is_empty() {
             let mut tokens = self
@@ -312,25 +310,26 @@ impl Repository {
                 .collection::<Document>("apiTokens")
                 .find(doc! {"hasApiHost":true})
                 .projection(doc! {"_id":1})
-                .session(&mut tx)
+                .session(&mut snapshot)
                 .await
                 .map_err(storage_error("schema.discovery"))?;
-            while let Some(token) = tokens.next(&mut tx).await {
+            while let Some(token) = tokens.next(&mut snapshot).await {
                 let token = token.map_err(storage_error("schema.discovery"))?;
                 if let Ok(id) = token.get_str("_id") {
                     unmatched.remove(&super::token_hash(id));
                 }
             }
-            let ids: Vec<_> = unmatched.into_values().flatten().collect();
-            for batch in ids.chunks(250) {
+            // Issuers cannot attach a token to an existing host in place.
+            drop(snapshot);
+            let selectors: Vec<_> = unmatched.into_values().flatten().collect();
+            for batch in selectors.chunks(250) {
                 hosts
-                    .delete_many(doc! {"_id":{"$in":batch.to_vec()}})
-                    .session(&mut tx)
+                    .delete_many(doc! {"$or":batch.to_vec()})
                     .await
                     .map_err(storage_error("schema.discovery"))?;
             }
         }
-        super::writes::commit_once_more_if_unknown(&mut tx).await
+        Ok(())
     }
 
     async fn check_empty_database(&self) -> Result<(), Error> {
