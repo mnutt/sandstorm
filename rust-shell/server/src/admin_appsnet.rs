@@ -107,13 +107,18 @@ impl rpc::Server for Service {
 
     async fn grants(
         self: Rc<Self>,
-        _: rpc::GrantsParams,
+        params: rpc::GrantsParams,
         mut results: rpc::GrantsResults,
     ) -> capnp::Result<()> {
-        let rows = match self.repo()?.resource_grants(&self.0.token).await {
+        let (rows, next) = match self
+            .repo()?
+            .resource_grants_page(&self.0.token, params.get()?.get_after()?.to_str()?)
+            .await
+        {
             Ok(rows) => rows,
             Err(e) => return failure(e.into(), results.get().init_result().init_failure()),
         };
+        results.get().set_next(next);
         let mut out = results.get().init_result().initn_value(rows.len() as u32);
         for (i, grant) in rows.into_iter().enumerate() {
             let mut row = out.reborrow().get(i as u32);

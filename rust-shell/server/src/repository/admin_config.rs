@@ -35,6 +35,7 @@ const ADMIN: &[&str] = &[
     "organizationSettings",
     "quotaEnabled",
     "quotaLdapAttribute",
+    "quotaLdapEnabled",
     "emailToken",
     "google",
     "ldap",
@@ -123,10 +124,38 @@ impl Repository {
         &self,
         token: &str,
         mut fields: Document,
+        expected: &str,
     ) -> Result<(), Error> {
         let mut write = self.begin_admin_write(token).await?;
         let tx = write.parts().0;
         let result = async {
+            if !expected.is_empty() {
+                let mut current = Document::new();
+                let keys: Vec<_> = fields.keys().collect();
+                let mut cursor = self
+                    .db
+                    .collection::<Document>("settings")
+                    .find(doc! {"_id":{"$in":keys}})
+                    .projection(doc! {"value":1})
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("admin.configuration_revision"))?;
+                while let Some(row) = cursor
+                    .next(&mut *tx)
+                    .await
+                    .transpose()
+                    .map_err(storage_error("admin.configuration_revision"))?
+                {
+                    if let (Ok(key), Some(value)) = (row.get_str("_id"), row.get("value")) {
+                        current.insert(key, value.clone());
+                    }
+                }
+                if revision(&current, fields.keys().map(String::as_str)) != expected {
+                    return Err(Error::Invalid(
+                        "These settings changed. Reload before saving.",
+                    ));
+                }
+            }
             prepare(&mut fields, &self.main_url, &self.wildcard)?;
             self.ldap_settings_edited(tx, &fields).await?;
             for (key, value) in fields {
@@ -312,18 +341,58 @@ fn public_configuration(values: &Document, origin: &reqwest::Url, wildcard: &str
     })
 }
 
+fn revision<'a>(values: &Document, keys: impl Iterator<Item = &'a str>) -> String {
+    let mut keys: Vec<_> = keys.collect();
+    keys.sort_unstable();
+    let selected: Document = keys
+        .into_iter()
+        .filter_map(|key| values.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect();
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    // The projection contains persisted BSON values under fixed setting names.
+    STANDARD.encode(Sha256::digest(
+        selected.to_vec().expect("valid setting BSON"),
+    ))
+}
+
 fn write_state(values: &Document, mut out: api::state::Builder<'_>) {
     let mut section = out.reborrow().init_app_sources();
+    section.set_revision(revision(
+        values,
+        ["appMarketUrl", "appUpdatesEnabled", "appIndexUrl"].into_iter(),
+    ));
     section.set_app_market_url(text(values, "appMarketUrl", ""));
     section.set_app_updates_enabled(flag(values, "appUpdatesEnabled"));
     section.set_app_index_url(text(values, "appIndexUrl", ""));
     let mut section = out.reborrow().init_maintenance();
+    section.set_revision(revision(
+        values,
+        ["adminAlert", "adminAlertTime", "adminAlertUrl"].into_iter(),
+    ));
     section.set_admin_alert(text(values, "adminAlert", ""));
     section.set_admin_alert_time(date(values.get("adminAlertTime")));
     section.set_admin_alert_url(text(values, "adminAlertUrl", ""));
     let mut section = out.reborrow().init_networking();
+    section.set_revision(revision(values, ["ipBlacklist"].into_iter()));
     section.set_ip_blacklist(text(values, "ipBlacklist", ""));
     let mut section = out.reborrow().init_personalization();
+    section.set_revision(revision(
+        values,
+        [
+            "serverTitle",
+            "splashUrl",
+            "signupDialog",
+            "termsUrl",
+            "privacyUrl",
+            "whitelabelCustomLoginProviderName",
+            "whitelabelHideSendFeedback",
+            "whitelabelHideTroubleshooting",
+            "whiteLabelHideAbout",
+            "whitelabelUseServerTitleForHomeText",
+        ]
+        .into_iter(),
+    ));
     section.set_server_title(text(values, "serverTitle", ""));
     section.set_splash_url(text(values, "splashUrl", ""));
     section.set_signup_dialog(text(values, "signupDialog", SIGNUP));
@@ -342,6 +411,10 @@ fn write_state(values: &Document, mut out: api::state::Builder<'_>) {
         "whitelabelUseServerTitleForHomeText",
     ));
     let mut section = out.reborrow().init_organization();
+    section.set_revision(revision(
+        values,
+        ["organizationMembership", "organizationSettings"].into_iter(),
+    ));
     section.set_email_enabled(flag(values, "organizationMembership.emailToken.enabled"));
     section.set_email_domain(text(
         values,
@@ -360,6 +433,16 @@ fn write_state(values: &Document, mut out: api::state::Builder<'_>) {
     section.set_disallow_guests(flag(values, "organizationSettings.disallowGuests"));
     section.set_share_contacts(flag(values, "organizationSettings.shareContacts"));
     let mut section = out.reborrow().init_hosting_management();
+    section.set_revision(revision(
+        values,
+        [
+            "quotaEnabled",
+            "quotaLdapAttribute",
+            "billingPromptUrl",
+            "quotaLdapEnabled",
+        ]
+        .into_iter(),
+    ));
     section.set_quota_enabled(flag(values, "quotaEnabled"));
     section.set_quota_ldap_attribute(text(values, "quotaLdapAttribute", "quota"));
     section.set_billing_prompt_url(text(values, "billingPromptUrl", ""));
@@ -379,6 +462,59 @@ mod tests {
     const WILDCARD: &str = "ss-*.example.test:8443";
     fn origin() -> reqwest::Url {
         "https://shell.example.test:8443".parse().unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn admin_configuration_rejects_stale_section_and_counts_live_sessions() {
+        let (_dir, _process, repo) = super::super::test_replica::fixture().await;
+        let admin = repo
+            .login_with_dev_account("Alice", true, None)
+            .await
+            .unwrap()
+            .token;
+        let key = "adminAlert";
+        let original = repo.configuration_values(vec![key]).await.unwrap();
+        let expected = revision(&original, [key].into_iter());
+        repo.save_configuration(&admin, doc! {key:"first"}, &expected)
+            .await
+            .unwrap();
+        assert!(repo
+            .save_configuration(&admin, doc! {key:"second"}, &expected)
+            .await
+            .is_err());
+        assert_eq!(
+            repo.configuration_values(vec![key])
+                .await
+                .unwrap()
+                .get_str(key)
+                .unwrap(),
+            "first"
+        );
+        let sessions = repo.db.collection::<Document>("sessions");
+        let future = DateTime::now().timestamp_millis() + 60000;
+        sessions.insert_many([
+            doc!{"_id":"legacy","userId":"legacy","grainId":"legacy"},
+            doc!{"_id":"live","userId":"live","grainId":"live","rustShellSession":true,"rustShellLeaseExpires":future},
+            doc!{"_id":"expired","userId":"expired","grainId":"expired","rustShellSession":true,"rustShellLeaseExpires":0},
+            doc!{"_id":"closing","userId":"closing","grainId":"closing","rustPowerboxClosing":true},
+            doc!{"_id":"denied","userId":"denied","grainId":"denied","denied":true}
+        ]).await.unwrap();
+        let (counts, _) = repo.monitor_status(&admin).await.unwrap();
+        assert_eq!((counts.users, counts.grains), (2., 2.));
+        let tokens = repo.db.collection::<Document>("apiTokens");
+        tokens
+            .insert_many(
+                (0..103).map(
+                    |i| doc! {"_id":format!("network-{i:03}"),"frontendRef":{"ipInterface":{} }},
+                ),
+            )
+            .await
+            .unwrap();
+        let (first, after) = repo.resource_grants_page(&admin, "").await.unwrap();
+        let (last, end) = repo.resource_grants_page(&admin, &after).await.unwrap();
+        assert_eq!((first.len(), last.len()), (100, 3));
+        assert!(first.last().unwrap().id < last[0].id && end.is_empty());
     }
 
     #[test]

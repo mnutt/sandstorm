@@ -19,6 +19,7 @@
   let edits = $state<Record<string,Edit>>(Object.create(null));
   let apps = $state.raw<App[]>([]);
   let grants = $state.raw<Grant[]>([]);
+  let next = $state('');
   let expanded = $state(false);
   let loading = $state(true);
   let authorized = $state(false);
@@ -34,10 +35,10 @@
   const service = () => client ??= connection.account.adminResources().getService();
 
   function clearData() {
-    apps = []; grants = []; edits = Object.create(null); webkey = ''; downloads = []; authorized = false;
+    apps = []; grants = []; next = ''; edits = Object.create(null); webkey = ''; downloads = []; authorized = false;
   }
 
-  async function refresh() {
+  async function refresh(append = false) {
     clearTimeout(timer);
     const version = ++sequence;
     const signal = AbortSignal.any([lifetime.signal, connection.signal]);
@@ -47,9 +48,11 @@
         if (version !== sequence || signal.aborted) return;
         apps = [...unwrap(response.result)];
       } else if (section === 'network-capabilities') {
-        const response = await connection.run(service().grants().promise(), 'Load network capabilities', {signal});
+        const response = await connection.run(service().grants(p=>{ p.after = append ? next : ''; }).promise(), 'Load network capabilities', {signal});
         if (version !== sequence || signal.aborted) return;
-        grants = [...unwrap(response.result)];
+        const rows = [...unwrap(response.result)];
+        grants = append ? [...grants,...rows] : rows;
+        next = response.next;
       }
       authorized = true;
       if (downloads.length) {
@@ -69,7 +72,7 @@
         }
       }
       error = '';
-      timer = setTimeout(refresh, section === 'preinstalled-apps' && apps.some(a=>['downloading','download','verify','unpack','analyze'].includes(a.status)) ? 2000 : 15000);
+      if (section === 'preinstalled-apps') timer = setTimeout(refresh, section === 'preinstalled-apps' && apps.some(a=>['downloading','download','verify','unpack','analyze'].includes(a.status)) ? 2000 : 15000);
     } catch (e) {
       if (version !== sequence) return;
       if (e instanceof ApplicationError || signal.aborted) clearData();
@@ -212,6 +215,8 @@
     <Button onclick={save} disabled={busy || !Object.keys(edits).length}>Save changes</Button>
   {:else if authorized && section === 'network-capabilities'}
     <p>An administrator can approve network access when a grain requests it, or share a capability link for the grain to redeem in the Powerbox.</p>
+    <Button variant="secondary" disabled={busy} onclick={()=>refresh()}>Refresh capabilities</Button>
+    {#if next}<p>Filters and counts cover the capabilities loaded so far.</p><Button variant="secondary" disabled={busy} onclick={()=>refresh(true)}>Load more capabilities</Button>{/if}
     {#if webkey}<label>Capability link <input readonly value={webkey} onfocus={e=>e.currentTarget.select()} /></label>{/if}
     {#each sections as group,i}
       {@const rows = grants.filter(row=>row.kind===group.kind)}

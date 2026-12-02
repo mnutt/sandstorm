@@ -90,7 +90,7 @@ export async function verifyGrainCreation(page, origin) {
     const heading = page.frameLocator('.frame-stage iframe:visible').getByRole('heading', {name:'Test App'});
     await expect(heading).toBeVisible({timeout:60000});
     await page.goto(origin + '/grains');
-    const link = page.getByRole('table', {name:'Grains'}).getByRole('link', {name:title, exact:true});
+    const link = page.getByRole('table', {name:'Grains'}).getByRole('link').filter({has:page.getByText(title, {exact:true})});
     await expect(link).toHaveCount(1);
     await link.click();
     await expect(page).toHaveURL(destination);

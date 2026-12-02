@@ -73,7 +73,9 @@ impl api::Server for Service {
             "appIndexUrl": v.get_app_index_url()?.to_str()?,
         };
         complete!(
-            self.repo()?.save_configuration(&self.0.token, fields).await,
+            self.repo()?
+                .save_configuration(&self.0.token, fields, v.get_revision()?.to_str()?)
+                .await,
             results.get().init_result()
         )
     }
@@ -89,7 +91,9 @@ impl api::Server for Service {
             "adminAlertUrl": v.get_admin_alert_url()?.to_str()?,
         };
         complete!(
-            self.repo()?.save_configuration(&self.0.token, fields).await,
+            self.repo()?
+                .save_configuration(&self.0.token, fields, v.get_revision()?.to_str()?)
+                .await,
             results.get().init_result()
         )
     }
@@ -103,7 +107,9 @@ impl api::Server for Service {
             "ipBlacklist": v.get_ip_blacklist()?.to_str()?,
         };
         complete!(
-            self.repo()?.save_configuration(&self.0.token, fields).await,
+            self.repo()?
+                .save_configuration(&self.0.token, fields, v.get_revision()?.to_str()?)
+                .await,
             results.get().init_result()
         )
     }
@@ -126,7 +132,9 @@ impl api::Server for Service {
             "whitelabelUseServerTitleForHomeText": v.get_whitelabel_use_server_title_for_home_text(),
         };
         complete!(
-            self.repo()?.save_configuration(&self.0.token, fields).await,
+            self.repo()?
+                .save_configuration(&self.0.token, fields, v.get_revision()?.to_str()?)
+                .await,
             results.get().init_result()
         )
     }
@@ -147,7 +155,9 @@ impl api::Server for Service {
             "organizationSettings":{"disallowGuests":v.get_disallow_guests(),"shareContacts":v.get_share_contacts()},
         };
         complete!(
-            self.repo()?.save_configuration(&self.0.token, fields).await,
+            self.repo()?
+                .save_configuration(&self.0.token, fields, v.get_revision()?.to_str()?)
+                .await,
             results.get().init_result()
         )
     }
@@ -164,7 +174,9 @@ impl api::Server for Service {
             "quotaLdapEnabled": v.get_quota_enabled(),
         };
         complete!(
-            self.repo()?.save_configuration(&self.0.token, fields).await,
+            self.repo()?
+                .save_configuration(&self.0.token, fields, v.get_revision()?.to_str()?)
+                .await,
             results.get().init_result()
         )
     }

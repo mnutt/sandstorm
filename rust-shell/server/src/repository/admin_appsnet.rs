@@ -326,10 +326,46 @@ impl Repository {
         write.finish(outcome).await
     }
 
-    pub(crate) async fn resource_grants(&self, token: &str) -> Result<Vec<Grant>, Error> {
+    pub(crate) async fn resource_grants_page(
+        &self,
+        token: &str,
+        after: &str,
+    ) -> Result<(Vec<Grant>, String), Error> {
         self.admin_id(token).await?;
-        let tokens = self.aggregate("apiTokens",vec![doc!{"$match":network_selector()},doc!{"$sort":{"created":-1,"_id":1}},
+        let mut selector = network_selector();
+        if !after.is_empty() {
+            let (timestamp, id) = after
+                .split_once(':')
+                .ok_or(Error::Invalid("Invalid grant cursor."))?;
+            let date = if timestamp.is_empty() {
+                Bson::Null
+            } else {
+                let ms = timestamp
+                    .parse()
+                    .map_err(|_| Error::Invalid("Invalid grant cursor."))?;
+                Bson::DateTime(DateTime::from_millis(ms))
+            };
+            let mut later = vec![doc! {"created":&date,"_id":{"$gt":id}}];
+            if date != Bson::Null {
+                later.push(doc! {"created":{"$lt":date}});
+                later.push(doc! {"created":Bson::Null});
+            }
+            selector = doc! {"$and":[selector,{"$or":later}]};
+        }
+        const PAGE_SIZE: usize = 100;
+        let mut tokens = self.aggregate("apiTokens",vec![doc!{"$match":selector},doc!{"$sort":{"created":-1,"_id":1}},doc!{"$limit":(PAGE_SIZE + 1) as i64},
             doc!{"$project":{"frontendRef.ipInterface":1,"frontendRef.ipNetwork":1,"requirements":1,"owner.grain.grainId":1,"owner.webkey":1,"created":1,"revoked":1}}]).await?;
+        let mut next = String::new();
+        if tokens.len() > PAGE_SIZE {
+            tokens.truncate(PAGE_SIZE);
+            let last = &tokens[PAGE_SIZE - 1];
+            let timestamp = last
+                .get_datetime("created")
+                .ok()
+                .map(|t| t.timestamp_millis().to_string())
+                .unwrap_or_default();
+            next = format!("{timestamp}:{}", string(last, "_id"));
+        }
         let grains = self
             .resource_rows(
                 "grains",
@@ -414,7 +450,7 @@ impl Repository {
             });
         }
         self.admin_id(token).await?;
-        Ok(grants)
+        Ok((grants, next))
     }
 
     pub(crate) async fn create_network_grant(

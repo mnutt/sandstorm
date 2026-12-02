@@ -201,7 +201,7 @@ async fn check_network(repo: &Repository, admin: &str, member: &str) {
     let chain = [session.lease.clone()];
     let tokens = col("apiTokens");
     assert!(matches!(
-        repo.resource_grants(member).await,
+        repo.resource_grants_page(member, "").await,
         Err(Error::AdminRequired)
     ));
     assert_eq!(
@@ -231,7 +231,7 @@ async fn check_network(repo: &Repository, admin: &str, member: &str) {
     ] {
         let link = repo.create_network_grant(admin, kind).await.unwrap();
         let hash = token_hash(link.strip_prefix("https://api.example.test/#").unwrap());
-        let grants = repo.resource_grants(admin).await.unwrap();
+        let (grants, _) = repo.resource_grants_page(admin, "").await.unwrap();
         let root = grants.iter().find(|g| g.id == hash).unwrap();
         assert!(!root.revoked);
         assert_eq!(root.kind, kind);
@@ -302,9 +302,10 @@ async fn check_network(repo: &Repository, admin: &str, member: &str) {
             .unwrap();
         repo.revoke_network_grant(admin, &hash).await.unwrap();
         assert!(repo
-            .resource_grants(admin)
+            .resource_grants_page(admin, "")
             .await
             .unwrap()
+            .0
             .iter()
             .any(|g| g.id == hash && g.revoked));
         assert!(repo
