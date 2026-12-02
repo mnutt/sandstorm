@@ -75,7 +75,20 @@ async function signedOutRpcDenied(page) {
 
 export async function verifyConfiguration(page, origin) {
   const id = randomUUID();
-  await roundTrip(page, origin, 'app-sources', 'appMarketUrl', () => origin + '/fixture-market/' + id);
+  const market = origin + '/fixture-market/' + id;
+  const second = await page.context().newPage();
+  try {
+    await second.goto(origin + '/admin/app-sources');
+    await second.locator('[name=appMarketUrl]').fill(origin + '/stale-market/' + id);
+    await roundTrip(page, origin, 'app-sources', 'appMarketUrl', () => market, async () => {
+      await second.getByRole('button', {name:'Save', exact:true}).click();
+      await expect(second.getByRole('alert')).toContainText('These settings changed');
+      await second.getByRole('button', {name:'Reload settings'}).click();
+      await expect(second.locator('[name=appMarketUrl]')).toHaveValue(market);
+    });
+  } finally {
+    await second.close();
+  }
   await roundTrip(page, origin, 'networking', 'ipBlacklist', original => {
     // Allow the loopback package fixture only during this disposable install test.
     return [...original.split('\n').filter(cidr => cidr && cidr !== '127.0.0.0/8'), '192.0.2.253/32'].join('\n');
