@@ -13,7 +13,7 @@ use crate::{
 };
 use capnp::traits::HasTypeId;
 pub(crate) use domains::PublishingDns;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::{Cell, RefCell}, rc::Rc, sync::Arc};
 
 pub struct Router {
     pub repo: Arc<Repository>,
@@ -61,7 +61,8 @@ impl Drop for FirstResponse {
 pub(crate) struct Observer {
     handles: RefCell<Vec<handle::Client>>,
     // Releasing the WebSession releases its observer and the backend RPC driver.
-    _live: Option<tokio::sync::oneshot::Sender<()>>,
+    live: Cell<Option<tokio::sync::oneshot::Sender<()>>>,
+    revoked: Cell<bool>,
 }
 impl Observer {
     pub(crate) fn until_released() -> (
@@ -72,10 +73,16 @@ impl Observer {
         (
             capnp_rpc::new_client(Self {
                 handles: Default::default(),
-                _live: Some(live),
+                live: Cell::new(Some(live)),
+                revoked: Cell::new(false),
             }),
             released,
         )
+    }
+    fn revoke(&self) {
+        self.revoked.set(true);
+        self.handles.borrow_mut().clear();
+        self.live.take();
     }
     /// The supervisor holds this observer as long as it holds this claim's membrane.
     pub fn for_claim() -> system_persistent::revocation_observer::Client {
@@ -88,7 +95,9 @@ impl system_persistent::revocation_observer::Server for Observer {
         p: system_persistent::revocation_observer::DropWhenRevokedParams,
         _: system_persistent::revocation_observer::DropWhenRevokedResults,
     ) -> capnp::Result<()> {
-        self.handles.borrow_mut().push(p.get()?.get_handle()?);
+        if !self.revoked.get() {
+            self.handles.borrow_mut().push(p.get()?.get_handle()?);
+        }
         Ok(())
     }
 }
@@ -212,13 +221,39 @@ impl gateway_router::Server for Router {
     async fn open_api_session(
         self: Rc<Self>,
         params: gateway_router::OpenApiSessionParams,
+        results: gateway_router::OpenApiSessionResults,
+    ) -> capnp::Result<()> {
+        opening_timeout(self.open_api(params, results)).await
+    }
+
+    async fn open_ui_session(
+        self: Rc<Self>,
+        params: gateway_router::OpenUiSessionParams,
+        results: gateway_router::OpenUiSessionResults,
+    ) -> capnp::Result<()> {
+        opening_timeout(self.open_ui(params, results)).await
+    }
+}
+
+// Bound both initial authority reads and backend RPCs, including newSession.
+// Once returned to the gateway, the session has its own observed lifetime.
+async fn opening_timeout(open: impl std::future::Future<Output = capnp::Result<()>>) -> capnp::Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(60), open)
+        .await
+        .map_err(|_| public_error("Timed out opening grain session"))?
+}
+
+impl Router {
+    async fn open_api(
+        self: Rc<Self>,
+        params: gateway_router::OpenApiSessionParams,
         mut results: gateway_router::OpenApiSessionResults,
     ) -> capnp::Result<()> {
         use crate::sandstorm_capnp::api_session_capnp::api_session;
 
         let p = params.get()?;
         let hash = crate::repository::token_hash(p.get_api_token()?.to_str()?);
-        let launch = match self.repo.api_launch(&hash).await {
+        let (launch, opening) = match self.repo.observed_api_launch(&hash).await {
             Ok(launch) => launch,
             Err(crate::repository::ApiOpenError::Denied(status)) => {
                 results.get().set_denial_status(status);
@@ -226,7 +261,7 @@ impl gateway_router::Server for Router {
             }
             Err(crate::repository::ApiOpenError::Repository(e)) => return Err(public_error(e)),
         };
-        let prepared = match self.prepare(&hash, launch).await {
+        let mut prepared = match self.prepare(&hash, launch, opening).await {
             Ok(prepared) => prepared,
             Err(e) => return deny_api(e, results),
         };
@@ -283,10 +318,11 @@ impl gateway_router::Server for Router {
         results
             .get()
             .set_session(api_session::Client { client: raw.client });
+        prepared.published = true;
         Ok(())
     }
 
-    async fn open_ui_session(
+    async fn open_ui(
         self: Rc<Self>,
         params: gateway_router::OpenUiSessionParams,
         mut results: gateway_router::OpenUiSessionResults,
@@ -294,13 +330,13 @@ impl gateway_router::Server for Router {
         let p = params.get()?;
         let id = p.get_session_cookie()?.to_str()?.to_owned();
         let web = p.get_params()?;
-        let launch = self
+        let (launch, opening) = self
             .repo
-            .app_launch(&id, web.get_base_path()?.to_str()?)
+            .observed_app_launch(&id, web.get_base_path()?.to_str()?)
             .await
             .map_err(public_error)?;
-        let prepared = self
-            .prepare(&id, launch)
+        let mut prepared = self
+            .prepare(&id, launch, opening)
             .await
             .map_err(PrepareError::into_rpc)?;
         let services = &prepared.services;
@@ -355,6 +391,7 @@ impl gateway_router::Server for Router {
                 .ok_or_else(|| public_error("Missing browser session origin"))?,
         );
         out.set_loading_indicator(capnp_rpc::new_client(FirstResponse(self.repo.clone(), id)));
+        prepared.published = true;
         Ok(())
     }
 }
@@ -400,10 +437,19 @@ fn deny_api(
 }
 
 struct PreparedSession {
+    published: bool,
     admission: crate::repository::BearerAdmission,
     view: crate::sandstorm_capnp::grain_capnp::ui_view::Client,
     observer: Rc<Observer>,
     services: Rc<crate::app_services::Services>,
+}
+impl Drop for PreparedSession {
+    fn drop(&mut self) {
+        // An app can retain its context or membrane even when opening fails.
+        if !self.published {
+            self.observer.revoke();
+        }
+    }
 }
 impl PreparedSession {
     async fn admit_bearer(&self) -> Result<(), crate::repository::Error> {
@@ -458,6 +504,20 @@ impl Router {
         &self,
         id: &str,
         launch: crate::repository::AppLaunch,
+        opening: crate::repository::SessionProof,
+    ) -> Result<PreparedSession, PrepareError> {
+        let launch = Rc::new(launch);
+        tokio::select! {
+            biased;
+            _ = self.repo.app_revoked(id, &launch, opening) => Err(PrepareError::Denied),
+            result = self.prepare_backend(id, launch.clone()) => result,
+        }
+    }
+
+    async fn prepare_backend(
+        &self,
+        id: &str,
+        launch: Rc<crate::repository::AppLaunch>,
     ) -> Result<PreparedSession, PrepareError> {
         let connection = self.backend.connect().await.map_err(public_error)?;
         let repo = self.repo.clone();
@@ -465,28 +525,19 @@ impl Router {
         let (live, released) = tokio::sync::oneshot::channel();
         let observer = Rc::new(Observer {
             handles: Default::default(),
-            _live: Some(live),
+            live: Cell::new(Some(live)),
+            revoked: Cell::new(false),
         });
         let handles = Rc::downgrade(&observer);
-        let launch = Rc::new(launch);
         let subject = launch.clone();
         let (bound, binding) = tokio::sync::oneshot::channel::<crate::repository::SessionProof>();
         let backend = connection.bind_session(async move {
             let observe = async {
-                let remaining = subject
-                    .expires
-                    .saturating_sub(mongodb::bson::DateTime::now().timestamp_millis())
-                    .max(0);
-                if let Ok(Ok(proof)) = tokio::time::timeout(
-                    std::time::Duration::from_millis(remaining as u64),
-                    binding,
-                )
-                .await
-                {
+                if let Ok(proof) = binding.await {
                     repo.app_revoked(&ticket, &subject, proof).await;
                 }
                 if let Some(observer) = handles.upgrade() {
-                    observer.handles.borrow_mut().clear();
+                    observer.revoke();
                 }
             };
             tokio::select! { _ = observe => {}, _ = released => {} }
@@ -547,6 +598,7 @@ impl Router {
             supervisor,
         });
         Ok(PreparedSession {
+            published: false,
             admission,
             view,
             observer,

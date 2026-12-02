@@ -132,7 +132,15 @@ impl Repository {
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn api_launch(&self, hash: &str) -> Result<super::AppLaunch, ApiOpenError> {
+        Ok(self.api_launch_with_deadline(hash).await?.0)
+    }
+
+    pub(super) async fn api_launch_with_deadline(
+        &self,
+        hash: &str,
+    ) -> Result<(super::AppLaunch, i64), ApiOpenError> {
         let mut tx = self.gateway_snapshot().await?;
         let grant = self
             .api_session_grant(&mut tx, hash)
@@ -152,17 +160,10 @@ impl Repository {
             return Err(ApiOpenError::Denied(410));
         }
         let principal = Principal::Token(hash.to_owned());
-        if !self
-            .check_permissions_held(
-                &mut tx,
-                &grant.grain_id,
-                principal.clone(),
-                Default::default(),
-            )
-            .await?
-        {
-            return Err(ApiOpenError::Denied(403));
-        }
+        let mut opening_deadline = grant.deadline();
+        self.effective_permissions(
+            &mut tx, &grant.grain_id, principal.clone(), 0, &mut opening_deadline,
+        ).await?;
         let (start, view_generation) = self.grain_start_for_view(&mut tx, &grain).await?;
         let identity = if let Some(user) = &user {
             let id = self
@@ -184,7 +185,7 @@ impl Repository {
             ..self.profile_projection(&user)
         });
         let expires = grant.deadline();
-        Ok(super::AppLaunch {
+        let launch = super::AppLaunch {
             start,
             view_generation,
             request: None,
@@ -195,7 +196,8 @@ impl Repository {
             expires,
             parent: None,
             tab: Sha256::digest(format!("tab:{hash}"))[..16].to_vec(),
-        })
+        };
+        Ok((launch, opening_deadline))
     }
 
     pub(crate) async fn api_last_active(&self, launch: &super::AppLaunch) {

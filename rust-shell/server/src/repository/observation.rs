@@ -148,18 +148,41 @@ impl NetworkWatch {
         Fut: std::future::Future<Output = Result<T, super::Error>>,
     {
         let epoch = changes.borrow().epoch;
+        self.stable_read(changes, epoch, proof).await
+    }
+
+    pub(super) async fn stable_read<T, E, F, Fut>(
+        &self,
+        changes: &mut tokio::sync::watch::Receiver<Observation>,
+        epoch: u64,
+        proof: F,
+    ) -> Result<T, E>
+    where
+        E: From<super::Error>,
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<T, E>>,
+    {
+        let mut health = changes.clone();
+        let invalidated = async move {
+            let _ = health.wait_for(|s| !s.ready || s.epoch != epoch).await;
+        };
+        tokio::pin!(invalidated);
         // Repeated changes to the proof itself must not spin up unbounded DB reads.
         for _ in 0..4 {
             let state = *changes.borrow_and_update();
             if !state.ready || state.epoch != epoch {
-                return Err(super::Error::GrainUnavailable);
+                return Err(super::Error::GrainUnavailable.into());
             }
-            let result = self.track(proof()).await?;
+            let result = tokio::select! {
+                biased;
+                _ = &mut invalidated => return Err(super::Error::GrainUnavailable.into()),
+                result = self.track(proof()) => result?,
+            };
             let mut reads = self.reads.lock().unwrap();
             let state = changes.borrow();
             if !state.ready || state.epoch != epoch {
                 reads.proven = reads.accepted.clone();
-                return Err(super::Error::GrainUnavailable);
+                return Err(super::Error::GrainUnavailable.into());
             }
             if !state.has_changed() {
                 reads.accepted = reads.proven.clone();
@@ -168,7 +191,7 @@ impl NetworkWatch {
             // A cancelled retry must not retain interests from a discarded path.
             reads.proven = reads.accepted.clone();
         }
-        Err(super::Error::Unavailable)
+        Err(super::Error::Unavailable.into())
     }
 
     fn observe_change(&self, collection: Option<&str>, id: Option<&str>, lost_grant: bool) {
@@ -684,6 +707,26 @@ mod tests {
             })
             .await;
         assert!(unavailable.is_err());
+    }
+
+    #[tokio::test]
+    async fn hard_revocation_interrupts_a_pending_reproof() {
+        let watch = NetworkWatch {
+            changes: tokio::sync::watch::channel(Observation { ready: true, epoch: 0 }).0,
+            reads: Default::default(),
+        };
+        let mut changes = watch.changes.subscribe();
+        watch.stable_proof(&mut changes, || async {
+            network_read("apiTokens", "accepted");
+            Ok(())
+        }).await.unwrap();
+        watch.observe_change(Some("apiTokens"), Some("accepted"), false);
+        let read = std::future::pending::<Result<(), super::super::Error>>;
+        let mut reproof = Box::pin(watch.stable_read(&mut changes, 0, read));
+        assert!(futures::poll!(&mut reproof).is_pending());
+        watch.observe_change(Some("apiTokens"), Some("accepted"), true);
+        assert_eq!(futures::poll!(&mut reproof), std::task::Poll::Ready(Err(super::super::Error::GrainUnavailable)));
+        assert!(watch.reads.lock().unwrap().pending.is_none());
     }
 
     #[tokio::test]

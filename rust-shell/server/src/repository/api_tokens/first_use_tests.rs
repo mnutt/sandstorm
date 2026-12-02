@@ -58,6 +58,21 @@ async fn gateway_first_use_is_atomic_across_api_and_browser_admission() {
         2
     );
     packages.insert_one(doc! {"_id":"package","status":"ready","manifest":{"continueCommand":{"argv":["/app"]}}}).await.unwrap();
+    let (opening, basic_proof) = repo.observed_api_launch(&hash).await.unwrap();
+    let pending = repo.app_revoked(&hash, &opening, basic_proof);
+    tokio::pin!(pending);
+    assert!(futures::poll!(&mut pending).is_pending());
+    tokens
+        .update_one(doc! {"_id":"parent"}, doc! {"$set":{"revoked":true}})
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), &mut pending)
+        .await
+        .expect("a pending open observes loss of its parent grant before ViewInfo");
+    tokens
+        .update_one(doc! {"_id":"parent"}, doc! {"$unset":{"revoked":1}})
+        .await
+        .unwrap();
     let browser = repo.app_launch(&view.lease, &view.origin).await.unwrap();
     let api = repo.api_launch(&hash).await.unwrap();
     assert_eq!(
