@@ -15,7 +15,7 @@
   import ShellIcon from './components/ui/ShellIcon.svelte';
   import Button from './components/ui/Button.svelte';
   import Panel from './components/ui/Panel.svelte';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { grainRoute, sharedRoute, rememberRoute } from './lib/router';
   import { NavigationController } from './lib/navigation';
   import { ShellService, initialShellState, type ShellState } from './lib/shell';
@@ -31,8 +31,22 @@
   import Notifications from './Notifications.svelte';
   import './styles.css';
 
-  let model: ShellState = $state(initialShellState());
-  const service = new ShellService(next => { model = next; });
+  let live = $state.raw<ShellState>(initialShellState());
+  let held = $state.raw<ShellState | null>(null);
+  let connectionRevision = $state(0);
+  const model = $derived(held ?? live);
+  const service = new ShellService(next => untrack(() => {
+    // Retain only the rendered view. ShellService releases the failed
+    // connection, its capabilities and any pending mutations as usual.
+    if (!held && live.rpcReady && live.status === 'ready' && (!next.rpcReady || next.status === 'connecting')) held = live;
+    if (held && (held.accountKey !== next.accountKey || next.status === 'signed-out' ||
+        next.status === 'stopped' || (next.status === 'ready' && next.rpcReady))) {
+      held = null;
+      // Recreate route subscriptions against the new connection.
+      connectionRevision++;
+    }
+    live = next;
+  }));
   let content: HTMLDivElement;
   let header: HTMLElement;
   let toolbarTarget = $state<HTMLDivElement>();
@@ -109,7 +123,8 @@
   const pageTitle = $derived(model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
   $effect(() => {
     const current = route;
-    navigation.sync(model);
+    if (held) return;
+    navigation.sync(live);
     if (model.status === 'ready' && !model.openingGrain && !['login','oauth-complete','grainlog'].includes(current.page)) {
       void service.restoreWorkspace(current.page === 'grain' ? current.grainId : undefined);
     }
@@ -138,11 +153,11 @@
 <svelte:head><title>{pageTitle} · {$presentation.serverTitle || 'Sandstorm'}</title><meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." /></svelte:head>
 
 <div class="shell" style:--ss-header-height={`${headerHeight}px`}>
-  {#if model.updateAvailable}
-    <div class="update-notice"><span role="status">Sandstorm was updated.</span>
-      <Button variant="secondary" onclick={() => location.reload()}>Reload page</Button></div>
+  {#if live.updateAvailable || held}
+    <div class="update-notice"><span role="status">{live.updateAvailable ? 'Sandstorm was updated.' : 'Reconnecting to Sandstorm…'}</span>
+      {#if live.updateAvailable}<Button variant="secondary" onclick={() => location.reload()}>Reload page</Button>{/if}</div>
   {/if}
-<header bind:this={header} class:has-grain={!!model.activeGrain}>
+<header inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
   <div class="brand-group">
     <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>{homeLabel}</span></a>
   </div>
@@ -157,7 +172,7 @@
     <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} disconnect={() => service.logout()} />
   </div>
 </header>
-<main class="shell-layout" class:collapsed={sidebarCollapsed}>
+<main inert={!!held} class="shell-layout" class:collapsed={sidebarCollapsed}>
   <aside id="shell-sidebar" aria-label="Shell navigation">
     <nav aria-label="Shell pages">
       <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => navigation.link(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
@@ -192,7 +207,7 @@
   </aside>
   <div class="route-content" class:connecting class:workspace={!!model.activeGrain || route.page === 'shared'} bind:this={content} tabindex="-1">
   <p class="sr-only" aria-live="polite" aria-atomic="true">{pageTitle}</p>
-  {#if model.connectionError}<p class="error" role="alert">{model.connectionError}</p>{/if}
+  {#if model.connectionError && !held}<p class="error" role="alert">{model.connectionError}</p>{/if}
   {#if model.notificationError || model.grainError}
     <div class="error" role="alert"><p>{model.notificationError}</p><p>{model.grainError}</p>
       <Button onclick={() => service.clearErrors()}>Dismiss message</Button></div>
@@ -206,7 +221,7 @@
     {/each}
     {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
       <GrainFrame {toolbarTarget} active={route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
-        activityReady={model.status === 'ready'} unread={menuById.get(grain.grainId)?.unread}
+        suspended={!!held} activityReady={!held && model.status === 'ready'} unread={menuById.get(grain.grainId)?.unread}
         acknowledgeActivity={() => service.acknowledgeActivity(grain)}
         onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}
         openOffer={target => {
@@ -225,6 +240,7 @@
       detail={model.status === 'waiting' ? 'Your login will be checked when the server returns.' : ''} /></div>
   {/if}
   <div class="route-page" hidden={connecting}>
+  {#key connectionRevision}
   {#if route.page === 'missing'}
     <Panel><h2>Page not found</h2><Button onclick={() => navigate('/grains')}>Go to grains</Button></Panel>
   {:else if route.page === 'oauth-complete'}
@@ -274,6 +290,7 @@
   {:else}
     <Notifications {model} {service} {navigate} />
   {/if}
+  {/key}
   </div>
   {/if}
   </div>

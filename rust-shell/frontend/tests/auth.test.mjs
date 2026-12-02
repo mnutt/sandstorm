@@ -1701,10 +1701,14 @@ async function runWorkflow(name) {
     await page.getByRole('link', { name: 'Alice grain', exact: true }).click();
     await page.frameLocator('iframe').getByRole('heading', { name: 'Embedded test grain' }).waitFor();
     progress('Rust restart and bridge reconnect');
-    // A Rust crash closes the browser view; Meteor's bounded lease survives only
-    // until expiry. The independent grain host stays alive throughout.
+    // The independent iframe document stays mounted while the shell reconnects.
+    // Its server-side lease can still expire during that time.
+    const interruptedApp = page.frames().find(frame => frame.url().startsWith(grainOrigin));
+    await interruptedApp.evaluate(() => { window.unsavedDraft = 'local draft'; });
     rust.kill('SIGKILL'); await stop(rust);
-    await expect.poll(() => page.locator('iframe').count()).toBe(0);
+    await page.getByRole('status').filter({hasText:'Reconnecting to Sandstorm…'}).waitFor();
+    assert.equal(await interruptedApp.evaluate(() => window.unsavedDraft), 'local draft');
+    assert.equal(await page.locator('main').evaluate(el => el.inert),true);
     leaseClockOffset += 46000;
     await bridge.sweepGrains();
     assert.equal(liveGrains.size, 0);
@@ -1726,8 +1730,7 @@ async function runWorkflow(name) {
     const restartPopup = await restartPopupPromise;
     bridgeOffline = true;
     changed();
-    await page.getByRole('status').filter({hasText:'Waiting for Sandstorm…'}).waitFor();
-    assert.equal(await page.locator('iframe').count(), 0);
+    await page.getByRole('status').filter({hasText:'Reconnecting to Sandstorm…'}).waitFor();
     await expect.poll(() => restartPopup.isClosed()).toBe(true);
     bridge = createRustShellBridge(bridgeOptions);
     liveGrains.clear(); // Production removes marked Mongo UI sessions at startup.

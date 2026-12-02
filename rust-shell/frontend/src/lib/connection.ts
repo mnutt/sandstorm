@@ -98,6 +98,7 @@ export class ShellConnection {
       if (!response.ok) throw new Error(body.error || 'Unable to check your session');
       session = body;
     } catch (error) { fail(error instanceof Error ? error : new Error(String(error))); return; }
+    this.events.session(session);
     const url = new URL('/rpc', location.href);
     if (session.account) url.searchParams.set('account', session.account.key);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -111,7 +112,6 @@ export class ShellConnection {
         const conn = this.conn = new Conn(new WebSocketTransport(socket, () => fail(new Error('Connection interrupted. Reconnecting…'))));
         conn.onError = () => fail(new Error('Connection interrupted. Reconnecting…'));
         const shell = this.client = conn.bootstrap(Shell);
-        this.events.session(session);
         this.events.connected();
         const observer = new Observer.Server({ replace: async params => {
           if (generation !== this.generation) return;
