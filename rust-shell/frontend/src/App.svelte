@@ -21,6 +21,7 @@
   import { ShellService, initialShellState, type ShellState } from './lib/shell';
   import SharedGrain from './SharedGrain.svelte';
   import GrainFrame from './GrainFrame.svelte';
+  import GrainLog from './GrainLog.svelte';
   import Apps from './Apps.svelte';
   import Install from './Install.svelte';
   import Account from './Account.svelte';
@@ -49,6 +50,14 @@
   $effect(() => {
     const current = route;
     if (['login','oauth-complete'].includes(current.page)) return;
+    // A separate log tab observes the grain without restoring a second workspace.
+    if (current.page === 'grainlog') {
+      if (sharedAccount && sharedAccount !== (model.accountKey || 'guest')) {
+        sharedAccount = undefined;
+        sharedTabs = [];
+      }
+      return;
+    }
     if (model.status === 'ready') service.restoreWorkspace(current.page === 'grain' ? current.grainId : undefined);
     if (model.status === 'ready' || model.status === 'signed-out') {
       const account = model.accountKey || 'guest';
@@ -95,7 +104,7 @@
   let route = $state(navigation.route);
   const connecting = $derived(!model.activeGrain && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
-  const pageTitle = $derived(model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', shared:'Shared grain', missing:'Page not found'}[route.page]));
+  const pageTitle = $derived(model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
   $effect(() => { route; navigation.sync(model); });
   const bannerApp = $derived(model.grains.find(grain => grain.key===model.activeGrain?.grainId)?.appTitle || '');
   const homeLabel = $derived($presentation.whitelabelUseServerTitleForHomeText && $presentation.serverTitle || 'Sandstorm');
@@ -207,6 +216,15 @@
   {:else if route.page === 'shared'}
     {@const webkey = route.webkey}
     {#if !sharedTabs.some(tab=>tab.webkey===webkey)}<Panel><LoadingStatus label="Connecting…" /></Panel>{/if}
+  {:else if route.page === 'grainlog'}
+    {#if model.status === 'ready'}
+      {@const id = route.grainId}
+      {#key JSON.stringify([model.accountKey, id])}
+        <GrainLog grainId={id} title={model.grains.find(grain => grain.key === id)?.title || id} />
+      {/key}
+    {:else if model.status === 'signed-out'}
+      <Panel><a href="/login" onclick={rememberRoute}>Sign in to view the grain debug log</a></Panel>
+    {/if}
   {:else if route.page === 'grain'}
     <Panel aria-label="Grain route">
       <h2>Grain</h2>

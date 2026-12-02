@@ -11,16 +11,20 @@ pub(super) struct Account {
     login_issued_at: mongodb::bson::DateTime,
     pub user: Document,
 }
+pub(super) fn session_key(token: &str) -> Result<String, Error> {
+    if token.len() != 64
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(denied());
+    }
+    Ok(hash(token))
+}
+
 impl Repository {
     pub(super) async fn authorize(&self, token: &str) -> Result<Account, Error> {
-        if token.len() != 64
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(denied());
-        }
-        self.authorize_key(&hash(token)).await
+        self.authorize_key(&session_key(token)?).await
     }
     pub(super) async fn authorize_key(&self, key: &str) -> Result<Account, Error> {
         let linked = self

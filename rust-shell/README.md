@@ -217,6 +217,12 @@ browser uses the signed-in shell session. Each privileged operation checks the
 current administrator role on the server. Certificate keys and saved login,
 mail and DNS credentials stay on the server.
 
+Grain owners can choose **Open debug log** in the grain toolbar to open
+`/grainlog/:grainId` in a separate tab. The viewer shows the supervisor's
+last 8 KiB and follows new output. Scrolling up pauses automatic scrolling.
+Closing the tab releases the watcher. Losing ownership or signing out ends
+the stream.
+
 Administrators can suspend an account immediately or schedule deletion after
 seven days. Reactivating the account cancels a pending deletion until the
 cleanup worker claims it. Cleanup waits for the backend to delete owned grains

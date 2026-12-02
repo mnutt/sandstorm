@@ -18,6 +18,7 @@ mod file_jobs;
 mod github;
 mod google;
 mod grain;
+mod grain_log;
 mod image;
 mod inbound_mail;
 mod interop;
@@ -323,6 +324,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let (log_requests, mut log_watches) = mpsc::channel::<grain_log::Watch>(16);
     let (package_uploads, package_requests) = mpsc::unbounded_channel();
     let package_worker = repository.clone().zip(backend.clone());
     let state = AppState {
@@ -400,6 +402,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/setup/token/{token}", index.clone())
             .route_service("/login", index.clone())
             .route_service("/oauth-complete", index.clone())
+            .route_service("/grainlog/{id}", index.clone())
             .route_service("/grain/{id}", index.clone())
             .route_service("/grain/{id}/", index.clone())
             .route_service("/grain/{id}/{*path}", index.clone())
@@ -428,6 +431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/healthz", get(move || async move { if fixture { "rust-shell fixture spike\n" } else { "rust-shell authenticated\n" } }))
         .merge(setup::routes(&state))
         .merge(admin_monitor::routes(&state))
+        .merge(grain_log::routes(&state.auth, log_requests))
         .route("/api/shell-configuration", get(admin_config::public_configuration))
         .route("/auth/session", get(auth::status))
         .route("/auth/options", get(auth::options))
@@ -578,6 +582,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     result = &mut smtp_server => { result?; break; }
                     result = &mut tls_server => { result?; break; }
                     result = &mut server => { result?; break; }
+                    Some(watch) = log_watches.recv() => { connections.spawn_local(watch.run()); }
                     Some((socket, session, shared_repo)) = receiver.recv() => {
                         let fixture_socket = fixture_socket.clone();
                         let storage_usage = storage_usage.clone();

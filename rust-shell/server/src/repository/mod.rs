@@ -26,6 +26,7 @@ pub use powerbox::PowerboxDelivery;
 pub(crate) use powerbox::{Claim, EmailCapability, EmailQuery, EmailVerifier, ServiceChoice};
 pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 mod grain_deletion;
+mod grain_log;
 mod grain_management;
 mod grain_policy;
 mod grain_sessions;

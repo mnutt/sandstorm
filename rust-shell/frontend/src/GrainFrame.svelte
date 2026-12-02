@@ -8,7 +8,7 @@
   import Modal from './components/ui/Modal.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
-  import { appPath } from './lib/router';
+  import { appPath, grainLogRoute } from './lib/router';
   import { onMount, untrack } from 'svelte';
   import { PowerboxChooser } from './lib/powerbox';
   import PowerboxDialog from './PowerboxDialog.svelte';
@@ -157,6 +157,10 @@
       </div>{/if}
     </div>
     {#if canManage}<div class="grain-actions">
+      {#if grain.owned}
+        <a class="debug-log" href={grainLogRoute(grain.grainId)} target="_blank" rel="noopener noreferrer"
+          aria-label="Open debug log" title="Open debug log in a new tab"><ShellIcon name="terminal" toolbar /></a>
+      {/if}
       {#if grain.owned && prepareBackup}<GrainBackup title={grain.title} warning={grain.backupWarning} prepare={prepareBackup} />{/if}
       {#if grain.owned && restart}
         <Button variant="chrome" aria-label="Restart app" title={restarting ? 'Restarting…' : 'Restart app'}
@@ -243,6 +247,9 @@
   .title-text { min-width: 0; }
   .rename-action { flex: none; opacity: 0; }
   .grain-title:hover .rename-action, .grain-title:focus-within .rename-action { opacity: 1; }
+  .debug-log { display: inline-grid; place-items: center; width: 2.125rem; height: 2.125rem;
+    color: var(--ss-chrome-text); border-radius: var(--ss-radius-control); }
+  .debug-log:hover { background: var(--ss-chrome-hover); }
   .grain-actions { margin-left: auto; flex: none; }
   @media (hover: none) { .rename-action { opacity: 1; } }
 

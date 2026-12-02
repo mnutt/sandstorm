@@ -62,6 +62,7 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
     ) || [
         "/apps/",
         "/grain/",
+        "/grainlog/",
         "/shared/",
         "/install/",
         "/src/",
