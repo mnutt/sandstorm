@@ -35,10 +35,15 @@ impl JobRegistration {
                     ));
                 }
                 let slack = match one.get_slack() {
-                    0 => (when - now) / 8,
+                    0 => ((when - now) / 8).max(MINIMUM_SCHEDULING_SLACK.into()),
+                    ns if ns < MINIMUM_SCHEDULING_SLACK => {
+                        return Err(capnp::Error::failed(
+                            "Scheduling slack is below the minimum.".into(),
+                        ))
+                    }
                     ns => ns.into(),
                 };
-                (when, slack.max(MINIMUM_SCHEDULING_SLACK.into()), None)
+                (when, slack, None)
             }
             scheduled_job::schedule::Periodic(period) => {
                 let period = period?;
@@ -51,9 +56,37 @@ impl JobRegistration {
         };
         let random = getrandom::u64()
             .map_err(|_| capnp::Error::failed("Random source unavailable.".into()))?;
-        let offset = (u128::from(random) * window as u128) >> 64;
-        let next = DateTime::from_millis(((start + offset as i128) / 1_000_000) as i64);
+        let next = random_start(start, window, random);
         Ok(Self { name, period, next })
+    }
+}
+
+fn random_start(start: i128, window: i128, random: u64) -> DateTime {
+    let offset = (u128::from(random) * window as u128) >> 64;
+    // Mongo stores whole milliseconds. Stay within both ends of the requested window.
+    let earliest = (start + 999_999) / 1_000_000;
+    DateTime::from_millis(earliest.max((start + offset as i128) / 1_000_000) as i64)
+}
+
+#[test]
+fn one_shot_validates_explicit_slack() {
+    let start = 5_000_001;
+    let window = i128::from(MINIMUM_SCHEDULING_SLACK);
+    assert_eq!(random_start(start, window, 0).timestamp_millis(), 6);
+    let latest = i128::from(random_start(start, window, u64::MAX).timestamp_millis()) * 1_000_000;
+    assert!((start..=start + window).contains(&latest));
+
+    for (slack, ok) in [
+        (0, true),
+        (MINIMUM_SCHEDULING_SLACK - 1, false),
+        (MINIMUM_SCHEDULING_SLACK, true),
+    ] {
+        let mut msg = capnp::message::Builder::new_default();
+        let mut job = msg.init_root::<scheduled_job::Builder>();
+        let mut one = job.reborrow().init_schedule().init_one_shot();
+        one.set_when((DateTime::now().timestamp_millis() + 60_000) * 1_000_000);
+        one.set_slack(slack);
+        assert_eq!(JobRegistration::read(job.into_reader()).is_ok(), ok);
     }
 }
 
