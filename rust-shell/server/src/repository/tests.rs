@@ -229,6 +229,12 @@ async fn exercise_standalone_schema(port: u16) {
 #[tokio::test]
 #[ignore = "requires bundled mongod7; run make -C rust-shell test-mongo"]
 async fn native_reads_and_session_revocation_without_meteor() {
+    // The Tokio test wrapper pins its top-level future on the test thread's
+    // stack. Keep the long-lived state of this integration fixture on the heap.
+    Box::pin(exercise_native_repository()).await;
+}
+
+async fn exercise_native_repository() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let directory = std::env::temp_dir().join(format!("rust-shell-mongo-{}", std::process::id()));
