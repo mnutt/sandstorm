@@ -1877,13 +1877,13 @@ Object.assign(SandstormDb.prototype, {
     return { name: sanitized, address: await this.getReturnAddressAsync() };
   },
 
-  async getPrimaryEmail(accountId) {
+  async getPrimaryEmail(accountId, { verifiedOnly = false } = {}) {
     check(accountId, String);
 
     const account = await Meteor.users.findOneAsync(accountId);
     let result = null;
     (await SandstormDb.getUserEmailsAsync(account)).forEach(email => {
-      if (email.primary) result = email.email;
+      if (email.primary && (!verifiedOnly || email.verified)) result = email.email;
     });
 
     return result;

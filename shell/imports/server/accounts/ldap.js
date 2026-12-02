@@ -1,6 +1,8 @@
 import { AndFilter, Client, EqualityFilter, FilterParser } from "ldapts";
 
 import { Meteor } from "meteor/meteor";
+import { MongoInternals } from "meteor/mongo";
+import { SandstormDb } from "/imports/sandstorm-db/db";
 import { omit } from "/imports/shared/collection-utils";
 
 // At a minimum, set up LDAP_DEFAULTS.url and .dn according to
@@ -160,8 +162,8 @@ LDAP.prototype.updateUserQuota = async function (db, user) {
   const setting = await db.collections.settings.findOneAsync({ _id: "quotaLdapAttribute" });
   if (!setting || !setting.value) return fallback;
 
-  // TODO(someday): don't just assume the first login identity is the primary identity?
-  const email = await db.getPrimaryEmail(user._id, user.loginCredentials[0].id);
+  const verifiedPrimary = () => db.getPrimaryEmail(user._id, { verifiedOnly: true });
+  const email = await verifiedPrimary();
   if (!email) return fallback;
 
   let ldapUser;
@@ -177,16 +179,27 @@ LDAP.prototype.updateUserQuota = async function (db, user) {
   const newStorageQuota = +ldapUser.searchResults[setting.value];
   if (Number.isNaN(newStorageQuota)) return fallback;
 
-  if (newStorageQuota !== user.cachedStorageQuota) {
-    await Meteor.users.updateAsync({ _id: user._id }, { $set: { cachedStorageQuota: newStorageQuota } });
-  }
-
-  // TODO(someday): cache timestamp as well and only check/update if greater than 60s ago
-  return {
-    storage: newStorageQuota,
-    grains: Infinity,
-    compute: Infinity,
-  };
+  // Publish against the same account and credentials that establish the primary address.
+  // LDAP stays outside the retryable transaction.
+  const users = db.collections.users.rawCollection();
+  const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+  return client.withSession(session => session.withTransaction(async () => {
+    const account = await users.findOne({ _id: user._id }, { session });
+    if (!account) return fallback;
+    const ids = SandstormDb.getUserCredentialIds(account);
+    const selector = { _id: { $in: ids }, loginCredentials: { $exists: false }, type: { $ne: "account" } };
+    const credentials = await users.find(selector, { session }).toArray();
+    const field = await db.collections.settings.rawCollection().findOne({ _id: "ldapEmailField" }, { session });
+    const addresses = SandstormDb.getUserEmailsFromCredentials(account, credentials, field ? field.value : "mail");
+    if (!addresses.some(row => row.primary && row.verified && row.email === email)) {
+      return { ...fallback, storage: account.cachedStorageQuota || 0 };
+    }
+    await users.updateMany(selector, { $inc: { rustShellWriteRevision: 1 } }, { session });
+    await users.updateOne({ _id: account._id }, {
+      $set: { cachedStorageQuota: newStorageQuota }, $inc: { rustShellWriteRevision: 1 },
+    }, { session });
+    return { ...fallback, storage: newStorageQuota };
+  }, { readConcern: { level: "snapshot" } }));
 };
 
 export { LDAP };

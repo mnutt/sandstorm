@@ -510,10 +510,15 @@ SandstormDb.getUserEmails = function (user) {
 SandstormDb.getUserEmailsAsync = async function (user) {
   // Async server-side equivalent of getUserEmails().
   const credentialIds = SandstormDb.getUserCredentialIds(user);
-  const verifiedEmails = {};
-  const unverifiedEmails = {};
   const ldapEmailField = await globalDb.getLdapEmailFieldAsync();
   const credentials = await Meteor.users.find({ _id: { $in: credentialIds } }).fetchAsync();
+  return SandstormDb.getUserEmailsFromCredentials(user, credentials, ldapEmailField);
+};
+
+SandstormDb.getUserEmailsFromCredentials = function (user, credentials, ldapEmailField) {
+  const credentialIds = SandstormDb.getUserCredentialIds(user);
+  const verifiedEmails = {};
+  const unverifiedEmails = {};
   const credentialsById = {};
   credentials.forEach((credential) => {
     credentialsById[credential._id] = credential;

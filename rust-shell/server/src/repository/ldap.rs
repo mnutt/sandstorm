@@ -113,6 +113,14 @@ impl Directory {
         result
     }
 }
+fn quota_email(settings: &crate::read_model::AccountSettings) -> Option<&str> {
+    settings
+        .emails
+        .iter()
+        .find(|e| e.primary && e.verified)
+        .map(|e| e.email.as_str())
+}
+
 impl Repository {
     async fn directory(&self) -> Result<Directory, Error> {
         let keys = [
@@ -244,19 +252,11 @@ impl Repository {
         if attribute.is_empty() {
             return Ok(());
         }
-        let Some(email) = self
-            .account_settings(token)
-            .await?
-            .emails
-            .into_iter()
-            .find(|e| e.primary)
-        else {
+        let settings = self.account_settings(token).await?;
+        let Some(email) = quota_email(&settings) else {
             return Ok(());
         };
-        let Ok(entry) = directory
-            .lookup("mail", &email.email, None, vec![attribute])
-            .await
-        else {
+        let Ok(entry) = directory.lookup("mail", email, None, vec![attribute]).await else {
             return Ok(());
         };
         let Some(quota) = entry
@@ -268,17 +268,27 @@ impl Repository {
         else {
             return Ok(());
         };
+        self.cache_directory_quota(token, email, quota).await
+    }
+
+    async fn cache_directory_quota(
+        &self,
+        token: &str,
+        email: &str,
+        quota: f64,
+    ) -> Result<(), Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = async {
             let current = self.account_settings_projection(&account.user, tx).await?;
-            if current
-                .emails
-                .iter()
-                .any(|e| e.primary && e.email == email.email)
-            {
-                self.db
-                    .collection::<Document>("users")
+            if quota_email(&current) == Some(email) {
+                // The account guard covers link/primary changes. Also serialize with
+                // provider updates to the credentials used by this projection.
+                let users = self.db.collection::<Document>("users");
+                let ids = current.credentials.iter().map(|c| c.id.as_str()).collect::<Vec<_>>();
+                users.update_many(doc! {"_id":{"$in":ids},"loginCredentials":{"$exists":false},"type":{"$ne":"account"}},
+                    doc! {"$inc":{"rustShellWriteRevision":1}}).session(&mut *tx).await.map_err(storage_error("ldap.quota_credentials"))?;
+                users
                     .update_one(
                         doc! {"_id":&account.account_id},
                         doc! {"$set":{"cachedStorageQuota":quota}},
@@ -291,5 +301,65 @@ impl Repository {
         }
         .await;
         write.finish(outcome).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::hash;
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7"]
+    async fn quota_retains_cache_when_verified_primary_is_lost_during_lookup() {
+        let (_dir, _mongo, repo) = super::super::test_replica::fixture().await;
+        let now = mongodb::bson::DateTime::now();
+        let token = hash("quota-cookie");
+        let email = "quota@example.org";
+        let users = repo.db.collection::<Document>("users");
+        users.insert_many([
+            doc! {"_id":"account","type":"account","loginCredentials":[{"id":"cred"}],"cachedStorageQuota":100,
+                "services":{"resume":{"loginTokens":[{"hashedToken":"login","when":now}]}}},
+            doc! {"_id":"cred","type":"credential","services":{"oidc":{"id":"subject","email":email,"email_verified":true}},"unverifiedEmail":email},
+        ]).await.unwrap();
+        repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {
+            "_id":hash(&token),"accountId":"account","loginHash":"login","expires":now.timestamp_millis()+3600000
+        }).await.unwrap();
+        repo.db
+            .collection::<Document>("settings")
+            .insert_one(doc! {"_id":"quotaLdapAttribute","value":"storage"})
+            .await
+            .unwrap();
+        assert_eq!(
+            quota_email(&repo.account_settings(&token).await.unwrap()),
+            Some(email)
+        );
+        repo.cache_directory_quota(&token, email, 250.0)
+            .await
+            .unwrap();
+        users
+            .update_one(
+                doc! {"_id":"cred"},
+                doc! {"$unset":{"services.oidc.email_verified":1}},
+            )
+            .await
+            .unwrap();
+        let projected = repo.account_settings(&token).await.unwrap();
+        assert!(projected.emails[0].primary && !projected.emails[0].verified);
+        assert_eq!(quota_email(&projected), None);
+        repo.cache_directory_quota(&token, email, 999.0)
+            .await
+            .unwrap();
+        repo.refresh_directory_quota(&token).await.unwrap();
+        assert_eq!(
+            users
+                .find_one(doc! {"_id":"account"})
+                .await
+                .unwrap()
+                .unwrap()
+                .get_f64("cachedStorageQuota")
+                .unwrap(),
+            250.0
+        );
     }
 }
