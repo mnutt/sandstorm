@@ -88,8 +88,15 @@ function(sandstorm_add_node_capnp)
       "Node headers not found in ${SANDSTORM_NODE_INCLUDE_DIR}")
   endif()
 
-  add_library(node_capnp MODULE
-    "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/capnp.cc")
+  # Carry the directional comparison alongside the frozen addon until its next update.
+  set(_addon_source "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/capnp.cc")
+  set(_matcher_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NodeCapnpPowerbox.patch")
+  find_program(_patch_program patch REQUIRED)
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/node-capnp-powerbox.cc"
+    COMMAND "${_patch_program}" --output "${CMAKE_CURRENT_BINARY_DIR}/node-capnp-powerbox.cc"
+      "${_addon_source}" -i "${_matcher_patch}"
+    DEPENDS "${_addon_source}" "${_matcher_patch}" VERBATIM)
+  add_library(node_capnp MODULE "${CMAKE_CURRENT_BINARY_DIR}/node-capnp-powerbox.cc")
   set_target_properties(node_capnp PROPERTIES
     OUTPUT_NAME capnp
     PREFIX ""

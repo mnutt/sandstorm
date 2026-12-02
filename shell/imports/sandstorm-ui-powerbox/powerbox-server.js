@@ -16,9 +16,11 @@
 
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
-import { unique } from "/imports/shared/collection-utils";
+import { Random } from "meteor/random";
+import { hashSturdyRef } from "/imports/server/persistent";
+import { powerboxTransaction, lockPowerboxSession, liveSessionSelector, requirePowerboxAccount, requirePowerboxAccess } from "/imports/server/powerbox-publication";
+import { bestMatch, descriptorMatches } from "./descriptor-matching.mjs";
 
-import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 import Capnp from "/imports/server/capnp";
 
 const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
@@ -30,20 +32,6 @@ function encodePowerboxDescriptor(desc) {
               .replace(/\+/g, "-")
               .replace(/\//g, "_");
 }
-
-const resolveAccountIdForPowerbox = async (userId) => {
-  if (!userId) return userId;
-
-  const account = await Meteor.users.findOneAsync({
-    type: "account",
-    $or: [
-      { "loginCredentials.id": userId },
-      { "nonloginCredentials.id": userId },
-    ],
-  }, { fields: { _id: 1 } });
-
-  return account ? account._id : userId;
-};
 
 Meteor.methods({
   async newFrontendRef(sessionId, frontendRefRequest) {
@@ -99,8 +87,7 @@ class PowerboxOption {
       // Try to hint which verifierId matched.
       if (this.frontendRef.verifiedEmail.verifierId) {
         if (other.frontendRef.verifiedEmail.verifierId) {
-          // Can't match multiple verifiers at once.
-          return false;
+          return this.frontendRef.verifiedEmail.verifierId === other.frontendRef.verifiedEmail.verifierId;
         }
       } else if (other.frontendRef.verifiedEmail.verifierId) {
         // One request did not specify any verifierId, the other did, and both matched, so use
@@ -137,49 +124,13 @@ class PowerboxOption {
     }
   }
 
-  subtract(other) {
-    // Remove `other` from this. Used when `other` is a match deemed unacceptable. Returns true
-    // if there's anything left, false otherwise.
 
-    if (other._id != this._id) {
-      throw new Error("can only merge options with the same ID");
-    }
-
-    if (other.grainId) {
-      if (this.uiView && other.uiView) delete this.uiView;
-      if (this.hostedObject && other.hostedObject) delete this.hostedObject;
-      return !!(this.uiView || this.hostedObject);
-    } else {
-      return false;
-    }
-  }
 }
 
 function grainOption(grainId, kind) {
   return new PowerboxOption({
     _id: "grain-" + grainId, grainId, [kind]: {},
     cardTemplate: "grainPowerboxCard", configureTemplate: "uiViewPowerboxConfiguration",
-  });
-}
-
-function registerUiViewQueryHandler(frontendRefRegistry) {
-  // TODO(cleanup): Maybe this belongs in a different file? But where?
-
-  frontendRefRegistry.register({
-    typeId: Grain.UiView.typeId,
-
-    async query(db, userId, value) {
-      if (!userId) return [];
-
-      // TODO(someday): Allow `value` to specify app IDs to filter for.
-
-      const sharedGrainTokens = await db.userApiTokens(userId).fetchAsync();
-      const ownedGrains = await db.userGrains(userId).fetchAsync();
-      const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
-      const ownedGrainIds = ownedGrains.map(grain => grain._id);
-
-      return unique(sharedGrainIds.concat(ownedGrainIds)).map(id => grainOption(id, "uiView"));
-    },
   });
 }
 
@@ -239,131 +190,76 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
   });
 });
 
-globalThis.SandstormPowerbox = { registerUiViewQueryHandler };
+const matchValue = (query, offered, covers) => Capnp.matchPowerboxQuery(Buffer.from(query), Buffer.from(offered), covers);
 
-async function matchingHostedGrains(db, userId, queryDescriptor) {
-  if (!userId) return [];
-  // Find all grains shared to this user.
-  const sharedGrainTokens = await db.userApiTokens(userId).fetchAsync();
-  const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
-
-  // Among all grains owned by the user or shared with the user, search for grains having
-  // any powerbox tag IDs matching the tag IDs in the query.
-  const grains = await db.collections.grains
-      .find({
-        $or: [{ userId: userId }, { _id: { $in: sharedGrainIds } }],
-        "cachedViewInfo.matchRequests.tags.id":
-            { $in: queryDescriptor.tags.map(tag => tag.id) },
-      }, { fields: { "cachedViewInfo.matchRequests": 1 } })
-      .fetchAsync();
-  return grains.filter(grain => grain.cachedViewInfo.matchRequests.some(descriptor =>
-    queryDescriptor.tags.every(tag => {
-      const candidate = descriptor.tags.findLast(item => item.id === tag.id);
-      return candidate && (!tag.value || !candidate.value ||
-          Capnp.matchPowerboxQuery(tag.value, candidate.value));
-    }))).map(grain => grain._id);
-}
-
-export async function queryPowerboxOptions(db, frontendRefRegistry, userId, descriptorList) {
+export async function queryPowerboxOptions(db, registry, userId, descriptorList) {
   check(descriptorList, [String]);
-
-  if (descriptorList.length > 0) {
-    const descriptorMatches = await Promise.all(descriptorList.map(async packedDescriptor => {
-    // Decode the descriptor.
-    // TODO(now): Also single-segment? Canonical?
-
-    // Note: Node's base64 decoder also accepts URL-safe base64, so no need to translate.
-    const queryDescriptor = Capnp.parse(
-        Powerbox.PowerboxDescriptor,
-        new Buffer(packedDescriptor, "base64"),
-        { packed: true });
-
-    if (!queryDescriptor.tags || queryDescriptor.tags.length === 0) {
-      return { descriptor: queryDescriptor, matches: {} };
-    }
-
-    // Expand each tag into a match map.
-      const tagMatches = await Promise.all(queryDescriptor.tags.map(async tag => {
-        const result = {};
-        const options = await frontendRefRegistry.query(db, userId, tag);
-        options.forEach(option => {
-          result[option._id] = new PowerboxOption(option);
-        });
-
-        return result;
-      }));
-
-    // Intersect two tags' matches.
-    const matches = tagMatches.reduce((a, b) => {
-      for (const id in a) {
-        if (id in b) {
-          if (!a[id].intersect(b[id])) {
-            // Empty intersection.
-            delete a[id];
-          }
-        } else {
-          // This match only exists in a, not b, so delete it.
-          delete a[id];
-        }
-      }
-
-      return a;
-    });
-
-      const hosted = await matchingHostedGrains(db, userId, queryDescriptor);
-      for (const id of hosted) {
-        const option = grainOption(id, "hostedObject");
-        if (matches[option._id]) matches[option._id].union(option);
-        else matches[option._id] = option;
-      }
-
-      return { descriptor: queryDescriptor, matches };
-    }));
-
-  // TODO(someday): The implementation of matchQuality here is not quite right. In theory, we're
-  //   supposed to compare descriptors to determine which ones are more specific than which
-  //   others, and prefer the most-specific match. For now, though, I've implemented a heuristic:
-  //   consider each descriptor in order. If it is "unacceptable", have it cancel out any
-  //   matches seen previously. Otherwise, take the maximum match quality. This will usually
-  //   produce the same results as long as "unacceptable" descriptors are placed last in the
-  //   list.
-
-    const matches = descriptorMatches.reduce((finalMatches, clause) => {
-      if (clause.matchQuality === "unacceptable") {
-        // Remove b's matches from a.
-        for (const id in clause.matches) {
-          if (id in finalMatches) {
-            if (!finalMatches[id].subtract(clause.matches[id])) {
-              delete finalMatches[id];
-            }
-          }
-        }
-
-        return finalMatches;
-      } else {
-        for (const id in clause.matches) {
-          if (id in finalMatches) {
-            finalMatches[id].union(clause.matches[id]);
-          } else {
-            finalMatches[id] = clause.matches[id];
-          }
-
-          if (clause.matchQuality === "preferred") {
-            finalMatches[id].matchQuality = "preferred";
-          }
-        }
-        return finalMatches;
-      }
-    }, {});
-
-    for (const id in matches) {
-      if (!matches[id].matchQuality) {
-        matches[id].matchQuality = "acceptable";
-      }
-    }
-    return Object.values(matches);
+  if (!descriptorList.length) return [];
+  const queries = descriptorList.map(packed => Capnp.parse(Powerbox.PowerboxDescriptor,
+      Buffer.from(packed, "base64"), { packed: true }));
+  const options = new Map();
+  function add(option, pair) {
+    if (!pair) return;
+    option.matchQuality = pair.query.quality || "acceptable";
+    const prior = options.get(option._id);
+    if (prior) {
+      prior.union(option);
+      if (option.matchQuality === "preferred") prior.matchQuality = "preferred";
+    } else options.set(option._id, option);
   }
-  return [];
+
+  // Drivers apply their own value constraints and may return refined options.
+  const driverPairs = new Map();
+  for (const query of queries) {
+    const tags = query.tags || [];
+    const groups = tags.length ? [tags] : registry.queryTypeIds().map(id => [{ id }]);
+    for (const group of groups) {
+      const selections = await Promise.all(group
+          .map(tag => registry.query(db, userId, tag)));
+      const rest = selections.slice(1).map(rows => new Map(rows.map(row => [row._id, row])));
+      for (const row of selections[0]) {
+        const option = new PowerboxOption(row);
+        if (!rest.every(map => map.has(option._id) && option.intersect(map.get(option._id)))) continue;
+        const list = driverPairs.get(option._id) || [];
+        list.push({ query, provision: { tags: group.map(({ id }) => ({ id })) }, option });
+        driverPairs.set(option._id, list);
+      }
+    }
+  }
+  for (const pairs of driverPairs.values()) {
+    const best = bestMatch(pairs, matchValue);
+    if (best) add(best.option, best);
+  }
+
+  if (userId) {
+    const shares = await db.collections.apiTokens.find({
+      "owner.user.accountId": userId, trashed: { $exists: false }, revoked: { $ne: true },
+      objectId: { $exists: false }, frontendRef: { $exists: false }, suspended: { $ne: true },
+    }, { fields: { grainId: 1, "owner.user.title": 1 }, sort: { lastUsed: -1 } }).fetchAsync();
+    const titles = new Map();
+    for (const share of shares) if (!titles.has(share.grainId)) titles.set(share.grainId, share.owner.user.title);
+    const direct = queries.some(q => (q.tags || []).every(tag => tag.id === Grain.UiView.typeId));
+    const grains = await db.collections.grains.find({ trashed: { $exists: false }, suspended: { $ne: true },
+      $or: [{ userId }, { _id: { $in: [...titles.keys()] } }],
+      ...(!direct && { "cachedViewInfo.matchRequests": { $exists: true } }),
+    }, { fields: { userId: 1, title: 1, "cachedViewInfo.matchRequests": 1 } }).fetchAsync();
+    for (const grain of grains) {
+      const modes = { hostedObject: grain.cachedViewInfo?.matchRequests || [] };
+      if (direct) {
+        const title = grain.userId === userId ? grain.title : titles.get(grain._id);
+        modes.uiView = [{ tags: [{ id: Grain.UiView.typeId,
+          value: Capnp.serialize(Grain.UiView.PowerboxTag, { title: title || "shared grain" }) }] }];
+      }
+      for (const [mode, advertised] of Object.entries(modes)) {
+        const pairs = [];
+        for (const query of queries) for (const provision of advertised) {
+          if (descriptorMatches(query, provision, matchValue)) pairs.push({ query, provision });
+        }
+        add(grainOption(grain._id, mode), bestMatch(pairs, matchValue));
+      }
+    }
+  }
+  return [...options.values()];
 }
 
 export async function newPowerboxFrontendRef(db, frontendRefRegistry, accountId, sessionId, frontendRefRequest) {
@@ -396,12 +292,25 @@ export async function newPowerboxFrontendRef(db, frontendRefRegistry, accountId,
 }
 
 export async function fulfillPowerboxUiView(db, accountId, sessionId, grainId, petname, roleAssignment, ownerGrainId) {
-  const provider = {
-    accountId: await resolveAccountIdForPowerbox(accountId),
-  };
-
-  const title = await db.userGrainTitle(grainId, accountId);
-
+  const token = Random.secret();
+  const title = await powerboxTransaction(async tx => {
+    await requirePowerboxAccount(db, accountId, tx);
+    const session = await lockPowerboxSession(db, { ...liveSessionSelector(sessionId), userId: accountId }, tx);
+    if (session.grainId !== ownerGrainId) throw new Meteor.Error(403, "Incorrect receiving grain.");
+    await requirePowerboxAccess(db, session.hashedToken ? { token: { _id: session.hashedToken, grainId: session.grainId } } :
+        { grain: { _id: session.grainId, accountId } }, tx);
+    await requirePowerboxAccess(db, { grain: { _id: grainId, accountId } }, tx);
+    const grant = { _id: hashSturdyRef(token), grainId, accountId, roleAssignment, petname, created: new Date(),
+      expires: null, owner: { clientPowerboxRequest: { grainId: session.grainId, sessionId } } };
+    await db.collections.apiTokens.rawCollection().insertOne(grant, { session: tx });
+    const grain = await db.collections.grains.rawCollection().findOne({ _id: grainId },
+        { session: tx, projection: { userId: 1, title: 1 } });
+    if (!grain) throw new Meteor.Error(403, "Grain access ended.");
+    if (grain.userId === accountId) return grain.title;
+    const share = await db.collections.apiTokens.rawCollection().findOne({ grainId, "owner.user.accountId": accountId },
+        { session: tx, sort: { lastUsed: -1 }, projection: { "owner.user.title": 1 } });
+    return share?.owner.user.title || "shared grain";
+  });
   const descriptor = encodePowerboxDescriptor({
     tags: [
       { id: Grain.UiView.typeId,
@@ -410,18 +319,5 @@ export async function fulfillPowerboxUiView(db, accountId, sessionId, grainId, p
     ],
   });
 
-  const owner = {
-    clientPowerboxRequest: {
-      grainId: ownerGrainId,
-      sessionId: sessionId,
-    },
-  };
-
-  const result = await SandstormPermissions.createNewApiToken(
-      db, provider, grainId, petname, roleAssignment, owner);
-
-  return {
-    sturdyRef: result.token,
-    descriptor,
-  };
+  return { sturdyRef: token, descriptor };
 }

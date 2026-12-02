@@ -52,6 +52,10 @@ class FrontendRefRegistry {
     return handler.restore(db, saveTemplate, frontendRef[key]);
   }
 
+  queryTypeIds() {
+    return Object.keys(this._typeIdHandlers);
+  }
+
   async query(db, userAccountId, tag) {
     // Performs a powerbox query using the appropriate registered handler.
 
