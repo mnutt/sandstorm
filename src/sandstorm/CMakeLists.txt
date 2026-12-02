@@ -148,6 +148,11 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/backup-filenames-test.py" "$<TARGET_FILE:sandstorm>")
   find_program(BWRAP_EXECUTABLE bwrap)
   if(BWRAP_EXECUTABLE)
+    add_executable(sandstorm-backend-lifecycle-test backend-lifecycle-test.c++)
+    target_link_libraries(sandstorm-backend-lifecycle-test PRIVATE sandstorm_core)
+    add_test(NAME sandstorm/backend-lifecycle COMMAND "${BWRAP_EXECUTABLE}"
+      --ro-bind / / --dev /dev --tmpfs /var --dir /var/sandstorm/grains --dir /var/sandstorm/tmp
+      --setenv SANDSTORM_BACKEND_TEST_PRIVATE_VAR 1 -- "$<TARGET_FILE:sandstorm-backend-lifecycle-test>")
     add_executable(sandstorm-backend-upgrade-test backend-upgrade-test.c++)
     target_link_libraries(sandstorm-backend-upgrade-test PRIVATE sandstorm_core CapnProto::kj-test)
     add_test(NAME sandstorm/backend-upgrade COMMAND "${BWRAP_EXECUTABLE}"
