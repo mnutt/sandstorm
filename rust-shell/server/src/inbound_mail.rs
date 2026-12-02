@@ -255,36 +255,12 @@ pub(crate) async fn serve(
             .acquire_owned()
             .await
             .expect("listener owns semaphore");
-        let (stream, _) = accept_with_retry(|| listener.accept()).await?;
+        let (stream, _) = crate::transport::accept_with_retry(|| listener.accept()).await?;
         let client = connection(stream, repo.clone(), capacity.clone(), host.clone());
         tokio::task::spawn_local(async move {
             let _slot = slot;
             let _ = client.await;
         });
-    }
-}
-
-async fn accept_with_retry<T, F: std::future::Future<Output = io::Result<T>>>(
-    mut accept: impl FnMut() -> F,
-) -> io::Result<T> {
-    let mut backoff = Duration::from_millis(10);
-    loop {
-        match accept().await {
-            Ok(stream) => return Ok(stream),
-            Err(err)
-                if matches!(
-                    err.raw_os_error(),
-                    Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
-                ) =>
-            {
-                return Err(err)
-            }
-            Err(err) => {
-                eprintln!("Inbound SMTP accept failed: {err}");
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(1));
-            }
-        }
     }
 }
 
@@ -340,12 +316,12 @@ mod tests {
     async fn accept_recovers_from_temporary_errors_and_reports_invalid_listener() {
         let mut results = [Err(io::Error::from_raw_os_error(libc::EMFILE)), Ok(7)].into_iter();
         assert_eq!(
-            accept_with_retry(|| std::future::ready(results.next().unwrap()))
+            crate::transport::accept_with_retry(|| std::future::ready(results.next().unwrap()))
                 .await
                 .unwrap(),
             7
         );
-        let result = accept_with_retry(|| {
+        let result = crate::transport::accept_with_retry(|| {
             std::future::ready(Err::<(), _>(io::Error::from_raw_os_error(libc::EBADF)))
         })
         .await;
