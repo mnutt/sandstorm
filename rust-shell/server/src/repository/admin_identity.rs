@@ -122,6 +122,15 @@ impl Stored {
                 fields.insert("hostname", text(&smtp, "hostname"));
                 fields.insert("username", string(&smtp, "auth.user"));
                 fields.insert("returnAddress", text(&smtp, "returnAddress"));
+                fields.insert("smtpCaPem", text(&smtp, "caPem"));
+                fields.insert(
+                    "smtpTlsMode",
+                    match smtp.get_bool("secure") {
+                        Ok(true) => "implicit",
+                        Ok(false) => "starttls",
+                        Err(_) => "",
+                    },
+                );
                 enabled = !text(&smtp, "hostname").is_empty();
                 port = match smtp.get("port") {
                     None => 25,
@@ -163,7 +172,12 @@ impl Stored {
         if keys
             .iter()
             .any(|k| text(&edit.fields, k) != text(&old.fields, k))
-            || (edit.kind == Kind::Smtp && edit.port != old.port)
+            || (edit.kind == Kind::Smtp
+                && (edit.port != old.port
+                    || ["smtpTlsMode", "smtpCaPem"].iter().any(|key| {
+                        edit.fields.contains_key(*key)
+                            && text(&edit.fields, key) != text(&old.fields, key)
+                    })))
         {
             return Err(Error::Invalid(
                 "Enter the password or client secret again for the changed connection.",
@@ -171,11 +185,25 @@ impl Stored {
         }
         Ok(password)
     }
-    fn mail(&self, edit: &Edit) -> Result<MailSettings, Error> {
+    fn mail(&self, edit: &Edit) -> Result<(MailSettings, Document), Error> {
         if edit.kind != Kind::Smtp {
             return Err(Error::Invalid("Select an SMTP configuration."));
         }
+        let smtp = self.smtp();
+        let secure = match edit.fields.get_str("smtpTlsMode").ok() {
+            Some("implicit") => Some(true),
+            Some("starttls") => Some(false),
+            Some("") => None,
+            None => smtp.get_bool("secure").ok(),
+            _ => return Err(Error::Invalid("Select a supported SMTP connection mode.")),
+        };
         let config = MailSettings {
+            secure,
+            ca_pem: edit
+                .fields
+                .get_str("smtpCaPem")
+                .unwrap_or_else(|_| smtp.get_str("caPem").unwrap_or_default())
+                .to_owned(),
             hostname: string(&edit.fields, "hostname"),
             port: edit.port,
             username: string(&edit.fields, "username"),
@@ -183,7 +211,9 @@ impl Stored {
             return_address: string(&edit.fields, "returnAddress"),
             server_title: string(&self.settings, "serverTitle"),
         };
-        Provider::Email {
+        let (_, settings, _) = Provider::Email {
+            secure: config.secure,
+            ca_pem: Some(config.ca_pem.clone()),
             hostname: config.hostname.clone(),
             port: config.port,
             username: config.username.clone(),
@@ -191,7 +221,7 @@ impl Stored {
             sender: config.return_address.clone(),
         }
         .configuration()?;
-        Ok(config)
+        Ok((config, settings))
     }
 }
 
@@ -284,7 +314,7 @@ impl Repository {
         let outcome = self
             .identity_documents(write.parts().0)
             .await
-            .and_then(|stored| stored.mail(&edit));
+            .and_then(|stored| stored.mail(&edit).map(|(mail, _)| mail));
         write.finish(outcome).await
     }
     pub(crate) async fn save_identity_configuration(
@@ -412,8 +442,7 @@ impl Stored {
         match edit.kind {
             Kind::EmailToken => {}
             Kind::Smtp => {
-                let mail = self.mail(edit)?;
-                settings.insert("smtpConfig",doc!{"hostname":mail.hostname,"port":i32::from(mail.port),"returnAddress":mail.return_address,"auth":{"user":mail.username,"pass":mail.password}});
+                let (_, settings) = self.mail(edit)?;
                 return Ok((settings, None));
             }
             Kind::Ldap => {
@@ -628,7 +657,7 @@ mod tests {
             doc! {"clientId":"client","secret":"oauth-secret","loginStyle":"redirect"}
         );
         let smtp = edit(stored.public(Kind::Smtp, ""));
-        let test_mail = stored.mail(&smtp).unwrap();
+        let (test_mail, _) = stored.mail(&smtp).unwrap();
         assert_eq!(test_mail.port, 587);
         assert_eq!(test_mail.password, "smtp-secret");
         let (changes, _) = stored.changes(&smtp, None).unwrap();
@@ -647,7 +676,7 @@ mod tests {
         draft.fields.insert("hostname", "other.example");
         assert!(stored.mail(&draft).is_err());
         draft.secret = Some("new".into());
-        assert_eq!(stored.mail(&draft).unwrap().password, "new");
+        assert_eq!(stored.mail(&draft).unwrap().0.password, "new");
         assert_eq!(stored.password(Kind::Smtp), "saved");
         draft.fields.insert("username", "");
         draft.secret = Some(String::new());
@@ -659,6 +688,32 @@ mod tests {
             ""
         );
         draft.port = 0;
+        assert!(stored.mail(&draft).is_err());
+    }
+
+    #[test]
+    fn smtp_edits_retain_explicit_transport_and_preserve_an_older_client_save() {
+        let stored = Stored {
+            settings: doc! {"smtpConfig":{"hostname":"relay.example","port":2465,"secure":true,
+            "auth":{"user":"mailer","pass":"saved"},"returnAddress":"admin@example.org"}},
+            ..Default::default()
+        };
+        let mut draft = edit(stored.public(Kind::Smtp, ""));
+        assert_eq!(text(&draft.fields, "smtpTlsMode"), "implicit");
+        draft.fields.remove("smtpTlsMode");
+        draft.fields.remove("smtpCaPem");
+        let (relay, settings) = stored.mail(&draft).unwrap();
+        assert_eq!(relay.secure, Some(true));
+        assert!(settings
+            .get_document("smtpConfig")
+            .unwrap()
+            .get_bool("secure")
+            .unwrap());
+        draft.fields.insert("smtpTlsMode", "starttls");
+        assert!(stored.mail(&draft).is_err());
+        draft.secret = Some("new".into());
+        assert_eq!(stored.mail(&draft).unwrap().0.secure, Some(false));
+        draft.fields.insert("smtpCaPem", "not a certificate");
         assert!(stored.mail(&draft).is_err());
     }
 

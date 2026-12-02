@@ -9,12 +9,21 @@ use std::collections::BTreeMap;
 #[test]
 fn malformed_initial_mail_url_leaves_smtp_unconfigured() {
     let expected = doc! {"hostname":"","port":25,"returnAddress":"no-reply@site.test"};
-    for url in ["not a URL", "smtp://user:%FF@relay.test"] {
+    for url in [
+        "not a URL",
+        "smtp://user:%FF@relay.test",
+        "https://relay.test",
+    ] {
         assert_eq!(initial_smtp("site.test", Some(url)), expected);
     }
     let valid = initial_smtp("site.test", Some("smtp://usr:pw@relay.test:2525"));
     assert_eq!(valid.get_str("hostname").unwrap(), "relay.test");
     assert_eq!(valid.get_i32("port").unwrap(), 2525);
+    assert!(!valid.get_bool("secure").unwrap());
+    let implicit = initial_smtp("site.test", Some("smtps://localhost:2465"));
+    assert_eq!(implicit.get_str("hostname").unwrap(), "localhost");
+    assert_eq!(implicit.get_i32("port").unwrap(), 2465);
+    assert!(implicit.get_bool("secure").unwrap());
     assert_eq!(
         valid.get_document("auth").unwrap(),
         &doc! {"user":"usr","pass":"pw"}

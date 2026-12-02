@@ -34,6 +34,8 @@ pub(crate) enum Provider {
         username: String,
         password: String,
         sender: String,
+        secure: Option<bool>,
+        ca_pem: Option<String>,
     },
     Ldap {
         url: String,
@@ -108,6 +110,8 @@ impl Provider {
                 username,
                 password,
                 sender,
+                secure,
+                ca_pem,
             } => {
                 if reqwest::Url::parse(&format!("smtp://{hostname}"))
                     .ok()
@@ -120,11 +124,20 @@ impl Provider {
                 {
                     return Err(invalid);
                 }
-                (
-                    "emailToken",
-                    doc! {"smtpConfig":{"hostname":hostname,"port":i32::from(*port),"auth":{"user":username,"pass":password},"returnAddress":sender}},
-                    None,
-                )
+                let ca_pem = ca_pem.as_deref().unwrap_or_default();
+                if !crate::mail::valid_relay_ca(ca_pem) {
+                    return Err(Error::Invalid(
+                        "Enter a valid SMTP CA certificate in PEM format.",
+                    ));
+                }
+                let mut relay = doc! {"hostname":hostname,"port":i32::from(*port),"auth":{"user":username,"pass":password},"returnAddress":sender};
+                if let Some(secure) = secure {
+                    relay.insert("secure", *secure);
+                }
+                if !ca_pem.is_empty() {
+                    relay.insert("caPem", ca_pem);
+                }
+                ("emailToken", doc! {"smtpConfig":relay}, None)
             }
             Self::Ldap {
                 url,
@@ -232,9 +245,27 @@ impl Repository {
         settings.insert(name, true);
         self.ldap_settings_edited(&mut tx, &settings).await?;
         for (key, value) in settings {
+            let update = if key == "smtpConfig"
+                && matches!(
+                    provider,
+                    Provider::Email {
+                        secure: None,
+                        ca_pem: None,
+                        ..
+                    }
+                ) {
+                // Older setup clients submit only the original relay fields.
+                let mut set = Document::new();
+                for (field, data) in value.as_document().expect("SMTP configuration document") {
+                    set.insert(format!("value.{field}"), data.clone());
+                }
+                doc! {"$set":set}
+            } else {
+                doc! {"$set":{"value":value}}
+            };
             self.db
                 .collection::<Document>("settings")
-                .update_one(doc! {"_id":key}, doc! {"$set":{"value":value}})
+                .update_one(doc! {"_id":key}, update)
                 .upsert(true)
                 .session(&mut tx)
                 .await
