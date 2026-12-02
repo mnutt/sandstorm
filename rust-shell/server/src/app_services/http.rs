@@ -25,10 +25,12 @@ struct Token {
     expires_in: Option<u64>,
 }
 
+type RefreshResult = capnp::Result<Arc<str>>;
+
 #[derive(Default)]
 struct CacheState {
     valid: Option<(Instant, Arc<str>)>,
-    pending: Option<watch::Receiver<Option<capnp::Result<Arc<str>>>>>,
+    pending: Option<watch::Receiver<Option<RefreshResult>>>,
 }
 
 #[derive(Default)]
@@ -870,7 +872,7 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let transport = SessionTransport::default();
-        transport.client(&repo, &url).await.unwrap();
+        transport.client(repo, &url).await.unwrap();
         let cache = TokenCache::default();
         let (release, waiting) = tokio::sync::oneshot::channel();
         let request = cache.dispatch(
@@ -883,7 +885,7 @@ pub(crate) mod tests {
             }),
             async {
                 Ok(transport
-                    .client(&repo, &url)
+                    .client(repo, &url)
                     .await
                     .map_err(error)?
                     .post(url.clone()))
