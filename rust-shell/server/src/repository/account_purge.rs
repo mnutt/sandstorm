@@ -121,8 +121,9 @@ impl Repository {
         let id = grain
             .get_str("_id")
             .map_err(|_| Error::Invalid("Invalid grain ID."))?;
+        self.retire_producer_wakes(tx, id).await?;
         let callbacks = self.scheduled_callback_ids(id, tx).await?;
-        self.remove_tokens(
+        self.remove_held_tokens(
             doc! {"$or":[
                 {"grainId":id,"owner":{"$exists":false}},
                 {"grainId":id,"owner":{"webkey":Bson::Null}},
@@ -210,7 +211,8 @@ impl Repository {
                 return Err(Error::Invalid("Account grain deletion is still pending."));
             }
         }
-        self.remove_tokens(doc! {"owner.user.accountId":id}, tx)
+        self.retire_ongoing_notices(tx, doc! {"userId":id}).await?;
+        self.remove_held_tokens(doc! {"owner.user.accountId":id}, tx)
             .await?;
         // The grain worker may have checked package retention while the account
         // still had installed app actions. Recheck those packages after commit.

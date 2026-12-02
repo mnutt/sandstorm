@@ -2078,14 +2078,14 @@ private:
     return wakelockSet.save(params.getNotification(), id).then(
         [this, context, id, registrar = kj::mv(registrar)](auto saved) mutable {
       auto token = saved.getToken();
-      auto req = registrar.publishRequest();
-      req.setToken(token);
-      req.setCaption(context.getParams().getDisplayInfo().getCaption());
       auto handle = kj::heap<Handle::Server>().attach(kj::defer(
           [this, id, token = kj::heapArray(token)]() mutable {
         tasks.add(wakelockSet.finish(id, token, false));
         tasks.add(releaseWakeLock(WakeRelease::REGISTRAR, kj::mv(token), kj::SECONDS));
       }));
+      auto req = registrar.publishRequest();
+      req.setToken(token);
+      req.setCaption(context.getParams().getDisplayInfo().getCaption());
       return req.send().then([context, handle = kj::mv(handle)](auto) mutable {
         context.getResults().setHandle(kj::mv(handle));
         SANDSTORM_LOG("Grain has enabled backgrounding.");

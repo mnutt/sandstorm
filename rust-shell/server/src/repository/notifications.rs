@@ -1,3 +1,4 @@
+mod lifecycle;
 pub(crate) mod wake_queue;
 
 use super::error::storage_error;
@@ -119,6 +120,7 @@ impl Repository {
             .await
             .map_err(storage_error("wake.owner"))?
             .ok_or(Error::GrainUnavailable)?;
+        self.clear_wake_acquire(&mut tx, grain, token).await?;
         // Write the token so a concurrent release conflicts with publication.
         let updated = self
             .db
@@ -167,6 +169,7 @@ impl Repository {
             tx.start_transaction()
                 .await
                 .map_err(storage_error("wake.release"))?;
+            self.clear_wake_acquire(&mut tx, grain, token).await?;
             self.db
                 .collection::<Document>("notifications")
                 .delete_one(doc! {

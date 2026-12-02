@@ -23,7 +23,7 @@ impl Repository {
     ) -> Result<(), Error> {
         let tokens = self.db.collection::<Document>("apiTokens");
         let records = tokens
-            .find(query.clone())
+            .find(doc! {"$and":[&query, {"hasApiHost":{"$exists":true}}]})
             .projection(doc! {"_id":1,"hasApiHost":1})
             .session(&mut *tx)
             .await
@@ -50,6 +50,51 @@ impl Repository {
             .session(tx)
             .await
             .map_err(storage_error("grain_deletion.remove_tokens"))?;
+        Ok(())
+    }
+
+    pub(super) async fn remove_held_tokens(
+        &self,
+        query: Document,
+        tx: &mut ClientSession,
+    ) -> Result<(), Error> {
+        let mut handles = query.clone();
+        handles.insert("frontendRef.notificationHandle", doc! {"$type":"string"});
+        handles.insert("owner.clientPowerboxRequest", doc! {"$exists":false});
+        let tokens = self.db.collection::<Document>("apiTokens");
+        loop {
+            let rows: Vec<Document> = tokens
+                .find(handles.clone())
+                .projection(doc! {"frontendRef.notificationHandle":1})
+                .limit(128)
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("grain_deletion.held_handles"))?
+                .stream(&mut *tx)
+                .try_collect()
+                .await
+                .map_err(storage_error("grain_deletion.held_handles"))?;
+            if rows.is_empty() {
+                break;
+            }
+            let mut ids = Vec::new();
+            let mut notices = std::collections::BTreeSet::new();
+            for row in &rows {
+                ids.push(row.get_str("_id").map_err(|_| Error::GrainUnavailable)?);
+                notices.insert(
+                    at(row, "frontendRef.notificationHandle")
+                        .and_then(Bson::as_str)
+                        .ok_or(Error::GrainUnavailable)?,
+                );
+            }
+            self.remove_tokens(doc! {"_id":{"$in":ids}}, tx).await?;
+            for key in notices {
+                if let Some(wake) = self.release_notification_handle(tx, key, None).await? {
+                    self.queue_wake_release(tx, &wake).await?;
+                }
+            }
+        }
+        self.remove_tokens(query, tx).await?;
         Ok(())
     }
 
@@ -99,8 +144,9 @@ impl Repository {
                 // Removing the document also serializes against concurrent restore/transfer.
                 grains.delete_one(doc! {"_id":id,"userId":&account.account_id})
                     .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
+                self.retire_producer_wakes(tx, id).await?;
                 let callbacks = self.scheduled_callback_ids(id, tx).await?;
-                self.remove_tokens(doc! {"$or":[
+                self.remove_held_tokens(doc! {"$or":[
                     {"grainId":id,"owner":{"$exists":false}},
                     {"grainId":id,"owner":{"webkey":Bson::Null}},
                     {"owner.grain.grainId":id}, mine,
@@ -153,7 +199,7 @@ impl Repository {
                     grains.update_one(doc! {"_id":id},doc! {"$push":{"oldUsers":{"$each":old_users}}})
                         .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
                 }
-                self.remove_tokens(mine,&mut *tx).await?;
+                self.remove_held_tokens(mine,&mut *tx).await?;
                 self.db.collection::<Document>("sessions").delete_many(doc! {"grainId":id,"userId":&account.account_id,"rustShellSession":true})
                     .session(&mut *tx).await.map_err(storage_error("grain_deletion.remove_grain"))?;
 

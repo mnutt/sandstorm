@@ -77,10 +77,19 @@ impl Repository {
             .map(|r| document(r.into()))
             .collect::<Result<Vec<_>, _>>()?;
         let secret = super::new_sturdy_ref()?;
-        self.db.collection::<Document>("apiTokens").insert_one(doc! {
+        let row = doc! {
             "_id": super::token_hash(&secret), "grainId": grain, "objectId": object_id,
             "owner": owner, "requirements": conditions, "created": mongodb::bson::DateTime::now(),
-        }).await.map_err(storage_error("core.make_object_token"))?;
+        };
+        if at(&row, "objectId.wakeLockNotification").is_some() {
+            self.stage_wake_acquire(grain, &secret, &row).await?;
+        } else {
+            self.db
+                .collection::<Document>("apiTokens")
+                .insert_one(row)
+                .await
+                .map_err(storage_error("core.make_object_token"))?;
+        }
         Ok(secret)
     }
 
@@ -191,6 +200,9 @@ impl Repository {
         }
         if let Some(key) = super::presentation::at(token, "frontendRef.notificationHandle") {
             let key = key.as_str().ok_or(Error::GrainUnavailable)?;
+            if let Some(holder) = at(token, "owner.grain.grainId").and_then(|v| v.as_str()) {
+                self.fence_wake_grain(&mut tx, holder).await?;
+            }
             let notice = self
                 .db
                 .collection::<Document>("notifications")

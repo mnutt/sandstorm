@@ -3091,6 +3091,9 @@ async fn exercise_interrupted_handle_drop(repo: &Repository) {
     repo.finish_wake_release(&unsaved).await.unwrap();
 
     // The commit runs, but neither acknowledgement tells the live handle it succeeded.
+    repo.db.collection::<Document>("grains")
+        .insert_one(doc! {"_id":"uncertain-handle-holder"})
+        .await.unwrap();
     let key = "uncertain-handle";
     notices.insert_one(doc! {"_id":key}).await.unwrap();
     let request = "uncertain-request";
@@ -3102,7 +3105,7 @@ async fn exercise_interrupted_handle_drop(repo: &Repository) {
         .await
         .unwrap();
     let token = doc! {"_id":token_hash("uncertain-save"),"frontendRef":{"notificationHandle":key},
-    "owner":{"grain":{"grainId":"holder"}}};
+    "owner":{"grain":{"grainId":"uncertain-handle-holder"}}};
     admin.run_command(doc! {"configureFailPoint":"failCommand","mode":"alwaysOn","data":{
         "failCommands":["commitTransaction"],"writeConcernError":{"code":64,"errmsg":"uncertain acknowledgement"},
         "errorLabels":["UnknownTransactionCommitResult"]
@@ -3124,7 +3127,7 @@ async fn exercise_interrupted_handle_drop(repo: &Repository) {
     );
     repo.release_unsaved_notification(key).await.unwrap();
     assert_eq!(notices.count_documents(doc! {"_id":key}).await.unwrap(), 1);
-    repo.drop_driver("holder", "uncertain-save").await.unwrap();
+    repo.drop_driver("uncertain-handle-holder", "uncertain-save").await.unwrap();
     repo.discard_powerbox_grant("requester", request)
         .await
         .unwrap();
