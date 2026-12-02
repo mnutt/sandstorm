@@ -35,7 +35,8 @@ try {
   smtp.startTls = true;
   try {
     const token = execFileSync(control, ['admin-token', '--quiet'], {encoding:'utf8'}).trim();
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     await page.goto(origin+'/setup/token/'+token);
     await page.getByRole('button', {name:'Begin setup'}).click();
     await page.getByLabel('Configure provider').selectOption('email');
