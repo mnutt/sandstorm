@@ -38,6 +38,14 @@ fn assets(value: &Bson, ids: &mut Vec<String>) {
         _ => {}
     }
 }
+pub(super) fn deletion_candidates() -> Document {
+    doc! {"$or": [
+        {"status": "delete"},
+        {"status": "ready", "shouldCleanup": true},
+        {"status": "failed", "rustShellUploadCleanup": true},
+    ]}
+}
+
 impl Repository {
     pub async fn claim_package_delete(&self, id: &str) -> Result<Option<PackageDeletion>, Error> {
         let mut tx = self
@@ -50,31 +58,56 @@ impl Repository {
             .read_concern(ReadConcern::snapshot())
             .await
             .map_err(storage_error("package.cleanup"))?;
-        let outcome=async {
-            let packages=self.db.collection::<Document>("packages");
-            let Some(pkg)=packages.find_one(doc! {"_id":id,"$or":[{"status":"delete"},{"status":"ready","shouldCleanup":true}]}).session(&mut tx).await.map_err(storage_error("package.cleanup"))? else {return Ok(None)};
-            if string(&pkg,"status")=="ready" {
-                // A write to the package conflicts with concurrent native publication.
-                packages.update_one(doc! {"_id":id},doc! {"$inc":{"rustShellInstallRevision":1}}).session(&mut tx).await.map_err(storage_error("package.cleanup"))?;
-                let app=string(&pkg,"appId");
-                let notification_path=format!("appUpdates.{app}.packageId");
-                let mut retained=truth(pkg.get("isAutoUpdated")) && !truth(pkg.get("rustShellUpdateNotified"));
-                for (collection,filter) in [
-                    ("grains",doc! {"packageId":id}),
-                    ("userActions",doc! {"packageId":id}),
-                    ("notifications",doc! {notification_path:id}),
-                    ("settings",doc! {"_id":"preinstalledApps","value.packageId":id}),
+        let outcome = async {
+            let packages = self.db.collection::<Document>("packages");
+            let mut candidate = deletion_candidates();
+            candidate.insert("_id", id);
+            let Some(pkg) = packages.find_one(candidate)
+                .projection(doc! {"status":1,"appId":1,"isAutoUpdated":1,
+                    "rustShellUpdateNotified":1,"rustShellDeleteGeneration":1})
+                .session(&mut tx).await.map_err(storage_error("package.cleanup"))?
+            else { return Ok(None); };
+
+            if string(&pkg, "status") != "delete" {
+                let app = string(&pkg, "appId");
+                let notification = if app.is_empty() {
+                    // An interrupted upload may have no verified app ID yet.
+                    // Only app-update notices enter the partial index.
+                    let updates = doc! {"$cond":[{"$eq":[{"$type":"$appUpdates"},"object"]},"$appUpdates",{}]};
+                    doc! {"appUpdates":{"$exists":true},"$expr":{"$in":[{"$literal":id},{"$map":{
+                        "input":{"$objectToArray":updates},"as":"update","in":"$$update.v.packageId"
+                    }}]}}
+                } else {
+                    doc! {"appUpdates":{"$exists":true},format!("appUpdates.{app}.packageId"):id}
+                };
+                let mut retained = truth(pkg.get("isAutoUpdated")) && !truth(pkg.get("rustShellUpdateNotified"));
+                for (collection, filter) in [
+                    ("grains", doc! {"packageId":id}),
+                    ("userActions", doc! {"packageId":id}),
+                    ("settings", doc! {"_id":"preinstalledApps","value.packageId":id}),
+                    ("notifications", notification),
                 ] {
-                    retained |= self.db.collection::<Document>(collection).find_one(filter).session(&mut tx).await.map_err(storage_error("package.cleanup_references"))?.is_some();
+                    if retained { break; }
+                    retained = self.db.collection::<Document>(collection).find_one(filter)
+                        .projection(doc! {"_id":1}).session(&mut tx).await
+                        .map_err(storage_error("package.cleanup_references"))?.is_some();
                 }
                 if retained {
-                    packages.update_one(doc! {"_id":id},doc! {"$unset":{"shouldCleanup":""}}).session(&mut tx).await.map_err(storage_error("package.cleanup"))?;
+                    // A failed upload remains eligible after its last reference goes away.
+                    if string(&pkg, "status") == "ready" {
+                        packages.update_one(doc! {"_id":id}, doc! {"$unset":{"shouldCleanup":""}})
+                            .session(&mut tx).await.map_err(storage_error("package.cleanup"))?;
+                    }
                     return Ok(None);
                 }
             }
-            let generation=if string(&pkg,"rustShellDeleteGeneration").is_empty() {ObjectId::new().to_hex()} else {string(&pkg,"rustShellDeleteGeneration")};
-            packages.update_one(doc! {"_id":id},doc! {"$set":{"status":"delete","rustShellDeleteGeneration":&generation},"$unset":{"shouldCleanup":""}}).session(&mut tx).await.map_err(storage_error("package.cleanup"))?;
-            Ok(Some(PackageDeletion{id:id.into(),generation}))
+            let generation = pkg.get_str("rustShellDeleteGeneration").ok()
+                .filter(|value| !value.is_empty()).map(str::to_owned)
+                .unwrap_or_else(|| ObjectId::new().to_hex());
+            packages.update_one(doc! {"_id":id}, doc! {"$set":{
+                "status":"delete","rustShellDeleteGeneration":&generation},"$unset":{"shouldCleanup":""}})
+                .session(&mut tx).await.map_err(storage_error("package.cleanup"))?;
+            Ok(Some(PackageDeletion { id: id.into(), generation }))
         }.await;
         match outcome {
             Ok(job) => {
@@ -118,3 +151,6 @@ impl Repository {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
