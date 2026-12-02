@@ -347,11 +347,14 @@ impl Repository {
                 ],
             );
         }
-        let mut changes = self.grain_session_changes.subscribe();
+        let mut health = self.grain_session_changes.subscribe();
+        let mut row_changes = self.session_readiness.subscribe(id);
         loop {
-            if !changes.borrow_and_update().ready {
+            let before = *health.borrow_and_update();
+            if !before.ready {
                 return Err(Error::Unavailable);
             }
+            row_changes.changes.borrow_and_update();
             let row = self
                 .db
                 .collection::<Document>("sessions")
@@ -366,11 +369,15 @@ impl Repository {
             if remaining <= 0 {
                 return Err(Error::GrainUnavailable);
             }
+            if health.borrow().epoch != before.epoch {
+                continue;
+            }
             if truth(row.get("hasLoaded")) || truth(row.get("denied")) {
                 return Ok(());
             }
             tokio::select! {
-                changed = changes.changed() => changed.map_err(|_| Error::Unavailable)?,
+                changed = health.changed() => changed.map_err(|_| Error::Unavailable)?,
+                changed = row_changes.changes.changed() => changed.map_err(|_| Error::Unavailable)?,
                 _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => {},
             }
         }
@@ -386,11 +393,7 @@ impl Repository {
     }
 
     pub async fn end_previous_native_sessions(&self) -> Result<(), Error> {
-        self.db
-            .collection::<Document>("sessions")
-            .delete_many(doc! {"rustNativeExpiresAt":{"$exists":true}})
-            .await
-            .map_err(storage_error("grain_sessions.reset"))?;
+        while super::writes::retry_aborted(|| self.close_previous_native_batch()).await? {}
         Ok(())
     }
 
@@ -617,10 +620,13 @@ impl Repository {
             .await
             .map_err(storage_error("gateway.grain"))?
             .ok_or(Error::GrainUnavailable)?;
-        let until = account.as_ref().map_or(i64::MAX, |a| a.expires).min(
+        let mut until = account.as_ref().map_or(i64::MAX, |a| a.expires).min(
             super::presentation::millis(row.get("rustShellLeaseExpires"))
                 .ok_or(Error::GrainUnavailable)?,
         );
+        if id.starts_with("rs-standalone-") {
+            until = until.min(self.standalone_lease_deadline(tx, &row).await?);
+        }
         Ok(Authority {
             row,
             account,
@@ -900,10 +906,12 @@ impl Repository {
         width: usize,
     ) -> Result<SessionProof, Error> {
         let watch = self.network_watch(Some(id));
-        let changes = watch.changes.subscribe();
+        let mut changes = watch.changes.subscribe();
         let epoch = changes.borrow().epoch;
         let (mask, until) = watch
-            .track(Box::pin(self.gateway_permissions(id, launch, &info, width)))
+            .stable_proof(&mut changes, || {
+                Box::pin(self.gateway_permissions(id, launch, &info, width))
+            })
             .await?;
         if changes.borrow().epoch != epoch {
             return Err(Error::GrainUnavailable);
@@ -933,17 +941,24 @@ impl Repository {
                 if !state.ready || state.epoch != proof.epoch {
                     return None;
                 }
-                let (current, until) = proof
+                let until = proof
                     .watch
-                    .track(Box::pin(self.gateway_permissions(
-                        id,
-                        launch,
-                        &proof.info,
-                        proof.mask.len(),
-                    )))
+                    .stable_proof(&mut proof.changes, || async {
+                        let (current, until) = Box::pin(self.gateway_permissions(
+                            id,
+                            launch,
+                            &proof.info,
+                            proof.mask.len(),
+                        ))
+                        .await?;
+                        if current != proof.mask {
+                            return Err(Error::GrainUnavailable);
+                        }
+                        Ok(until)
+                    })
                     .await
                     .ok()?;
-                (current == proof.mask).then_some(until)
+                (proof.changes.borrow().epoch == proof.epoch).then_some(until)
             };
             match tokio::time::timeout(deadline, verify_change).await {
                 Ok(Some(until)) => proof.until = until,

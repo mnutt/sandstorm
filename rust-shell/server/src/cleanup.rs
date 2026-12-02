@@ -92,6 +92,7 @@ enum Job {
     GrainCreation(String),
     Grain(String),
     Backup(String),
+    Powerbox(String),
     Wake(String),
     Package(String),
 }
@@ -264,6 +265,28 @@ pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) 
             }
             Err(error) => {
                 eprintln!("Rust shell cleanup scan: {error}");
+                retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+        match repo.pending_powerbox_results().await {
+            Ok((ids, next)) => {
+                if let Some(at) = next {
+                    let delay = at
+                        .saturating_sub(mongodb::bson::DateTime::now().timestamp_millis())
+                        .max(0);
+                    let at = Instant::now() + Duration::from_millis(delay as u64);
+                    expiry = Some(expiry.map_or(at, |backup| backup.min(at)));
+                }
+                for id in ids {
+                    let repo = repo.clone();
+                    jobs.start(Job::Powerbox(id.clone()), async move {
+                        repo.reconcile_powerbox_result(&id).await?;
+                        Ok(())
+                    });
+                }
+            }
+            Err(error) => {
+                eprintln!("Rust shell Powerbox cleanup scan: {error}");
                 retry = Some(Instant::now() + Duration::from_secs(5));
             }
         }

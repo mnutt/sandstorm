@@ -17,6 +17,7 @@ use crate::sandstorm_capnp::powerbox_capnp::powerbox_descriptor::MatchQuality as
 pub(crate) use services::ServiceChoice;
 mod navigation;
 pub(crate) use navigation::{ViewOffer, ViewOfferLease};
+mod pending;
 mod provider;
 mod view;
 mod webkey;
@@ -121,6 +122,9 @@ impl Repository {
                 descriptor,
             } => {
                 filter.insert("powerboxRequest.requestingSession", *requester);
+                self.db.collection::<Document>(pending::COLLECTION)
+                    .insert_one(doc! {"_id":id,"provider":session,"requester":*requester,"checkAt":authority.until})
+                    .session(&mut tx).await.map_err(storage_error("powerbox.queue_result"))?;
                 (
                     Some(doc! {"clientPowerboxRequest":{"sessionId":*requester}}),
                     doc! {"fulfill":{"token":token,"descriptor":descriptor}},

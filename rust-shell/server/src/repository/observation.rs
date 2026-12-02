@@ -15,7 +15,14 @@ fn authority_collection(collection: Option<&str>) -> bool {
     matches!(
         collection,
         None | Some(
-            "sessions" | "settings" | "apiTokens" | "users" | "grains" | "rustShellLinkedSessions"
+            "sessions"
+                | "settings"
+                | "apiTokens"
+                | "users"
+                | "grains"
+                | "rustShellLinkedSessions"
+                | "standaloneDomains"
+                | "rustShellStandaloneLogins"
         )
     )
 }
@@ -36,8 +43,9 @@ fn shell_collection(collection: Option<&str>) -> bool {
     )
 }
 
+mod keyed;
 mod notifications;
-pub(super) use notifications::{AccountNotices, NoticeSubscription};
+pub(super) use keyed::{KeyedSignals, KeySubscription};
 
 type Dependencies = std::collections::HashMap<&'static str, std::collections::HashSet<String>>;
 tokio::task_local! { static NETWORK_READS: std::cell::RefCell<Dependencies>; }
@@ -56,9 +64,25 @@ pub(super) fn network_read(collection: &'static str, id: &str) {
 
 #[derive(Default)]
 struct WatchReads {
-    proven: Option<Dependencies>,
+    proven: Option<Arc<Dependencies>>,
+    // A retry can discover a different path. Until that proof is accepted,
+    // the connection still relies on the previously accepted dependencies.
+    accepted: Option<Arc<Dependencies>>,
     // Revocations received since the start of the current snapshot.
-    pending: Option<std::collections::HashSet<String>>,
+    pending: Option<PendingChanges>,
+}
+
+#[derive(Default)]
+struct PendingChanges {
+    lost_grants: std::collections::HashSet<String>,
+    // Dependencies of an in-flight snapshot are only known when it finishes.
+    updated: std::collections::HashSet<(String, Option<String>)>,
+}
+
+fn matches_dependency(reads: &Dependencies, collection: &str, id: Option<&str>) -> bool {
+    reads
+        .get(collection)
+        .is_some_and(|ids| id.is_none_or(|id| ids.contains("*") || ids.contains(id)))
 }
 
 pub(crate) struct NetworkWatch {
@@ -91,14 +115,21 @@ impl NetworkWatch {
                 reads.proven = result
                     .as_ref()
                     .ok()
-                    .map(|_| NETWORK_READS.with(|r| r.take()));
+                    .map(|_| NETWORK_READS.with(|r| Arc::new(r.take())));
                 if reads
                     .proven
                     .as_ref()
                     .and_then(|d| d.get("apiTokens"))
-                    .is_some_and(|ids| !ids.is_disjoint(&pending))
+                    .is_some_and(|ids| !ids.is_disjoint(&pending.lost_grants))
                 {
                     self.changes.send_modify(|s| s.epoch += 1);
+                } else if reads.proven.as_ref().is_some_and(|deps| {
+                    pending
+                        .updated
+                        .iter()
+                        .any(|(name, id)| matches_dependency(deps, name, id.as_deref()))
+                }) {
+                    self.changes.send_modify(|_| {});
                 }
                 result
             })
@@ -116,48 +147,82 @@ impl NetworkWatch {
         Fut: std::future::Future<Output = Result<T, super::Error>>,
     {
         let epoch = changes.borrow().epoch;
-        loop {
+        // Repeated changes to the proof itself must not spin up unbounded DB reads.
+        for _ in 0..4 {
             let state = *changes.borrow_and_update();
             if !state.ready || state.epoch != epoch {
                 return Err(super::Error::GrainUnavailable);
             }
             let result = self.track(proof()).await?;
+            let mut reads = self.reads.lock().unwrap();
             let state = changes.borrow();
             if !state.ready || state.epoch != epoch {
+                reads.proven = reads.accepted.clone();
                 return Err(super::Error::GrainUnavailable);
             }
             if !state.has_changed() {
+                reads.accepted = reads.proven.clone();
                 return Ok(result);
             }
+            // A cancelled retry must not retain interests from a discarded path.
+            reads.proven = reads.accepted.clone();
         }
+        Err(super::Error::Unavailable)
     }
 
+    fn observe_change(&self, collection: Option<&str>, id: Option<&str>, lost_grant: bool) {
+        // Deciding which proof a change affects and publishing its wake must
+        // serialize with promoting a candidate to the accepted read set.
+        let mut reads = self.reads.lock().unwrap();
+        let invalidate = lost_grant && reads.lost_grant(id);
+        if invalidate || collection == Some("sessions") || reads.depends_on(collection, id) {
+            self.changes.send_modify(|state| {
+                if invalidate {
+                    state.epoch += 1;
+                }
+            });
+        }
+    }
+}
+
+impl WatchReads {
     // A wildcard is a reason to reprove access when a new path appears. Only
     // loss of a specific grant used by the proof invalidates it permanently.
-    fn lost_grant(&self, id: Option<&str>) -> bool {
+    fn lost_grant(&mut self, id: Option<&str>) -> bool {
         let Some(id) = id else { return true };
-        let mut reads = self.reads.lock().unwrap();
-        if let Some(pending) = reads.pending.as_mut() {
-            pending.insert(id.to_owned());
+        if let Some(pending) = self.pending.as_mut() {
+            if pending.lost_grants.len() >= 256 {
+                return true; // bound memory and invalidate conservatively
+            }
+            pending.lost_grants.insert(id.to_owned());
         }
-        reads
-            .proven
-            .as_ref()
-            .and_then(|deps| deps.get("apiTokens"))
-            .is_some_and(|ids| ids.contains(id))
+        [&self.accepted, &self.proven]
+            .into_iter()
+            .flatten()
+            .any(|deps| deps.get("apiTokens").is_some_and(|ids| ids.contains(id)))
     }
 
-    fn depends_on(&self, collection: Option<&str>, id: Option<&str>) -> bool {
-        let reads = self.reads.lock().unwrap();
-        if reads.pending.is_some() {
-            return true;
-        }
-        let (Some(reads), Some(collection)) = (&reads.proven, collection) else {
+    fn depends_on(&mut self, collection: Option<&str>, id: Option<&str>) -> bool {
+        let Some(collection) = collection else {
             return true;
         };
-        reads
-            .get(collection)
-            .is_some_and(|ids| id.is_none_or(|id| ids.contains("*") || ids.contains(id)))
+        if [&self.accepted, &self.proven]
+            .into_iter()
+            .flatten()
+            .any(|deps| matches_dependency(deps, collection, id))
+        {
+            return true;
+        }
+        if let Some(pending) = &mut self.pending {
+            if pending.updated.len() >= 256 {
+                return true;
+            }
+            pending
+                .updated
+                .insert((collection.to_owned(), id.map(str::to_owned)));
+            return false;
+        }
+        self.proven.is_none() && self.accepted.is_none()
     }
 }
 
@@ -262,7 +327,9 @@ impl Repository {
                     // authorization. Neither counter changes projected data or authority.
                     let bookkeeping = match collection {
                         Some("users") => Some("rustShellWriteRevision"),
-                        Some("rustShellLinkedSessions") => Some("writeRevision"),
+                        Some("rustShellLinkedSessions" | "rustShellStandaloneLogins") => {
+                            Some("writeRevision")
+                        }
                         _ => None,
                     };
                     if event.operation_type == OperationType::Update
@@ -306,7 +373,15 @@ impl Repository {
                         .as_ref()
                         .and_then(|d| d.get_str("_id").ok());
                     if authority_collection(collection) {
-                        repo.grain_session_changes.send_modify(|_| {});
+                        if collection == Some("sessions") {
+                            if let Some(id) = id {
+                                repo.session_readiness.notify(id);
+                            } else {
+                                repo.grain_session_changes.send_modify(|_| {});
+                            }
+                        } else if collection.is_none() {
+                            repo.grain_session_changes.send_modify(|_| {});
+                        }
                         // Session authority reads exactly one session document. Token and
                         // permission chains can be transitive, so invalidate conservatively.
                         let presentation_only =
@@ -339,23 +414,12 @@ impl Repository {
                                 } else {
                                     None
                                 },
-                                |watch| {
-                                    if collection == Some("sessions")
-                                        || watch.depends_on(collection, id)
-                                    {
-                                        let invalidate = lost_grant && watch.lost_grant(id);
-                                        watch.changes.send_modify(|state| {
-                                            if invalidate {
-                                                state.epoch += 1;
-                                            }
-                                        });
-                                    }
-                                },
+                                |watch| watch.observe_change(collection, id, lost_grant),
                             );
                         }
                     }
                     let scoped = collection == Some("notifications")
-                        && repo.account_notices.route(&event, updates);
+                        && notifications::route(&repo.account_notices, &event, updates);
                     if !scoped && shell_collection(collection) {
                         repo.changes.send_modify(|_| {});
                         // Both lists use account authority, grain titles and shared token metadata.
@@ -402,6 +466,7 @@ impl Repository {
                             "rustShellBackups"
                                 | "rustShellPendingGrainDeletes"
                                 | "rustShellWakeReleases"
+                                | "rustShellPendingPowerboxResults"
                                 | "packages"
                                 | "settings"
                                 | "rustShellMaintenance"
@@ -443,7 +508,11 @@ mod tests {
             changes: tokio::sync::watch::channel(Observation::default()).0,
             reads: Default::default(),
         };
-        assert!(watch.depends_on(Some("users"), Some("alice")));
+        assert!(watch
+            .reads
+            .lock()
+            .unwrap()
+            .depends_on(Some("users"), Some("alice")));
         watch
             .track(async {
                 network_read("users", "admin");
@@ -453,14 +522,26 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(watch.depends_on(Some("apiTokens"), Some("ancestor")));
-        assert!(!watch.depends_on(Some("apiTokens"), Some("unrelated")));
-        assert!(!watch.depends_on(Some("users"), Some("alice")));
-        assert!(watch.lost_grant(Some("ancestor")));
+        assert!(watch
+            .reads
+            .lock()
+            .unwrap()
+            .depends_on(Some("apiTokens"), Some("ancestor")));
+        assert!(!watch
+            .reads
+            .lock()
+            .unwrap()
+            .depends_on(Some("apiTokens"), Some("unrelated")));
+        assert!(!watch
+            .reads
+            .lock()
+            .unwrap()
+            .depends_on(Some("users"), Some("alice")));
+        assert!(watch.reads.lock().unwrap().lost_grant(Some("ancestor")));
         let epoch = watch.changes.borrow().epoch;
         watch
             .track(async {
-                assert!(!watch.lost_grant(Some("new-parent")));
+                assert!(!watch.reads.lock().unwrap().lost_grant(Some("new-parent")));
                 network_read("apiTokens", "new-parent");
                 Ok::<(), ()>(())
             })
@@ -474,10 +555,22 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(watch.depends_on(Some("apiTokens"), Some("new-sharing-path")));
-        assert!(!watch.depends_on(Some("users"), Some("admin")));
+        assert!(watch
+            .reads
+            .lock()
+            .unwrap()
+            .depends_on(Some("apiTokens"), Some("new-sharing-path")));
+        assert!(!watch
+            .reads
+            .lock()
+            .unwrap()
+            .depends_on(Some("users"), Some("admin")));
         assert!(watch.track(async { Err::<(), ()>(()) }).await.is_err());
-        assert!(watch.depends_on(Some("users"), Some("admin")));
+        assert!(watch
+            .reads
+            .lock()
+            .unwrap()
+            .depends_on(Some("users"), Some("admin")));
     }
     #[tokio::test]
     async fn network_proof_rechecks_changes_before_returning() {
@@ -502,14 +595,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result, 2);
+        // A concurrent write to a newly discovered dependency requires a new
+        // mask. Changes to other IDs can be ignored once the read set is known.
+        calls.set(0);
+        let mask = watch
+            .stable_proof(&mut changes, || async {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    assert!(!watch
+                        .reads
+                        .lock()
+                        .unwrap()
+                        .depends_on(Some("grains"), Some("target")));
+                }
+                assert!(!watch
+                    .reads
+                    .lock()
+                    .unwrap()
+                    .depends_on(Some("grains"), Some("other")));
+                network_read("grains", "target");
+                Ok(vec![calls.get() == 1])
+            })
+            .await
+            .unwrap();
+        assert_eq!(mask, [false]);
+        assert_eq!(calls.get(), 2);
         let invalid = watch
             .stable_proof(&mut changes, || async {
-                assert!(!watch.lost_grant(Some("parent")));
+                assert!(!watch.reads.lock().unwrap().lost_grant(Some("parent")));
                 network_read("apiTokens", "parent");
                 Ok(())
             })
             .await;
         assert!(invalid.is_err());
+        watch
+            .stable_proof(&mut changes, || async {
+                network_read("apiTokens", "accepted");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        calls.set(0);
+        let epoch = changes.borrow().epoch;
+        let replaced = watch
+            .stable_proof(&mut changes, || async {
+                calls.set(calls.get() + 1);
+                network_read("apiTokens", "candidate");
+                if calls.get() == 1 {
+                    watch.changes.send_modify(|_| {});
+                } else {
+                    watch.observe_change(Some("apiTokens"), Some("accepted"), true);
+                }
+                Ok(())
+            })
+            .await;
+        assert_eq!(replaced, Err(super::super::Error::GrainUnavailable));
+        assert_eq!(changes.borrow().epoch, epoch + 1);
         let unavailable = watch
             .stable_proof(&mut changes, || async {
                 watch.changes.send_modify(|s| s.ready = false);
