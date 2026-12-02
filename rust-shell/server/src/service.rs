@@ -1,4 +1,4 @@
-use crate::read_model::{GrainQuery, GrainSort, Ownership, Pages};
+use crate::read_model::{GrainQuery, GrainSort, Ownership};
 use crate::shell_capnp::shell;
 use std::{rc::Rc, time::Duration};
 use tokio::sync::watch;
@@ -104,15 +104,14 @@ impl Shell {
         })
     }
 
-    pub async fn synchronize(&self) {
-        let Some(session) = &self.session else {
+    pub async fn synchronize(&self, watch: Option<crate::session::RootWatch<'_>>) {
+        let Some(mut watch) = watch else {
             return std::future::pending().await;
         };
         let mut version = self.version.clone();
-        let mut watch = session.shell_watch();
         loop {
             // Reads revalidate authority while waiting and before returning data.
-            let Ok(snapshot) = watch.snapshot(&version, Pages::default()).await else {
+            let Ok(snapshot) = watch.snapshot(Some(&version)).await else {
                 return;
             };
             version = snapshot.version.clone();
