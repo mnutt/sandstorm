@@ -18,6 +18,7 @@ import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 
 import { inMeteor } from "/imports/server/async-helpers";
+import { httpAuthorization } from "./http-authorization.mjs";
 import { httpCallAsync } from "/imports/server/http-helpers";
 import { PersistentImpl } from "/imports/server/persistent";
 import { ssrfSafeLookup } from "/imports/server/networking";
@@ -58,10 +59,6 @@ function getOAuthServiceInfo(url) {
 }
 
 async function refreshOAuth(url, refreshToken) {
-  // TODO(perf): Cache access tokens until they expire? Currently we re-do the refresh on every
-  //   restore. In particular, this means we always drop the first access token returned (which
-  //   is returned together with the refresh token) and then immediately request a new one.
-
   const serviceInfo = getOAuthServiceInfo(url);
   if (!serviceInfo) {
     throw new Error("Don't know how to OAuth for: " + url);
@@ -76,6 +73,7 @@ async function refreshOAuth(url, refreshToken) {
 
   const response = await httpCallAsync("POST", serviceInfo.endpoint, {
     ssrfSafeDb: globalDb,
+    redirect: "error",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json",
@@ -272,11 +270,10 @@ class ExternalWebSession extends PersistentImpl {
 
     if (!options) options = {};
     this.options = options;
-    this.auth = auth || { none: null };
+    this._authorization = httpAuthorization(auth || {}, token => refreshOAuth(url, token));
     this._url = url;
     this._db = db;
     this._resolvedTargetPromise = null;
-    this._authorizationPromise = null;
   }
 
   _ensureResolvedTarget() {
@@ -304,23 +301,11 @@ class ExternalWebSession extends PersistentImpl {
   }
 
   _ensureAuthorization() {
-    if (!this._authorizationPromise) {
-      this._authorizationPromise = Promise.resolve().then(async () => {
-        if (this.auth.refresh) {
-          const refreshed = await refreshOAuth(this._url, this.auth.refresh);
-          return "Bearer " + refreshed.access_token;
-        } else if (this.auth.bearer) {
-          return "Bearer " + this.auth.bearer;
-        } else if (this.auth.basic) {
-          const userpass = [this.auth.basic.username, this.auth.basic.password].join(":");
-          return "Basic " + Buffer.from(userpass, "utf8").toString("base64");
-        } else {
-          return undefined;
-        }
-      });
-    }
+    return this._authorization.get();
+  }
 
-    return this._authorizationPromise;
+  _rejectAuthorization(authorization) {
+    this._authorization.reject(authorization);
   }
 
   get(path, context) {
