@@ -29,7 +29,9 @@ const deleteUnusedAccountForCredential = async function (db, backend, credential
       account.loginCredentials.length == 1 &&
       account.nonloginCredentials.length == 0 &&
       !(await db.collections.grains.findOneAsync({ userId: account._id }, { fields: {} })) &&
-      !(await db.collections.apiTokens.findOneAsync({ accountId: account._id })) &&
+      !(await db.collections.apiTokens.findOneAsync({ $or: [
+        { accountId: account._id }, { "owner.user.accountId": account._id },
+      ] })) &&
       (!account.plan || account.plan === "free") &&
       !(account.payments && account.payments.id) &&
       !(await db.collections.contacts.findOneAsync({ ownerId: account._id }))) {
