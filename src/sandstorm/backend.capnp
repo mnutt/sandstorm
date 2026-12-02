@@ -87,6 +87,11 @@ interface Backend {
                                     authorPgpKeyFingerprint :Text);
     # `authorPgpKeyFingerprint` is present only if the signature is valid, and is null if there
     # is no signature. (Invalid signature throws exception.)
+
+    bindPackage @1 (packageId :Text);
+    # Bind before reserving publication in the shell. A later deletePackage invalidates
+    # this stream for that ID, including when unpacking or the shell reservation is pending.
+    # Calling saveAs directly binds at dispatch for older clients.
   }
 
   tryGetPackage @4 (packageId :Text) -> (appId :Text, manifest :Package.Manifest,

@@ -127,6 +127,10 @@ impl Backend {
                     ));
                 }
                 bytes.done_request().send().promise.await?;
+                // Fence deletion before the caller reserves or rechecks this generation in Mongo.
+                let mut bind = upload.bind_package_request();
+                bind.get().set_package_id(&id);
+                bind.send().promise.await?;
                 Ok((id, upload))
             })
             .await?;
