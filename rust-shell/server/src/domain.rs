@@ -72,6 +72,8 @@ pub struct CredentialProfile {
 pub struct MailSettings {
     pub hostname: String,
     pub port: u16,
+    pub secure: Option<bool>,
+    pub ca_pem: String,
     pub username: String,
     pub password: String,
     pub return_address: String,

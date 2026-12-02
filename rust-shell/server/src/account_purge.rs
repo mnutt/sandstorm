@@ -105,12 +105,16 @@ pub(crate) async fn notify_admins(repo: &Repository, target: &str, admin: &str, 
             return;
         }
     };
+    let Ok(relay) = crate::mail::prepare_grain_transport(settings.clone()) else {
+        eprintln!("Could not prepare the mail relay for account deletion notices");
+        return;
+    };
     for to in &notice.recipients {
         let Some(message) = notice.message(&settings, to, origin, target) else {
             eprintln!("Could not construct admin account deletion notice");
             continue;
         };
-        if crate::mail::deliver_grain(settings.clone(), message.envelope(), &message.formatted())
+        if crate::mail::send_grain(&relay, message.envelope(), &message.formatted())
             .await
             .is_err()
         {
@@ -135,7 +139,7 @@ mod tests {
             hostname: String::new(),
             port: 25,
             username: String::new(),
-            password: String::new(),
+            ..Default::default()
         };
         for to in &notice.recipients {
             let message = notice
