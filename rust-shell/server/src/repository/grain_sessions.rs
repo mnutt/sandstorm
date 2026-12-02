@@ -993,7 +993,11 @@ impl Repository {
     }
     // Keep the dependencies of the basic-access check while the backend supplies
     // ViewInfo. The full permission proof takes over before a session is exposed.
-    async fn watch_launch<E, F, Fut>(&self, id: &str, load: F) -> Result<(AppLaunch, SessionProof), E>
+    async fn watch_launch<E, F, Fut>(
+        &self,
+        id: &str,
+        load: F,
+    ) -> Result<(AppLaunch, SessionProof), E>
     where
         E: From<Error>,
         F: Fn() -> Fut,
@@ -1003,21 +1007,39 @@ impl Repository {
         let mut changes = watch.changes.subscribe();
         let epoch = changes.borrow().epoch;
         let (launch, until) = watch.stable_read(&mut changes, epoch, load).await?;
-        Ok((launch, SessionProof {
-            watch, changes, epoch, until, info: Document::new(), mask: Vec::new(), saw_first_use: false,
-        }))
+        Ok((
+            launch,
+            SessionProof {
+                watch,
+                changes,
+                epoch,
+                until,
+                info: Document::new(),
+                mask: Vec::new(),
+                saw_first_use: false,
+            },
+        ))
     }
 
-    pub(crate) async fn observed_api_launch(&self, hash: &str) -> Result<(AppLaunch, SessionProof), super::ApiOpenError> {
-        self.watch_launch(hash, || self.api_launch_with_deadline(hash)).await
+    pub(crate) async fn observed_api_launch(
+        &self,
+        hash: &str,
+    ) -> Result<(AppLaunch, SessionProof), super::ApiOpenError> {
+        self.watch_launch(hash, || self.api_launch_with_deadline(hash))
+            .await
     }
 
-    pub(crate) async fn observed_app_launch(&self, id: &str, base: &str) -> Result<(AppLaunch, SessionProof), Error> {
+    pub(crate) async fn observed_app_launch(
+        &self,
+        id: &str,
+        base: &str,
+    ) -> Result<(AppLaunch, SessionProof), Error> {
         self.watch_launch(id, || async {
             let launch = self.app_launch(id, base).await?;
             let until = launch.expires;
             Ok((launch, until))
-        }).await
+        })
+        .await
     }
 
     pub(crate) async fn session_proof(

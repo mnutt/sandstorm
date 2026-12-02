@@ -162,8 +162,13 @@ impl Repository {
         let principal = Principal::Token(hash.to_owned());
         let mut opening_deadline = grant.deadline();
         self.effective_permissions(
-            &mut tx, &grant.grain_id, principal.clone(), 0, &mut opening_deadline,
-        ).await?;
+            &mut tx,
+            &grant.grain_id,
+            principal.clone(),
+            0,
+            &mut opening_deadline,
+        )
+        .await?;
         let (start, view_generation) = self.grain_start_for_view(&mut tx, &grain).await?;
         let identity = if let Some(user) = &user {
             let id = self

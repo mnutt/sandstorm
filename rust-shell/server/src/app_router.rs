@@ -13,7 +13,11 @@ use crate::{
 };
 use capnp::traits::HasTypeId;
 pub(crate) use domains::PublishingDns;
-use std::{cell::{Cell, RefCell}, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 pub struct Router {
     pub repo: Arc<Repository>,
