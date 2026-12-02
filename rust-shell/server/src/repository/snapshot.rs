@@ -94,7 +94,9 @@ impl ProjectionWatch {
         page: u32,
     ) -> Result<(Vec<Entry>, u32), Error> {
         self.read(repo, token, async |repo, account| {
-            repo.notification_page(&account.account_id, page).await
+            let mut session = repo.notification_snapshot().await?;
+            repo.notification_page(&account.account_id, page, &mut session)
+                .await
         })
         .await
     }
@@ -121,15 +123,18 @@ impl Repository {
     ) -> Result<Snapshot, Error> {
         let grain_page = pages.grains;
         let notification_page = pages.notifications;
+        let mut session = self.notification_snapshot().await?;
         let (entries, total) = self
-            .notification_page(&account.account_id, notification_page)
+            .notification_page(&account.account_id, notification_page, &mut session)
             .await?;
         let unread = self
-            .find(
-                "notifications",
-                doc! {"userId":&account.account_id,"isUnread":true},
-            )
-            .await?
+            .db
+            .collection::<Document>("notifications")
+            .find_one(doc! {"userId":&account.account_id,"isUnread":true})
+            .projection(doc! {"_id":1})
+            .session(&mut session)
+            .await
+            .map_err(storage_error("notifications.unread"))?
             .is_some();
         let (grains, grains_limited) = self.grains(&account.account_id, grain_page, query).await?;
         // Hash the account's material app projection, never a global DB revision.
@@ -153,13 +158,42 @@ impl Repository {
         Ok(result)
     }
 
+    async fn notification_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
+        self.db
+            .client()
+            .start_session()
+            .snapshot(true)
+            .await
+            .map_err(storage_error("notifications.snapshot"))
+    }
+
+    async fn notification_documents(
+        &self,
+        collection: &str,
+        pipeline: Vec<Document>,
+        session: &mut mongodb::ClientSession,
+    ) -> Result<Vec<Document>, Error> {
+        self.db
+            .collection::<Document>(collection)
+            .aggregate(pipeline)
+            .session(&mut *session)
+            .await
+            .map_err(storage_error("notifications.page"))?
+            .stream(session)
+            .try_collect()
+            .await
+            .map_err(storage_error("notifications.page"))
+    }
+
     async fn notification_page(
         &self,
         account_id: &str,
         notification_page: u32,
+        session: &mut mongodb::ClientSession,
     ) -> Result<(Vec<Entry>, u32), Error> {
+        let notes = self.db.collection::<Document>("notifications");
         let rows = self
-            .aggregate(
+            .notification_documents(
                 "notifications",
                 vec![
                     doc! {"$match":{"userId":account_id}},
@@ -167,6 +201,7 @@ impl Repository {
                     doc! {"$skip":i64::from(notification_page)*100},
                     doc! {"$limit":100},
                 ],
+                session,
             )
             .await?;
         let senders: Vec<_> = rows
@@ -182,12 +217,13 @@ impl Repository {
         let users = if senders.is_empty() {
             Vec::new()
         } else {
-            self.aggregate(
+            self.notification_documents(
                 "users",
                 vec![
                     doc! {"$match":{"_id":{"$in":senders}}},
                     doc! {"$project":{"profile.name":1,"profile.picture":1,"profile.identicon":1}},
                 ],
+                session,
             )
             .await?
         };
@@ -198,12 +234,13 @@ impl Repository {
         let owned = if grains.is_empty() {
             Vec::new()
         } else {
-            self.aggregate(
+            self.notification_documents(
                 "grains",
                 vec![
                     doc! {"$match":{"_id":{"$in":&grains},"userId":account_id}},
                     doc! {"$project":{"title":1}},
                 ],
+                session,
             )
             .await?
         };
@@ -220,11 +257,11 @@ impl Repository {
         let shared = if shared_ids.is_empty() {
             Vec::new()
         } else {
-            self.aggregate("apiTokens",vec![
+            self.notification_documents("apiTokens",vec![
             doc! {"$match":{"grainId":{"$in":shared_ids},"owner.user.accountId":account_id,"owner.user.denormalizedGrainMetadata":{"$exists":true},"revoked":{"$ne":true}}},
             doc! {"$sort":{"created":1,"_id":1}},
             doc! {"$group":{"_id":"$grainId","owner":{"$first":"$owner.user"}}},
-        ]).await?
+        ], session).await?
         };
         for token in shared {
             if let Ok(owner) = token.get_document("owner") {
@@ -238,10 +275,9 @@ impl Repository {
             .map(|row| self.notification(row, &users, &titles))
             .collect::<Result<Vec<_>, _>>()?;
         let notification_filter = doc! {"userId":account_id};
-        let total = self
-            .db
-            .collection::<Document>("notifications")
+        let total = notes
             .count_documents(notification_filter)
+            .session(session)
             .await
             .map_err(storage_error("snapshot.snapshot"))?;
         Ok((entries, total.try_into().unwrap_or(u32::MAX)))
