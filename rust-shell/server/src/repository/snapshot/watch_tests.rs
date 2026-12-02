@@ -289,3 +289,55 @@ async fn verify_notification_callbacks(session: crate::session::Session, db: &mo
         NoticeUpdate::Failure(FailureCode::SignInRequired)
     );
 }
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn notification_rows_and_count_survive_deletion_at_the_same_snapshot() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    let notes = repo.db.collection::<Document>("notifications");
+    let grains = repo.db.collection::<Document>("grains");
+    grains
+        .insert_one(doc! {"_id":"g","userId":"alice","title":"original"})
+        .await
+        .unwrap();
+    notes
+        .insert_one(doc! {"_id":"old","userId":"alice","grainId":"g","isUnread":true})
+        .await
+        .unwrap();
+    let mut session = repo.notification_snapshot().await.unwrap();
+    notes
+        .find_one(doc! {"_id":"old"})
+        .session(&mut session)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = repo.db.client().start_session().await.unwrap();
+    tx.start_transaction().await.unwrap();
+    notes
+        .delete_one(doc! {"_id":"old"})
+        .session(&mut tx)
+        .await
+        .unwrap();
+    grains
+        .update_one(doc! {"_id":"g"}, doc! {"$set":{"title":"changed"}})
+        .session(&mut tx)
+        .await
+        .unwrap();
+    tx.commit_transaction().await.unwrap();
+    let (rows, total) = repo
+        .notification_page("alice", 0, &mut session)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "old");
+    assert_eq!(rows[0].title, "original");
+    assert!(rows[0].unread);
+    let mut fresh = repo.notification_snapshot().await.unwrap();
+    assert_eq!(
+        repo.notification_page("alice", 0, &mut fresh)
+            .await
+            .unwrap(),
+        (vec![], 0)
+    );
+}
