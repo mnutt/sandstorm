@@ -1,16 +1,32 @@
-import {mount} from 'svelte';
+import {flushSync, mount, tick} from 'svelte';
 import {fromStore, writable} from 'svelte/store';
 import Admin from '../src/Admin.svelte';
 
 const snapshots = writable({isAdmin:true, ready:true});
 const state = fromStore(snapshots);
-window.replaceSnapshot = () => snapshots.update(previous => ({...previous}));
+window.replaceSnapshot = async () => {
+  flushSync(() => snapshots.update(previous => ({...previous})));
+  // Wait for any editor import started by this update and its Svelte render.
+  await import('../src/admin/Configuration.svelte');
+  await tick();
+};
 window.demote = () => snapshots.set({isAdmin:false, ready:true});
 const configuration = Object.fromEntries(['appSources','maintenance','networking','personalization',
   'organization','hostingManagement','providers'].map(key => [key,{}]));
+configuration.maintenance.adminAlertTime = '';
 configuration.networking.ipBlacklist = '127.0.0.0/8';
 const service = {
   client:{close() {}},
+  saveNetworking:fill => {
+    const settings = {};
+    fill({_initSettings:() => settings});
+    return {promise:() => new Promise(resolve => {
+      window.finishSave = () => {
+        configuration.networking = settings;
+        resolve({result:{_isValue:true,value:{}}});
+      };
+    })};
+  },
   read:() => ({promise:async () => ({result:{_isValue:true,value:configuration}})}),
 };
 mount(Admin,{target:document.body,props:{
