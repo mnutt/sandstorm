@@ -3809,6 +3809,8 @@ async fn exercise_grain_size(repo: &Repository) {
         .unwrap()
         .is_some());
 
+    // A reconciled local account has established a per-grain baseline.
+    users.update_one(doc! {"_id":owner},doc! {"$set":{"rustShellWholeStorage":false,"rustShellStorageEpoch":*super::grain_storage::STORAGE_EPOCH},"$unset":{"rustShellStoragePending":""}}).await.unwrap();
     // A historical double baseline and concurrent absolute measurements must telescope.
     grains
         .update_one(doc! {"_id":grain}, doc! {"$set":{"size":20.0}})
@@ -3855,7 +3857,7 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
     let grains = repo.db.collection::<Document>("grains");
     let tokens = repo.db.collection::<Document>("apiTokens");
     let now = DateTime::now();
-    repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"storageUsage":100,"experiments":{"test":"group"},"loginCredentials":[{"id":"delete-credential"}]}}).await.unwrap();
+    repo.db.collection::<Document>("users").update_one(doc! {"_id":"alice"},doc! {"$set":{"storageUsage":100,"rustShellWholeStorage":false,"rustShellStorageEpoch":*super::grain_storage::STORAGE_EPOCH,"experiments":{"test":"group"},"loginCredentials":[{"id":"delete-credential"}]}}).await.unwrap();
     grains.insert_many([
         doc! {"_id":"delete-owned","userId":"alice","appId":"delete-app","size":40,"lastUsed":now},
         doc! {"_id":"delete-shared","userId":"bob","title":"Owner data","trashed":now},

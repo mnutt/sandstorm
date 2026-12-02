@@ -190,6 +190,19 @@ impl Connection {
             result = &mut self.rpc => Err(Error::Uncertain {operation, source:result.err()}),
         }
     }
+    pub async fn grain_storage_usage(mut self, owner: &str, grain: &str) -> Result<u64, Error> {
+        let mut request = self.client.get_grain_storage_usage_request();
+        request.get().set_owner_id(owner);
+        request.get().set_grain_id(grain);
+        let response = self
+            .run("measure grain storage", request.send().promise)
+            .await?;
+        Ok(response
+            .get()
+            .map_err(rpc_error("measure grain storage"))?
+            .get_size())
+    }
+
     pub async fn user_storage_usage(mut self, owner: &str) -> Result<Option<u64>, Error> {
         let mut request = self.client.get_user_storage_usage_request();
         request.get().set_user_id(owner);

@@ -88,6 +88,7 @@ async fn delete_backup(
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Job {
     Upgrade(String, u32),
+    Storage(String),
     GrainCreation(String),
     Grain(String),
     Backup(String),
@@ -99,6 +100,7 @@ struct Jobs {
     tasks: JoinSet<Result<(), Error>>,
     ids: HashMap<Id, Job>,
     keys: HashSet<Job>,
+    rescan_storage: bool,
 }
 impl Jobs {
     fn start(
@@ -134,6 +136,7 @@ impl Jobs {
         };
         if let Some(key) = self.ids.remove(&id) {
             self.keys.remove(&key);
+            self.rescan_storage = matches!(key, Job::Storage(_)) && !failed;
         }
         failed
     }
@@ -156,6 +159,20 @@ pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) 
             }
             Err(error) => {
                 eprintln!("Rust shell upgrade shutdown scan: {error}");
+                retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+        match repo.pending_storage_recounts().await {
+            Ok(owners) => {
+                for owner in owners {
+                    let (repo, backend) = (repo.clone(), backend.clone());
+                    jobs.start(Job::Storage(owner.clone()), async move {
+                        crate::storage_usage::recount(&repo, &backend, &owner).await
+                    });
+                }
+            }
+            Err(error) => {
+                eprintln!("Rust shell storage recount scan: {error}");
                 retry = Some(Instant::now() + Duration::from_secs(5));
             }
         }
@@ -269,6 +286,7 @@ pub async fn run(repo: Arc<Repository>, backend: Backend, files: Arc<FileJobs>) 
                 result=changes.changed()=>{if result.is_err(){return;}break;},
                 failed=jobs.complete(), if !jobs.tasks.is_empty()=>{
                     if failed {retry.get_or_insert_with(||Instant::now()+Duration::from_secs(5));}
+                    if std::mem::take(&mut jobs.rescan_storage) { break; }
                 }
             }
         }

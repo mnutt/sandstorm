@@ -144,7 +144,7 @@ impl Repository {
         let user = self.db
             .collection::<Document>("users")
             .find_one(doc!{"_id":owner})
-            .projection(doc!{"isAdmin":1,"expires":1,"plan":1,"planBonus":1,"experiments":1,"storageUsage":1,"cachedStorageQuota":1,"referredAccountIds":1})
+            .projection(doc!{"isAdmin":1,"expires":1,"plan":1,"planBonus":1,"experiments":1,"storageUsage":1,"rustShellStoragePending":1,"rustShellStorageEpoch":1,"rustShellWholeStorage":1,"cachedStorageQuota":1,"referredAccountIds":1})
             .session(&mut *tx)
             .await
             .map_err(storage_error("grain_policy.owner_quota"))?
@@ -217,7 +217,24 @@ impl Repository {
                 return Err(exceeded());
             }
         }
-        let used = number_or_zero(user.get("storageUsage"))?;
+        let mut used = number_or_zero(user.get("storageUsage"))?;
+        let current = user.get_object_id("rustShellStorageEpoch").ok()
+            == Some(*super::grain_storage::STORAGE_EPOCH);
+        let pending = user.get_bool("rustShellStoragePending").unwrap_or(false);
+        if !current && !pending {
+            self.queue_storage_check(owner).await?;
+        }
+        if (!current || pending) && !user.get_bool("rustShellWholeStorage").unwrap_or(false) {
+            let (total, missing) = self.local_storage_total(tx, owner).await?;
+            let known = number(Some(&total))?;
+            // Without a known source a legacy whole total may include more than
+            // the local projection. Keep that evidence until the backend replies.
+            used = if missing || !user.contains_key("rustShellWholeStorage") {
+                used.max(known)
+            } else {
+                known
+            };
+        }
         if used != 0.0 && used >= quota.storage * if resuming { 1.2 } else { 1.0 } {
             return Err(exceeded());
         }

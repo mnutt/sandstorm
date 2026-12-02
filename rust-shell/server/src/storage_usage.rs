@@ -30,6 +30,16 @@ impl StorageUsage {
         }
         let service = self.clone();
         tokio::task::spawn_local(async move {
+            let refresh = match service.repository.begin_storage_refresh(&owner).await {
+                Ok(Some(refresh)) => refresh,
+                result => {
+                    if let Err(error) = result {
+                        eprintln!("Rust shell storage usage snapshot failed: {error}");
+                    }
+                    service.pending.borrow_mut().remove(&owner);
+                    return;
+                }
+            };
             let usage = async {
                 service
                     .backend
@@ -41,7 +51,10 @@ impl StorageUsage {
             .await;
             match usage {
                 Ok(Some(bytes)) => {
-                    if let Err(error) = service.repository.record_storage_usage(&owner, bytes).await
+                    if let Err(error) = service
+                        .repository
+                        .finish_storage_refresh(refresh, Some(bytes))
+                        .await
                     {
                         eprintln!("Rust shell storage usage update failed: {error}");
                     }
@@ -52,4 +65,33 @@ impl StorageUsage {
             service.pending.borrow_mut().remove(&owner);
         });
     }
+}
+
+/// Complete one durable owner recount. Read at most eight historical grain
+/// directories per pass, and never hold a database transaction across disk I/O.
+pub(crate) async fn recount(
+    repo: &Repository,
+    backend: &Backend,
+    owner: &str,
+) -> Result<(), crate::cleanup::Error> {
+    use crate::cleanup::Error;
+    let refresh = repo
+        .begin_storage_refresh(owner)
+        .await?
+        .ok_or(Error::Busy)?;
+    let whole = backend.connect().await?.user_storage_usage(owner).await?;
+    if whole.is_none() {
+        for grain in repo.unmeasured_grains(owner).await? {
+            let bytes = backend
+                .connect()
+                .await?
+                .grain_storage_usage(owner, &grain)
+                .await?;
+            repo.backfill_grain_size(owner, &grain, bytes).await?;
+        }
+    }
+    if !repo.finish_storage_refresh(refresh, whole).await? {
+        return Err(Error::Busy);
+    }
+    Ok(())
 }

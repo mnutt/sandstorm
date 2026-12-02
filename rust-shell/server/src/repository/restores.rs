@@ -94,6 +94,7 @@ impl Repository {
                 return Err(Error::BackupUnavailable);
             }
 
+            self.request_storage_recount(tx, &account.account_id).await?;
             Ok(RestorePlan {
                 id: id.into(),
                 owner_id: account.account_id.clone(),
@@ -151,7 +152,7 @@ impl Repository {
             self.db.collection::<Document>("grains").insert_one(doc! {
                 "_id": &plan.grain_id, "userId": &account.account_id, "appId": &info.app_id,
                 "packageId": package, "appVersion": i64::from(version), "title": &info.title,
-                "identityId": identity, "private": true, "size": 0, "lastUsed": DateTime::now(), "oldUsers": users,
+                "identityId": identity, "private": true, "lastUsed": DateTime::now(), "oldUsers": users,
             }).session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
             Ok(())
         }.await;
