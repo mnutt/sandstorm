@@ -19,21 +19,21 @@ const WebSession = Capnp.importSystem("sandstorm/web-session.capnp").WebSession;
 
 class HeaderWhitelist {
   constructor(list) {
-    this._headers = {};
+    this._headers = new Set();
     this._prefixes = [];
 
     list.forEach(pattern => {
       if (pattern.endsWith("*")) {
         this._prefixes.push(pattern.slice(0, -1));
       } else {
-        this._headers[pattern] = true;
+        this._headers.add(pattern);
       }
     });
   }
 
   matches(header) {
     header = header.toLowerCase();
-    if (this._headers[header]) return true;
+    if (this._headers.has(header)) return true;
 
     for (const i in this._prefixes) {
       if (header.startsWith(this._prefixes[i])) {
