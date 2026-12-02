@@ -92,6 +92,20 @@ pub fn session(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     })
 }
 
+pub(crate) async fn expire_resume_tokens(repo: std::sync::Arc<crate::repository::Repository>) {
+    use std::time::Duration;
+    loop {
+        let delay = match repo.expire_resume_tokens().await {
+            Ok(()) => Duration::from_secs(24 * 60 * 60),
+            Err(error) => {
+                eprintln!("Could not expire account resume tokens: {error}");
+                Duration::from_secs(60)
+            }
+        };
+        tokio::time::sleep(delay).await;
+    }
+}
+
 pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if state.auth.is_fixture() {
         return Json(json!({ "fixture": true, "account": null })).into_response();

@@ -5,7 +5,6 @@ use mongodb::{
     options::IndexOptions,
     IndexModel,
 };
-use std::time::Duration;
 
 #[cfg(test)]
 mod list_indexes_tests;
@@ -106,13 +105,6 @@ impl Repository {
                 vec![sparse("userId", false), sparse("downloading", false)],
             ),
             ("outgoingTransfers", vec![sparse("userId", false)]),
-            (
-                "rustShellLinkedSessions",
-                vec![IndexModel::builder()
-                    .keys(doc! {"expiresAt":1})
-                    .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
-                    .build()],
-            ),
         ] {
             self.db
                 .collection::<Document>(collection)

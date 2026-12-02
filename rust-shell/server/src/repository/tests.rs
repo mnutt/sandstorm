@@ -6884,13 +6884,32 @@ async fn exercise_email_login(repo: &Repository) {
         .await
         .unwrap();
     let login = repo.login_with_email(email, " first ", None).await.unwrap();
-    assert!(repo
-        .db
-        .collection::<Document>("rustShellLinkedSessions")
-        .find_one(doc! {"_id":"expired-email-login-test"})
+    let links = repo.db.collection::<Document>("rustShellLinkedSessions");
+    let issued_link = links
+        .find_one(doc! {"_id":hash(&login.token)})
         .await
         .unwrap()
-        .is_none());
+        .unwrap();
+    assert_eq!(
+        issued_link
+            .get_datetime("expiresAt")
+            .unwrap()
+            .timestamp_millis(),
+        issued_link.get_i64("expires").unwrap()
+    );
+    // Expiry remains authoritative before asynchronous removal. Sign-in does no global sweep.
+    assert!(repo
+        .authorize_key("expired-email-login-test")
+        .await
+        .is_err());
+    assert_eq!(
+        links
+            .delete_one(doc! {"_id":"expired-email-login-test"})
+            .await
+            .unwrap()
+            .deleted_count,
+        1
+    );
     assert!(!login.refresh_quota);
     let account = repo.authorize(&login.token).await.unwrap();
     assert_eq!(account.name, "new_login");
@@ -7153,8 +7172,7 @@ async fn exercise_dev_login(repo: &Repository) {
         repo.login_with_dev_account("Alice", true, None),
         repo.login_with_dev_account("Alice", true, None)
     );
-    assert!(a.is_ok() || b.is_ok());
-    for result in [a, b].into_iter().flatten() {
+    for result in [a.unwrap(), b.unwrap()] {
         assert_eq!(
             repo.authorize(&result.token).await.unwrap().account_id,
             alice.account_id

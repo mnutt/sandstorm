@@ -329,6 +329,16 @@ impl Repository {
                 .await?;
         }
         repo.ensure_indexes().await?;
+        // Earlier native issuers stored only milliseconds. The existing TTL
+        // index covers missing expiresAt keys, including on subsequent starts.
+        repo.db
+            .collection::<Document>("rustShellLinkedSessions")
+            .update_many(
+                doc! {"expiresAt":null,"expires":{"$type":"long"}},
+                vec![doc! {"$set":{"expiresAt":{"$toDate":"$expires"}}}],
+            )
+            .await
+            .map_err(storage_error("sessions.backfill_expiry"))?;
         let observer = Arc::downgrade(&repo);
         let mut lifetime = repo.observation_owner.subscribe();
         let db = repo.db.clone();
@@ -351,6 +361,7 @@ impl Repository {
             ),
             ("rustShellSamlAttempts", "expires", Duration::ZERO),
             ("rustShellLoginGrants", "expires", Duration::ZERO),
+            ("rustShellLinkedSessions", "expiresAt", Duration::ZERO),
             ("rustShellStandaloneLogins", "expires", Duration::ZERO),
             ("sessions", "rustNativeExpiresAt", Duration::ZERO),
         ] {

@@ -14,6 +14,7 @@ use mongodb::{
     ClientSession,
 };
 
+#[derive(Clone, Copy)]
 enum LoginProof<'a> {
     Saml(&'a super::saml::SamlIdentity),
     Ldap(&'a super::ldap::Identity),
@@ -103,31 +104,27 @@ impl Repository {
         // Match Meteor's base64 SHA-256 resume-token representation. The secret
         // itself is never published: this login belongs only to the Rust shell.
         let login_hash = super::token_hash(&secret()?);
-        let mut tx = self
-            .db
-            .client()
-            .start_session()
-            .await
-            .map_err(storage_error("login.begin"))?;
-        tx.start_transaction()
-            .await
-            .map_err(storage_error("login.begin"))?;
-        let outcome = self
-            .login_in_transaction(&mut tx, proof, previous, &token, &login_hash)
-            .await;
-        match outcome {
-            Ok(refresh_quota) => {
-                commit_once_more_if_unknown(&mut tx).await?;
-                Ok(LoginSession {
-                    token,
-                    refresh_quota,
-                })
-            }
-            Err(error) => {
-                let _ = tx.abort_transaction().await;
-                Err(error)
-            }
-        }
+        let refresh_quota = super::writes::retry_aborted(|| async {
+            let mut tx = self
+                .db
+                .client()
+                .start_session()
+                .await
+                .map_err(storage_error("login.begin"))?;
+            tx.start_transaction()
+                .await
+                .map_err(storage_error("login.begin"))?;
+            let refresh_quota = self
+                .login_in_transaction(&mut tx, proof, previous, &token, &login_hash)
+                .await?;
+            commit_once_more_if_unknown(&mut tx).await?;
+            Ok(refresh_quota)
+        })
+        .await?;
+        Ok(LoginSession {
+            token,
+            refresh_quota,
+        })
     }
 
     async fn login_in_transaction(
@@ -310,17 +307,13 @@ impl Repository {
         let id = string(&account, "_id");
         users.update_one(doc!{"_id":&id},doc!{"$push":{"services.resume.loginTokens":{"hashedToken":login_hash,"when":now}},"$inc":{"rustShellWriteRevision":1}}).session(&mut *tx).await.map_err(storage_error("login.resume"))?;
         let sessions = self.db.collection::<Document>("rustShellLinkedSessions");
-        sessions
-            .delete_many(doc! {"expires":{"$lte":now.timestamp_millis()}})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("login.expired_sessions"))?;
         if let Some(previous) = previous {
             self.revoke_linked_session_by_key(tx, &hash(previous))
                 .await?;
         }
         linked_session.extend(
-            doc! {"_id":hash(token),"accountId":id,"loginHash":login_hash,"expires":expires},
+            doc! {"_id":hash(token),"accountId":id,"loginHash":login_hash,"nativeResume":true,
+            "expires":expires,"expiresAt":DateTime::from_millis(expires)},
         );
         sessions
             .insert_one(linked_session)
