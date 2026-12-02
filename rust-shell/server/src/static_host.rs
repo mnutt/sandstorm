@@ -79,7 +79,7 @@ async fn serve(repo: &Repository, request: &axum::http::request::Parts) -> Respo
         .get(header::IF_NONE_MATCH)
         .is_some_and(|tag| matches!(tag.as_bytes(), b"permanent" | b"\"permanent\""));
     let path = request.uri.path().strip_prefix('/').unwrap_or_default();
-    let (mime, encoding, bytes) = if let Some(hash) = path.strip_prefix("identicon/") {
+    let (mime, encoding, length, body) = if let Some(hash) = path.strip_prefix("identicon/") {
         if hash.contains('/') || hash.is_empty() {
             return StatusCode::NOT_FOUND.into_response();
         }
@@ -93,10 +93,12 @@ async fn serve(repo: &Repository, request: &axum::http::request::Parts) -> Respo
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|s| *s != 0)
             .unwrap_or(64);
+        let bytes = public_identicon(hash, size).into_bytes();
         (
             HeaderValue::from_static("image/svg+xml"),
             None,
-            public_identicon(hash, size).into_bytes(),
+            bytes.len(),
+            Body::from(bytes),
         )
     } else if !path.is_empty() && !path.contains('/') {
         if conditional {
@@ -106,7 +108,7 @@ async fn serve(repo: &Repository, request: &axum::http::request::Parts) -> Respo
                 Err(e) => crate::auth::error(e.into()),
             };
         }
-        let asset = match repo.public_asset(path).await {
+        let asset = match repo.public_asset(path, request.method == Method::GET).await {
             Ok(Some(asset)) => asset,
             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
             Err(e) => return crate::auth::error(e.into()),
@@ -119,15 +121,21 @@ async fn serve(repo: &Repository, request: &axum::http::request::Parts) -> Respo
             Some("gzip") => Some(HeaderValue::from_static("gzip")),
             Some(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
-        (mime, encoding, asset.content.bytes)
+        (
+            mime,
+            encoding,
+            asset.length,
+            asset
+                .content
+                .map_or_else(Body::empty, |content| Body::from(content.bytes)),
+        )
     } else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let length = bytes.len();
     let mut response = Response::new(if request.method == Method::HEAD {
         Body::empty()
     } else {
-        Body::from(bytes)
+        body
     });
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, length.into());
