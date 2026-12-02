@@ -33,6 +33,7 @@
   let handle = $state('');
   let pronoun = $state('neutral');
   let dirty = $state(false);
+  let draftVersion = $state('');
   let acceptedPolicy = $state<string>();
   const policy = $derived(JSON.stringify([model.accountKey,$presentation.termsUrl,$presentation.privacyUrl]));
   const profile = $derived(model.profile);
@@ -45,17 +46,18 @@
     if (!profile.value) {
       name = ''; handle = ''; pronoun = 'neutral'; dirty = false;
     } else if (!dirty) {
+      draftVersion = profile.value.version;
       name = profile.value.name;
       handle = profile.value.handle;
       pronoun = profile.value.pronoun;
     }
   });
-  const canSave = $derived($presentation.status !== 'loading' && !profile.saving && !!name.trim() &&
+  const canSave = $derived($presentation.status !== 'loading' && !profile.stale && !profile.saving && !!name.trim() &&
     ($presentation.needsPolicyAgreement ? acceptedPolicy === policy : dirty));
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!canSave) return;
-    await service.saveProfile({ name, handle, pronoun });
+    await service.saveProfile({ name, handle, pronoun, version: draftVersion });
     // Failed saves keep the draft visible; no automatic retries.
     if (!profile.error) {
       dirty = false;

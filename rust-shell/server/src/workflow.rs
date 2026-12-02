@@ -341,6 +341,7 @@ impl api::account::Server for Account {
         let value = self
             .0
             .update_profile(crate::read_model::ProfileEdit {
+                expected_version: profile.get_expected_version()?.to_str()?.into(),
                 name: profile.get_name()?.to_str()?.into(),
                 handle: profile.get_handle()?.to_str()?.into(),
                 pronoun: crate::profile::pronoun_name(profile.get_pronoun()?).into(),

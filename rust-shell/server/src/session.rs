@@ -563,7 +563,7 @@ impl Session {
     pub async fn update_profile(&self, edit: ProfileEdit) -> Result<Profile, Error> {
         match &self.repository {
             Some(repo) => Ok(repo.update_profile(&self.token, edit).await?),
-            None => self.read("updateProfile", json!({"profile":edit})).await,
+            None => self.read("updateProfile", json!({"profile":edit,"expectedVersion":edit.expected_version})).await,
         }
     }
     pub async fn picture_upload(&self) -> Result<String, Error> {

@@ -2401,12 +2401,13 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
 async fn exercise_profiles(repo: &Repository, session: &crate::session::Session) {
     use crate::read_model::ProfileEdit;
     use base64::{engine::general_purpose::STANDARD, Engine};
+    let before = session.profile().await.unwrap();
     let edit = || ProfileEdit {
+        expected_version: before.version.clone(),
         name: "Native Alice".into(),
         handle: "native_alice".into(),
         pronoun: "robot".into(),
     };
-    let before = session.profile().await.unwrap();
     for invalid in [
         ProfileEdit {
             name: " ".into(),
@@ -2436,6 +2437,7 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
         .unwrap();
     let updated = session.update_profile(edit()).await.unwrap();
     assert_eq!(updated.name, "Native Alice");
+    assert!(matches!(repo.update_profile(&session.token, edit()).await, Err(Error::Invalid(_))));
     assert_ne!(updated.version, before.version);
     assert_eq!(
         session
