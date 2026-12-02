@@ -6,15 +6,22 @@
 namespace sandstorm {
 namespace {
 
-class PictureService final: public kj::HttpService {
+class UploadService final: public kj::HttpService {
 public:
-  explicit PictureService(const kj::HttpHeaderTable& table): table(table) {}
+  explicit UploadService(const kj::HttpHeaderTable& table): table(table) {}
   kj::Promise<void> request(kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
                             kj::AsyncInputStream& body, Response& response) override {
     if (url == "/unused" || url.startsWith("/profile-picture?")) {
       ++rejected;
       response.send(404, "Not Found", kj::HttpHeaders(table), uint64_t(0));
       return kj::READY_NOW;
+    }
+    if (url == "/upload-backup/fixture" || url == "/upload-package?fixture=1") {
+      ++rejected;
+      kj::HttpHeaders headers(table);
+      headers.set(kj::HttpHeaderId::CONNECTION, "close");
+      auto out = response.send(413, "Content Too Large", headers, 5);
+      return out->write("limit", 5).attach(kj::mv(out));
     }
     return body.readAllText(16).then([this, &response](kj::String bytes) {
       KJ_EXPECT(bytes == "abcd");
@@ -45,15 +52,15 @@ private:
   kj::HttpServer& server;
 };
 
-KJ_TEST("native picture rejection completes with a pending body and safely serves the next upload") {
+KJ_TEST("native upload rejection completes with a pending body and safely serves the next upload") {
   auto io = kj::setupAsyncIo();
   auto& wait = io.waitScope;
   kj::TimerImpl timer(kj::origin<kj::TimePoint>());
   kj::HttpHeaderTable::Builder builder;
   auto realIp = builder.add("X-Real-Ip");
   auto table = builder.build();
-  PictureService pictures(*table);
-  kj::HttpServer upstream(timer, *table, pictures);
+  UploadService uploads(*table);
+  kj::HttpServer upstream(timer, *table, uploads);
   LocalAddress address(upstream);
   auto client = kj::newHttpClient(timer, *table, address);
   auto adapter = util::http::newNativeShellHttpService(*client,
@@ -62,24 +69,41 @@ KJ_TEST("native picture rejection completes with a pending body and safely serve
   RealIpService listener(*adapter, realIp, *peer.ends[0], *table, "https");
   kj::HttpServer gateway(timer, *table, listener);
 
-  for (auto host: {"STATIC.localhost:443"_kj, "shell.localhost:7443"_kj}) {
+  struct Rejection {
+    kj::StringPtr host;
+    kj::StringPtr path;
+    kj::StringPtr nextPath;
+    uint status;
+  };
+  const Rejection cases[] = {
+    {"STATIC.localhost:443", "/unused", "/accepted", 404},
+    {"shell.localhost:7443", "/profile-picture?account=local", "/profile-picture", 404},
+    {"shell.localhost:7443", "/upload-backup/fixture", "/upload-backup/accepted", 413},
+    {"shell.localhost:7443", "/upload-package?fixture=1", "/upload-package", 413},
+  };
+  for (const auto& test: cases) {
     auto pipe = kj::newTwoWayPipe();
     auto listening = gateway.listenHttp(kj::mv(pipe.ends[0])).eagerlyEvaluate(nullptr);
     auto browser = kj::newHttpClient(*table, *pipe.ends[1]);
     kj::HttpHeaders headers(*table);
-    headers.set(kj::HttpHeaderId::HOST, host);
-    auto path = host == "STATIC.localhost:443" ? "/unused"_kj : "/profile-picture?account=local"_kj;
-    auto upload = browser->request(kj::HttpMethod::POST, path, headers, 4);
-    // Delay all four bytes of a small, ordinary picture upload.
-    KJ_ASSERT(upload.response.poll(wait), "gateway waited for the remainder of the picture");
-    KJ_EXPECT(upload.response.wait(wait).statusCode == 404);
+    headers.set(kj::HttpHeaderId::HOST, test.host);
+    auto upload = browser->request(kj::HttpMethod::POST, test.path, headers, 4);
+    // Delay all four bytes of a small upload.
+    KJ_ASSERT(upload.response.poll(wait), "gateway waited for the remainder of the upload");
+    {
+      auto reply = upload.response.wait(wait);
+      KJ_EXPECT(reply.statusCode == test.status);
+      auto body = reply.body->readAllText();
+      KJ_ASSERT(body.poll(wait), "gateway delayed the rejection body");
+      KJ_EXPECT(body.wait(wait) == (test.status == 413 ? "limit"_kj : ""_kj));
+    }
     auto connectionsAtRejection = address.connections.size();
 
     // The downstream server drains the remaining four bytes. Its client can reuse
     // this same HTTP connection, but the truncated upstream stream must be retired.
     upload.body->write("abcd", 4).wait(wait);
     upload.body = nullptr;
-    auto next = browser->request(kj::HttpMethod::POST, "/profile-picture", headers, 4);
+    auto next = browser->request(kj::HttpMethod::POST, test.nextPath, headers, 4);
     next.body->write("abcd", 4).wait(wait);
     next.body = nullptr;
     KJ_EXPECT(next.response.wait(wait).statusCode == 204);
@@ -87,16 +111,22 @@ KJ_TEST("native picture rejection completes with a pending body and safely serve
 
     // A browser can instead stop a chunked upload after the final response.
     // KJ should then close this connection after its normal drain grace.
-    auto stopped = browser->request(kj::HttpMethod::POST, path, headers);
+    auto stopped = browser->request(kj::HttpMethod::POST, test.path, headers);
     stopped.body->write("a", 1).wait(wait);
     KJ_ASSERT(stopped.response.poll(wait));
-    KJ_EXPECT(stopped.response.wait(wait).statusCode == 404);
+    {
+      auto reply = stopped.response.wait(wait);
+      KJ_EXPECT(reply.statusCode == test.status);
+      auto body = reply.body->readAllText();
+      KJ_ASSERT(body.poll(wait));
+      KJ_EXPECT(body.wait(wait) == (test.status == 413 ? "limit"_kj : ""_kj));
+    }
     KJ_ASSERT(!listening.poll(wait));
     timer.advanceTo(timer.now() + 2 * kj::SECONDS);
     KJ_ASSERT(listening.poll(wait), "gateway did not finish its canceled-upload grace period");
     listening.wait(wait);
   }
-  KJ_EXPECT(pictures.rejected == 4 && pictures.accepted == 2);
+  KJ_EXPECT(uploads.rejected == 8 && uploads.accepted == 4);
 }
 
 }  // namespace
