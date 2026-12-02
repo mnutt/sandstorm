@@ -1482,7 +1482,8 @@ if (Meteor.isServer) {
 
   SandstormDb.prototype.removeApiTokens = async function (query, saveOldUsers) {
     const { client, db } = MongoInternals.defaultRemoteCollectionDriver().mongo;
-    await removeApiTokens(client, db, query, saveOldUsers);
+    // Keep the same ID shorthand and missing-selector protection as removeAsync.
+    await removeApiTokens(client, db, Mongo.Collection._rewriteSelector(query), saveOldUsers);
   };
 }
 
