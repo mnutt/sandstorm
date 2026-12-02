@@ -58,6 +58,7 @@ add_library(sandstorm_core STATIC
   appid-replacements.c++
   backend.c++
   backup.c++
+  bridge-powerbox.c++
   bridge-proxy.c++
   cgroup2.c++
   config.c++
