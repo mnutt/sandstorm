@@ -89,6 +89,11 @@ async function runWorkflow(name) {
   let reportingAllowed = true;
   let shareCreations = 0;
   let providerComplete = false;
+  let releaseProviderPoll;
+  let holdProviderPoll = false;
+  let failProviderReceipt = false;
+  let providerAcks = 0;
+  let pollsInFlight = 0;
   const nativeProviders = new Set();
   const installId = 'a'.repeat(32);
   const installPermissions = {canInstall:true,canUpload:true,installReason:'',uploadReason:''};
@@ -187,7 +192,27 @@ async function runWorkflow(name) {
           assert.equal(input.key,'provider'); providerComplete = false; nativeProviders.add(request);
           return {status:'provider',title:'Test provider',origin:grainOrigin,url:grainOrigin+'/powerbox-provider'};
         },
-        poll: async () => providerComplete ? {status:'complete',token:'native-provider-token',descriptor:'provider-descriptor'} : {status:'waiting'},
+        poll: async () => {
+          assert.equal(++pollsInFlight,1);
+          try {
+            if (holdProviderPoll) {
+              holdProviderPoll = false;
+              await new Promise(resolve => { releaseProviderPoll = resolve; });
+              throw Object.assign(new Error('Fixture lost the provider wait.'),{status:503});
+            }
+            return providerComplete ? {status:'complete',token:'native-provider-token',descriptor:'provider-descriptor'} : {status:'waiting'};
+          } finally { --pollsInFlight; }
+        },
+        acknowledge: async (request,input) => {
+          assert.ok(nativeProviders.has(request));
+          assert.equal(input.token,'native-provider-token');
+          ++providerAcks;
+          if (failProviderReceipt) {
+            failProviderReceipt = false;
+            throw Object.assign(new Error('Fixture lost the receipt reply.'),{status:503});
+          }
+          return {};
+        },
         close: async request => { nativeProviders.delete(request); },
       },
       open: async (id, grainId) => {
@@ -1328,9 +1353,12 @@ async function runWorkflow(name) {
       const pagesBefore = context.pages().length;
       if (mode === 'view') await nativeDialog.getByRole('button',{name:'Connect grain',exact:true}).click();
       else {
+        holdProviderPoll = mode === 'provider';
+        failProviderReceipt = mode === 'provider';
         await nativeDialog.getByRole('button',{name:'Choose from app',exact:true}).click();
         await nativeDialog.frameLocator('iframe').getByRole('button',{name:'Select test object'}).waitFor();
         if (mode === 'provider') {
+          await expect.poll(() => typeof releaseProviderPoll).toBe('function');
           const providerFrame = nativeDialog.frameLocator('iframe');
           await providerFrame.locator('body').evaluate(() => {
             window.nestedReplies=[];
@@ -1342,11 +1370,20 @@ async function runWorkflow(name) {
           await childDialog.getByRole('button',{name:'Connect grain',exact:true}).click();
           await expect.poll(() => providerFrame.locator('body').evaluate(() => window.nestedReplies.some(reply=>reply.rpcId==='nested-request' && reply.token==='native-nested-token'))).toBe(true);
         }
-        if (mode === 'cancel-provider') await nativeDialog.getByRole('button',{name:'Cancel request',exact:true}).click();
-        else {
-          await page.screenshot({path:'/tmp/sandstorm-rust-ui-powerbox.png'});
+        if (mode === 'provider') {
+          releaseProviderPoll();
+          const retry = nativeDialog.getByRole('button',{name:'Retry connection result'});
+          await expect(retry).toBeVisible();
           await nativeDialog.frameLocator('iframe').getByRole('button',{name:'Select test object'}).click();
+          await expect.poll(() => providerComplete).toBe(true);
+          await retry.click();
+          await expect.poll(() => providerAcks).toBe(1);
+          await expect(retry).toBeVisible();
+          assert.notEqual(await app.evaluate(() => window.reply?.rpcId),'native-provider');
+          await retry.click();
+          await expect.poll(() => providerAcks).toBe(2);
         }
+        if (mode === 'cancel-provider') await nativeDialog.getByRole('button',{name:'Cancel request',exact:true}).click();
       }
       await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('native-'+mode);
       assert.equal(context.pages().length,pagesBefore);

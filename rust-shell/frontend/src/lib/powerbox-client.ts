@@ -73,6 +73,11 @@ export class PowerboxRequests {
     if (operation==='cancel') {this.cancel(id);return {status:'waiting'};}
     const client=current.client;
     if (!client) throw new Error('Connection request is still opening.');
+    if (operation==='acknowledge') {
+      await this.connection.run(client.acknowledge(p=>{p.token=String(input.token);}).promise(),'Confirm connection result');
+      if (this.requests.get(id)!==current) throw new Error('Connection request closed.');
+      return {status:'waiting'};
+    }
     const request=operation==='poll' ? client.poll() : client.select(p=>{
       const selection=p._initSelection();selection.key=String(input.key || '');
       switch(input.mode) {
