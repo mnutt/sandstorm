@@ -4,6 +4,20 @@ use crate::read_model::{AppAction, Grain, GrainSort, Ownership};
 use mongodb::bson::Bson;
 use std::collections::HashMap;
 
+// Installed action IDs are opaque database IDs. Development keys also identify
+// the exact manifest revision from which the user chose an action.
+pub(super) fn dev_action_key(mount: &Document, index: i64) -> String {
+    let id = string(mount, "_id");
+    let timestamp = millis(mount.get("timestamp")).unwrap_or_default();
+    let revision = millis(mount.get("rustViewRevision")).unwrap_or_default();
+    let incarnation = mount
+        .get_object_id("rustMountId")
+        .ok()
+        .map(|id| id.to_hex())
+        .unwrap_or_default();
+    format!("dev:{id}:{index}:{timestamp}:{revision}:{incarnation}")
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -142,7 +156,36 @@ impl Repository {
         if !app_id.is_empty() {
             query.insert("appId", app_id);
         }
-        let mut pipeline = vec![doc! {"$match":query}, doc! {"$sort":{"appId":1,"_id":1}}];
+        let mount_query = if app_id.is_empty() {
+            doc! {}
+        } else {
+            doc! {"appId":app_id}
+        };
+        // Pick the same mount as the launch path. Keep the manifest index even when
+        // earlier actions require capability input and cannot create a grain here.
+        let mounted = vec![
+            doc! {"$match":mount_query},
+            doc! {"$project":{"appId":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
+            "manifest.actions.input.none":1,"manifest.actions.title":1,"manifest.appTitle":1,
+            "manifest.metadata.shortDescription.defaultText":1,"manifest.metadata.icons.appGrid":1}},
+            doc! {"$sort":{"appId":1,"_id":1}},
+            doc! {"$group":{"_id":"$appId","mount":{"$first":"$$ROOT"}}},
+            doc! {"$replaceWith":"$mount"},
+            doc! {"$unwind":{"path":"$manifest.actions","includeArrayIndex":"actionIndex"}},
+            doc! {"$match":{"manifest.actions.input.none":{"$exists":true}}},
+            doc! {"$project":{"appId":1,"actionIndex":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
+            "title":"$manifest.actions.title","appTitle":"$manifest.appTitle",
+            "manifest.metadata":1}},
+        ];
+        let mut pipeline = vec![
+            doc! {"$match":query},
+            doc! {"$lookup":{"from":"devpackages","localField":"appId","foreignField":"appId",
+            "pipeline":[{"$limit":1},{"$project":{"_id":1}}],"as":"mounted"}},
+            doc! {"$match":{"mounted.0":{"$exists":false}}},
+            doc! {"$project":{"appId":1,"packageId":1,"title":1,"appTitle":1}},
+            doc! {"$unionWith":{"coll":"devpackages","pipeline":mounted}},
+            doc! {"$sort":{"appId":1,"_id":1,"actionIndex":1}},
+        ];
         if let Some(page) = page {
             pipeline.extend([doc! {"$skip":i64::from(page)*100}, doc! {"$limit":101}]);
         }
@@ -197,7 +240,11 @@ doc!{"$group":{"_id":"$appId","lastUsed":{"$max":"$lastUsed"},"grainCount":{"$su
             .map(|row| {
                 let app = string(row, "appId");
                 let key = string(row, "_id");
-                let package = packages.get(&string(row, "packageId"));
+                let (key, package) = if let Ok(index) = row.get_i64("actionIndex") {
+                    (dev_action_key(row, index), Some(row))
+                } else {
+                    (key, packages.get(&string(row, "packageId")))
+                };
                 AppAction {
                     app_id: if app.is_empty() {
                         key.clone()
