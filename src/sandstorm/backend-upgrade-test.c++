@@ -107,5 +107,66 @@ KJ_TEST("upgrade pins a surviving supervisor and fences delayed starts across ba
   fresh.stopRequest().send().wait(io.waitScope);
   KJ_EXPECT(stops == 2);
 }
+KJ_TEST("wake release discovers a surviving supervisor before any grain open") {
+  KJ_REQUIRE(getenv("SANDSTORM_UPGRADE_TEST_PRIVATE_VAR") != nullptr);
+  auto io = kj::setupAsyncIo();
+  auto& network = io.provider->getNetwork();
+  auto makeBackend = [&]() -> Backend::Client {
+    return kj::heap<BackendImpl>(*io.lowLevelProvider, network,
+        kj::heap<Factory>(), nullptr, nullptr, false, false);
+  };
+
+  class Survivor final: public Supervisor::Server {
+  public:
+    uint releases = 0;
+    uint keepAlives = 0;
+    kj::Promise<void> finishWakeLock(FinishWakeLockContext context) override {
+      auto p = context.getParams();
+      KJ_REQUIRE(p.getId() == 42 && p.getToken() == kj::StringPtr("test-token").asBytes());
+      KJ_REQUIRE(p.getCancel());
+      ++releases;
+      return kj::READY_NOW;
+    }
+    kj::Promise<void> keepAlive(KeepAliveContext) override {
+      ++keepAlives;
+      return kj::READY_NOW;
+    }
+  };
+
+  auto finish = [&](Backend::Client& backend, kj::StringPtr token) {
+    auto req = backend.finishWakeLockRequest();
+    req.setGrainId("wake-test");
+    req.setId(42);
+    req.setToken(token.asBytes());
+    req.setCancel(true);
+    req.send().wait(io.waitScope);
+  };
+  auto get = [&](Backend::Client& backend) {
+    auto req = backend.getGrainRequest();
+    req.setGrainId("wake-test");
+    return req.send().wait(io.waitScope);
+  };
+  auto backend = makeBackend();
+  finish(backend, "test-token");  // No supervisor and no launch.
+  KJ_EXPECT_THROW(DISCONNECTED, get(backend));
+  KJ_SYSCALL(mkdir("/var/sandstorm/grains/wake-test", 0700));
+  auto addr = network.parseAddress("unix:/var/sandstorm/grains/wake-test/socket").wait(io.waitScope);
+  auto listener = addr->listen();
+  auto survivor = kj::heap<Survivor>();
+  auto& calls = *survivor;
+  capnp::TwoPartyServer server{Supervisor::Client(kj::mv(survivor))};
+  auto serving = server.listen(*listener).eagerlyEvaluate(nullptr);
+
+  finish(backend, "test-token");
+  KJ_EXPECT(calls.releases == 1 && calls.keepAlives == 0);
+  KJ_EXPECT_THROW(FAILED, finish(backend, "different-token"));
+  KJ_EXPECT(calls.releases == 1);
+
+  // A second fresh backend discovers the same listener via getGrain().
+  auto restarted = makeBackend();
+  KJ_EXPECT(get(restarted).hasSupervisor());
+  KJ_EXPECT(calls.keepAlives == 1);
+}
+
 }  // namespace
 }  // namespace sandstorm

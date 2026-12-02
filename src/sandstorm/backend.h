@@ -85,6 +85,8 @@ private:
   bool useExperimentalSeccompFilter;
   bool logSeccompViolations;
 
+  kj::Promise<kj::Maybe<Supervisor::Client>> findRunningSupervisor(kj::StringPtr grainId);
+
   class RunningGrain {
   public:
     RunningGrain(BackendImpl& backend, kj::String grainId, kj::Own<kj::AsyncIoStream> stream,
