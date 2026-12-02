@@ -3,8 +3,17 @@ pub struct BackupPlan {
     pub id: String,
     pub grain_id: String,
     pub owner_id: String,
+    pub source: BackupSource,
     pub info: BackupInfo,
 }
+#[derive(PartialEq)]
+pub struct BackupSource {
+    pub package_id: Option<String>,
+    pub version: u32,
+    pub generation: u32,
+    pub dev_mount: Option<mongodb::bson::Document>,
+}
+
 pub struct BackupInfo {
     pub app_id: String,
     pub app_version: u32,

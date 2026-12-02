@@ -479,19 +479,34 @@ impl Session {
         };
         let backend = self
             .backend
-            .as_ref()
+            .clone()
             .ok_or_else(crate::backend::unavailable)?;
-        let plan = repo.prepare_backup(&self.token, id).await?;
-        let outcome = async {
-            backend.create_backup(&plan).await?;
-            repo.ready_backup(&self.token, &plan).await?;
-            Ok(plan.id.clone())
-        }
-        .await;
-        if outcome.is_err() {
-            let _ = repo.abandon_backup(&plan.id).await;
-        }
-        outcome
+        let plan = std::rc::Rc::new(repo.prepare_backup(&self.token, id).await?);
+        let guard = self.file_jobs.lock(&plan.id).await;
+        let repo = repo.clone();
+        let token = self.token.clone();
+        // Once dispatch is possible, the browser can disconnect without releasing
+        // the cleanup lock while the archive is still being written.
+        tokio::task::spawn_local(async move {
+            let _guard = guard;
+            let outcome = async {
+                let connection = backend.connect().await?;
+                connection
+                    .create_backup(plan.clone(), repo.clone(), token.clone())
+                    .await?;
+                repo.ready_backup(&token, &plan).await?;
+                Ok(plan.id.clone())
+            }
+            .await;
+            if outcome.is_err() {
+                if let Err(error) = repo.abandon_backup(&plan.id).await {
+                    eprintln!("Rust shell backup cleanup: {error}");
+                }
+            }
+            outcome
+        })
+        .await
+        .unwrap_or_else(|_| Err(crate::backend::uncertain().into()))
     }
     pub async fn backup_download(&self, id: &str, consume: bool) -> Result<String, Error> {
         match &self.repository {

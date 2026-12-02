@@ -1,4 +1,5 @@
 //! Private privileged backend connection. Browser capabilities never receive it.
+mod backup;
 mod creation;
 mod grain_log;
 mod packages;
@@ -64,19 +65,6 @@ fn rpc_error(operation: &'static str) -> impl FnOnce(capnp::Error) -> Error {
 impl Backend {
     pub fn new(path: PathBuf) -> Self {
         Self(path)
-    }
-
-    pub async fn create_backup(&self, plan: &crate::domain::BackupPlan) -> Result<(), Error> {
-        let mut connection = self.connect().await?;
-        let mut request = connection.client.backup_grain_request();
-        request.get().set_backup_id(&plan.id);
-        request.get().set_owner_id(&plan.owner_id);
-        request.get().set_grain_id(&plan.grain_id);
-        write_backup_info(&plan.info, request.get().init_info())?;
-        connection
-            .run("create backup", request.send().promise)
-            .await?;
-        Ok(())
     }
 
     pub async fn restore_backup(
