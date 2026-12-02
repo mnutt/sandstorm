@@ -322,6 +322,20 @@ async fn run_file_jobs(repo: Arc<Repository>, backend: Backend, files: Arc<FileJ
                 retry = Some(Instant::now() + Duration::from_secs(5));
             }
         }
+        match repo.reap_expired_wake_acquires().await {
+            Ok(Some(deadline)) => {
+                let delay = deadline
+                    .saturating_sub(mongodb::bson::DateTime::now().timestamp_millis())
+                    .max(0);
+                let at = Instant::now() + Duration::from_millis(delay as u64);
+                expiry = Some(expiry.map_or(at, |other| other.min(at)));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Rust shell pending wake acquisition cleanup: {error}");
+                retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
         match repo.pending_powerbox_results().await {
             Ok((ids, next)) => {
                 if let Some(at) = next {

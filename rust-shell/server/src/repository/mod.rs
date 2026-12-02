@@ -428,6 +428,8 @@ impl Repository {
             ("users", "rustShellStoragePending"),
             ("rustShellPendingGrainDeletes", "ownerId"),
             ("scheduledJobs", "grainId"),
+            ("rustShellPendingWakeAcquires", "deadline"),
+            ("rustShellPendingWakeAcquires", "grain"),
             ("grains", "rustPendingUpgrade"),
             ("rustShellStandaloneLogins", "cookie"),
             ("apiTokens", "frontendRef.notificationHandle"),
@@ -511,6 +513,21 @@ impl Repository {
             ])
             .await
             .map_err(storage_error("indexes.sharing_edges"))?;
+        self.db
+            .collection::<Document>("notifications")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"grainId":1})
+                    .options(
+                        IndexOptions::builder()
+                            .name("ongoing_by_grain".to_owned())
+                            .partial_filter_expression(doc! {"ongoing":{"$type":"string"}})
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await
+            .map_err(storage_error("indexes.producer_wakes"))?;
         // Older bell records can share a group. Index them for adoption, and
         // enforce uniqueness only on groups that native delivery has claimed.
         let group = doc! {"userId":1,"grainId":1,"eventType":1,"path":1,"threadPath":1};

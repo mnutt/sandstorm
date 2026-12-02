@@ -371,6 +371,7 @@ impl Repository {
                     // begin_write and finish touch these counters to serialize
                     // authorization. Neither counter changes projected data or authority.
                     let bookkeeping = match collection {
+                        Some("grains") => Some("wakeOwnershipRevision"),
                         Some("standaloneDomains") => Some("rustDelegationRevision"),
                         Some("users") => Some("rustShellWriteRevision"),
                         Some("rustShellLinkedSessions" | "rustShellStandaloneLogins") => {
@@ -549,6 +550,7 @@ impl Repository {
                             None | Some(
                                 "rustShellBackups"
                                     | "rustShellPendingGrainDeletes"
+                                    | "rustShellPendingWakeAcquires"
                                     | "rustShellWakeReleases"
                                     | "rustShellPendingPowerboxResults"
                                     | "packages"
