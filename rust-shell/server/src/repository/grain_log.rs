@@ -135,6 +135,30 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn idle_and_attaching_log_watchers_release_on_logout() {
+        let (_dir, _mongo, repo) = fixture().await;
+        let owner = login(&repo, "owner", 'a').await;
+        grain(&repo).await;
+        let watch = repo.network_watch(None);
+        let mut health = watch.changes.subscribe();
+        let key = hash(&owner.token);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            health.wait_for(|s| s.ready).await.unwrap();
+            crate::grain_log::check_idle_revocation(repo.clone(), owner.token, async {
+                repo.db
+                    .collection::<Document>("rustShellLinkedSessions")
+                    .delete_one(doc! {"_id":key})
+                    .await
+                    .unwrap();
+            })
+            .await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
     async fn scheduled_task_pages_require_the_current_grain_owner() {
         let (_directory, _mongo, repo) = fixture().await;
         let owner = login(&repo, "owner", 'a').await;
