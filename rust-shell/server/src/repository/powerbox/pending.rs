@@ -59,35 +59,30 @@ impl Repository {
         Ok(())
     }
 
-    pub(crate) async fn pending_powerbox_results(
+    pub(crate) async fn pending_powerbox_page(
         &self,
-    ) -> Result<(Vec<String>, Option<i64>), Error> {
-        let now = DateTime::now().timestamp_millis();
-        let rows = self
-            .db
-            .collection::<Document>(COLLECTION)
-            .find(doc! {"checkAt":{"$exists":true}})
-            .sort(doc! {"checkAt":1})
-            .limit(BATCH)
-            .projection(doc! {"checkAt":1})
-            .await
-            .map_err(storage_error("powerbox.pending"))?
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(storage_error("powerbox.pending"))?;
-        let mut ids = Vec::new();
-        for row in rows {
-            let at = row.get_i64("checkAt").map_err(|_| Error::Unavailable)?;
-            if at > now {
-                return Ok((ids, Some(at)));
+        after: Option<&str>,
+        cutoff: i64,
+    ) -> Result<crate::repository::CleanupPage<String>, Error> {
+        let page = crate::repository::cleanup_deadlines::DeadlineQueue::Powerbox
+            .page(self, after, cutoff, doc! {"provider":1,"requester":1})
+            .await?;
+        Ok(page.filter_map(|row| {
+            let id = row.get_str("_id").ok()?;
+            if id.is_empty()
+                || row.get_str("provider").ok()?.is_empty()
+                || row.get_str("requester").ok()?.is_empty()
+            {
+                return None;
             }
-            ids.push(
-                row.get_str("_id")
-                    .map_err(|_| Error::Unavailable)?
-                    .to_owned(),
-            );
-        }
-        Ok((ids, None))
+            Some(id.to_owned())
+        }))
+    }
+
+    pub(crate) async fn next_powerbox_deadline(&self, cutoff: i64) -> Result<Option<i64>, Error> {
+        crate::repository::cleanup_deadlines::DeadlineQueue::Powerbox
+            .next(self, cutoff)
+            .await
     }
 
     pub(crate) async fn reconcile_powerbox_result(&self, id: &str) -> Result<(), Error> {
@@ -217,14 +212,20 @@ mod tests {
         })
         .await
         .unwrap();
-        let (due, _) = repo.pending_powerbox_results().await.unwrap();
+        let due = repo
+            .pending_powerbox_page(None, DateTime::now().timestamp_millis())
+            .await
+            .unwrap()
+            .jobs;
         assert_eq!(due.len(), 3);
         for id in due {
             repo.reconcile_powerbox_result(&id).await.unwrap();
         }
         assert_eq!(
-            repo.pending_powerbox_results().await.unwrap(),
-            (vec![], Some(future))
+            repo.next_powerbox_deadline(DateTime::now().timestamp_millis())
+                .await
+                .unwrap(),
+            Some(future)
         );
         assert!(tokens
             .find_one(doc! {"_id":token_hash("missing")})
