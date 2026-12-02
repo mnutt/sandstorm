@@ -100,12 +100,24 @@ impl Repository {
         user: &Document,
         tx: &mut ClientSession,
     ) -> Result<Vec<Document>, Error> {
+        self.ordered_credentials_projection(user, tx, None).await
+    }
+    pub(super) async fn ordered_credentials_projection(
+        &self,
+        user: &Document,
+        tx: &mut ClientSession,
+        fields: Option<Document>,
+    ) -> Result<Vec<Document>, Error> {
         let mut ids = credential_ids(user, "loginCredentials");
         ids.extend(credential_ids(user, "nonloginCredentials"));
-        let mut cursor = self
-            .db
-            .collection::<Document>("users")
-            .find(doc! {"_id":{"$in":&ids}})
+        let users = self.db.collection::<Document>("users");
+        let query = users.find(doc! {"_id":{"$in":&ids}});
+        let query = if let Some(fields) = fields {
+            query.projection(fields)
+        } else {
+            query
+        };
+        let mut cursor = query
             .session(&mut *tx)
             .await
             .map_err(storage_error("account.credentials"))?;

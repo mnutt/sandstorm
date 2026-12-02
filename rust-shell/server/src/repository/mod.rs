@@ -86,6 +86,7 @@ mod authentication_settings;
 mod credential_linking;
 mod email_credentials;
 mod email_delivery;
+pub(crate) use email_delivery::MailOrigin;
 mod github;
 mod google;
 mod ldap;
