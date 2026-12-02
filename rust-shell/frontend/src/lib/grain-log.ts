@@ -3,7 +3,7 @@
 export class LogText {
   private decoder = new TextDecoder();
   private escape = false;
-  private csi: string[] | null = null;
+  private csi: string | null = null;
 
   decode(chunk?: Uint8Array): string {
     const text = this.decoder.decode(chunk, {stream: chunk !== undefined});
@@ -15,7 +15,7 @@ export class LogText {
       if (this.escape) {
         this.escape = false;
         if (text[i] === '[') {
-          this.csi = ['\x1b['];
+          this.csi = '\x1b[';
           i++;
         } else {
           output.push('\x1b');
@@ -23,11 +23,19 @@ export class LogText {
       } else if (this.csi) {
         parameters.lastIndex = i;
         const run = parameters.exec(text)![0];
-        if (run) this.csi.push(run);
+        this.csi += run;
+        // Treat an overlong control sequence as literal text so it cannot
+        // accumulate indefinitely across reads.
+        if (this.csi.length > 4096) {
+          output.push(this.csi);
+          this.csi = null;
+          i += run.length;
+          continue;
+        }
         i += run.length;
         if (i === text.length) break;
         if (text[i] === 'm') i++;
-        else output.push(this.csi.join('')); // Preserve non-SGR sequences literally.
+        else output.push(this.csi); // Preserve non-SGR sequences literally.
         this.csi = null;
       } else {
         controls.lastIndex = i;
@@ -39,12 +47,12 @@ export class LogText {
         output.push(text.slice(i, next.index));
         i = controls.lastIndex;
         if (next[0] === '\x1b') this.escape = true;
-        else this.csi = [next[0]];
+        else this.csi = next[0];
       }
     }
     if (chunk === undefined) {
       if (this.escape) output.push('\x1b');
-      if (this.csi) output.push(this.csi.join(''));
+      if (this.csi) output.push(this.csi);
       this.escape = false;
       this.csi = null;
     }
