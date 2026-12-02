@@ -41,7 +41,7 @@ impl RequestSlot {
 }
 enum GrantChoice {
     Candidate {
-        target: catalog::OfferedView,
+        target: crate::repository::OfferedView,
         role: String,
     },
     Webkey(String),
@@ -509,11 +509,9 @@ impl Request {
                 repo.issue_powerbox_view(
                     &session.token,
                     &self.requesters,
-                    &target.target,
+                    &target,
                     &role,
                     &token,
-                    &target.title,
-                    &target.revision,
                 )
                 .await?
             }

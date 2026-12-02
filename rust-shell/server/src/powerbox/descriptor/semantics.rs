@@ -525,7 +525,7 @@ mod tests {
             grain_quality(
                 &q,
                 "",
-                &[provision(&[exact.clone()], "acceptable")],
+                &[provision(std::slice::from_ref(&exact), "acceptable")],
                 &mut budget
             )
             .unwrap()
@@ -534,7 +534,7 @@ mod tests {
         );
         let p = [
             provision(&[broad], "preferred"),
-            provision(&[exact.clone()], "unacceptable"),
+            provision(std::slice::from_ref(&exact), "unacceptable"),
         ];
         assert_eq!(grain_quality(&q, "", &p, &mut budget).unwrap().1, None);
         let equally_specific = [

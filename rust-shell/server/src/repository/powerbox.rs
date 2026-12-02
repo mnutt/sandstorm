@@ -22,6 +22,7 @@ mod pending;
 mod provider;
 pub(super) mod temporary;
 mod view;
+pub(crate) use view::OfferedView;
 mod webkey;
 use super::{
     presentation::{at, string, truth},

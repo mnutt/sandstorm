@@ -1,7 +1,7 @@
 //! The request owns both its pagination position and the authority behind every card key.
 use super::candidate::{Candidate, Choices};
 use super::{closed, descriptor::Clause, Request};
-use crate::repository::{CandidateCursor, GrainMatches, ServiceChoice};
+use crate::repository::{CandidateCursor, GrainMatches, OfferedView, ServiceChoice};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -9,13 +9,6 @@ use std::{
         Arc,
     },
 };
-
-#[derive(Clone)]
-pub(super) struct OfferedView {
-    pub target: String,
-    pub title: String,
-    pub revision: [u8; 32],
-}
 
 #[derive(Default)]
 pub(super) struct Catalog {
