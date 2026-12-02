@@ -166,6 +166,8 @@ impl Repository {
     fn observation_health(&self, ready: bool) {
         for channel in [
             &self.changes,
+            &self.grain_list_changes,
+            &self.notification_list_changes,
             &self.tls_changes,
             &self.grain_session_changes,
             &self.installation_changes,
@@ -265,6 +267,20 @@ impl Repository {
                     }
                     if shell_collection(collection) {
                         self.changes.send_modify(|_| {});
+                        // Both lists use account authority, grain titles and shared token metadata.
+                        if matches!(
+                            collection,
+                            None | Some(
+                                "users" | "rustShellLinkedSessions" | "grains" | "apiTokens"
+                            )
+                        ) {
+                            self.grain_list_changes.send_modify(|_| {});
+                            self.notification_list_changes.send_modify(|_| {});
+                        } else if collection == Some("packages") {
+                            self.grain_list_changes.send_modify(|_| {});
+                        } else if collection == Some("notifications") {
+                            self.notification_list_changes.send_modify(|_| {});
+                        }
                     }
                     if matches!(
                         collection,

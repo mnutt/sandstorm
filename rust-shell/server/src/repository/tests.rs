@@ -25,7 +25,10 @@ impl Drop for Mongo {
 
 // Exercise the same HTTP and WebSocket admission paths as a packaged shell,
 // with a real repository and no configured Meteor socket.
-async fn session_without_bridge(repo: Arc<Repository>, token: &str) -> crate::session::Session {
+pub(super) async fn session_without_bridge(
+    repo: Arc<Repository>,
+    token: &str,
+) -> crate::session::Session {
     use axum::{http::header, routing::get, Router};
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError};
 
@@ -6442,6 +6445,8 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         wildcard: repo.wildcard.clone(),
         network_watches: repo.network_watches.clone(),
         grain_session_changes: repo.grain_session_changes.clone(),
+        grain_list_changes: repo.grain_list_changes.clone(),
+        notification_list_changes: repo.notification_list_changes.clone(),
         changes: repo.changes.clone(),
         tls_changes: repo.tls_changes.clone(),
         installation_changes: repo.installation_changes.clone(),

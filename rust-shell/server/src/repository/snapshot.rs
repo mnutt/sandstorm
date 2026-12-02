@@ -6,7 +6,113 @@ use crate::read_model::Entry;
 use mongodb::bson::Bson;
 use std::collections::HashMap;
 
+/// Keep the receiver across observer callbacks so writes during delivery are
+/// retained, and acknowledging a callback alone never triggers another read.
+pub(crate) struct ProjectionWatch {
+    changes: watch::Receiver<Observation>,
+    expires: Option<i64>,
+}
+
+impl ProjectionWatch {
+    fn new(changes: &watch::Sender<Observation>) -> Self {
+        Self {
+            changes: changes.subscribe(),
+            expires: None,
+        }
+    }
+
+    async fn read<T>(
+        &mut self,
+        repo: &Repository,
+        token: &str,
+        project: impl AsyncFn(&Repository, &Account) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if let Some(expires) = self.expires {
+            let now = mongodb::bson::DateTime::now().timestamp_millis();
+            let remaining = Duration::from_millis(expires.saturating_sub(now).max(0) as u64);
+            tokio::select! {
+                changed = self.changes.changed() => changed.map_err(|_| unavailable())?,
+                _ = tokio::time::sleep(remaining) => {}
+            }
+        }
+        loop {
+            let before = *self.changes.borrow_and_update();
+            if !before.ready {
+                return Err(unavailable());
+            }
+            let account = repo.authorize(token).await?;
+            let value = project(repo, &account).await?;
+            let current = repo.authorize(token).await?;
+            let observed = *self.changes.borrow();
+            if !observed.ready {
+                return Err(unavailable());
+            }
+            if before.epoch == observed.epoch && account.account_id == current.account_id {
+                self.expires = Some(current.expires);
+                return Ok(value);
+            }
+        }
+    }
+
+    pub(crate) async fn snapshot(
+        &mut self,
+        repo: &Repository,
+        token: &str,
+        after: Option<&str>,
+        pages: Pages,
+        query: Option<&GrainQuery>,
+    ) -> Result<Snapshot, Error> {
+        loop {
+            let value = self
+                .read(repo, token, async |repo, account| {
+                    repo.snapshot(account, pages, query).await
+                })
+                .await?;
+            if after != Some(value.version.as_str()) {
+                return Ok(value);
+            }
+        }
+    }
+
+    pub(crate) async fn grains(
+        &mut self,
+        repo: &Repository,
+        token: &str,
+        page: u32,
+        query: &GrainQuery,
+    ) -> Result<(Vec<crate::read_model::Grain>, bool), Error> {
+        self.read(repo, token, async |repo, account| {
+            repo.grains(&account.account_id, page, Some(query)).await
+        })
+        .await
+    }
+
+    pub(crate) async fn notifications(
+        &mut self,
+        repo: &Repository,
+        token: &str,
+        page: u32,
+    ) -> Result<(Vec<Entry>, u32), Error> {
+        self.read(repo, token, async |repo, account| {
+            repo.notification_page(&account.account_id, page).await
+        })
+        .await
+    }
+}
+
 impl Repository {
+    pub(crate) fn shell_watch(&self) -> ProjectionWatch {
+        ProjectionWatch::new(&self.changes)
+    }
+
+    pub(crate) fn grain_list_watch(&self) -> ProjectionWatch {
+        ProjectionWatch::new(&self.grain_list_changes)
+    }
+
+    pub(crate) fn notification_list_watch(&self) -> ProjectionWatch {
+        ProjectionWatch::new(&self.notification_list_changes)
+    }
+
     pub(super) async fn snapshot(
         &self,
         account: &Account,
@@ -15,11 +121,48 @@ impl Repository {
     ) -> Result<Snapshot, Error> {
         let grain_page = pages.grains;
         let notification_page = pages.notifications;
+        let (entries, total) = self
+            .notification_page(&account.account_id, notification_page)
+            .await?;
+        let unread = self
+            .find(
+                "notifications",
+                doc! {"userId":&account.account_id,"isUnread":true},
+            )
+            .await?
+            .is_some();
+        let (grains, grains_limited) = self.grains(&account.account_id, grain_page, query).await?;
+        // Hash the account's material app projection, never a global DB revision.
+        // Other users' writes must not reveal their activity in our app version.
+        let apps = self.apps(&account.account_id, None, "").await?;
+        let mut result = Snapshot {
+            is_admin: account.user.get_bool("isAdmin").unwrap_or(false),
+            account_picture_url: account.picture.clone(),
+            profile_version: self.profile_projection(&account.user).version,
+            apps_version: hash(&serde_json::to_string(&apps).map_err(|_| unavailable())?),
+            entries,
+            total,
+            has_unread: unread,
+            notification_page,
+            grain_page,
+            grains,
+            grains_limited,
+            version: String::new(),
+        };
+        result.version = hash(&serde_json::to_string(&result).map_err(|_| unavailable())?);
+        Ok(result)
+    }
+
+    async fn notification_page(
+        &self,
+        account_id: &str,
+        notification_page: u32,
+    ) -> Result<(Vec<Entry>, u32), Error> {
         let rows = self
             .aggregate(
                 "notifications",
                 vec![
-                    doc! {"$match":{"userId":&account.account_id}},
+                    doc! {"$match":{"userId":account_id}},
                     doc! {"$sort":{"timestamp":-1,"_id":1}},
                     doc! {"$skip":i64::from(notification_page)*100},
                     doc! {"$limit":100},
@@ -39,8 +182,14 @@ impl Repository {
         let users = if senders.is_empty() {
             Vec::new()
         } else {
-            self.aggregate("users", vec![doc! {"$match":{"_id":{"$in":senders}}}])
-                .await?
+            self.aggregate(
+                "users",
+                vec![
+                    doc! {"$match":{"_id":{"$in":senders}}},
+                    doc! {"$project":{"profile.name":1,"profile.picture":1,"profile.identicon":1}},
+                ],
+            )
+            .await?
         };
         let users: HashMap<_, _> = users
             .into_iter()
@@ -51,7 +200,10 @@ impl Repository {
         } else {
             self.aggregate(
                 "grains",
-                vec![doc! {"$match":{"_id":{"$in":&grains},"userId":&account.account_id}}],
+                vec![
+                    doc! {"$match":{"_id":{"$in":&grains},"userId":account_id}},
+                    doc! {"$project":{"title":1}},
+                ],
             )
             .await?
         };
@@ -69,7 +221,7 @@ impl Repository {
             Vec::new()
         } else {
             self.aggregate("apiTokens",vec![
-            doc! {"$match":{"grainId":{"$in":shared_ids},"owner.user.accountId":&account.account_id,"owner.user.denormalizedGrainMetadata":{"$exists":true},"revoked":{"$ne":true}}},
+            doc! {"$match":{"grainId":{"$in":shared_ids},"owner.user.accountId":account_id,"owner.user.denormalizedGrainMetadata":{"$exists":true},"revoked":{"$ne":true}}},
             doc! {"$sort":{"created":1,"_id":1}},
             doc! {"$group":{"_id":"$grainId","owner":{"$first":"$owner.user"}}},
         ]).await?
@@ -85,40 +237,14 @@ impl Repository {
             .iter()
             .map(|row| self.notification(row, &users, &titles))
             .collect::<Result<Vec<_>, _>>()?;
-        let notification_filter = doc! {"userId":&account.account_id};
+        let notification_filter = doc! {"userId":account_id};
         let total = self
             .db
             .collection::<Document>("notifications")
             .count_documents(notification_filter)
             .await
             .map_err(storage_error("snapshot.snapshot"))?;
-        let unread = self
-            .find(
-                "notifications",
-                doc! {"userId":&account.account_id,"isUnread":true},
-            )
-            .await?
-            .is_some();
-        let (grains, grains_limited) = self.grains(&account.account_id, grain_page, query).await?;
-        // Hash the account's material app projection, never a global DB revision.
-        // Other users' writes must not reveal their activity in our app version.
-        let apps = self.apps(&account.account_id, None, "").await?;
-        let mut result = Snapshot {
-            is_admin: account.user.get_bool("isAdmin").unwrap_or(false),
-            account_picture_url: account.picture.clone(),
-            profile_version: self.profile_projection(&account.user).version,
-            apps_version: hash(&serde_json::to_string(&apps).map_err(|_| unavailable())?),
-            entries,
-            total: total.try_into().unwrap_or(u32::MAX),
-            has_unread: unread,
-            notification_page,
-            grain_page,
-            grains,
-            grains_limited,
-            version: String::new(),
-        };
-        result.version = hash(&serde_json::to_string(&result).map_err(|_| unavailable())?);
-        Ok(result)
+        Ok((entries, total.try_into().unwrap_or(u32::MAX)))
     }
 
     fn notification(
@@ -271,8 +397,12 @@ fn grain_notification_path(origin: &reqwest::Url, grain: &str, path: &str) -> St
 }
 
 #[cfg(test)]
+mod watch_tests;
+
+#[cfg(test)]
 mod tests {
     use super::grain_notification_path;
+
     #[test]
     fn notification_paths_stay_in_the_grain() {
         let origin = reqwest::Url::parse("https://shell.invalid").unwrap();

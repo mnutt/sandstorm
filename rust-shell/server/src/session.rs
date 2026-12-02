@@ -3,7 +3,9 @@
 use crate::{
     application_error::Error,
     bridge::Bridge,
-    read_model::{AppList, GrainQuery, Pages, Profile, ProfileEdit, SessionInfo, Snapshot},
+    read_model::{
+        AppList, Entry, Grain, GrainQuery, Pages, Profile, ProfileEdit, SessionInfo, Snapshot,
+    },
     repository::Repository,
 };
 use axum::http::StatusCode;
@@ -22,6 +24,85 @@ pub struct Session {
     pub bridge: Option<Bridge>,
     pub token: String,
     pub repository: Option<Arc<Repository>>,
+}
+
+pub(crate) enum ShellWatch<'a> {
+    Mongo {
+        repo: &'a Repository,
+        token: &'a str,
+        cursor: crate::repository::ProjectionWatch,
+    },
+    Bridge {
+        session: &'a Session,
+        version: String,
+    },
+}
+
+impl ShellWatch<'_> {
+    pub(crate) async fn snapshot(&mut self, after: &str, pages: Pages) -> Result<Snapshot, Error> {
+        match self {
+            Self::Mongo {
+                repo,
+                token,
+                cursor,
+            } => Ok(cursor
+                .snapshot(repo, token, Some(after), pages, None)
+                .await?),
+            Self::Bridge { session, .. } => session.bridge_watch(after, pages, None).await,
+        }
+    }
+
+    pub(crate) async fn grains(
+        &mut self,
+        page: u32,
+        query: &GrainQuery,
+    ) -> Result<(Vec<Grain>, bool), Error> {
+        match self {
+            Self::Mongo {
+                repo,
+                token,
+                cursor,
+            } => Ok(cursor.grains(repo, token, page, query).await?),
+            Self::Bridge { session, version } => {
+                let snapshot = session
+                    .bridge_watch(
+                        version,
+                        Pages {
+                            grains: page,
+                            ..Default::default()
+                        },
+                        Some(query),
+                    )
+                    .await?;
+                *version = snapshot.version;
+                Ok((snapshot.grains, snapshot.grains_limited))
+            }
+        }
+    }
+
+    pub(crate) async fn notifications(&mut self, page: u32) -> Result<(Vec<Entry>, u32), Error> {
+        match self {
+            Self::Mongo {
+                repo,
+                token,
+                cursor,
+            } => Ok(cursor.notifications(repo, token, page).await?),
+            Self::Bridge { session, version } => {
+                let snapshot = session
+                    .bridge_watch(
+                        version,
+                        Pages {
+                            notifications: page,
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .await?;
+                *version = snapshot.version;
+                Ok((snapshot.entries, snapshot.total))
+            }
+        }
+    }
 }
 
 impl Session {
@@ -492,28 +573,52 @@ impl Session {
             None => self.read("snapshot", json!({})).await,
         }
     }
+    #[cfg(test)]
     pub async fn watch(&self, version: &str, pages: Pages) -> Result<Snapshot, Error> {
-        self.watch_query(version, pages, None).await
+        self.shell_watch().snapshot(version, pages).await
     }
-    pub async fn watch_query(
+
+    pub(crate) fn shell_watch(&self) -> ShellWatch<'_> {
+        self.projection_watch(Repository::shell_watch)
+    }
+
+    async fn bridge_watch(
         &self,
         version: &str,
         pages: Pages,
-        query: Option<GrainQuery>,
+        query: Option<&GrainQuery>,
     ) -> Result<Snapshot, Error> {
+        let mut input = json!({"after":version,"pages":pages});
+        if let Some(query) = query {
+            input["query"] = json!(query);
+        }
+        self.read("watch", input).await
+    }
+
+    fn projection_watch(
+        &self,
+        subscribe: fn(&Repository) -> crate::repository::ProjectionWatch,
+    ) -> ShellWatch<'_> {
         match &self.repository {
-            Some(repo) => Ok(repo
-                .watch(&self.token, Some(version), pages, query.as_ref())
-                .await?),
-            None => {
-                let mut input = json!({"after":version,"pages":pages});
-                if let Some(query) = query {
-                    input["query"] = json!(query);
-                }
-                self.read("watch", input).await
-            }
+            Some(repo) => ShellWatch::Mongo {
+                repo,
+                token: &self.token,
+                cursor: subscribe(repo),
+            },
+            None => ShellWatch::Bridge {
+                session: self,
+                version: "0".repeat(64),
+            },
         }
     }
+
+    pub(crate) fn grain_list_watch(&self) -> ShellWatch<'_> {
+        self.projection_watch(Repository::grain_list_watch)
+    }
+    pub(crate) fn notification_list_watch(&self) -> ShellWatch<'_> {
+        self.projection_watch(Repository::notification_list_watch)
+    }
+
     pub async fn logout(&self) -> Result<Value, Error> {
         let Some(repo) = &self.repository else {
             return self.call("logout", json!({})).await;

@@ -1,0 +1,291 @@
+use super::*;
+use mongodb::bson::DateTime;
+use tokio::time::timeout;
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn scoped_list_watches_only_read_their_projection() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    let db = &repo.db;
+    let token = "a".repeat(64);
+    let now = DateTime::now();
+    let linked = db.collection::<Document>("rustShellLinkedSessions");
+    linked
+        .insert_one(
+            doc! {"_id":hash(&token), "accountId":"owner", "loginHash":"login",
+            "expires":now.timestamp_millis() + 600_000},
+        )
+        .await
+        .unwrap();
+    db.collection::<Document>("users")
+        .insert_one(
+            doc! {"_id":"owner", "profile":{"name":"Alice"}, "loginCredentials":[],
+            "services":{"resume":{"loginTokens":[{"hashedToken":"login","when":now}]}}},
+        )
+        .await
+        .unwrap();
+    db.collection::<Document>("grains")
+        .insert_one(doc! {"_id":"g","userId":"owner","title":"needle"})
+        .await
+        .unwrap();
+    // A TLS update is an ordered barrier for all preceding seed events.
+    let mut tls = repo.tls_changes.subscribe();
+    timeout(Duration::from_secs(10), async {
+        while !tls.borrow_and_update().ready {
+            tls.changed().await.unwrap();
+        }
+        db.collection::<Document>("settings")
+            .insert_one(doc! {"_id":"tlsKeys"})
+            .await
+            .unwrap();
+        tls.changed().await.unwrap();
+    })
+    .await
+    .unwrap();
+
+    db.run_command(doc! {"profile":2, "filter":{"$or":[
+        {"command.aggregate":{"$in":["grains","notifications","userActions"]}},
+        {"command.find":{"$in":["users","rustShellLinkedSessions","notifications"]}}
+    ]}})
+    .await
+    .unwrap();
+    let profile = db.collection::<Document>("system.profile");
+    let count = async |field: &str, collection: &str| {
+        profile
+            .count_documents(doc! {field:collection})
+            .await
+            .unwrap()
+    };
+    let mut grains = repo.grain_list_watch();
+    let mut notices = repo.notification_list_watch();
+    let query = GrainQuery {
+        search: "needle".into(),
+        ..Default::default()
+    };
+    let (rows, more) = grains.grains(&repo, &token, 0, &query).await.unwrap();
+    assert!(!more);
+    assert_eq!(rows[0].key, "g");
+    assert_eq!(count("command.aggregate", "grains").await, 1);
+    assert_eq!(count("command.aggregate", "notifications").await, 0);
+    assert_eq!(count("command.aggregate", "userActions").await, 0);
+
+    assert_eq!(
+        notices.notifications(&repo, &token, 0).await.unwrap(),
+        (vec![], 0)
+    );
+    let notes = db.collection::<Document>("notifications");
+    notes
+        .insert_one(doc! {"_id":"n","userId":"owner","text":{"defaultText":"first"}})
+        .await
+        .unwrap();
+    let (rows, total) = timeout(
+        Duration::from_secs(5),
+        notices.notifications(&repo, &token, 0),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(rows[0].body, "first");
+    assert!(!grains.changes.has_changed().unwrap());
+    assert_eq!(count("command.aggregate", "grains").await, 1);
+    assert_eq!(count("command.aggregate", "userActions").await, 0);
+    assert_eq!(
+        count("command.find", "notifications").await,
+        0,
+        "no unread badge lookup"
+    );
+
+    let reads = count("command.find", "users").await;
+    assert!(timeout(
+        Duration::from_millis(1150),
+        grains.grains(&repo, &token, 0, &query)
+    )
+    .await
+    .is_err());
+    assert_eq!(
+        count("command.find", "users").await,
+        reads,
+        "idle watch re-read authority"
+    );
+    assert_eq!(count("command.aggregate", "grains").await, 1);
+
+    // With the root and page watches active, only the root reads the catalog.
+    let mut root = repo.shell_watch();
+    let initial = root
+        .snapshot(&repo, &token, None, Pages::default(), None)
+        .await
+        .unwrap();
+    notes
+        .update_one(
+            doc! {"_id":"n"},
+            doc! {"$set":{"text.defaultText":"updated"}},
+        )
+        .await
+        .unwrap();
+    let (snapshot, page) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            root.snapshot(
+                &repo,
+                &token,
+                Some(&initial.version),
+                Pages::default(),
+                None
+            ),
+            notices.notifications(&repo, &token, 0)
+        )
+    })
+    .await
+    .unwrap();
+    let snapshot = snapshot.unwrap();
+    assert_ne!(snapshot.version, initial.version);
+    assert_eq!(page.unwrap(), (snapshot.entries, snapshot.total));
+    assert!(!grains.changes.has_changed().unwrap());
+    assert_eq!(count("command.aggregate", "userActions").await, 2);
+
+    // A linked-session change wakes both projections. Expiry must then
+    // terminate the idle streams even without a database event at expiry.
+    linked
+        .update_one(
+            doc! {"_id":hash(&token)},
+            doc! {"$set":{"expires": DateTime::now().timestamp_millis() + 1500}},
+        )
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        let (g, n) = tokio::join!(
+            grains.grains(&repo, &token, 0, &query),
+            notices.notifications(&repo, &token, 0)
+        );
+        g.unwrap();
+        n.unwrap();
+        let (g, n) = tokio::join!(
+            grains.grains(&repo, &token, 0, &query),
+            notices.notifications(&repo, &token, 0)
+        );
+        assert_eq!(g.unwrap_err(), Error::Unauthorized);
+        assert_eq!(n.unwrap_err(), Error::Unauthorized);
+    })
+    .await
+    .unwrap();
+
+    // Renew the linked credential, then revoke the source login while a
+    // scoped watch is waiting on its new, still distant deadline.
+    linked
+        .update_one(
+            doc! {"_id":hash(&token)},
+            doc! {"$set":{"expires": now.timestamp_millis() + 600_000}},
+        )
+        .await
+        .unwrap();
+    let session = crate::repository::tests::session_without_bridge(repo.clone(), &token).await;
+    tokio::task::LocalSet::new()
+        .run_until(timeout(
+            Duration::from_secs(10),
+            verify_notification_callbacks(session, db),
+        ))
+        .await
+        .unwrap();
+}
+
+#[derive(Debug, PartialEq)]
+enum NoticeUpdate {
+    Page {
+        revision: u64,
+        reset: bool,
+        body: String,
+    },
+    Failure(crate::shell_capnp::FailureCode),
+}
+
+async fn verify_notification_callbacks(session: crate::session::Session, db: &mongodb::Database) {
+    use crate::shell_capnp::{notification_observer, result, shell, FailureCode};
+    use std::rc::Rc;
+    use tokio::sync::mpsc;
+
+    struct Observer(mpsc::UnboundedSender<NoticeUpdate>);
+    impl notification_observer::Server for Observer {
+        async fn update(
+            self: Rc<Self>,
+            params: notification_observer::UpdateParams,
+            _: notification_observer::UpdateResults,
+        ) -> capnp::Result<()> {
+            let update = match params.get()?.get_result()?.which()? {
+                result::Value(value) => {
+                    let page = value?;
+                    let delta = page.get_delta()?;
+                    let rows = page.get_upserts()?;
+                    assert_eq!(rows.len(), 1);
+                    NoticeUpdate::Page {
+                        revision: delta.get_revision(),
+                        reset: delta.get_reset(),
+                        body: rows.get(0).get_body()?.to_str()?.into(),
+                    }
+                }
+                result::Failure(error) => NoticeUpdate::Failure(error?.get_code()?),
+                result::Unset(()) => panic!("missing result"),
+            };
+            self.0.send(update).unwrap();
+            Ok(())
+        }
+    }
+
+    let shell: shell::Client = capnp_rpc::new_client(
+        crate::service::Shell::new(
+            Rc::new(crate::interop::Link::new(None)),
+            Some(session),
+            None,
+        )
+        .unwrap(),
+    );
+    let (send, mut updates) = mpsc::unbounded_channel();
+    let mut request = shell.watch_notifications_request();
+    request
+        .get()
+        .set_observer(capnp_rpc::new_client(Observer(send)));
+    let _subscription = request
+        .send()
+        .promise
+        .await
+        .unwrap()
+        .get()
+        .unwrap()
+        .get_subscription()
+        .unwrap();
+    assert_eq!(
+        updates.recv().await.unwrap(),
+        NoticeUpdate::Page {
+            revision: 1,
+            reset: true,
+            body: "updated".into()
+        }
+    );
+    let notes = db.collection::<Document>("notifications");
+    notes
+        .insert_one(doc! {"_id":"other","userId":"other-account"})
+        .await
+        .unwrap();
+    notes
+        .update_one(doc! {"_id":"n"}, doc! {"$set":{"text.defaultText":"next"}})
+        .await
+        .unwrap();
+    assert_eq!(
+        updates.recv().await.unwrap(),
+        NoticeUpdate::Page {
+            revision: 2,
+            reset: false,
+            body: "next".into()
+        }
+    );
+    db.collection::<Document>("users")
+        .update_one(
+            doc! {"_id":"owner"},
+            doc! {"$set":{"services.resume.loginTokens":[]}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        updates.recv().await.unwrap(),
+        NoticeUpdate::Failure(FailureCode::SignInRequired)
+    );
+}
