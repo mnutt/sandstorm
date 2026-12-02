@@ -103,6 +103,61 @@ void testLifecycle(kj::AsyncIoContext& io, kj::StringPtr operation) {
   }
 }
 
+class Admission final: public Backend::BackupAdmission::Server {
+public:
+  Admission(kj::Own<kj::PromiseFulfiller<void>> entered, kj::Promise<void> decision)
+      : entered(kj::mv(entered)), decision(kj::mv(decision)) {}
+  kj::Promise<void> admit(AdmitContext) override {
+    entered->fulfill();
+    return kj::mv(decision);
+  }
+private:
+  kj::Own<kj::PromiseFulfiller<void>> entered;
+  kj::Promise<void> decision;
+};
+
+void testAdmission(kj::AsyncIoContext& io) {
+  Backend::Client backend = kj::heap<BackendImpl>(*io.lowLevelProvider, io.provider->getNetwork(),
+      SandstormCoreFactory::Client(nullptr), nullptr, nullptr, false, false);
+  auto checked = [&]() {
+    auto req = backend.backupGrainCheckedRequest();
+    req.setGrainId("checked-grain");
+    req.setBackupId("checked-backup");
+    return req;
+  };
+  auto archive = "/var/sandstorm/backups/checked-backup"_kj;
+  KJ_REQUIRE(kj::runCatchingExceptions([&]() { checked().send().wait(io.waitScope); }) != nullptr);
+  KJ_SYSCALL(unlink("/var/archive-release"));
+  for (bool allow: {false, true}) {
+    auto entered = kj::newPromiseAndFulfiller<void>();
+    auto decision = kj::newPromiseAndFulfiller<void>();
+    auto req = checked();
+    req.setAdmission(kj::heap<Admission>(kj::mv(entered.fulfiller), kj::mv(decision.promise)));
+    auto create = req.send().ignoreResult();
+    entered.promise.wait(io.waitScope);
+    auto remove = backend.deleteBackupRequest();
+    remove.setBackupId("checked-backup");
+    auto deleted = remove.send().ignoreResult();
+    backend.pingRequest().send().wait(io.waitScope);
+    KJ_REQUIRE(!deleted.poll(io.waitScope) && access(archive.cStr(), F_OK) < 0 && errno == ENOENT);
+    if (allow) {
+      decision.fulfiller->fulfill();
+      while (access(archive.cStr(), F_OK) < 0) {
+        io.provider->getTimer().afterDelay(5 * kj::MILLISECONDS).wait(io.waitScope);
+      }
+      KJ_REQUIRE(!deleted.poll(io.waitScope));
+      writeFile("/var/archive-release", "");
+      create.wait(io.waitScope);
+    } else {
+      decision.fulfiller->reject(KJ_EXCEPTION(FAILED, "revoked backup"));
+      auto error = kj::runCatchingExceptions([&]() { create.wait(io.waitScope); });
+      KJ_REQUIRE(strstr(KJ_REQUIRE_NONNULL(error).getDescription().cStr(), "revoked backup") != nullptr);
+    }
+    deleted.wait(io.waitScope);
+    KJ_REQUIRE(access(archive.cStr(), F_OK) < 0 && errno == ENOENT);
+  }
+}
+
 }  // namespace
 }  // namespace sandstorm
 
@@ -119,6 +174,7 @@ int main(int argc, char** argv) {
   } else {
     auto io = kj::setupAsyncIo();
     for (auto operation: {"shutdown", "delete", "backup"}) sandstorm::testLifecycle(io, operation);
+    sandstorm::testAdmission(io);
   }
   return 0;
 }

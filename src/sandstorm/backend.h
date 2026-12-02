@@ -62,6 +62,7 @@ protected:
   kj::Promise<void> tryGetPackage(TryGetPackageContext context) override;
   kj::Promise<void> deletePackage(DeletePackageContext context) override;
   kj::Promise<void> backupGrain(BackupGrainContext context) override;
+  kj::Promise<void> backupGrainChecked(BackupGrainCheckedContext context) override;
   kj::Promise<void> restoreGrain(RestoreGrainContext context) override;
   kj::Promise<void> uploadBackup(UploadBackupContext context) override;
   kj::Promise<void> downloadBackup(DownloadBackupContext context) override;
@@ -69,8 +70,11 @@ protected:
   kj::Promise<void> getGrainStorageUsage(GetGrainStorageUsageContext context) override;
 
 private:
-  kj::Promise<void> backupGrainImpl(BackupGrainContext context);
-  kj::Promise<void> writeBackup(BackupGrainContext context);
+  struct BackupRequest;
+  kj::Promise<void> beginBackup(kj::StringPtr backupId, kj::StringPtr grainId, GrainInfo::Reader info,
+      kj::Maybe<Backend::BackupAdmission::Client> admission);
+  kj::Promise<void> backupGrainImpl(BackupRequest& request);
+  kj::Promise<void> writeBackup(BackupRequest& request);
   kj::Promise<void> restoreGrainImpl(RestoreGrainContext context);
 
   kj::Promise<void> stopGrain(kj::String grainId);
