@@ -189,7 +189,7 @@ impl Repository {
             let grain = self
                 .db
                 .collection::<Document>("grains")
-                .find_one(doc! {"_id":&offered.target,"trashed":{"$exists":false},"suspended":{"$ne":true}})
+                .find_one(doc! {"_id":target,"trashed":{"$exists":false},"suspended":{"$ne":true}})
                 .projection(doc! {"packageId":1,"userId":1,"title":1,"private":1,"identityId":1})
                 .session(tx)
                 .await
