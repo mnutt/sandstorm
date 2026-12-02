@@ -23,7 +23,9 @@ pub(crate) use app_services::IdentityGrant;
 mod powerbox;
 pub(crate) use powerbox::network::NetworkChoice;
 pub use powerbox::PowerboxDelivery;
-pub(crate) use powerbox::{CandidateCursor, GrainMatches, Claim, EmailCapability, EmailQuery, EmailVerifier, ServiceChoice};
+pub(crate) use powerbox::{
+    CandidateCursor, Claim, EmailCapability, EmailQuery, EmailVerifier, GrainMatches, ServiceChoice,
+};
 pub(crate) use powerbox::{HttpAuth, HttpChoice, HttpGrant, SavedDriver};
 pub(crate) use powerbox::{ViewOffer, ViewOfferLease};
 mod grain_deletion;
@@ -470,9 +472,11 @@ impl Repository {
             ("contacts", doc! {"ownerId":1,"accountId":1}),
             ("apiTokens", doc! {"owner.user.accountId":1,"grainId":1}),
         ] {
-            self.db.collection::<Document>(collection).create_index(
-                IndexModel::builder().keys(keys).build()
-            ).await.map_err(storage_error("indexes.powerbox_candidates"))?;
+            self.db
+                .collection::<Document>(collection)
+                .create_index(IndexModel::builder().keys(keys).build())
+                .await
+                .map_err(storage_error("indexes.powerbox_candidates"))?;
         }
         self.db
             .collection::<Document>("apiTokens")

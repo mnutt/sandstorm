@@ -35,8 +35,8 @@ fn lease_deadline(row: &Document, parent: Option<&String>) -> Result<i64, Error>
 // acquiring the chain locks or waiting on the database.
 fn live_at_write(requester_until: i64) -> Document {
     doc! {"$and":[{"$gt":["$rustNativeExpiresAt","$$NOW"]},
-        {"$gt":["$rustShellLeaseExpires",{"$toLong":"$$NOW"}]},
-        {"$gt":[DateTime::from_millis(requester_until),"$$NOW"]}]}
+    {"$gt":["$rustShellLeaseExpires",{"$toLong":"$$NOW"}]},
+    {"$gt":[DateTime::from_millis(requester_until),"$$NOW"]}]}
 }
 
 impl Repository {
