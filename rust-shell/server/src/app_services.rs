@@ -38,16 +38,17 @@ pub struct Services {
 }
 impl Services {
     async fn authorize(&self) -> capnp::Result<()> {
-        self.authorized_until().await.map(|_| ())
+        self.authorized_until().await.map(|_| ()).map_err(error)
     }
-    async fn authorized_until(&self) -> capnp::Result<i64> {
+    async fn authorized_until(&self) -> Result<i64, crate::repository::Error> {
         let (current, until) = self
             .repo
             .gateway_permissions(&self.id, &self.launch, &self.info, self.mask.len())
-            .await
-            .map_err(error)?;
+            .await?;
         if current != self.mask {
-            return Err(error("Grain session permissions changed"));
+            return Err(crate::repository::Error::Invalid(
+                "Grain session permissions changed",
+            ));
         }
         Ok(until)
     }

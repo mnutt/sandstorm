@@ -89,25 +89,18 @@ impl Grant {
             return Ok(());
         }
         *until = 0;
-        let state = *changes.borrow_and_update();
-        if !state.ready {
-            return Err(error("Grant observation unavailable"));
-        }
         *until = self
             .watch
-            .track(async {
+            .stable_proof(changes, || async {
                 let session_until = match &self.session {
                     Some(session) => session.authorized_until().await?,
                     None => i64::MAX,
                 };
-                let grant_until = self
-                    .repo
-                    .network_deadline(&self.template)
-                    .await
-                    .map_err(error)?;
-                Ok::<_, capnp::Error>(session_until.min(grant_until))
+                let grant_until = self.repo.network_deadline(&self.template).await?;
+                Ok(session_until.min(grant_until))
             })
-            .await?;
+            .await
+            .map_err(error)?;
         Ok(())
     }
 

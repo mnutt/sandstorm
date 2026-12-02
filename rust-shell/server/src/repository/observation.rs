@@ -91,6 +91,34 @@ impl NetworkWatch {
             })
             .await
     }
+    // A soft invalidation requests a fresh snapshot. A lost grant or a gap
+    // in observation invalidates the operation even if a later proof succeeds.
+    pub(crate) async fn stable_proof<T, F, Fut>(
+        &self,
+        changes: &mut tokio::sync::watch::Receiver<Observation>,
+        proof: F,
+    ) -> Result<T, super::Error>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<T, super::Error>>,
+    {
+        let epoch = changes.borrow().epoch;
+        loop {
+            let state = *changes.borrow_and_update();
+            if !state.ready || state.epoch != epoch {
+                return Err(super::Error::GrainUnavailable);
+            }
+            let result = self.track(proof()).await?;
+            let state = changes.borrow();
+            if !state.ready || state.epoch != epoch {
+                return Err(super::Error::GrainUnavailable);
+            }
+            if !state.has_changed() {
+                return Ok(result);
+            }
+        }
+    }
+
     // A wildcard is a reason to reprove access when a new path appears. Only
     // loss of a specific grant used by the proof invalidates it permanently.
     fn lost_grant(&self, id: Option<&str>) -> bool {
@@ -376,6 +404,46 @@ mod tests {
         assert!(watch.track(async { Err::<(), ()>(()) }).await.is_err());
         assert!(watch.depends_on(Some("users"), Some("admin")));
     }
+    #[tokio::test]
+    async fn network_proof_rechecks_changes_before_returning() {
+        let watch = NetworkWatch {
+            changes: tokio::sync::watch::channel(Observation {
+                ready: true,
+                epoch: 0,
+            })
+            .0,
+            reads: Default::default(),
+        };
+        let mut changes = watch.changes.subscribe();
+        let calls = std::cell::Cell::new(0);
+        let result = watch
+            .stable_proof(&mut changes, || async {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    watch.changes.send_modify(|_| {});
+                }
+                Ok(calls.get())
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, 2);
+        let invalid = watch
+            .stable_proof(&mut changes, || async {
+                assert!(!watch.lost_grant(Some("parent")));
+                network_read("apiTokens", "parent");
+                Ok(())
+            })
+            .await;
+        assert!(invalid.is_err());
+        let unavailable = watch
+            .stable_proof(&mut changes, || async {
+                watch.changes.send_modify(|s| s.ready = false);
+                Ok(())
+            })
+            .await;
+        assert!(unavailable.is_err());
+    }
+
     #[test]
     fn routes_only_projection_dependencies() {
         for name in [
