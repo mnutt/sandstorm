@@ -17,6 +17,7 @@ import { reconcileOidcUsersIndex } from "/imports/server/oidc-index";
 
 import { withdrawOrphanDiscovery } from "/imports/sandstorm-db/api-discovery.mjs";
 import Url from "url";
+import { smtpConfigFromMailUrl } from "./smtp-pool.mjs";
 import Crypto from "crypto";
 
 const updateLoginStyleToRedirect = async function (_db, _backend) {
@@ -510,33 +511,9 @@ const splitSmtpUrl = async function (db, _backend) {
     returnAddress: returnAddress.value,
   };
 
-  let parsed;
-  try {
-    parsed = smtpUrl && Url.parse(smtpUrl);
-  } catch (e) {}
-
-  if (parsed) {
-    // If there was a SMTP URL previously defined, import its data.
-    let auth = undefined;
-    if (parsed.auth) {
-      const colonIndex = parsed.auth.indexOf(":");
-      let user = undefined;
-      let pass = undefined;
-      if (colonIndex !== -1) {
-        user = parsed.auth.slice(0, colonIndex);
-        pass = parsed.auth.slice(colonIndex + 1);
-      }
-
-      auth = {
-        user,
-        pass,
-      };
-    }
-
-    // Override defaults with previous config's values.
-    smtpConfig.hostname = parsed.hostname || "localhost";
-    smtpConfig.port = parsed.port || "25";
-    smtpConfig.auth = auth;
+  const relay = smtpConfigFromMailUrl(smtpUrl);
+  if (relay) {
+    Object.assign(smtpConfig, relay, { port: String(relay.port) });
   }
 
   await db.collections.settings.upsertAsync({ _id: "smtpConfig" }, { value: smtpConfig });
@@ -596,7 +573,7 @@ const unsetSmtpDefaultHostnameIfNoUsersExist = async function (db, _backend) {
   if (!hasUsers) {
     const entry = await db.collections.settings.findOneAsync({ _id: "smtpConfig" });
     const smtpConfig = entry.value;
-    if (smtpConfig.hostname === "localhost") {
+    if (smtpConfig.hostname === "localhost" && smtpConfig.secure === undefined) {
       smtpConfig.hostname = "";
       await db.collections.settings.upsertAsync({ _id: "smtpConfig" }, { value: smtpConfig });
     }

@@ -425,10 +425,11 @@ fn initial_smtp(host: &str, mail_url: Option<&str>) -> Document {
     if let Some(url) = mail_url {
         match crate::mail::configuration(Default::default(), Some(url)) {
             Ok(config) => {
-                if config.hostname != "localhost" {
-                    smtp.insert("hostname", config.hostname);
-                }
+                smtp.insert("hostname", config.hostname);
                 smtp.insert("port", i32::from(config.port));
+                if let Some(secure) = config.secure {
+                    smtp.insert("secure", secure);
+                }
                 if !config.username.is_empty() || !config.password.is_empty() {
                     smtp.insert("auth", doc! {"user":config.username,"pass":config.password});
                 }
