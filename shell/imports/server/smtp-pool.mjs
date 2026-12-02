@@ -74,13 +74,22 @@ export function smtpDelivery(readConfig, createPool, canCache = () => true) {
     retired.pool?.close();
   }
 
+  function checkGeneration(generation) {
+    if (generation !== current) throw new Error("SMTP configuration changed before dispatch.");
+  }
+
   async function send(mail, override, beforeDispatch) {
     if (override || !canCache()) {
+      const generation = current;
       const config = override || await readConfig();
+      if (!override) checkGeneration(generation);
       if (!config) throw new Error("SMTP pool is misconfigured.");
       const pool = createPool(config);
       try {
-        if (beforeDispatch) await beforeDispatch();
+        if (beforeDispatch) {
+          await beforeDispatch();
+          if (!override) checkGeneration(generation);
+        }
         return await pool.sendMail(mail);
       } finally {
         pool.close();
@@ -100,7 +109,7 @@ export function smtpDelivery(readConfig, createPool, canCache = () => true) {
       if (!generation.pool) throw new Error("SMTP pool is misconfigured.");
       if (beforeDispatch) {
         await beforeDispatch();
-        if (generation !== current) throw new Error("SMTP configuration changed before dispatch.");
+        checkGeneration(generation);
       }
       return generation.pool.sendMail(mail);
     }

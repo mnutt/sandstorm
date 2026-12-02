@@ -177,3 +177,29 @@ test("pool caching starts only after the settings observer is ready", async () =
   assert.deepEqual(sent, ["first", "second", "second", "second"]);
   assert.deepEqual(closed, ["first", "second"]);
 });
+
+test("startup invalidation prevents disposable sends during lookup and admission", async () => {
+  const sent = [], closed = [];
+  let admissions = 0, finishRead;
+  const delivery = smtpDelivery(() => new Promise(resolve => { finishRead = resolve; }), config => ({
+    sendMail: async () => sent.push(config), close: () => closed.push(config),
+  }), () => false);
+
+  const lookup = delivery.send({}, undefined, () => { admissions++; });
+  delivery.invalidate();
+  finishRead("retired");
+  await assert.rejects(lookup, /configuration changed/);
+  assert.equal(admissions, 0);
+
+  const admit = () => { admissions++; delivery.invalidate(); };
+  const pending = delivery.send({}, undefined, admit);
+  finishRead("current");
+  await assert.rejects(pending, /configuration changed/);
+  assert.equal(admissions, 1);
+  assert.deepEqual(closed, ["current"]);
+  assert.deepEqual(sent, []);
+
+  await delivery.send({}, "override", admit);
+  assert.deepEqual(sent, ["override"]);
+  assert.deepEqual(closed, ["current", "override"]);
+});
