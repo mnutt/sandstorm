@@ -82,6 +82,11 @@ impl Repository {
         let mut write = self.begin_write(token).await?;
         let (transaction, account) = write.parts();
         let outcome = async {
+            if !edit.expected_version.is_empty()
+                && self.profile_projection(&account.user).version != edit.expected_version
+            {
+                return Err(Error::Invalid("Your profile changed. Refresh before saving."));
+            }
             let fields = doc! {
                 "profile.name": edit.name,
                 "profile.handle": edit.handle,

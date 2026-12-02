@@ -72,7 +72,7 @@ export class ProfileService {
       if (generation === this.generation && read === this.read) this.update({ loading: false });
     }
   }
-  async save(profile: Pick<Profile, 'name' | 'handle' | 'pronoun'>) {
+  async save(profile: Pick<Profile, 'name' | 'handle' | 'pronoun' | 'version'>) {
     if (this.state.saving) return;
     const generation = this.generation;
     ++this.read;
@@ -80,6 +80,7 @@ export class ProfileService {
     try {
       const result = await this.connection.run(this.connection.account.updateProfile(params => {
         const edit = params._initProfile();
+        edit.expectedVersion = profile.version;
         edit.name = profile.name;
         edit.handle = profile.handle;
         edit.pronoun = wirePronoun(profile.pronoun);

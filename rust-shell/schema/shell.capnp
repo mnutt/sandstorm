@@ -116,6 +116,7 @@ struct AppAction {
 }
 enum ProfilePronoun { neutral @0; male @1; female @2; robot @3; }
 struct ProfileEdit {
+  expectedVersion @3 :Text;
   name @0 :Text;
   handle @1 :Text;
   pronoun @2 :ProfilePronoun;

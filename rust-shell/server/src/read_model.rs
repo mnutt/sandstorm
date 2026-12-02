@@ -141,6 +141,8 @@ pub struct Profile {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProfileEdit {
+    #[serde(skip)]
+    pub expected_version: String,
     pub name: String,
     pub handle: String,
     pub pronoun: String,

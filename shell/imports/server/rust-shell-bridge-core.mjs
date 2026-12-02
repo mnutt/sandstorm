@@ -224,7 +224,7 @@ export function createRustShellBridge({ authorize, nativeAuth, confirmOAuth, log
               if (signal.aborted) throw Object.assign(new Error("Profile request disconnected."), { status: 409 });
             };
             await beforeWrite();
-            await updateProfile(record.accountId, profile, beforeWrite);
+            await updateProfile(record.accountId, profile, beforeWrite, input.expectedVersion);
           } finally { updatingProfiles.delete(record.accountId); }
         }
         const read = async () => {

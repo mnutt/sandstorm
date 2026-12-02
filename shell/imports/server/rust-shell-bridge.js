@@ -46,6 +46,10 @@ export async function authorizeRustShellAccount(accountId, loginHash) {
 async function accountProfile(accountId) {
   const user = await Meteor.users.findOneAsync(accountId, { fields: { profile: 1 } });
   if (!user) throw new Meteor.Error(403, "Account unavailable");
+  return projectAccountProfile(user);
+}
+
+function projectAccountProfile(user) {
   user.profile ||= {};
   const pictureUrl = rustUserPicture(user);
   const version = createHash("sha256").update(JSON.stringify([user.profile.name,user.profile.handle,user.profile.pronoun,pictureUrl])).digest("hex");
@@ -70,7 +74,20 @@ export const rustShellBridge = createRustShellBridge({
       return {uploadUrl:new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("static") + "/" + key};
     } catch (error) { await globalDb.fulfillAssetUpload(key); throw error; }
   },
-  updateProfile: updateProfileForUser,
+  async updateProfile(accountId, edit, beforeWrite, expectedVersion) {
+    if (!expectedVersion) return updateProfileForUser(accountId, edit, beforeWrite);
+    const user = await Meteor.users.findOneAsync(accountId, { fields: { profile: 1 } });
+    const original = user?.profile ?? { $exists: false };
+    if (user && projectAccountProfile(user).version === expectedVersion) {
+      await beforeWrite();
+      const changed = await Meteor.users.updateAsync({ _id: accountId, profile: original }, {
+        $set: { "profile.name": edit.name, "profile.handle": edit.handle,
+          "profile.pronoun": edit.pronoun, hasCompletedSignup: true },
+      });
+      if (changed) return;
+    }
+    throw Object.assign(new Error("Your profile changed. Refresh before saving."), { status: 409 });
+  },
   listApps: rustAppActions,
   createGrain: createRustGrain,
   sessionStore: rustShellSessionStore,
