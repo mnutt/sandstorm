@@ -53,10 +53,12 @@ impl Repository {
             let salt: String = salt.iter().map(|b| format!("{b:02x}")).collect();
             grains.update_many(selector,doc! {"$set":{"packageId":id,"appVersion":version,"packageSalt":salt}})
                 .session(&mut *tx).await.map_err(storage_error("installation.upgrade_grains"))?;
-            self.db.collection::<Document>("sessions").delete_many(doc! {"grainId":{"$in":&grain_ids}})
-                .session(&mut *tx).await.map_err(storage_error("installation.upgrade_sessions"))?;
+            self.delete_views(tx, doc! {"grainId":{"$in":&grain_ids}}).await?;
             Ok(GrainUpgrade {owner_id:account.account_id.clone(),grain_ids})
         }.await;
         write.finish(outcome).await
     }
 }
+
+#[cfg(test)]
+mod tests;

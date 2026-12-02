@@ -77,17 +77,13 @@ impl Repository {
                 .map_err(storage_error("suspend.resources"))?;
         }
         if !activate {
-            for (name, field) in [
-                ("sessions", "userId"),
-                ("rustShellLinkedSessions", "accountId"),
-            ] {
-                self.db
-                    .collection::<Document>(name)
-                    .delete_many(doc! {(field):id})
-                    .session(&mut *tx)
-                    .await
-                    .map_err(storage_error("suspend.sessions"))?;
-            }
+            self.delete_views(tx, doc! {"userId":id}).await?;
+            self.db
+                .collection::<Document>("rustShellLinkedSessions")
+                .delete_many(doc! {"accountId":id})
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("suspend.sessions"))?;
         }
 
         let login = credential_ids(&target, "loginCredentials");
