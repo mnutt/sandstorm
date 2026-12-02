@@ -129,7 +129,7 @@ struct AppState {
     origin: String,
     host: String,
     sockets: mpsc::Sender<Connection>,
-    package_uploads: mpsc::UnboundedSender<package_install::Upload>,
+    package_uploads: mpsc::Sender<package_install::Upload>,
 }
 
 async fn upgrade(
@@ -324,7 +324,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let (log_requests, mut log_watches) = mpsc::channel::<grain_log::Watch>(16);
-    let (package_uploads, package_requests) = mpsc::unbounded_channel();
+    let (package_uploads, package_requests) = mpsc::channel(package_install::UPLOAD_QUEUE);
     let package_worker = repository.clone().zip(backend.clone());
     let state = AppState {
         package_uploads,

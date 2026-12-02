@@ -77,17 +77,6 @@ impl Backend {
         };
         read().map_err(super::rpc_error("read verified package"))
     }
-    pub async fn receive_package<S>(
-        &self,
-        stream: S,
-        expected: Option<&str>,
-    ) -> Result<VerifiedPackage, Error>
-    where
-        S: Stream<Item = Result<axum::body::Bytes, String>> + Unpin,
-    {
-        self.stage_package(stream, expected).await?.save().await
-    }
-
     pub async fn stage_package<S>(
         &self,
         stream: S,
