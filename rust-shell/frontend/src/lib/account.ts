@@ -37,6 +37,11 @@ export class AccountService {
   constructor(private connection: ShellConnection, private changed: (state: AccountState) => void) {}
   private update(patch: Partial<AccountState>) { this.state = {...this.state, ...patch}; this.changed(this.state); }
   reset() { ++this.generation; this.state = emptyAccount(); this.changed(this.state); }
+  async logoutOtherSessions(): Promise<void> {
+    const request = this.connection.account.logoutOtherSessions();
+    const response = await this.connection.run(request.promise(), 'Log out all other sessions');
+    unwrap(response.result);
+  }
   async listUsers(search: string, after: string, options: DirectoryOptions, signal: AbortSignal) {
     const request = this.connection.account.listUsers(p => { p.search = search; p.after = after; Object.assign(p._initOptions(),options); });
     const result = unwrap((await this.connection.run(request.promise(), 'List users', {signal:AbortSignal.any([signal,this.connection.signal])})).result);

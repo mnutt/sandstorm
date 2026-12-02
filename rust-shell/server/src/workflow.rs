@@ -242,6 +242,24 @@ fn write_managed_user(
 }
 
 impl api::account::Server for Account {
+    async fn logout_other_sessions(
+        self: Rc<Self>,
+        _: api::account::LogoutOtherSessionsParams,
+        mut results: api::account::LogoutOtherSessionsResults,
+    ) -> capnp::Result<()> {
+        let outcome = match &self.0.repository {
+            Some(repo) => repo.logout_other_sessions(&self.0.token).await,
+            None => Err(crate::repository::Error::Unavailable),
+        };
+        match outcome {
+            Ok(()) => {
+                results.get().init_result().init_value();
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
+        }
+    }
+
     async fn admin_configuration(
         self: Rc<Self>,
         _: api::account::AdminConfigurationParams,
