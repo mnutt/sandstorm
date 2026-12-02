@@ -46,12 +46,11 @@
     presentationAccount = account;
   });
   let sharedAccount = $state<string>();
-  let sharedTabs = $state<{webkey:string;path:string;title:string;iconSrc:string}[]>([]);
+  let sharedTabs = $state<{webkey:string;path:string;title:string;iconSrc:string;opened:boolean}[]>([]);
   $effect(() => {
     const current = route;
-    if (['login','oauth-complete'].includes(current.page)) return;
-    // A separate log tab observes the grain without restoring a second workspace.
-    if (current.page === 'grainlog') {
+    // Login, callback, and log pages do not restore a workspace.
+    if (['login','oauth-complete','grainlog'].includes(current.page)) {
       if (sharedAccount && sharedAccount !== (model.accountKey || 'guest')) {
         sharedAccount = undefined;
         sharedTabs = [];
@@ -63,11 +62,17 @@
       const account = model.accountKey || 'guest';
       if (sharedAccount !== account) {
         sharedAccount = account;
-        sharedTabs = readTabs(account,'shared').map(tab=>({webkey:tab.id,path:tab.path,title:'Shared grain',iconSrc:''}));
+        sharedTabs = readTabs(account,'shared').map(tab=>({webkey:tab.id,path:tab.path,title:'Shared grain',iconSrc:'',opened:false}));
       }
     }
-    if (current.page === 'shared' && (model.status === 'ready' || model.status === 'signed-out') && !sharedTabs.some(tab=>tab.webkey===current.webkey)) {
-      sharedTabs = [...sharedTabs,{webkey:current.webkey,path:current.path,title:'Shared grain',iconSrc:''}];
+    if (current.page === 'shared' && (model.status === 'ready' || model.status === 'signed-out')) {
+      const tab = sharedTabs.find(tab => tab.webkey === current.webkey);
+      if (tab) {
+        tab.path = current.path;
+        tab.opened = true;
+      } else {
+        sharedTabs.push({webkey:current.webkey,path:current.path,title:'Shared grain',iconSrc:'',opened:true});
+      }
     }
   });
   $effect(() => {
@@ -75,10 +80,7 @@
   });
   function sharedPathChanged(webkey:string,path:string) {
     sharedTabs = sharedTabs.map(tab=>tab.webkey===webkey?{...tab,path}:tab);
-    if (route.page === 'shared' && route.webkey === webkey) {
-      history.replaceState(null,'',sharedRoute(webkey,path));
-      navigation.navigate(sharedRoute(webkey,path),true);
-    }
+    navigation.updateSharedPath(webkey,path);
   }
   function closeShared(webkey:string) {
     sharedTabs=sharedTabs.filter(tab=>tab.webkey!==webkey);
@@ -178,7 +180,7 @@
       <Button onclick={() => service.clearErrors()}>Dismiss message</Button></div>
   {/if}
   {#if toolbarTarget}
-    {#each sharedTabs as tab (tab.webkey)}
+    {#each sharedTabs.filter(tab => tab.opened) as tab (tab.webkey)}
       <SharedGrain webkey={tab.webkey} path={tab.path} active={route.page==='shared' && route.webkey===tab.webkey}
         openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
         {toolbarTarget} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}

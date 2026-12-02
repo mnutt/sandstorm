@@ -34,6 +34,23 @@
       fail('The signed-in account changed. Reopen this sharing link to choose how to view it.');
     }
   });
+  let frameRevision = $state(0);
+  $effect(() => {
+    const destination = path;
+    if (standalone) return;
+    untrack(() => {
+      if (!grain || grain.path === destination) return;
+      const url = new URL(grain.url);
+      url.searchParams.set('path',destination);
+      grain = {...grain,path:destination,url:url.href};
+      // The app may have moved away from the iframe's original src using its own router.
+      ++frameRevision;
+    });
+  });
+  function appPathChanged(next: string) {
+    if (grain) grain.path = next;
+    pathChanged(next);
+  }
   function clear() {
     ++generation;
     lifetime.abort();
@@ -70,10 +87,13 @@
       accountChanged?.(info.signedIn);
       metadataChanged(info.title, '');
       phase = 'choice';
-      if (standalone && info.signedIn) await open(true);
-      else if (!info.signedIn && info.guestsAllowed) await open(false);
     } catch (err) { if (current === generation) fail(applicationErrorMessage(err, 'Could not load this sharing link. Reopen it to check access again.')); }
   }
+  $effect(() => {
+    if (!active || phase !== 'choice') return;
+    if (standalone && info.signedIn) void open(true);
+    else if (!info.signedIn && info.guestsAllowed) void open(false);
+  });
   async function open(revealIdentity:boolean) {
     if (phase !== 'choice' || !client) return;
     phase = 'opening';
@@ -102,10 +122,12 @@
 </script>
 <div class="shared-view" hidden={!active}>
   {#if grain}
-    <GrainFrame {grain} {active} {toolbarTarget} {pathChanged} canManage={false} {viewOffers}
-      openOffer={(target, mainHref) => { if (accountKey === selectedAccount && active) return openOffer(target, mainHref); }}
-      rename={async () => {throw new Error('Shared-link views cannot rename grains.');}}
-      renderTemplate={async () => {throw new Error('API templates are not available in shared-link views.');}} />
+    {#key frameRevision}
+      <GrainFrame {grain} {active} {toolbarTarget} pathChanged={appPathChanged} canManage={false} {viewOffers}
+        openOffer={(target, mainHref) => { if (accountKey === selectedAccount && active) return openOffer(target, mainHref); }}
+        rename={async () => {throw new Error('Shared-link views cannot rename grains.');}}
+        renderTemplate={async () => {throw new Error('API templates are not available in shared-link views.');}} />
+    {/key}
   {:else}
     <div class="shared-message"><Panel>
       <h2>{info.title}</h2>
