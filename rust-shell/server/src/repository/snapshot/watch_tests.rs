@@ -143,6 +143,76 @@ async fn scoped_list_watches_only_read_their_projection() {
     assert!(!grains.changes.has_changed().unwrap());
     assert_eq!(count("command.aggregate", "userActions").await, 2);
 
+    // The browser root watches the badge while its page independently hydrates rows.
+    let mut browser = repo.root_watch();
+    let aggregates_before = count("command.aggregate", "notifications").await;
+    let initial = browser.root_snapshot(&repo, &token, None).await.unwrap();
+    assert!(initial.entries.is_empty());
+    assert!(!initial.has_unread);
+    assert_eq!(
+        count("command.aggregate", "notifications").await,
+        aggregates_before
+    );
+    let grain_reads = count("command.aggregate", "grains").await;
+    let catalog_reads = count("command.aggregate", "userActions").await;
+    notes
+        .insert_one(doc! {"_id":"badge","userId":"owner","isUnread":true})
+        .await
+        .unwrap();
+    let (badge, page) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            browser.root_snapshot(&repo, &token, Some(&initial.version)),
+            notices.notifications(&repo, &token, 0),
+        )
+    })
+    .await
+    .unwrap();
+    let badge = badge.unwrap();
+    assert!(badge.has_unread);
+    assert!(page
+        .unwrap()
+        .0
+        .iter()
+        .any(|row| row.key == "badge" && row.unread));
+    assert_eq!(count("command.aggregate", "grains").await, grain_reads);
+    assert_eq!(
+        count("command.aggregate", "userActions").await,
+        catalog_reads
+    );
+    assert_eq!(
+        count("command.aggregate", "notifications").await,
+        aggregates_before + 2,
+        "page rows and total only"
+    );
+
+    // Deletes have no recipient, so even a broad bell invalidation must reuse the menu.
+    notes.delete_one(doc! {"_id":"badge"}).await.unwrap();
+    let cleared = timeout(
+        Duration::from_secs(5),
+        browser.root_snapshot(&repo, &token, Some(&badge.version)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!cleared.has_unread);
+    assert_eq!(count("command.aggregate", "grains").await, grain_reads);
+    assert_eq!(
+        count("command.aggregate", "userActions").await,
+        catalog_reads
+    );
+    db.collection::<Document>("grains")
+        .update_one(doc! {"_id":"g"}, doc! {"$set":{"title":"new needle"}})
+        .await
+        .unwrap();
+    let renamed = timeout(
+        Duration::from_secs(5),
+        browser.root_snapshot(&repo, &token, Some(&cleared.version)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(renamed.grains[0].title, "new needle");
+
     // A linked-session change wakes both projections. Expiry must then
     // terminate the idle streams even without a database event at expiry.
     linked

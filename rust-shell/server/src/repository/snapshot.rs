@@ -29,7 +29,7 @@ impl ProjectionWatch {
         &mut self,
         repo: &Repository,
         token: &str,
-        project: impl AsyncFn(&Repository, &Account) -> Result<T, Error>,
+        project: impl AsyncFn(&Repository, &Account, Observation) -> Result<T, Error>,
     ) -> Result<T, Error> {
         if let Some(expires) = self.expires {
             let now = mongodb::bson::DateTime::now().timestamp_millis();
@@ -63,7 +63,7 @@ impl ProjectionWatch {
             if let Some(sub) = &mut self.notices {
                 sub.changes.borrow_and_update();
             }
-            let value = project(repo, &account).await?;
+            let value = project(repo, &account, before).await?;
             let current = repo.authorize(token).await?;
             let observed = *self.changes.borrow();
             if !observed.ready {
@@ -76,6 +76,7 @@ impl ProjectionWatch {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn snapshot(
         &mut self,
         repo: &Repository,
@@ -86,7 +87,7 @@ impl ProjectionWatch {
     ) -> Result<Snapshot, Error> {
         loop {
             let value = self
-                .read(repo, token, async |repo, account| {
+                .read(repo, token, async |repo, account, _| {
                     repo.snapshot(account, pages, query).await
                 })
                 .await?;
@@ -103,7 +104,7 @@ impl ProjectionWatch {
         page: u32,
         query: &GrainQuery,
     ) -> Result<(Vec<crate::read_model::Grain>, bool), Error> {
-        self.read(repo, token, async |repo, account| {
+        self.read(repo, token, async |repo, account, _| {
             repo.grains(&account.account_id, page, Some(query)).await
         })
         .await
@@ -115,7 +116,7 @@ impl ProjectionWatch {
         token: &str,
         page: u32,
     ) -> Result<(Vec<Entry>, u32), Error> {
-        self.read(repo, token, async |repo, account| {
+        self.read(repo, token, async |repo, account, _| {
             let mut session = repo.notification_snapshot().await?;
             repo.notification_page(&account.account_id, page, &mut session)
                 .await
@@ -124,7 +125,85 @@ impl ProjectionWatch {
     }
 }
 
+/// The native browser subscribes to notification rows separately. A bell-only
+/// wake can reuse the account menu while the material projection is current.
+pub(crate) struct RootWatch {
+    cursor: ProjectionWatch,
+    cached: Option<CachedMenu>,
+}
+
+struct CachedMenu {
+    account: String,
+    observed: Observation,
+    snapshot: Snapshot,
+}
+
+impl RootWatch {
+    pub(crate) async fn root_snapshot(
+        &mut self,
+        repo: &Repository,
+        token: &str,
+        after: Option<&str>,
+    ) -> Result<Snapshot, Error> {
+        loop {
+            let cached = &self.cached;
+            let (menu, unread) = self
+                .cursor
+                .read(repo, token, async |repo, account, observed| {
+                    let current = cached.as_ref().is_some_and(|menu| {
+                        menu.account == account.account_id
+                            && menu.observed.epoch == observed.epoch
+                            && menu.observed.menu_revision == observed.menu_revision
+                    });
+                    let mut session = repo.notification_snapshot().await?;
+                    let unread = repo.has_unread(&account.account_id, &mut session).await?;
+                    let menu = if current {
+                        None
+                    } else {
+                        Some(CachedMenu {
+                            account: account.account_id.clone(),
+                            observed,
+                            snapshot: repo.menu_snapshot(account, Pages::default(), None).await?,
+                        })
+                    };
+                    Ok((menu, unread))
+                })
+                .await?;
+            if let Some(menu) = menu {
+                self.cached = Some(menu);
+            } else if self.cached.as_ref().is_some_and(|menu| {
+                menu.observed.menu_revision != self.cursor.changes.borrow().menu_revision
+            }) {
+                // A menu invalidation arrived during the badge lookup. The cursor
+                // retains this wake, so refresh before publishing the cached menu.
+                continue;
+            }
+            let snapshot = &mut self.cached.as_mut().expect("menu initialized").snapshot;
+            if snapshot.version.is_empty() || snapshot.has_unread != unread {
+                snapshot.has_unread = unread;
+                version_snapshot(snapshot)?;
+            }
+            if after != Some(&snapshot.version) {
+                return Ok(snapshot.clone());
+            }
+        }
+    }
+}
+
+fn version_snapshot(snapshot: &mut Snapshot) -> Result<(), Error> {
+    snapshot.version.clear();
+    snapshot.version = hash(&serde_json::to_string(snapshot).map_err(|_| unavailable())?);
+    Ok(())
+}
+
 impl Repository {
+    pub(crate) fn root_watch(&self) -> RootWatch {
+        RootWatch {
+            cursor: self.shell_watch(),
+            cached: None,
+        }
+    }
+
     pub(crate) fn shell_watch(&self) -> ProjectionWatch {
         ProjectionWatch::new(&self.changes, true)
     }
@@ -137,47 +216,67 @@ impl Repository {
         ProjectionWatch::new(&self.notification_list_changes, true)
     }
 
+    #[cfg(test)]
     pub(super) async fn snapshot(
         &self,
         account: &Account,
         pages: Pages,
         query: Option<&GrainQuery>,
     ) -> Result<Snapshot, Error> {
-        let grain_page = pages.grains;
-        let notification_page = pages.notifications;
         let mut session = self.notification_snapshot().await?;
         let (entries, total) = self
-            .notification_page(&account.account_id, notification_page, &mut session)
+            .notification_page(&account.account_id, pages.notifications, &mut session)
             .await?;
-        let unread = self
+        let unread = self.has_unread(&account.account_id, &mut session).await?;
+        let mut snapshot = self.menu_snapshot(account, pages, query).await?;
+        snapshot.entries = entries;
+        snapshot.total = total;
+        snapshot.has_unread = unread;
+        version_snapshot(&mut snapshot)?;
+        Ok(snapshot)
+    }
+
+    async fn has_unread(
+        &self,
+        account: &str,
+        session: &mut mongodb::ClientSession,
+    ) -> Result<bool, Error> {
+        Ok(self
             .db
             .collection::<Document>("notifications")
-            .find_one(doc! {"userId":&account.account_id,"isUnread":true})
+            .find_one(doc! {"userId":account,"isUnread":true})
             .projection(doc! {"_id":1})
-            .session(&mut session)
+            .session(session)
             .await
             .map_err(storage_error("notifications.unread"))?
-            .is_some();
+            .is_some())
+    }
+
+    async fn menu_snapshot(
+        &self,
+        account: &Account,
+        pages: Pages,
+        query: Option<&GrainQuery>,
+    ) -> Result<Snapshot, Error> {
+        let grain_page = pages.grains;
         let (grains, grains_limited) = self.grains(&account.account_id, grain_page, query).await?;
         // Hash the account's material app projection, never a global DB revision.
         // Other users' writes must not reveal their activity in our app version.
         let apps = self.apps(&account.account_id, None, "").await?;
-        let mut result = Snapshot {
+        Ok(Snapshot {
             is_admin: account.user.get_bool("isAdmin").unwrap_or(false),
             account_picture_url: account.picture.clone(),
             profile_version: self.profile_projection(&account.user).version,
             apps_version: hash(&serde_json::to_string(&apps).map_err(|_| unavailable())?),
-            entries,
-            total,
-            has_unread: unread,
-            notification_page,
+            entries: Vec::new(),
+            total: 0,
+            has_unread: false,
+            notification_page: pages.notifications,
             grain_page,
             grains,
             grains_limited,
             version: String::new(),
-        };
-        result.version = hash(&serde_json::to_string(&result).map_err(|_| unavailable())?);
-        Ok(result)
+        })
     }
 
     async fn notification_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
