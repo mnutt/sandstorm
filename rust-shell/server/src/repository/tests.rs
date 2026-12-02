@@ -7971,6 +7971,14 @@ async fn check_identity_choices(repo: &Repository, login: &str, lease: &str) {
     );
     let issue = |role| repo.issue_service(login, &chain, &choice, role, "identity-choice-token");
     assert!(Box::pin(issue("0")).await.is_err());
+    // Same role index, title, and bits now name a different permission.
+    grains.update_one(doc! {"_id":"owned"},
+            doc! {"$set":{"cachedViewInfo.permissions.0.name":"publish"}})
+        .await.unwrap();
+    assert!(matches!(Box::pin(issue("1")).await, Err(Error::Invalid(_))));
+    grains.update_one(doc! {"_id":"owned"},
+            doc! {"$set":{"cachedViewInfo.permissions.0.name":"edit"}})
+        .await.unwrap();
     grains
         .update_one(
             doc! {"_id":"owned"},

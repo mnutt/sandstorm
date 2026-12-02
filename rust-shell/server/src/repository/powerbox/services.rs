@@ -31,7 +31,15 @@ pub(crate) enum ServiceChoice {
         target: String,
         rules: std::sync::Arc<IdentityRules>,
         offered: std::sync::Arc<Vec<IdentityRole>>,
+        revision: Option<[u8; 32]>,
     },
+}
+
+struct IdentityRoles {
+    grain: String,
+    width: usize,
+    roles: Vec<IdentityRole>,
+    revision: Option<[u8; 32]>,
 }
 
 #[derive(PartialEq)]
@@ -140,15 +148,17 @@ impl Repository {
         lease: &str,
         account: &Account,
         rules: &IdentityRules,
-    ) -> Result<(String, Vec<IdentityRole>, usize), Error> {
-        let (grain_doc, session) = self
+    ) -> Result<IdentityRoles, Error> {
+        let (mut grain_doc, mut session) = self
             .sharing_context(tx, login, lease, &account.account_id, doc! {"viewInfo":1})
             .await?;
         let grain = string(&session, "grainId");
-        let info = grain_doc
-            .get_document("cachedViewInfo")
-            .ok()
-            .or_else(|| session.get_document("viewInfo").ok());
+        if grain_doc.get_document("cachedViewInfo").is_err() {
+            if let Some(info) = session.remove("viewInfo") {
+                grain_doc.insert("cachedViewInfo", info);
+            }
+        }
+        let info = grain_doc.get_document("cachedViewInfo").ok();
         let width = info
             .and_then(|i| i.get("permissions"))
             .and_then(Bson::as_array)
@@ -202,7 +212,12 @@ impl Repository {
                 mask: available,
             });
         }
-        Ok((grain, roles, width))
+        let revision = if grain_doc.contains_key("rustPendingUpgrade") {
+            None
+        } else {
+            Some(Self::powerbox_view_revision(&grain_doc)?)
+        };
+        Ok(IdentityRoles { grain, roles, width, revision })
     }
     pub(super) async fn service_choices(
         &self,
@@ -237,7 +252,7 @@ impl Repository {
         }
         let rules = std::sync::Arc::new(IdentityRules::parse(clauses)?);
         if rules.0.iter().any(|(q, _, _)| *q != Quality::Unacceptable) {
-            let (_, roles, _) = self
+            let available = self
                 .identity_roles(
                     tx,
                     login,
@@ -246,7 +261,7 @@ impl Repository {
                     &rules,
                 )
                 .await?;
-            let offered = std::sync::Arc::new(roles);
+            let offered = std::sync::Arc::new(available.roles);
             let preferred = offered
                 .iter()
                 .any(|role| rules.quality(&role.mask) == Some(Quality::Preferred));
@@ -267,6 +282,7 @@ impl Repository {
                         target: string(&person, "_id"),
                         rules: rules.clone(),
                         offered: offered.clone(),
+                        revision: available.revision,
                     };
                     let card = Candidate {
                         identity: true,
@@ -407,6 +423,7 @@ impl Repository {
                 target,
                 rules,
                 offered,
+                revision,
             } => {
                 let person = self
                     .contacts_page(tx, account, None, Some(target))
@@ -414,7 +431,7 @@ impl Repository {
                     .0
                     .pop()
                     .ok_or(Error::GrainUnavailable)?;
-                let (grain, roles, width) = self
+                let IdentityRoles { grain, roles, width, revision: current_revision } = self
                     .identity_roles(
                         tx,
                         login,
@@ -441,6 +458,10 @@ impl Repository {
                     .save_offered_view(tx, &share, &person, &string(&title, "title"))
                     .await?;
                 if let Some(user) = user {
+                    // Only a new recipient share relies on the displayed role definition.
+                    if current_revision.is_none() || current_revision != *revision {
+                        return Err(Error::Invalid("The grain’s permissions have changed. Choose the person again."));
+                    }
                     share.insert("owner", user);
                     tokens
                         .insert_one(share)
