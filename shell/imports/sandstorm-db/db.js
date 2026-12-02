@@ -639,6 +639,8 @@ const ApiTokens = new Mongo.Collection("apiTokens", collectionOptions);
 
 ApiTokens.ensureIndexOnServer("accountId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer("grainId", { sparse: 1 });
+ApiTokens.ensureIndexOnServer({ grainId: 1, accountId: 1, parentToken: 1 });
+ApiTokens.ensureIndexOnServer({ grainId: 1, parentToken: 1 });
 ApiTokens.ensureIndexOnServer("owner.user.accountId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer("frontendRef.emailVerifier.id", { sparse: 1 });
 
@@ -1463,16 +1465,17 @@ if (Meteor.isServer) {
     }
 
     const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
-    await client.withSession(session => session.withTransaction(async () => {
+    return client.withSession(session => session.withTransaction(async () => {
       const tokens = this.collections.apiTokens.rawCollection();
       const token = await tokens.findOne(selector, { session, projection: { hasApiHost: 1 } });
-      if (!token) return;
+      if (!token) return false;
       await tokens.updateOne(selector, { $set: fields }, { session });
       if (token.hasApiHost) {
         const hash2 = Crypto.createHash("sha256").update(token._id).digest("base64");
         await this.collections.apiHosts.rawCollection().updateOne({ hash2 },
             { $set: { revoked: fields.revoked } }, { session });
       }
+      return true;
     }));
   };
 
