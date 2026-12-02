@@ -19,6 +19,7 @@
 import { deleteClaimedAccount, deleteOrphanCredential } from "./credential-cleanup";
 import { Meteor } from "meteor/meteor";
 import { Mongo, MongoInternals } from "meteor/mongo";
+import { removeApiTokens } from "./api-discovery.mjs";
 import { Match, check } from "meteor/check";
 import { Random } from "meteor/random";
 import { SHA256 } from "meteor/sha";
@@ -1480,74 +1481,8 @@ if (Meteor.isServer) {
   };
 
   SandstormDb.prototype.removeApiTokens = async function (query, saveOldUsers) {
-    // Remove all API tokens matching the query, making sure to clean up ApiHosts as well.
-    //
-    // If saveOldUsers is true, then for each deleted ApiToken that defines an identity ID on a
-    // grain, the grain's oldUsers table will be updated to remember what that identity ID once
-    // pointed to.
-    let grains = {};
-    let oldAccountIds = new Set();
-
-    const tokens = await this.collections.apiTokens.find(query).fetchAsync();
-    for (const token of tokens) {
-      // Clean up ApiHosts for webkey tokens.
-      if (token.hasApiHost) {
-        const hash2 = Crypto.createHash("sha256").update(token._id).digest("base64");
-        await this.collections.apiHosts.removeAsync({ hash2: hash2 });
-      }
-
-      if (saveOldUsers && token.grainId && token.owner && token.owner.user) {
-        let user = token.owner.user;
-        let grainUsers = grains[token.grainId];
-        if (!grainUsers) {
-          grainUsers = grains[token.grainId] = {};
-        }
-        grainUsers[user.identityId] = user.accountId;
-
-        oldAccountIds.add(user.accountId);
-      }
-
-      // TODO(soon): Drop remote OAuth tokens for frontendRef.http. Unfortunately the way to do
-      //   this is different for every service. :( Also we may need to clarify with the "bearer"
-      //   type whether or not the token is "owned" by us...
-    }
-
-    await this.collections.apiTokens.removeAsync(query);
-
-    if (saveOldUsers) {
-      // Collect user info for all accounts.
-      let oldUserInfos = {};
-      const accounts = await Meteor.users.find({ _id: { $in: [...oldAccountIds] } }).fetchAsync();
-      accounts.forEach(account => {
-        let credentialIds = account.loginCredentials.map(credential => credential.id);
-
-        oldUserInfos[account._id] = {
-          credentialIds,
-          profile: {
-            displayName: { defaultText: account.profile.name },
-            preferredHandle: account.profile.handle,
-            pronouns: account.profile.pronoun,
-          }
-        };
-      });
-
-      // Add to each grain.
-      for (let [grainId, identities] of Object.entries(grains)) {
-        let oldUsersToInsert = [];
-        for (let [identityId, accountId] of Object.entries(identities)) {
-          let userInfo = oldUserInfos[accountId];
-          if (userInfo) {
-            oldUsersToInsert.push(Object.assign({ identityId }, userInfo));
-          }
-        }
-
-        if (oldUsersToInsert.length > 0) {
-          await this.collections.grains.updateAsync({ _id: grainId }, {
-            $push: { oldUsers: { $each: oldUsersToInsert } }
-          });
-        }
-      }
-    }
+    const { client, db } = MongoInternals.defaultRemoteCollectionDriver().mongo;
+    await removeApiTokens(client, db, query, saveOldUsers);
   };
 }
 

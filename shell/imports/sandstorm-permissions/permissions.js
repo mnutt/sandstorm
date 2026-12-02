@@ -15,6 +15,7 @@
 // limitations under the License.
 
 import Crypto from "crypto";
+import { insertDiscovery } from "/imports/sandstorm-db/api-discovery.mjs";
 import { Meteor } from "meteor/meteor";
 import { MongoInternals } from "meteor/mongo";
 import { Match, check } from "meteor/check";
@@ -2014,11 +2015,12 @@ SandstormPermissions.createNewApiToken = async function (db, provider, grainId, 
       }
     }
 
-    await db.collections.apiHosts.insertAsync(apiHost);
     apiToken.hasApiHost = true;
+    await insertDiscovery(MongoInternals.defaultRemoteCollectionDriver().mongo.client,
+        db.collections.apiTokens.rawCollection(), db.collections.apiHosts.rawCollection(), apiToken, apiHost);
+  } else {
+    await db.collections.apiTokens.insertAsync(apiToken);
   }
-
-  await db.collections.apiTokens.insertAsync(apiToken);
 
   if (oldUserIdentityToRemove) {
     // Remove the oldUsers entry that is no longer relevant.
