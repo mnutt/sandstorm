@@ -8496,7 +8496,8 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     let unused = doc! {"_id":&child,"expiresIfUnused":expires};
     assert!(tokens.find_one(unused.clone()).await.unwrap().is_some());
     Box::pin(repo.admit_powerbox_claim(lease, "owned", child_key, &requirement, &prepared))
-        .await.unwrap();
+        .await
+        .unwrap();
     assert!(tokens.find_one(unused).await.unwrap().is_none());
     let Claim::Identity(grant) = prepared else {
         panic!("expected identity")
