@@ -78,6 +78,7 @@ export class ShellConnection {
       this.retryTimer = setTimeout(() => void this.connect(), this.retry);
       this.retry = Math.min(this.retry * 2, 5000);
     };
+    let session: SessionInfo;
     try {
       const signal = AbortSignal.any([this.signal, AbortSignal.timeout(10000)]);
       const response = await fetch('/auth/session', { cache: 'no-store', signal });
@@ -88,12 +89,13 @@ export class ShellConnection {
         return;
       }
       if (response.status === 502 || response.status === 503) throw new MainShellUnavailable();
-      const session = await response.json();
+      const body = await response.json();
       if (generation !== this.generation || this.stopped) return;
-      if (!response.ok) throw new Error(session.error || 'Unable to check your session');
-      this.events.session(session);
+      if (!response.ok) throw new Error(body.error || 'Unable to check your session');
+      session = body;
     } catch (error) { fail(error instanceof Error ? error : new Error(String(error))); return; }
     const url = new URL('/rpc', location.href);
+    if (session.account) url.searchParams.set('account', session.account.key);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = this.socket = new WebSocket(url);
     socket.onerror = () => fail(new Error('Unable to connect to the Rust shell'));
@@ -105,6 +107,7 @@ export class ShellConnection {
         const conn = this.conn = new Conn(new WebSocketTransport(socket, () => fail(new Error('Connection interrupted. Reconnecting…'))));
         conn.onError = () => fail(new Error('Connection interrupted. Reconnecting…'));
         const shell = this.client = conn.bootstrap(Shell);
+        this.events.session(session);
         this.events.connected();
         const observer = new Observer.Server({ replace: async params => {
           if (generation !== this.generation) return;

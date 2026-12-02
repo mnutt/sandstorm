@@ -132,7 +132,13 @@ struct AppState {
     package_uploads: mpsc::Sender<package_install::Upload>,
 }
 
+#[derive(serde::Deserialize)]
+struct SocketViewer {
+    account: Option<String>,
+}
+
 async fn upgrade(
+    axum::extract::Query(viewer): axum::extract::Query<SocketViewer>,
     State(state): State<AppState>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
@@ -147,8 +153,12 @@ async fn upgrade(
         let Some(session) = auth::session(&state.auth, &headers) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        if let Err(error) = session.info().await {
-            return auth::error(error);
+        match session.info().await {
+            Ok(info) if viewer.account.is_some_and(|key| key != info.account.key) => {
+                return StatusCode::CONFLICT.into_response();
+            }
+            Err(error) => return auth::error(error),
+            Ok(_) => (),
         }
         Some(session)
     } else {
