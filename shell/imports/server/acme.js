@@ -146,6 +146,8 @@ async function renewCertificateNowImpl(accountInfo, challengeOpts) {
   let challenge = (challengeOpts.module === "sandhost" ? SandhostAcme
       : Npm.require("acme-dns-01-" + challengeOpts.module)).create(challengeOpts.options);
 
+  const settings = globalDb.collections.settings;
+  const previous = await settings.findOneAsync("tlsKeys");
   // Compute domains list.
   let baseHost = URL.parse(process.env.ROOT_URL).hostname;
   // URL.parse(globalDb.getWildcardOrigin()) doesn't work because `*` is not a valid character in
@@ -193,12 +195,14 @@ async function renewCertificateNowImpl(accountInfo, challengeOpts) {
 
   // Stick them in the database, which automatically triggers updating the gateway to use the new
   // keys.
-  await globalDb.collections.settings.upsertAsync({_id: "tlsKeys"}, {$set: {
-    value: {
-      key: privatePem,
-      certChain
-    }
-  }});
+  const value = { key: privatePem, certChain };
+  if (previous) {
+    const count = await settings.updateAsync({ _id: "tlsKeys", value: { $eq: previous.value } },
+        { $set: { value } });
+    if (!count) throw new Error("TLS certificate changed during renewal.");
+  } else {
+    await settings.insertAsync({ _id: "tlsKeys", value });
+  }
 
   console.log("Certificate was successfully renewed!");
 

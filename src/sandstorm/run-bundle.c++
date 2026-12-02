@@ -872,7 +872,7 @@ public:
       }
 
       if (!updateFileIsChannel) {
-        unpackUpdate(raiiOpen(updateFile, O_RDONLY));
+        unpackUpdate(raiiOpen(updateFile, O_RDONLY), config);
       } else if (!checkForUpdates(updateFile, "manual", config)) {
         context.exit();
       }
@@ -2603,7 +2603,9 @@ private:
     if (status == 0) {
       // Create the mongo user if it hasn't been created already. This must happen before
       // waiting for election since we need the password file to authenticate.
-      if (config.rustShellOnly) {
+      // A preceding standalone boot may already have created the Mongo user.
+      // Complete publication with its original secret before starting either shell.
+      if (config.rustShellOnly || access("/var/mongo/passwd.pending", F_OK) == 0) {
         Subprocess bootstrap([&]() -> int {
           fdBundle.closeAll();
           dropPrivs(config.uids);
@@ -3000,6 +3002,7 @@ private:
       }
       KJ_SYSCALL(setenv("RUST_SHELL_TLS_SOCKET", tlsSocket, true));
       if (config.rustShellOnly) {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_PRIMARY_CLI"));
         auto cliSocket = kj::str("/", ShellCli::SOCKET_PATH);
         if (unlink(cliSocket.cStr()) < 0) KJ_REQUIRE(errno == ENOENT, "cannot remove stale shell CLI socket");
         KJ_SYSCALL(setenv("RUST_SHELL_CLI_SOCKET", cliSocket.cStr(), true));
@@ -3008,8 +3011,10 @@ private:
         KJ_SYSCALL(setenv("RUST_SHELL_SMTP_SOCKET", smtpSocket, true));
       } else {
         KJ_SYSCALL(unsetenv("RUST_SHELL_CLI_SOCKET"));
+        KJ_SYSCALL(setenv("RUST_SHELL_PRIMARY_CLI", kj::str("/", ShellCli::SOCKET_PATH).cStr(), true));
         KJ_SYSCALL(unsetenv("RUST_SHELL_SMTP_SOCKET"));
       }
+      KJ_SYSCALL(setenv("RUST_SHELL_MANAGED_DOMAIN", config.sandcatsHostname.cStr(), true));
       if (config.rustShellOnly && config.sandcatsHostname.size() > 0) {
         KJ_SYSCALL(setenv("RUST_SHELL_SANDCATS_DOMAIN", config.sandcatsHostname.cStr(), true));
         KJ_SYSCALL(setenv("SANDCATS_BACKEND", config.sandcatsBackend.cStr(), true));
@@ -3331,7 +3336,7 @@ private:
       context.warning("Signature is valid.");
     }
 
-    unpackUpdate(file, targetBuild);
+    unpackUpdate(file, config, targetBuild);
 
     return true;
   }
@@ -3342,7 +3347,7 @@ private:
     return data.begin();
   }
 
-  void unpackUpdate(int bundleFd, uint expectedBuild = 0) {
+  void unpackUpdate(int bundleFd, const Config& config, uint expectedBuild = 0) {
     char tmpdir[] = "../downloading.XXXXXX";
     if (mkdtemp(tmpdir) != tmpdir) {
       KJ_FAIL_SYSCALL("mkdtemp", errno);
@@ -3386,8 +3391,21 @@ private:
       targetDir = kj::str("../", files[0]);
     }
 
-    if (access(targetDir.cStr(), F_OK) != 0) {
-      KJ_SYSCALL(rename(kj::str(tmpdir, '/', files[0]).cStr(), targetDir.cStr()));
+    auto extracted = kj::str(tmpdir, '/', files[0]);
+    bool newDirectory = access(targetDir.cStr(), F_OK) != 0;
+    if (config.usesRustShell()) {
+      auto check = [&](kj::StringPtr path, int mode) {
+        auto candidate = kj::str(newDirectory ? extracted.asPtr() : targetDir.asPtr(), '/', path);
+        struct stat st;
+        KJ_REQUIRE(stat(candidate.cStr(), &st) == 0 && S_ISREG(st.st_mode) &&
+            access(candidate.cStr(), mode) == 0, "Update lacks a required Rust shell component", path);
+      };
+      check("bin/sandstorm-rust-shell", X_OK);
+      check("rust-shell/dist/index.html", R_OK);
+      check("rust-shell/dist/standalone.html", R_OK);
+    }
+    if (newDirectory) {
+      KJ_SYSCALL(rename(extracted.cStr(), targetDir.cStr()));
     }
 
     // Setup "latest" symlink, atomically.

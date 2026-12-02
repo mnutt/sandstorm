@@ -101,7 +101,7 @@ enum Provider {
     Legacy(Legacy),
 }
 impl Provider {
-    fn load(url: &str, domain: &str) -> Result<Self, Error> {
+    fn load(url: &str, domain: &str, backend: &str) -> Result<Self, Error> {
         let var = |key| std::env::var(key).unwrap_or_default();
         let url = Url::parse(url).map_err(|_| Error::Config)?;
         let hostname = url.host_str().ok_or(Error::Config)?;
@@ -124,7 +124,7 @@ impl Provider {
             Ok(ip) if ip.is_loopback() || ip.is_unspecified() => Ipv4Addr::UNSPECIFIED,
             _ => return Err(Error::Config),
         };
-        match var("SANDCATS_BACKEND").as_str() {
+        match backend {
             "sandhost" if label.len() <= 20 => {
                 Ok(Self::Sandhost(Box::new(sandhost::Sandhost::load(
                     dir,
@@ -147,8 +147,12 @@ impl Provider {
     }
 }
 impl ManagedDns {
-    pub(crate) fn load(url: &str, domain: &str) -> Result<Self, Error> {
-        Ok(Self(Provider::load(url, domain)?))
+    pub(crate) fn is_legacy(&self) -> bool {
+        matches!(self.0, Provider::Legacy(_))
+    }
+
+    pub(crate) fn load(url: &str, domain: &str, backend: &str) -> Result<Self, Error> {
+        Ok(Self(Provider::load(url, domain, backend)?))
     }
 
     /// Only operate on the TXT record belonging to this installation.
@@ -192,7 +196,11 @@ pub(crate) async fn run(url: String, domain: String) {
     loop {
         let cycle = async {
             if provider.is_none() {
-                provider = Some(Provider::load(&url, &domain)?);
+                provider = Some(Provider::load(
+                    &url,
+                    &domain,
+                    &std::env::var("SANDCATS_BACKEND").unwrap_or_default(),
+                )?);
             }
             provider.as_mut().unwrap().update().await
         }

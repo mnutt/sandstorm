@@ -10,13 +10,17 @@ fn read_status_setting(status: &mut Status, row: &Document) {
     };
     match row.get_str("_id").unwrap_or_default() {
         "tlsStatus" => {
-            status.expires = value
-                .get_datetime("expires")
-                .map_or(0, |v| v.timestamp_millis());
-            status.renew_at = value
-                .get_datetime("renewAt")
-                .map_or(0, |v| v.timestamp_millis());
             status.renewing = value.get_bool("currentlyRenewing").unwrap_or(false);
+        }
+        "tlsKeys" => {
+            if let Some((expires, renewal)) = value
+                .get_str("certChain")
+                .ok()
+                .and_then(|chain| crate::acme::renewal_time(chain).ok())
+            {
+                status.expires = expires.timestamp_millis();
+                status.renew_at = renewal.timestamp_millis();
+            }
         }
         "acmeAccount" => {
             status.has_account = true;
@@ -34,11 +38,9 @@ impl Repository {
         let mut rows = self
             .db
             .collection::<Document>("settings")
-            .find(doc! {"_id":{"$in":["tlsStatus","acmeAccount","acmeChallenge"]}})
-            .projection(
-                doc! {"value.expires":1,"value.renewAt":1,"value.currentlyRenewing":1,
-                "value.directory":1,"value.email":1,"value.module":1},
-            )
+            .find(doc! {"_id":{"$in":["tlsKeys","tlsStatus","acmeAccount","acmeChallenge"]}})
+            .projection(doc! {"value.certChain":1,"value.currentlyRenewing":1,
+            "value.directory":1,"value.email":1,"value.module":1})
             .await
             .map_err(storage_error("certificates.status"))?;
         let mut status = Status::default();
@@ -68,7 +70,7 @@ impl Repository {
         account: bool,
     ) -> Result<(), Error> {
         let mut write = self.begin_admin_write(token).await?;
-        if !account && std::env::var("RUST_SHELL_SANDCATS_DOMAIN").is_ok() {
+        if !account && crate::admin_certs::managed_domain().is_some() {
             return write
                 .abort(Err(Error::Invalid("DNS is managed by Sandcats.")))
                 .await;
@@ -116,7 +118,13 @@ mod tests {
             &doc! {"_id":"acmeChallenge","value":{"module":"route53",
             "options":{"secretAccessKey":"private"}}},
         );
-        assert_eq!((status.expires, status.renew_at), (3000, 2000));
+        assert_eq!((status.expires, status.renew_at), (0, 0));
+        let active = rcgen::generate_simple_self_signed(vec!["installed.test".into()]).unwrap();
+        read_status_setting(
+            &mut status,
+            &doc! {"_id":"tlsKeys","value":{"certChain":active.cert.pem()}},
+        );
+        assert!(status.expires > status.renew_at && status.renew_at > 0);
         assert!(status.renewing && status.has_account);
         assert_eq!(status.directory, "https://ca.test/directory");
         assert_eq!(status.email, "ops@example.test");
