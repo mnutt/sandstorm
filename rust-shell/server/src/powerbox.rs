@@ -506,14 +506,8 @@ impl Request {
                     .await?
             }
             GrantChoice::Candidate { target, role } => {
-                repo.issue_powerbox_view(
-                    &session.token,
-                    &self.requesters,
-                    &target,
-                    &role,
-                    &token,
-                )
-                .await?
+                repo.issue_powerbox_view(&session.token, &self.requesters, &target, &role, &token)
+                    .await?
             }
             GrantChoice::Email {
                 query,
