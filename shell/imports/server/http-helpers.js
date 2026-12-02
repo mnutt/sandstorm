@@ -1,10 +1,41 @@
 import { fetchWithTimeout, withSsrfSafeFetch } from "/imports/server/networking";
 
-async function toLegacyResponse(response, binary) {
+async function limitedContent(response, limit, binary) {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new TypeError("Invalid HTTP response byte limit");
+  const tooLarge = () => new Error("HTTP response exceeds the configured byte limit");
+  if (!response.ok || Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    if (!response.ok) throw new Error("HTTP request failed with status " + response.status);
+    throw tooLarge();
+  }
+
+  // Coalesce fragments as they arrive, so a small chunk size cannot grow a
+  // separate array of per-chunk objects far beyond the byte allowance.
+  let bytes = Buffer.alloc(0);
+  let length = 0;
+  if (response.body) {
+    for await (const chunk of response.body) {
+      const end = length + chunk.byteLength;
+      if (end > limit) throw tooLarge();
+      if (end > bytes.length) {
+        const next = Buffer.allocUnsafe(Math.min(limit, Math.max(end, 4096, bytes.length * 2)));
+        bytes.copy(next, 0, 0, length);
+        bytes = next;
+      }
+      bytes.set(chunk, length);
+      length = end;
+    }
+  }
+
+  const content = bytes.subarray(0, length);
+  return binary ? content : new TextDecoder().decode(content);
+}
+
+async function toLegacyResponse(response, binary, maxResponseBytes) {
   const headers = Object.fromEntries(response.headers.entries());
-  const content = binary
-    ? Buffer.from(await response.arrayBuffer())
-    : await response.text();
+  const content = maxResponseBytes === undefined
+    ? (binary ? Buffer.from(await response.arrayBuffer()) : await response.text())
+    : await limitedContent(response, maxResponseBytes, binary);
   let data;
 
   if (!binary && content) {
@@ -47,7 +78,7 @@ async function httpCallAsync(method, url, options = {}) {
     timeoutMs: options.timeout,
   };
   const binary = options.binary || options.npmRequestOptions?.encoding === null;
-  const consume = response => toLegacyResponse(response, binary);
+  const consume = response => toLegacyResponse(response, binary, options.maxResponseBytes);
 
   if (options.ssrfSafeDb) {
     return await withSsrfSafeFetch(options.ssrfSafeDb, url, init, consume);

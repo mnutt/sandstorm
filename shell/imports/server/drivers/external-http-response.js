@@ -1,3 +1,4 @@
+import { RPC_BYTES } from "./http-limits.mjs";
 import { finished } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import Capnp from "/imports/server/capnp";
@@ -5,8 +6,6 @@ import { RESPONSE_HEADER_WHITELIST } from "/imports/server/header-whitelist";
 import { responseCodes } from "/imports/server/web-session";
 
 const WebSession = Capnp.importSystem("sandstorm/web-session.capnp").WebSession;
-// Match the C++ bridge: default Cap'n Proto message allowance, minus the RPC envelope.
-const RPC_BYTES = (8 * 1024 * 1024 - 256) * 8;
 const tooLarge = () => new Error("HTTP response exceeds the grain RPC message size.");
 
 function parseETag(input) {
