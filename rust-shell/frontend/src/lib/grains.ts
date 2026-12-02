@@ -1,3 +1,4 @@
+import type { ShareGrant } from './sharing';
 import { sharingState, writeRole } from './sharing-client';
 import { unwrap, applicationErrorMessage } from './results';
 import { writeTokenOptions } from './template-options';
@@ -176,13 +177,20 @@ export class GrainService {
     if (generation !== this.generation) throw new Error('Grain session changed. Check sharing links before trying again.');
     return unwrap(result.result).token;
   }
-  async editShare(id: string, label: string, role?: string): Promise<void> {
+  async editShare(original: ShareGrant, label?: string, role?: string): Promise<void> {
     const generation = this.generation;
     const result = await this.connection.run(this.sharingClient().edit(params => {
-      params.id = id; params.label = label;
-      const change = params._initRole();
-      if (role === undefined) change.unchanged = true;
-      else writeRole(role, change._initSet());
+      params.id = original.id;
+      if (label !== undefined) {
+        const edit = params._initLabel();
+        edit.expected = original.label;
+        edit.value = label;
+      }
+      if (role !== undefined) {
+        const edit = params._initRole();
+        edit.expectedVersion = original.roleVersion;
+        writeRole(role, edit._initValue());
+      }
     }).promise(), 'Edit sharing');
     if (generation !== this.generation) throw new Error('Grain session changed.');
     unwrap(result.result);

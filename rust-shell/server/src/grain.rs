@@ -298,9 +298,14 @@ impl Lease {
         }
         let changes = match change {
             GrantChange::Edit { label, role } => {
-                let mut fields = json!({"label":label});
-                if let Some(role) = role {
-                    fields["role"] = json!(role);
+                let mut fields = json!({});
+                if let Some((expected, value)) = label {
+                    fields["label"] = json!(value);
+                    fields["expectedLabel"] = json!(expected);
+                }
+                if let Some((expected, value)) = role {
+                    fields["role"] = json!(value);
+                    fields["expectedRole"] = json!(expected);
                 }
                 fields
             }

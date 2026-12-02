@@ -153,6 +153,7 @@ pub enum Error {
     GrainUnavailable,
     GrainOwnerRequired,
     GrantNotEditable,
+    GrantChanged,
     SharedLinkUnavailable,
     GuestAccessDisabled,
     GrainNotTrashed,
@@ -185,6 +186,7 @@ impl std::fmt::Display for Error {
             Self::GrainNotTrashed => "Move the grain to Trash before deleting it.",
             Self::GuestAccessDisabled => "This server requires you to sign in and reveal your identity.",
             Self::SharedLinkUnavailable => "This sharing link is no longer available.",
+            Self::GrantChanged => "This grant changed. Refresh and reopen the editor.",
             Self::GrantNotEditable => "This grant cannot be changed by this account.",
             Self::GrainOwnerRequired => "Only the owner can restart this grain.",
             Self::GrainUnavailable => "This grain is no longer in your list.",
@@ -442,6 +444,18 @@ impl Repository {
             )
             .await
             .map_err(storage_error("indexes.recipient_grants"))?;
+        self.db
+            .collection::<Document>("apiTokens")
+            .create_indexes([
+                IndexModel::builder()
+                    .keys(doc! {"grainId":1,"accountId":1,"parentToken":1})
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! {"grainId":1,"parentToken":1})
+                    .build(),
+            ])
+            .await
+            .map_err(storage_error("indexes.sharing_edges"))?;
         // Older bell records can share a group. Index them for adoption, and
         // enforce uniqueness only on groups that native delivery has claimed.
         let group = doc! {"userId":1,"grainId":1,"eventType":1,"path":1,"threadPath":1};

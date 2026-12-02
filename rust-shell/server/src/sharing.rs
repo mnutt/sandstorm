@@ -38,6 +38,7 @@ fn write_state(value: &Value, mut out: api::sharing_state::Builder<'_>) -> capnp
         let mut item = list.reborrow().get(i as u32);
         item.set_id(text(role, "key").parse().map_err(|_| invalid())?);
         item.set_title(text(role, "title"));
+        item.set_obsolete(role["obsolete"].as_bool().unwrap_or(false));
         item.set_description(text(role, "description"));
     }
     let grants = value["grants"].as_array().ok_or_else(invalid)?;
@@ -60,6 +61,8 @@ fn write_state(value: &Value, mut out: api::sharing_state::Builder<'_>) -> capnp
         item.set_recipient(text(grant, "recipient"));
         item.set_recipient_picture_url(text(grant, "recipientPictureUrl"));
         item.set_editable(grant["editable"].as_bool().unwrap_or(false));
+        item.set_revocable(grant["revocable"].as_bool().unwrap_or(false));
+        item.set_role_version(text(grant, "roleVersion"));
         item.set_inherited(grant["inherited"].as_bool().unwrap_or(false));
         item.set_created(text(grant, "created"));
     }
@@ -105,13 +108,26 @@ impl api::sharing::Server for Sharing {
         mut results: api::sharing::EditResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let role = match input.get_role()?.which()? {
-            api::share_role_change::Set(role) => Some(read_role(role?)?),
-            api::share_role_change::Unchanged(()) => None,
+        let label = if input.has_label() {
+            let edit = input.get_label()?;
+            Some((edit.get_expected()?.to_str()?, edit.get_value()?.to_str()?))
+        } else {
+            None
+        };
+        let role = if input.has_role() {
+            let edit = input.get_role()?;
+            Some((
+                edit.get_expected_version()?.to_str()?,
+                read_role(edit.get_value()?)?,
+            ))
+        } else {
+            None
         };
         let change = GrantChange::Edit {
-            label: input.get_label()?.to_str()?,
-            role: role.as_deref(),
+            label,
+            role: role
+                .as_ref()
+                .map(|(expected, value)| (*expected, value.as_str())),
         };
         match self.0.update_share(input.get_id()?.to_str()?, change).await {
             Ok(_) => {

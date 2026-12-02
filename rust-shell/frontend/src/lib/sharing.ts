@@ -4,16 +4,16 @@ import { shareData } from './protocol';
 export interface ShareGrant {
   id: string; label: string; role: string; kind: 'link' | 'person' | 'grain';
   recipientPictureUrl?: string;
-  recipient: string; editable: boolean; inherited: boolean; created: string;
+  recipient: string; revocable: boolean; roleVersion: string; editable: boolean; inherited: boolean; created: string;
 }
 export interface SharingState {
-  roles: { key: string; title: string; description: string }[];
+  roles: { key: string; title: string; description: string; obsolete: boolean }[];
   defaultRole: string; grants: ShareGrant[]; owner: boolean; private: boolean;
 }
 export interface SharingActions {
   load(): Promise<SharingState>;
   create(label: string, role: string): Promise<string>;
-  edit(id: string, label: string, role?: string): Promise<void>;
+  edit(original: ShareGrant, label?: string, role?: string): Promise<void>;
   revoke(id: string): Promise<void>;
 }
 export interface SharingRequest { mode: 'share' | 'access'; path: string }

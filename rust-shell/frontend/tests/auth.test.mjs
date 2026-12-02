@@ -199,13 +199,13 @@ async function runWorkflow(name) {
       keep: async (handle) => { ++renewals; if (!liveGrains.has(handle)) throw new Error('Session revoked'); },
       close: async (handle) => { liveGrains.delete(handle); },
       rename: async (_handle, title, beforeWrite) => { await beforeWrite(); if (title === 'Denied rename') throw Object.assign(new Error('You cannot rename this grain.'), {status:403}); grainTitles.alice = title; changed(); return { title, ownerTitle: title }; },
-      sharing: async () => ({roles:[{key:'0',title:'Viewer',description:'Read only'},{key:'1',title:'Editor',description:'Can edit'}],defaultRole:'0',private:true,owner:true,
+      sharing: async () => ({roles:[{key:'0',title:'Viewer',description:'Read only'},{key:'1',title:'Editor',description:'Can edit'},{key:'2',title:'Historical',description:'',obsolete:true}],defaultRole:'0',private:true,owner:true,
         grants:[...sharingGrants,{id:'downstream',kind:'person',recipient:'Bob',recipientPictureUrl:fixtureAvatar,label:'Via project link',role:'0',editable:false,inherited:true,created:''}],limited:false}),
       createShare: async (_handle, input, beforeWrite) => {
         await beforeWrite();
         if (input.label === 'Denied test link') throw Object.assign(new Error('You cannot share this grain.'), {status:403});
         ++shareCreations;
-        sharingGrants.push({id:'share-'+shareCreations,kind:'link',label:input.label,role:input.role,editable:true,inherited:false,created:'',recipient:'Anyone with the link'});
+        sharingGrants.push({id:'share-'+shareCreations,kind:'link',label:input.label,role:input.role,editable:true,revocable:true,roleVersion:'test-role',inherited:false,created:'',recipient:'Anyone with the link'});
         return {id:'share-'+shareCreations,token:'native-share-'+shareCreations};
       },
       updateShare: async (_handle, input, beforeWrite) => {
@@ -1186,6 +1186,7 @@ async function runWorkflow(name) {
     await app.evaluate(() => { window.sharingMessages = []; addEventListener('message', event => window.sharingMessages.push(event.data));
       parent.postMessage({startSharing:{pathname:'/folder',hash:'#document'}}, '*'); });
     const sharingDialog = page.getByRole('dialog', {name:'Sharing',exact:true});
+    await expect(sharingDialog.getByLabel('Permissions', {exact:true}).locator('option[value="2"]')).toHaveCount(0);
     await sharingDialog.getByLabel('Link label', {exact:true}).fill('Denied test link');
     await sharingDialog.getByRole('button', {name:'Create link',exact:true}).click();
     await expect(sharingDialog.getByRole('alert')).toHaveText('You cannot share this grain.');
@@ -1213,6 +1214,21 @@ async function runWorkflow(name) {
     await sharingDialog.getByRole('button', {name:'Save changes',exact:true}).click();
     await sharingDialog.getByText('Renamed link',{exact:true}).waitFor();
     assert.equal(sharingGrants[0].role,'0');
+    await sharingDialog.getByRole('button', {name:'Edit',exact:true}).click();
+    sharingGrants[0].label = 'Renamed by another editor';
+    await sharingDialog.getByLabel('Edit permissions', {exact:true}).selectOption('1');
+    await sharingDialog.getByRole('button', {name:'Save changes',exact:true}).click();
+    await sharingDialog.getByText('Renamed by another editor',{exact:true}).waitFor();
+    assert.equal(sharingGrants[0].role, '1');
+    await sharingDialog.getByRole('button', {name:'Edit',exact:true}).click();
+    await sharingDialog.getByLabel('Edit label', {exact:true}).fill('Edited while refreshed');
+    sharingGrants[0].role = '0';
+    await sharingDialog.getByRole('button', {name:'Refresh sharing',exact:true}).click();
+    const refreshedRow = sharingDialog.getByRole('row').filter({hasText:'Renamed by another editor'});
+    await expect(refreshedRow.locator('.permission')).toHaveText('Viewer');
+    await sharingDialog.getByRole('button', {name:'Save changes',exact:true}).click();
+    await sharingDialog.getByText('Edited while refreshed',{exact:true}).waitFor();
+    assert.equal(sharingGrants[0].role, '0');
     sharingGrants[0].role = 'custom';
     await sharingDialog.getByRole('button', {name:'Refresh sharing',exact:true}).click();
     await sharingDialog.getByText('Custom permissions',{exact:true}).waitFor();
@@ -1227,6 +1243,15 @@ async function runWorkflow(name) {
     await sharingDialog.getByRole('button', {name:'Confirm revoke',exact:true}).click();
     await expect(sharingDialog.getByRole('button', {name:'Revoke',exact:true})).toHaveCount(0);
     assert.equal(sharingGrants.length,0);
+    sharingGrants.push({id:'grain-grant',kind:'grain',label:'Connected',recipient:'Connected grain',role:'2',
+      editable:false,revocable:true,inherited:false,created:''});
+    await sharingDialog.getByRole('button', {name:'Refresh sharing',exact:true}).click();
+    const connected = sharingDialog.getByRole('row').filter({hasText:'Connected grain'});
+    await expect(connected.getByText('Historical',{exact:true})).toBeVisible();
+    await expect(connected.getByRole('button', {name:'Edit',exact:true})).toHaveCount(0);
+    await connected.getByRole('button', {name:'Revoke',exact:true}).click();
+    await sharingDialog.getByRole('button', {name:'Confirm revoke',exact:true}).click();
+    await expect(connected).toHaveCount(0);
     await sharingDialog.getByRole('button', {name:'Done',exact:true}).click();
     await expect(sharingDialog).toHaveCount(0);
     await app.evaluate(() => parent.postMessage({startSharing:{pathname:'/%2e%2e/escape'}}, '*'));

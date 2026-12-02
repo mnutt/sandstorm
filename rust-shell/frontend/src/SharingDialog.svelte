@@ -57,7 +57,11 @@
     busy = true; error = '';
     try {
       if (revoke) await actions.revoke(grant.id);
-      else await actions.edit(grant.id, editLabel, editRole !== grant.role ? editRole : undefined);
+      else if (editing) {
+        const label = editLabel.trim() === editing.label ? undefined : editLabel.trim();
+        const role = editRole === editing.role ? undefined : editRole;
+        if (label !== undefined || role !== undefined) await actions.edit(editing, label, role);
+      }
       if (!alive) return;
       editing = undefined; revoking = undefined;
       // Avoid displaying a freshly created URL after any revocation.
@@ -92,7 +96,7 @@
           <label>Link label<TextInput bind:value={label} placeholder="For example: Project team" disabled={busy || loading} /></label>
           <label>Permissions<NativeSelect aria-label="Permissions" bind:value={role} disabled={busy || loading}>
             <option value="none">App default</option>
-            {#each snapshot.roles as item}<option value={item.key}>{item.title}</option>{/each}
+            {#each snapshot.roles.filter(item => !item.obsolete) as item}<option value={item.key}>{item.title}</option>{/each}
             <option value="all">All my permissions</option>
           </NativeSelect></label>
           {#if snapshot.roles.find(item => item.key === role)?.description}<p class="hint">{snapshot.roles.find(item => item.key === role)?.description}</p>{/if}
@@ -121,9 +125,10 @@
                   </td>
                   <td><span class="permission">{roleTitle(grant.role)}</span></td>
                   <td>
-                    {#if grant.editable}<div class="row-actions">
-                      <Button variant="secondary" disabled={busy || loading} onclick={() => { editing = grant; revoking = undefined; editLabel = grant.label; editRole = grant.role; }}>Edit</Button>
-                      <Button variant="secondary" disabled={busy || loading} onclick={() => { revoking = grant; editing = undefined; }}>Revoke</Button>
+                    {#if grant.editable || grant.revocable}<div class="row-actions">
+                      {#if grant.editable}
+                      <Button variant="secondary" disabled={busy || loading} onclick={() => { editing = grant; revoking = undefined; editLabel = grant.label; editRole = grant.role; }}>Edit</Button>{/if}
+                      {#if grant.revocable}<Button variant="secondary" disabled={busy || loading} onclick={() => { revoking = grant; editing = undefined; }}>Revoke</Button>{/if}
                     </div>
                     {:else}<span class="detail" title={grant.inherited ? 'Revoke the source sharing link to remove access through it.' : 'Only the person who created this grant can change it.'}>{grant.inherited ? 'Manage source link' : 'Managed by sharer'}</span>{/if}
                   </td>
@@ -133,9 +138,12 @@
                     <div class="edit-fields">
                       <label>Edit label<TextInput bind:value={editLabel} disabled={busy} /></label>
                       <label>Edit permissions<NativeSelect aria-label="Edit permissions" bind:value={editRole} disabled={busy}>
-                        {#if grant.role === 'custom'}<option value="custom">Custom permissions (unchanged)</option>{/if}
+                        {#if editing?.role === 'custom'}<option value="custom">Custom permissions (unchanged)</option>{/if}
+                        {#if snapshot.roles.some(item => item.key === editing?.role && item.obsolete)}
+                          <option value={editing.role}>{roleTitle(editing.role)} (unchanged)</option>
+                        {/if}
                         <option value="none">App default</option>
-                        {#each snapshot.roles as item}<option value={item.key}>{item.title}</option>{/each}
+                        {#each snapshot.roles.filter(item => !item.obsolete) as item}<option value={item.key}>{item.title}</option>{/each}
                         <option value="all">All my permissions</option>
                       </NativeSelect></label>
                     </div>
