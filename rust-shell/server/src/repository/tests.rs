@@ -3368,6 +3368,9 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
 async fn native_tls() {
     let (_dir, _mongo, repo) = super::test_replica::fixture().await;
     let settings = repo.db.collection::<Document>("settings");
+    let mut changes = repo.tls_changes.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), changes.wait_for(|state| state.ready))
+        .await.unwrap().unwrap();
     let absent = repo.tls_keys("").await.unwrap();
     assert!(absent.key.is_empty());
     assert!(!absent.version.is_empty());
