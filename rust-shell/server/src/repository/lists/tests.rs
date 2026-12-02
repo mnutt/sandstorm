@@ -94,3 +94,105 @@ async fn owned_grain_list_payload_is_independent_of_package_description() {
         .iter()
         .all(|r| r.icon_src.is_empty() && r.app_title.is_empty()));
 }
+
+#[tokio::test]
+#[ignore = "owns isolated mongod replica set"]
+async fn dev_actions_override_installed_and_bind_manifest_revision_through_publication() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    let login = repo
+        .login_with_dev_account("Bob", true, None)
+        .await
+        .unwrap()
+        .token;
+    let owner = repo.authorize(&login).await.unwrap().account_id;
+    let mounts = repo.db.collection::<Document>("devpackages");
+    let actions = repo.db.collection::<Document>("userActions");
+    let installed = doc! {"_id":"action","appId":"app","userId":&owner,"packageId":"pkg",
+    "command":{"argv":["bin/installed"]}};
+    repo.db
+        .collection::<Document>("packages")
+        .insert_one(doc! {"_id":"pkg","appId":"app",
+        "status":"ready","manifest":{"appVersion":2}})
+        .await
+        .unwrap();
+    actions.insert_one(installed).await.unwrap();
+    let installed_plan = repo
+        .reserve_grain_creation(&login, "action", "installed")
+        .await
+        .unwrap();
+
+    let mount = doc! {"_id":"mount","appId":"app","mountProc":true,
+    "rustMountId":mongodb::bson::oid::ObjectId::new(),
+    "manifest":{"appVersion":3,"appTitle":{"defaultText":"Live app"},
+    "metadata":{"shortDescription":{"defaultText":"Mounted"},"icons":{"appGrid":{"assetId":"live-icon"}}},
+    "actions":[{"title":{"defaultText":"Needs input"},"input":{"capability":{}}},
+        {"title":{"defaultText":"Live action"},"input":{"none":null},"command":{"argv":["bin/live"]}}]}};
+    mounts.insert_one(&mount).await.unwrap();
+    let mut secondary = mount.clone();
+    secondary.insert("_id", "second");
+    mounts.insert_one(secondary).await.unwrap();
+    assert!(repo
+        .publish_grain_creation(&login, "action", "Stale", &installed_plan)
+        .await
+        .is_err());
+    let list = repo.apps(&owner, Some(0), "").await.unwrap();
+    assert_eq!(list.actions.len(), 1);
+    let action = &list.actions[0];
+    assert_eq!(action.app_title, "Live app");
+    assert_eq!(action.title, "Live action");
+    assert_eq!(action.short_description, "Mounted");
+    assert_eq!(action.icon_src, "/image-assets/live-icon");
+    assert!(repo
+        .reserve_grain_creation(&login, "action", "hidden")
+        .await
+        .is_err());
+    let plan = repo
+        .reserve_grain_creation(&login, &action.key, "first")
+        .await
+        .unwrap();
+    assert!(plan.start.dev && plan.start.mount_proc);
+    assert_eq!(plan.start.package, "mount");
+    assert_eq!(plan.start.command.argv, ["bin/live"]);
+
+    mounts
+        .update_one(doc! {"_id":"mount"}, doc! {"$inc":{"rustViewRevision":1}})
+        .await
+        .unwrap();
+    assert!(repo
+        .publish_grain_creation(&login, &action.key, "Stale", &plan)
+        .await
+        .is_err());
+    assert!(repo
+        .reserve_grain_creation(&login, &action.key, "stale")
+        .await
+        .is_err());
+    mounts.delete_many(doc! {}).await.unwrap();
+    assert_eq!(
+        repo.apps(&owner, Some(0), "app").await.unwrap().actions[0].key,
+        "action"
+    );
+
+    actions.delete_one(doc! {"_id":"action"}).await.unwrap();
+    let mut remounted = mount;
+    remounted.insert("rustMountId", mongodb::bson::oid::ObjectId::new());
+    mounts.insert_one(remounted).await.unwrap();
+    let list = repo.apps(&owner, None, "app").await.unwrap();
+    assert_eq!(list.actions.len(), 1);
+    let fresh = &list.actions[0].key;
+    assert_ne!(*fresh, action.key);
+    let plan = repo
+        .reserve_grain_creation(&login, fresh, "dev-only")
+        .await
+        .unwrap();
+    repo.publish_grain_creation(&login, fresh, "Dev only", &plan)
+        .await
+        .unwrap();
+    let grain = repo
+        .find("grains", doc! {"_id":"dev-only"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(grain.get_str("packageId").unwrap(), "mount");
+    assert_eq!(grain.get_i64("appVersion").unwrap(), 3);
+    assert_eq!(grain.get_str("userId").unwrap(), owner);
+}
