@@ -562,27 +562,7 @@ impl Session {
     }
     pub async fn dismiss_notification(&self, key: &str) -> Result<(), Error> {
         if let Some(repo) = &self.repository {
-            let Some(wake) = repo.dismiss_notification(&self.token, key).await? else {
-                return Ok(());
-            };
-            let repo = repo.clone();
-            let key = key.to_owned();
-            let backend = self
-                .backend
-                .clone()
-                .ok_or_else(crate::backend::unavailable)?;
-            return tokio::task::spawn_local(async move {
-                backend
-                    .connect()
-                    .await?
-                    .finish_wake_lock(&wake.grain, wake.id, &wake.token, true)
-                    .await?;
-                Ok(repo
-                    .remove_wake_notification(&key, &wake.grain, &wake.token)
-                    .await?)
-            })
-            .await
-            .map_err(|_| crate::backend::uncertain())?;
+            return Ok(repo.dismiss_notification(&self.token, key).await?);
         }
         self.call("dismiss", json!({"id":key})).await.map(|_| ())
     }
