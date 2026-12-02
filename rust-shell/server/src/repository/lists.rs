@@ -4,6 +4,9 @@ use crate::read_model::{AppAction, Grain, GrainSort, Ownership};
 use mongodb::bson::Bson;
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod tests;
+
 impl Repository {
     pub(super) async fn grains(
         &self,
@@ -25,7 +28,13 @@ impl Repository {
         let mut pipeline = vec![
             doc! {"$match":{"userId":account,"trashed":{"$exists":trash},"suspended":{"$exists":false}}},
             doc! {"$project":{"title":1,"packageId":1,"appId":1,"lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
-            doc! {"$lookup":{"from":"packages","localField":"packageId","foreignField":"_id","as":"package"}},
+            doc! {"$lookup":{
+                "from":"packages", "localField":"packageId", "foreignField":"_id", "as":"package",
+                "pipeline":[{"$project":{
+                    "_id":0, "appId":1, "manifest.appTitle.defaultText":1,
+                    "manifest.metadata.icons.grain":1, "manifest.metadata.icons.appGrid":1
+                }}]
+            }},
             doc! {"$set":{"appTitle":{"$arrayElemAt":["$package.manifest.appTitle.defaultText",0]}}},
             doc! {"$unionWith":{"coll":"apiTokens","pipeline":shared}},
         ];
