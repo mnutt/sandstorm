@@ -380,6 +380,7 @@ impl Repository {
         let _ = self
             .installation_events
             .send(super::installations::InstallChange::All);
+        self.upload_changes.notify_all();
         self.file_changes.send_replace(ready);
     }
 
@@ -480,6 +481,17 @@ impl Repository {
                         .document_key
                         .as_ref()
                         .and_then(|d| d.get_str("_id").ok());
+                    if let Some(name @ ("rustShellBackups" | "rustShellLinkedSessions" | "users")) =
+                        collection
+                    {
+                        if !repo.upload_changes.is_empty() {
+                            if let Some(id) = id {
+                                repo.upload_changes.notify(&format!("{name}/{id}"));
+                            } else {
+                                repo.upload_changes.notify_all();
+                            }
+                        }
+                    }
                     if authority_collection(collection) {
                         if collection == Some("sessions") {
                             if let Some(id) = id {
