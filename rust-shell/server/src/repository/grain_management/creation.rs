@@ -88,20 +88,8 @@ impl Repository {
         )
         .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(invalid)?;
-        let mut command = action
-            .get_document("command")
-            .map_err(|_| invalid())?
-            .clone();
-        for (old, new) in [
-            ("args", "argv"),
-            ("executablePath", "deprecatedExecutablePath"),
-        ] {
-            if command.contains_key(new) {
-                command.remove(old);
-            }
-        }
-        let command: Command =
-            mongodb::bson::deserialize_from_document(command).map_err(|_| invalid())?;
+        let command = Command::read(action.get_document("command").map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
         if command.executable.is_empty() && command.argv.first().is_none_or(String::is_empty) {
             return Err(invalid());
         }

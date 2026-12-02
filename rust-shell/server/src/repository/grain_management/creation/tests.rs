@@ -306,3 +306,14 @@ async fn concurrent_reservations_consume_only_available_slots_and_recover_after_
         .unwrap()
         .is_some());
 }
+
+#[test]
+fn classic_commands_prefer_modern_fields() {
+    let row = doc! {"args":["obsolete"],"argv":["modern"],"executablePath":"old","deprecatedExecutablePath":"bin/current"};
+    let command = Command::read(&row).unwrap();
+    assert_eq!(command.argv, ["modern"]);
+    assert_eq!(command.executable, "bin/current");
+    let classic = Command::read(&doc! {"args":["legacy"],"executablePath":"bin/legacy"}).unwrap();
+    assert_eq!(classic.argv, ["legacy"]);
+    assert_eq!(classic.executable, "bin/legacy");
+}
