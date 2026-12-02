@@ -381,6 +381,17 @@ mod tests {
         ] {
             assert!(smtp_settings(doc! {"value":invalid}, String::new()).is_err());
         }
+        secure: at(&smtp, "value.secure")
+            .map(|v| v.as_bool().ok_or(Error::Invalid("Invalid SMTP TLS mode.")))
+            .transpose()?,
+        ca_pem: at(&smtp, "value.caPem")
+            .map(|v| {
+                v.as_str()
+                    .ok_or(Error::Invalid("Invalid SMTP CA certificate."))
+            })
+            .transpose()?
+            .unwrap_or_default()
+            .to_owned(),
         assert_eq!(smtp_settings(doc! {}, String::new()).unwrap().port, 25);
     }
 }

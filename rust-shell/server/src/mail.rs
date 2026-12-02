@@ -5,7 +5,7 @@ use lettre::{
     message::{header::ContentType, Mailbox},
     transport::smtp::{
         authentication::Credentials,
-        client::{Tls, TlsParameters},
+        client::{Certificate, Tls, TlsParameters},
     },
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
 };
@@ -60,21 +60,49 @@ pub(crate) fn configuration(
     mut config: MailSettings,
     mail_url: Option<&str>,
 ) -> Result<MailSettings, Error> {
-    let legacy_default = config.hostname == "localhost"
+    let legacy_default = config.secure.is_none()
+        && config.ca_pem.is_empty()
+        && config.hostname == "localhost"
         && config.port == 25
         && config.username.is_empty()
         && config.password.is_empty();
-    if config.hostname.is_empty() || legacy_default {
-        if let Some(url) = mail_url
-            .and_then(|value| reqwest::Url::parse(value).ok())
-            .filter(|url| url.host_str().is_some())
-        {
-            config.hostname = url.host_str().unwrap().into();
-            config.port = url
-                .port()
-                .unwrap_or(if url.scheme() == "smtps" { 465 } else { 25 });
-            config.username = unescape(url.username())?;
-            config.password = unescape(url.password().unwrap_or(""))?;
+    let use_url = config.hostname.is_empty() || legacy_default;
+    if let Some(raw) = mail_url.filter(|_| use_url || config.secure.is_none()) {
+        let parsed = (|| {
+            let url = reqwest::Url::parse(raw).map_err(|_| failure())?;
+            let secure = match url.scheme() {
+                "smtp" => false,
+                "smtps" => true,
+                _ => return Err(failure()),
+            };
+            let host = url.host_str().ok_or_else(failure)?.to_owned();
+            let port = url.port().unwrap_or(if secure { 465 } else { 25 });
+            if port == 0 {
+                return Err(failure());
+            }
+            Ok((
+                host,
+                port,
+                unescape(url.username())?,
+                unescape(url.password().unwrap_or(""))?,
+                secure,
+            ))
+        })();
+        if use_url {
+            let (host, port, user, password, secure) = parsed?;
+            config.hostname = host;
+            config.port = port;
+            config.username = user;
+            config.password = password;
+            config.secure = Some(secure);
+        } else if let Ok((host, port, user, password, secure)) = parsed {
+            if host.eq_ignore_ascii_case(&config.hostname)
+                && port == config.port
+                && user == config.username
+                && password == config.password
+            {
+                config.secure = Some(secure);
+            }
         }
     }
     if config.hostname.is_empty() {
@@ -154,23 +182,63 @@ pub(crate) fn build_message(
         .body(body)
         .map_err(|_| failure())
 }
+fn relay_ca(pem: &str) -> Result<Vec<Certificate>, Error> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use x509_parser::parse_x509_certificate;
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    if pem.len() > 64 * 1024 {
+        return Err(failure());
+    }
+    let mut certificates = Vec::new();
+    let mut rest = pem.trim();
+    while !rest.is_empty() {
+        let block = rest.strip_prefix(BEGIN).ok_or_else(failure)?;
+        let (data, tail) = block.split_once(END).ok_or_else(failure)?;
+        let encoded: String = data.split_ascii_whitespace().collect();
+        let der = STANDARD.decode(encoded).map_err(|_| failure())?;
+        let (trailing, _) = parse_x509_certificate(&der).map_err(|_| failure())?;
+        if !trailing.is_empty() {
+            return Err(failure());
+        }
+        rustls::RootCertStore::empty()
+            .add(der.as_slice().into())
+            .map_err(|_| failure())?;
+        certificates.push(Certificate::from_der(der).map_err(|_| failure())?);
+        rest = tail.trim_start();
+    }
+    Ok(certificates)
+}
+
+pub(crate) fn valid_relay_ca(pem: &str) -> bool {
+    relay_ca(pem).is_ok()
+}
+
 fn transport(
     config: &MailSettings,
     partial_recipients: bool,
 ) -> Result<AsyncSmtpTransport<Tokio1Executor>, Error> {
-    // Match the existing server SMTP policy: implicit TLS on 465, opportunistic
-    // STARTTLS otherwise, including its existing self-signed certificate support.
-    let tls = TlsParameters::builder(config.hostname.clone())
-        .dangerous_accept_invalid_certs(true)
-        .dangerous_accept_invalid_hostnames(true)
-        .build()
-        .map_err(|_| failure())?;
-    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.hostname)
+    let hostname = config
+        .hostname
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(&config.hostname);
+    let mut tls = TlsParameters::builder(hostname.to_owned());
+    for certificate in relay_ca(&config.ca_pem)? {
+        tls = tls.add_root_certificate(certificate);
+    }
+    let tls = tls.build().map_err(|_| failure())?;
+    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(hostname)
         .allow_partial_recipients(partial_recipients)
         .port(config.port)
         .timeout(Some(Duration::from_secs(600)))
-        .tls(if config.port == 465 {
+        .tls(if config.secure.unwrap_or(config.port == 465) {
             Tls::Wrapper(tls)
+        } else if !config.username.is_empty()
+            || !config.password.is_empty()
+            || !config.ca_pem.is_empty()
+        {
+            Tls::Required(tls)
         } else {
             Tls::Opportunistic(tls)
         });
@@ -189,24 +257,31 @@ pub(crate) async fn deliver(config: &MailSettings, message: Message) -> Result<(
         .map_err(|_| failure())?;
     Ok(())
 }
-pub(crate) async fn deliver_grain(
-    settings: MailSettings,
+pub(crate) type GrainTransport = AsyncSmtpTransport<Tokio1Executor>;
+
+pub(crate) fn prepare_grain_transport(settings: MailSettings) -> Result<GrainTransport, Error> {
+    static GRAIN_POOL: std::sync::Mutex<Option<(MailSettings, GrainTransport)>> =
+        std::sync::Mutex::new(None);
+    let mut cached = GRAIN_POOL.lock().map_err(|_| failure())?;
+    let config = configuration(settings, std::env::var("MAIL_URL").ok().as_deref());
+    if let Ok(config) = &config {
+        if let Some((_, pool)) = cached.as_ref().filter(|(key, _)| key == config) {
+            return Ok(pool.clone());
+        }
+    }
+    // Drop the retired pool even if the replacement configuration is unusable.
+    *cached = None;
+    let config = config?;
+    let pool = transport(&config, true)?;
+    *cached = Some((config, pool.clone()));
+    Ok(pool)
+}
+
+pub(crate) async fn send_grain(
+    pool: &GrainTransport,
     envelope: &lettre::address::Envelope,
     raw: &[u8],
 ) -> Result<(), Error> {
-    type Pool = AsyncSmtpTransport<Tokio1Executor>;
-    static GRAIN_POOL: std::sync::Mutex<Option<(MailSettings, Pool)>> = std::sync::Mutex::new(None);
-    let config = configuration(settings, std::env::var("MAIL_URL").ok().as_deref())?;
-    let pool = {
-        let mut cached = GRAIN_POOL.lock().map_err(|_| failure())?;
-        if let Some((_, pool)) = cached.as_ref().filter(|(key, _)| key == &config) {
-            pool.clone()
-        } else {
-            let pool = transport(&config, true)?;
-            *cached = Some((config, pool.clone()));
-            pool
-        }
-    };
     pool.send_raw(envelope, raw).await.map_err(|err| {
         if err.is_transient() || err.is_permanent() || err.is_client() || err.is_tls() {
             failure()
@@ -361,6 +436,9 @@ async fn deliver_issued(
 }
 
 #[cfg(test)]
+mod relay_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -400,6 +478,60 @@ mod tests {
             "explicit.test"
         );
     }
+    #[test]
+    fn mail_url_scheme_applies_to_custom_ports_and_exact_legacy_imports() {
+        let url = "smtps://user:p%40ss@relay.example:2465";
+        let imported = configuration(MailSettings::default(), Some(url)).unwrap();
+        assert_eq!(imported.secure, Some(true));
+        assert_eq!(imported.port, 2465);
+        let mut stored = imported;
+        stored.secure = None;
+        assert_eq!(
+            configuration(stored.clone(), Some(url)).unwrap().secure,
+            Some(true)
+        );
+        stored.secure = Some(false);
+        assert_eq!(
+            configuration(stored.clone(), Some(url)).unwrap().secure,
+            Some(false)
+        );
+        stored.secure = None;
+        stored.password = "changed".into();
+        assert_eq!(configuration(stored, Some(url)).unwrap().secure, None);
+        assert_eq!(
+            configuration(MailSettings::default(), Some("smtp://relay:465"))
+                .unwrap()
+                .secure,
+            Some(false)
+        );
+        assert!(configuration(MailSettings::default(), Some("https://relay")).is_err());
+    }
+
+    #[test]
+    fn extra_relay_trust_accepts_only_public_certificate_blocks() {
+        let cert = rcgen::generate_simple_self_signed(vec!["relay.example".to_owned()]).unwrap();
+        let pem = cert.cert.pem();
+        let key = cert.signing_key.serialize_pem();
+        assert!(valid_relay_ca(""));
+        assert!(valid_relay_ca(&format!("{pem}\n{pem}")));
+        assert!(!valid_relay_ca(&format!("{pem}\n{key}")));
+        assert!(!valid_relay_ca(&format!("not a certificate\n{pem}")));
+        assert!(!valid_relay_ca(&" ".repeat(65537)));
+    }
+
+    #[tokio::test]
+    async fn cached_grain_transport_revalidates_changed_trust() {
+        let mut settings = MailSettings {
+            hostname: "pool.example".into(),
+            port: 2525,
+            secure: Some(false),
+            ..Default::default()
+        };
+        assert!(prepare_grain_transport(settings.clone()).is_ok());
+        settings.ca_pem = "invalid trust".into();
+        assert!(prepare_grain_transport(settings).is_err());
+    }
+
     #[test]
     fn codes_and_links_keep_secrets_out_of_url_paths() {
         let code = code().unwrap();
