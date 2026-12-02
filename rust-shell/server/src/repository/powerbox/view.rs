@@ -105,7 +105,11 @@ impl Repository {
                 if &Self::powerbox_view_revision(&grain)? != expected_revision {
                     return Err(Error::Invalid("The grain’s permissions have changed. Choose the grain again."));
                 }
-                let (title, _, _) = self.account_grain_display(tx, &account.account_id, &grain).await?;
+                let title = if grain.get_str("userId").ok() == Some(&account.account_id) {
+                    super::super::presentation::clipped(&string(&grain,"title"), 256, "Untitled grain")
+                } else {
+                    self.account_grain_display(tx, &account.account_id, &grain).await?.0
+                };
                 if title != expected_title {
                     return Err(Error::Invalid("The grain’s title has changed. Choose the grain again."));
                 }
