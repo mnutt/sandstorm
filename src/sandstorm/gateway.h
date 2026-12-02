@@ -31,7 +31,7 @@ namespace sandstorm {
 class WildcardMatcher {
 public:
   WildcardMatcher() = default;
-  WildcardMatcher(kj::StringPtr wildcardHost);
+  WildcardMatcher(kj::StringPtr wildcardHost, kj::StringPtr scheme);
 
   kj::Maybe<kj::String> match(const kj::HttpHeaders& headers);
   kj::Maybe<kj::String> match(kj::StringPtr host);
@@ -159,6 +159,7 @@ private:
     ForeignHostnameEntry& operator=(ForeignHostnameEntry&&) = default;
   };
 
+  friend class AltPortService;
   std::map<kj::StringPtr, ForeignHostnameEntry> foreignHostnames;
 
   bool isPurging = false;
@@ -181,7 +182,7 @@ private:
   kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers, bool& nativeSession);
 
   kj::Maybe<kj::String> getAuthToken(
-      const kj::HttpHeaders& headers, kj::StringPtr& path, bool isDedicatedHost);
+      const kj::HttpHeaders& headers, kj::StringPtr path, bool allowLegacyCredentials);
   kj::Promise<void> handleApiRequest(kj::StringPtr token,
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response);
@@ -195,7 +196,8 @@ private:
 
   kj::Promise<void> handleForeignHostname(kj::StringPtr host,
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response);
+      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response,
+      bool fromHttpAlternate = false);
 
   kj::String unknownForeignHostnameError(kj::StringPtr host);
 
@@ -268,7 +270,9 @@ class RealIpService final: public kj::HttpService {
   // Wrapper that should be instantiated for each connection to capture IP address in X-Real-IP.
 
 public:
-  RealIpService(kj::HttpService& inner, kj::HttpHeaderId hXRealIp, kj::AsyncIoStream& connection);
+  RealIpService(kj::HttpService& inner, kj::HttpHeaderId hXRealIp, kj::AsyncIoStream& connection,
+                const kj::HttpHeaderTable& table, kj::StringPtr scheme,
+                kj::Maybe<kj::StringPtr> requiredHost = nullptr);
 
   kj::Promise<void> request(
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
@@ -277,6 +281,9 @@ public:
 private:
   kj::HttpService& inner;
   kj::HttpHeaderId hXRealIp;
+  const kj::HttpHeaderTable& table;
+  kj::StringPtr scheme;
+  kj::Maybe<kj::StringPtr> requiredHost;
   kj::Maybe<kj::String> address;
   bool trustClient = false;
 };
@@ -286,23 +293,23 @@ class AltPortService final: public kj::HttpService {
   // clients to the main port where appropriate.
 
 public:
-  AltPortService(kj::HttpService& inner, kj::HttpHeaderTable& headerTable,
-                 kj::StringPtr baseUrl, kj::StringPtr wildcardHost, bool permanent = true);
+  AltPortService(GatewayService& inner, kj::HttpHeaderTable& headerTable,
+                 kj::StringPtr baseUrl, kj::StringPtr wildcardHost, kj::Maybe<uint> bookmarkPort = nullptr);
 
   kj::Promise<void> request(
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody, Response& response) override;
 
 private:
-  kj::HttpService& inner;
+  GatewayService& inner;
   kj::HttpHeaderTable& headerTable;
   kj::Url baseUrl;
   kj::String baseHostWithoutPort;
   WildcardMatcher wildcardHost;
   WildcardMatcher wildcardHostWithoutPort;
-  bool permanent;
+  kj::Maybe<uint> bookmarkPort;
 
-  bool maybeRedirect(kj::StringPtr url, const kj::HttpHeaders& headers, Response& response);
+  bool maybeRedirect(kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers, Response& response);
 };
 
 }  // namespace sandstorm

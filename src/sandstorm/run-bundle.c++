@@ -65,6 +65,7 @@
 #include "backend.h"
 #include "backup.h"
 #include "gateway.h"
+#include "gateway-http.h"
 #include "config.h"
 #include "release-signature.h"
 
@@ -2862,9 +2863,15 @@ private:
                                  [](const kj::String& str) -> kj::StringPtr { return str; }),
                              config.allowLegacyRelaxedCSP);
 
-      kj::HttpServer server(io.provider->getTimer(), *headerTable, [&](kj::AsyncIoStream& conn) {
-        return kj::heap<RealIpService>(service, hXRealIp, conn);
-      });
+      auto primaryScheme = config.rootUrl.startsWith("https://") ? "https"_kj : "http"_kj;
+      auto makeServer = [&](kj::HttpService& inner, kj::StringPtr scheme,
+                            kj::Maybe<kj::StringPtr> requiredHost = nullptr) {
+        return kj::heap<kj::HttpServer>(io.provider->getTimer(), *headerTable,
+            [&, scheme, requiredHost](kj::AsyncIoStream& conn) {
+          return kj::heap<RealIpService>(inner, hXRealIp, conn, *headerTable, scheme, requiredHost);
+        });
+      };
+      auto server = makeServer(service, primaryScheme);
 
       auto shellSmptConn = fdBundle.consumeClient(FdBundle::SHELL_SMTP, *io.lowLevelProvider);
       kj::CapabilityStreamNetworkAddress shellSmtpAddr(*io.provider, *shellSmptConn);
@@ -2874,6 +2881,7 @@ private:
       kj::Own<kj::NetworkAddress> rustAddress;
       kj::Own<kj::HttpClient> rustClient;
       kj::Own<kj::HttpService> rustService;
+      kj::String secondaryHost;
       kj::Own<kj::HttpServer> rustServer;
       if (config.usesRustShell()) {
         rustAddress = io.provider->getNetwork().parseAddress(
@@ -2885,10 +2893,16 @@ private:
         if (config.rustShellOnly && config.rustShellPort != nullptr) {
           // Existing secondary-port bookmarks follow the shell to its primary origin.
           rustService = kj::heap<AltPortService>(service, *headerTable, config.rootUrl,
-                                                 config.wildcardHost, false)
+                                                 config.wildcardHost, config.rustShellPort)
               .attach(kj::mv(rustService));
         }
-        rustServer = kj::heap<kj::HttpServer>(io.provider->getTimer(), *headerTable, *rustService);
+        if (config.rustShellOnly) {
+          rustServer = makeServer(*rustService, "https");
+        } else {
+          auto origin = kj::Url::parse(rustShellOrigin(config));
+          secondaryHost = KJ_REQUIRE_NONNULL(gatewayHttp::canonicalAuthority(origin.host, "https"));
+          rustServer = makeServer(*rustService, "https", secondaryHost.asPtr());
+        }
       }
 
       kj::Own<kj::NetworkAddress> rustSmtp;
@@ -2896,7 +2910,7 @@ private:
         rustSmtp = io.provider->getNetwork().parseAddress(
             "unix:/var/sandstorm/socket/rust-shell-smtp").wait(io.waitScope);
       }
-      GatewayTlsManager tlsManager(server, config.rustShellOnly ? *rustSmtp : shellSmtpAddr, config.privateKeyPassword
+      GatewayTlsManager tlsManager(*server, config.rustShellOnly ? *rustSmtp : shellSmtpAddr, config.privateKeyPassword
           .map([](const kj::String& str) -> kj::StringPtr { return str; }));
 
       kj::Promise<void> keys = kj::NEVER_DONE;
@@ -2929,7 +2943,7 @@ private:
         KJ_IF_MAYBE(p, config.httpsPort) {
           isHttps = port == *p;
         }
-        auto promise = isHttps ? tlsManager.listenHttps(*listener) : server.listenHttp(*listener);
+        auto promise = isHttps ? tlsManager.listenHttps(*listener) : server->listenHttp(*listener);
         promises = promises.exclusiveJoin(promise.attach(kj::mv(listener)));
       }
 
@@ -2937,8 +2951,7 @@ private:
         // Listen on other ports.
         auto altPortService = kj::heap<AltPortService>(
             service, *headerTable, config.rootUrl, config.wildcardHost);
-        auto altPortServer = kj::heap<kj::HttpServer>(
-            io.provider->getTimer(), *headerTable, *altPortService);
+        auto altPortServer = makeServer(*altPortService, "http");
         altPortServer = altPortServer.attach(kj::mv(altPortService));
         for (auto port: config.ports.slice(1, config.ports.size())) {
           auto listener = fdBundle.consume(port, *io.lowLevelProvider);
@@ -3004,7 +3017,9 @@ private:
       } else {
         KJ_SYSCALL(unsetenv("RUST_SHELL_SANDCATS_DOMAIN"));
       }
-      auto origin = rustShellOrigin(config);
+      auto shellUrl = kj::Url::parse(rustShellOrigin(config));
+      auto origin = kj::str("https://", KJ_REQUIRE_NONNULL(
+          gatewayHttp::canonicalAuthority(shellUrl.host, "https")));
       KJ_SYSCALL(setenv("RUST_SHELL_ORIGIN", origin.cStr(), true));
       KJ_IF_MAYBE(port, config.rustShellDevPort) {
         KJ_SYSCALL(setenv("RUST_SHELL_DEV_PORT", kj::str(*port).cStr(), true));
