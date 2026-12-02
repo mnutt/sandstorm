@@ -1,5 +1,6 @@
 import { samlLogoutUrl } from "/imports/server/accounts/saml/saml-server";
 import { waitForGrainResponse } from "./rust-shell-grain-ready.mjs";
+import { confirmOAuth } from "/imports/server/rust-shell-oauth";
 import { rustNativeAuth } from "/imports/server/rust-shell-auth";
 import { rustAccount } from "/imports/server/rust-shell-account";
 import { rustUserPicture } from "/imports/server/rust-shell-users";
@@ -55,6 +56,7 @@ async function accountProfile(accountId) {
 export const rustShellBridge = createRustShellBridge({
   logoutDestination: accountId => samlLogoutUrl(accountId,{optional:true}),
   nativeAuth: rustNativeAuth,
+  confirmOAuth,
   accountSettings: rustAccount,
   getProfile: accountProfile,
   async uploadPicture(accountId, beforeWrite) {

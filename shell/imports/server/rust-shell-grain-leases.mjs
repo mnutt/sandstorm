@@ -121,7 +121,7 @@ export function createGrainLeases({ open, keep, close, waitForResponse, template
         await checkLive();
         let result;
         if (input.operation === "begin") {
-          const opened = await powerbox.open(handle, input, checkLive);
+          const opened = await powerbox.open(handle, input, checkLive, token);
           request.handle = opened.handle;
           result = opened.view;
         } else result = await powerbox[input.operation](request.handle, input, checkLive);

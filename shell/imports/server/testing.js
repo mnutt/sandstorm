@@ -599,7 +599,7 @@ if(isTesting) {
           },
           clientId: "sandstorm-client",
           secret: "test-secret",
-          requestPermissions: ["openid", "email", "profile", "groups"],
+          requestPermissions: ["email", "profile", "groups"],
         });
 
         const url = await getMethodHandler("resolveOidcSigninUrl").apply({
@@ -1561,7 +1561,15 @@ if(isTesting) {
           let location;
           await OAuth._endOfLoginResponse({writeHead(status,headers){ require(status===303,'OAuth callback did not redirect'); location=headers.Location; },end(){}},
             {query:{state:url.searchParams.get('state')},loginStyle:'popup',credentials:{token:pending.request,secret}});
-          require(location === 'https://rust.example.test/oauth-complete','Callback did not return to Rust');
+          const confirm = async (location, state, binding) => {
+            const url = new URL(location);
+            require(url.origin === 'https://rust.example.test' && url.pathname === '/auth/oauth/confirm/'+provider,
+              'Callback did not request confirmation at the Rust origin');
+            require(url.searchParams.get('state') === state, 'Callback returned the wrong attempt');
+            return rustShellBridge.handle('oauthConfirm',{provider,state,receipt:url.searchParams.get('receipt'),bindings:[binding]});
+          };
+          require(await finishOAuth(provider,'login:'+flow,pending.request) === null,'Unconfirmed login completed');
+          await confirm(location,pending.request,'login:'+flow);
           linked = await rustShellBridge.handle('nativeAuth',{operation:'oauthFinish',data:{provider,request:pending.request},flow});
           require(!!linked.token && !JSON.stringify(linked).includes(secret),'OAuth secret leaked or login failed');
           denied=false;
@@ -1573,12 +1581,22 @@ if(isTesting) {
           await Meteor.users.insertAsync({_id:identity+'-linked',type:'credential',services:{[provider]:serviceData(identity+'-linked')},profile:{name:'Linked OAuth test'}});
           const linkSecret = Random.secret();
           await OAuth._storePendingCredential(linkPending.request,{serviceName:provider,serviceData:serviceData(identity+'-linked'),options:{}},linkSecret);
-          await OAuth._endOfLoginResponse({writeHead(){},end(){}},
+          await OAuth._endOfLoginResponse({writeHead(_,headers){location=headers.Location;},end(){}},
             {query:{state:new URL(linkPending.url).searchParams.get('state')},loginStyle:'popup',credentials:{token:linkPending.request,secret:linkSecret}});
+          await confirm(location,linkPending.request,'link:'+linked.token);
           const settingsResult = await settings('oauthFinish',{provider,request:linkPending.request});
           require(settingsResult.verifiedCredential?.id===identity+'-linked' && settingsResult.verifiedCredential.accountId===accountId && settingsResult.verifiedCredential.allowLogin,'OAuth credential verification was not returned');
           require(!(await Meteor.users.findOneAsync(accountId)).loginCredentials.some(item=>item.id===identity+'-linked'),'OAuth verification mutated the account');
           require(!JSON.stringify(settingsResult).includes(linkSecret),'Linking exposed an OAuth secret');
+          const mismatch = (await settings('oauthStart',{provider})).authorization;
+          const mismatchSecret = Random.secret();
+          await OAuth._storePendingCredential(mismatch.request,{serviceName:provider,serviceData:{}},mismatchSecret);
+          await OAuth._endOfLoginResponse({writeHead(_,headers){location=headers.Location;},end(){}},
+            {query:{state:new URL(mismatch.url).searchParams.get('state')},credentials:{secret:mismatchSecret}});
+          denied = false;
+          try { await confirm(location,mismatch.request,'login:'+flow); } catch (error) { denied=error.error===403; }
+          require(denied,'An unrelated browser binding confirmed a link');
+          require(!await OAuth.retrieveCredential(mismatch.request,mismatchSecret),'A rejected link retained its credential');
           // A removed native request must never fall back to Meteor's browser
           // credential-delivery handler, even when a callback arrives late.
           for (const request of [pending,linkPending]) {
@@ -1613,8 +1631,9 @@ if(isTesting) {
             pending = await rustShellBridge.handle('nativeAuth',{operation:'oauthStart',data:{provider},flow});
             const wrongSecret = Random.secret();
             await OAuth._storePendingCredential(pending.request,{serviceName:other,serviceData:wrongData,options:{}},wrongSecret);
-            await OAuth._endOfLoginResponse({writeHead(){},end(){}},
+            await OAuth._endOfLoginResponse({writeHead(_,headers){location=headers.Location;},end(){}},
               {query:{state:new URL(pending.url).searchParams.get('state')},loginStyle:'popup',credentials:{token:pending.request,secret:wrongSecret}});
+            await confirm(location,pending.request,'login:'+flow);
             denied = false;
             try {
               await rustShellBridge.handle('nativeAuth',{operation:'oauthFinish',data:{provider,request:pending.request},flow});
@@ -1632,7 +1651,7 @@ if(isTesting) {
 
         } finally {
           if (pending) await cancelOAuth(provider,'login:'+flow,pending.request);
-          if (linkPending) await cancelOAuth(provider,'link:'+accountId,linkPending.request);
+          if (linkPending) await cancelOAuth(provider,'link:'+linked.token,linkPending.request);
           if (!registered) Accounts.oauth.unregisterService(provider);
           Accounts.loginServices[provider].isEnabled=originalEnabled;
           Meteor.settings.public.rustShellOrigin=originalOrigin;
@@ -1903,7 +1922,7 @@ if(isTesting) {
                 require(denied,'OAuth completion was not isolated to its Powerbox request');
                 if (mode==='success') {
                   const adapter=rustPowerbox(globalDb);
-                  const sibling=await adapter.open({accountId:this.userId,sessionId:record.requesterId,grainId},{query},async()=>{});
+                  const sibling=await adapter.open({accountId:this.userId,sessionId:record.requesterId,grainId},{query},async()=>{},record.token);
                   try {
                     const siblingCandidate=sibling.view.candidates.find(item=>item.oauthProvider===provider);
                     await adapter.select(sibling.handle,{key:siblingCandidate.key,mode:'oauthStart'},async()=>{});
@@ -1914,12 +1933,17 @@ if(isTesting) {
                 const secret=Random.secret(), access=Random.secret(), refresh=Random.secret();
                 const serviceName=mode==='wrong-provider' ? (provider==='google' ? 'github' : 'google') : provider;
                 await OAuth._storePendingCredential(pending.request,{serviceName,serviceData:{accessToken:OAuth.sealSecret(access),...(provider==='google' ? {refreshToken:OAuth.sealSecret(refresh)} : {})}},secret);
-                await OAuth._endOfLoginResponse({writeHead(){},end(){}},{query:{state:authorize.searchParams.get('state')},loginStyle:'popup',credentials:{token:pending.request,secret}});
+                let location;
+                await OAuth._endOfLoginResponse({writeHead(_,headers){location=headers.Location;},end(){}},{query:{state:authorize.searchParams.get('state')},loginStyle:'popup',credentials:{token:pending.request,secret}});
                 if (mode==='cancel') {
                   await call('cancel');
                   require(!await OAuth.retrieveCredential(pending.request,secret),'Canceled request retained provider credentials');
                   continue;
                 }
+                require((await call('select',{key:candidate.key,mode:'oauthFinish'})).status === 'waiting',
+                  'Powerbox released a credential before browser confirmation');
+                await rustShellBridge.handle('oauthConfirm',{provider,state:pending.request,
+                  receipt:new URL(location).searchParams.get('receipt'),bindings:['link:'+record.token]});
                 if (mode==='wrong-provider') {
                   denied=false;
                   try {await call('select',{key:candidate.key,mode:'oauthFinish'});} catch (_) {denied=true;}

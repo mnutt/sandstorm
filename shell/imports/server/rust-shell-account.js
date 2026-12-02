@@ -12,7 +12,7 @@ export async function rustAccount(accountId, operation, input, beforeWrite) {
   if (!account?.loginCredentials) throw new Meteor.Error(403, "Account unavailable.");
   let authorization, verifiedCredential;
   if (operation.startsWith('oauth')) oauthProvider(input.provider);
-  const binding = 'link:'+accountId;
+  const binding = 'link:'+input.sessionToken;
   if (operation === 'oauthStart') {
     await beforeWrite(); authorization = await startOAuth(input.provider,binding);
   } else if (operation === 'oauthCancel') {

@@ -149,9 +149,13 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
             state.challenge = params["code_challenge"].clone();
         }
         assert!(service.finish(repo, "other", &start.request).await.is_err());
-        service
+        let receipt = service
             .callback(repo, &start.request, Some("proof"))
             .await
+            .unwrap()
+            .unwrap();
+        service
+            .confirm(&start.request, &receipt, &["owner".into()])
             .unwrap();
         let Completion::Verified(identity) =
             service.finish(repo, "owner", &start.request).await.unwrap()
@@ -215,18 +219,22 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
         state.nonce = params["nonce"].clone();
         state.challenge = params["code_challenge"].clone();
     }
-    service
+    let receipt = service
         .callback(repo, &start.request, Some("proof"))
         .await
+        .unwrap()
+        .unwrap();
+    service
+        .confirm(&start.request, &receipt, &["owner".into()])
         .unwrap();
     assert!(matches!(
         service.finish(repo, "owner", &start.request).await.unwrap(),
         Completion::Verified(_)
     ));
     let identity = verified.unwrap();
-    let id = hash("oidc:legacy-id");
-    // Existing Meteor credential data has no issuer/subject fields yet.
-    repo.db.collection::<Document>("users").insert_one(doc!{"_id":&id,"type":"credential","profile":{"name":"Existing OIDC Name"},"services":{"oidc":{"id":"legacy-id","email":"previous@example.test"}}}).await.unwrap();
+    let id = hash("oidc:original-bound-id");
+    // A binding previously published under a legacy ID keeps that credential and account.
+    repo.db.collection::<Document>("users").insert_one(doc!{"_id":&id,"type":"credential","profile":{"name":"Existing OIDC Name"},"services":{"oidc":{"id":"original-bound-id","issuer":&base,"subject":"subject1","email":"previous@example.test"}}}).await.unwrap();
     let login = repo.login_with_oauth(&identity, None).await.unwrap();
     let account = repo.authorize(&login.token).await.unwrap();
     assert_eq!(account.name, "Existing OIDC Name");
@@ -241,7 +249,6 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
     let mut changed = (*identity).clone();
     if let Verified::Oidc(verified) = &mut changed {
         verified.refresh_token = None;
-        verified.id = crate::oidc::AccountId::Text("changed-provider-alias".into());
         verified.email = Some("changed@example.test".into());
         verified.email_verified = false;
     }
@@ -275,24 +282,61 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
         presentation::string(&stored, "services.oidc.subject"),
         "subject1"
     );
-    for field in ["issuer", "subject"] {
-        let mut wrong = (*identity).clone();
-        if let Verified::Oidc(verified) = &mut wrong {
-            if field == "issuer" {
-                verified.issuer = "https://other.test".into();
-            } else {
-                verified.subject = "other-subject".into();
-            }
-        }
-        assert!(repo.login_with_oauth(&wrong, None).await.is_err());
-        assert!(repo
-            .link_provider_credential(
-                &session.token,
-                crate::repository::ProviderIdentity::OAuth(&wrong)
+    // An unbound alias has no provenance, even if both providers advertise it.
+    let users = repo.db.collection::<Document>("users");
+    let legacy = doc! {"_id":hash("oidc:legacy-id"),"type":"credential",
+    "profile":{"name":"Legacy account"},"services":{"oidc":{"id":"legacy-id"}}};
+    users.insert_one(&legacy).await.unwrap();
+    for (issuer, subject) in [
+        ("https://other.test", "subject1"),
+        (base.as_str(), "other-subject"),
+    ] {
+        let Verified::Oidc(mut other) = (*identity).clone() else {
+            unreachable!()
+        };
+        other.issuer = issuer.into();
+        other.subject = subject.into();
+        let mut tx = repo.db.client().start_session().await.unwrap();
+        tx.start_transaction().await.unwrap();
+        let row = repo.oidc_credential(&mut tx, &other).await.unwrap();
+        let service_id = super::oidc::oidc_service_id(issuer, subject);
+        assert_eq!(
+            presentation::string(&row, "_id"),
+            hash(&format!("oidc:{service_id}"))
+        );
+        assert_eq!(presentation::string(&row, "services.oidc.id"), service_id);
+        assert_ne!(presentation::string(&row, "_id"), id);
+        tx.abort_transaction().await.unwrap();
+
+        // Legacy providers could issue an alias in any string namespace.
+        users
+            .update_one(
+                doc! {"_id":legacy.get_str("_id").unwrap()},
+                doc! {"$set":{"services.oidc.id":&service_id}},
             )
             .await
-            .is_err());
+            .unwrap();
+        tx.start_transaction().await.unwrap();
+        assert!(repo.oidc_credential(&mut tx, &other).await.is_err());
+        tx.abort_transaction().await.unwrap();
+        users
+            .update_one(
+                doc! {"_id":legacy.get_str("_id").unwrap()},
+                doc! {"$set":{"services.oidc.id":"legacy-id"}},
+            )
+            .await
+            .unwrap();
     }
+    let legacy_filter = doc! {"_id":legacy.get_str("_id").unwrap()};
+    assert_eq!(
+        users
+            .find_one(legacy_filter.clone())
+            .await
+            .unwrap()
+            .unwrap(),
+        legacy
+    );
+    users.delete_one(legacy_filter).await.unwrap();
     let linked = repo
         .link_provider_credential(
             &session.token,
@@ -330,4 +374,12 @@ pub(super) async fn exercise(repo: &Repository, session: &crate::session::Sessio
         configs.insert_one(saved).await.unwrap();
     }
     server.abort();
+}
+
+#[test]
+fn service_id_matches_the_meteor_writer() {
+    assert_eq!(
+        super::oidc::oidc_service_id("https://id.example/é", "user:123"),
+        "oidc-v1:062dd80e4001868b16d8c5acf83b70f9cf7172a58a5b61a8d3ad165ea00f8a77"
+    );
 }

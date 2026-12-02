@@ -439,6 +439,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/native", post(auth::native_login))
         // Match the legacy URL-encoded SAML POST limit before decoding XML.
         .route("/auth/saml/metadata", get(auth::saml_metadata))
+        .route("/auth/oauth/confirm/{provider}", get(auth::oauth_confirm))
         .route("/auth/saml/confirm", get(auth::saml_confirm))
         .route("/auth/saml/logout/response", get(auth::saml_logout_response))
         .route("/auth/saml/logout", get(auth::saml_logout))

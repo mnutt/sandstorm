@@ -1660,9 +1660,19 @@ async fn native_reads_and_session_revocation_without_meteor() {
     exercise_email_delivery(&repo, &session).await;
     exercise_email_login(&repo).await;
     exercise_dev_login(&repo).await;
-    exercise_oauth_login(&repo, &session, crate::oauth::Provider::Github).await;
-    exercise_oauth_login(&repo, &session, crate::oauth::Provider::Google).await;
-    super::oidc_tests::exercise(&repo, &session).await;
+    Box::pin(exercise_oauth_login(
+        &repo,
+        &session,
+        crate::oauth::Provider::Github,
+    ))
+    .await;
+    Box::pin(exercise_oauth_login(
+        &repo,
+        &session,
+        crate::oauth::Provider::Google,
+    ))
+    .await;
+    Box::pin(super::oidc_tests::exercise(&repo, &session)).await;
     exercise_email_credentials(&repo, &session).await;
     Box::pin(exercise_invitations(&repo)).await;
     exercise_account_settings(&repo, &session).await;
@@ -7208,6 +7218,90 @@ async fn exercise_dev_login(repo: &Repository) {
     }
 }
 
+async fn check_http_grant_configuration(
+    repo: &Repository,
+    login: &str,
+    account_id: &str,
+    proof: crate::oauth::HttpProof,
+) {
+    let provider = proof.provider;
+    let configs = repo
+        .db
+        .collection::<Document>("meteor_accounts_loginServiceConfiguration");
+    let settings = repo.db.collection::<Document>("settings");
+    let grain = "oauth-requesting-grain";
+    let lease = "ro-oauth-request";
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {
+            "_id":grain, "userId":account_id, "identityId":hash(grain),
+        })
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("sessions")
+        .insert_one(doc! {
+            "_id":lease, "grainId":grain, "userId":account_id, "identityId":hash(grain),
+            "rustShellSession":true, "rustOwnerLogin":hash(login),
+            "rustShellLeaseExpires":DateTime::now().timestamp_millis()+60_000,
+        })
+        .await
+        .unwrap();
+    let chain = [lease.to_owned()];
+    let choice = super::ServiceChoice::Http {
+        url: if provider == crate::oauth::Provider::Github {
+            "https://api.github.com"
+        } else {
+            "https://www.googleapis.com"
+        }
+        .into(),
+        credential: Some(proof),
+    };
+    let token = super::new_sturdy_ref().unwrap();
+    let issue = || repo.issue_service(login, &chain, &choice, "", &token);
+    configs
+        .update_one(
+            doc! {"service":provider.name()},
+            doc! {"$set":{"secret":"changed-before-grant"}},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(Box::pin(issue()).await, Err(Error::Invalid(_))));
+    configs
+        .update_one(
+            doc! {"service":provider.name()},
+            doc! {"$set":{"secret":"test-secret"}},
+        )
+        .await
+        .unwrap();
+    Box::pin(issue()).await.unwrap();
+    let grants = repo.db.collection::<Document>("apiTokens");
+    assert_eq!(
+        grants
+            .delete_one(doc! {"_id":super::token_hash(&token)})
+            .await
+            .unwrap()
+            .deleted_count,
+        1
+    );
+    settings
+        .update_one(doc! {"_id":provider.name()}, doc! {"$set":{"value":false}})
+        .await
+        .unwrap();
+    assert!(matches!(Box::pin(issue()).await, Err(Error::Invalid(_))));
+    assert!(grants
+        .find_one(doc! {"_id":super::token_hash(&token)})
+        .await
+        .unwrap()
+        .is_none());
+    repo.discard_account_session(lease).await.unwrap();
+    repo.db
+        .collection::<Document>("grains")
+        .delete_one(doc! {"_id":grain})
+        .await
+        .unwrap();
+}
+
 async fn exercise_oauth_login(
     repo: &Repository,
     session: &crate::session::Session,
@@ -7341,6 +7435,17 @@ async fn exercise_oauth_login(
         oauth.callback(repo, key, Some("test-code"))
     );
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let receipt = a.or(b).unwrap().unwrap();
+    assert!(matches!(
+        oauth.finish(repo, "login:owner", key).await.unwrap(),
+        Completion::Pending
+    ));
+    oauth
+        .confirm(key, &receipt, &["login:owner".into()])
+        .unwrap();
+    assert!(oauth
+        .confirm(key, &receipt, &["login:owner".into()])
+        .is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let Completion::Verified(identity) = oauth.finish(repo, "login:owner", key).await.unwrap()
     else {
@@ -7348,6 +7453,22 @@ async fn exercise_oauth_login(
     };
     assert!(oauth.finish(repo, "login:owner", key).await.is_err());
     assert!(oauth.callback(repo, key, Some("test-code")).await.is_err());
+    // Finish has returned a verified proof, but the administrator can still
+    // replace the client before either publication transaction starts.
+    let selector = doc! {"service":provider.name()};
+    configs
+        .update_one(selector.clone(), doc! {"$set":{"secret":"rotated"}})
+        .await
+        .unwrap();
+    assert!(repo.login_with_oauth(&identity, None).await.is_err());
+    assert!(repo
+        .link_provider_credential(&session.token, super::ProviderIdentity::OAuth(&identity))
+        .await
+        .is_err());
+    configs
+        .update_one(selector, doc! {"$set":{"secret":"test-secret"}})
+        .await
+        .unwrap();
     let login = repo.login_with_oauth(&identity, None).await.unwrap();
     let account = repo.authorize(&login.token).await.unwrap();
     assert_eq!(
@@ -7452,6 +7573,11 @@ async fn exercise_oauth_login(
             .unwrap();
     }
 
+    repo.db.client().database("admin").run_command(doc! {
+        "configureFailPoint":"failCommand","mode":{"times":1},"data":{
+            "failCommands":["findAndModify"],"errorCode":112,"errorLabels":["TransientTransactionError"]
+        }
+    }).await.unwrap();
     let linked = repo
         .link_provider_credential(
             &session.token,
@@ -7490,7 +7616,9 @@ async fn exercise_oauth_login(
         match mode {
             "cancel" => oauth.cancel("owner", key),
             "expire" => oauth.expire_for_test(key),
-            "deny" => oauth.callback(repo, key, None).await.unwrap(),
+            "deny" => {
+                oauth.callback(repo, key, None).await.unwrap();
+            }
             "disable" => {
                 settings
                     .update_one(doc! {"_id":provider.name()}, doc! {"$set":{"value":false}})
@@ -7507,6 +7635,17 @@ async fn exercise_oauth_login(
                     .unwrap();
             }
             _ => unreachable!(),
+        }
+        if matches!(mode, "disable" | "rotate") {
+            assert!(matches!(
+                oauth.finish(repo, "owner", key).await.unwrap(),
+                Completion::Pending
+            ));
+            assert!(oauth
+                .callback(repo, key, Some("test-code"))
+                .await
+                .unwrap()
+                .is_none());
         }
         assert!(oauth.finish(repo, "owner", key).await.is_err());
         settings
@@ -7549,7 +7688,7 @@ async fn exercise_oauth_login(
         .is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let auth = oauth
-        .start_http(repo, "powerbox:one", &["read-api".into()])
+        .start_http(repo, "powerbox:one", "link:owner", &["read-api".into()])
         .await
         .unwrap();
     let params: std::collections::HashMap<_, _> = reqwest::Url::parse(&auth.url)
@@ -7564,33 +7703,39 @@ async fn exercise_oauth_login(
     }
     *challenge.lock().unwrap() = params["code_challenge"].clone();
     assert!(oauth
-        .finish_http(repo, "powerbox:one", &auth.request)
-        .await
+        .finish_http("powerbox:one", &auth.request)
         .unwrap()
         .is_none());
-    oauth
+    let receipt = oauth
         .callback(repo, &auth.request, Some("test-code"))
         .await
+        .unwrap()
+        .unwrap();
+    oauth
+        .confirm(&auth.request, &receipt, &["link:owner".into()])
         .unwrap();
     assert!(oauth
         .finish(repo, "powerbox:one", &auth.request)
         .await
         .is_err());
     assert!(oauth
-        .finish_http(repo, "powerbox:sibling", &auth.request)
-        .await
+        .finish_http("powerbox:sibling", &auth.request)
         .is_err());
-    assert!(
-        matches!(oauth.finish_http(repo,"powerbox:one",&auth.request).await.unwrap(),Some(crate::oauth::HttpCredential::Refresh(value)) if value=="keep-refresh-token")
-    );
-    assert!(oauth
-        .finish_http(repo, "powerbox:one", &auth.request)
-        .await
-        .is_err());
-    settings
-        .update_one(doc! {"_id":provider.name()}, doc! {"$set":{"value":false}})
-        .await
+    let proof = oauth
+        .finish_http("powerbox:one", &auth.request)
+        .unwrap()
         .unwrap();
+    assert!(
+        matches!(&proof.credential, crate::oauth::HttpCredential::Refresh(value) if value == "keep-refresh-token")
+    );
+    assert!(oauth.finish_http("powerbox:one", &auth.request).is_err());
+    Box::pin(check_http_grant_configuration(
+        repo,
+        &session.token,
+        &root.account_id,
+        proof,
+    ))
+    .await;
     assert!(repo.login_with_oauth(&identity, None).await.is_err());
     assert!(repo
         .link_provider_credential(
