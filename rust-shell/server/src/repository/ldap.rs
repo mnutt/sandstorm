@@ -122,15 +122,7 @@ impl Directory {
         let mut settings = LdapConnSettings::new();
         let ca = self.value("ldapCaCert");
         if !ca.is_empty() {
-            let mut roots = RootCertStore::empty();
-            for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
-                roots
-                    .add(cert.map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?)
-                    .map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?;
-            }
-            if roots.is_empty() {
-                return Err(Error::Invalid("Missing LDAP CA certificate."));
-            }
+            let roots = ca_roots(ca)?;
             settings = settings.set_config(Arc::new(
                 ClientConfig::builder()
                     .with_root_certificates(roots)
@@ -592,4 +584,17 @@ mod tests {
             250.0
         );
     }
+}
+
+pub(super) fn ca_roots(ca: &str) -> Result<RootCertStore, Error> {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
+        roots
+            .add(cert.map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?)
+            .map_err(|_| Error::Invalid("Invalid LDAP CA certificate."))?;
+    }
+    if roots.is_empty() {
+        return Err(Error::Invalid("Missing LDAP CA certificate."));
+    }
+    Ok(roots)
 }

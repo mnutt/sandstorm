@@ -22,7 +22,7 @@ use std::{
 
 const COOKIE: &str = "__Host-sandstorm-setup";
 
-fn redeem_file(dir: &Path, token: &str) -> Result<File, repository::Error> {
+fn lock_token(dir: &Path, token: &str) -> Result<File, repository::Error> {
     use repository::Error;
     if token.len() != 40
         || !token
@@ -57,10 +57,13 @@ fn redeem_file(dir: &Path, token: &str) -> Result<File, repository::Error> {
     if repository::token_hash(&actual) != repository::token_hash(token) {
         return Err(Error::Unauthorized);
     }
-    fs::remove_file(path)
-        .and_then(|()| lock.sync_all())
-        .map_err(|_| Error::Unavailable)?;
     Ok(lock)
+}
+
+fn consume_token(dir: &Path, lock: File) -> Result<(), repository::Error> {
+    fs::remove_file(dir.join("adminToken"))
+        .and_then(|()| lock.sync_all())
+        .map_err(|_| repository::Error::Unavailable)
 }
 
 pub(crate) fn routes(state: &AppState) -> axum::Router<AppState> {
@@ -110,20 +113,38 @@ async fn redeem(
         return StatusCode::FORBIDDEN.into_response();
     }
     let guard =
-        tokio::task::spawn_blocking(move || redeem_file(Path::new("/var/sandstorm"), &input.token))
+        tokio::task::spawn_blocking(move || lock_token(Path::new("/var/sandstorm"), &input.token))
             .await;
-    let _lock = match guard {
+    let lock = match guard {
         Ok(Ok(lock)) => lock,
         Ok(Err(e)) => return auth::error(e.into()),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    match state.repo.issue_setup_session().await {
-        Ok(token) => {
+    // Keep the issuer lock until Mongo has answered even if the HTTP caller disconnects.
+    // Only a caller still waiting for the result consumes the host token.
+    let issued = tokio::spawn(async move {
+        let token = state.repo.issue_setup_session().await?;
+        Ok::<_, repository::Error>((token, lock))
+    })
+    .await;
+    match issued {
+        Ok(Ok((token, lock))) => {
+            if !matches!(
+                tokio::task::spawn_blocking(move || consume_token(
+                    Path::new("/var/sandstorm"),
+                    lock
+                ))
+                .await,
+                Ok(Ok(()))
+            ) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
             let mut res = StatusCode::NO_CONTENT.into_response();
             auth::set_cookie(&mut res, COOKIE, &token, 86400);
             res
         }
-        Err(e) => auth::error(e.into()),
+        Ok(Err(e)) => auth::error(e.into()),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
@@ -210,20 +231,23 @@ mod tests {
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(901))
             .unwrap();
         assert!(matches!(
-            redeem_file(dir.path(), &token),
+            lock_token(dir.path(), &token),
             Err(repository::Error::Unauthorized)
         ));
         fs::write(&path, &token).unwrap();
         assert!(matches!(
-            redeem_file(dir.path(), &"b".repeat(40)),
+            lock_token(dir.path(), &"b".repeat(40)),
             Err(repository::Error::Unauthorized)
         ));
-        let guard = redeem_file(dir.path(), &token).unwrap();
-        assert!(!path.exists());
+        let guard = lock_token(dir.path(), &token).unwrap();
+        assert!(path.exists());
         assert!(File::open(dir.path()).unwrap().try_lock().is_err());
-        drop(guard);
+        drop(guard); // Session issuance failed; the original token remains usable.
+        let guard = lock_token(dir.path(), &token).unwrap();
+        consume_token(dir.path(), guard).unwrap();
+        assert!(!path.exists());
         assert!(matches!(
-            redeem_file(dir.path(), &token),
+            lock_token(dir.path(), &token),
             Err(repository::Error::Unauthorized)
         ));
     }

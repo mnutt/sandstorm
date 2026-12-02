@@ -483,21 +483,6 @@ impl Stored {
                 if !filter.is_empty() && ldap3::parse_filter(filter).is_err() {
                     return Err(Error::Invalid("Enter a valid LDAP search filter."));
                 }
-                let ca = text(&edit.fields, "ldapCaCert");
-                if !ca.is_empty() {
-                    use rustls::{
-                        pki_types::{pem::PemObject, CertificateDer},
-                        RootCertStore,
-                    };
-                    let bad = || Error::Invalid("Enter a valid PEM LDAP CA certificate.");
-                    let mut roots = RootCertStore::empty();
-                    for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
-                        roots.add(cert.map_err(|_| bad())?).map_err(|_| bad())?;
-                    }
-                    if roots.is_empty() {
-                        return Err(bad());
-                    }
-                }
                 values.insert("ldapFilter", filter);
                 settings = values;
             }
