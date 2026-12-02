@@ -1,4 +1,4 @@
-import { initialRoute, readRoute, routeKey, grainRoute, type Route } from './router';
+import { initialRoute, readRoute, routeKey, grainRoute, sharedRoute, type Route } from './router';
 import type { ShellState } from './model';
 
 interface NavigationHooks {
@@ -41,7 +41,14 @@ export class NavigationController {
   }
   updatePath(grainId: string | undefined, path: string) {
     if (this.route.page !== 'grain' || this.route.grainId !== grainId) return;
-    history.replaceState(null, '', grainRoute(grainId, path));
+    this.replacePath(grainRoute(grainId, path));
+  }
+  updateSharedPath(webkey: string, path: string) {
+    if (this.route.page !== 'shared' || this.route.webkey !== webkey) return;
+    this.replacePath(sharedRoute(webkey, path));
+  }
+  private replacePath(url: string) {
+    history.replaceState(null, '', url);
     this.route = readRoute();
     this.attempt = routeKey(this.route);
     this.hooks.changed(this.route, false);
