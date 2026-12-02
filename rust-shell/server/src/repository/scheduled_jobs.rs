@@ -4,6 +4,8 @@ use crate::sandstorm_capnp::grain_capnp::{
     scheduled_job, SchedulingPeriod, MINIMUM_SCHEDULING_SLACK,
 };
 use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime, Document};
+use std::time::Duration;
+use tokio::time::Instant;
 
 const PERIODS: &[(SchedulingPeriod, &str, i64)] = &[
     (SchedulingPeriod::Hourly, "hourly", 1),
@@ -214,11 +216,13 @@ pub(crate) enum JobOutcome {
 pub(crate) struct JobRun {
     row: Document,
     lease: ObjectId,
+    pub(crate) deadline: Instant,
 }
 
 impl JobRun {
     fn claim_filter(&self) -> Document {
-        doc! {"_id":self.row.get("_id").cloned(), "rustJobLease":self.lease}
+        doc! {"_id":self.row.get("_id").cloned(), "rustJobLease":self.lease,
+        "$expr":{"$gt":["$rustClaimableAt","$$NOW"]}}
     }
 
     pub(crate) fn grain(&self) -> Result<&str, Error> {
@@ -237,9 +241,23 @@ impl JobRun {
         // Initial execution plus at most five retries, including process loss.
         self.row.get_i32("rustJobAttempts").unwrap_or(i32::MAX) > 6
     }
+
+    pub(crate) fn next_deadline() -> Instant {
+        Instant::now() + Duration::from_millis(LEASE_MS as u64)
+    }
 }
 
 const LEASE_MS: i64 = 180_000;
+fn live_heartbeat() -> Document {
+    doc! {"lastKeepAlive":"$$NOW","rustClaimableAt":{"$add":["$$NOW",LEASE_MS]}}
+}
+
+fn due_jobs() -> Document {
+    // Keep the literal bound for the sparse queue index. The server-time bound
+    // prevents a fast worker clock from reclaiming another worker's live lease.
+    doc! {"rustClaimableAt":{"$lte":DateTime::now()},"$expr":{"$lte":["$rustClaimableAt","$$NOW"]}}
+}
+
 fn heartbeat(now: DateTime) -> Document {
     doc! {"lastKeepAlive":now,"rustClaimableAt":DateTime::from_millis(now.timestamp_millis() + LEASE_MS)}
 }
@@ -275,29 +293,34 @@ impl Repository {
     }
 
     pub(crate) async fn claim_due_job(&self) -> Result<Option<JobRun>, Error> {
-        let now = DateTime::now();
         let lease = ObjectId::new();
-        let mut claim = heartbeat(now);
+        let deadline = JobRun::next_deadline();
+        let mut claim = live_heartbeat();
+        claim.insert(
+            "rustJobAttempts",
+            doc! {"$add":[{"$ifNull":["$rustJobAttempts",0]},1]},
+        );
         claim.insert("rustJobLease", lease);
         let row = self
             .db
             .collection::<Document>("scheduledJobs")
-            .find_one_and_update(
-                doc! {"rustClaimableAt":{"$lte":now}},
-                doc! {"$set":claim,"$inc":{"rustJobAttempts":1}},
-            )
+            .find_one_and_update(due_jobs(), vec![doc! {"$set":claim}])
             .sort(doc! {"rustClaimableAt":1})
             .return_document(mongodb::options::ReturnDocument::After)
             .await
             .map_err(storage_error("schedule.claim"))?;
-        Ok(row.map(|row| JobRun { row, lease }))
+        Ok(row.map(|row| JobRun {
+            row,
+            lease,
+            deadline,
+        }))
     }
 
     pub(crate) async fn renew_job(&self, run: &JobRun) -> Result<bool, Error> {
         Ok(self
             .db
             .collection::<Document>("scheduledJobs")
-            .update_one(run.claim_filter(), doc! {"$set":heartbeat(DateTime::now())})
+            .update_one(run.claim_filter(), vec![doc! {"$set":live_heartbeat()}])
             .await
             .map_err(storage_error("schedule.renew"))?
             .matched_count
@@ -412,3 +435,6 @@ impl Repository {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests;

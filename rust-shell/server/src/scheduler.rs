@@ -3,19 +3,35 @@
 use crate::{
     backend::Backend,
     repository::{JobOutcome, JobRun, Repository, SavedDriver},
-    sandstorm_capnp::grain_capnp::scheduled_job::callback,
+    sandstorm_capnp::{grain_capnp::scheduled_job::callback, supervisor_capnp::supervisor},
 };
 use std::{sync::Arc, time::Duration};
 
+pub(super) const MAX_CONCURRENT_JOBS: usize = 8;
+const HEARTBEAT: Duration = Duration::from_secs(60);
+
 pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
+    run_queue(&repo, |job| execute(repo.clone(), backend.clone(), job)).await;
+}
+
+pub(super) async fn run_queue<F: std::future::Future<Output = ()> + 'static>(
+    repo: &Repository,
+    execute: impl Fn(JobRun) -> F,
+) {
     while let Err(e) = repo.prepare_job_queue().await {
         eprintln!("Rust shell scheduler initialization: {e}");
         tokio::time::sleep(Duration::from_secs(15)).await;
     }
+    let mut workers = tokio::task::JoinSet::new();
     loop {
+        if workers.len() >= MAX_CONCURRENT_JOBS {
+            if let Some(Err(error)) = workers.join_next().await {
+                eprintln!("Rust shell scheduler task: {error}");
+            }
+        }
         match repo.claim_due_job().await {
             Ok(Some(job)) => {
-                tokio::task::spawn_local(execute(repo.clone(), backend.clone(), job));
+                workers.spawn_local(execute(job));
                 continue;
             }
             Ok(None) => {}
@@ -29,21 +45,34 @@ async fn execute(repo: Arc<Repository>, backend: Backend, job: JobRun) {
     let outcome = if job.exhausted() {
         JobOutcome::Disconnected
     } else {
-        let invocation = invoke(&repo, &backend, &job);
-        tokio::pin!(invocation);
-        loop {
-            tokio::select! {
-                result = &mut invocation => break result,
-                _ = tokio::time::sleep(Duration::from_secs(60)) => match repo.renew_job(&job).await {
-                    Ok(true) => {}
-                    Ok(false) => return,
-                    Err(e) => { eprintln!("Rust shell scheduler lease: {e}"); return; }
-                }
-            }
+        tokio::select! {
+            biased;
+            () = maintain_lease(&repo, &job) => return,
+            result = invoke(&repo, &backend, &job) => result,
         }
     };
     if let Err(e) = repo.finish_job(&job, outcome).await {
         eprintln!("Rust shell scheduler completion: {e}");
+    }
+}
+
+async fn maintain_lease(repo: &Repository, job: &JobRun) {
+    let mut deadline = job.deadline;
+    loop {
+        let renewal = async {
+            tokio::time::sleep(HEARTBEAT).await;
+            let next = JobRun::next_deadline();
+            repo.renew_job(job).await.map(|owned| owned.then_some(next))
+        };
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => return,
+            result = renewal => match result {
+                Ok(Some(next)) => deadline = next,
+                Ok(None) => return,
+                Err(error) => { eprintln!("Rust shell scheduler lease: {error}"); return; }
+            }
+        }
     }
 }
 
@@ -82,15 +111,7 @@ async fn invoke(repo: &Arc<Repository>, backend: &Backend, job: &JobRun) -> JobO
                 _ => capnp::Error::failed(e.to_string()),
             })?;
         let callback: callback::Client = capnp::capability::FromClientHook::new(cap.client.hook);
-        let mut call = callback.run_request().send().promise;
-        loop {
-            tokio::select! {
-                result = &mut call => return capnp::Result::Ok(result?.get()?.get_cancel_future_runs()),
-                _ = tokio::time::sleep(Duration::from_secs(60)) => {
-                    supervisor.keep_alive_request().send().promise.await?;
-                }
-            }
-        }
+        dispatch(repo, job, callback, supervisor, HEARTBEAT).await
     };
     match rpc.await {
         Ok(cancel) => JobOutcome::Ran { cancel },
@@ -100,5 +121,39 @@ async fn invoke(repo: &Arc<Repository>, backend: &Backend, job: &JobRun) -> JobO
             capnp::ErrorKind::Unimplemented => JobOutcome::Failed("unimplemented"),
             _ => JobOutcome::Failed("failed"),
         },
+    }
+}
+
+pub(super) async fn dispatch(
+    repo: &Repository,
+    job: &JobRun,
+    callback: callback::Client,
+    supervisor: supervisor::Client,
+    keepalive_interval: Duration,
+) -> capnp::Result<bool> {
+    // Restore may have taken longer than a lease. Fence the external call after
+    // callback authorization and before sending anything to the application.
+    let deadline = JobRun::next_deadline();
+    if !repo
+        .renew_job(job)
+        .await
+        .map_err(|e| capnp::Error::disconnected(e.to_string()))?
+        || tokio::time::Instant::now() >= deadline
+    {
+        return Err(capnp::Error::disconnected(
+            "Scheduled job lease expired.".into(),
+        ));
+    }
+    let call = callback.run_request().send().promise;
+    let keep_alive = async {
+        loop {
+            tokio::time::sleep(keepalive_interval).await;
+            supervisor.keep_alive_request().send().promise.await?;
+        }
+    };
+    tokio::select! {
+        biased;
+        result = call => Ok(result?.get()?.get_cancel_future_runs()),
+        result = keep_alive => result,
     }
 }
