@@ -523,6 +523,14 @@ impl Repository {
             .collection::<Document>("notifications")
             .create_indexes([
                 IndexModel::builder()
+                    .keys(doc! {"userId":1,"isUnread":1})
+                    .options(
+                        IndexOptions::builder()
+                            .partial_filter_expression(doc! {"isUnread":true})
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
                     .keys(lookup)
                     .options(
                         IndexOptions::builder()

@@ -3232,7 +3232,16 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         )
         .await
         .unwrap();
+    notices
+        .insert_one(doc! {"_id":"old-read-notice","userId":"alice"})
+        .await
+        .unwrap();
     session.mark_all_notifications_read().await.unwrap();
+    assert!(notices
+        .find_one(doc! {"_id":"old-read-notice","isUnread":{"$exists":false}})
+        .await
+        .unwrap()
+        .is_some());
     assert_eq!(
         notices
             .count_documents(doc! {"userId":"alice","isUnread":true})
