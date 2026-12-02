@@ -1698,7 +1698,6 @@ async fn exercise_native_repository() {
     exercise_invalidation(&repo).await;
     exercise_transactions(&repo, &session).await;
     exercise_images(&repo).await;
-    exercise_tls(&repo).await;
     exercise_login_options(&repo, &session).await;
     exercise_credential_linking(&repo, &session).await;
     exercise_email_delivery(&repo, &session).await;
@@ -1723,8 +1722,6 @@ async fn exercise_native_repository() {
     exercise_profiles(&repo, &session).await;
     exercise_notifications(&repo, &session).await;
     exercise_background_activity(&repo).await;
-    exercise_job_registration(&repo).await;
-    Box::pin(exercise_scheduled_runs(&repo)).await;
     exercise_notification_details(&repo, &session).await;
     exercise_grain_management(&repo, &session).await;
     exercise_trash(&repo, &session).await;
@@ -2573,7 +2570,10 @@ async fn exercise_profiles(repo: &Repository, session: &crate::session::Session)
     repo.revoke(&bob_token).await.unwrap();
 }
 
-async fn exercise_scheduled_runs(repo: &std::sync::Arc<Repository>) {
+#[tokio::test]
+#[ignore = "requires bundled mongod7"]
+async fn native_scheduled_runs() {
+    let (_dir, _mongo, repo) = super::test_replica::fixture().await;
     let jobs = repo.db.collection::<Document>("scheduledJobs");
     let tokens = repo.db.collection::<Document>("apiTokens");
     let token = "scheduled-lease-test";
@@ -2736,7 +2736,10 @@ async fn exercise_scheduled_runs(repo: &std::sync::Arc<Repository>) {
         .unwrap();
 }
 
-async fn exercise_job_registration(repo: &Repository) {
+#[tokio::test]
+#[ignore = "requires bundled mongod7"]
+async fn native_job_registration() {
+    let (_dir, _mongo, repo) = super::test_replica::fixture().await;
     use crate::sandstorm_capnp::grain_capnp::{scheduled_job, SchedulingPeriod};
     let grain = "schedule-quota";
     let jobs = repo.db.collection::<Document>("scheduledJobs");
@@ -3351,7 +3354,10 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
     users.update_one(doc!{"_id":"alice"},doc!{"$set":{"services.resume.loginTokens":[{"hashedToken":"login","when":DateTime::now()}]}}).await.unwrap();
 }
 
-async fn exercise_tls(repo: &Repository) {
+#[tokio::test]
+#[ignore = "requires bundled mongod7"]
+async fn native_tls() {
+    let (_dir, _mongo, repo) = super::test_replica::fixture().await;
     let settings = repo.db.collection::<Document>("settings");
     let absent = repo.tls_keys("").await.unwrap();
     assert!(absent.key.is_empty());
