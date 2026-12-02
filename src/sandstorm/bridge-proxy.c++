@@ -25,6 +25,23 @@
 #include "web-session-bridge.h"
 
 namespace sandstorm {
+
+void resolveClaimPermissions(capnp::List<PermissionDef>::Reader definitions,
+                             capnp::List<capnp::Text>::Reader requested,
+                             capnp::List<bool>::Builder bits) {
+  KJ_REQUIRE(bits.size() == definitions.size());
+  for (auto name: requested) {
+    bool found = false;
+    for (auto i: kj::indices(definitions)) {
+      if (definitions[i].getName() == name) {
+        bits.set(i, true);
+        found = true;
+      }
+    }
+    KJ_REQUIRE(found, "unknown required permission", name);
+  }
+}
+
 namespace {
 
 kj::Maybe<kj::StringPtr> removePrefix(kj::StringPtr prefix, kj::StringPtr str) {
@@ -80,20 +97,8 @@ public:
           req.setRequestToken(parsedRequest.getRequestToken());
 
           auto permissionDefs = config.getViewInfo().getPermissions();
-          auto requiredPerms = KJ_MAP(name, parsedRequest.getRequiredPermissions())
-                                       -> kj::StringPtr { return name; };
-
-          auto permArray = req.initRequiredPermissions(permissionDefs.size());
-
-          for (size_t i: kj::indices(permissionDefs)) {
-            auto defName = permissionDefs[i].getName();
-
-            for (auto& reqName: requiredPerms) {
-              if (reqName == defName) {
-                permArray.set(i, true);
-              }
-            }
-          }
+          resolveClaimPermissions(permissionDefs, parsedRequest.getRequiredPermissions(),
+                                  req.initRequiredPermissions(permissionDefs.size()));
 
           auto req2 = sandstormApi.saveRequest();
           req2.setCap(req.send().getCap());
