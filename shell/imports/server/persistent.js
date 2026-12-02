@@ -17,7 +17,7 @@
 import { MongoInternals } from "meteor/mongo";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
-import { pick } from "/imports/shared/collection-utils";
+import { deepEqual, pick } from "/imports/shared/collection-utils";
 import { Random } from "meteor/random";
 
 import Crypto from "crypto";
@@ -59,28 +59,7 @@ class PersistentImpl {
       const newToken = { ...this[privateTemplate] };
       newToken.owner = params.sealFor;
       if (newToken.owner.user) {
-        if (!newToken.accountId || !newToken.grainId) {
-          throw new Error("can't save non-UiView with user as owner");
-        }
-
-        // Only "accountId" and "title" are allowed to be passed to save().
-        const userOwner = pick(newToken.owner.user, "accountId", "title");
-
-        const grain = await db.getGrainAsync(newToken.grainId);
-        if (!grain) {
-          throw new Error("unknown grain ID");
-        }
-
-        userOwner.identityId = await db.getOrGenerateIdentityId(userOwner.accountId, grain);
-
-        // Fill in denormalizedGrainMetadata and upstreamTitle ourselves.
-        userOwner.denormalizedGrainMetadata = await db.getDenormalizedGrainInfo(newToken.grainId);
-
-        if (grain.title !== userOwner.title) {
-          userOwner.upstreamTitle = grain.title;
-        }
-
-        newToken.owner.user = userOwner;
+        newToken.owner.user = await uiViewUserOwner(db, newToken, newToken.owner.user);
       }
 
       newToken.created = new Date();
@@ -92,6 +71,19 @@ class PersistentImpl {
   }
 
   // TODO(someday): Implement SystemPersistent.addRequirements().
+}
+
+export async function uiViewUserOwner(db, token, owner) {
+  if (!token.accountId || !token.grainId || token.objectId || token.frontendRef) {
+    throw new Error("can't save non-UiView with user as owner");
+  }
+  const grain = await db.getGrainAsync(token.grainId);
+  if (!grain) throw new Error("unknown grain ID");
+  const user = pick(owner, "accountId", "title");
+  user.identityId = await db.getOrGenerateIdentityId(user.accountId, grain);
+  user.denormalizedGrainMetadata = await db.getDenormalizedGrainInfo(token.grainId);
+  if (grain.title !== user.title) user.upstreamTitle = grain.title;
+  return user;
 }
 
 function hashSturdyRef(sturdyRef) {
@@ -160,12 +152,8 @@ async function fetchApiToken(db, key, moreQuery) {
   return entry && decryptApiToken(key, entry);
 }
 
-async function insertApiToken(db, entry, key) {
-  // Adds a new ApiToken to the database. `key`, if specified, *must* be a base64-encoded 256-bit
-  // value. If omitted, a key will be generated. Either way, the key is returned, and entry._id
-  // is filled in. Also, as a side effect, some fields of `entry` will become encrypted, but
-  // ideally callers should not depend on this behavior.
-
+export function encodeApiToken(entry, key) {
+  // Encrypt sensitive fields under the new leaf key before publication.
   function stringToBuffer(str) {
     const buf = new Buffer(str, "utf8");
     if (buf.length >= 32) return buf;
@@ -176,20 +164,25 @@ async function insertApiToken(db, entry, key) {
     return padded;
   }
 
-  if (!key) key = generateSturdyRef();
   entry._id = hashSturdyRef(key);
   cryptApiToken(key, entry, stringToBuffer, x => x);
-  await db.collections.apiTokens.insertAsync(entry);
+  return entry;
+}
+
+async function insertApiToken(db, entry, key) {
+  if (!key) key = generateSturdyRef();
+  await db.collections.apiTokens.insertAsync(encodeApiToken(entry, key));
   return key;
 }
 
 // Resolve the actual capability and all of its membrane conditions against
 // the same snapshot. Only the direct restore chain consumes unused deadlines.
-export async function resolveRestoreToken(db, key, ownerPattern, additional, markPublishing = () => {}) {
+export async function resolveRestoreToken(db, key, ownerPattern, additional, markPublishing = () => {}, { prepare = false, expected } = {}) {
   const tokens = db.collections.apiTokens.rawCollection();
   const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
   return client.withSession(session => session.withTransaction(async () => {
     const seen = new Set();
+    const chain = [];
     const firstUses = [];
     const requirements = [...additional];
     let deadline = Infinity;
@@ -203,6 +196,8 @@ export async function resolveRestoreToken(db, key, ownerPattern, additional, mar
         trashed: { $exists: false } }, { session, promoteBuffers: true });
       if (!row) throw new Meteor.Error(403, "Capability is no longer available.");
       const token = currentKey == null ? row : decryptApiToken(currentKey, row);
+      const { lastUsed, expiresIfUnused, ...authority } = token;
+      chain.push(authority);
       if (!leaf) {
         check(token.owner, ownerPattern);
         leaf = token;
@@ -217,13 +212,14 @@ export async function resolveRestoreToken(db, key, ownerPattern, additional, mar
       if (token.parentToken == null) {
         await checkRequirements(db, requirements, session);
         if (deadline <= Date.now()) throw new Meteor.Error(403, "Authorization token expired");
-        if (firstUses.length) {
+        if (expected && !deepEqual(expected, chain)) throw new Meteor.Error(403, "Capability changed.");
+        if (firstUses.length && !prepare) {
           markPublishing();
           await tokens.updateMany({ _id: { $in: firstUses } }, { $unset: { expiresIfUnused: 1 } }, { session });
           delete leaf.expiresIfUnused;
           delete token.expiresIfUnused;
         }
-        return { leaf, root: token };
+        return { leaf, root: token, chain };
       }
       id = token.parentToken;
       // Older children store only a parent ID. The next row's encrypted
