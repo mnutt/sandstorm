@@ -152,4 +152,99 @@ mod tests {
         assert_ne!(before.version, after.version);
         assert!(unread(after.grains, "mine"));
     }
+
+    #[tokio::test]
+    #[ignore = "owns an isolated Mongo replica set"]
+    async fn foreground_read_requires_a_revealed_shared_lease_and_an_existing_personal_entry() {
+        use crate::repository::{token_hash, SharedMount};
+        let (_dir, _mongo, repo) = fixture().await;
+        let login = repo
+            .login_with_dev_account("Bob", true, None)
+            .await
+            .unwrap()
+            .token;
+        let key = hash(&login);
+        let account = repo.authorize(&login).await.unwrap().account_id;
+        let webkey = "test-shared-source";
+        let mount = SharedMount {
+            origin: "https://example.org",
+            domain: None,
+            cookie: None,
+        };
+        let binding = |login_key| ViewOfferLease::Shared {
+            scope: "scope",
+            webkey,
+            login_key,
+            mount,
+        };
+        let sessions = repo.db.collection::<Document>("sessions");
+        let tokens = repo.db.collection::<Document>("apiTokens");
+        repo.db
+            .collection::<Document>("grains")
+            .insert_one(doc! {
+                "_id":"shared","userId":"owner","private":true,
+            })
+            .await
+            .unwrap();
+        tokens
+            .insert_one(
+                doc! {"_id":token_hash(webkey),"grainId":"shared","accountId":"owner",
+                "roleAssignment":{"allAccess":null}},
+            )
+            .await
+            .unwrap();
+        let mut session = doc! {"_id":"rs-guest","grainId":"shared","rustShellSession":true,
+        "parentOrigin":mount.origin,"hashedToken":token_hash(webkey),"rustSharedScope":"scope",
+        "rustShellLeaseExpires":DateTime::now().timestamp_millis()+60000};
+        sessions.insert_one(session.clone()).await.unwrap();
+        assert!(repo
+            .acknowledge_grain_activity("rs-guest", binding(None), None)
+            .await
+            .is_err());
+        assert!(repo
+            .acknowledge_grain_activity("rs-guest", binding(Some(&key)), None)
+            .await
+            .is_err());
+        session.extend(doc! {"_id":"rs-revealed","userId":&account,"identityId":"identity","rustSharedLogin":&key});
+        sessions.insert_one(session).await.unwrap();
+        let revealed = binding(Some(&key));
+        repo.acknowledge_grain_activity("rs-revealed", revealed, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokens
+                .count_documents(doc! {"owner.user.accountId":&account})
+                .await
+                .unwrap(),
+            0
+        );
+        tokens
+            .insert_one(
+                doc! {"_id":"personal","grainId":"shared","accountId":"owner","owner":{"user":{
+                "accountId":&account,"denormalizedGrainMetadata":{}}}},
+            )
+            .await
+            .unwrap();
+        repo.acknowledge_grain_activity("rs-revealed", revealed, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokens
+                .count_documents(doc! {"_id":"personal","owner.user.seenAllActivity":true})
+                .await
+                .unwrap(),
+            1
+        );
+        tokens
+            .update_one(
+                doc! {"_id":token_hash(webkey)},
+                doc! {"$set":{"revoked":true}},
+            )
+            .await
+            .unwrap();
+        assert!(repo
+            .acknowledge_grain_activity("rs-revealed", revealed, None)
+            .await
+            .is_err());
+    }
 }
