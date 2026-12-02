@@ -87,6 +87,11 @@ impl PermissionRequirement {
 }
 
 impl ProofRows {
+    pub(in crate::repository) fn set_grain(&mut self, id: &str, projection: Document) {
+        self.grains
+            .insert(id.to_owned(), Some(std::sync::Arc::new(projection)));
+    }
+
     // Reuse only immutable reads within the same transaction. Each principal
     // has an independent proof, including expiration and dynamic requirements.
     pub(in crate::repository) async fn permits(

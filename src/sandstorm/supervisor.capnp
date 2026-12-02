@@ -160,7 +160,7 @@ interface SandstormCore {
   #   (It involved an RPC that hangs until something happens, which implicitly requires the ability
   #   for the server to receive call cancellations, which doesn't exist in node-capnp.)
 
-  backgroundActivity @7 (event :Activity.ActivityEvent);
+  backgroundActivity @7 (event :Activity.ActivityEvent, generation :UInt32, view :Grain.UiView);
   # Implements SandstormApi.backgroundActivity().
 
   reportGrainSize @8 (bytes :UInt64);

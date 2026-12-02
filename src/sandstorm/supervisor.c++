@@ -580,6 +580,10 @@ kj::MainFunc SupervisorMain::getMain() {
       .addOptionWithArg({"uid"}, KJ_BIND_METHOD(*this, setUid), "<uid>",
                         "Use setuid sandbox rather than userns. Must start as root, but swiches "
                         "to <uid> to run the app.")
+      .addOptionWithArg({"generation"}, [this](kj::StringPtr value) {
+        generation = value.parseAs<uint32_t>();
+        return true;
+      }, "<generation>", "Bind background activity to this grain upgrade generation.")
       .addOptionWithArg({"pkg"}, KJ_BIND_METHOD(*this, setPkg), "<path>",
                         "Set directory containing the app package.  "
                         "Defaults to '$SANDSTORM_HOME/var/sandstorm/apps/<app-name>'.")
@@ -1967,9 +1971,11 @@ private:
 class SupervisorMain::SandstormApiImpl final:
   public SandstormApi<>::Server, public kj::Refcounted, private kj::TaskSet::ErrorHandler  {
 public:
-  SandstormApiImpl(WakelockSet& wakelockSet, kj::StringPtr grainId,
+  SandstormApiImpl(WakelockSet& wakelockSet, kj::StringPtr grainId, uint32_t generation,
+                   UiView::Client& activityView,
                    SandstormCore::Client& sandstormCore, kj::Timer& timer)
-    : wakelockSet(wakelockSet), grainId(grainId), sandstormCore(sandstormCore), timer(timer), tasks(*this) {}
+    : wakelockSet(wakelockSet), grainId(grainId), generation(generation), activityView(activityView),
+      sandstormCore(sandstormCore), timer(timer), tasks(*this) {}
   // TODO(someday):  Implement API.
 //  kj::Promise<void> publish(PublishContext context) override {
 
@@ -2029,6 +2035,8 @@ public:
     auto params = context.getParams();
     auto req = sandstormCore.backgroundActivityRequest(params.totalSize());
     req.setEvent(params.getEvent());
+    req.setGeneration(generation);
+    req.setView(activityView);
     context.releaseParams();
     return req.send().ignoreResult();
   }
@@ -2157,6 +2165,8 @@ private:
 
   WakelockSet& wakelockSet;
   kj::StringPtr grainId;
+  const uint32_t generation;
+  UiView::Client& activityView;
   SandstormCore::Client sandstormCore;
   kj::Timer& timer;
   kj::TaskSet tasks;
@@ -2565,7 +2575,9 @@ void SupervisorMain::setupSeccomp() {
   capnp::TwoPartyVatNetwork appNetwork(*appConnection, capnp::rpc::twoparty::Side::SERVER);
   WakelockSet wakelockSet(grainId, coreCap);
 
-  SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(wakelockSet, grainId, coreCap, ioContext.provider->getTimer());
+  UiView::Client activityView = nullptr;
+  SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(
+      wakelockSet, grainId, generation, activityView, coreCap, ioContext.provider->getTimer());
   auto rootMembranePolicy = kj::refcounted<RequirementsMembranePolicy>(coreCap);
   api = capnp::reverseMembrane(kj::mv(api), rootMembranePolicy->addRef());
   auto server = capnp::makeRpcServer(appNetwork, kj::mv(api));
@@ -2579,6 +2591,8 @@ void SupervisorMain::setupSeccomp() {
   auto hostId = message.initRoot<capnp::rpc::twoparty::VatId>();
   hostId.setSide(capnp::rpc::twoparty::Side::CLIENT);
   MainView<>::Client app = server.bootstrap(hostId).castAs<MainView<>>();
+
+  activityView = capnp::membrane(app, rootMembranePolicy->addRef());
 
   // Set up the external RPC interface, re-exporting the UiView.
   // TODO(someday):  If there are multiple front-ends, or the front-ends restart a lot, we'll

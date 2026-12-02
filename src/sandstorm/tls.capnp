@@ -25,7 +25,8 @@ interface TlsKeySource {
 
   reportGrainSize @7 (grainId :Text, bytes :UInt64);
 
-  backgroundActivity @8 (grainId :Text, event :import "activity.capnp".ActivityEvent);
+  backgroundActivity @8 (grainId :Text, event :import "activity.capnp".ActivityEvent, generation :UInt32,
+                         view :import "grain.capnp".UiView);
 
   schedule @9 (grainId :Text, job :import "grain.capnp".ScheduledJob);
 

@@ -64,6 +64,14 @@ impl Repository {
         let mut cached = info.clone();
         cached.remove("appTitle");
         cached.remove("grainIcon");
+        // The schema and its provenance must be replaced together, including
+        // when an older writer replaces the entire cachedViewInfo document.
+        if launch.start.generation != 0 {
+            cached.insert(
+                "rustActivitySchemaGeneration",
+                i64::from(launch.start.generation),
+            );
+        }
         let mut filter = active_grain(&launch.start.grain);
         filter.extend(doc! {"userId":&launch.start.owner,"rustPendingUpgrade":{"$exists":false}});
         for key in GRAIN_FIELDS {
