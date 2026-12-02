@@ -15,6 +15,12 @@ mod renewal_tests;
 mod view_info;
 use view_info::ViewGeneration;
 
+#[derive(Clone, Copy)]
+struct ProviderQuery<'a> {
+    packed: &'a [String],
+    clauses: &'a std::sync::Arc<Vec<crate::powerbox::descriptor::Clause>>,
+}
+
 fn active_grain(id: &str) -> Document {
     active_grain_by("_id", id)
 }
@@ -46,8 +52,14 @@ impl Repository {
         requesters: &[String],
         descriptors: &[String],
     ) -> Result<crate::grain::View, Error> {
+        let clauses =
+            std::sync::Arc::new(crate::powerbox::descriptor::parse_query(descriptors).await?);
+        let query = ProviderQuery {
+            packed: descriptors,
+            clauses: &clauses,
+        };
         super::writes::retry_aborted(|| {
-            self.try_issue_account_session(token, grain_id, origin, Some((requesters, descriptors)))
+            self.try_issue_account_session(token, grain_id, origin, Some((requesters, query)))
         })
         .await
     }
@@ -57,7 +69,7 @@ impl Repository {
         token: &str,
         grain_id: &str,
         parent_origin: &str,
-        request: Option<(&[String], &[String])>,
+        request: Option<(&[String], ProviderQuery<'_>)>,
     ) -> Result<crate::grain::View, Error> {
         validate_id(grain_id)?;
         let mut write = self.begin_write(token).await?;
@@ -89,12 +101,12 @@ impl Repository {
         token: &str,
         grain_id: &str,
         parent_origin: &str,
-        request: Option<(&str, &[String])>,
+        request: Option<(&str, ProviderQuery<'_>)>,
     ) -> Result<crate::grain::View, Error> {
         let grains = self.db.collection::<Document>("grains");
         let mut projection =
             doc! {"userId":1,"identityId":1,"title":1,"appId":1,"packageId":1,"private":1};
-        let grain = if let Some((_, descriptors)) = request {
+        let (grain, request) = if let Some((parent, descriptors)) = request {
             let mut filter = active_grain(grain_id);
             filter.insert("rustPendingUpgrade", doc! {"$exists":false});
             projection.insert("cachedViewInfo.matchRequests", 1);
@@ -113,18 +125,25 @@ impl Repository {
             let Some(mongodb::bson::Bson::Array(advertised)) = advertised else {
                 return Err(Error::GrainUnavailable);
             };
-            if !Self::matches_hosted_request(descriptors, advertised).await? {
+            let matched = Self::hosted_request_info(
+                descriptors.packed,
+                descriptors.clauses.clone(),
+                advertised,
+            )
+            .await?;
+            if matched.is_empty() {
                 return Err(Error::GrainUnavailable);
             }
-            provider
+            (provider, Some((parent, matched)))
         } else {
-            grains
+            let grain = grains
                 .find_one(active_grain(grain_id))
                 .projection(projection)
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("grain_sessions.grain"))?
-                .ok_or(Error::GrainUnavailable)?
+                .ok_or(Error::GrainUnavailable)?;
+            (grain, None)
         };
         let owner = grain
             .get_str("userId")
@@ -170,7 +189,7 @@ impl Repository {
         if let Some((requester, descriptors)) = request {
             row.insert(
                 "powerboxRequest",
-                doc! {"requestingSession":requester,"descriptors":descriptors.to_vec()},
+                doc! {"requestingSession":requester,"descriptors":descriptors},
             );
         }
         self.db

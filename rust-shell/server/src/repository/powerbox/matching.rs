@@ -365,23 +365,22 @@ impl Repository {
         Ok(())
     }
 
-    pub(in crate::repository) async fn matches_hosted_request(
+    pub(in crate::repository) async fn hosted_request_info(
         descriptors: &[String],
+        clauses: Arc<Vec<Clause>>,
         advertised: Vec<Bson>,
-    ) -> Result<bool, Error> {
-        let clauses = descriptor::parse_query(descriptors).await?;
+    ) -> Result<Vec<String>, Error> {
         let stop = crate::powerbox::catalog::StopMatching::default();
         let flag = stop.0.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut budget = MatchBudget::new(flag);
-            Ok(
-                descriptor::grain_quality(&clauses, "", &advertised, &mut budget)?
-                    .1
-                    .is_some(),
-            )
+        let indices = tokio::task::spawn_blocking(move || {
+            descriptor::hosted_request_indices(&clauses, &advertised, &mut MatchBudget::new(flag))
         })
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)??;
+        Ok(indices
+            .into_iter()
+            .map(|i| descriptors[i].clone())
+            .collect())
     }
 }
 
