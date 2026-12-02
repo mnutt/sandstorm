@@ -1,4 +1,5 @@
 //! Private privileged backend connection. Browser capabilities never receive it.
+mod creation;
 mod grain_log;
 mod packages;
 use crate::sandstorm_capnp::backend_capnp::backend;
@@ -63,23 +64,6 @@ fn rpc_error(operation: &'static str) -> impl FnOnce(capnp::Error) -> Error {
 impl Backend {
     pub fn new(path: PathBuf) -> Self {
         Self(path)
-    }
-
-    pub(crate) async fn first_start(
-        &self,
-        launch: &crate::repository::GrainStart,
-    ) -> Result<(), Error> {
-        let mut connection = self.connect().await?;
-        let mut request = connection.client.start_grain_request();
-        write_start(launch, true, request.get()).map_err(rpc_error("encode new grain command"))?;
-        let response = connection
-            .run("create grain", request.send().promise)
-            .await?;
-        response
-            .get()
-            .and_then(|r| r.get_supervisor())
-            .map_err(rpc_error("create grain"))?;
-        Ok(())
     }
 
     pub async fn create_backup(&self, plan: &crate::domain::BackupPlan) -> Result<(), Error> {

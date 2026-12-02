@@ -54,6 +54,16 @@ async fn finish_wake(
     Ok(())
 }
 
+pub async fn recover_grain_creation(
+    repo: &Repository,
+    backend: &Backend,
+    job: &PendingGrainDeletion,
+) -> Result<(), Error> {
+    let _hold = backend.try_hold_creation(&job.grain_id).await?.ok_or(Error::Busy)?;
+    repo.abandon_grain_creation(&job.grain_id, &job.owner_id).await?;
+    Ok(())
+}
+
 pub async fn delete_grain(
     repo: &Repository,
     backend: &Backend,
@@ -250,12 +260,9 @@ async fn run_file_jobs(repo: Arc<Repository>, backend: Backend, files: Arc<FileJ
             Ok(pending) => {
                 for job in pending {
                     let repo = repo.clone();
-                    let files = files.clone();
+                    let backend = backend.clone();
                     jobs.start(Job::GrainCreation(job.grain_id.clone()), async move {
-                        let _guard = files.try_lock(&job.grain_id).ok_or(Error::Busy)?;
-                        repo.abandon_grain_creation(&job.grain_id, &job.owner_id)
-                            .await?;
-                        Ok(())
+                        recover_grain_creation(&repo, &backend, &job).await
                     });
                 }
             }

@@ -84,13 +84,13 @@ async fn create(
         repo.refresh_directory_quota(&session.token).await?;
     }
     let grain = Repository::new_grain_id()?;
-    let _guard = session.file_jobs.lock(&grain).await;
+    let mut hold = backend.try_hold_creation(&grain).await?.ok_or(Error::Unavailable)?;
     let plan = repo
         .reserve_grain_creation(&session.token, action, &grain)
         .await
         .map_err(policy_error)?;
     let result = async {
-        backend.first_start(&plan.start).await?;
+        hold.first_start(&plan.start).await?;
         repo.publish_grain_creation(&session.token, action, title, &plan)
             .await
             .map_err(policy_error)?;

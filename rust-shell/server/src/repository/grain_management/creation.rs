@@ -226,7 +226,7 @@ impl Repository {
             .map_err(storage_error("grain.unfinished"))
     }
 
-    // The caller holds the same file-job lock as the creator. A stale scan can
+    // The caller holds the backend creation guard. A stale scan can
     // only update an existing reservation; publication already removed its own.
     pub(crate) async fn abandon_grain_creation(
         &self,
