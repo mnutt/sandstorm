@@ -970,6 +970,14 @@ async function runWorkflow(name) {
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-grain-loading.png'});
     await page.clock.fastForward(15_000);
     await page.getByText('Still loading this app…', {exact:true}).waitFor();
+    const stalledFrame = await page.locator('iframe').elementHandle();
+    const stalledLease = new URL(await stalledFrame.getAttribute('src')).searchParams.get('sessionid');
+    await page.getByRole('button', {name:'Retry reload',exact:true}).click();
+    await expect.poll(() => stalledFrame.evaluate(node => node.isConnected)).toBe(false);
+    assert.equal(new URL(await page.locator('iframe').getAttribute('src')).searchParams.get('sessionid'), stalledLease);
+    assert.equal(restarts, 0);
+    await page.clock.fastForward(15_000);
+    await page.getByText('The app page hasn’t finished loading.', {exact:true}).waitFor();
     await page.getByRole('button', {name:'Show app',exact:true}).click();
     await expect(page.locator('.frame-loading')).toHaveCount(0);
     releaseFrame();
