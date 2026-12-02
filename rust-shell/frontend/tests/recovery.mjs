@@ -3252,7 +3252,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', path);
         xhr.timeout = 10000;
-        xhr.onload = () => xhr.status === 200 ? resolve(xhr.responseText) : reject(new Error('Claim failed: ' + xhr.status));
+        xhr.onload = () => xhr.status === 200 ? resolve(xhr.responseText) : reject(new Error('Claim failed on ' + path + ' (HTTP ' + xhr.status + ')'));
         xhr.ontimeout = xhr.onerror = () => reject(new Error('Claim did not complete'));
         xhr.send(token);
       });
@@ -3351,7 +3351,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   const http = createServer(async (req, res) => {
     sockets.add(req.socket);
     received.push([req.method, req.url]);
-    if (req.url === '/public/echo') {
+    if (req.url === '/public/echo?scope=documents') {
       res.end(req.headers.authorization === undefined ? 'anonymous echo' : 'unexpected authorization');
     } else if (req.headers.authorization !== 'Bearer ' + bearer) {
       res.writeHead(403).end();
@@ -3434,7 +3434,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       const publicGrant = randomBytes(32).toString('base64url');
       await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(idOf(publicGrant))},
         owner:{grain:{grainId:${JSON.stringify(grainId)}}},frontendRef:{http:{
-          url:'http://127.0.0.1:${http.address().port}/public',auth:{bearer:''}}}})`);
+          url:'http://127.0.0.1:${http.address().port}/public?scope=documents',auth:{bearer:''}}}})`);
       assert.equal(await identityCall('/restore-http', publicGrant), 'anonymous echo');
       // ApiSession.PowerboxTag with canonicalUrl=https://example.test/api.
       await button.evaluate(() => {
