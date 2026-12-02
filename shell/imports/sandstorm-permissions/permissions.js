@@ -1603,8 +1603,8 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
   return result;
 };
 
-SandstormPermissions.grainPermissionsAsync = function (db, vertex, viewInfo, onInvalidated, admission) {
-  return verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admission);
+SandstormPermissions.grainPermissionsAsync = function (db, vertex, viewInfo, onInvalidated, admission, session) {
+  return verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admission, undefined, session);
 };
 
 SandstormPermissions.requirementsSatisfied = async function (db, requirements, restoreSession) {
