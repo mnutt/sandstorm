@@ -87,13 +87,19 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     const session = await page.request.get(origin+'/auth/session',{ignoreHTTPSErrors:true});
     assert.equal(session.headers()['sandstorm-ui-build'], build);
     const reload = page.getByRole('button', {name:'Reload page',exact:true});
-    const restart = async assets => {
+    const restart = async (assets, whileOffline) => {
       await stop(rust);
+      await whileOffline?.();
       await rm(socketPath, {force:true});
       rust = await startShell(assets);
     };
     await page.evaluate(() => { window.originalShellDocument = true; });
-    await restart();
+    const originalNotice = await page.getByRole('heading', {name:'Test notification 2'}).elementHandle();
+    await restart(undefined, async () => {
+      await page.getByRole('status').filter({hasText:'Reconnecting to Sandstorm…'}).waitFor();
+      assert.equal(await originalNotice.isVisible(), true);
+      assert.equal(await page.locator('main').evaluate(el => el.inert), true);
+    });
     // The fixture counter resets in the replacement process. A new snapshot
     // proves this document completed the reconnect to the same bundle.
     await page.getByRole('heading', {name:'Test notification 2'}).waitFor({state:'detached'});

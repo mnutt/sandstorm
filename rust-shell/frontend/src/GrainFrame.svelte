@@ -21,7 +21,7 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, unread, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, unread, suspended = false, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; suspended?:boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -29,7 +29,7 @@
     const watcher = viewOffers;
     offerLink = '';
     offerFailed = false;
-    if (!watcher || !active || !visible || !openOffer) return;
+    if (suspended || !watcher || !active || !visible || !openOffer) return;
     return watcher.follow(path => {
       if (active && watcher === viewOffers && document.visibilityState === 'visible') {
         offerLink = openOffer?.(path, grain.mainHref) || '';
@@ -101,12 +101,12 @@
   function showSharing(mode: 'share' | 'access', value: unknown = {}) {
     if (active && canManage && sharingActions && !sharing) sharing = sharingRequest(mode, value);
   }
-  $effect(() => { if (!active) sharing = undefined; });
+  $effect(() => { if (!active || suspended) sharing = undefined; });
   const titles = new GrainTitleSubscriptions(untrack(() => grain.ownerTitle),
     result => frame?.contentWindow?.postMessage(result, grain.origin));
   $effect(() => titles.update(grain.ownerTitle));
   let editing = $state(false);
-  $effect(() => { if (!active) editing = false; });
+  $effect(() => { if (!active || suspended) editing = false; });
   let draftTitle = $state('');
   let renaming = $state(false);
   let renameError = $state('');
@@ -165,7 +165,7 @@
     pending = owner;
     if (!powerboxActions) startLegacy(owner);
   }
-  $effect(() => { if (!active) cancelPowerbox(); });
+  $effect(() => { if (!active || suspended) cancelPowerbox(); });
   let documentLifetime = new AbortController();
   function retireDocument() {
     documentLifetime.abort();
@@ -175,6 +175,7 @@
   }
   onMount(() => () => { retireDocument(); cancelPowerbox(); });
   function message(event: MessageEvent) {
+    if (suspended) return;
     if (active) pending?.chooser?.message(event);
     if (event.origin !== grain.origin || event.source !== frame?.contentWindow) return;
     const data = record(event.data);
@@ -213,7 +214,7 @@
       <div class="title-text"><h2 title={frameTitle || grain.title}>{frameTitle || grain.title}</h2>
         {#if frameTitle}<p>{grain.title}</p>{/if}
       </div>
-      {#if canManage}<div class="rename-action">
+      {#if canManage && !suspended}<div class="rename-action">
   <Modal bind:open={editing} title="Rename grain" triggerLabel="Rename grain" triggerVariant="chrome"
     description="For a shared grain, this changes only your copy’s name." busy={renaming}
     onTrigger={() => { draftTitle = grain.title; renameError = ''; }}>
@@ -230,7 +231,7 @@
   </Modal>
       </div>{/if}
     </div>
-    {#if canManage}<div class="grain-actions">
+    {#if canManage && !suspended}<div class="grain-actions">
       {#if grain.owned}
         <a class="debug-log" href={grainLogRoute(grain.grainId)} target="_blank" rel="noopener noreferrer"
           aria-label="Open debug log" title="Open debug log in a new tab"><ShellIcon name="terminal" toolbar /></a>

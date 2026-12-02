@@ -11,6 +11,7 @@ export function observeSubscription(
   },
   failed: (error: unknown) => void,
 ): () => void {
+  const lifetime = connection.signal;
   let closed = false;
   let releaseObserver: (() => void) | undefined;
   let subscription: Subscription$Client | undefined;
@@ -23,6 +24,7 @@ export function observeSubscription(
   function stop() {
     if (closed) return;
     closed = true;
+    lifetime?.removeEventListener('abort', stop);
     releaseObserver?.();
     releaseObserver = undefined;
     if (subscription) void release(subscription);
@@ -49,6 +51,9 @@ export function observeSubscription(
       fail(new Error('Observation ended'));
     } catch (error) { fail(error); }
   }
-  void start();
+  if (!lifetime?.aborted) {
+    lifetime?.addEventListener('abort', stop, {once:true});
+    void start();
+  }
   return stop;
 }
