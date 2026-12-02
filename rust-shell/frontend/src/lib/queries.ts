@@ -70,7 +70,7 @@ export function watchNotifications(
 
 export const grainRow = (grain: import('../generated/shell').Grain): Grain => ({
   key: grain.key, title: grain.title, ownerTitle: grain.ownerTitle,
-  href: grain.href, owned: grain.owned, lastUsed: grain.lastUsed,
+  href: grain.href, owned: grain.owned, unread: grain.unread, lastUsed: grain.lastUsed,
   appTitle: grain.appTitle, appId: grain.appId, iconSrc: grain.iconSrc,
 });
 

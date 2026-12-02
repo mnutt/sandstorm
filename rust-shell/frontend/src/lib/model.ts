@@ -16,6 +16,7 @@ export interface Notification {
   senderPictureUrl: string;
 }
 export interface Grain {
+  unread: boolean;
   appId: string;
   key: string;
   title: string;

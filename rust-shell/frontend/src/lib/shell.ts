@@ -11,7 +11,7 @@ import type { Shell$Client, Snapshot, NotificationHandle$Client } from '../gener
 import { ShellConnection } from './connection';
 import { GrainWorkspace } from './workspace';
 import { AppService } from './apps';
-import { initialShellState, type ShellState, type Grain, type Notification } from './model';
+import { initialShellState, type ShellState, type Grain, type Notification, type ActiveGrain } from './model';
 import { errorMessage } from './operations';
 import { unwrap, applicationErrorMessage } from './results';
 export { initialShellState } from './model';
@@ -94,6 +94,13 @@ export class ShellService {
   reconnect() { this.connection.reconnect(); }
   restoreBackup(file: File, signal: AbortSignal, phase: (value: RestorePhase) => void) { return restoreBackup(this.connection, file, signal, phase); }
   prepareBackup(id: string) { return prepareBackup(this.connection, id); }
+  async acknowledgeActivity(grain:ActiveGrain) {
+    const lease = new URL(grain.url).searchParams.get('sessionid');
+    if (!lease || this.state.activeGrain?.url !== grain.url || this.state.status !== 'ready' || this.state.fixture) return;
+    const handle = this.connection.shell.grain(p=>{p.grainId=grain.grainId;}).getHandle();
+    try { unwrap((await this.connection.run(handle.acknowledgeActivity(p=>{p.lease=lease;}).promise(), 'Acknowledge grain activity')).result); }
+    finally { handle.client.close(); }
+  }
   async manageGrain(id:string,operation:GrainOperation) {
     const account=this.accountKey;
     await changeGrain(this.connection,id,operation);

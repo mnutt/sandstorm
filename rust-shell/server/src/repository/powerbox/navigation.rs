@@ -27,7 +27,7 @@ pub(crate) enum ViewOffer {
 }
 
 impl ViewOfferLease<'_> {
-    fn selector(self, lease: &str) -> Result<Document, Error> {
+    pub(in crate::repository) fn selector(self, lease: &str) -> Result<Document, Error> {
         let mut q = doc! {"_id":lease,"rustShellSession":true,"denied":{"$exists":false},"rustPowerboxClosing":{"$ne":true}};
         match self {
             Self::Account { login } => {

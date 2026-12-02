@@ -569,7 +569,7 @@ impl AppLaunch {
 pub(super) struct Authority {
     pub(super) row: Document,
     pub(super) account: Option<super::sessions::Account>,
-    grain: Document,
+    pub(super) grain: Document,
     pub(super) principal: Principal,
     pub(super) until: i64,
 }

@@ -18,16 +18,16 @@ impl Repository {
         let shared = vec![
             doc! {"$match":{"owner.user.accountId":account,"grainId":{"$type":"string"},"owner.user.denormalizedGrainMetadata":{"$exists":true},"revoked":{"$ne":true},"trashed":{"$exists":trash},"suspended":{"$exists":false}}},
             doc! {"$sort":{"created":1,"_id":1}},
-            doc! {"$group":{"_id":"$grainId","owner":{"$first":"$owner.user"},"lastUsed":{"$max":{"$ifNull":["$lastUsed","$created"]}}}},
+            doc! {"$group":{"_id":"$grainId","owner":{"$first":"$owner.user"},"seen":{"$min":{"$eq":[{"$ifNull":["$owner.user.seenAllActivity",false]},true]}},"lastUsed":{"$max":{"$ifNull":["$lastUsed","$created"]}}}},
             doc! {"$lookup":{"from":"grains","localField":"_id","foreignField":"_id","as":"grain"}},
             doc! {"$match":{"grain.userId":{"$ne":account}}},
-            doc! {"$project":{"owner":1,"lastUsed":1,"owned":{"$literal":false},"appId":"$owner.denormalizedGrainMetadata.appId",
+            doc! {"$project":{"owner":1,"seen":1,"lastUsed":1,"owned":{"$literal":false},"appId":"$owner.denormalizedGrainMetadata.appId",
             "title":{"$cond":[{"$and":[{"$ifNull":["$owner.upstreamTitle",false]},{"$not":["$owner.renamed"]}]},"$owner.upstreamTitle","$owner.title"]},
             "appTitle":"$owner.denormalizedGrainMetadata.appTitle.defaultText"}},
         ];
         let mut pipeline = vec![
             doc! {"$match":{"userId":account,"trashed":{"$exists":trash},"suspended":{"$exists":false}}},
-            doc! {"$project":{"title":1,"packageId":1,"appId":1,"lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
+            doc! {"$project":{"title":1,"packageId":1,"appId":1,"seen":"$ownerSeenAllActivity","lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
             doc! {"$lookup":{
                 "from":"packages", "localField":"packageId", "foreignField":"_id", "as":"package",
                 "pipeline":[{"$project":{
@@ -116,6 +116,7 @@ impl Repository {
                     title,
                     owner_title: clipped(&owner_title, 160, "Untitled grain"),
                     owned,
+                    unread: !truth(at(row, "seen")),
                     app_id: string(row, "appId"),
                     app_title: clipped(&string(row, "appTitle"), 160, ""),
                     last_used: date(at(row, "lastUsed")),

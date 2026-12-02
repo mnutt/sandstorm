@@ -29,6 +29,7 @@ struct Grain {
   ownerTitle @6 :Text;
   iconSrc @7 :Text;
   appId @8 :Text;
+  unread @9 :Bool;
 }
 
 # Every list update is atomic: reset on the first delivery, then consecutive
@@ -160,6 +161,7 @@ struct SharedInfo {
   accountPictureUrl @4 :Text;
 }
 interface SharedSession {
+  acknowledgeActivity @3 () -> (result :Result(Empty));
   close @0 () -> ();
   whenReady @1 () -> (result :Result(Empty));
   waitForViewOffer @2 () -> (result :Result(ViewOffer));
@@ -820,6 +822,7 @@ enum GrainDisposition { active @0; trashed @1; unavailable @2; }
 struct GrainManagementState { disposition @0 :GrainDisposition; }
 struct BackupDownload { url @0 :Text; }
 interface GrainHandle {
+  acknowledgeActivity @6 (lease :Text) -> (result :Result(Empty));
   read @0 () -> (result :Result(GrainManagementState));
   trash @1 () -> (result :Result(Empty));
   restore @2 () -> (result :Result(Empty));
