@@ -38,7 +38,7 @@ interface Backend {
 
   startGrain @0 (ownerId :Text, grainId :Text, packageId :Text,
                  command :Package.Manifest.Command, isNew :Bool,
-                 devMode :Bool = false, mountProc :Bool = false)
+                 devMode :Bool = false, mountProc :Bool = false, generation :UInt32 = 0)
              -> (supervisor :Supervisor);
   # Start a grain.
 
@@ -50,6 +50,13 @@ interface Backend {
   # carries the resulting handle independently of the claiming web session.
 
   finishWakeLock @17 (grainId :Text, id :UInt32, token :Data, cancel :Bool);
+
+  pinGrainShutdown @19 (grainId :Text, generation :UInt32) -> (target :ShutdownTarget);
+  # Fence out older start requests, then pin the current instance. Null if already stopped.
+  interface ShutdownTarget {
+    stop @0 ();
+    # Acknowledges shutdown of this instance, including its expected disconnect.
+  }
 
   shutdownGrain @16 (ownerId :Text, grainId :Text);
   # Stop a grain without deleting data or gateway sessions. Already stopped is success.
