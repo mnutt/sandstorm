@@ -154,6 +154,11 @@ function(sandstorm_add_node_capnp)
       VERBATIM)
     add_custom_target(node_capnp_test_stage ALL DEPENDS "${_node_test_stamp}")
 
+    add_test(NAME meteor-ip-sockets
+      COMMAND "${SANDSTORM_NODE_EXECUTABLE}" --test "${PROJECT_SOURCE_DIR}/tests/meteor-ip-sockets.test.mjs")
+    set_tests_properties(meteor-ip-sockets PROPERTIES
+      ENVIRONMENT "SANDSTORM_NATIVE_BUILD_DIR=${CMAKE_BINARY_DIR}")
+
     add_test(NAME node-capnp
       COMMAND "${SANDSTORM_NODE_EXECUTABLE}" capnp-test.js)
     set_tests_properties(node-capnp PROPERTIES
