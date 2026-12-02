@@ -100,7 +100,7 @@ impl Repository {
         }.await;
         let result = write.finish(outcome).await?;
         if result > 0 {
-            self.file_changes.send_replace(true);
+            self.file_changes.notify(Some("grains"), true);
         }
         Ok(result)
     }

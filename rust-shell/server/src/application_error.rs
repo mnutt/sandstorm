@@ -27,9 +27,9 @@ impl From<crate::repository::Error> for Error {
             }
             crate::repository::Error::Invalid(_) => StatusCode::BAD_REQUEST,
             crate::repository::Error::Unauthorized => StatusCode::UNAUTHORIZED,
-            crate::repository::Error::Storage(_) | crate::repository::Error::Unavailable => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            crate::repository::Error::ResumeQuotaRefresh(_)
+            | crate::repository::Error::Storage(_)
+            | crate::repository::Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
         if let crate::repository::Error::Storage(failure) = &error {
             eprintln!("Rust shell storage: {failure}");

@@ -447,6 +447,16 @@ impl Repository {
         token: &str,
         expected: Option<&SavedDriver>,
     ) -> Result<SavedDriver, Error> {
+        self.with_resume_quota(|| self.restore_owned_driver_once(caller, token, expected))
+            .await
+    }
+
+    async fn restore_owned_driver_once(
+        &self,
+        caller: RestoreOwner<'_>,
+        token: &str,
+        expected: Option<&SavedDriver>,
+    ) -> Result<SavedDriver, Error> {
         let hash = token_hash(token);
         writes::retry_aborted(|| async {
             let mut tx = self.object_admission_session(expected.is_some()).await?;

@@ -1,5 +1,8 @@
 //! Keep the callback secret recoverable between makeToken and registrar publication.
 use super::{storage_error, wake_filter, Error, Repository, WakeLock};
+use crate::repository::{
+    cleanup_backend_id, cleanup_deadlines::DeadlineQueue, token_hash, CleanupPage,
+};
 use mongodb::{
     bson::{doc, DateTime, Document},
     ClientSession,
@@ -88,40 +91,48 @@ impl Repository {
         self.queue_wake_release(tx, &wake).await
     }
 
-    // Process bounded batches. Re-read the row inside the transaction so a
-    // publication that consumed it can never be mistaken for an abandoned wake.
-    pub(crate) async fn reap_expired_wake_acquires(&self) -> Result<Option<i64>, Error> {
-        let stages = self.db.collection::<Document>(PENDING);
-        for _ in 0..32 {
-            let Some(next) = stages
-                .find_one(doc! {})
-                .sort(doc! {"deadline":1})
-                .projection(doc! {"deadline":1})
-                .await
-                .map_err(db_error)?
-            else {
-                return Ok(None);
-            };
-            let deadline = next
-                .get_i64("deadline")
-                .map_err(|_| Error::GrainUnavailable)?;
-            if deadline > DateTime::now().timestamp_millis() {
-                return Ok(Some(deadline));
-            }
-            let key = next.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
-            let mut tx = self.db.client().start_session().await.map_err(db_error)?;
-            tx.start_transaction().await.map_err(db_error)?;
-            if let Some(stage) = stages
-                .find_one(doc! {"_id":key,"deadline":deadline})
-                .session(&mut tx)
-                .await
-                .map_err(db_error)?
-            {
-                self.retire_staged_wake(&mut tx, &stage).await?;
-            }
-            crate::repository::writes::commit_once_more_if_unknown(&mut tx).await?;
+    pub(crate) async fn expired_wake_acquire_page(
+        &self,
+        after: Option<&str>,
+        cutoff: i64,
+    ) -> Result<CleanupPage<WakeLock>, Error> {
+        let page = DeadlineQueue::WakeAcquire
+            .page(self, after, cutoff, doc! {"grain":1,"id":1,"token":1})
+            .await?;
+        Ok(page.filter_map(|row| {
+            let key = row.get_str("_id").ok()?.to_owned();
+            let wake: WakeLock = mongodb::bson::deserialize_from_document(row).ok()?;
+            (cleanup_backend_id(&wake.grain)
+                && !wake.token.is_empty()
+                && token_hash(&wake.token) == key)
+                .then_some(wake)
+        }))
+    }
+
+    pub(crate) async fn next_wake_acquire_deadline(
+        &self,
+        cutoff: i64,
+    ) -> Result<Option<i64>, Error> {
+        DeadlineQueue::WakeAcquire.next(self, cutoff).await
+    }
+
+    pub(crate) async fn expire_wake_acquire(
+        &self,
+        wake: &WakeLock,
+        cutoff: i64,
+    ) -> Result<(), Error> {
+        let mut tx = self.db.client().start_session().await.map_err(db_error)?;
+        tx.start_transaction().await.map_err(db_error)?;
+        // Publication and cleanup consume the same stage. Recheck its identity and
+        // deadline before retracting the token produced by this acquisition.
+        if let Some(stage) = self.db.collection::<Document>(PENDING)
+            .find_one(doc! {"_id":token_hash(&wake.token),"grain":&wake.grain,"token":&wake.token,
+                "id":i64::from(wake.id),"deadline":{"$lte":cutoff,"$type":["int","long"],"$not":{"$type":"array"}}})
+            .session(&mut tx).await.map_err(db_error)?
+        {
+            self.retire_staged_wake(&mut tx, &stage).await?;
         }
-        Ok(Some(0))
+        crate::repository::writes::commit_once_more_if_unknown(&mut tx).await
     }
 
     pub(in crate::repository) async fn retire_producer_wakes(
@@ -201,7 +212,14 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert!(repo.reap_expired_wake_acquires().await.unwrap().unwrap() > 0);
+        let cutoff = DateTime::now().timestamp_millis();
+        assert!(
+            repo.next_wake_acquire_deadline(cutoff)
+                .await
+                .unwrap()
+                .unwrap()
+                > cutoff
+        );
         let mut msg = capnp::message::Builder::new_default();
         let caption =
             msg.init_root::<crate::sandstorm_capnp::util_capnp::localized_text::Builder>();
@@ -219,7 +237,24 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(repo.reap_expired_wake_acquires().await.unwrap(), None);
+        // A malformed expired stage must neither consume a healthy token nor hide it.
+        stages
+            .insert_one(
+                doc! {"_id":"!bad","deadline":0_i64,"grain":"producer","token":"shown","id":7},
+            )
+            .await
+            .unwrap();
+        let page = repo.expired_wake_acquire_page(None, cutoff).await.unwrap();
+        assert_eq!(page.jobs.len(), 1);
+        repo.expire_wake_acquire(&page.jobs[0], cutoff)
+            .await
+            .unwrap();
+        assert!(repo
+            .expired_wake_acquire_page(None, cutoff)
+            .await
+            .unwrap()
+            .jobs
+            .is_empty());
         assert_eq!(
             repo.db
                 .collection::<Document>("apiTokens")

@@ -141,6 +141,14 @@ impl Repository {
         &self,
         hash: &str,
     ) -> Result<(super::AppLaunch, i64), ApiOpenError> {
+        self.with_resume_quota(|| self.api_launch_with_deadline_once(hash))
+            .await
+    }
+
+    async fn api_launch_with_deadline_once(
+        &self,
+        hash: &str,
+    ) -> Result<(super::AppLaunch, i64), ApiOpenError> {
         let mut tx = self.gateway_snapshot().await?;
         let grant = self
             .api_session_grant(&mut tx, hash)
