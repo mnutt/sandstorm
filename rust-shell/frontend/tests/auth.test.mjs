@@ -955,7 +955,16 @@ async function runWorkflow(name) {
     const backupDialog = management.getByRole('dialog',{name:'Download backup',exact:true});
     const backupLink = backupDialog.getByRole('link',{name:'Download ZIP',exact:true});
     await backupLink.waitFor();
+    const abandonedPath = await backupLink.getAttribute('href');
+    await management.keyboard.press('Escape');
+    await expect(backupDialog).toHaveCount(0);
+    const expiredId = abandonedPath.split('/').pop();
+    assert.ok(backupFiles.delete(expiredId));
+    await rm(join(directory,expiredId));
+    await management.getByRole('button',{name:'Download backup',exact:true}).click();
+    await backupLink.waitFor();
     const backupPath = await backupLink.getAttribute('href');
+    assert.notEqual(backupPath,abandonedPath);
     assert.match(backupPath,/^\/download-backup\//);
     assert.equal((await context.request.head(proxy.origin+backupPath,{ignoreHTTPSErrors:true})).status(),405);
     const stranger = await browser.newContext({ignoreHTTPSErrors:true});
@@ -966,7 +975,7 @@ async function runWorkflow(name) {
     const download = await downloadEvent;
     assert.equal(download.suggestedFilename(),'backup.zip');
     assert.equal(await download.failure(),null);
-    assert.equal(backups,1);
+    assert.equal(backups,2);
     assert.equal((await context.request.get(proxy.origin+backupPath,{ignoreHTTPSErrors:true})).status(),404);
     await expect(management.locator('iframe')).toHaveCount(1);
     const beforeRestart = await management.locator('iframe').getAttribute('src');
