@@ -1,4 +1,5 @@
 //! Native Powerbox service cards and the grants they authorize.
+pub(super) mod contacts;
 use super::*;
 use crate::{
     powerbox::descriptor::Clause,
@@ -129,113 +130,6 @@ impl Repository {
             .collect())
     }
 
-    async fn contacts(
-        &self,
-        tx: &mut ClientSession,
-        account: &Account,
-        target: Option<&str>,
-    ) -> Result<Vec<Document>, Error> {
-        let mut contact_filter = doc! {"ownerId":&account.account_id};
-        if let Some(id) = target {
-            contact_filter.insert("accountId", id);
-        }
-        let ids = self
-            .db
-            .collection::<Document>("contacts")
-            .distinct("accountId", contact_filter)
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("powerbox.contacts"))?;
-        let mut selectors = vec![doc! {"_id":{"$in":ids}}];
-        let membership = self.policy_setting(tx, "organizationMembership").await?;
-        if let Some(Bson::Document(membership)) = membership {
-            let setting = self.policy_setting(tx, "organizationSettings").await?;
-            let shared = setting
-                .as_ref()
-                .and_then(Bson::as_document)
-                .and_then(|s| s.get("shareContacts"))
-                .is_none_or(|v| v.as_bool() == Some(true));
-            let users = self.db.collection::<Document>("users");
-            let login =
-                super::super::account_settings::credential_ids(&account.user, "loginCredentials");
-            let projection = doc! {"services.email.email":1,"services.google.hd":1,"services.ldap.id":1,"services.oidc.id":1,"services.saml.id":1};
-            if shared {
-                let mut owned = users
-                    .find(doc! {"_id":{"$in":login}})
-                    .projection(projection.clone())
-                    .session(&mut *tx)
-                    .await
-                    .map_err(storage_error("powerbox.member"))?;
-                let mut member = false;
-                while let Some(row) = owned
-                    .next(&mut *tx)
-                    .await
-                    .transpose()
-                    .map_err(storage_error("powerbox.member"))?
-                {
-                    if super::super::grain_policy::credential_in_organization(&membership, &row) {
-                        member = true;
-                        break;
-                    }
-                }
-                if member {
-                    let mut members = Vec::new();
-                    let mut filter = doc! {"type":"credential"};
-                    if let Some(id) = target {
-                        let person = users
-                            .find_one(doc! {"_id":id})
-                            .projection(doc! {"loginCredentials":1})
-                            .session(&mut *tx)
-                            .await
-                            .map_err(storage_error("powerbox.member_credentials"))?
-                            .unwrap_or_default();
-                        filter.insert("_id",doc!{"$in":super::super::account_settings::credential_ids(&person,"loginCredentials")});
-                    }
-                    let mut credentials = users
-                        .find(filter)
-                        .projection(projection)
-                        .session(&mut *tx)
-                        .await
-                        .map_err(storage_error("powerbox.members"))?;
-                    while let Some(row) = credentials
-                        .next(&mut *tx)
-                        .await
-                        .transpose()
-                        .map_err(storage_error("powerbox.members"))?
-                    {
-                        if super::super::grain_policy::credential_in_organization(&membership, &row)
-                        {
-                            members.push(string(&row, "_id"));
-                        }
-                    }
-                    selectors.push(doc! {"loginCredentials.id":{"$in":members}});
-                }
-            }
-        }
-        let mut filter = doc! {"$or":selectors,"loginCredentials":{"$exists":true},"suspended":{"$exists":false}};
-        if let Some(id) = target {
-            filter.insert("_id", id);
-        }
-        let mut users = self
-            .db
-            .collection::<Document>("users")
-            .find(filter)
-            .projection(doc! {"profile":1,"loginCredentials":1,"nonloginCredentials":1})
-            .sort(doc! {"profile.name":1,"_id":1})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("powerbox.people"))?;
-        let mut result = Vec::new();
-        while let Some(row) = users
-            .next(&mut *tx)
-            .await
-            .transpose()
-            .map_err(storage_error("powerbox.people"))?
-        {
-            result.push(row);
-        }
-        Ok(result)
-    }
     async fn identity_roles(
         &self,
         tx: &mut ClientSession,
@@ -314,7 +208,10 @@ impl Repository {
         chain: &[String],
         account: &Account,
         clauses: &[Clause],
-    ) -> Result<Vec<(ServiceChoice, Value)>, Error> {
+        let mut next = None;
+        if after_identity.is_none() {
+        after_identity: Option<&str>,
+    ) -> Result<(Vec<(ServiceChoice, Value)>, Option<String>), Error> {
         let mut result = Vec::new();
         if account.user.get_bool("isAdmin").unwrap_or(false) {
             result.extend(super::network::choices(clauses)?);
@@ -324,6 +221,7 @@ impl Repository {
                 .iter()
                 .filter(|c| c.only(email_verifier::Client::TYPE_ID))
                 .map(|c| c.quality),
+        }
         ) {
             for service in self.verifier_services(tx).await? {
                 result.push((
@@ -349,7 +247,9 @@ impl Repository {
                 .map(|role| json!({ "key":role.key,"title":role.title }))
                 .collect();
             if !roles.is_empty() {
-                for person in self.contacts(tx, account, None).await? {
+                let (people, cursor) = self.contacts_page(tx, account, after_identity, None).await?;
+                next = cursor;
+                for person in people {
                     let choice = ServiceChoice::Identity {
                         target: string(&person, "_id"),
                         rules: rules.clone(),
@@ -364,7 +264,7 @@ impl Repository {
                 }
             }
         }
-        Ok(result)
+        Ok((result, next))
     }
     pub(crate) async fn issue_service(
         &self,
@@ -492,8 +392,8 @@ impl Repository {
                 offered,
             } => {
                 let person = self
-                    .contacts(tx, account, Some(target))
-                    .await?
+                    .contacts_page(tx, account, None, Some(target))
+                    .await?.0
                     .pop()
                     .ok_or(Error::GrainUnavailable)?;
                 let (grain, roles, width) = self
