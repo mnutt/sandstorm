@@ -36,18 +36,12 @@ pub(crate) async fn refresh(repo: &Repository, job: &MaintenanceJob) -> Result<(
     if job.id == "appIndex" {
         let index: Index =
             serde_json::from_value(value).map_err(|_| "Invalid app index.".to_owned())?;
-        for app in &index.apps {
-            app.validate()
-                .map_err(|_| "Invalid app index entry.".to_owned())?;
-        }
-        for app in index.apps {
-            repo.apply_app_index_entry(&job.url, &app)
-                .await
-                .map_err(|error| {
-                    let _: Error = error.into();
-                    "Could not publish the app index.".to_owned()
-                })?;
-        }
+        repo.apply_app_index(&job.url, &index.apps)
+            .await
+            .map_err(|error| {
+                let _: Error = error.into();
+                "Could not publish the app index.".to_owned()
+            })?;
         repo.finish_index_refresh(job).await.map_err(|error| {
             let _: Error = error.into();
             "Could not record the app index refresh.".to_owned()
