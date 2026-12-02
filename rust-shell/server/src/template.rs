@@ -65,6 +65,63 @@ pub fn options(input: template_options::Reader<'_>) -> capnp::Result<Value> {
     Ok(value)
 }
 
+/// A commit can outlive the RPC waiting for it. Acknowledge delivery when the result is
+/// filled; dropping an undelivered offer causes the issuer to retract both records.
+pub(crate) struct PendingOffer {
+    pub token: String,
+    pub host: String,
+    pub delivered: tokio::sync::oneshot::Sender<()>,
+}
+
+pub(crate) async fn issue(
+    repo: std::sync::Arc<crate::repository::Repository>,
+    login: String,
+    lease: String,
+    options: Value,
+    rendering: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<PendingOffer, crate::repository::Error> {
+    use tokio::sync::oneshot;
+    let (reply, receive) = oneshot::channel();
+    tokio::task::spawn_local(async move {
+        let _rendering = rendering;
+        let (token, host) = match repo.issue_template_grant(&login, &lease, &options).await {
+            Ok(issued) => issued,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let id = crate::repository::token_hash(&token);
+        let (delivered, confirmation) = oneshot::channel();
+        if reply
+            .send(Ok(PendingOffer {
+                token,
+                host,
+                delivered,
+            }))
+            .is_err()
+            || confirmation.await.is_err()
+        {
+            if let Err(error) = repo.remove_undelivered_offer(&id).await {
+                eprintln!("Could not retract undisclosed API offer: {error}");
+            }
+        }
+    });
+    receive
+        .await
+        .map_err(|_| crate::repository::Error::Unavailable)?
+}
+
+/// Standalone installations own the same five-minute cleanup as the Meteor issuer.
+pub(crate) async fn expire_unused(repo: std::sync::Arc<crate::repository::Repository>) {
+    loop {
+        if let Err(error) = repo.expire_unused_offer_grants().await {
+            eprintln!("Could not expire unused API offers: {error}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

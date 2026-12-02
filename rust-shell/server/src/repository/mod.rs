@@ -103,6 +103,7 @@ mod sessions;
 pub(crate) mod setup;
 mod snapshot;
 pub(crate) use snapshot::ProjectionWatch;
+mod template_grant;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -389,6 +390,7 @@ impl Repository {
             ("grains", "rustPendingUpgrade"),
             ("rustShellStandaloneLogins", "cookie"),
             ("apiTokens", "frontendRef.notificationHandle"),
+            ("apiTokens", "expiresIfUnused"),
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellLinkedSessions", "accountId"),
             ("rustShellLoginGrants", "accountId"),

@@ -523,6 +523,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::LocalSet::new()
         .run_until(async move {
             if let Some(repo) = resume_expiry {
+                tokio::task::spawn_local(template::expire_unused(repo.clone()));
                 tokio::task::spawn_local(auth::expire_resume_tokens(repo));
             }
             tokio::task::spawn_local(package_install::uploads(package_requests));

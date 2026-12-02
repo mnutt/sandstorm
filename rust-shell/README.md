@@ -989,9 +989,9 @@ requesting app. It also checks UiView/HTTP token ownership and one-shot completi
 
 `renderTemplate` supports text containing `$API_TOKEN`, `$API_HOST`, and
 `$GRAIN_TITLE_SLUG`, with `petname`, `roleAssignment`, `forSharing`, color, and
-left/right copy buttons. `unauthenticated` discovery metadata uses Meteor’s
-existing validation and API-host resources (including Davros status and DAV
-options). `clientapp` renders a user-clicked desktop connection link using the
+left/right copy buttons. Both issuers validate `unauthenticated` discovery
+metadata and use the existing API-host resource format for Davros status and
+DAV options. `clientapp` renders a user-clicked desktop connection link using the
 main shell's `clientapp-<name>:<protocol>//<host>#<token>` format. Names are
 validated and normalized to lowercase; the credential-bearing link remains
 inside the trusted display frame and is removed when the offer expires or is
@@ -1005,13 +1005,12 @@ Expected policy errors are typed failures, while transport details stay out of
 app-facing replies. The canonical 4 KiB discovery bound remains; token labels
 have no additional Rust-shell length limit.
 
-The capability asks Meteor to create a token using the existing
-`createNewApiToken` permission path. The bridge checks linked-login
-and grain access, permits one issuance at a time, and
-revokes a late-created token if the lease closes or authorization ends. Tokens
-retain the existing five-minute unused expiry. Issued API access is separate
-from UI-session lifetime: an API token already copied and used remains subject
-to the existing permission and revocation rules.
+Standalone issuance checks the signed-in account and its grain lease in the
+transaction that publishes the webkey and its optional discovery record.
+Bridge-backed installations use Meteor's `createNewApiToken` permission path.
+Each lease permits one issuance at a time. Unused offers have a renewable
+five-minute deadline. Cleanup removes the token and discovery record together. Once admitted,
+the API session follows the grant's permission and revocation rules.
 
 The frontend coalesces concurrent requests with identical token options and
 memoizes their result for 2.5 minutes, matching the main-shell behavior. This is

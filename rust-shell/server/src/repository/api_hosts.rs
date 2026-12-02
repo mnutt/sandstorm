@@ -22,15 +22,19 @@ struct DavLookup {
     dav: Option<Vec<String>>,
 }
 
+pub(super) fn resource_key(path: &str) -> String {
+    // SandstormDb.escapeMongoKey replaces only the first occurrence of each.
+    path.replacen('.', "．", 1).replacen('$', "＄", 1)
+}
+
 impl Repository {
     pub(crate) async fn api_host_resource(
         &self,
         host: &str,
         path: &str,
     ) -> Result<Option<ApiResource>, Error> {
-        // Match SandstormDb.escapeMongoKey, which replaces only the first occurrence of each.
         // $getField treats the entire stored key as a literal, including any remaining dots.
-        let key = path.replacen('.', "．", 1).replacen('$', "＄", 1);
+        let key = resource_key(path);
         let row = self.db.collection::<ResourceLookup>("apiHosts").find_one(doc! {"_id":host,"revoked":{"$ne":true}})
             .projection(doc! {"_id":0,"resource":{"$getField":{"field":{"$literal":key},"input":"$resources"}}})
             .await.map_err(storage_error("api_hosts.resource"))?;
