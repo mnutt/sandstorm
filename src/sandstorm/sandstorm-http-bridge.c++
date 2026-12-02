@@ -58,6 +58,7 @@
 
 #include "version.h"
 #include "util.h"
+#include "bridge-powerbox.h"
 #include "bridge-proxy.h"
 
 namespace sandstorm {
@@ -2184,12 +2185,13 @@ class RequestSessionImpl final: public WebSession::Server {
 public:
   RequestSessionImpl(kj::NetworkAddress& serverAddress, BridgeContext& bridgeContext,
                      SessionContext::Client sessionContext,
-                     kj::Array<byte>&& identityId, kj::Array<bool>&& permissions)
+                     kj::Array<byte>&& identityId, capnp::List<bool>::Reader permissions,
+                     capnp::List<PowerboxDescriptor>::Reader query)
       : serverAddress(serverAddress),
         bridgeContext(bridgeContext),
         sessionContext(kj::mv(sessionContext)),
         identityId(kj::mv(identityId)),
-        permissions(kj::mv(permissions)) {
+        apis(selectPowerboxApis(bridgeContext.getPowerboxApis(), query, permissions)) {
     // Find where we're supposed to inject the config blob into the HTML.
     kj::StringPtr html = *BRIDGE_REQUEST_SESSION_HTML;
 
@@ -2207,30 +2209,6 @@ public:
     auto results = context.getResults();
 
     if (path == "") {
-      // Determine the subset of PowerboxApis which the user has permission to choose.
-      //
-      // TODO(soon): Also match against descriptors.
-      kj::Vector<spk::BridgeConfig::PowerboxApi::Reader> apis;
-      for (auto api: bridgeContext.getPowerboxApis()) {
-        bool requirementsMet = true;
-
-        if (api.hasPermissions()) {
-          auto requiredPermissions = api.getPermissions();
-          for (size_t i: kj::indices(requiredPermissions)) {
-            if (requiredPermissions[i]) {
-              if (permissions.size() <= i || !permissions[i]) {
-                requirementsMet = false;
-                break;
-              }
-            }
-          }
-        }
-
-        if (requirementsMet) {
-          apis.add(api);
-        }
-      }
-
       // JSON-ify that list as the config blob.
       capnp::MallocMessageBuilder filteredConfig;
       auto list = filteredConfig.getRoot<spk::BridgeConfig>().initPowerboxApis(apis.size());
@@ -2265,7 +2243,7 @@ public:
     if (path == "") {
       auto name = kj::str(params.getContent().getContent().asChars());
 
-      for (auto api: bridgeContext.getPowerboxApis()) {
+      for (auto api: apis) {
         if (api.getName() == name) {
           auto req = sessionContext.fulfillRequestRequest();
 
@@ -2291,7 +2269,10 @@ public:
         }
       }
 
-      KJ_FAIL_REQUIRE("unknown API", name);
+      auto error = results.initClientError();
+      error.setStatusCode(WebSession::Response::ClientErrorCode::NOT_FOUND);
+      error.setDescriptionHtml("API unavailable");
+      return kj::READY_NOW;
 
     } else {
       auto error = results.initClientError();
@@ -2306,7 +2287,7 @@ private:
   BridgeContext& bridgeContext;
   SessionContext::Client sessionContext;
   kj::Array<byte> identityId;
-  kj::Array<bool> permissions;
+  kj::Vector<spk::BridgeConfig::PowerboxApi::Reader> apis;
 
   kj::ArrayPtr<const char> prefix;
   kj::ArrayPtr<const char> suffix;
@@ -2549,8 +2530,6 @@ public:
       bridgeContext.saveIdentity(userInfo.getIdentityId(), userInfo.getIdentity());
     }
 
-    auto permissions = kj::heapArrayFromIterable<bool>(userInfo.getPermissions());
-
     auto requestInfo = params.getRequestInfo();
     bool allApiSession = true;
     for(const auto& desc : requestInfo) {
@@ -2567,7 +2546,7 @@ public:
       UiSession::Client session =
           kj::heap<RequestSessionImpl>(
               serverAddress, bridgeContext, params.getContext(),
-              kj::heapArray(userInfo.getIdentityId()), kj::mv(permissions));
+              kj::heapArray(userInfo.getIdentityId()), userInfo.getPermissions(), requestInfo);
 
       context.getResults(capnp::MessageSize {2, 1}).setSession(
           connectPromise.addBranch().then([KJ_MVCAP(session)]() mutable {
