@@ -67,17 +67,19 @@ fn unused_deadline(replacement: Bson) -> Vec<Document> {
 }
 
 impl Repository {
-    pub(crate) async fn consume_api_token(
+    pub(super) async fn api_session_grant(
         &self,
+        tx: &mut mongodb::ClientSession,
         hash: &str,
     ) -> Result<Option<ApiSessionGrant>, Error> {
-        // Mongo checks both deadlines and clears the unused deadline in the same write.
+        super::observation::network_read("apiTokens", hash);
         self.db
             .collection::<ApiSessionGrant>("apiTokens")
-            .find_one_and_update(live_webkey(hash), unused_deadline(Bson::Null))
+            .find_one(live_webkey(hash))
             .projection(ApiSessionGrant::fields())
+            .session(tx)
             .await
-            .map_err(storage_error("api_tokens.consume"))
+            .map_err(storage_error("api_tokens.authority"))
     }
 
     pub(super) async fn api_authority(
@@ -85,15 +87,9 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         hash: &str,
     ) -> Result<(ApiSessionGrant, Document, Option<Document>), Error> {
-        super::observation::network_read("apiTokens", hash);
         let grant = self
-            .db
-            .collection::<ApiSessionGrant>("apiTokens")
-            .find_one(live_webkey(hash))
-            .projection(ApiSessionGrant::fields())
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("api_tokens.authority"))?
+            .api_session_grant(tx, hash)
+            .await?
             .ok_or(Error::GrainUnavailable)?;
         let user = self.api_user(tx, grant.actor.as_deref()).await?;
         super::observation::network_read("grains", &grant.grain_id);
@@ -136,12 +132,12 @@ impl Repository {
         })
     }
 
-    pub(crate) async fn api_launch(
-        &self,
-        hash: &str,
-        grant: ApiSessionGrant,
-    ) -> Result<super::AppLaunch, ApiOpenError> {
+    pub(crate) async fn api_launch(&self, hash: &str) -> Result<super::AppLaunch, ApiOpenError> {
         let mut tx = self.gateway_snapshot().await?;
+        let grant = self
+            .api_session_grant(&mut tx, hash)
+            .await?
+            .ok_or(ApiOpenError::Denied(403))?;
         let user = self.api_user(&mut tx, grant.actor.as_deref()).await?;
         let grain = self
             .db
@@ -225,3 +221,6 @@ impl Repository {
         Ok(result.matched_count == 1)
     }
 }
+
+#[cfg(test)]
+mod first_use_tests;

@@ -8092,7 +8092,10 @@ async fn check_api_token_keepalive(repo: &Repository) {
         tokens.insert_one(&row).await.unwrap();
         assert_eq!(repo.keepalive_api_token(secret, 1000).await.unwrap(), valid);
         assert_eq!(
-            repo.consume_api_token(&hash).await.unwrap().is_some(),
+            repo.api_session_grant(&mut repo.gateway_snapshot().await.unwrap(), &hash)
+                .await
+                .unwrap()
+                .is_some(),
             valid
         );
         assert_eq!(
@@ -8111,8 +8114,7 @@ async fn check_api_token_keepalive(repo: &Repository) {
             row.insert("parentToken", parent);
         }
         tokens.insert_one(row).await.unwrap();
-        let grant = repo.consume_api_token(&hash).await.unwrap().unwrap();
-        let status = match repo.api_launch(&hash, grant).await {
+        let status = match Box::pin(repo.api_launch(&hash)).await {
             Ok(_) => None,
             Err(super::ApiOpenError::Denied(code)) => Some(code),
             Err(e) => panic!("API launch failed: {e:?}"),
@@ -8127,21 +8129,25 @@ async fn check_api_token_keepalive(repo: &Repository) {
             "expires":expires,"expiresIfUnused":expires},
         );
         tokens.insert_one(row).await.unwrap();
-        let (grant, renewed) = tokio::join!(
-            repo.consume_api_token(&hash),
+        let launch = Box::pin(repo.api_launch(&hash)).await.unwrap();
+        assert_eq!(launch.start.grain, "owned");
+        assert_eq!(launch.account.as_deref(), (!sharing).then_some("alice"));
+        assert_eq!(launch.expires, expires.timestamp_millis());
+        let info = Document::new();
+        let proof = Box::pin(repo.session_proof(&hash, &launch, info.clone(), 0)).await.unwrap();
+        let admission = proof.bearer_admission();
+        let (admitted, renewed) = tokio::join!(
+            Box::pin(repo.admit_gateway_bearer(&hash, &launch, &info, &[], &admission)),
             repo.keepalive_api_token(secret, 60_000)
         );
-        let grant = grant.unwrap().unwrap();
+        admitted.unwrap();
         assert!(renewed.unwrap());
-        assert_eq!(grant.grain_id, "owned");
-        assert_eq!(grant.actor.as_deref(), (!sharing).then_some("alice"));
-        assert_eq!(grant.expires, Some(expires));
         let row = tokens
             .find_one_and_delete(key.clone())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.get("expiresIfUnused"), Some(&Bson::Null));
+        assert!(!row.contains_key("expiresIfUnused"));
     }
 }
 

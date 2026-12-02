@@ -73,7 +73,7 @@ impl Repository {
                 .and_then(|p| p.get_str("address").ok())
                 .map(str::to_owned);
             if address.is_some() {
-                self.consume_powerbox_first_uses(&mut tx, uses).await?;
+                self.consume_first_uses(&mut tx, uses).await?;
             }
             let deleted = self
                 .db

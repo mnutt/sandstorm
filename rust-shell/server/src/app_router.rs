@@ -218,16 +218,7 @@ impl gateway_router::Server for Router {
 
         let p = params.get()?;
         let hash = crate::repository::token_hash(p.get_api_token()?.to_str()?);
-        let Some(grant) = self
-            .repo
-            .consume_api_token(&hash)
-            .await
-            .map_err(public_error)?
-        else {
-            results.get().set_denial_status(403);
-            return Ok(());
-        };
-        let launch = match self.repo.api_launch(&hash, grant).await {
+        let launch = match self.repo.api_launch(&hash).await {
             Ok(launch) => launch,
             Err(crate::repository::ApiOpenError::Denied(status)) => {
                 results.get().set_denial_status(status);
@@ -283,6 +274,9 @@ impl gateway_router::Server for Router {
             }
             Err(e) => return Err(e),
         };
+        if let Err(error) = prepared.admit_bearer().await {
+            return deny_api(error.into(), results);
+        }
         let repo = self.repo.clone();
         let launch = prepared.services.launch.clone();
         tokio::task::spawn_local(async move { repo.api_last_active(&launch).await });
@@ -347,8 +341,9 @@ impl gateway_router::Server for Router {
         let persistent = system_persistent::Client { client: raw.client };
         let mut wrap = persistent.add_requirements_request();
         wrap.get()
-            .set_observer(capnp_rpc::new_client_from_rc(prepared.observer));
+            .set_observer(capnp_rpc::new_client_from_rc(prepared.observer.clone()));
         let session = wrap.send().promise.await?.get()?.get_cap()?;
+        prepared.admit_bearer().await.map_err(public_error)?;
         let mut out = results.get();
         out.set_session(web_session::Client {
             client: session.client,
@@ -405,11 +400,26 @@ fn deny_api(
 }
 
 struct PreparedSession {
+    admission: crate::repository::BearerAdmission,
     view: crate::sandstorm_capnp::grain_capnp::ui_view::Client,
     observer: Rc<Observer>,
     services: Rc<crate::app_services::Services>,
 }
 impl PreparedSession {
+    async fn admit_bearer(&self) -> Result<(), crate::repository::Error> {
+        let services = &self.services;
+        services
+            .repo
+            .admit_gateway_bearer(
+                &services.id,
+                &services.launch,
+                &services.info,
+                &services.mask,
+                &self.admission,
+            )
+            .await
+    }
+
     fn fill_user(&self, mut user: crate::sandstorm_capnp::identity_capnp::user_info::Builder<'_>) {
         let services = &self.services;
         let n = services.mask.len() as u32;
@@ -522,6 +532,7 @@ impl Router {
         }
         let info = proof.info.clone();
         let mask = proof.mask.clone();
+        let admission = proof.bearer_admission();
         bound
             .send(proof)
             .map_err(|_| public_error("Grain session ended"))?;
@@ -536,6 +547,7 @@ impl Router {
             supervisor,
         });
         Ok(PreparedSession {
+            admission,
             view,
             observer,
             services,
