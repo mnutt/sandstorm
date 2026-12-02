@@ -11,6 +11,7 @@ mod error;
 use error::storage_error;
 pub use error::StorageFailure;
 mod backups;
+mod cleanup_deadlines;
 mod file_cleanup;
 mod restores;
 
@@ -615,6 +616,7 @@ impl Repository {
                 "rust_backup_account_expiry",
                 doc! {"accountId":1,"expires":1},
             ),
+            ("rust_backup_state_id", doc! {"state":1,"_id":1}),
             ("rust_backup_state_expiry", doc! {"state":1,"expires":1}),
             ("rust_backup_account_state", doc! {"accountId":1,"state":1}),
         ]
@@ -626,6 +628,24 @@ impl Repository {
                 .build()
         })
         .collect::<Vec<_>>();
+        self.db
+            .collection::<Document>("rustShellBackups")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"expires":1,"_id":1})
+                    .options(IndexOptions::builder()
+                        .partial_filter_expression(cleanup_deadlines::live_backup_states()).build())
+                    .build(),
+            )
+            .await.map_err(storage_error("indexes.backup_deadlines"))?;
+        for (collection, field) in [
+            ("rustShellPendingPowerboxResults", "checkAt"),
+            ("rustShellPendingWakeAcquires", "deadline"),
+        ] {
+            self.db.collection::<Document>(collection)
+                .create_index(IndexModel::builder().keys(doc! {(field):1,"_id":1}).build())
+                .await.map_err(storage_error("indexes.cleanup_deadlines"))?;
+        }
         // These are ordinary indexes, never TTL: cleanup obligations must survive
         // expiry until the backend acknowledges filesystem deletion.
         self.db

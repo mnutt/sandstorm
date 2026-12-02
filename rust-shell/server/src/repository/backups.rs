@@ -217,28 +217,96 @@ impl Repository {
             .map_err(storage_error("backups.finish_backup_cleanup"))?;
         Ok(())
     }
-    pub async fn backup_cleanup(&self) -> Result<(Vec<String>, Option<i64>), Error> {
-        let backups = self.db.collection::<BackupRecord>("rustShellBackups");
-        backups
-            .update_many(
-                doc! {"expires":{"$lte":DateTime::now()},"state":{"$ne":BackupState::Cleanup}},
-                doc! {"$set":{"state":BackupState::Cleanup}},
-            )
-            .await
-            .map_err(storage_error("backups.backup_cleanup"))?;
-        let rows = backups
-            .find(doc! {"state":BackupState::Cleanup})
-            .await
-            .map_err(storage_error("backups.backup_cleanup"))?
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(storage_error("backups.backup_cleanup"))?;
-        let next = backups
-            .find_one(doc! {"state":{"$ne":BackupState::Cleanup}})
-            .sort(doc! {"expires":1})
-            .await
-            .map_err(storage_error("backups.backup_cleanup"))?
-            .map(|d| d.expires.timestamp_millis());
-        Ok((rows.into_iter().map(|d| d.id).collect(), next))
+    pub(crate) async fn backup_cleanup_page(
+        &self,
+        after: Option<&str>,
+        cutoff: i64,
+    ) -> Result<super::CleanupPage<String>, Error> {
+        use super::cleanup_deadlines::DeadlineQueue;
+        let projection = doc! {"state":1,"accountId":1,"restoreGrainId":1,"expires":1};
+        let due = after.and_then(|key| key.strip_prefix("due:"));
+        if due.is_none() {
+            let page = self
+                .cleanup_page(
+                    "rustShellBackups",
+                    doc! {"state":BackupState::Cleanup},
+                    projection,
+                    after.and_then(|key| key.strip_prefix("id:")),
+                )
+                .await?;
+            let mut page = page.filter_map(cleanup_backup_id);
+            page.next = Some(
+                page.next
+                    .map_or_else(|| "due:".into(), |id| format!("id:{id}")),
+            );
+            return Ok(page);
+        }
+
+        let queue = DeadlineQueue::Backup;
+        let page = queue
+            .page(self, due.filter(|key| !key.is_empty()), cutoff, projection)
+            .await?;
+        let mut page = page.filter_map(cleanup_backup_id);
+        page.next = page.next.map(|key| format!("due:{key}"));
+        if !page.jobs.is_empty() {
+            let backups = self.db.collection::<Document>("rustShellBackups");
+            let mut expired = queue.filter("$lte", cutoff);
+            expired.insert("_id", doc! {"$in":&page.jobs});
+            backups
+                .update_many(expired, doc! {"$set":{"state":BackupState::Cleanup}})
+                .await
+                .map_err(storage_error("backups.expire_page"))?;
+            // A concurrent renewal can remove a row from the update predicate.
+            // Only dispatch archive deletion after confirming cleanup is durable.
+            page.jobs = backups
+                .find(doc! {"_id":{"$in":&page.jobs},"state":BackupState::Cleanup})
+                .projection(doc! {"_id":1})
+                .await
+                .map_err(storage_error("backups.expired_page"))?
+                .try_filter_map(|row| async move { Ok(row.get_str("_id").ok().map(str::to_owned)) })
+                .try_collect()
+                .await
+                .map_err(storage_error("backups.expired_page"))?;
+        }
+        Ok(page)
     }
+
+    pub(crate) async fn next_backup_deadline(&self, cutoff: i64) -> Result<Option<i64>, Error> {
+        super::cleanup_deadlines::DeadlineQueue::Backup
+            .next(self, cutoff)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn backup_cleanup(&self) -> Result<(Vec<String>, Option<i64>), Error> {
+        let cutoff = DateTime::now().timestamp_millis();
+        let mut after = None;
+        let mut ids = Vec::new();
+        loop {
+            let page = self.backup_cleanup_page(after.as_deref(), cutoff).await?;
+            ids.extend(page.jobs);
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        Ok((ids, self.next_backup_deadline(cutoff).await?))
+    }
+}
+
+fn cleanup_backup_id(row: Document) -> Option<String> {
+    let id = row.get_str("_id").ok()?;
+    if !super::cleanup_backend_id(id)
+        || row.get_str("state").is_err()
+        || row.get_str("accountId").ok()?.is_empty()
+        || row.get_datetime("expires").is_err()
+    {
+        return None;
+    }
+    if let Some(target) = row.get("restoreGrainId") {
+        if !super::cleanup_backend_id(target.as_str()?) {
+            return None;
+        }
+    }
+    Some(id.to_owned())
 }
