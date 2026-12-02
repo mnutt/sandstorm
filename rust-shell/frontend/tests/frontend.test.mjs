@@ -8,7 +8,7 @@ const bundle = await build({ configFile: false, logLevel: 'silent', build: {
   lib: { entry: fileURLToPath(new URL('./unit-entry.ts', import.meta.url)), formats: ['es'] },
 } });
 const code = bundle[0].output.find(item => item.type === 'chunk').code;
-const { ViewOffers, openStandaloneOffer, readTabs, saveTabs, authorizePopup, providerRequest, authorizationUrl, ListCache, watchGrains, PowerboxRequests, ShellConnection, notificationDestination, runOperation, OperationTimeout, AppService, GrainService, GrainWorkspace, NavigationController,
+const { InstallationView, ViewOffers, openStandaloneOffer, readTabs, saveTabs, authorizePopup, providerRequest, authorizationUrl, ListCache, watchGrains, PowerboxRequests, ShellConnection, notificationDestination, runOperation, OperationTimeout, AppService, GrainService, GrainWorkspace, NavigationController,
   isPlainNavigation, templateRequest, powerboxRequest, shareData, GrainTitleSubscriptions,
   tokenOptions, ProfilePronoun, FailureCode, TemplateOffers, clearStoredTemplateOffers, sharingRequest, sharingUrl, ShellService, ProfileService, initialShellState } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const valueResult = value => ({result:{_isValue:true,_isFailure:false,value}});
@@ -580,7 +580,7 @@ test('query failures survive terminal signals and cancellation releases an unres
     client:{close:()=>{++releases;}},
   };
   const connection={
-    run:(promise,label,options)=>runOperation(promise,label,{...options,timeoutMs:label==='Stop list observation'?5:1000}),
+    run:(promise,label,options)=>runOperation(promise,label,{...options,timeoutMs:label==='Stop observation'?5:1000}),
     shell:{watchGrains:fill=>{
       const params={_initQuery:()=>({})};fill(params);
       return {promise:async()=>{
@@ -871,4 +871,45 @@ test('standalone offers open on the primary shell with a user-activated fallback
     assert.throws(()=>openStandaloneOffer(target,origin));
   assert.throws(()=>openStandaloneOffer('//foreign.test/shared/key',primary));
   assert.equal(location.href,'https://published.test/doc');
+});
+
+
+test('installation observers report the first failure once and release the subscription', async () => {
+  for (const typedFailure of [true, false]) {
+    const ended = deferred();
+    let released = 0;
+    const subscription = {
+      whenClosed: () => ({promise: () => ended.promise}),
+      cancel: () => ({promise: async () => {}}),
+      client: {close() { ++released; }},
+    };
+    const client = {
+      client: {close() {}},
+      watch(fill) {
+        const params = {};
+        fill(params);
+        return {promise: async () => {
+          if (typedFailure) {
+            await params.observer.changed(p => {
+              const failure = p._initResult()._initFailure();
+              failure.code = FailureCode.PERMISSION_DENIED;
+              failure.message = 'Installation access was revoked.';
+            }).promise();
+          }
+          return {subscription};
+        }};
+      },
+    };
+    const view = new InstallationView({run: promise => promise}, client);
+    const failures = [];
+    view.watch(() => assert.fail('Unexpected installation update'), error => failures.push(error.message));
+    await turn();
+    if (typedFailure) ended.resolve();
+    else ended.reject(new Error('Transport interrupted'));
+    await turn();
+    view.close();
+    await turn();
+    assert.deepEqual(failures, [typedFailure ? 'Installation access was revoked.' : 'Transport interrupted']);
+    assert.equal(released, 1);
+  }
 });

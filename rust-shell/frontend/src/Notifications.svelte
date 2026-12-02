@@ -13,23 +13,33 @@
   const status=$derived(base.status);
   const fixture=$derived(base.fixture);
   let page=$state(0);
-  let entries=$state<Notification[]|null>(null);
+  let entries=$state<Notification[]>([]);
+  let retry=$state(0);
   let total=$state(0);
   let pending=$state(false);
   let queryError=$state('');
-  const model=$derived({...base,entries:entries ?? base.entries,total:entries===null?base.total:total,notificationPage:page,paging:pending});
+  let selected = $state<{key:string; title:string; trigger:HTMLElement}>();
+  const model=$derived({...base,entries:fixture?base.entries:entries,total:fixture?base.total:total,notificationPage:page,paging:pending});
   $effect(()=>{accountKey;page=0;});
   $effect(()=>{
-    if(status!=='ready' || fixture){entries=null;return;}
-    let active=true;pending=true;queryError='';
-    const stop=service.watchNotifications(page,(value,count)=>{if(active){entries=value;total=count;pending=false;}},(error)=>{if(active){pending=false;queryError=error instanceof Error ? error.message : 'Could not update notifications. Please reconnect.';}});
+    accountKey; retry;
+    entries=[]; total=0; selected=undefined; queryError='';
+    pending=status==='ready' && !fixture;
+    if(status!=='ready' || fixture) return;
+    let active=true;
+    const stop=service.watchNotifications(page,(value,count)=>{
+      if (!active) return;
+      entries=value; total=count; pending=false;
+    },error=>{
+      if (!active) return;
+      entries=[]; total=0; selected=undefined; pending=false;
+      queryError=error instanceof Error ? error.message : 'Could not update notifications.';
+    });
     return ()=>{active=false;stop();};
   });
-  let selected = $state<{key:string; title:string; account:string|null; trigger:HTMLElement}>();
-  $effect(() => { if (selected && (model.accountKey !== selected.account || model.status !== 'ready')) selected = undefined; });
 </script>
   <Panel aria-labelledby="notifications-title">
-    {#if queryError}<p role="alert">{queryError}</p>{/if}
+    {#if queryError}<p role="alert">{queryError} <Button variant="secondary" onclick={()=>retry++}>Retry notifications</Button></p>{/if}
     <div class="heading"><h2 id="notifications-title">Notifications</h2><span class="status" role="status">{model.status}</span>
     <div class="actions">
       {#if model.status === 'signed-out'}
@@ -47,9 +57,11 @@
       <p class="empty">Connect your account to load notifications.</p>
     {:else if model.status !== 'ready'}
       <p class="empty">{model.status === 'waiting' ? 'Waiting for the main shell… Your login will be checked when it returns.' : 'Connecting to the Rust shell…'}</p>
-    {:else if model.entries.length === 0}
+    {:else if pending}
+      <p role="status">Loading notifications…</p>
+    {:else if model.entries.length === 0 && !queryError}
       <p class="empty">You have no notifications.</p>
-    {:else}
+    {:else if model.entries.length}
       <ul>
         {#each model.entries as entry (entry.id)}
           {@const destination = notificationDestination(entry.nativePath)}
@@ -57,7 +69,7 @@
             <div class="copy">
               <h3 class="notification-title">
                 {#if destination}<a href={destination.path} aria-label={destination.label} title={entry.title} onclick={event => { void service.readNotification(entry.id); if (isPlainNavigation(event)) { event.preventDefault(); navigate(destination.path); } }} onauxclick={event => { if (event.button === 1) void service.readNotification(entry.id); }}>{entry.title}</a>
-                {:else if entry.nativeAction}<button class="title-action" title={entry.title} onclick={event => { void service.readNotification(entry.id); selected = {key:entry.id,title:entry.title,account:model.accountKey,trigger:event.currentTarget}; }}>{entry.title}</button>
+                {:else if entry.nativeAction}<button class="title-action" title={entry.title} onclick={event => { void service.readNotification(entry.id); selected = {key:entry.id,title:entry.title,trigger:event.currentTarget}; }}>{entry.title}</button>
                 {:else if entry.href}<a href={entry.href} aria-label="Open in main shell ↗" title={entry.title} onclick={async event => { const plain = isPlainNavigation(event); if (plain) event.preventDefault(); await service.readNotification(entry.id); if (plain) window.location.assign(entry.href); }} onauxclick={event => { if (event.button === 1) void service.readNotification(entry.id); }}>{entry.title} ↗</a>
                 {:else}<span title={entry.title}>{entry.title}</span>{/if}
                 {#if entry.unread}<small aria-label="Unread" title="Unread">●</small>{/if}
@@ -71,7 +83,7 @@
         {/each}
       </ul>
     {/if}
-    {#if model.status === 'ready'}<Pagination page={model.notificationPage} more={(model.notificationPage + 1) * 100 < model.total} busy={model.paging} label="Notifications" change={value => page=value} />{/if}
+    {#if model.status === 'ready' && !queryError}<Pagination page={model.notificationPage} more={(model.notificationPage + 1) * 100 < model.total} busy={model.paging} label="Notifications" change={value => page=value} />{/if}
   </Panel>
 {#if selected}
   {#key selected.key}<NotificationDialog notificationKey={selected.key} title={selected.title} {service} returnFocus={selected.trigger} onclose={() => selected = undefined} />{/key}
