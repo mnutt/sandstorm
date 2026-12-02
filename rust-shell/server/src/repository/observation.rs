@@ -350,6 +350,7 @@ impl Repository {
                     // begin_write and finish touch these counters to serialize
                     // authorization. Neither counter changes projected data or authority.
                     let bookkeeping = match collection {
+                        Some("standaloneDomains") => Some("rustDelegationRevision"),
                         Some("users") => Some("rustShellWriteRevision"),
                         Some("rustShellLinkedSessions" | "rustShellStandaloneLogins") => {
                             Some("writeRevision")

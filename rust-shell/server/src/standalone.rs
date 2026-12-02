@@ -118,14 +118,17 @@ async fn upgrade(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => return crate::auth::error(e.into()),
     };
-    let cookie = crate::auth::cookie(&headers, COOKIE);
-    let login_key = match &cookie {
-        Some(c) => match repo.standalone_login_key(&domain.origin, c, &key).await {
-            Ok(k) => k,
+    let auth = match crate::auth::cookie(&headers, COOKIE) {
+        Some(browser) => match repo
+            .standalone_binding(&domain.origin, &browser, &key, &grant_secrets(&headers))
+            .await
+        {
+            Ok(binding) => binding,
             Err(e) => return crate::auth::error(e.into()),
         },
         None => None,
     };
+    let (cookie, login_key) = auth.unzip();
     let binding = crate::shared::StandaloneBinding {
         domain: domain.host,
         token_hash: crate::repository::token_hash(&key),
@@ -150,8 +153,47 @@ async fn upgrade(
         })
 }
 
+pub(crate) const COOKIE_AGE: u32 = 12 * 3600;
 const COOKIE: &str = "__Host-sandstorm-standalone";
 const FLOW: &str = "__Host-sandstorm-standalone-flow";
+fn flow_cookie(id: &str) -> String {
+    format!("{FLOW}-{id}")
+}
+const GRANT: &str = "__Host-sandstorm-standalone-grant";
+
+fn grant_cookie(id: &str) -> String {
+    format!("{GRANT}-{id}")
+}
+
+fn attempt_cookies<'a>(
+    headers: &'a HeaderMap,
+    prefix: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|h| h.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter(move |(name, _)| {
+            name.strip_prefix(prefix)
+                .and_then(|s| s.strip_prefix('-'))
+                .is_some_and(crate::auth::valid)
+        })
+}
+
+fn grant_secrets(headers: &HeaderMap) -> Vec<String> {
+    attempt_cookies(headers, GRANT)
+        .filter(|(_, v)| crate::auth::valid(v))
+        .map(|(_, v)| v.to_owned())
+        .collect()
+}
+
+fn clear_attempt_cookies(response: &mut Response, headers: &HeaderMap, prefix: &str) {
+    for (name, _) in attempt_cookies(headers, prefix) {
+        crate::auth::set_cookie(response, name, "", 0);
+    }
+}
 const APPROVE: &str = "/_sandstorm/standalone/authorize";
 
 #[derive(serde::Deserialize)]
@@ -163,6 +205,7 @@ struct ReturnPath {
 async fn start(
     State(state): State<AppState>,
     Extension(domain): Extension<Domain>,
+    headers: HeaderMap,
     axum::extract::Query(return_to): axum::extract::Query<ReturnPath>,
 ) -> Response {
     let path = return_to.path.as_str();
@@ -182,8 +225,15 @@ async fn start(
     let Some(repo) = state.auth.repository else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let browser = match crate::auth::cookie(&headers, COOKIE) {
+        Some(browser) => browser,
+        None => match crate::auth::secret() {
+            Ok(browser) => browser,
+            Err(status) => return status.into_response(),
+        },
+    };
     match repo
-        .start_standalone_login(&domain.host, &domain.origin, path)
+        .start_standalone_login(&domain.host, &domain.origin, path, &browser)
         .await
     {
         Ok(nonce) => {
@@ -193,7 +243,13 @@ async fn start(
                 crate::repository::hash(&nonce)
             ))
             .into_response();
-            crate::auth::set_cookie(&mut r, FLOW, &nonce, 300);
+            crate::auth::set_cookie(
+                &mut r,
+                &flow_cookie(&crate::repository::hash(&nonce)),
+                &nonce,
+                300,
+            );
+            crate::auth::set_cookie(&mut r, COOKIE, &browser, COOKIE_AGE);
             r
         }
         Err(e) => crate::auth::error(e.into()),
@@ -251,7 +307,8 @@ pub(crate) async fn approve(
     };
     match repo.approve_standalone(&q.id, &session.token).await {
         Ok((origin, code)) => axum::response::Redirect::to(&format!(
-            "{origin}/_sandstorm/viewer/complete?code={code}"
+            "{origin}/_sandstorm/viewer/complete?code={code}&id={}",
+            q.id
         ))
         .into_response(),
         Err(e) => crate::auth::error(e.into()),
@@ -260,6 +317,7 @@ pub(crate) async fn approve(
 
 #[derive(serde::Deserialize)]
 struct Exchange {
+    id: Option<String>,
     code: String,
 }
 
@@ -269,21 +327,65 @@ async fn complete(
     headers: HeaderMap,
     axum::extract::Query(q): axum::extract::Query<Exchange>,
 ) -> Response {
-    let Some(nonce) = crate::auth::cookie(&headers, FLOW) else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
     let Some(repo) = state.auth.repository else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let legacy = crate::auth::cookie(&headers, FLOW);
+    let id =
+        q.id.or_else(|| legacy.as_deref().map(crate::repository::hash));
+    let Some(id) = id.filter(|id| crate::auth::valid(id)) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let mut flow = flow_cookie(&id);
+    let nonce = match crate::auth::cookie(&headers, &flow) {
+        Some(nonce) => nonce,
+        None => match legacy {
+            Some(nonce) if crate::repository::hash(&nonce) == id => {
+                flow = FLOW.to_owned();
+                nonce
+            }
+            _ => return StatusCode::FORBIDDEN.into_response(),
+        },
+    };
+    if crate::repository::hash(&nonce) != id {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let browser = match crate::auth::cookie(&headers, COOKIE) {
+        Some(browser) => browser,
+        None if flow == FLOW => match crate::auth::secret() {
+            Ok(browser) => browser,
+            Err(status) => return status.into_response(),
+        },
+        None => return StatusCode::FORBIDDEN.into_response(),
+    };
+    if flow == FLOW {
+        // The preceding release set only a flow cookie at the beginning of consent.
+        if let Err(e) = repo
+            .prepare_standalone_browser(&domain.origin, &browser)
+            .await
+        {
+            return crate::auth::error(e.into());
+        }
+    }
     match repo
-        .complete_standalone(&domain.origin, &nonce, &q.code)
+        .complete_standalone(
+            &domain.origin,
+            &nonce,
+            &q.code,
+            &browser,
+            &grant_secrets(&headers),
+        )
         .await
     {
         Ok((cookie, path)) => {
             let mut r =
                 axum::response::Redirect::to(&format!("{}{path}", domain.origin)).into_response();
-            crate::auth::set_cookie(&mut r, COOKIE, &cookie, 12 * 3600);
-            crate::auth::set_cookie(&mut r, FLOW, "", 0);
+            clear_attempt_cookies(&mut r, &headers, GRANT);
+            if flow == FLOW {
+                crate::auth::set_cookie(&mut r, COOKIE, &browser, COOKIE_AGE);
+            }
+            crate::auth::set_cookie(&mut r, &grant_cookie(&id), &cookie, COOKIE_AGE);
+            crate::auth::set_cookie(&mut r, &flow, "", 0);
             r
         }
         Err(e) => crate::auth::error(e.into()),
@@ -302,11 +404,17 @@ async fn logout(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     if let Some(cookie) = crate::auth::cookie(&headers, COOKIE) {
-        if let Err(e) = repo.end_standalone_login(&domain.origin, &cookie).await {
+        if let Err(e) = repo
+            .end_standalone_login(&domain.origin, &cookie, &grant_secrets(&headers))
+            .await
+        {
             return crate::auth::error(e.into());
         }
     }
     let mut r = axum::response::Redirect::to("/").into_response();
     crate::auth::set_cookie(&mut r, COOKIE, "", 0);
+    crate::auth::set_cookie(&mut r, FLOW, "", 0);
+    clear_attempt_cookies(&mut r, &headers, FLOW);
+    clear_attempt_cookies(&mut r, &headers, GRANT);
     r
 }
