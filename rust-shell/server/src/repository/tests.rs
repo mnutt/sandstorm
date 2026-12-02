@@ -4191,6 +4191,60 @@ async fn exercise_deletion(repo: &Repository, session: &crate::session::Session)
     assert!(repo.grain_deletion_page(None).await.unwrap().jobs.is_empty());
 }
 
+#[tokio::test]
+#[ignore = "owns a temporary Mongo replica set"]
+async fn claimed_backup_streams_while_cleanup_is_pending() {
+    // The cleanup worker can be offline or unable to unlink. A committed
+    // claim still returns the open archive and leaves cleanup durable.
+    let (_mongo_dir, _mongo, repo) = super::test_replica::fixture().await;
+    let login = repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .unwrap()
+        .token;
+    let session = session_without_bridge(repo.clone(), &login).await;
+    let owner = repo.authorize(&login).await.unwrap().account_id;
+    let backups = repo.db.collection::<Document>("rustShellBackups");
+    let id = "test-download";
+    backups
+        .insert_one(doc! {
+            "_id": id, "accountId": owner, "name": "Backup title", "state": "ready",
+            "expires": DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000),
+        })
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join(id);
+    let bytes = b"PK\x03\x04fixture";
+    std::fs::write(&archive, bytes).unwrap();
+    let response = crate::backup::download_for_session(&session, directory.path(), id).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename*=UTF-8''Backup%20title.zip"
+    );
+    assert!(backups
+        .find_one(doc! {"_id": id, "state": "cleanup"})
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        crate::backup::download_for_session(&session, directory.path(), id)
+            .await
+            .status(),
+        axum::http::StatusCode::NOT_FOUND,
+    );
+    std::fs::remove_file(&archive).unwrap();
+    repo.finish_backup_cleanup(id).await.unwrap();
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), bytes.len())
+            .await
+            .unwrap()
+            .as_ref(),
+        bytes
+    );
+}
+
 async fn exercise_backups(repo: &Repository, session: &crate::session::Session) {
     let grains = repo.db.collection::<Document>("grains");
     let backups = repo.db.collection::<Document>("rustShellBackups");
@@ -4313,44 +4367,6 @@ async fn exercise_backups(repo: &Repository, session: &crate::session::Session) 
         .await
         .unwrap()
         .is_none());
-    // The cleanup worker can be offline or unable to unlink. A committed
-    // claim still returns the open archive and leaves cleanup durable.
-    let download = repo
-        .prepare_backup(&session.token, "backup-owned")
-        .await
-        .unwrap();
-    repo.ready_backup(&session.token, &download).await.unwrap();
-    let directory = tempfile::tempdir().unwrap();
-    let archive = directory.path().join(&download.id);
-    let bytes = b"PK\x03\x04fixture";
-    std::fs::write(&archive, bytes).unwrap();
-    let response =
-        crate::backup::download_for_session(session, directory.path(), &download.id).await;
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    assert_eq!(
-        response.headers()["content-disposition"],
-        "attachment; filename*=UTF-8''Backup%20title.zip"
-    );
-    assert!(backups
-        .find_one(doc! {"_id": &download.id, "state": "cleanup"})
-        .await
-        .unwrap()
-        .is_some());
-    assert_ne!(
-        crate::backup::download_for_session(session, directory.path(), &download.id)
-            .await
-            .status(),
-        axum::http::StatusCode::OK,
-    );
-    std::fs::remove_file(&archive).unwrap();
-    repo.finish_backup_cleanup(&download.id).await.unwrap();
-    assert_eq!(
-        axum::body::to_bytes(response.into_body(), bytes.len())
-            .await
-            .unwrap()
-            .as_ref(),
-        bytes
-    );
     let revoked = repo
         .prepare_backup(&session.token, "backup-owned")
         .await
