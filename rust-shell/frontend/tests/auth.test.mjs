@@ -184,7 +184,13 @@ async function runWorkflow(name) {
       const action = {key:id+'-action',title:'New document',appTitle:'Test app',appId:'test-app',grainCount:3,shortDescription:'A simple editor for notes and documents',iconSrc:'',lastUsed:'2026-01-01T00:00:00.000Z'};
       const late = {...action,key:'late',appId:'popular',appTitle:'Popular editor',grainCount:20};
       if (appId) return {actions:appId === 'popular' ? [late] : [action], limited:false};
-      if (page === 0) return {actions:[action], limited:true};
+      if (page === 0) {
+        const others = Array.from({length:99}, (_,index) => ({
+          ...action, key:'fixture-action-'+index, appId:'fixture-'+index,
+          appTitle:'Fixture app '+index, grainCount:0,
+        }));
+        return {actions:[...others, action], limited:true};
+      }
       return {actions:[{...action,key:'extra-action'},late], limited:false};
     },
     createGrain: async (id, action, title, beforeCreate) => {
@@ -820,7 +826,10 @@ async function runWorkflow(name) {
     await expect(page.getByRole('heading',{name:'Most used',exact:true})).toBeVisible();
     await expect(page.locator('[aria-labelledby=installed-apps-title] .app-tile').first()).toHaveAttribute('aria-label','Install from App Market');
     await expect(page.locator('[aria-labelledby=most-used-apps-title] .app-tile').first()).toHaveAttribute('aria-label','Open Popular editor');
-    await expect(page.locator('#installed-apps-title .count')).toHaveText('2');
+    await expect(page.locator('#installed-apps-title .count')).toHaveText('101');
+    const appPages = page.getByRole('navigation',{name:'Apps pages'});
+    await appPages.getByRole('button',{name:'Next'}).click();
+    await expect(appPages).toContainText('Page 2');
     await page.getByRole('searchbox',{name:'Search apps'}).fill('popular');
     await expect(page.locator('[aria-labelledby=installed-apps-title]').getByRole('link',{name:'Open Popular editor'})).toBeVisible();
     await page.getByRole('searchbox',{name:'Search apps'}).fill('');
