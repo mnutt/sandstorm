@@ -156,6 +156,16 @@ impl Repository {
             let mut row =
                 mongodb::bson::serialize_to_document(&app.extra).map_err(|_| unavailable())?;
             row.extend(doc! {"_id":&app.app_id,"appId":&app.app_id,"packageId":&app.package_id,"versionNumber":version,"name":&app.name,"version":&app.version,"hasSentNotifications":sent});
+            // Only the worker may advance delivery. Metadata refreshes preserve its
+            // checkpoint while the catalog still refers to the same release.
+            row.remove("rustShellNotifyAfterUser");
+            if same {
+                if let Some(after) =
+                    old.and_then(|doc| doc.get_str("rustShellNotifyAfterUser").ok())
+                {
+                    row.insert("rustShellNotifyAfterUser", after);
+                }
+            }
             if old != Some(&row) {
                 index
                     .replace_one(doc! {"_id":&app.app_id}, &row)
@@ -263,9 +273,20 @@ impl Repository {
         Ok(())
     }
 
-    pub async fn pending_app_notifications(&self) -> Result<Vec<String>, Error> {
-        Ok(self.aggregate("packages",vec![doc! {"$match":{"status":"ready","isAutoUpdated":true,"rustShellUpdateNotified":{"$ne":true}}},doc! {"$project":{"_id":1}}]).await?.iter().map(|row|string(row,"_id")).collect())
+    pub async fn pending_app_notifications(
+        &self,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, Error> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(self.aggregate("packages",vec![
+            doc! {"$match":{"_id":{"$gt":after},"status":"ready","isAutoUpdated":true,"rustShellUpdateNotified":{"$ne":true}}},
+            doc! {"$sort":{"_id":1}},doc! {"$limit":limit as i64},doc! {"$project":{"_id":1}}
+        ]).await?.iter().map(|row|string(row,"_id")).collect())
     }
+
     pub async fn notify_app_update(&self, id: &str) -> Result<(), Error> {
         let mut tx = self
             .db
@@ -277,38 +298,135 @@ impl Repository {
             .read_concern(ReadConcern::snapshot())
             .await
             .map_err(storage_error("app_update.notify"))?;
-        let outcome=async {
-            let packages=self.db.collection::<Document>("packages");
-            let Some(pkg)=packages.find_one_and_update(doc! {"_id":id,"status":"ready","isAutoUpdated":true,"rustShellUpdateNotified":{"$ne":true}},doc! {"$set":{"rustShellUpdateNotified":true},"$inc":{"rustShellInstallRevision":1}}).session(&mut tx).await.map_err(storage_error("app_update.package"))? else {return Ok(())};
-            let app=string(&pkg,"appId");
-            let version=pkg.get_document("manifest").ok().and_then(|m|number(m.get("appVersion"))).ok_or_else(unavailable)?;
-            let index=self.db.collection::<Document>("appIndex");
-            let entry=index.find_one(doc! {"_id":&app,"packageId":id,"versionNumber":version}).session(&mut tx).await.map_err(storage_error("app_update.index"))?;
-            if let Some(entry)=entry {
-                if !truth(entry.get("hasSentNotifications")) {
-                let mut actions=self.db.collection::<Document>("userActions").find(doc! {"appId":&app,"appVersion":{"$lt":version}}).projection(doc! {"userId":1}).session(&mut tx).await.map_err(storage_error("app_update.accounts"))?;
-                let mut accounts=HashSet::new();
-                while actions.advance(&mut tx).await.map_err(storage_error("app_update.accounts"))? {accounts.insert(string(&actions.deserialize_current().map_err(storage_error("app_update.accounts"))?,"userId"));}
-                for account in accounts {
-                    // One account lock also prevents two app updates creating duplicate rows.
-                    if self.db.collection::<Document>("users").update_one(doc! {"_id":&account},doc! {"$inc":{"rustShellWriteRevision":1}}).session(&mut tx).await.map_err(storage_error("app_update.account"))?.matched_count==0 {continue}
-                    let notifications=self.db.collection::<Document>("notifications");
-                    let path=format!("appUpdates.{app}");
-                    let value=doc! {"marketingVersion":string(&entry,"version"),"packageId":id,"name":string(&entry,"name"),"version":version};
-                    let fields=doc! {"timestamp":DateTime::now(),"isUnread":true,path:value.clone()};
-                    if notifications.update_one(doc! {"userId":&account,"appUpdates":{"$exists":true}},doc! {"$set":fields}).session(&mut tx).await.map_err(storage_error("app_update.notify"))?.matched_count==0 {
-                        notifications.insert_one(doc! {"_id":ObjectId::new().to_hex(),"userId":account,"timestamp":DateTime::now(),"isUnread":true,"appUpdates":{&app:value}}).session(&mut tx).await.map_err(storage_error("app_update.notify"))?;
+        let result = self.notify_app_batch(&mut tx, id).await;
+        finish(&mut tx, result).await
+    }
+
+    async fn notify_app_batch(&self, tx: &mut ClientSession, id: &str) -> Result<(), Error> {
+        const BATCH: usize = 32;
+        let packages = self.db.collection::<Document>("packages");
+        let pending = doc! {"_id":id,"status":"ready","isAutoUpdated":true,"rustShellUpdateNotified":{"$ne":true}};
+        let Some(pkg) = packages
+            .find_one(pending.clone())
+            .projection(doc! {"appId":1,"manifest.appVersion":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("app_update.package"))?
+        else {
+            return Ok(());
+        };
+        let app = string(&pkg, "appId");
+        let version = pkg
+            .get_document("manifest")
+            .ok()
+            .and_then(|m| number(m.get("appVersion")))
+            .ok_or_else(unavailable)?;
+        let index = self.db.collection::<Document>("appIndex");
+        let release = doc! {"_id":&app,"packageId":id,"versionNumber":version};
+        if let Some(entry) = index
+            .find_one(release.clone())
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("app_update.index"))?
+        {
+            if !truth(entry.get("hasSentNotifications")) {
+                let after = entry.get_str("rustShellNotifyAfterUser").unwrap_or("");
+                let mut actions = self
+                    .db
+                    .collection::<Document>("userActions")
+                    .find(doc! {"appId":&app,"appVersion":{"$lt":version},"userId":{"$gt":after}})
+                    .sort(doc! {"userId":1})
+                    .limit(BATCH as i64)
+                    .projection(doc! {"_id":0,"userId":1})
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("app_update.accounts"))?;
+                let mut accounts = Vec::new();
+                while let Some(row) = actions
+                    .next(&mut *tx)
+                    .await
+                    .transpose()
+                    .map_err(storage_error("app_update.accounts"))?
+                {
+                    accounts.push(row.get_str("userId").map_err(|_| unavailable())?.to_owned());
+                }
+                let full = accounts.len() == BATCH;
+                accounts.dedup();
+                let path = format!("appUpdates.{app}");
+                let value = doc! {"marketingVersion":string(&entry,"version"),"packageId":id,"name":string(&entry,"name"),"version":version};
+                let notifications = self.db.collection::<Document>("notifications");
+                for account in &accounts {
+                    // Concurrent updates for different apps share this user's notification.
+                    if self
+                        .db
+                        .collection::<Document>("users")
+                        .update_one(
+                            doc! {"_id":account},
+                            doc! {"$inc":{"rustShellWriteRevision":1}},
+                        )
+                        .session(&mut *tx)
+                        .await
+                        .map_err(storage_error("app_update.account"))?
+                        .matched_count
+                        == 0
+                    {
+                        continue;
+                    }
+                    let timestamp = DateTime::now();
+                    let fields = doc! {"timestamp":timestamp,"isUnread":true,&path:&value};
+                    if notifications
+                        .update_one(
+                            doc! {"userId":account,"appUpdates":{"$exists":true}},
+                            doc! {"$set":fields},
+                        )
+                        .session(&mut *tx)
+                        .await
+                        .map_err(storage_error("app_update.notify"))?
+                        .matched_count
+                        == 0
+                    {
+                        notifications.insert_one(doc! {"_id":ObjectId::new().to_hex(),"userId":account,"timestamp":timestamp,"isUnread":true,"appUpdates":{&app:&value}})
+                            .session(&mut *tx).await.map_err(storage_error("app_update.notify"))?;
                     }
                 }
+                if full {
+                    // Checkpoint and notifications commit together. Writing the index
+                    // row also conflicts with publication of a superseding release.
+                    index
+                        .update_one(
+                            release,
+                            doc! {"$set":{"rustShellNotifyAfterUser":accounts.last().unwrap()}},
+                        )
+                        .session(&mut *tx)
+                        .await
+                        .map_err(storage_error("app_update.index"))?;
+                    return Ok(());
                 }
-                index.update_one(doc! {"_id":&app,"packageId":id},doc! {"$set":{"hasSentNotifications":true}}).session(&mut tx).await.map_err(storage_error("app_update.index"))?;
-                self.db.collection::<Document>("settings").update_one(doc! {"_id":"preinstalledApps","value.appId":&app},doc! {"$set":{"value.$.status":"ready","value.$.packageId":id}}).session(&mut tx).await.map_err(storage_error("app_update.preinstalled"))?;
             }
-            // Notifications now retain their packages, including this new version.
-            packages.update_many(doc! {"appId":app,"status":"ready"},doc! {"$set":{"shouldCleanup":true}}).session(&mut tx).await.map_err(storage_error("app_update.cleanup"))?;
-            Ok(())
-        }.await;
-        finish(&mut tx, outcome).await
+            index.update_one(release,doc! {"$set":{"hasSentNotifications":true},"$unset":{"rustShellNotifyAfterUser":""}})
+                .session(&mut *tx).await.map_err(storage_error("app_update.index"))?;
+            self.db
+                .collection::<Document>("settings")
+                .update_one(
+                    doc! {"_id":"preinstalledApps","value.appId":&app},
+                    doc! {"$set":{"value.$.status":"ready","value.$.packageId":id}},
+                )
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("app_update.preinstalled"))?;
+        }
+        // GC retains a pending package until notices and the default reference are durable.
+        packages.update_one(pending,doc! {"$set":{"rustShellUpdateNotified":true},"$inc":{"rustShellInstallRevision":1}})
+            .session(&mut *tx).await.map_err(storage_error("app_update.package"))?;
+        packages
+            .update_many(
+                doc! {"appId":app,"status":"ready"},
+                doc! {"$set":{"shouldCleanup":true}},
+            )
+            .session(tx)
+            .await
+            .map_err(storage_error("app_update.cleanup"))?;
+        Ok(())
     }
 }
 pub(super) fn number(value: Option<&Bson>) -> Option<i64> {
@@ -324,6 +442,76 @@ pub(super) fn number(value: Option<&Bson>) -> Option<i64> {
 mod tests {
     use super::*;
     use crate::repository::test_replica::fixture;
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn notification_batches_resume_without_replaying_or_losing_retention() {
+        let (_dir, _mongo, repo) = fixture().await;
+        let base = "https://index.example.test";
+        let id = "d".repeat(32);
+        let app: AppIndexEntry = serde_json::from_value(serde_json::json!({
+            "appId":"test","packageId":id,"versionNumber":2,"version":"2","name":"Test",
+            "rustShellNotifyAfterUser":"spoofed"
+        }))
+        .unwrap();
+        repo.db
+            .collection::<Document>("settings")
+            .insert_many([
+                doc! {"_id":"appUpdatesEnabled","value":true},
+                doc! {"_id":"appIndexUrl","value":base},
+            ])
+            .await
+            .unwrap();
+        let users = repo.db.collection::<Document>("users");
+        let actions = repo.db.collection::<Document>("userActions");
+        users
+            .insert_many((0..40).map(|i| doc! {"_id":format!("user{i:02}")}))
+            .await
+            .unwrap();
+        // Duplicate actions for the account at the page boundary span two pages.
+        actions
+            .insert_many(
+                (0..40)
+                    .chain([31])
+                    .map(|i| doc! {"userId":format!("user{i:02}"),"appId":"test","appVersion":1}),
+            )
+            .await
+            .unwrap();
+        repo.apply_app_index_entry(base, &app).await.unwrap();
+        let packages = repo.db.collection::<Document>("packages");
+        packages.update_one(doc! {"_id":&id},doc! {"$set":{"status":"ready","appId":"test","manifest.appVersion":2,"shouldCleanup":true}}).await.unwrap();
+        repo.notify_app_update(&id).await.unwrap();
+        let notices = repo.db.collection::<Document>("notifications");
+        assert_eq!(notices.count_documents(doc! {}).await.unwrap(), 32);
+        assert!(repo.claim_package_delete(&id).await.unwrap().is_none());
+        notices
+            .update_many(doc! {}, doc! {"$set":{"isUnread":false}})
+            .await
+            .unwrap();
+        repo.apply_app_index_entry(base, &app).await.unwrap();
+        repo.notify_app_update(&id).await.unwrap();
+        repo.notify_app_update(&id).await.unwrap();
+        assert_eq!(
+            notices
+                .count_documents(doc! {"isUnread":false})
+                .await
+                .unwrap(),
+            32
+        );
+        assert_eq!(
+            notices
+                .count_documents(doc! {"isUnread":true})
+                .await
+                .unwrap(),
+            8
+        );
+        assert!(packages
+            .find_one(doc! {"_id":&id,"rustShellUpdateNotified":true,"shouldCleanup":true})
+            .await
+            .unwrap()
+            .is_some());
+        assert!(repo.claim_package_delete(&id).await.unwrap().is_none());
+    }
 
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]
