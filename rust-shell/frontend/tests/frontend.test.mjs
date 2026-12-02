@@ -559,6 +559,45 @@ test('app list errors show policy reasons and hide protocol details', async () =
   await assert.rejects(apps.list(), error=>!error.message.includes('CAPNP') && /Could not load installed apps/.test(error.message));
 });
 
+test('cancel releases a late Powerbox begin without replacing the next request', async () => {
+  const opening = deferred();
+  let cancels = 0, releases = 0;
+  const client = {cancel:()=>({promise:async()=>{++cancels;}}),client:{close:()=>{++releases;}}};
+  const result = {request:client, ...valueResult({_isWaiting:true})};
+  let first = true;
+  const session = {beginPowerbox:()=>({promise:()=>{
+    if (!first) return Promise.resolve(result);
+    first=false;
+    return opening.promise;
+  }})};
+  const requests = new PowerboxRequests({run:p=>p});
+  const late = requests.call(session,'id','begin');
+  await requests.call(session,'id','cancel');
+  await requests.call(session,'id','begin');
+  opening.resolve(result);
+  await assert.rejects(late,/closed/);
+  await turn();
+  assert.deepEqual([cancels,releases],[1,1]);
+  await requests.call(session,'id','cancel');
+  await turn();
+  assert.deepEqual([cancels,releases],[2,2]);
+});
+
+test('closing a parent disposes a nested begin that resolves after dismissal', async () => {
+  const opening = deferred(), released = [];
+  const client = id => ({cancel:()=>({promise:async()=>{}}),client:{close:()=>released.push(id)}});
+  const parent = {...client('parent'),nested:()=>({promise:()=>opening.promise})};
+  const session = {beginPowerbox:()=>({promise:async()=>({request:parent,...valueResult({_isWaiting:true})})})};
+  const requests = new PowerboxRequests({run:p=>p});
+  await requests.call(session,'parent','begin');
+  const late = requests.call(session,'parent','select',{mode:'nested',nestedRequest:'child',nestedOperation:'begin'});
+  await requests.call(session,'parent','cancel');
+  opening.resolve({request:client('child'),...valueResult({_isWaiting:true})});
+  await assert.rejects(late,/closed/);
+  await turn();
+  assert.deepEqual(released,['parent','child']);
+});
+
 test('closed Powerbox results terminate rather than becoming a waiting loop', async () => {
   let released=0,canceled=0;
   const request={cancel:()=>({promise:async()=>{++canceled;}}),client:{close:()=>{++released;}}};
