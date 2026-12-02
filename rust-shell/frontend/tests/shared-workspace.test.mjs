@@ -244,7 +244,8 @@ test('account chooser pages matches, corrects rejected selections and reports in
           async close(){}, whenClosed:forever, waitForViewOffer:forever,
           async whenReady(_,ready) {ready._initResult()._initValue();},
           async beginPowerbox(_,begin) {
-            choices(begin,[{key:'ordinary',title:'First option'},{key:'person',identity:true,title:'Example recipient'}],true);
+            choices(begin,[{key:'ordinary',title:'First option'},{key:'person',identity:true,title:'Example recipient'},
+              {key:'email-new',emailInput:true,title:'Verify address'}],true);
             begin.request = new PowerboxRequest.Server({
               async cancel(){},
               async more(_,out) {
@@ -255,6 +256,14 @@ test('account chooser pages matches, corrects rejected selections and reports in
                 ++selections;
                 if (selection._isIdentity) {
                   await shareResponse.promise;
+                } else if (selection._isSendEmail) {
+                  out._initResult()._initValue().email=selection.sendEmail;
+                  return;
+                } else if (selection._isVerifyEmail) {
+                  if (selection.verifyEmail !== 'correct') {
+                    Object.assign(out._initResult()._initFailure(),{code:FailureCode.INVALID_INPUT,message:'Invalid verification code.'});
+                    return;
+                  }
                 } else if (selection.webkey.endsWith('#typo')) {
                   Object.assign(out._initResult()._initFailure(),{code:FailureCode.INVALID_INPUT,message:'Invalid capability link.'});
                   return;
@@ -280,34 +289,46 @@ test('account chooser pages matches, corrects rejected selections and reports in
   await begin('paste');
   const search = dialog.getByRole('textbox',{name:'Search connection options'});
   await search.fill('Another');
-  await dialog.getByRole('button',{name:'Load more options'}).click();
+  await expect(dialog.getByText('No matches in the options loaded so far.')).toBeVisible();
+  await dialog.getByRole('button',{name:'Load more options'}).press('Enter');
   await expect(dialog.getByRole('button',{name:'Another option'})).toBeVisible();
   await search.fill('');
   assert.equal(await dialog.locator('li button').first().innerText(),'Another option');
   assert.equal(pages,1);
   const input = dialog.getByLabel('API capability link');
   const submit = dialog.getByRole('button',{name:'Connect using link'});
-  await dialog.getByRole('button',{name:'Paste capability link'}).click();
+  await dialog.getByRole('button',{name:'Paste capability link'}).press('Enter');
   await input.fill('https://api.example.test/#typo');
-  await submit.click();
+  await submit.press('Enter');
   await expect(dialog.getByRole('alert')).toHaveText('Invalid capability link.');
   await input.fill('https://api.example.test/#correct');
-  await submit.click();
+  await submit.press('Enter');
   const response = rpcId => frame.evaluate((_,id)=>window.replies.find(r=>r.rpcId===id),rpcId);
   await expect.poll(()=>response('paste')).toMatchObject({token:'derived'});
   await begin('unknown');
-  await dialog.getByRole('button',{name:'Paste capability link'}).click();
+  await dialog.getByRole('button',{name:'Paste capability link'}).press('Enter');
   await input.fill('https://api.example.test/#unknown');
-  await submit.click();
+  await submit.press('Enter');
   await expect(input).toBeDisabled();
   assert.equal(selections,3);
-  await dialog.getByRole('button',{name:'Cancel request'}).click();
+  await dialog.getByRole('button',{name:'Cancel request'}).press('Enter');
   await begin('share');
-  await dialog.getByRole('button',{name:'Example recipient'}).click();
-  await dialog.getByRole('button',{name:'Share with person'}).click();
+  await dialog.getByRole('button',{name:'Example recipient'}).press('Enter');
+  await dialog.getByRole('button',{name:'Share with person'}).press('Enter');
   await expect.poll(()=>selections).toBe(4);
-  await dialog.getByRole('button',{name:'Close request'}).click();
+  await dialog.getByRole('button',{name:'Close request'}).press('Enter');
   await expect.poll(async ()=>(await response('share'))?.error).toMatch(/confirm whether access was shared/);
   shareResponse.resolve();
   await expect(dialog).toHaveCount(0);
+  await begin('email');
+  await dialog.getByRole('button',{name:'Verify address'}).press('Enter');
+  await dialog.getByLabel('Email address').fill('alice@example.test');
+  await dialog.getByRole('button',{name:'Send verification code'}).press('Enter');
+  const verification = dialog.getByLabel('Verification code for alice@example.test');
+  await verification.fill('mistyped');
+  await dialog.getByRole('button',{name:'Verify and connect'}).press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('Invalid verification code.');
+  await verification.fill('correct');
+  await dialog.getByRole('button',{name:'Verify and connect'}).press('Enter');
+  await expect.poll(()=>response('email')).toMatchObject({token:'derived'});
 });
