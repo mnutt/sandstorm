@@ -911,8 +911,11 @@ public:
     KJ_REQUIRE(mail.getText().startsWith(".First line"_kj));
     KJ_REQUIRE(mail.getAttachments().size() == 1);
     KJ_REQUIRE(mail.getAttachments()[0].getContent().asChars() == "attachment contents"_kj);
-    return context.getPublicIdRequest().send().then([](auto result) {
+    auto id = kj::str(mail.getMessageId(), "\n");
+    return context.getPublicIdRequest().send().then([id = kj::mv(id)](auto result) {
       KJ_REQUIRE(result.getPublicId().size() > 0);
+      auto file = raiiOpen("/var/delivered-mail", O_WRONLY | O_CREAT | O_APPEND);
+      kj::FdOutputStream(file.get()).write(id.begin(), id.size());
     });
   }
 private:
