@@ -205,7 +205,7 @@ async function runWorkflow(name) {
         },
         acknowledge: async (request,input) => {
           assert.ok(nativeProviders.has(request));
-          assert.equal(input.token,'native-provider-token');
+          assert.equal(input.deliveredToken,'native-provider-token');
           ++providerAcks;
           if (failProviderReceipt) {
             failProviderReceipt = false;
