@@ -189,7 +189,7 @@ test("Meteor API admission and discovery", async t => {
     guestObserver.changed({ value: { disallowGuests: true } });
     await Promise.resolve();
   });
-  await t.test("outgoing mail binds quota to the current sender, grain and original web session", async () => {
+  await t.test("outgoing mail binds quota to the current sender, grain and original web session", async t => {
     const { admitGrainMail } = await import("../shell/imports/server/grain-mail.js");
     const users = db.collection("users"), sessions = db.collection("sessions");
     const grains = db.collection("grains");
@@ -208,6 +208,7 @@ test("Meteor API admission and discovery", async t => {
     await sessions.insertOne({ _id: "ui", hashedToken: uiToken, grainId: "g" });
     assert.ok((await router.openUiSession("ui", {})).session);
     const original = lastMailContext;
+    t.after(() => original.mailOrigin.observer.invalidate());
     const charge = (sender, context = original) => admitGrainMail(adapter, context, "box", sender);
     await assert.rejects(charge("owner@example.test"), { error: 403 });
     await users.updateOne({ _id: "credential" }, { $set: {

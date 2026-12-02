@@ -435,7 +435,8 @@ class GatewayRouterImpl {
       let rawSession;
       const view = boundUiView(uiView, [], observer);
       const sessionContext = makeHackSessionContext(session.grainId, sessionId, actingAccountId, session.tabId, {
-        owner, observer, session, recheck,
+        owner, observer, recheck,
+        session: { _id: sessionId, userId: session.userId, identityId: session.identityId, hashedToken: session.hashedToken },
         webkeySelector: token && mailWebkeySelector(token),
       });
       let webSession;
