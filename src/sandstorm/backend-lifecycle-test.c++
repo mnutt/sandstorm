@@ -1,6 +1,7 @@
 // The CTest launcher supplies a private /var. The same executable acts as
 // the backend's archiver so the test can control exactly when it completes.
 #include "backend.h"
+#include <capnp/serialize.h>
 #include "util.h"
 #include <kj/debug.h>
 
@@ -158,12 +159,73 @@ void testAdmission(kj::AsyncIoContext& io) {
   }
 }
 
+// Keep the fake unpacker blocked on stdin until the test releases the stream with done().
+int unpackForTest(int argc, char** argv) {
+  KJ_REQUIRE(argc == 4 && kj::StringPtr(argv[1]) == "unpack");
+  sandstorm::readAll(STDIN_FILENO);
+  KJ_SYSCALL(mkdir(argv[3], 0700));
+  capnp::MallocMessageBuilder message;
+  message.initRoot<spk::Manifest>();
+  capnp::writeMessageToFd(raiiOpen(kj::str(argv[3], "/sandstorm-manifest"),
+                                   O_CREAT | O_WRONLY | O_EXCL), message);
+  kj::FdOutputStream(STDOUT_FILENO).write("fixture", 7);
+  return 0;
+}
+
+void testPackageDeletion(kj::AsyncIoContext& io) {
+  Backend::Client backend = kj::heap<BackendImpl>(*io.lowLevelProvider, io.provider->getNetwork(),
+      SandstormCoreFactory::Client(nullptr), nullptr, nullptr, false, false);
+  auto create = [&]() {
+    return backend.installPackageRequest().send().wait(io.waitScope).getStream();
+  };
+  auto bind = [&](Backend::PackageUploadStream::Client& stream, kj::StringPtr id) {
+    auto req = stream.bindPackageRequest();
+    req.setPackageId(id);
+    req.send().wait(io.waitScope);
+  };
+  auto save = [](Backend::PackageUploadStream::Client& stream, kj::StringPtr id) {
+    auto req = stream.saveAsRequest();
+    req.setPackageId(id);
+    return req.send().ignoreResult();
+  };
+  auto expectDeleted = [&](kj::Promise<void> save) {
+    auto error = kj::runCatchingExceptions([&]() { save.wait(io.waitScope); });
+    KJ_REQUIRE(strstr(KJ_REQUIRE_NONNULL(error).getDescription().cStr(),
+                      "package deleted before publication") != nullptr);
+  };
+  KJ_SYSCALL(mkdir("/var/sandstorm/apps", 0700));
+  auto id = "removed-package"_kj;
+  auto inFlight = create();
+  auto delayed = create();
+  auto unrelated = create();
+  bind(delayed, id);
+  bind(unrelated, "other-package");
+  auto pending = save(inFlight, id);
+  KJ_REQUIRE(!pending.poll(io.waitScope));
+  auto remove = backend.deletePackageRequest();
+  remove.setPackageId(id);
+  remove.send().wait(io.waitScope);
+
+  inFlight.doneRequest().send().wait(io.waitScope);
+  expectDeleted(kj::mv(pending));
+  delayed.doneRequest().send().wait(io.waitScope);
+  expectDeleted(save(delayed, id));
+  KJ_REQUIRE(listDirectory("/var/sandstorm/apps").size() == 0);
+  unrelated.doneRequest().send().wait(io.waitScope);
+  save(unrelated, "other-package").wait(io.waitScope);
+  auto fresh = create();
+  fresh.doneRequest().send().wait(io.waitScope);
+  save(fresh, id).wait(io.waitScope);
+  KJ_REQUIRE(readAll("/var/sandstorm/apps/removed-package.appid") == "fixture");
+}
+
 }  // namespace
 }  // namespace sandstorm
 
 int main(int argc, char** argv) {
   KJ_REQUIRE(getenv("SANDSTORM_BACKEND_TEST_PRIVATE_VAR") != nullptr);
   alarm(15);
+  if (kj::StringPtr(argv[0]) == "spk") return sandstorm::unpackForTest(argc, argv);
   if (kj::StringPtr(argv[0]) == "backup") {
     KJ_REQUIRE(argc == 3);
     auto metadata = sandstorm::readAll(STDIN_FILENO);
@@ -175,6 +237,7 @@ int main(int argc, char** argv) {
     auto io = kj::setupAsyncIo();
     for (auto operation: {"shutdown", "delete", "backup"}) sandstorm::testLifecycle(io, operation);
     sandstorm::testAdmission(io);
+    sandstorm::testPackageDeletion(io);
   }
   return 0;
 }

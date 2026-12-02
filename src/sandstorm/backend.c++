@@ -41,6 +41,11 @@ static kj::StringPtr validateBackupId(kj::StringPtr id) {
   return validateId(id);
 }
 
+static kj::StringPtr validatePackageId(kj::StringPtr id) {
+  KJ_REQUIRE(!id.endsWith(".appid"), "reserved package sidecar name", id);
+  return validateId(id);
+}
+
 static bool pathExists(kj::StringPtr path) {
   struct stat st;
   KJ_SYSCALL_HANDLE_ERRORS(lstat(path.cStr(), &st)) {
@@ -701,7 +706,7 @@ class BackendImpl::PackageUploadStreamImpl final: public Backend::PackageUploadS
 public:
   PackageUploadStreamImpl(BackendImpl& backend, Pipe inPipe = Pipe::make(),
                           Pipe outPipe = Pipe::make())
-      : sandboxUid(backend.sandboxUid),
+      : saves(backend.packageSaves), sandboxUid(backend.sandboxUid),
         inputWriteFd(kj::mv(inPipe.writeEnd)),
         outputReadFd(kj::mv(outPipe.readEnd)),
         inputWriteEnd(backend.ioProvider.wrapOutputFd(inputWriteFd,
@@ -711,7 +716,16 @@ public:
         unpackProcess(startProcess(kj::mv(inPipe.readEnd), kj::mv(outPipe.writeEnd),
                                    stage.output, backend.sandboxUid)) {}
 
+  ~PackageUploadStreamImpl() noexcept(false) {
+    KJ_IF_MAYBE(entry, registration) { saves->erase(*entry); }
+  }
+
 protected:
+  kj::Promise<void> bindPackage(BindPackageContext context) override {
+    bind(context.getParams().getPackageId());
+    return kj::READY_NOW;
+  }
+
   kj::Promise<void> write(WriteContext context) override {
     auto forked = writeQueue.then([this,context]() mutable {
       auto data = context.getParams().getData();
@@ -741,11 +755,13 @@ protected:
 
   kj::Promise<void> saveAs(SaveAsContext context) override {
     KJ_REQUIRE(!saveCalled, "saveAs() already called");
+    bind(context.getParams().getPackageId());
     saveCalled = true;
     return readAll(*outputReadEnd).then([this,context](kj::String text) mutable {
       unpackProcess.waitForSuccess();
 
-      auto packageId = validateId(context.getParams().getPackageId());
+      KJ_REQUIRE(!KJ_ASSERT_NONNULL(registration)->second, "package deleted before publication");
+      auto packageId = context.getParams().getPackageId();
       auto finalName = kj::str("/var/sandstorm/apps/", packageId);
       bool exists = pathExists(finalName);
       KJ_ON_SCOPE_FAILURE(if (!exists) { deletePackageFiles(finalName); });
@@ -777,6 +793,18 @@ protected:
   }
 
 private:
+  std::shared_ptr<PackageSaves> saves;
+  kj::Maybe<PackageSaves::iterator> registration;
+  void bind(kj::StringPtr packageId) {
+    validatePackageId(packageId);
+    KJ_IF_MAYBE(entry, registration) {
+      KJ_REQUIRE((*entry)->first == packageId.cStr(), "upload already bound to another package");
+      KJ_REQUIRE(!(*entry)->second, "package deleted before publication");
+    } else {
+      registration = saves->emplace(packageId.cStr(), false);
+    }
+  }
+
   kj::Maybe<uid_t> sandboxUid;
   kj::AutoCloseFd inputWriteFd;
   kj::AutoCloseFd outputReadFd;
@@ -820,7 +848,7 @@ kj::Promise<void> BackendImpl::installPackage(InstallPackageContext context)  {
 }
 
 kj::Promise<void> BackendImpl::tryGetPackage(TryGetPackageContext context) {
-  auto path = kj::str("/var/sandstorm/apps/", validateId(context.getParams().getPackageId()));
+  auto path = kj::str("/var/sandstorm/apps/", validatePackageId(context.getParams().getPackageId()));
 
   KJ_IF_MAYBE(file, raiiOpenIfExists(kj::str(path, "/sandstorm-manifest"), O_RDONLY)) {
     capnp::ReaderOptions manifestLimits;
@@ -844,8 +872,10 @@ kj::Promise<void> BackendImpl::tryGetPackage(TryGetPackageContext context) {
 }
 
 kj::Promise<void> BackendImpl::deletePackage(DeletePackageContext context) {
-  auto path = kj::str("/var/sandstorm/apps/", validateId(context.getParams().getPackageId()));
-  deletePackageFiles(path);
+  auto id = validatePackageId(context.getParams().getPackageId());
+  auto entries = packageSaves->equal_range(id.cStr());
+  for (auto it = entries.first; it != entries.second; ++it) it->second = true;
+  deletePackageFiles(kj::str("/var/sandstorm/apps/", id));
   return kj::READY_NOW;
 }
 

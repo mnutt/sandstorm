@@ -134,6 +134,10 @@ private:
   std::map<std::string, kj::ForkedPromise<void>> restores;
   kj::TaskSet tasks;
 
+  // Each bound stream owns one entry. deletePackage marks its matching entries invalid.
+  // Streams may outlive the original backend capability.
+  using PackageSaves = std::multimap<std::string, bool>;
+  std::shared_ptr<PackageSaves> packageSaves = std::make_shared<PackageSaves>();
   class PackageUploadStreamImpl;
   class FileUploadStream;
 
