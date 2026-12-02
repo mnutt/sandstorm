@@ -3,7 +3,8 @@ export type Route = {page:'admin'; section?:AdminSection} | { page: 'users'; id?
 export function appPath(value: string): string | null {
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
   const url = new URL(value, 'https://app.invalid');
-  return url.origin === 'https://app.invalid' ? url.pathname + url.search + url.hash : null;
+  return url.origin === 'https://app.invalid' && !url.pathname.startsWith('//')
+    ? url.pathname + url.search + url.hash : null;
 }
 export function readRoute(url = new URL(location.href)): Route {
   if (url.pathname === '/' || url.pathname === '/notifications') return { page: 'notifications' };

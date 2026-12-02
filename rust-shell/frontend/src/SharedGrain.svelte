@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { frameUrl } from './lib/frame-url';
   import Avatar from './components/ui/Avatar.svelte';
   import { onMount, untrack } from 'svelte';
   import { Conn } from 'capnp-es';
@@ -105,8 +106,7 @@
       if (current !== generation) {result.session.client.close();return;}
       session = result.session;
       viewOffers = new ViewOffers(session);
-      const url = new URL(result.view.url);
-      if (url.origin !== result.view.origin || url.protocol !== 'https:' || url.username || url.password || url.origin === location.origin) throw new Error('Invalid shared grain origin.');
+      const url = frameUrl(result.view.url, result.view.origin);
       url.searchParams.set('path',path);
       grain = {ready:false,grainId:result.view.grainId,path,url:url.href,origin:result.view.origin,title:result.view.title || info.title,
         backupWarning:'',owned:false,ownerTitle:result.view.ownerTitle,iconSrc:result.view.iconSrc,mainHref:result.view.mainHref};

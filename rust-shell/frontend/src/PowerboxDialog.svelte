@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { frameUrl } from './lib/frame-url';
   import { applicationErrorMessage } from './lib/results';
   import NestedPowerbox from './PowerboxDialog.svelte';
   import { record, powerboxRequest, rpcId } from './lib/protocol';
@@ -81,9 +82,12 @@
         (result.descriptor !== undefined && (typeof result.descriptor !== 'string'))) throw new Error('Invalid Powerbox result.');
       done({token:result.token,descriptor:result.descriptor});
     } else if (result.status === 'provider') {
-      const target = new URL(result.url);
-      if (!['http:','https:'].includes(target.protocol) || target.origin !== result.origin || target.username || target.password) throw new Error('Invalid provider origin.');
-      provider = result;
+      try {
+        provider = {...result, url:frameUrl(result.url, result.origin).href};
+      } catch (error) {
+        void actions.call(id, 'cancel').catch(() => {});
+        throw error;
+      }
       pollTimer = setTimeout(poll,1000);
     } else if (result.status === 'email') {
       email = result.address; verifyingEmail = true;
