@@ -72,7 +72,7 @@ check_https() {
     "$origin/auth/options" >/dev/null
 }
 check_https
-node "$project/rust-shell/frontend/tests/standalone-setup.mjs" "$instance/sandstorm" "$origin" "$work/fullchain.pem"
+node "$project/rust-shell/frontend/tests/standalone-setup.mjs" "$instance/sandstorm" "$origin" "$work/fullchain.pem" "$work/key.pem"
 # The local CLI validates the provider via the Rust capability, even without npm.
 "$instance/sandstorm" configure-acme-challenge cloudflare '{"token":"fixture-only"}'
 if "$instance/sandstorm" configure-acme-challenge arbitrary '{}'; then exit 1; fi

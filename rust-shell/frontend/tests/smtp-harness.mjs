@@ -1,6 +1,28 @@
 import {createServer} from 'node:net';
 import {TLSSocket,createSecureContext} from 'node:tls';
 import {once} from 'node:events';
+import {execFileSync} from 'node:child_process';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+export async function signedSmtpFixture(caPath, caKeyPath) {
+  const directory = await mkdtemp(join(tmpdir(), 'sandstorm-smtp-fixture-'));
+  try {
+    const key = join(directory, 'key.pem'), csr = join(directory, 'relay.csr');
+    const cert = join(directory, 'cert.pem'), extensions = join(directory, 'extensions');
+    await writeFile(extensions, 'basicConstraints=CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
+    execFileSync('openssl', ['req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=SMTP fixture',
+      '-keyout',key,'-out',csr], {stdio:'ignore'});
+    execFileSync('openssl', ['x509','-req','-in',csr,'-CA',caPath,'-CAkey',caKeyPath,
+      '-set_serial','4','-days','1','-extfile',extensions,'-out',cert], {stdio:'ignore'});
+    const smtp = await smtpFixture({key:await readFile(key), cert:await readFile(cert)});
+    smtp.caPem = await readFile(caPath, 'utf8');
+    return smtp;
+  } finally {
+    await rm(directory, {recursive:true, force:true});
+  }
+}
 
 // Disposable local SMTP sink. Never forwards messages to an external recipient.
 export async function smtpFixture(tls) {
