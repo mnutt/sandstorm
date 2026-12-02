@@ -34,6 +34,7 @@ export class ShellService {
   constructor(private changed: (state: ShellState) => void) {
     clearStoredTemplateOffers();
     this.connection = new ShellConnection({
+      updateAvailable: updateAvailable => this.update({updateAvailable}),
       connected: () => this.update({rpcReady: true}),
       reset: () => {
         this.update({rpcReady: false});

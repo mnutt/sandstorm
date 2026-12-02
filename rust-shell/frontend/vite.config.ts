@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const cacheDir = fileURLToPath(new URL('../target/vite', import.meta.url));
@@ -8,7 +9,24 @@ export default defineConfig({
   // npm ci replaces node_modules. Keep the live dev server's optimized modules
   // outside that tree so packaging/test installs cannot invalidate its URLs.
   cacheDir,
-  plugins: [svelte()],
+  plugins: [svelte(), {
+    name: 'sandstorm-shell-build',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle: {
+      order: 'post',
+      handler(_, bundle) {
+        const index = bundle['index.html'];
+        if (index?.type !== 'asset' || typeof index.source !== 'string') return;
+        // Vite's production HTML references content-hashed JS and stylesheet entries.
+        // Include the chunk names so a changed lazy import also changes the ID.
+        const id = createHash('sha256').update(index.source)
+          .update(JSON.stringify(Object.keys(bundle).sort())).digest('hex');
+        index.source = index.source.replace('</head>', `<meta name="sandstorm-ui-build" content="${id}">\n  </head>`);
+        this.emitFile({ type: 'asset', fileName: 'shell-build-id.txt', source: id });
+      },
+    },
+  }],
   build: { assetsDir: '_sandstorm/viewer/assets', rollupOptions: { input: { shell: 'index.html', standalone: 'standalone.html' } } },
   server: {
     host: '127.0.0.1',

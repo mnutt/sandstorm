@@ -138,6 +138,10 @@
 <svelte:head><title>{pageTitle} · {$presentation.serverTitle || 'Sandstorm'}</title><meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." /></svelte:head>
 
 <div class="shell" style:--ss-header-height={`${headerHeight}px`}>
+  {#if model.updateAvailable}
+    <div class="update-notice"><span role="status">Sandstorm was updated.</span>
+      <Button variant="secondary" onclick={() => location.reload()}>Reload page</Button></div>
+  {/if}
 <header bind:this={header} class:has-grain={!!model.activeGrain}>
   <div class="brand-group">
     <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>{homeLabel}</span></a>
@@ -277,6 +281,32 @@
 </div>
 
 <style>
+  .update-notice {
+    position: fixed;
+    z-index: calc(var(--ss-layer-chrome) + 1);
+    top: var(--ss-space-2);
+    inset-inline: 0;
+    width: max-content;
+    max-width: calc(100% - 2 * var(--ss-space-2));
+    margin-inline: auto;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ss-space-2);
+    padding: var(--ss-space-2) var(--ss-space-3);
+    background: var(--ss-surface);
+    border: 1px solid var(--ss-border);
+    border-radius: var(--ss-radius-panel);
+    box-shadow: var(--ss-shadow-dialog);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .update-notice { animation: update-arrives 100ms ease-out; }
+  }
+  @keyframes update-arrives {
+    from { transform: translateY(calc(-100% - var(--ss-space-2))); }
+    to { transform: translateY(0); }
+  }
   .page-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--ss-chrome-text); }
   header {
     position: sticky;
