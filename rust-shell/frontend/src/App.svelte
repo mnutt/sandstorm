@@ -211,7 +211,7 @@
         scheduledTasks={after => listScheduledTasks(service.connection, grain.grainId, after)}
         restart={() => service.manageGrain(grain.grainId, 'restart')} prepareBackup={() => service.prepareBackup(grain.grainId)}
         pathChanged={path => pathChanged(grain.grainId, path)} rename={title => service.renameGrain(grain.grainId, title)}
-        powerboxActions={service.powerbox(grain.grainId)} sharingActions={service.sharing(grain.grainId)} renderTemplate={input => service.renderTemplate(grain.grainId, input)} {grain} />
+        powerboxActions={service.powerbox(grain.grainId)} sharingActions={service.sharing(grain.grainId)} renderTemplate={(input, lifetime) => service.renderTemplate(grain.grainId, input, lifetime)} {grain} />
     {/each}
   {/if}
   {#if !model.activeGrain}

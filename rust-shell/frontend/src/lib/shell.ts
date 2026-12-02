@@ -118,7 +118,7 @@ export class ShellService {
   frameReloaded(id: string) { this.grains.frameReloaded(id); }
   viewOffers(id: string) { return this.grains.viewOffers(id); }
   sharing(id: string) { return this.grains.sharing(id); }
-  renderTemplate(id: string, input: unknown) { return this.grains.renderTemplate(id, input); }
+  renderTemplate(id: string, input: unknown, lifetime?: AbortSignal) { return this.grains.renderTemplate(id, input, lifetime); }
   uploadProfilePicture(image: Blob) { return this.profile.uploadPicture(image); }
   loadProfile() { return this.profile.load(); }
   saveProfile(profile: Pick<Profile, 'name' | 'handle' | 'pronoun' | 'version'>) { return this.profile.save(profile); }

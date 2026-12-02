@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {chromium} from '@playwright/test';
+import {chromium, expect} from '@playwright/test';
 import {createServer} from 'vite';
 import {availablePort} from './harness.mjs';
 
@@ -25,6 +25,8 @@ test('a loaded grain acknowledges unread activity only on its visible foreground
   await page.frameLocator('iframe').getByText('Grain').waitFor({state:'attached'});
   await page.evaluate(async () => { await window.changeFrame({active:true}); });
   await page.frameLocator('iframe').getByText('Grain').click();
+  assert.equal(await page.evaluate(() => window.reads),0);
+  await page.evaluate(() => window.changeFrame({activityReady:true}));
   await page.evaluate(async () => {
     await window.changeFrame({unread:false});
     await window.changeFrame({unread:true});
@@ -62,4 +64,19 @@ test('a loaded grain acknowledges unread activity only on its visible foreground
     return counts;
   });
   assert.deepEqual(counts,[0,0,1,2,2,3,3,4]);
+  const frame = page.frames().find(f => f.parentFrame());
+  await frame.evaluate(() => {
+    parent.postMessage({renderTemplate:{rpcId:'old',template:'app'}},location.origin);
+    parent.postMessage({getGrainTitle:{},rpcId:'old-title',subscribe:true},location.origin);
+  });
+  await page.waitForFunction(() => typeof window.finishTemplate === 'function');
+  // Navigation reuses the iframe WindowProxy.
+  await frame.goto(frame.url());
+  await frame.evaluate(() => { window.replies=[]; onmessage=e=>window.replies.push(e.data.rpcId); });
+  await page.evaluate(async () => {
+    window.finishTemplate('old-uri');
+    await window.changeFrame({grain:{grainId:'sample',title:'New',ownerTitle:'New',url:'/document',path:'/',origin:location.origin}});
+  });
+  await frame.evaluate(() => parent.postMessage({getGrainTitle:{},rpcId:'current'},location.origin));
+  await expect.poll(() => frame.evaluate(() => window.replies)).toEqual(['current']);
 });

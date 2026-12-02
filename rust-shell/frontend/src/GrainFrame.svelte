@@ -21,7 +21,7 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, unread, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, unread, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -166,9 +166,10 @@
     if (!powerboxActions) startLegacy(owner);
   }
   $effect(() => { if (!active) cancelPowerbox(); });
-  let documentGeneration = 0;
+  let documentLifetime = new AbortController();
   function retireDocument() {
-    ++documentGeneration;
+    documentLifetime.abort();
+    documentLifetime = new AbortController();
     titles.clear();
     frameTitle = '';
   }
@@ -190,13 +191,13 @@
       const source = event.source as Window;
       const rpcId = template.rpcId;
       const origin = grain.origin;
-      const generation = documentGeneration;
+      const lifetime = documentLifetime.signal;
       const reply = (result: {uri: string} | {error: string}) => {
-        if (generation === documentGeneration && source === frame?.contentWindow) {
+        if (!lifetime.aborted && source === frame?.contentWindow) {
           source.postMessage({ rpcId, ...result }, origin);
         }
       };
-      renderTemplate(template).then(uri => reply({uri}), error => reply({error: String(error)}));
+      renderTemplate(template, lifetime).then(uri => reply({uri}), error => reply({error: String(error)}));
     }
     if (data.startSharing && canManage) showSharing('share', data.startSharing);
     if (data.showConnectionGraph && canManage) showSharing('access');
