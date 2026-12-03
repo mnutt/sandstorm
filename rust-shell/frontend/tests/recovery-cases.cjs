@@ -1,14 +1,17 @@
 // Each named case starts with a fresh installation. The unnamed run covers
 // the default recovery flow and starts with an open test grain.
 const withTestGrain = [
-  'managed-dns', 'rust-only', 'api-sessions', 'cold-owner-open', 'guest-referral',
-  'powerbox', 'powerbox-disabled-billing', 'inbound-network', 'outbound-network',
+  'managed-dns', 'rust-only', 'api-sessions',
+  'powerbox', 'inbound-network', 'outbound-network',
   'grain-debug-log', 'cold-activity',
 ];
 const withoutTestGrain = ['collections-click', 'login-providers', 'dev-mounts'];
 
 function needsTestGrain(name) {
-  if (!name || withTestGrain.includes(name)) return true;
+  // The default run includes cold owner open and billing-disabled Powerbox.
+  // The billing-enabled Powerbox run also checks guest referral credit.
+  const focused = ['cold-owner-open', 'powerbox-disabled-billing', 'guest-referral'];
+  if (!name || focused.includes(name) || withTestGrain.includes(name)) return true;
   if (withoutTestGrain.includes(name)) return false;
   throw new Error(`Unknown Rust recovery case: ${name}`);
 }
