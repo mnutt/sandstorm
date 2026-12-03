@@ -207,7 +207,7 @@ function(sandstorm_add_packaging_targets)
       COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_ui_stamp}"
       WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
       DEPENDS ${_rust_ui_sources} ${_rust_shell_schemas} "${_rust_dependencies}"
-        "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/standalone.html"
+        "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/setup.html" "${_rust_shell_dir}/frontend/standalone.html"
         "${_rust_shell_dir}/frontend/vite.config.ts" "${_rust_shell_dir}/frontend/tsconfig.json"
       USES_TERMINAL
       COMMENT "Building the Rust shell frontend (Vite)" VERBATIM)

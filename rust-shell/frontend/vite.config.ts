@@ -10,6 +10,15 @@ export default defineConfig({
   // outside that tree so packaging/test installs cannot invalidate its URLs.
   cacheDir,
   plugins: [svelte(), {
+    name: 'sandstorm-setup-route',
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const path = req.url?.split('?')[0];
+        if (path === '/setup' || /^\/setup\/token\/[^/]+$/.test(path ?? '')) req.url = '/setup.html';
+        next();
+      });
+    },
+  }, {
     name: 'sandstorm-shell-build',
     apply: 'build',
     enforce: 'post',
@@ -27,7 +36,7 @@ export default defineConfig({
       },
     },
   }],
-  build: { assetsDir: '_sandstorm/viewer/assets', rollupOptions: { input: { shell: 'index.html', standalone: 'standalone.html' } } },
+  build: { assetsDir: '_sandstorm/viewer/assets', rollupOptions: { input: { shell: 'index.html', setup: 'setup.html', standalone: 'standalone.html' } } },
   server: {
     host: '127.0.0.1',
     port: Number(process.env.RUST_SHELL_DEV_PORT || 5173),

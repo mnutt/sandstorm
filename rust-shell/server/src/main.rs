@@ -383,6 +383,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|value| value.parse::<std::num::NonZeroU16>())
         .transpose()?;
     let index = ServeFile::new(assets.join("index.html"));
+    let setup_page = ServeFile::new(assets.join("setup.html"));
     let frontend: Router<AppState> = if let Some(port) = dev_port {
         eprintln!("Rust shell frontend development proxy: 127.0.0.1:{port}");
         Router::new()
@@ -407,8 +408,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/admin/users/invite", index.clone())
             .route_service("/signup/{key}", index.clone())
             .route_service("/account", index.clone())
-            .route_service("/setup", index.clone())
-            .route_service("/setup/token/{token}", index.clone())
+            .route_service("/setup", setup_page.clone())
+            .route_service("/setup/token/{token}", setup_page)
             .route_service("/login", index.clone())
             .route_service("/oauth-complete", index.clone())
             .route_service("/grainlog/{id}", index.clone())
