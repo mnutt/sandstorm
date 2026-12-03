@@ -1761,7 +1761,6 @@ if(isTesting) {
     async testRustProfile() {
       const accountId = "rust_profile_" + Random.id();
       const hash = Crypto.randomBytes(32).toString("hex");
-      const credentialIds = [accountId + "_email1", accountId + "_email2"];
       let token;
       const require = (condition, message) => { if (!condition) throw new Error(message); };
       try {
@@ -1817,29 +1816,17 @@ if(isTesting) {
         catch (error) { reused=error.response?.statusCode === 404; }
         require(reused,"Consumed picture upload token was reusable");
 
-        for (const [index,id] of credentialIds.entries()) {
-          await Meteor.users.insertAsync({_id:id,type:'credential',profile:{name:'Email '+index},
-            services:{email:{email:id+'@example.test',tokens:[]}}});
+        // Account settings now use the native repository. The compatibility bridge
+        // must reject a primary-email mutation even with a valid profile session.
+        let rejectedSettings = false;
+        try {
+          await rustShellBridge.handle('accountSettings', {
+            token, operation: 'primary', data: {email: 'foreign@example.test'},
+          });
+        } catch (error) {
+          rejectedSettings = error.error === 400 && error.reason === 'Unsupported account operation.';
         }
-        await Meteor.users.updateAsync(accountId,{$set:{loginCredentials:credentialIds.map(id=>({id}))}});
-        const settings = (operation,data={}) => rustShellBridge.handle('accountSettings',{token,operation,data,accountId:this.userId});
-        const accountState = await settings('state');
-        require(accountState.credentials.length === 2,'Own credentials were not projected');
-        require(!JSON.stringify(accountState).includes('tokens'),'Credential secrets leaked in account settings');
-        await settings('primary',{email:credentialIds[1]+'@example.test'});
-        require((await Meteor.users.findOneAsync(accountId)).primaryEmail === credentialIds[1]+'@example.test','Primary email was not saved');
-        let denied=false;
-        try { await settings('primary',{email:'foreign@example.test'}); } catch (_) { denied=true; }
-        require(denied,'Unverified primary email was accepted');
-        denied=false;
-        try { await settings('unlink',{id:this.userId}); } catch (_) { denied=true; }
-        require(denied,'Foreign credential unlink was accepted');
-        await settings('allowLogin',{id:credentialIds[1],allowLogin:false});
-        denied=false;
-        try { await settings('unlink',{id:credentialIds[0]}); } catch (_) { denied=true; }
-        require(denied,'Last login credential could be removed');
-        await settings('unlink',{id:credentialIds[1]});
-        require((await settings('state')).credentials.length === 1,'Credential was not unlinked');
+        require(rejectedSettings, 'Profile bridge accepted a native account operation');
 
         await rustShellBridge.handle("logout", { token });
         let revoked = false;
@@ -1855,7 +1842,7 @@ if(isTesting) {
         const uploadedUser = await Meteor.users.findOneAsync(accountId);
         if (uploadedUser?.profile?.picture && uploadedUser.profile.picture !== 'preserved-picture') await globalDb.unrefStaticAsset(uploadedUser.profile.picture);
         await globalDb.collections.assetUploadTokens.removeAsync({rustShellAccount:accountId});
-        await Meteor.users.removeAsync({_id:{$in:[accountId,...credentialIds]}});
+        await Meteor.users.removeAsync(accountId);
       }
     },
 
