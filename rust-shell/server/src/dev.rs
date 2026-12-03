@@ -46,10 +46,15 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
     // Vite also has developer-control endpoints (for example opening an editor).
     // Expose frontend files and pages, not those controls, through the public origin.
     let path = uri.path();
+    // Setup tokens belong in the browser URL, not in Vite's request log.
+    let setup_token = path
+        .strip_prefix("/setup/token/")
+        .is_some_and(|token| !token.is_empty() && !token.contains('/'));
     if !(matches!(
         path,
         "/" | "/index.html"
             | "/notifications"
+            | "/setup"
             | "/grains"
             | "/trash"
             | "/apps"
@@ -72,7 +77,8 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
         "/@fs/",
     ]
     .iter()
-    .any(|prefix| path.starts_with(prefix)))
+    .any(|prefix| path.starts_with(prefix))
+        || setup_token)
     {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -82,13 +88,17 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
         dev.port,
         uri.path_and_query().map(|v| v.as_str()).unwrap_or("/")
     );
-    let Ok(url) = reqwest::Url::parse(&url) else {
+    let Ok(mut url) = reqwest::Url::parse(&url) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     // URL parsing removes dot segments, including encoded ones. Never allow that
     // normalization to turn an allowed asset path into a developer-control route.
     if url.path() != path {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if setup_token || path == "/setup" {
+        url.set_path("/setup.html");
+        url.set_query(None);
     }
     let Ok(mut upstream) = dev.client.request(method, url).send().await else {
         return unavailable();

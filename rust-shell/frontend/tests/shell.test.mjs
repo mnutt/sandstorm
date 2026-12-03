@@ -104,3 +104,30 @@ test('a long-lived RPC connection reclaims completed calls and capabilities', {t
     await stop(server);
   }
 });
+
+test('setup and administration load independently of the grain workspace', async t => {
+  const {child, match} = await start('debug/sandstorm-rust-shell', [], {
+    RUST_SHELL_ADDR:'127.0.0.1:0', RUST_SHELL_FIXTURE_SOCKET:'',
+  }, /Rust shell: (http:\/\/\S+)/);
+  t.after(() => stop(child));
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const scripts = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('.js')) scripts.push(path.split('/').pop());
+  });
+  await page.goto(match[1] + '/setup/token/' + '1'.repeat(40));
+  await expect(page.getByRole('button', {name:'Begin setup'})).toBeVisible();
+  assert.ok(scripts.some(name => name.startsWith('setup-')));
+  assert.ok(!scripts.some(name => /^(shell|SharedGrain|Admin)-/.test(name)));
+
+  scripts.length = 0;
+  await page.goto(match[1] + '/grains');
+  await expect(page.getByRole('heading', {name:'Grains', exact:true}).first()).toBeVisible();
+  assert.ok(!scripts.some(name => /^(setup|Admin|Users|InviteUsers|Account|Install|GrainLog)-/.test(name)));
+  await page.goto(match[1] + '/admin');
+  await expect(page.getByText('Administrator access is required.')).toBeVisible();
+  assert.ok(scripts.some(name => name.startsWith('Admin-')));
+});

@@ -2,11 +2,8 @@
   import { presentation } from './lib/shell-configuration';
   import { readTabs, saveTabs } from './lib/workspace-storage';
   import MaintenanceBanner from './components/configuration/MaintenanceBanner.svelte';
-  import Users from './Users.svelte';
-  import Admin from './Admin.svelte';
+  import LazyPage from './components/LazyPage.svelte';
   import {adminPages} from './lib/admin-pages';
-  import InviteUsers from './InviteUsers.svelte';
-  import Invitation from './Invitation.svelte';
   import SignIn from './SignIn.svelte';
   import OAuthComplete from './OAuthComplete.svelte';
   import { readSidebarCollapsed, saveSidebarCollapsed } from './lib/preferences';
@@ -21,10 +18,7 @@
   import { ShellService, initialShellState, type ShellState } from './lib/shell';
   import SharedGrain from './SharedGrain.svelte';
   import GrainFrame from './GrainFrame.svelte';
-  import GrainLog from './GrainLog.svelte';
   import Apps from './Apps.svelte';
-  import Install from './Install.svelte';
-  import Account from './Account.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import Grains from './Grains.svelte';
   import { listScheduledTasks } from './lib/grain-management';
@@ -248,15 +242,39 @@
   {:else if route.page === 'login' || (model.status === 'signed-out' && route.page==='notifications' && location.pathname==='/' && $presentation.splashUrl)}
     <SignIn />
   {:else if route.page === 'admin'}
-    {#key model.accountKey}<Admin isAdmin={model.isAdmin} section={route.section} connection={service.connection} ready={model.status==='ready'} signedOut={model.status==='signed-out'} link={(e,path)=>navigation.link(e,path)} />{/key}
+    {@const section = route.section}
+    {#key model.accountKey}
+      <LazyPage module={import('./Admin.svelte')}>
+        {#snippet children(Admin)}<Admin isAdmin={model.isAdmin} {section} connection={service.connection} ready={model.status==='ready'} signedOut={model.status==='signed-out'} link={(e,path)=>navigation.link(e,path)} />{/snippet}
+      </LazyPage>
+    {/key}
   {:else if route.page === 'users'}
-    {#key [model.accountKey, route.id].join(':')}<Users id={route.id} settings={service.accountSettings} ready={model.status === 'ready' && !model.fixture} signedOut={model.status === 'signed-out'} link={(event,path)=>navigation.link(event,path)} />{/key}
+    {@const id = route.id}
+    {#key [model.accountKey, id].join(':')}
+      <LazyPage module={import('./Users.svelte')}>
+        {#snippet children(Users)}<Users {id} settings={service.accountSettings} ready={model.status === 'ready' && !model.fixture} signedOut={model.status === 'signed-out'} link={(event,path)=>navigation.link(event,path)} />{/snippet}
+      </LazyPage>
+    {/key}
   {:else if route.page === 'invite-users'}
-    {#key model.accountKey}<InviteUsers {model} settings={service.accountSettings} />{/key}
+    {#key model.accountKey}
+      <LazyPage module={import('./InviteUsers.svelte')}>
+        {#snippet children(InviteUsers)}<InviteUsers {model} settings={service.accountSettings} />{/snippet}
+      </LazyPage>
+    {/key}
   {:else if route.page === 'signup'}
-    {#key model.accountKey + route.key}<Invitation settings={service.accountSettings} invitationKey={route.key} signedIn={model.status === 'ready'} />{/key}
+    {@const invitationKey = route.key}
+    {#key model.accountKey + invitationKey}
+      <LazyPage module={import('./Invitation.svelte')}>
+        {#snippet children(Invitation)}<Invitation settings={service.accountSettings} {invitationKey} signedIn={model.status === 'ready'} />{/snippet}
+      </LazyPage>
+    {/key}
   {:else if route.page === 'install'}
-    {#key (route.packageId || '') + route.url + model.accountKey}<Install {service} {model} {navigate} packageId={route.packageId} url={route.url} />{/key}
+    {@const {packageId, url} = route}
+    {#key (packageId || '') + url + model.accountKey}
+      <LazyPage module={import('./Install.svelte')}>
+        {#snippet children(Install)}<Install {service} {model} {navigate} {packageId} {url} />{/snippet}
+      </LazyPage>
+    {/key}
   {:else if route.page === 'shared'}
     {@const webkey = route.webkey}
     {#if !sharedTabs.some(tab=>tab.webkey===webkey)}<Panel><LoadingStatus label="Connecting…" /></Panel>{/if}
@@ -264,7 +282,9 @@
     {#if model.status === 'ready'}
       {@const id = route.grainId}
       {#key JSON.stringify([model.accountKey, id])}
-        <GrainLog grainId={id} title={model.grains.find(grain => grain.key === id)?.title || id} />
+        <LazyPage module={import('./GrainLog.svelte')}>
+          {#snippet children(GrainLog)}<GrainLog grainId={id} title={model.grains.find(grain => grain.key === id)?.title || id} />{/snippet}
+        </LazyPage>
       {/key}
     {:else if model.status === 'signed-out'}
       <Panel><a href="/login" onclick={rememberRoute}>Sign in to view the grain debug log</a></Panel>
@@ -281,7 +301,9 @@
       <Button variant="secondary" onclick={() => navigate('/grains')}>Back to grains</Button>
     </Panel>
   {:else if view === 'account'}
-    <Account {model} {service} link={(event, path) => navigation.link(event, path)} />
+    <LazyPage module={import('./Account.svelte')}>
+      {#snippet children(Account)}<Account {model} {service} link={(event, path) => navigation.link(event, path)} />{/snippet}
+    </LazyPage>
   {:else if view === 'apps'}
     <Apps {service} {model} {navigate} appId={route.page === 'apps' ? route.appId : undefined}
       created={id => navigate(grainRoute(id))} checkGrains={() => navigate('/grains')} />
