@@ -67,6 +67,25 @@ target_compile_features(kj PUBLIC cxx_std_17)
 target_compile_definitions(kj PUBLIC KJ_STD_COMPAT KJ_HAS_LIBDL)
 target_compile_options(kj PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-include;cstdint>")
 
+# The pinned KJ WebSocket proxy can observe abort and EOF on the same writer.
+# Apply the half-close fix to the build copy, leaving the submodule untouched.
+set(_kj_compat_dir "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/kj/compat")
+set(_kj_http_patch "${CMAKE_CURRENT_LIST_DIR}/KjWebSocketShutdown.patch")
+set(_kj_patched_http "${CMAKE_CURRENT_BINARY_DIR}/kj-http-patched.c++")
+find_program(SANDSTORM_PATCH_EXECUTABLE patch REQUIRED)
+add_custom_command(OUTPUT "${_kj_patched_http}"
+  COMMAND "${SANDSTORM_PATCH_EXECUTABLE}" --output "${_kj_patched_http}"
+    "${_kj_compat_dir}/http.c++" -i "${_kj_http_patch}"
+  DEPENDS "${_kj_compat_dir}/http.c++" "${_kj_http_patch}" VERBATIM)
+add_custom_target(sandstorm-patch-kj-http DEPENDS "${_kj_patched_http}")
+add_dependencies(kj-http sandstorm-patch-kj-http)
+set_source_files_properties("${_kj_patched_http}" TARGET_DIRECTORY kj-http PROPERTIES GENERATED TRUE)
+get_target_property(_kj_http_sources kj-http SOURCES)
+list(REMOVE_ITEM _kj_http_sources compat/http.c++)
+set_property(TARGET kj-http PROPERTY SOURCES "${_kj_http_sources}")
+target_sources(kj-http PRIVATE "${_kj_patched_http}")
+target_include_directories(kj-http PRIVATE "${_kj_compat_dir}")
+
 add_library(kj-tls STATIC
   "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/kj/compat/readiness-io.c++"
   "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/kj/compat/tls.c++")
