@@ -249,20 +249,11 @@ impl Repository {
     ) -> Result<(String, String, String), Error> {
         let grain_id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
         Ok(if grain.get_str("userId").ok() == Some(account) {
-            let package = self
-                .db
-                .collection::<Document>("packages")
-                .find_one(doc! {"_id": string(grain,"packageId")})
-                .projection(doc! {"manifest.metadata.icons":1, "appId":1})
-                .session(&mut *tx)
-                .await
-                .map_err(storage_error("grain_sessions.icon"))?;
+            let icon = self
+                .grain_session_icon(tx, &string(grain, "appId"), &string(grain, "packageId"))
+                .await?;
             let title = clipped(&string(grain, "title"), 256, "Untitled grain");
-            (
-                title.clone(),
-                title,
-                self.package_icon(package.as_ref(), false),
-            )
+            (title.clone(), title, icon)
         } else {
             let saved = self.recipient_grain_entry(tx, grain_id, account).await?;
             self.require_account_grain_access(tx, grain_id, account)

@@ -140,6 +140,31 @@ impl Repository {
             if grid { 128 } else { 24 },
         ))
     }
+    pub(super) async fn grain_session_icon(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        app_id: &str,
+        package_id: &str,
+    ) -> Result<String, Error> {
+        for (collection, filter) in [
+            ("devpackages", doc! {"appId":app_id}),
+            ("packages", doc! {"_id":package_id}),
+        ] {
+            if let Some(package) = self
+                .db
+                .collection::<Document>(collection)
+                .find_one(filter)
+                .sort(doc! {"_id":1})
+                .projection(grain_package_projection())
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("grain_sessions.icon"))?
+            {
+                return Ok(self.package_icon(Some(&package), false));
+            }
+        }
+        Ok(String::new())
+    }
     pub(super) fn package_icon(&self, package: Option<&Document>, grid: bool) -> String {
         let Some(package) = package else {
             return String::new();
@@ -156,6 +181,11 @@ impl Repository {
             grid,
         )
     }
+}
+
+pub(super) fn grain_package_projection() -> Document {
+    doc! {"_id":0,"appId":1,"manifest.appTitle.defaultText":1,
+    "manifest.metadata.icons.grain":1,"manifest.metadata.icons.appGrid":1}
 }
 
 pub(super) fn app_icon_hash(app_id: &str) -> String {

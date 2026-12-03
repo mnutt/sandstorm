@@ -565,7 +565,7 @@ impl Repository {
                         ) {
                             repo.grain_list_changes.send_modify(|_| {});
                             repo.notification_list_changes.send_modify(|_| {});
-                        } else if collection == Some("packages") {
+                        } else if matches!(collection, Some("packages" | "devpackages")) {
                             repo.grain_list_changes.send_modify(|_| {});
                         } else if collection == Some("notifications") {
                             repo.notification_list_changes.send_modify(|_| {});
