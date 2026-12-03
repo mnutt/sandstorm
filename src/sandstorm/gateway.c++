@@ -1227,18 +1227,19 @@ kj::Promise<void> GatewayTlsManager::watchKeys(TlsKeySource::Client source, kj::
   });
 }
 
-kj::Promise<void> GatewayTlsManager::subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer, GatewayService& gateway) {
+kj::Promise<void> GatewayTlsManager::subscribeKeys(
+    kj::NetworkAddress& source, kj::Timer& timer, GatewayService& gateway, kj::Duration retryDelay) {
   return source.connect().then([this, &gateway](kj::Own<kj::AsyncIoStream> stream) {
     auto client = kj::heap<capnp::TwoPartyClient>(*stream);
     auto keys = client->bootstrap().castAs<TlsKeySource>();
     gateway.connectAppRouter(kj::cp(keys));
     return watchKeys(kj::mv(keys), kj::str(""))
         .attach(kj::mv(stream), kj::mv(client));
-  }).catch_([this, &source, &timer, &gateway](kj::Exception&&) {
+  }).catch_([this, &source, &timer, &gateway, retryDelay](kj::Exception&&) {
     // Startup ordering, database outages and Rust restarts are all recoverable.
     // Retain the last context while disconnected; only an explicit removal clears it.
-    return timer.afterDelay(kj::SECONDS).then([this, &source, &timer, &gateway]() {
-      return subscribeKeys(source, timer, gateway);
+    return timer.afterDelay(retryDelay).then([this, &source, &timer, &gateway, retryDelay]() {
+      return subscribeKeys(source, timer, gateway, kj::min(retryDelay * 2, kj::SECONDS));
     });
   });
 }
