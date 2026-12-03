@@ -32,11 +32,23 @@ export async function checkAuthority() {
 }
 
 export async function dismiss(key:string) {
-  const socket=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
-  await new Promise<void>((resolve,reject)=>{socket.onopen=()=>resolve();socket.onerror=reject;});
-  const conn=new Conn(new WebSocketTransport(socket,error=>conn.shutdown(error)));
-  conn.onError=()=>{};
-  const notice=conn.bootstrap(Shell).notification(p=>{p.key=key;}).getNotice();
-  try {return (await notice.dismiss().promise()).result._isValue;}
-  finally {notice.client.close();conn.shutdown();}
+  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve();
+    socket.onerror = () => reject(new Error('Could not connect to dismiss notification'));
+  });
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  conn.onError = () => {};
+  const notice = conn.bootstrap(Shell).notification(p => { p.key = key; }).getNotice();
+  try {
+    const {result} = await notice.dismiss().promise();
+    return result._isValue ? true : result.failure.message;
+  } catch (error) {
+    // Only send a primitive across Playwright's browser boundary. RPC errors
+    // can hold references to the connection and its pending capabilities.
+    return error instanceof Error ? error.message : String(error);
+  } finally {
+    notice.client.close();
+    conn.shutdown();
+  }
 }
