@@ -142,7 +142,7 @@ public:
   kj::HttpHeaderTable::Builder builder;
   GatewayService::Tables tables{builder};
   kj::HttpHeaderId destination = builder.add("Destination"), auth = builder.add("Authorization"),
-      vary = builder.add("Vary"), ip = builder.add("X-Real-IP"),
+      cookie = builder.add("Cookie"), vary = builder.add("Vary"), ip = builder.add("X-Real-IP"),
       passthrough = builder.add("X-Sandstorm-Passthrough"),
       keepalive = builder.add("X-Sandstorm-Token-Keepalive");
   kj::Own<kj::HttpHeaderTable> table = builder.build();
@@ -191,6 +191,19 @@ KJ_TEST("WebSocket proxy abort and upstream EOF half-close the TLS writer only o
   pipe.ends[1]->shutdownWrite();
   pumping.wait(wait);
   KJ_EXPECT(writer.shutdowns == 1);
+}
+
+KJ_TEST("Rust-only cutover retires old UI sessions without contacting Meteor") {
+  Fixture f;
+  f.gateway.setRustShellService(f.shell, true);
+  f.headers.set(kj::HttpHeaderId::HOST, "ui-test.example.org");
+  KJ_EXPECT(f.send(f.gateway, kj::HttpMethod::GET, "/").code == 403);
+  f.headers.set(f.cookie, "sandstorm-sid=previous-session");
+  KJ_EXPECT(f.send(f.gateway, kj::HttpMethod::GET, "/").code == 410);
+  KJ_EXPECT(f.send(f.gateway, kj::HttpMethod::GET,
+      "/_sandstorm-init?sessionid=previous-session&path=%2F").code == 410);
+  KJ_EXPECT(f.send(f.gateway, kj::HttpMethod::GET,
+      "/_sandstorm-init?sessionid=ro-current&path=%2F").code == 303);
 }
 
 KJ_TEST("API routes bind discovery and renewal to the endpoint and normalize DAV paths") {

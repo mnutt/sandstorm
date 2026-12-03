@@ -64,6 +64,35 @@ bool validSessionCookie(kj::StringPtr value) {
   return true;
 }
 
+bool isNativeUiSession(kj::StringPtr id) {
+  return id.startsWith("ro-") || id.startsWith("rr-") || id.startsWith("rs-");
+}
+
+// Strip the gateway's own cookie before forwarding the remaining cookies to the app.
+kj::String takeUiSessionCookie(kj::HttpHeaders& headers, kj::HttpHeaderId cookieHeader) {
+  kj::Vector<kj::String> forwardedCookies;
+  kj::String sessionId;
+
+  KJ_IF_MAYBE(cookiesText, headers.get(cookieHeader)) {
+    auto cookies = split(*cookiesText, ';');
+    for (auto& cookie: cookies) {
+      auto trimmed = trim(cookie);
+      if (trimmed.startsWith("sandstorm-sid=")) {
+        sessionId = kj::str(trimmed.slice(strlen("sandstorm-sid=")));
+      } else {
+        forwardedCookies.add(kj::mv(trimmed));
+      }
+    }
+  }
+
+  if (forwardedCookies.empty()) {
+    headers.unset(cookieHeader);
+  } else {
+    headers.set(cookieHeader, kj::strArray(forwardedCookies, "; "));
+  }
+  return sessionId;
+}
+
 constexpr kj::StringPtr TOKEN_PATH_PREFIX = "/.sandstorm-token/"_kj;
 
 struct PathCredential {
@@ -410,7 +439,10 @@ kj::Promise<void> GatewayService::requestHelper(
         // Restart reloads the init URL with the existing lease. The old
         // WebSession can still be cached after its supervisor has exited.
         auto cookie = parsed.query[0].value.asPtr();
-        if (cookie.startsWith("ro-") || cookie.startsWith("rr-") || cookie.startsWith("rs-")) {
+        if (rustShellOnly && !isNativeUiSession(cookie)) {
+          return response.sendError(410, "Grain session ended", tables.headerTable);
+        }
+        if (isNativeUiSession(cookie)) {
           auto cached = uiHosts.find(cookie);
           if (cached != uiHosts.end() && cached->second.host == host) uiHosts.erase(cached);
         }
@@ -450,8 +482,12 @@ kj::Promise<void> GatewayService::requestHelper(
       }
 
       auto headersCopy = kj::heap(headers.cloneShallow());
-      bool nativeSession = false;
-      KJ_IF_MAYBE(bridge, getUiBridge(*headersCopy, nativeSession)) {
+      auto sessionId = takeUiSessionCookie(*headersCopy, tables.hCookie);
+      auto nativeSession = isNativeUiSession(sessionId);
+      if (rustShellOnly && sessionId != nullptr && !nativeSession) {
+        return response.sendError(410, "Grain session ended", tables.headerTable);
+      }
+      KJ_IF_MAYBE(bridge, getUiBridge(*headersCopy, kj::mv(sessionId), nativeSession)) {
         auto promise = bridge->get()->request(method, url, *headersCopy, requestBody, response);
         if (nativeSession) {
           promise = promise.catch_([this, &response](kj::Exception&& e) -> kj::Promise<void> {
@@ -551,33 +587,9 @@ void GatewayService::connectAppRouter(TlsKeySource::Client source) {
   appRouter = req.send().getRouter();
 }
 
-kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders& headers, bool& nativeSession) {
-  kj::Vector<kj::String> forwardedCookies;
-  kj::String sessionId;
-
-  KJ_IF_MAYBE(cookiesText, headers.get(tables.hCookie)) {
-    auto cookies = split(*cookiesText, ';');
-    for (auto& cookie: cookies) {
-      auto trimmed = trim(cookie);
-      if (trimmed.startsWith("sandstorm-sid=")) {
-        sessionId = kj::str(trimmed.slice(strlen("sandstorm-sid=")));
-      } else {
-        forwardedCookies.add(kj::mv(trimmed));
-      }
-    }
-  }
-
-  if (sessionId == nullptr) {
-    return nullptr;
-  }
-
-  nativeSession = sessionId.startsWith("ro-") || sessionId.startsWith("rr-") || sessionId.startsWith("rs-");
-  if (forwardedCookies.empty()) {
-    headers.unset(tables.hCookie);
-  } else {
-    headers.set(tables.hCookie, kj::strArray(forwardedCookies, "; "));
-  }
-
+kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(
+    const kj::HttpHeaders& headers, kj::String sessionId, bool nativeSession) {
+  if (sessionId == nullptr) return nullptr;
   kj::StringPtr host = KJ_ASSERT_NONNULL(headers.get(kj::HttpHeaderId::HOST));
   auto iter = uiHosts.find(sessionId);
   if (iter == uiHosts.end()) {
