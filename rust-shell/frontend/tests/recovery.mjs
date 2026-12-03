@@ -2133,18 +2133,71 @@ async function recipientListOpen(directory, browser, grainId, alice) {
   }
 }
 
+// Exercise referral credit in the billing-enabled installation, using an anonymous
+// browser and a child share of the test grain. The default flow covers sharing UI.
+async function verifyGuestReferral(directory, browser, grainId) {
+  const secret = randomBytes(32).toString('base64url');
+  const child = createHash('sha256').update(secret).digest('base64');
+  const parent = randomBytes(32).toString('base64');
+  const owner = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
+  const referrer = 'guest-referral-fixture';
+  const grant = {grainId, accountId:owner, forSharing:true, roleAssignment:{allAccess:null}};
+  await mongo(directory, `
+    db.users.insertOne({_id:${JSON.stringify(referrer)}});
+    db.users.updateOne({_id:${JSON.stringify(owner)}},{$set:{referredBy:${JSON.stringify(referrer)}}});
+    db.settings.updateOne({_id:'quotaEnabled'},{$set:{value:true}},{upsert:true});
+    db.apiTokens.insertMany(${JSON.stringify([{...grant,_id:parent},{...grant,_id:child,parentToken:parent}])});
+  `);
+  const guest = await browser.newContext({ignoreHTTPSErrors:true});
+  const meteor = await isolatedProcess(directory);
+  process.kill(meteor, 'SIGSTOP');
+  try {
+    const page = await guest.newPage();
+    await page.goto(origin + '/shared/' + secret);
+    await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+    assert.deepEqual(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(referrer)}}).referredAccountIds`), [owner]);
+    assert.equal(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(owner)}}).referredByComplete`), referrer);
+  } finally {
+    process.kill(meteor, 'SIGCONT');
+    await guest.close();
+  }
+}
+
+async function verifyClosedOwnerSession(directory, page, init, closeTab) {
+  const replay = await page.context().newPage();
+  try {
+    // Use Chromium for both requests so they share the wildcard DNS mapping
+    // and trust configuration used for the iframe.
+    const live = await replay.goto(init.origin + '/', {timeout:10000});
+    assert.equal(live?.status(), 200);
+    await closeTab();
+    await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(init.searchParams.get('sessionid'))}})`)).toBe(0);
+    // Use XMLHttpRequest because the test app defines its own window.fetch.
+    const status = await replay.evaluate(() => new Promise((resolve, reject) => {
+      const req = new XMLHttpRequest();
+      req.open('GET', '/');
+      req.setRequestHeader('Cache-Control', 'no-cache');
+      req.timeout = 10000;
+      req.onload = () => resolve(req.status);
+      req.onerror = req.ontimeout = () => reject(new Error('No HTTP response to closed-session request'));
+      req.send();
+    }));
+    assert.ok(status >= 400, 'Closed grain still served the app');
+  } finally {
+    await replay.close();
+  }
+}
+
 // Open a fresh browser lease only after the old supervisor has exited. The
 // init redirect alone succeeds even when no process can serve the grain.
-async function coldOwnerOpen(directory, page, grainId, testReferral) {
+async function coldOwnerOpen(directory, page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const iframe = page.locator('.frame-stage iframe');
   await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
-  if (process.env.RUST_RECOVERY_CASE === 'cold-owner-open') {
-    // Check the durable result of scheduling from a warm grain.
-    await page.frameLocator('.frame-stage iframe').locator('#do-schedule-oneshot').click();
-    await expect.poll(() => mongoValue(directory,
-      `db.scheduledJobs.countDocuments({grainId:${JSON.stringify(grainId)}, "name.defaultText":"oneshot"})`)).toBe(1);
-  }
+  // Check the durable result of scheduling from a warm grain.
+  await page.frameLocator('.frame-stage iframe').locator('#do-schedule-oneshot').click();
+  await expect.poll(() => mongoValue(directory,
+    `db.scheduledJobs.countDocuments({grainId:${JSON.stringify(grainId)}, "name.defaultText":"oneshot"})`)).toBe(1);
   const title = await iframe.getAttribute('title');
   const close = page.getByRole('button', {name:'Close ' + title, exact:true});
   const closeTab = async () => {
@@ -2167,6 +2220,22 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   const editedLabel = 'Renamed access check';
   process.kill(meteor, 'SIGSTOP');
   try {
+    await page.locator(`.grain-name[href="/grain/${grainId}"]`).click();
+    await expect(iframe).toBeAttached({timeout:30000});
+    const init = new URL(await iframe.getAttribute('src'));
+    assert.match(init.hostname, /^ui-[0-9a-f]{32}\.local\.sandstorm\.io$/);
+    assert.equal(init.pathname, '/_sandstorm-init');
+    await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
+    await expect.poll(() => mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(init.searchParams.get('sessionid'))}})?.hasLoaded === true`)).toBe(true);
+    await expect(iframe).toHaveAttribute('aria-busy', 'false');
+    const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
+    assert.ok(frame);
+    assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
+    if (process.env.RUST_RECOVERY_CASE === 'cold-owner-open') {
+      await verifyClosedOwnerSession(directory, page, init, closeTab);
+      return;
+    }
+
     const staticHost = mainOrigin.replace('local.sandstorm.io', 'static.local.sandstorm.io');
     const asset = staticHost + '/native-public-asset';
     await mongo(directory, "db.staticAssets.insertOne({_id:'native-public-asset',refcount:1,mimeType:'text/plain',content:BinData(0,'dGVzdA==')})");
@@ -2206,17 +2275,6 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     } finally {
       await mongo(directory,"db.staticAssets.deleteOne({_id:'native-public-asset'})");
     }
-    await page.locator(`.grain-name[href="/grain/${grainId}"]`).click();
-    await expect(iframe).toBeAttached({timeout:30000});
-    const init = new URL(await iframe.getAttribute('src'));
-    assert.match(init.hostname, /^ui-[0-9a-f]{32}\.local\.sandstorm\.io$/);
-    assert.equal(init.pathname, '/_sandstorm-init');
-    await expect(page.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'})).toBeVisible();
-    await expect.poll(() => mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(init.searchParams.get('sessionid'))}})?.hasLoaded === true`)).toBe(true);
-    await expect(iframe).toHaveAttribute('aria-busy', 'false');
-    const frame = page.frames().find(frame => frame.url().startsWith(init.origin + '/'));
-    assert.ok(frame);
-    assert.equal(await frame.evaluate(async () => (await doGet('/')).status), 200);
     await frame.evaluate(() => postScheduledJob({shouldCancel:true, refStr:'native-schedule'}));
     const scheduled = await mongoValue(directory,
       `db.scheduledJobs.findOneAndUpdate({grainId:${JSON.stringify(grainId)}, "name.defaultText":"native-schedule"},
@@ -2445,28 +2503,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     await sharing.getByRole('button', {name:'Save changes'}).click();
     await expect(grants.getByRole('row').filter({hasText:editedLabel})).toContainText('All permissions from sharer');
     await sharing.getByRole('button', {name:'Done'}).click();
-    const replay = await page.context().newPage();
-    try {
-      // Use Chromium for both requests so they share the wildcard DNS mapping
-      // and trust configuration used for the iframe.
-      const live = await replay.goto(init.origin + '/', {timeout:10000});
-      assert.equal(live?.status(), 200);
-      await closeTab();
-      await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(init.searchParams.get('sessionid'))}})`)).toBe(0);
-      // Use XMLHttpRequest because the test app defines its own window.fetch.
-      const status = await replay.evaluate(() => new Promise((resolve, reject) => {
-        const req = new XMLHttpRequest();
-        req.open('GET', '/');
-        req.setRequestHeader('Cache-Control', 'no-cache');
-        req.timeout = 10000;
-        req.onload = () => resolve(req.status);
-        req.onerror = req.ontimeout = () => reject(new Error('No HTTP response to closed-session request'));
-        req.send();
-      }));
-      assert.ok(status >= 400, 'Closed grain still served the app');
-    } finally {
-      await replay.close();
-    }
+    await verifyClosedOwnerSession(directory, page, init, closeTab);
     // Recreate a pre-Rust queue row and cold-start the worker with Meteor still paused.
     await mongo(directory, `db.scheduledJobs.updateOne({_id:${JSON.stringify(scheduled._id)}},
       {$unset:{rustClaimableAt:1},$set:{nextPeriodStart:new Date(0)}})`);
@@ -2481,12 +2518,6 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
   try {
     const viewer = await guest.newPage();
     // Exercise the derived link with the parent role changed since identity reveal.
-    const referrer = 'guest-referral-fixture';
-    const owner = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
-    if (testReferral) {
-      await mongo(directory, `db.users.insertOne({_id:${JSON.stringify(referrer)}});
-        db.users.updateOne({_id:${JSON.stringify(owner)}},{$set:{referredBy:${JSON.stringify(referrer)}}});`);
-    }
     const organization = await mongoValue(directory, "db.settings.findOne({_id:'organizationSettings'})");
     try {
       await mongo(directory, "db.settings.updateOne({_id:'organizationSettings'},{$set:{'value.disallowGuests':true}},{upsert:true})");
@@ -2517,10 +2548,6 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       assert.equal(row.identityId, undefined);
       assert.match(row.rustSharedScope, /^[0-9a-f]{64}$/);
       assert.equal(row.hashedToken, createHash('sha256').update(new URL(shareUrl).pathname.split('/')[2]).digest('base64'));
-      if (testReferral) {
-        assert.deepEqual(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(referrer)}}).referredAccountIds`), [owner]);
-        assert.equal(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(owner)}}).referredByComplete`), referrer);
-      }
       await expect.poll(() => mongoValue(directory, `Number(db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}})?.rustShellLeaseExpires)`),
         {timeout:20000, intervals:[1000]}).toBeGreaterThan(row.expires);
     } finally {
@@ -4432,14 +4459,19 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     if (!recoveryCase || recoveryCase === 'powerbox' || recoveryCase === 'powerbox-disabled-billing') {
       await hostedPowerbox(directory, page, grainId, meteorToken);
       console.log('Verified native hosted Powerbox provider, fulfillment and requester claim');
-      if (recoveryCase) return;
+      if (recoveryCase === 'powerbox-disabled-billing') return;
     }
-    await coldOwnerOpen(directory, page, grainId, testReferral);
+    if (testReferral || recoveryCase === 'powerbox') {
+      await verifyGuestReferral(directory, browser, grainId);
+      console.log('Verified anonymous sharing referral credit with Meteor paused');
+      return;
+    }
+    await coldOwnerOpen(directory, page, grainId);
     console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
+    if (recoveryCase === 'cold-owner-open') return;
     await recipientListOpen(directory, browser, grainId, page);
     await verifyDiscoveryRestart(directory, context);
     console.log('Verified native recipient sessions and sharing with Meteor paused, downstream app permissions and revocation');
-    if (testReferral || process.env.RUST_RECOVERY_CASE === 'cold-owner-open') return;
     const cookie=()=>context.cookies().then(cookies=>cookies.find(c=>c.name==='__Host-sandstorm-rust-session')?.value);
     const login=await cookie();assert.ok(login);
     await page.goto(origin+'/grain/'+grainId);
