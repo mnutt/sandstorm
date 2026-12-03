@@ -3842,6 +3842,20 @@ async fn restored_grain_waits_for_its_own_shutdown_generation() {
     .await
     .unwrap();
     assert_eq!(launch.generation, 2);
+
+    repo.trash_grain(&login, "trash-owned").await.unwrap();
+    // Another request can hold the linked session when removal starts.
+    repo.db.client().database("admin").run_command(doc! {
+        "configureFailPoint":"failCommand","mode":{"times":1},
+        "data":{"failCommands":["findAndModify"],"errorCode":112,"errorLabels":["TransientTransactionError"]}
+    }).await.unwrap();
+    let deletion = repo
+        .remove_grain(&login, "trash-owned")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(deletion.grain_id, "trash-owned");
+    assert_eq!(repo.grain_deletion_page(None).await.unwrap().jobs.len(), 1);
 }
 
 async fn exercise_trash(repo: &Repository, session: &crate::session::Session) {
