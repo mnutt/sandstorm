@@ -699,5 +699,6 @@ fn write_apps(
         out.set_icon_src(&action.icon_src);
         out.set_last_used(&action.last_used);
         out.set_grain_count(action.grain_count);
+        out.set_development(action.development);
     }
 }

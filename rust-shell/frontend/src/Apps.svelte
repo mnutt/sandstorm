@@ -113,7 +113,7 @@
             </a>
           {/if}
           {#each items as app (app.appId || app.key)}
-            <a class="app-tile" href={appRoute(app.appId || app.key)} aria-label={`Open ${app.appTitle}`} onclick={event => openApp(event, app.appId || app.key)}>
+            <a class="app-tile" class:dev-background={app.development} href={appRoute(app.appId || app.key)} aria-label={`Open ${app.appTitle}${app.development ? ' (development)' : ''}`} onclick={event => openApp(event, app.appId || app.key)}>
               <AppIcon src={app.iconSrc} /><span class="app-name" title={app.appTitle}>{app.appTitle}</span>
               <span class="app-hint" title={app.shortDescription}>{app.shortDescription}</span>
             </a>
@@ -128,9 +128,9 @@
         {#if !tilesPage.length && search.trim()}<p>No apps match your search.</p>{/if}
       </section>
       {:else if selectedApp}
-        <div class="app-detail-heading">
+        <div class="app-detail-heading" class:dev-background={selectedApp.development}>
           <div class="app-summary"><AppIcon src={selectedApp.iconSrc} /><div><h2>{selectedApp.appTitle}</h2><p>{selectedApp.shortDescription}</p></div></div>
-          <Button disabled={loading || creation.status !== 'idle'} onclick={() => choose(selectedApp)}>New grain</Button>
+          {#if selectedApp.key}<Button disabled={loading || creation.status !== 'idle'} onclick={() => choose(selectedApp)}>New grain</Button>{/if}
         </div>
       {:else}<p>This app is not in the loaded installed-app list.</p><Button variant="secondary" onclick={() => navigate('/apps')}>Back to apps</Button>{/if}
       {#if appId && (selected || uncertain)}
@@ -170,6 +170,11 @@
   .app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: var(--ss-space-2); }
   .app-tile { display: flex; flex-direction: column; align-items: center; gap: var(--ss-space-1); padding: var(--ss-space-1); min-width: 0; border: 1px solid transparent; border-radius: var(--ss-radius-panel); background: transparent; color: var(--ss-text); font: inherit; text-decoration: none; cursor: pointer; }
   .app-tile:hover { background: var(--ss-brand-subtle); border-color: var(--ss-border); }
+  .app-tile.dev-background, .app-detail-heading.dev-background {
+    background: #ccc url('/devmode.png') center / 100% auto;
+    color: #222;
+  }
+  .dev-background .app-hint, .dev-background .app-summary h2, .dev-background .app-summary p { color: inherit; }
   .install-icon { display: grid; place-items: center; width: 128px; max-width: 100%; height: 128px; flex: none; color: var(--ss-brand); }
   .install-icon svg { max-width: 100%; }
   .app-name { font-size: var(--ss-text-small); font-weight: 600; }

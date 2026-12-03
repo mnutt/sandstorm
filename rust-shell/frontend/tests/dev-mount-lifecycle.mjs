@@ -69,9 +69,18 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
   const override = await mountCopy('Dev One!');
   const other = await page.context().newPage();
   try {
-    command('insert',dev,devOnly);
     await other.goto(origin+'/apps');
-    await other.locator('a[href="/apps/'+devOnly+'"]').first().click();
+    const installedList = other.locator('[aria-labelledby="installed-apps-title"]');
+    const devTile = installedList.locator('a[href="/apps/'+devOnly+'"]');
+    await expect(installedList.locator('a[href="/apps/'+appId+'"]')).toBeVisible();
+    await expect(devTile).toHaveCount(0);
+    command('insert',dev,devOnly);
+    await expect(devTile).toHaveCSS('background-image', /devmode\.png/);
+    const background = await other.request.get(origin+'/devmode.png');
+    expect(background.ok()).toBe(true);
+    expect(background.headers()['content-type']).toMatch(/^image\/png/);
+    await devTile.click();
+    await expect(other.locator('.app-detail-heading')).toHaveCSS('background-image', /devmode\.png/);
     const unrelated = await create(other,'First dev grain');
     await heading(other,'Dev Only');
     const pid = await isolatedProcess(directory,'grain',unrelated);
@@ -83,13 +92,20 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
       await heading(page,expected);
       assert.equal(await isolatedProcess(directory,'grain',unrelated),pid);
     }
+    await other.goto(origin+'/apps');
+    const installedTile = installedList.locator('a[href="/apps/'+appId+'"]');
+    await expect(installedTile).toHaveCSS('background-image', 'none');
     command('insert',override,appId);
+    await expect(installedTile).toHaveCSS('background-image', /devmode\.png/);
     await relaunch('Dev One!');
     await variant(override,'Dev Two!');
     command('update',override,appId);
     await relaunch('Dev Two!');
     command('remove',override,appId);
+    await expect(installedTile).toHaveCSS('background-image', 'none');
     await relaunch('Test App');
+    command('remove',dev,devOnly);
+    await expect(devTile).toHaveCount(0);
   } finally {
     command('remove',override,appId);
     command('remove',dev,devOnly);

@@ -49,7 +49,7 @@ export class AppService {
     try {
       const response = await this.connection.run(this.connection.shell.listApps(params => { params.page=page; params.appId=appId; params.catalog=catalogSearch !== undefined; params.search=catalogSearch ?? ''; }).promise(), 'Load apps');
       const result = unwrap(response.result);
-      const decode = (items: typeof result.actions): AppAction[] => [...items].map(action => ({grainCount:action.grainCount,key:action.key,title:action.title,appTitle:action.appTitle,shortDescription:action.shortDescription,appId:action.appId,iconSrc:action.iconSrc,lastUsed:action.lastUsed}));
+      const decode = (items: typeof result.actions): AppAction[] => [...items].map(action => ({development:action.development,grainCount:action.grainCount,key:action.key,title:action.title,appTitle:action.appTitle,shortDescription:action.shortDescription,appId:action.appId,iconSrc:action.iconSrc,lastUsed:action.lastUsed}));
       return {actions:decode(result.actions), limited:result.limited, total:result.total, mostUsed:catalogSearch === undefined ? [] : decode(result.mostUsed)};
     } catch (error) {
       throw new Error(applicationErrorMessage(error, 'Could not load installed apps. Please try again.'));

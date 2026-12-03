@@ -28,6 +28,7 @@ export interface Grain {
   appTitle: string;
 }
 export interface AppAction {
+  development: boolean;
   grainCount: number;
   shortDescription: string;
   appId: string;
