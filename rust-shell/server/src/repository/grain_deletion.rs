@@ -206,6 +206,14 @@ impl Repository {
         id: &str,
     ) -> Result<Option<PendingGrainDeletion>, Error> {
         validate_id(id)?;
+        super::writes::retry_aborted(|| self.remove_grain_once(token, id)).await
+    }
+
+    async fn remove_grain_once(
+        &self,
+        token: &str,
+        id: &str,
+    ) -> Result<Option<PendingGrainDeletion>, Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = async {

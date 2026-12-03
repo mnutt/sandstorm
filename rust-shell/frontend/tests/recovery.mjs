@@ -162,6 +162,21 @@ async function nativeImages(directory, page, context, grainId) {
   console.log('Verified Meteor stopped: app/grain icons, anonymous gzip images, sandboxed SVG documents, MIME rejection');
 }
 
+async function deleteRestoredGrain(page, id) {
+  const failure = await page.evaluate(async id => {
+    const probe = await import('/grain-management-probe.js');
+    for (const operation of ['trash', 'remove']) {
+      try {
+        await probe[operation](id);
+      } catch (error) {
+        return operation + ': ' + String(error);
+      }
+    }
+    return null;
+  }, id);
+  assert.equal(failure, null, failure);
+}
+
 async function nativeRestores(directory, page, context, grainId) {
   await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
   const prepare = () => page.evaluate(async () => (await import('/grain-management-probe.js')).beginRestore());
@@ -182,7 +197,7 @@ async function nativeRestores(directory, page, context, grainId) {
     await mongo(directory, `const source=db.grains.findOne({_id:${JSON.stringify(grainId)}}); const restored=db.grains.findOne({_id:${JSON.stringify(restored)}}); if(!restored || restored.userId!==source.userId || restored.appId!==source.appId || restored.identityId!==source.identityId) throw new Error('Restore metadata mismatch');`);
     await page.goto(origin+'/grain/'+restored);
     await page.frameLocator('iframe').last().locator('#do-test-system-api').waitFor({timeout:30000});
-    await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },restored);
+    await deleteRestoredGrain(page, restored);
   } finally { await close(upload); }
   await page.evaluate(() => sessionStorage.clear());
   await page.goto(origin+'/grains');
@@ -198,7 +213,7 @@ async function nativeRestores(directory, page, context, grainId) {
   const fromUi = new URL(page.url()).pathname.split('/')[2];
   assert.notEqual(fromUi,grainId);
   await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
-  await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },fromUi);
+  await deleteRestoredGrain(page, fromUi);
   await page.evaluate(() => sessionStorage.clear());
   await page.goto(origin+'/grain/'+grainId);
   await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
@@ -221,7 +236,7 @@ async function nativeBackups(directory, page, context, grainId) {
     assert.equal((await context.request.post(origin+upload,{headers:{Origin:origin},data:await response.body()})).status(),204);
     const restored = await page.evaluate(async path => (await import('/grain-management-probe.js')).finishRestore(path),upload);
     await mongo(directory, `if(!db.grains.findOne({_id:${JSON.stringify(restored)}})) throw new Error('Native restore was not published');`);
-    await page.evaluate(async id => { const probe=await import('/grain-management-probe.js'); await probe.trash(id); await probe.remove(id); },restored);
+    await deleteRestoredGrain(page, restored);
   } finally { await page.evaluate(async path => (await import('/grain-management-probe.js')).closeRestore(path),upload); }
   const waitForCleanup = downloadPath => expect.poll(async () => {
     const archive = join(directory, 'var/sandstorm/backups', downloadPath.split('/').pop());
