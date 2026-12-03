@@ -10,7 +10,8 @@
   import NativeSelect from './components/ui/NativeSelect.svelte';
   import Panel from './components/ui/Panel.svelte';
   import { onDestroy, tick, untrack } from 'svelte';
-  import { rememberRoute, appRoute } from './lib/router';
+  import { rememberRoute, appRoute, installRoute } from './lib/router';
+  import { installationError, type InstallCatalog } from './lib/install';
   import type { ShellService, ShellState, AppAction } from './lib/shell';
   let { service, model, appId, navigate, created, checkGrains }: { service: ShellService; model: ShellState; appId?: string;
     navigate: (path: string) => void; created: (id: string) => void; checkGrains: () => void } = $props();
@@ -19,6 +20,51 @@
   const appsVersion = $derived(model.appsVersion);
   const creation = $derived(model.creation);
   const appGrains = $derived({ ...model, grains: model.grains.filter(grain => grain.appId === appId) });
+  const accountKey = $derived(model.accountKey);
+  let catalog = $state<InstallCatalog>();
+  let catalogError = $state('');
+  let catalogAttempt = $state(0);
+  let uploadPercent = $state<number>();
+  let uploadError = $state('');
+  let uploadInput = $state<HTMLInputElement>();
+  let catalogLifetime: AbortController | undefined;
+  const marketUrl = $derived.by(() => {
+    if (!catalog?.marketUrl) return undefined;
+    const target = new URL(catalog.marketUrl);
+    target.searchParams.set('host', location.origin);
+    return target.href;
+  });
+  $effect(() => {
+    accountKey; catalogAttempt;
+    catalog = undefined; catalogError = ''; uploadError = ''; uploadPercent = undefined;
+    if (appId || status !== 'ready' || fixture) return;
+    const lifetime = new AbortController();
+    catalogLifetime = lifetime;
+    service.installation.catalog().then(value => {
+      if (!lifetime.signal.aborted) catalog = value;
+    }).catch(error => {
+      if (!lifetime.signal.aborted) catalogError = installationError(error);
+    });
+    return () => { lifetime.abort(); catalogLifetime = undefined; };
+  });
+  async function upload(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    const signal = catalogLifetime?.signal;
+    if (!file || !signal || !catalog?.permissions.canUpload || uploadPercent !== undefined) return;
+    uploadError = ''; uploadPercent = 0;
+    try {
+      const id = await service.installation.upload(file, signal, value => {
+        if (!signal.aborted) uploadPercent = value;
+      });
+      if (!signal.aborted) navigate(installRoute(id));
+    } catch (failure) {
+      if (!signal.aborted) uploadError = installationError(failure, true);
+    } finally {
+      if (!signal.aborted) uploadPercent = undefined;
+    }
+  }
   function openApp(event: MouseEvent, id: string) {
     if (!isPlainNavigation(event)) return;
     event.preventDefault();
@@ -105,10 +151,12 @@
     {#if loading && !loaded}<LoadingStatus label="Loading apps…" />
     {:else}
       {#snippet installTile()}
-        <a class="app-tile" href="/install" aria-label="Install from App Market" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/install'); } }}>
-          <span class="install-icon"><svg aria-hidden="true" width="112" height="112" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5v14M5 12h14" /></svg></span>
-          <span class="app-name">Install</span><span class="app-hint">from App Market</span>
-        </a>
+        {#if marketUrl}
+          <a class="app-tile" href={marketUrl} aria-label="Install from App Market">
+            <span class="install-icon"><svg aria-hidden="true" width="112" height="112" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5v14M5 12h14" /></svg></span>
+            <span class="app-name">Install</span><span class="app-hint">from App Market</span>
+          </a>
+        {/if}
       {/snippet}
       {#snippet tiles(items: AppAction[], install = false)}
         {@const firstInstalled = items.findIndex(app => !app.development)}
@@ -126,7 +174,15 @@
       {#if !appId}
       {#if popular.length}<section aria-labelledby="most-used-apps-title"><h2 id="most-used-apps-title">Most used</h2>{@render tiles(popular)}</section>{/if}
       <section aria-labelledby="installed-apps-title">
-        <div class="app-controls"><h2 id="installed-apps-title">All apps <span class="count">{total}</span></h2><div class="search"><label class="sr-only" for="app-search">Search apps</label><TextInput id="app-search" type="search" bind:value={() => search, value => { search = value; page = 0; }} placeholder="Search installed apps" /></div></div>
+        <div class="app-controls"><h2 id="installed-apps-title">All apps <span class="count">{total}</span></h2><div class="search"><label class="sr-only" for="app-search">Search apps</label><TextInput id="app-search" type="search" bind:value={() => search, value => { search = value; page = 0; }} placeholder="Search installed apps" /></div>
+          <input hidden bind:this={uploadInput} aria-label="Upload an SPK" type="file" accept=".spk" disabled={!catalog?.permissions.canUpload || uploadPercent !== undefined} onchange={upload} />
+          <Button variant="secondary" disabled={!catalog?.permissions.canUpload || uploadPercent !== undefined} onclick={() => uploadInput?.click()}>Upload an SPK</Button>
+        </div>
+        {#if uploadPercent !== undefined}<LoadingStatus label={uploadPercent < 100 ? 'Uploading package…' : 'Verifying uploaded package…'} /><progress max="100" value={uploadPercent}></progress>{/if}
+        {#if uploadError}<p role="alert">{uploadError}</p>{/if}
+        {#if catalogError}<p role="alert">{catalogError}</p><Button variant="secondary" onclick={() => catalogAttempt++}>Retry loading installation options</Button>{/if}
+        {#if catalog && !catalog.permissions.canUpload}<p>{catalog.permissions.uploadReason || catalog.permissions.installReason}</p>{/if}
+        {#if catalog?.updates.length}<a href="/install" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/install'); } }}>Available updates</a>{/if}
         {@render tiles(tilesPage, true)}
         {#if !tilesPage.length && search.trim()}<p>No apps match your search.</p>{/if}
       </section>
@@ -165,7 +221,7 @@
   a:focus-visible, .app-tile:focus-visible { outline: 3px solid var(--ss-focus); outline-offset: 3px; }
   p { overflow-wrap: anywhere; }
   [role=alert] { color: var(--ss-danger); }
-  .app-controls { display: flex; gap: var(--ss-space-3); align-items: center; margin-bottom: var(--ss-space-4); --ss-control-height: 2.375rem; font-size: var(--ss-text-small); }
+  .app-controls { display: flex; flex-wrap: wrap; gap: var(--ss-space-3); align-items: center; margin-bottom: var(--ss-space-4); --ss-control-height: 2.375rem; font-size: var(--ss-text-small); }
   .app-controls h2 { margin: 0; flex: none; }
   .search { flex: 1; max-width: 32rem; margin-left: auto; min-width: 0; }
   section + section { border-top: 1px solid var(--ss-border); padding-top: var(--ss-space-3); margin-top: var(--ss-space-3); }

@@ -94,9 +94,12 @@ try {
       await guest.getByRole('button', {name:'Accept invitation'}).click();
       await expect(accepted ? guest.getByText('Your account has access.') : guest.getByRole('alert')).toHaveText(
         accepted ? 'Your account has access.' : 'This invitation is invalid or has already been used.');
-      await guest.goto(origin+'/install');
-      if (accepted) await expect(guest.getByLabel('Upload an SPK')).toBeEnabled();
-      else await expect(guest.getByText(/Your account needs an invitation/)).toBeVisible();
+      await guest.goto(origin+'/apps');
+      if (accepted) await expect(guest.getByRole('button',{name:'Upload an SPK'})).toBeEnabled();
+      else {
+        await expect(guest.getByText('Only invited, non-demo accounts can upload apps.')).toBeVisible();
+        await expect(guest.getByRole('button',{name:'Upload an SPK'})).toBeDisabled();
+      }
       await guest.goto(origin+'/admin/users/invite');
       await expect(guest.getByText('Administrator access is required.')).toBeVisible();
       if (address === 'second@example.test') {
