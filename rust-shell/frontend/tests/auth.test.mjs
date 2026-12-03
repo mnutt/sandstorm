@@ -525,7 +525,7 @@ async function runWorkflow(name) {
     failInstallRead = true;
     await page.goto(proxy.origin + '/install');
     await retry.waitFor();
-    await expect(page.getByRole('link', {name:'Browse app market'})).toHaveCount(0);
+    await expect(page.getByRole('button', {name:'Review update'})).toHaveCount(0);
     failInstallRead = false;
     await retry.click();
     await page.getByRole('button', {name:'Review update'}).waitFor();
@@ -835,10 +835,12 @@ async function runWorkflow(name) {
     await page.getByRole('searchbox',{name:'Search apps'}).fill('');
     progress('Apps, installation, and grain creation');
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-apps.png',fullPage:true});
+    const shellOrigin = new URL(page.url()).origin;
+    await page.route('https://apps.example.test/**', route => route.fulfill({body:'App market fixture'}));
     await page.getByRole('link',{name:'Install from App Market',exact:true}).click();
-    await expect(page).toHaveTitle('Install app · Sandstorm');
-    const market = new URL(await page.getByRole('link',{name:'Browse app market'}).getAttribute('href'));
-    assert.equal(market.searchParams.get('host'),new URL(page.url()).origin);
+    await expect(page).toHaveURL('https://apps.example.test/?' + new URLSearchParams({host:shellOrigin}));
+    await page.goBack();
+    await page.getByRole('link',{name:'Available updates',exact:true}).click();
     await page.getByRole('button',{name:'Review update'}).click();
     await page.reload();
     installPermissions.canInstall = false;
@@ -864,9 +866,11 @@ async function runWorkflow(name) {
     await page.getByText('Installed for your account.',{exact:true}).waitFor();
     assert.equal(installCalls.filter(op=>op==='confirm').length,2);
     assert.equal(installCalls.filter(op=>op==='upgrade').length,1);
-    await page.getByRole('button',{name:'Back to app installation'}).click();
+    await page.getByRole('button',{name:'Back to apps'}).click();
     await page.route('**/upload-package',route => route.fulfill({status:200,body:installId,headers:{'Access-Control-Allow-Origin':'*'}}));
-    await page.getByLabel('Upload an SPK').setInputFiles({name:'test.spk',mimeType:'application/octet-stream',buffer:Buffer.from('test package')});
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'Upload an SPK'}).click();
+    await (await chooser).setFiles({name:'test.spk',mimeType:'application/octet-stream',buffer:Buffer.from('test package')});
     await page.getByText('Installed for your account.',{exact:true}).waitFor();
     assert.equal(installCalls.filter(op=>op==='upload').length,1);
     await page.getByRole('link', {name:'Apps',exact:true}).click();

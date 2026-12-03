@@ -1659,9 +1659,10 @@ The installed recovery gate reads catalog/status and observes package progress w
 Meteor paused; Mongo tests cover invitation/demo/organization eligibility, account
 isolation, configured URL validation, and live revocation.
 
-Choose **Apps → Install** to browse the configured app market, review updates
-from the server's app index, or upload an `.spk`. Market links use the Rust origin
-as their return host; `/install/:packageId?url=...` survives reload and sign-in.
+On **Apps**, **Install from App Market** opens the configured market directly.
+Choose **Upload an SPK** to select a local package, or **Available updates** to
+review updates from the server's app index. Market links use the Rust origin as
+their return host. `/install/:packageId?url=...` survives reload and sign-in.
 Download is explicit, and installing the verified package requires confirmation.
 Installing updates the account's app actions; **Upgrade existing grains** is a
 separate action that restarts only that account's eligible grains. Newer grain
