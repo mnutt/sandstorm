@@ -257,12 +257,15 @@ bool BackupMain::run(kj::StringPtr grainDir) {
   }
 
   if (restore) {
+    // unzip also returns 9 for an existing file with no ZIP directory. Confirm
+    // we can open the mounted input before classifying that status as bad input.
+    raiiOpen("file.zip", O_RDONLY | O_CLOEXEC);
     // Preserve control characters and literal VMS-style version suffixes in Unix filenames.
     int status = Subprocess({"unzip", "-q^V", "file.zip", "data/*", "metadata"}).waitForExit();
     // Info-ZIP distinguishes archive format, missing members, truncated data,
     // unsupported compression and encryption from system and execution errors.
     switch (status) {
-      case 2: case 3: case 11: case 12: case 51: case 81: case 82:
+      case 2: case 3: case 9: case 11: case 12: case 51: case 81: case 82:
         _exit(INVALID_BACKUP_EXIT);
     }
     KJ_REQUIRE(status == 0, "backup extractor failed", status);
