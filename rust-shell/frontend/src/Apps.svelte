@@ -104,20 +104,23 @@
   {:else}
     {#if loading && !loaded}<LoadingStatus label="Loading apps…" />
     {:else}
+      {#snippet installTile()}
+        <a class="app-tile" href="/install" aria-label="Install from App Market" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/install'); } }}>
+          <span class="install-icon"><svg aria-hidden="true" width="112" height="112" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5v14M5 12h14" /></svg></span>
+          <span class="app-name">Install</span><span class="app-hint">from App Market</span>
+        </a>
+      {/snippet}
       {#snippet tiles(items: AppAction[], install = false)}
+        {@const firstInstalled = items.findIndex(app => !app.development)}
         <div class="app-grid">
-          {#if install}
-            <a class="app-tile" href="/install" aria-label="Install from App Market" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/install'); } }}>
-              <span class="install-icon"><svg aria-hidden="true" width="112" height="112" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5v14M5 12h14" /></svg></span>
-              <span class="app-name">Install</span><span class="app-hint">from App Market</span>
-            </a>
-          {/if}
-          {#each items as app (app.appId || app.key)}
+          {#each items as app, index (app.appId || app.key)}
+            {#if install && index === firstInstalled}{@render installTile()}{/if}
             <a class="app-tile" class:dev-background={app.development} href={appRoute(app.appId || app.key)} aria-label={`Open ${app.appTitle}${app.development ? ' (development)' : ''}`} onclick={event => openApp(event, app.appId || app.key)}>
               <AppIcon src={app.iconSrc} /><span class="app-name" title={app.appTitle}>{app.appTitle}</span>
               <span class="app-hint" title={app.shortDescription}>{app.shortDescription}</span>
             </a>
           {/each}
+          {#if install && firstInstalled === -1}{@render installTile()}{/if}
         </div>
       {/snippet}
       {#if !appId}

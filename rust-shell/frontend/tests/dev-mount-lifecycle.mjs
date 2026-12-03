@@ -79,6 +79,7 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
     const background = await other.request.get(origin+'/devmode.png');
     expect(background.ok()).toBe(true);
     expect(background.headers()['content-type']).toMatch(/^image\/png/);
+    await expect(installedList.locator('.app-tile').first()).toHaveAttribute('href','/apps/'+devOnly);
     await devTile.click();
     await expect(other.locator('.app-detail-heading')).toHaveCSS('background-image', /devmode\.png/);
     const unrelated = await create(other,'First dev grain');
@@ -98,14 +99,20 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
     await other.goto(origin+'/apps');
     const installedTile = installedList.locator('a[href="/apps/'+appId+'"]');
     await expect(installedTile).toHaveCSS('background-image', 'none');
+    const mostUsed = other.locator('[aria-labelledby="most-used-apps-title"]');
+    const usedInstalled = mostUsed.locator('a[href="/apps/'+appId+'"]');
+    await expect(usedInstalled).toBeVisible();
+    await expect(mostUsed.locator('a[href="/apps/'+devOnly+'"]')).toHaveCount(0);
     command('insert',override,appId);
     await expect(installedTile).toHaveCSS('background-image', /devmode\.png/);
+    await expect(usedInstalled).toHaveCount(0);
     await relaunch('Dev One!');
     await variant(override,'Dev Two!');
     command('update',override,appId);
     await relaunch('Dev Two!');
     command('remove',override,appId);
     await expect(installedTile).toHaveCSS('background-image', 'none');
+    await expect(usedInstalled).toBeVisible();
     await relaunch('Test App');
     command('remove',dev,devOnly);
     await expect(devTile).toHaveCount(0);

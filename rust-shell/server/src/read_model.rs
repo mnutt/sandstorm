@@ -49,7 +49,10 @@ pub struct CatalogSelection {
 impl CatalogSelection {
     pub fn new(mut apps: Vec<AppSummary>, page: u32, search: &str) -> Self {
         apps.sort_by_cached_key(|app| (!app.development, app.title.to_lowercase(), app.id.clone()));
-        let mut used: Vec<_> = apps.iter().filter(|app| app.grain_count > 0).collect();
+        let mut used: Vec<_> = apps
+            .iter()
+            .filter(|app| !app.development && app.grain_count > 0)
+            .collect();
         used.sort_by_key(|app| std::cmp::Reverse(app.grain_count));
         let most_used = used.into_iter().take(6).map(|app| app.id.clone()).collect();
         let total = apps.len() as u32;
