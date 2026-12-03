@@ -179,7 +179,8 @@ private:
       uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message,
       bool allowCrossOrigin = false);
 
-  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers, bool& nativeSession);
+  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(
+      const kj::HttpHeaders& headers, kj::String sessionId, bool nativeSession);
 
   kj::Maybe<kj::String> getAuthToken(
       const kj::HttpHeaders& headers, kj::StringPtr path, bool allowLegacyCredentials);
