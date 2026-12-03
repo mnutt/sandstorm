@@ -3,6 +3,8 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
+export const shellBinary = `${process.env.RUST_SHELL_TEST_PROFILE || 'debug'}/sandstorm-rust-shell`;
+
 export async function stop(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, 'exit');

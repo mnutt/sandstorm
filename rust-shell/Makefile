@@ -33,9 +33,8 @@ test-all:
 	$(MAKE) test-all-built
 
 # CI builds the same artifacts with its own compiler settings.
+test-all-built: export RUST_SHELL_TEST_PROFILE := release
 test-all-built:
-	# Packaging already installed the frontend dependencies and built dist.
-	cargo build --locked
 	$(MAKE) -j1 test-built RUST_TEST_ARGS="-- --include-ignored --test-threads=1"
 	bash server/tests/standalone-bootstrap.sh
 	$(MAKE) test-package

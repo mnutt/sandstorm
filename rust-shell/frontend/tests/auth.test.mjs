@@ -11,7 +11,7 @@ import { createServer as httpServer } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { once, EventEmitter } from 'node:events';
 import { chromium, expect } from '@playwright/test';
-import { start, stop, serveProbe, availablePort } from './harness.mjs';
+import { shellBinary, start, stop, serveProbe, availablePort } from './harness.mjs';
 import { httpsProxy } from './https-harness.mjs';
 import { memorySessionStore } from '../../../shell/imports/server/rust-shell-session-store.mjs';
 import { createRustShellBridge, bridgeHandler } from '../../../shell/imports/server/rust-shell-bridge-core.mjs';
@@ -417,7 +417,7 @@ async function runWorkflow(name) {
     });
     main.listen(0, '127.0.0.1'); await once(main, 'listening');
     mainOrigin = `https://localhost:${main.address().port}`;
-    rust = (await start('debug/sandstorm-rust-shell', [], {
+    rust = (await start(shellBinary, [], {
       RUST_SHELL_SOCKET: socket, RUST_SHELL_ORIGIN: proxy.origin, RUST_SHELL_DEV_PORT: vitePort?.toString(),
       RUST_SHELL_MAIN_URL: mainOrigin, RUST_SHELL_WILDCARD_HOST: new URL(mainOrigin).host, RUST_SHELL_BRIDGE_SOCKET: bridgeSocket,
       RUST_SHELL_FIXTURE_SOCKET: '', RUST_SHELL_BACKUP_DIR: directory,
@@ -1713,7 +1713,7 @@ async function runWorkflow(name) {
     await bridge.sweepGrains();
     assert.equal(liveGrains.size, 0);
     await rm(socket, { force: true });
-    rust = (await start('debug/sandstorm-rust-shell', [], {
+    rust = (await start(shellBinary, [], {
       RUST_SHELL_SOCKET: socket, RUST_SHELL_ORIGIN: proxy.origin, RUST_SHELL_DEV_PORT: vitePort?.toString(),
       RUST_SHELL_MAIN_URL: mainOrigin, RUST_SHELL_WILDCARD_HOST: new URL(mainOrigin).host, RUST_SHELL_BRIDGE_SOCKET: bridgeSocket,
       RUST_SHELL_FIXTURE_SOCKET: '', RUST_SHELL_BACKUP_DIR: directory,
