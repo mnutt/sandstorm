@@ -85,6 +85,10 @@ impl Repository {
     /// Owner trash fences the current supervisor in the same write that removes its sessions.
     pub async fn trash_grain(&self, token: &str, id: &str) -> Result<(), Error> {
         validate_id(id)?;
+        super::writes::retry_aborted(|| self.trash_grain_once(token, id)).await
+    }
+
+    async fn trash_grain_once(&self, token: &str, id: &str) -> Result<(), Error> {
         let mut write = self.begin_write(token).await?;
         let (transaction, account) = write.parts();
         let outcome = async {

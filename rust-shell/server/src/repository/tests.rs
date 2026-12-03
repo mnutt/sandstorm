@@ -3811,6 +3811,10 @@ async fn restored_grain_waits_for_its_own_shutdown_generation() {
         grain: "trash-owned".into(),
         generation: 2,
     };
+    repo.db.client().database("admin").run_command(doc! {
+        "configureFailPoint":"failCommand","mode":{"times":1},
+        "data":{"failCommands":["update"],"errorCode":112,"errorLabels":["TransientTransactionError"]}
+    }).await.unwrap();
     repo.trash_grain(&login, "trash-owned").await.unwrap();
     repo.restore_grain(&login, "trash-owned").await.unwrap();
     assert!(repo.upgrade_pending(&first).await.unwrap());
