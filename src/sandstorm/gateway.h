@@ -232,7 +232,8 @@ public:
   void unsetKeys();
 
   kj::Promise<void> subscribeKeys(GatewayRouter::Client gatewayRouter);
-  kj::Promise<void> subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer, GatewayService& gateway);
+  kj::Promise<void> subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer,
+      GatewayService& gateway, kj::Duration retryDelay = 50 * kj::MILLISECONDS);
 
 private:
   struct RefcountedTlsContext: public kj::Refcounted {
