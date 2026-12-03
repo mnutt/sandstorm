@@ -1,4 +1,5 @@
 import { selectionResult } from "./rust-shell-mutations.mjs";
+import { Match } from "meteor/check";
 import { waitForGrainResponse } from "./rust-shell-grain-ready.mjs";
 import { appInstallPermissions } from "/imports/server/install-server";
 import { grainMenu } from "/imports/server/rust-shell-grains";
@@ -63,7 +64,7 @@ import {
 import { closeRustSharedGrainSession, keepRustSharedGrainSession, inspectRustSharedGrain, createRustSharedGrainSession, createRustTemplateToken, rustGrainPowerboxContext, createRustGrainSession, keepRustGrainSession, closeRustGrainSession } from "/imports/server/gateway-router";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 import { rustShellBridge, rustShellSessionStore, authorizeRustShellAccount } from "/imports/server/rust-shell-bridge";
-import { renameGrainForUser, restartGrainForUser } from "/imports/server/grain-server";
+import { restartGrainForUser } from "/imports/server/grain-server";
 import { runDueJobs } from "/imports/server/scheduled-job";
 import {
   Downloader,
@@ -1908,6 +1909,16 @@ if(isTesting) {
           return true;
         } finally { await call('cancel'); if (tokenId) await globalDb.removeApiTokens({_id:tokenId}); }
       }
+      // Definite selection failures are returned in-band and leave the request open.
+      const selectRejected = async (call, input) => {
+        try {
+          return (await call("select", input)).status === "rejected";
+        } catch (error) {
+          // The legacy token-owner pattern check throws before a grant can be issued.
+          if (error instanceof Match.Error) return true;
+          throw error;
+        }
+      };
       if (action === "checkOAuth") {
         const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
         const ApiSession = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
@@ -2037,15 +2048,13 @@ if(isTesting) {
           ]}}});
           const identityQuery = [Capnp.serializePacked(Powerbox.PowerboxDescriptor,{tags:[{id:Identity.typeId,
             value:Capnp.serialize(Identity.PowerboxTag,{permissions:[true]})}]}).toString("base64")];
-          let choices = await call("begin",{query:identityQuery});
-          let candidate = choices.candidates.find(row => row.identity && row.title === "Powerbox person");
-          if (!candidate || choices.legacy || JSON.stringify(candidate.roles.map(role=>role.key)) !== '["2"]') throw new Error("Identity roles were not filtered without reindexing");
+          const choices = await call("begin",{query:identityQuery});
+          const candidate = choices.candidates.find(row => row.identity && row.title === "Powerbox person");
+          if (!candidate || choices.legacy || JSON.stringify(candidate.roles.map(role=>role.key)) !== '["2","all"]') throw new Error("Identity roles were not filtered without reindexing");
           for (const role of ['0','1','99']) {
-            let accepted = false;
-            try { await call("select",{key:candidate.key,mode:"identity",role}); accepted = true; } catch (_) {}
-            if (accepted) throw new Error("Invalid identity role accepted");
-            choices = await call("begin",{query:identityQuery});
-            candidate = choices.candidates.find(row => row.identity && row.title === "Powerbox person");
+            if (!await selectRejected(call, {key:candidate.key,mode:"identity",role})) {
+              throw new Error("Invalid identity role accepted");
+            }
           }
           const result = await call("select",{key:candidate.key,mode:"identity",role:"all",id:this.userId});
           identityToken = Crypto.createHash("sha256").update(result.token).digest("base64");
@@ -2061,9 +2070,10 @@ if(isTesting) {
           await Meteor.users.removeAsync(person);
         }
         await call("begin",{query:query(UiView)});
-        let forged = false;
-        try { await call("select",{key:"grain-"+grainId,mode:"view",role:"all"}); forged = true; } catch (_) {}
-        if (forged) throw new Error("Powerbox accepted a forged option key");
+        if (!await selectRejected(call, {key:"grain-"+grainId,mode:"view",role:"all"})) {
+          throw new Error("Powerbox accepted a forged option key");
+        }
+        await call("cancel");
         const sourceCap = await globalThis.globalFrontendRefRegistry.create(globalDb,
           {http:{url:"https://example.com/",auth:{none:null}}}, []);
         const ids = [];
@@ -2091,20 +2101,15 @@ if(isTesting) {
           bad.push(webkeyUrl(owned));
           for (const url of bad) {
             await call("begin",{query:[]});
-            let accepted = false;
-            try { await call("select",{mode:"webkey",url}); accepted = true; } catch (_) {}
-            finally { await call("cancel"); }
-            if (accepted) throw new Error("Invalid or non-webkey capability accepted");
+            if (!await selectRejected(call, {mode:"webkey",url})) throw new Error("Invalid or non-webkey capability accepted");
+            await call("cancel");
           }
           let wrongAccount = false;
           try { await redeemPowerboxWebkey(globalDb,"another-account",record.requesterId,link); wrongAccount = true; } catch (_) {}
           if (wrongAccount) throw new Error("Webkey exchange crossed account session boundary");
           await globalDb.collections.apiTokens.updateAsync(sourceId,{$set:{revoked:true}});
           await call("begin",{query:[]});
-          let revoked = false;
-          try { await call("select",{mode:"webkey",url:link}); revoked = true; } catch (_) {}
-          finally { await call("cancel"); }
-          if (revoked) throw new Error("Revoked webkey was accepted");
+          if (!await selectRejected(call, {mode:"webkey",url:link})) throw new Error("Revoked webkey was accepted");
         } finally {
           sourceCap.close();
           await call("cancel");
@@ -2241,76 +2246,16 @@ if(isTesting) {
       }
     },
 
-    async testRustRenameGrain(grainId) {
-      check(grainId, String);
-      const source = await globalDb.collections.grains.findOneAsync({ _id: grainId, userId: this.userId });
-      if (!source || !this.userId) throw new Meteor.Error(403, "Owned test grain required");
-      const recipient = "rust-rename-" + Random.id();
-      const hash = Crypto.randomBytes(32).toString("hex");
-      const previousOrigin = Meteor.settings.public.rustShellOrigin;
-      const tokens = [];
-      let share;
-      const require = (condition, message) => { if (!condition) throw new Error(message); };
-      const link = async (accountId, loginHash) => {
-        const state = Crypto.randomBytes(32).toString("hex");
-        const code = await rustShellBridge.issue(accountId, loginHash, state);
-        const { token } = await rustShellBridge.handle("exchange", { code, state });
-        tokens.push(token);
-        const scope = Crypto.randomBytes(32).toString("hex");
-        const view = await rustShellBridge.handle("openGrain", { token, scope, grainId });
-        return title => rustShellBridge.handle("renameGrain", { token, scope, lease: view.lease, title });
-      };
-      try {
-        Meteor.settings.public.rustShellOrigin = new URL(process.env.ROOT_URL).origin;
-        await Meteor.users.insertAsync({ _id: recipient, type: "account", loginCredentials: [], nonloginCredentials: [],
-          profile: { name: "Rename recipient", handle: "recipient", pronoun: "neutral" },
-          services: { resume: { loginTokens: [{ hashedToken: hash, when: new Date() }] } } });
-        share = await SandstormPermissions.createNewApiToken(globalDb, { accountId: this.userId }, grainId,
-          "Rename test", { allAccess: null }, { user: { accountId: recipient, title: source.title } });
-        const ownerRename = await link(this.userId, Accounts._getLoginToken(this.connection.id));
-        const recipientRename = await link(recipient, hash);
-        await ownerRename("Owner rename");
-        require((await rustShellBridge.handle("snapshot", { token: tokens[1] })).grains.find(row => row.key === grainId).title === "Owner rename", "Recipient did not follow owner rename");
-        const personalRename = await recipientRename("My private name");
-        require(personalRename.title === "My private name", "Rename response used the wrong title");
-        require(personalRename.ownerTitle === "Owner rename", "Rename response exposed the personal alias as owner title");
-        require((await globalDb.collections.grains.findOneAsync(grainId)).title === "Owner rename", "Recipient changed owner's title");
-        require((await rustShellBridge.handle("snapshot", { token: tokens[1] })).grains.find(row => row.key === grainId).title === "My private name", "Recipient rename was not saved");
-        await ownerRename("Later owner rename");
-        require((await rustShellBridge.handle("snapshot", { token: tokens[1] })).grains.find(row => row.key === grainId).title === "My private name", "Owner overwrote recipient's personal title");
-        const personalProjection = (await rustShellBridge.handle("snapshot", { token: tokens[1] })).grains.find(row => row.key === grainId);
-        require(personalProjection.ownerTitle === "Later owner rename", "Projection did not preserve the distinct owner title");
-        await recipientRename("Later owner rename");
-        const row = await globalDb.collections.apiTokens.findOneAsync(share.id);
-        require(!row.owner.user.renamed, "Matching upstream title did not reset personal rename");
-        await globalDb.collections.apiTokens.updateAsync(share.id, { $set: { revoked: true } });
-        let denied = false;
-        try { await recipientRename("Must not change"); }
-        catch (error) { denied = error.error === 403 || error.status === 410; }
-        require(denied, "Revoked recipient renamed a grain");
-        require((await globalDb.collections.grains.findOneAsync(grainId)).title === "Later owner rename", "Revoked rename altered owner title");
-        return true;
-      } finally {
-        for (const token of tokens) await rustShellBridge.handle("logout", { token });
-        if (share) await globalDb.removeApiTokens({ _id: share.id });
-        await renameGrainForUser(this.userId, grainId, source.title);
-        await Meteor.users.removeAsync(recipient);
-        Meteor.settings.public.rustShellOrigin = previousOrigin;
-      }
-    },
-
     async testRustInstall(grainId) {
       const source = await globalDb.collections.grains.findOneAsync({_id:grainId,userId:this.userId});
       if (!source || !this.userId) throw new Meteor.Error(403,"Owned test grain required");
       const pkg = await globalDb.collections.packages.findOneAsync(source.packageId);
-      const version = pkg.manifest.appVersion;
-      const foreign = "rust-install-foreign-" + Random.id();
-      const newer = "rust-install-newer-" + Random.id();
-      const oldPackage = "f".repeat(32);
-      let token, uploadToken;
+      let token;
+      const previousOrigin = Meteor.settings.public.rustShellOrigin;
       const notificationIds = Array.from({length:7}, () => "rust-notification-" + Random.id());
       const require = (ok,message) => { if (!ok) throw new Error(message); };
       try {
+        Meteor.settings.public.rustShellOrigin = new URL(process.env.ROOT_URL).origin;
         const state = Crypto.randomBytes(32).toString("hex");
         const code = await rustShellBridge.issue(this.userId, Accounts._getLoginToken(this.connection.id), state);
         ({token} = await rustShellBridge.handle("exchange",{code,state}));
@@ -2345,43 +2290,22 @@ if(isTesting) {
         require((await globalDb.collections.notifications.findOneAsync(notificationIds[5])).isUnread === true,'Other notification marked read');
         await rustShellBridge.handle('read',{token,key:notificationIds[3]});
         require((await globalDb.collections.notifications.findOneAsync(notificationIds[3])).isUnread === true,'Another account notification marked read');
-        const initial = await call("status");
-        require(initial.status === "ready" && initial.installed && initial.iconSrc,"Missing installation projection");
-        const catalog = await call("catalog",{});
-        require(/^https?:/.test(catalog.marketUrl),"Missing market URL");
-        for (const [operation,data] of [["confirm",{packageId:"0".repeat(32)}],["download",{packageId:pkg._id,url:"file:///etc/passwd"}],["upgrade",{packageId:"0".repeat(32)}]]) {
-          let denied = false; try { await call(operation,data); } catch (_) { denied = true; }
-          require(denied,"Invalid installation request accepted");
-        }
-        const upload = await call("upload",{});
-        uploadToken = new URL(upload.uploadUrl).pathname.split("/").pop();
-        require(await globalDb.collections.spkTokens.findOneAsync(uploadToken),"Upload credential was not issued by canonical installer");
-        await call("download",{packageId:pkg._id,url:""});
-        await call("confirm");
-        require(await globalDb.collections.userActions.findOneAsync({userId:this.userId,packageId:pkg._id}),"Confirmation did not install actions");
-        require(!await globalDb.collections.userActions.findOneAsync({userId:"must-not-own",packageId:pkg._id}),"Confirmation crossed account boundary");
-        await globalDb.collections.grains.insertAsync({...source,_id:foreign,userId:"another-account",packageId:oldPackage});
-        await globalDb.collections.grains.insertAsync({...source,_id:newer,appVersion:version+1,packageId:oldPackage});
-        await globalDb.collections.grains.updateAsync(grainId,{$set:{packageId:oldPackage,appVersion:version}});
-        require((await call("status")).olderGrains >= 1,"Older grains not projected");
-        await call("upgrade");
-        require((await globalDb.collections.grains.findOneAsync(grainId)).packageId === pkg._id,"Owned grain not upgraded");
-        require((await globalDb.collections.grains.findOneAsync(foreign)).packageId === oldPackage,"Another account's grain was upgraded");
-        require((await globalDb.collections.grains.findOneAsync(newer)).packageId === oldPackage,"Newer grain was downgraded");
-        await globalDb.collections.userActions.updateAsync({userId:this.userId,packageId:pkg._id},{$set:{appVersion:version+1}},{multi:true});
-        let denied = false; try { await call("confirm"); } catch (_) { denied = true; }
-        require(denied,"Newer installed app was downgraded");
-        await rustShellBridge.handle("logout",{token});
-        denied = false; try { await call("confirm"); } catch (_) { denied = true; }
-        require(denied,"Revoked session installed app");
+        // Native repository tests cover package confirmation and account-scoped upgrades.
+        // The installed Meteor adapter must leave those writes to the Rust shell.
+        let installRetired = false;
+        try { await call("confirm"); } catch (error) { installRetired = error.status === 400; }
+        require(installRetired, "Retired installation bridge endpoint remained available");
+        const scope = Crypto.randomBytes(32).toString("hex");
+        const view = await rustShellBridge.handle("openGrain", {token, scope, grainId});
+        let renameRetired = false;
+        try { await rustShellBridge.handle("renameGrain", {token, scope, lease:view.lease, title:"Retired rename"}); }
+        catch (error) { renameRetired = error.status === 410; }
+        require(renameRetired, "Retired rename bridge endpoint remained available");
         return true;
       } finally {
         await globalDb.collections.notifications.removeAsync({_id:{$in:notificationIds}});
         if (token) await rustShellBridge.handle("logout",{token});
-        if (uploadToken) await globalDb.collections.spkTokens.removeAsync(uploadToken);
-        await globalDb.collections.grains.removeAsync({_id:{$in:[foreign,newer]}});
-        await globalDb.collections.grains.updateAsync(grainId,{$set:{packageId:source.packageId,appVersion:source.appVersion}});
-        await globalDb.collections.userActions.updateAsync({userId:this.userId,packageId:pkg._id},{$set:{appVersion:version}},{multi:true});
+        Meteor.settings.public.rustShellOrigin = previousOrigin;
       }
     },
 
@@ -2658,11 +2582,22 @@ if(isTesting) {
           catch (error) { denied = error.error === 403; }
           if (!denied) throw new Error("Foreign Powerbox context was accepted");
         }
-        await globalDb.collections.sessions.updateAsync(session._id, { $set: { rustShellLeaseExpires: 0 } });
-        let expired = false;
-        try { await rustGrainPowerboxContext(globalDb, record.accountId, session._id); }
-        catch (error) { expired = error.error === 403; }
-        if (!expired) throw new Error("Expired Powerbox context was accepted");
+        // An expired lease cannot be renewed. Exercise that boundary on a separate
+        // session so the browser receives a genuinely live one.
+        const probe = await createRustGrainSession(globalDb, record.accountId, grainId, process.env.ROOT_URL);
+        const probeHandle = { ...record, sessionId: probe._id };
+        try {
+          await globalDb.collections.sessions.updateAsync(probe._id, { $set: { rustShellLeaseExpires: 0 } });
+          for (const checkExpired of [
+            () => rustGrainPowerboxContext(globalDb, record.accountId, probe._id),
+            () => keepRustGrainSession(globalDb, probeHandle),
+          ]) {
+            try { await checkExpired(); } catch (error) { if (error.error === 403) continue; throw error; }
+            throw new Error("Expired grain session was accepted");
+          }
+        } finally {
+          await closeRustGrainSession(globalDb, probeHandle);
+        }
         await keepRustGrainSession(globalDb, record);
         const origin = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("ui-" + session.hostId);
         return { url: origin + "/_sandstorm-init?sessionid=" + session._id + "&path=%2F" };

@@ -1,31 +1,15 @@
 // Called after recovery.mjs verifies the disposable installation and disables Node.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {access, chmod, cp, mkdtemp, readFile, rename, writeFile} from 'node:fs/promises';
+import {chmod, cp, mkdtemp, readFile, rename, writeFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {seedTestPackage} from './installed-fixture.mjs';
 import {expect} from '@playwright/test';
 
 export async function verifyDevMountLifecycle(directory, page, origin, mongoValue, isolatedProcess) {
+  const {installed, packageId, appId, manifestBytes} = await seedTestPackage(directory, mongoValue);
   const apps = join(directory, 'var/sandstorm/apps');
   const bundleBin = join(directory, 'latest/bin');
-  const spk = join(bundleBin, 'spk');
-  const source = process.env.SANDSTORM_SOURCE_DIR || fileURLToPath(new URL('../../../', import.meta.url));
-  const fixture = process.env.SANDSTORM_TESTAPP_PATH || join(source, 'build/dev/packages/test-app.spk');
-  const {appId, packageId} = JSON.parse(execFileSync(spk, ['verify', fixture]));
-  const installed = join(apps, packageId);
-  try {
-    await access(join(installed, 'sandstorm-manifest'));
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-    execFileSync(spk, ['unpack', fixture, installed]);
-  }
-  const manifestBytes = await readFile(join(installed, 'sandstorm-manifest'));
-  const manifest = JSON.parse(execFileSync('capnp', ['convert', 'binary:json', '-I'+join(source,'src'),
-    '-I'+join(source,'deps/capnproto/c++/src'), join(source,'src/sandstorm/package.capnp'), 'Manifest'],
-    {input:manifestBytes}));
-  await mongoValue(directory, `db.packages.updateOne({_id:${JSON.stringify(packageId)}},
-    {$setOnInsert:${JSON.stringify({appId,manifest,status:'ready'})}}, {upsert:true}).acknowledged`);
   const config = await readFile(join(directory, 'sandstorm.conf'), 'utf8');
   const port = [...config.matchAll(/^MONGO_PORT=(\d+)$/gm)].at(-1)[1];
   const command = (op, mount, app) => {

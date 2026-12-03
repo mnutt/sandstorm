@@ -811,7 +811,7 @@ Sharing capability. Public `SharedSession` capabilities still expose only `close
 Validation includes capability release, close/reopen, late creation cancellation,
 source-login revocation, logout with an active iframe, lease renewal/expiry,
 iframe continuity during notification updates, forged messages, and Rust crash/
-restart against an independent test grain host. `tests/tests/rust-grain-session.js`
+restart against an independent test grain host. `rust-shell/frontend/tests/installed-grain.mjs`
 opens the real Sandstorm test app through owned and shared UI sessions, verifies
 keepalive and cleanup, revokes sharing while the iframe is active, checks that
 subsequent gateway requests fail, and reopens as the owner. That test exercises
@@ -1213,9 +1213,7 @@ feature parity are not part of this audit.
 Final verification for this audit: `make -C rust-shell test` passed 17 Rust tests
 and 72 frontend/browser tests, along with formatting, Clippy, Svelte and TypeScript
 checks. `make fast` produced the update bundle. `make -C rust-shell test-package`
-passed 100 assertions; `TESTCASE=tests/rust-auth.js tests/run-local.sh
-build/dev/packages/sandstorm-0-fast.tar.xz build/dev/packages/test-app.spk` passed
-18 account/profile/list assertions. Both packaged suites use isolated servers.
+passed 100 assertions, and the packaged authentication suite passed 18 account/profile/list assertions.
 
 ## Grain management
 
@@ -1405,10 +1403,10 @@ to restore the saved workspace. Storage being unavailable does not prevent use.
 ## Installed restart and update recovery
 
 After `make fast`, run `make -C rust-shell test-recovery`. This dedicated gate
-uses `tests/run-local.sh` to install the bundle in `tests/tmp-sandstorm`, creates
+uses `tests/run-local.sh` to install the bundle in a fresh `tests/tmp-sandstorm.XXXXXXXX` directory, creates
 a test account and grain, and enables the packaged HTTPS gateway and Rust shell
 with a short-lived test certificate. It refuses any other installation directory
-and is disabled in the ordinary Nightwatch suite.
+and runs separately from the ordinary packaged Playwright tests.
 
 A browser stays open through both `sandstorm restart` and `sandstorm update`.
 The gate checks that the HttpOnly login cookie survives, old grain iframes close,
@@ -1500,8 +1498,12 @@ From the repository root:
 | `make -C rust-shell test` | Day-to-day checks. Builds the shell and RPC fixture, checks formatting and types, runs Clippy, and runs the default Rust and frontend tests. |
 
 The full command also works under its original name, `make -C rust-shell test-all`.
-Installed tests recreate `tests/tmp-sandstorm` and use fixed ports, so run one full
-suite at a time. To rerun a single installed recovery case after building the
+Run the installed compatibility tests with `make -C rust-shell test-package`.
+Playwright shares one disposable server across auth, Mongo observation, and real
+grain workflows, with a fresh browser context for each. To select one workflow,
+set `PACKAGE_TEST=auth`, `observation`, or `grain`. Each recovery scenario
+gets a separate installation. Installed tests bind fixed ports, so run one suite
+at a time. To rerun a single installed recovery case after building the
 package, use e.g. `make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
 List the available cases with `node rust-shell/frontend/tests/recovery-cases.cjs`.
 The repository-wide native CTest suite is separate.
@@ -1522,10 +1524,9 @@ Rust tests cover framing boundaries, segmented frames and size limits.
 Authentication tests use the production bridge core and HTTP handler with an
 in-memory database adapter: one-use grants, account isolation, shared writes,
 account switching across tabs, logout, expiration, and source-token revocation.
-`tests/tests/rust-auth.js` exercises native development-account sign-in, GitHub/Google/OIDC
-callback completion and credential linking, account settings, and atomic email-code
-consumption against real Meteor methods and Mongo. Its OAuth credentials are synthetic; it does not exercise live provider consent or send
-email. These checks also run in the packaged grain-session suite, alongside nested
+The installed Playwright auth case exercises OAuth, credential linking, profiles,
+grain queries and email-code handling against real Meteor methods and Mongo.
+Its OAuth credentials are synthetic. The installed grain case exercises nested
 Powerbox provider-session isolation. The browser suite mocks all four provider popups and
 checks native pagination and account controls.
 
@@ -1538,7 +1539,7 @@ Meteor test-app packaging step; the notification regression was run directly via
 deployed HTTPS handoff and shared notification behavior on yertle.sandhost.org.
 Observation tests cover idle reads, burst coalescing, snapshot/read races, gaps
 between requests, revocation, operation beyond former quotas, heartbeat deadlines, and cleanup.
-`tests/tests/rust-shell.js` exercises the actual Meteor/Mongo adapter in an
+The installed Playwright observation case exercises the actual Meteor/Mongo adapter in an
 isolated server, including legacy inserts, owned/shared grain renames, sender renames, read/dismiss,
 recipient isolation, token revocation, and source-login revocation. Browser tests
 also check that sender names render as text rather than HTML. Grain-menu checks

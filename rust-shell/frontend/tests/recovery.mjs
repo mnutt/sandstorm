@@ -1,4 +1,5 @@
-// Installed-server recovery gate. Called only by tests/tests/rust-recovery.js.
+// Installed-server recovery gate. Each scenario owns its installation.
+import {assertTestInstallation} from './installed-fixture.mjs';
 import assert from 'node:assert/strict';
 import recoveryCases from './recovery-cases.cjs';
 import {execFile, spawn} from 'node:child_process';
@@ -28,8 +29,7 @@ const origin = 'https://local.sandstorm.io:9444';
 
 async function isolated(directory) {
   assert.equal(process.env.RUN_RUST_RECOVERY, '1');
-  assert.equal(await realpath(directory), fileURLToPath(new URL('../../../tests/tmp-sandstorm',import.meta.url)));
-  assert.match(await readFile(join(directory,'sandstorm.conf'),'utf8'), /^IS_TESTING=true$/m);
+  await assertTestInstallation(directory);
 }
 export async function prepareRecovery(directory) {
   await isolated(directory);
@@ -242,7 +242,7 @@ async function nativeBackups(directory, page, context, grainId) {
   console.log('Verified Meteor stopped: native backup and restore, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
 }
 
-async function mongoValue(directory,expression) {
+export async function mongoValue(directory,expression) {
   const output=await mongo(directory,`print('__NATIVE_RESULT__'+JSON.stringify(${expression}))`);
   const marker=output.lastIndexOf('__NATIVE_RESULT__');
   assert.ok(marker>=0,'Isolated Mongo returned a result');
@@ -4211,7 +4211,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await isolatedProcess(directory,'meteor',undefined,0);
       const publicId = 'recoverymailbox';
       await mongo(directory,`db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$set:{publicId:${JSON.stringify(publicId)}}})`);
-      const nodemailer = createRequire(new URL('../../../tests/package.json',import.meta.url))('nodemailer');
+      const nodemailer = createRequire(new URL('../../../shell/package.json',import.meta.url))('nodemailer');
       const incoming = nodemailer.createTransport({host:'127.0.0.1',port:Number(process.env.SMTP_LISTEN_PORT),
         requireTLS:true,tls:{ca:keys.certChain,servername:'local.sandstorm.io'}});
       const message = {from:'sender@example.test',to:publicId+'@local.sandstorm.io',subject:'Incoming mail',
