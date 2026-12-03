@@ -21,22 +21,25 @@ pub async fn upload(
     body: Body,
 ) -> Response {
     if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(state.origin.as_str()) {
-        return StatusCode::FORBIDDEN.into_response();
+        return auth::upload_error((StatusCode::FORBIDDEN, "Invalid upload origin.".into()));
     }
     let Some(session) = auth::session(&state.auth, &headers) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return auth::upload_error((
+            StatusCode::UNAUTHORIZED,
+            "Sign in to upload a picture.".into(),
+        ));
     };
     let Some(repo) = &session.repository else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return auth::upload_error(crate::backend::unavailable().into());
     };
     match repo.session(&session.token).await {
         Ok(info) if info.account.key == upload.account => {}
-        Ok(_) => return StatusCode::FORBIDDEN.into_response(),
-        Err(error) => return auth::error(error.into()),
+        Ok(_) => return auth::upload_error((StatusCode::FORBIDDEN, "Account changed.".into())),
+        Err(error) => return auth::upload_error(error.into()),
     }
     let content = match read_picture(body).await {
         Ok(content) => content,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        Err(message) => return auth::upload_error((StatusCode::BAD_REQUEST, message.into())),
     };
     match repo.update_picture(&session.token, content).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
