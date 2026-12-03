@@ -1511,7 +1511,7 @@ async function verifyClaimedNotificationHandle(directory, context, appOrigin, gr
       db.apiTokens.insertMany(${JSON.stringify([
         {_id:sourceId, frontendRef:{notificationHandle:notice}, owner:{grain:{grainId}}},
         {_id:requestId, parentToken:sourceId, owner:{clientPowerboxRequest:{grainId,sessionId}}},
-      ])});`);
+      ])}.map(row => ({...row, created:new Date()})));`);
     assert.ok((await context.request.post(init.origin + '/claim-handle', {data:request, timeout:15000})).ok());
     await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(requestId)}})`);
     const close = claimant.getByRole('button', {name:'Close ' + await iframe.getAttribute('title'), exact:true});
@@ -1556,7 +1556,7 @@ async function verifyDirectNotificationHandles(directory, context, appOrigin, gr
         {_id:dependency, owner:{grain:{grainId}}, frontendRef:{identity:recipient}},
         {_id:requestId, frontendRef:{notificationHandle:notice}, owner:{clientPowerboxRequest:{sessionId,grainId}},
           requirements:[{tokenValid:dependency}]},
-      ])});`);
+      ])}.map(row => ({...row, created:new Date()})));`);
     assert.ok((await post('/claim-handle', request)).ok());
     let saved;
     if (action === 'save') {
@@ -1828,11 +1828,13 @@ async function verifyIssuedDiscovery(directory, legacy, page, grainId) {
 }
 
 async function verifyDiscoveryRestart(directory, context) {
-  const url = mainOrigin.replace('local.sandstorm.io', 'api-restart-check.local.sandstorm.io') + '/';
+  const token = 'restart-check';
+  const hostId = createHash('sha256').update('x' + token).digest('hex').slice(0,32);
+  const url = mainOrigin.replace('local.sandstorm.io', 'api-' + hostId + '.local.sandstorm.io') + '/';
   const request = method => context.request.fetch(url, {method, timeout:5000});
   process.kill(await isolatedProcess(directory, 'rust'), 'SIGKILL');
   const [keepalive, ...discovery] = await Promise.all([context.request.post(url, {headers:{
-    Authorization:'Bearer restart-check', 'X-Sandstorm-Token-Keepalive':'300000',
+    Authorization:'Bearer ' + token, 'X-Sandstorm-Token-Keepalive':'300000',
   }}), request('GET'), request('OPTIONS')]);
   assert.equal(keepalive.status(), 503);
   assert.equal(keepalive.headers()['access-control-allow-origin'], '*');
@@ -2256,6 +2258,10 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     const group = `{userId:${owner},grainId:${grain},eventType:0,path:"messages/1",threadPath:"messages"}`;
     await mongo(directory, `db.grains.updateOne({_id:${grain}},{$set:{ownerSeenAllActivity:true}});
       db.activitySubscriptions.insertOne({grainId:${grain},accountId:"former-subscriber",threadPath:"messages"});`);
+    // A visible grain acknowledges activity. Keep its session open in the
+    // background while checking the unread marker, then return to the grain.
+    await page.getByRole('link', {name:'Grains', exact:true}).click();
+    await expect(iframe).toBeHidden();
     const posts = await Promise.all([activity('background-event'),activity('background-event')]);
     for (const post of posts) assert.ok(post.ok(), await post.text());
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments(${group})`),1);
@@ -2267,7 +2273,10 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
     assert.equal(await mongoValue(directory, `db.desktopNotifications.countDocuments({notificationId:${JSON.stringify(notice._id)},"appActivity.body.defaultText":"Message body"})`),2);
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({grainId:${grain},userId:"former-subscriber"})`),0);
     assert.equal(await mongoValue(directory, `db.grains.countDocuments({_id:${grain},ownerSeenAllActivity:{$exists:true}})`),0);
-    await mongo(directory, `db.grains.updateOne({_id:${grain}},{$set:{ownerSeenAllActivity:true}})`);
+    await page.locator('.grain-name').filter({hasText:title}).click();
+    await expect(iframe).toBeVisible();
+    await expect.poll(() => mongoValue(directory,
+      `db.grains.countDocuments({_id:${grain},ownerSeenAllActivity:true})`)).toBe(1);
     const mention = await activity('background-mention');
     assert.ok(mention.ok(),await mention.text());
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({grainId:${grain},userId:${owner},eventType:1,count:1})`),1);
@@ -2358,7 +2367,7 @@ async function coldOwnerOpen(directory, page, grainId, testReferral) {
       assert.match(revealedId, /^rs-/);
       const revealedOrigin = new URL(await revealed.getAttribute('src')).origin;
       await expect(preview.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible();
-      assert.equal(await mongoValue(directory,`db.apiTokens.findOne(${JSON.stringify(firstUse)}).expiresIfUnused === null`),true);
+      assert.equal(await mongoValue(directory,`db.apiTokens.findOne(${JSON.stringify(firstUse)}).expiresIfUnused == null`),true);
       assert.match(await (await preview.request.get(revealedOrigin + '/visitor')).text(), /^Alice.*\/id\/cap$/);
       assert.equal(await (await preview.request.get(revealedOrigin + '/editing-permission')).text(),'viewer');
       const reshareKey = randomBytes(32).toString('base64url');
