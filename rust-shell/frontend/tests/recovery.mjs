@@ -589,7 +589,7 @@ async function nativeLoginOptions(directory,context) {
     const response=await anonymous.request.get(origin+'/auth/options');
     assert.equal(response.status(),200);
     assert.equal(response.headers()['cache-control'],'no-store');
-    assert.deepEqual(await response.json(),{email:false,dev:true,ldap:false,github:false,google:false,oidc:false,saml:false});
+    assert.deepEqual(await response.json(),{hasMainShell:true,email:false,dev:true,ldap:false,github:false,google:false,oidc:false,saml:false});
     const flow=(await anonymous.cookies()).find(cookie=>cookie.name==='__Host-sandstorm-rust-flow');
     assert.ok(flow && flow.secure && flow.httpOnly && flow.sameSite==='Lax');
     assert.match(flow.value,/^[a-f0-9]{64}$/);
@@ -603,7 +603,7 @@ async function nativeLoginOptions(directory,context) {
     }
     await mongo(directory,`db.settings.insertMany(${JSON.stringify(ids)}.map(id=>({_id:id,value:id!=='devAccounts',private:'not-public'})));`);
     const changed=await anonymous.request.get(origin+'/auth/options');
-    assert.deepEqual(await changed.json(),{email:true,dev:false,ldap:true,github:true,google:true,oidc:true,saml:true});
+    assert.deepEqual(await changed.json(),{hasMainShell:true,email:true,dev:false,ldap:true,github:true,google:true,oidc:true,saml:true});
     assert.equal((await anonymous.cookies()).find(cookie=>cookie.name===flow.name).value,flow.value);
     console.log('Verified Meteor stopped: anonymous native login options, bundled dev-account fallback, live overrides and private flow cookie');
   } finally {
