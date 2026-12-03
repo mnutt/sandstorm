@@ -374,11 +374,12 @@
   }
 
   iframe {
+    color-scheme: light dark;
     width: 100%;
     flex: 1;
     min-height: 0;
     border: 0;
     border-radius: 0;
-    background: var(--ss-surface);
+    background: Canvas;
   }
 </style>
