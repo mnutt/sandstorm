@@ -1,9 +1,11 @@
 <script lang="ts">
-  let { name, toolbar = false }: { toolbar?: boolean; name: 'terminal' | 'download' | 'restart' | 'trash' | 'apps' | 'grains' | 'external' | 'sidebar' | 'pencil' | 'close' | 'share' | 'users' | 'bell' } = $props();
+  let { name, toolbar = false }: { toolbar?: boolean; name: 'terminal' | 'download' | 'restart' | 'trash' | 'apps' | 'folder' | 'grains' | 'external' | 'sidebar' | 'pencil' | 'close' | 'share' | 'users' | 'bell' } = $props();
 </script>
 <svg aria-hidden="true" width={toolbar ? 18 : 20} height={toolbar ? 18 : 20} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={toolbar ? 1.8 : 1.6} stroke-linecap={toolbar ? 'round' : 'square'} stroke-linejoin={toolbar ? 'round' : 'miter'}>
   {#if name === 'apps'}
     <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+  {:else if name === 'folder'}
+    <path d="M3 5h6l2 3h10v12H3z" />
   {:else if name === 'grains'}
     <path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8M8 16h6" />
   {:else if name === 'download'}

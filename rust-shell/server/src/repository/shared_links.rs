@@ -27,6 +27,7 @@ struct SharedLink {
     owner: String,
     grain_id: String,
     title: String,
+    app_id: String,
     package_id: String,
     owner_identity: Option<String>,
     private: bool,
@@ -515,7 +516,7 @@ impl Repository {
             .collection::<Document>("grains")
             .find_one(doc! {"_id":&grain_id,"trashed":{"$exists":false}})
             .projection(
-                doc! {"userId":1,"title":1,"packageId":1,"suspended":1,"identityId":1,"private":1},
+                doc! {"userId":1,"title":1,"appId":1,"packageId":1,"suspended":1,"identityId":1,"private":1},
             )
             .session(&mut *snapshot)
             .await
@@ -752,6 +753,7 @@ impl Repository {
             private: truth(grain.get("private")),
             grain_id,
             title,
+            app_id: grain.get_str("appId").unwrap_or_default().into(),
             package_id: grain.get_str("packageId").unwrap_or_default().into(),
             guests_allowed,
         }))
@@ -964,14 +966,9 @@ impl Repository {
             self.main_url.scheme(),
             self.wildcard.replace('*', &format!("ui-{}", &host[..32]))
         );
-        let package = self
-            .db
-            .collection::<Document>("packages")
-            .find_one(doc! {"_id":&link.package_id})
-            .projection(doc! {"manifest.metadata.icons":1,"appId":1})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("shared_links.icon"))?;
+        let icon_src = self
+            .grain_session_icon(tx, &link.app_id, &link.package_id)
+            .await?;
         let expires = visitor.map_or(now + 45000, |(account, _)| account.expires.min(now + 45000));
         let mut row = doc! {
             "_id":&id,"grainId":&link.grain_id,"hashedToken":hash,"sharersTitle":&link.title,
@@ -1037,7 +1034,7 @@ impl Repository {
             grain_id: link.grain_id,
             title: title.clone(),
             owner_title: title,
-            icon_src: self.package_icon(package.as_ref(), false),
+            icon_src,
             owned: false,
             backup_warning: String::new(),
         }))

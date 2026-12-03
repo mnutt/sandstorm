@@ -170,7 +170,7 @@
   <aside id="shell-sidebar" aria-label="Shell navigation">
     <nav aria-label="Shell pages">
       <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => navigation.link(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
-      <a href="/grains" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => navigation.link(event, '/grains')}><ShellIcon name="grains" /><span>Grains</span></a>
+      <a href="/grains" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => navigation.link(event, '/grains')}><ShellIcon name="folder" /><span>Grains</span></a>
       <ul class="open-grains" aria-label="Open grains">
         {#each model.openGrains as grain (grain.url)}
           <li class:current={model.activeGrain?.grainId === grain.grainId}><a href={grainRoute(grain.grainId, grain.path)} aria-label={`Switch to ${grain.title}${menuById.get(grain.grainId)?.unread ? ", unread activity" : ""}`} title={grain.title}
@@ -183,7 +183,7 @@
           {@const title = menuById.get(tab.grainId)?.title || tab.grainId}
           <li><a href={grainRoute(tab.grainId, tab.path)} aria-label={`Reopen ${title}`}
             onclick={event => navigation.link(event, grainRoute(tab.grainId, tab.path))}>
-            <GrainIcon src="" /><span>{title}</span>
+            <GrainIcon src={menuById.get(tab.grainId)?.iconSrc || ''} /><span>{title}</span>
           </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${title}`} onclick={() => closeTab(tab.grainId)}><ShellIcon name="close" /></Button></div></li>
         {/each}
         {#each sharedTabs as tab (tab.webkey)}

@@ -87,7 +87,35 @@ async fn owned_grain_list_payload_is_independent_of_package_description() {
         read_page().await.0[0].icon_src,
         repo.icon("app", None, false)
     );
+    let mounts = repo.db.collection::<Document>("devpackages");
+    mounts
+        .insert_one(doc! {"_id":"mount","appId":"app","manifest":{
+            "metadata":{"icons":{"appGrid":{"assetId":"mounted-icon"}}}
+        }})
+        .await
+        .unwrap();
+    let displayed = async || {
+        let rows = repo.grains("owner", 0, None).await.unwrap().0;
+        let grain = doc! {"_id":"g000","appId":"app","userId":"owner","packageId":"p"};
+        let mut session = repo.db.client().start_session().await.unwrap();
+        let (_, _, icon) = repo
+            .account_grain_display(&mut session, "owner", &grain)
+            .await
+            .unwrap();
+        assert!(rows.iter().all(|r| r.icon_src == icon));
+        icon
+    };
+    assert_eq!(displayed().await, "/image-assets/mounted-icon");
     packages.delete_one(doc! {"_id":"p"}).await.unwrap();
+    mounts
+        .update_one(
+            doc! {"_id":"mount"},
+            doc! {"$unset":{"manifest.metadata.icons":1}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(displayed().await, repo.icon("app", None, false));
+    mounts.delete_many(doc! {}).await.unwrap();
     let (rows, _) = repo.grains("owner", 0, None).await.unwrap();
     assert_eq!(rows.len(), 100);
     assert!(rows

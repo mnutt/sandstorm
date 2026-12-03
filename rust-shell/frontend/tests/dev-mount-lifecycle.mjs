@@ -83,6 +83,9 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
     await expect(other.locator('.app-detail-heading')).toHaveCSS('background-image', /devmode\.png/);
     const unrelated = await create(other,'First dev grain');
     await heading(other,'Dev Only');
+    const tabIcon = other.getByRole('link',{name:'Switch to First dev grain'}).locator('img');
+    await expect(tabIcon).toBeVisible();
+    await expect.poll(() => tabIcon.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
     const pid = await isolatedProcess(directory,'grain',unrelated);
     async function relaunch(expected) {
       await expect.poll(() => mongoValue(directory,

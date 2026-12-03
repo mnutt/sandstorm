@@ -42,13 +42,12 @@ impl Repository {
         let mut pipeline = vec![
             doc! {"$match":{"userId":account,"trashed":{"$exists":trash},"suspended":{"$exists":false}}},
             doc! {"$project":{"title":1,"packageId":1,"appId":1,"seen":"$ownerSeenAllActivity","lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
-            doc! {"$lookup":{
-                "from":"packages", "localField":"packageId", "foreignField":"_id", "as":"package",
-                "pipeline":[{"$project":{
-                    "_id":0, "appId":1, "manifest.appTitle.defaultText":1,
-                    "manifest.metadata.icons.grain":1, "manifest.metadata.icons.appGrid":1
-                }}]
-            }},
+            doc! {"$lookup":{"from":"devpackages","localField":"appId","foreignField":"appId",
+            "pipeline":[{"$sort":{"_id":1}},{"$limit":1},{"$project":grain_package_projection()}],"as":"dev"}},
+            doc! {"$lookup":{"from":"packages","localField":"packageId","foreignField":"_id",
+            "pipeline":[{"$project":grain_package_projection()}],"as":"package"}},
+            doc! {"$set":{"package":{"$cond":[{"$gt":[{"$size":"$dev"},0]},"$dev","$package"]}}},
+            doc! {"$unset":"dev"},
             doc! {"$set":{"appTitle":{"$arrayElemAt":["$package.manifest.appTitle.defaultText",0]}}},
             doc! {"$unionWith":{"coll":"apiTokens","pipeline":shared}},
         ];
