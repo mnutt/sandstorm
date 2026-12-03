@@ -1,4 +1,4 @@
-.PHONY: build check test test-built test-all test-package test-recovery run dev cpp-fixture
+.PHONY: build check test test-built test-all test-all-built test-package test-recovery run dev cpp-fixture
 
 cpp-fixture: target/cpp-fixture
 
@@ -30,9 +30,14 @@ test-built: check cpp-fixture
 # The installed suites bind fixed ports and must run one at a time.
 test-all:
 	$(MAKE) -j1 -C .. fast test-app.spk CMAKE_PRESET=dev BUILD=0
+	$(MAKE) test-all-built
+
+# CI builds the same artifacts with its own compiler settings.
+test-all-built:
 	# Packaging already installed the frontend dependencies and built dist.
 	cargo build --locked
-	$(MAKE) -j1 test-built test-standalone-bootstrap RUST_TEST_ARGS="-- --include-ignored --test-threads=1"
+	$(MAKE) -j1 test-built RUST_TEST_ARGS="-- --include-ignored --test-threads=1"
+	bash server/tests/standalone-bootstrap.sh
 	$(MAKE) test-package
 	$(MAKE) test-recovery RUST_RECOVERY_CASE=
 	set -e; cases=$$(node frontend/tests/recovery-cases.cjs); for scenario in $$cases; do $(MAKE) test-recovery RUST_RECOVERY_CASE=$$scenario; done
