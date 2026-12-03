@@ -60,7 +60,14 @@ async function openTestGrain(page, title = "Installed test grain") {
 
 async function checkMethods(page, names) {
   for (const name of names) {
-    assert.equal(await page.evaluate(name => Meteor.callAsync(name), name), true, name);
+    const result = await page.evaluate(async name => {
+      try {
+        return await Meteor.callAsync(name);
+      } catch (error) {
+        throw new Error(name + ': ' + (error.reason || error.message || error));
+      }
+    }, name);
+    assert.equal(result, true, name);
   }
 }
 
