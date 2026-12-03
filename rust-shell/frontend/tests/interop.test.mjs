@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from '@playwright/test';
-import { start, stop, serveProbe } from './harness.mjs';
+import { shellBinary, start, stop, serveProbe } from './harness.mjs';
 
 test('browser ↔ Rust ↔ C++ forwarding, streams, release and backend restart', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'rust-shell-interop-'));
@@ -12,7 +12,7 @@ test('browser ↔ Rust ↔ C++ forwarding, streams, release and backend restart'
   let fixture, server, browser;
   try {
     fixture = (await start('cpp-fixture', [socket], {}, /C\+\+ fixture ready/)).child;
-    const running = await start('debug/sandstorm-rust-shell', [], {
+    const running = await start(shellBinary, [], {
       RUST_SHELL_ADDR: '127.0.0.1:0', RUST_SHELL_FIXTURE_SOCKET: socket,
     }, /Rust shell: (http:\/\/\S+)/);
     server = running.child;

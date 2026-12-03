@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium, expect } from '@playwright/test';
-import { start, stop } from './harness.mjs';
+import { shellBinary, start, stop } from './harness.mjs';
 
 test('sidebar preference survives reloads; navigation stays pinned while content scrolls', { timeout: 60000 }, async () => {
   let browser, server;
   try {
-    const running = await start('debug/sandstorm-rust-shell', [], {
+    const running = await start(shellBinary, [], {
       RUST_SHELL_ADDR: '127.0.0.1:0', RUST_SHELL_FIXTURE_SOCKET: '',
     }, /Rust shell: (http:\/\/\S+)/);
     server = running.child;

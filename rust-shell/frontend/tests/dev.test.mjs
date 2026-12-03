@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium, expect } from '@playwright/test';
 import { httpsProxy } from './https-harness.mjs';
-import { start, stop, availablePort } from './harness.mjs';
+import { shellBinary, start, stop, availablePort } from './harness.mjs';
 
 test('HTTPS dev proxy preserves RPC, strips credentials, and hot-reloads Svelte without losing state', {timeout:60000}, async () => {
   const directory = await mkdtemp(join(tmpdir(),'rust-shell-dev-'));
@@ -30,7 +30,7 @@ test('HTTPS dev proxy preserves RPC, strips credentials, and hot-reloads Svelte 
     await vite.listen();
     const port=vite.httpServer.address().port;
     proxy=await httpsProxy(directory,join(directory,'rust.sock'));
-    rust=(await start('debug/sandstorm-rust-shell',[],{
+    rust=(await start(shellBinary,[],{
       RUST_SHELL_SOCKET:join(directory,'rust.sock'),RUST_SHELL_ORIGIN:proxy.origin,
       RUST_SHELL_BRIDGE_SOCKET:'',RUST_SHELL_DEV_PORT:String(port),
     },/Rust shell: (https:\/\/\S+)/)).child;

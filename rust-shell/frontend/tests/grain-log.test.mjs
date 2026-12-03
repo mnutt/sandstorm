@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {chromium, expect} from '@playwright/test';
-import {start, stop} from './harness.mjs';
+import {shellBinary, start, stop} from './harness.mjs';
 
 test('grain debug log streams safe text, follows the tail and cancels obsolete requests', {timeout:60000}, async t => {
-  const fixture = await start('debug/sandstorm-rust-shell', [], {
+  const fixture = await start(shellBinary, [], {
     RUST_SHELL_ADDR:'127.0.0.1:0', RUST_SHELL_FIXTURE_SOCKET:'',
   }, /Rust shell: (http:\/\/\S+)/);
   t.after(() => stop(fixture.child));

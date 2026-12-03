@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium, expect } from '@playwright/test';
-import { start, stop, serveProbe } from './harness.mjs';
+import { shellBinary, start, stop, serveProbe } from './harness.mjs';
 
 test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { timeout: 60000 }, async () => {
   let browser, server;
   try {
-    const running = await start('debug/sandstorm-rust-shell', [], {
+    const running = await start(shellBinary, [], {
       RUST_SHELL_ADDR: '127.0.0.1:0', RUST_SHELL_FIXTURE_SOCKET: '',
     }, /Rust shell: (http:\/\/\S+)/);
     server = running.child;
@@ -88,7 +88,7 @@ test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { 
 test('a long-lived RPC connection reclaims completed calls and capabilities', {timeout:150000}, async () => {
   let browser, server;
   try {
-    const running = await start('debug/sandstorm-rust-shell', [], {
+    const running = await start(shellBinary, [], {
       RUST_SHELL_ADDR:'127.0.0.1:0',RUST_SHELL_FIXTURE_SOCKET:'',
     }, /Rust shell: (http:\/\/\S+)/);
     server = running.child;
@@ -106,7 +106,7 @@ test('a long-lived RPC connection reclaims completed calls and capabilities', {t
 });
 
 test('setup and administration load independently of the grain workspace', async t => {
-  const {child, match} = await start('debug/sandstorm-rust-shell', [], {
+  const {child, match} = await start(shellBinary, [], {
     RUST_SHELL_ADDR:'127.0.0.1:0', RUST_SHELL_FIXTURE_SOCKET:'',
   }, /Rust shell: (http:\/\/\S+)/);
   t.after(() => stop(child));

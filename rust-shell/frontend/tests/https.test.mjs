@@ -10,7 +10,7 @@ import { request } from 'node:http';
 import { createConnection } from 'node:net';
 import { once } from 'node:events';
 import { chromium } from '@playwright/test';
-import { start, stop } from './harness.mjs';
+import { shellBinary, start, stop } from './harness.mjs';
 
 // Exercises the installed transport arrangement (HTTPS -> private Unix HTTP ->
 // Axum, including WSS). The actual Sandstorm TLS manager is checked on deployment.
@@ -51,7 +51,7 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     });
     proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
     const origin = `https://localhost:${proxy.address().port}`;
-    const startShell = async assets => (await start('debug/sandstorm-rust-shell', [], {
+    const startShell = async assets => (await start(shellBinary, [], {
       ...(assets ? {RUST_SHELL_ASSETS:assets} : {}),
       RUST_SHELL_SOCKET: socketPath, RUST_SHELL_ORIGIN: origin,
       RUST_SHELL_MAIN_URL: 'https://main.example.test', RUST_SHELL_FIXTURE_SOCKET: '',

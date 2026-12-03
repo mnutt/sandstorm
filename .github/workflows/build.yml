@@ -1,6 +1,15 @@
 name: build_and_test
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [master]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-and-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -47,9 +56,17 @@ jobs:
           PROFILE
           aa-exec -p sandstorm-ci -- unshare --user --map-root-user true
 
-      - name: Cache Cap'n Proto host tools and C++ libraries
+      - name: Cache compiled Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust-shell
+          key: ubuntu-24.04-${{ runner.arch }}-capnp-1.5.0
+          cache-on-failure: true
+          cache-bin: false
+
+      - name: Restore Cap'n Proto host tools and C++ libraries
         id: capnp-cache
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/capnp-install
           key: capnp-1.5.0-ubuntu-24.04-${{ runner.arch }}
@@ -66,14 +83,22 @@ jobs:
           make -j2
           make install DESTDIR="$RUNNER_TEMP/capnp-install"
 
+      - name: Save Cap'n Proto toolchain
+        if: steps.capnp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/capnp-install
+          key: ${{ steps.capnp-cache.outputs.cache-primary-key }}
+
       - name: Install Cap'n Proto for Rust bindings and the C++ interop fixture
         run: |
           sudo cp -a "$RUNNER_TEMP/capnp-install/usr/local/." /usr/local/
           sudo ldconfig
           capnp --version
 
-      - name: Cache Meteor packaging toolchain
-        uses: actions/cache@v5
+      - name: Restore Meteor packaging toolchain
+        id: meteor-cache
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.meteor/meteor
@@ -90,7 +115,19 @@ jobs:
           echo "$HOME/.meteor" >> "$GITHUB_PATH"
           (cd shell && meteor node --version)
 
-      - uses: actions/cache@v5
+      - name: Save Meteor packaging toolchain
+        if: steps.meteor-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.meteor/meteor
+            ~/.meteor/package-metadata
+            ~/.meteor/packages/meteor-tool
+          key: ${{ steps.meteor-cache.outputs.cache-primary-key }}
+
+      - name: Restore C++ compiler cache
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-rust-shell-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
@@ -102,6 +139,13 @@ jobs:
           cmake --preset ci -B build/dev -DSANDSTORM_BUILD_RUST_SHELL=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/dev --parallel 2
           aa-exec -p sandstorm-ci -- cmake --build build/dev --parallel 2 --target package-fast test-app-spk
+
+      - name: Save C++ compiler cache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Test native runtime
         run: aa-exec -p sandstorm-ci -- ctest --test-dir build/dev -R '^sandstorm/' --no-tests=error --output-on-failure
