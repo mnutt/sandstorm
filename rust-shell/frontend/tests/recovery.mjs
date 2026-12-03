@@ -456,6 +456,18 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
         assert.equal((await post('sendEmail',{email:address})).status(),403,'Login requires flow cookie');
         assert.equal((await anonymous.request.get(origin+'/auth/options')).status(),200);
         assert.equal((await post('sendEmail',{email:address},'https://other.example')).status(),403,'Login requires same origin');
+        if (existing) {
+          smtp.reject = true;
+          const attempts = smtp.messages.length;
+          for (let i = 0; i < 4; ++i) {
+            const failed = await post('sendEmail', {email:address});
+            assert.equal(failed.status(), 424);
+            assert.match(await failed.text(), /SMTP settings/);
+          }
+          assert.equal(smtp.messages.length, attempts + 4, 'Failed deliveries must release pending code slots');
+          assert.equal(await mongoValue(directory, `db.users.findOne({'services.email.email':${JSON.stringify(address)}}).services.email.tokens.length`), 0);
+          smtp.reject = false;
+        }
         const sent=await post('sendEmail',{email:address});assert.equal(sent.status(),200);assert.deepEqual(await sent.json(),{sent:true});
         const link=new URL(textBody(smtp.messages.at(-1).raw).match(/https:\/\/[^\s]+/)[0]);
         assert.equal(link.pathname,'/login');assert.equal(link.search,'');
@@ -1112,7 +1124,9 @@ async function nativeDevLogin(directory, context, grainId) {
     }
     assert.equal((await anonymous.request.get(origin+'/auth/session',{headers:{Cookie:'__Host-sandstorm-rust-session='+aliceCookie}})).status(),401,'Previous Rust session is revoked');
     await anonymous.request.get(origin+'/auth/options');
-    assert.equal((await post({name:'Alice'})).status(),200);
+    const alice = await post({name:'Alice'});
+    assert.equal(alice.status(), 200);
+    assert.deepEqual(await alice.json(), {signedIn:true}, 'Sign-in must keep session credentials private');
     assert.equal((await (await anonymous.request.get(origin+'/auth/session')).json()).account.key,original);
     console.log('Verified Meteor stopped: native dev sign-in, existing Alice grains, all named dev accounts, server-owned privileges, enablement overrides and previous-session revocation');
   } finally {
