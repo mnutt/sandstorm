@@ -1,0 +1,58 @@
+--- http.c++
++++ http.c++
+@@ -2356,18 +2356,15 @@
+       return promise;
+     }
+ 
+-    disconnected = true;
+-
+-    stream->shutdownWrite();
++    shutdownWriteOnce();
+     return kj::READY_NOW;
+   }
+ 
+   void abort() override {
+     queuedPong = nullptr;
+     sendingPong = nullptr;
+-    disconnected = true;
+     stream->abortRead();
+-    stream->shutdownWrite();
++    shutdownWriteOnce();
+   }
+ 
+   kj::Promise<void> whenAborted() override {
+@@ -3069,6 +3066,14 @@
+ 
+   bool hasSentClose = false;
+   bool disconnected = false;
++
++  void shutdownWriteOnce() {
++    if (!disconnected) {
++      disconnected = true;
++      stream->shutdownWrite();
++    }
++  }
++
+   bool currentlySending = false;
+   Header sendHeader;
+   kj::ArrayPtr<const byte> sendParts[2];
+@@ -3232,8 +3237,7 @@
+     // There's no buffered incoming data, so start pumping stream now.
+     return stream->pumpTo(*other.stream).then([this, &other](size_t s) -> kj::Promise<void> {
+       // WebSocket pumps are expected to include end-of-stream.
+-      other.disconnected = true;
+-      other.stream->shutdownWrite();
++      other.shutdownWriteOnce();
+       receivedBytes += s;
+       other.sentBytes += s;
+       return kj::READY_NOW;
+@@ -3241,8 +3245,7 @@
+       // We don't know if it was a read or a write that threw. If it was a read that threw, we need
+       // to send a disconnect on the destination. If it was the destination that threw, it
+       // shouldn't hurt to disconnect() it again, but we'll catch and squelch any exceptions.
+-      other.disconnected = true;
+-      kj::runCatchingExceptions([&other]() { other.stream->shutdownWrite(); });
++      kj::runCatchingExceptions([&other]() { other.shutdownWriteOnce(); });
+       return kj::mv(e);
+     }).exclusiveJoin(kj::mv(cancelPromise));
+   }
