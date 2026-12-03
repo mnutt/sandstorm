@@ -211,7 +211,14 @@ async fn dev_actions_override_installed_and_bind_manifest_revision_through_publi
         )
         .await
         .unwrap();
+    repo.db
+        .collection::<Document>("grains")
+        .insert_many(["app", "ordinary"].map(|id| doc! {"appId":id,"userId":&owner}))
+        .await
+        .unwrap();
     let catalog = repo.app_catalog(&login, 0, "").await.unwrap();
+    assert_eq!(catalog.most_used.len(), 1);
+    assert_eq!(catalog.most_used[0].app_id, "ordinary");
     assert_eq!(catalog.page.actions.len(), 2);
     assert_eq!(catalog.page.actions[0].app_id, "app");
     actions
@@ -221,7 +228,10 @@ async fn dev_actions_override_installed_and_bind_manifest_revision_through_publi
     assert!(catalog.page.actions[0].development);
     assert!(catalog.page.actions[0].key.is_empty());
     mounts.delete_many(doc! {}).await.unwrap();
-    assert!(!repo.apps(&owner, Some(0), "app").await.unwrap().actions[0].development);
+    let restored = repo.app_catalog(&login, 0, "").await.unwrap();
+    assert_eq!(restored.most_used.len(), 1);
+    assert_eq!(restored.most_used[0].app_id, "app");
+    assert!(!restored.most_used[0].development);
     assert_eq!(
         repo.apps(&owner, Some(0), "app").await.unwrap().actions[0].key,
         "action"
