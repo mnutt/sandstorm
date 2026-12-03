@@ -299,7 +299,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             repo.authorized_grain_log(&owner.token, "example").await,
-            Err(Error::Invalid(_))
+            Err(Error::AppNotInstalled)
         ));
         assert_eq!(
             repo.check_grain_log_access(&owner.token, "example")
