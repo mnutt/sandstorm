@@ -180,7 +180,7 @@ impl Repository {
     ) -> Result<crate::read_model::AppCatalog, Error> {
         let account = self.authorize(token).await?.account_id;
         let mut pipeline = app_actions_pipeline(&account, None);
-        pipeline.push(doc! {"$group":{"_id":app_key(),"title":{"$first":"$appTitle.defaultText"}}});
+        pipeline.push(doc! {"$group":{"_id":app_key(),"title":{"$first":"$appTitle.defaultText"},"development":{"$first":"$development"}}});
         let summaries = self.aggregate("userActions", pipeline).await?;
         let ids: Vec<_> = summaries.iter().map(|row| string(row, "_id")).collect();
         let usage = self.app_usage(&account, None).await?;
@@ -190,11 +190,12 @@ impl Repository {
                 .zip(ids)
                 .map(|(row, id)| {
                     let count = usage.get(&id).map_or(0, |u| u.0);
-                    (
+                    crate::read_model::AppSummary {
                         id,
-                        clipped(&string(row, "title"), 160, "Installed app"),
-                        count,
-                    )
+                        title: clipped(&string(row, "title"), 160, "Installed app"),
+                        grain_count: count,
+                        development: row.get_bool("development").unwrap_or(false),
+                    }
                 })
                 .collect(),
             page,
@@ -247,12 +248,19 @@ impl Repository {
             .map(|row| {
                 let app = string(row, "appId");
                 let key = string(row, "_id");
-                let (key, package) = if let Ok(index) = row.get_i64("actionIndex") {
-                    (dev_action_key(row, index), Some(row))
+                let development = row.get_bool("development").unwrap_or(false);
+                let (key, package) = if development {
+                    let key = row
+                        .get_i64("actionIndex")
+                        .ok()
+                        .map(|index| dev_action_key(row, index))
+                        .unwrap_or_default();
+                    (key, Some(row))
                 } else {
                     (key, packages.get(&string(row, "packageId")))
                 };
                 AppAction {
+                    development,
                     app_id: if app.is_empty() {
                         key.clone()
                     } else {
@@ -351,10 +359,16 @@ fn app_actions_pipeline(account: &str, app_ids: Option<&[&str]>) -> Vec<Document
         doc! {"$sort":{"appId":1,"_id":1}},
         doc! {"$group":{"_id":"$appId","mount":{"$first":"$$ROOT"}}},
         doc! {"$replaceWith":"$mount"},
-        doc! {"$unwind":{"path":"$manifest.actions","includeArrayIndex":"actionIndex"}},
-        doc! {"$match":{"manifest.actions.input.none":{"$exists":true}}},
+        // A mount with no launchable action still has a tile. In that case unwind
+        // an empty array to one row with a null index and no creation key.
+        doc! {"$set":{"manifest.actions":{"$cond":[
+        {"$gt":[{"$size":{"$ifNull":["$manifest.actions.input.none",[]]}},0]},
+        "$manifest.actions",[]]}}},
+        doc! {"$unwind":{"path":"$manifest.actions","includeArrayIndex":"actionIndex",
+        "preserveNullAndEmptyArrays":true}},
+        doc! {"$match":{"$or":[{"actionIndex":null},{"manifest.actions.input.none":{"$exists":true}}]}},
         doc! {"$project":{"appId":1,"actionIndex":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
-        "title":"$manifest.actions.title","appTitle":"$manifest.appTitle",
+        "development":{"$literal":true},"title":"$manifest.actions.title","appTitle":"$manifest.appTitle",
         "manifest.metadata":1}},
     ];
     vec![

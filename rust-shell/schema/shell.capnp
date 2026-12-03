@@ -113,6 +113,7 @@ struct AppAction {
   lastUsed @5 :Text;
   shortDescription @6 :Text;
   grainCount @7 :UInt32;
+  development @8 :Bool;
 }
 enum ProfilePronoun { neutral @0; male @1; female @2; robot @3; }
 struct ProfileEdit {

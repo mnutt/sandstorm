@@ -138,6 +138,7 @@ async fn dev_actions_override_installed_and_bind_manifest_revision_through_publi
     let list = repo.apps(&owner, Some(0), "").await.unwrap();
     assert_eq!(list.actions.len(), 1);
     let action = &list.actions[0];
+    assert!(action.development);
     assert_eq!(action.app_title, "Live app");
     assert_eq!(action.title, "Live action");
     assert_eq!(action.short_description, "Mounted");
@@ -166,7 +167,33 @@ async fn dev_actions_override_installed_and_bind_manifest_revision_through_publi
         .reserve_grain_creation(&login, &action.key, "stale")
         .await
         .is_err());
+    mounts
+        .update_one(
+            doc! {"_id":"mount"},
+            doc! {"$set":{
+                "manifest.actions":[{"input":{"capability":{}}}]
+            }},
+        )
+        .await
+        .unwrap();
+    actions
+        .insert_one(
+            doc! {"_id":"ordinary-action","userId":&owner,"appId":"ordinary",
+            "appTitle":{"defaultText":"Alphabetically first"}},
+        )
+        .await
+        .unwrap();
+    let catalog = repo.app_catalog(&login, 0, "").await.unwrap();
+    assert_eq!(catalog.page.actions.len(), 2);
+    assert_eq!(catalog.page.actions[0].app_id, "app");
+    actions
+        .delete_one(doc! {"_id":"ordinary-action"})
+        .await
+        .unwrap();
+    assert!(catalog.page.actions[0].development);
+    assert!(catalog.page.actions[0].key.is_empty());
     mounts.delete_many(doc! {}).await.unwrap();
+    assert!(!repo.apps(&owner, Some(0), "app").await.unwrap().actions[0].development);
     assert_eq!(
         repo.apps(&owner, Some(0), "app").await.unwrap().actions[0].key,
         "action"

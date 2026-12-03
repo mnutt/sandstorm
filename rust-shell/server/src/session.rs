@@ -629,7 +629,12 @@ impl Session {
         let selection = crate::read_model::CatalogSelection::new(
             tiles
                 .iter()
-                .map(|(id, a)| (id.clone(), a.app_title.clone(), a.grain_count))
+                .map(|(id, app)| crate::read_model::AppSummary {
+                    id: id.clone(),
+                    title: app.app_title.clone(),
+                    grain_count: app.grain_count,
+                    development: app.development,
+                })
                 .collect(),
             page,
             search,
