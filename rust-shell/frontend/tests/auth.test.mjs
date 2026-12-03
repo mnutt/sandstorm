@@ -34,6 +34,10 @@ const notices = 'Notification page clamp and delayed fallback navigation';
 test(notices, {timeout:60000}, () => runWorkflow(notices));
 test(viteSmoke, { timeout: 60000 }, () => runWorkflow(viteSmoke));
 
+async function prefersDark(iframe) {
+  return iframe.contentFrame().locator('body').evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+}
+
 async function runWorkflow(name) {
   const started = performance.now();
   function progress(message) {
@@ -422,9 +426,13 @@ async function runWorkflow(name) {
       RUST_SHELL_MAIN_URL: mainOrigin, RUST_SHELL_WILDCARD_HOST: new URL(mainOrigin).host, RUST_SHELL_BRIDGE_SOCKET: bridgeSocket,
       RUST_SHELL_FIXTURE_SOCKET: '', RUST_SHELL_BACKUP_DIR: directory,
     }, /Rust shell: (https:\/\/\S+)/)).child;
+    const args = [`--ignore-certificate-errors-spki-list=${proxy.pin}`];
+    const dark = name === 'Workspace and Powerbox';
+    if (dark) args.push('--force-dark-mode');
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
-      headless: true, args: [`--ignore-certificate-errors-spki-list=${proxy.pin}`] });
-    context = await browser.newContext();
+      headless: true, args });
+    // Emulating a media query in each frame would bypass inheritance from the shell.
+    context = await browser.newContext({colorScheme:dark ? null : 'light'});
     await context.route('https://identity.example.test/saml**', async route => { oauthReady.saml=true; await route.fulfill({contentType:'text/html',body:'Authorization complete'}); });
     await context.route('https://identity.example.test/authorize**', async route => { oauthReady.oidc=true; await route.fulfill({contentType:'text/html',body:'Authorization complete'}); });
     await context.route('https://github.com/login/oauth/authorize**', async route => { oauthReady.github=true; await route.fulfill({contentType:'text/html',body:'Authorization complete'}); });
@@ -706,6 +714,7 @@ async function runWorkflow(name) {
     await expect.poll(() => rows.get('alice-real-id').unread).toBe(false);
     assert.equal(rows.get('alice-update').unread,true);
     await page.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    assert.equal(await prefersDark(page.locator('iframe')), false);
     assert.equal(new URL(await page.locator('iframe').getAttribute('src')).searchParams.get('path'),'/folder?mode=read#comment');
     await page.locator('.open-grains li.current button').click();
     await page.getByRole('link',{name:'Notifications',exact:true}).click();
@@ -1155,6 +1164,7 @@ async function runWorkflow(name) {
     stallAssets=true;
     await page.getByRole('link',{name:'Alice grain',exact:true}).click();
     await page.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    assert.equal(await prefersDark(page.locator('iframe')), true);
     await expect(page.locator('.frame-loading')).toHaveCount(0);
     assert.notEqual(await page.frames().find(frame=>frame.url().startsWith(grainOrigin)).evaluate(()=>document.readyState),'complete','gateway readiness reveals the frame before assets finish');
     releaseAssets();
@@ -1536,6 +1546,7 @@ async function runWorkflow(name) {
         await nativeDialog.frameLocator('iframe').getByRole('button',{name:'Select test object'}).waitFor();
         if (mode === 'provider') {
           await expect.poll(() => typeof releaseProviderPoll).toBe('function');
+          assert.equal(await prefersDark(nativeDialog.locator('iframe')), true);
           const providerFrame = nativeDialog.frameLocator('iframe');
           await providerFrame.locator('body').evaluate(() => {
             window.nestedReplies=[];

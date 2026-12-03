@@ -356,7 +356,7 @@
   .selected, .actions, .footer { display: flex; align-items: center; gap: var(--ss-space-2); flex-wrap: wrap; }
   .footer { justify-content: flex-end; padding-top: var(--ss-space-3); border-top: 1px solid var(--ss-border); }
   .provider { position: relative; height: 50dvh; }
-  iframe { width: 100%; height: 100%; border: 1px solid var(--ss-border); }
+  iframe { color-scheme: light dark; background: Canvas; width: 100%; height: 100%; border: 1px solid var(--ss-border); }
   .loading { position: absolute; inset: 0; display: grid; place-items: center; background: var(--ss-surface); }
   [role=alert] { color: var(--ss-danger); overflow-wrap: anywhere; }
 </style>
