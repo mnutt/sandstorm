@@ -65,7 +65,7 @@ struct FirstResponse {
     repo: Arc<Repository>,
     id: String,
     attempt: String,
-    opened: bool,
+    outcome: Result<(), crate::repository::Error>,
 }
 impl handle::Server for FirstResponse {}
 impl Drop for FirstResponse {
@@ -73,9 +73,9 @@ impl Drop for FirstResponse {
         let repo = self.repo.clone();
         let id = self.id.clone();
         let attempt = self.attempt.clone();
-        let opened = self.opened;
+        let outcome = self.outcome.clone();
         tokio::task::spawn_local(async move {
-            if let Err(error) = repo.finish_browser_open(&id, &attempt, opened).await {
+            if let Err(error) = repo.finish_browser_open(&id, &attempt, outcome).await {
                 eprintln!("Rust shell browser readiness: {error}");
             }
         });
@@ -360,12 +360,13 @@ impl gateway_router::Server for Router {
             repo: self.repo.clone(),
             id: id.clone(),
             attempt,
-            opened: false,
+            outcome: Err(crate::repository::Error::GrainUnavailable),
         };
         let (launch, opening) = self
             .repo
             .observed_app_launch(&id, base)
             .await
+            .inspect_err(|error| indicator.outcome = Err(error.clone()))
             .map_err(public_error)?;
         let mut prepared = self
             .prepare(&id, launch, opening)
@@ -422,7 +423,7 @@ impl gateway_router::Server for Router {
                 .as_deref()
                 .ok_or_else(|| public_error("Missing browser session origin"))?,
         );
-        indicator.opened = true;
+        indicator.outcome = Ok(());
         out.set_loading_indicator(capnp_rpc::new_client(indicator));
         prepared.published = true;
         Ok(())

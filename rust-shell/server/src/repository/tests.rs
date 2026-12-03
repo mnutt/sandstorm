@@ -449,7 +449,7 @@ async fn exercise_native_repository() {
         .begin_browser_open(&issued.lease, &issued.origin)
         .await
         .unwrap();
-    repo.finish_browser_open(&issued.lease, &attempt, true)
+    repo.finish_browser_open(&issued.lease, &attempt, Ok(()))
         .await
         .unwrap();
     repo.session_response(&issued.lease, None).await.unwrap();

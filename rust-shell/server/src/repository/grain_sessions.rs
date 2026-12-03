@@ -418,7 +418,15 @@ impl Repository {
             if health.borrow().epoch != before.epoch {
                 continue;
             }
-            if truth(row.get("rustOpenFailed")) || truth(row.get("denied")) {
+            if truth(row.get("denied")) {
+                return Err(Error::GrainUnavailable);
+            }
+            match row.get_str("rustOpenFailed") {
+                Ok("devAppNotMounted") => return Err(Error::DevAppNotMounted),
+                Ok("appNotInstalled") => return Err(Error::AppNotInstalled),
+                _ => {}
+            }
+            if truth(row.get("rustOpenFailed")) {
                 return Err(Error::GrainUnavailable);
             }
             if truth(row.get("hasLoaded")) {
@@ -849,9 +857,11 @@ impl Repository {
         let pkg = match &version.dev {
             Some(pkg) => pkg,
             None => {
+                // Historical development grains may omit packageId. spk dev
+                // otherwise records its dev-XXXXXX mount directory as the ID.
                 let package = grain
                     .get_str("packageId")
-                    .map_err(|_| Error::GrainUnavailable)?;
+                    .map_err(|_| Error::DevAppNotMounted)?;
                 installed = self
                     .db
                     .collection::<Document>("packages")
@@ -860,7 +870,13 @@ impl Repository {
                     .session(tx)
                     .await
                     .map_err(storage_error("gateway.package"))?
-                    .ok_or(Error::Invalid("Grain package is unavailable."))?;
+                    .ok_or_else(|| {
+                        if package.starts_with("dev-") {
+                            Error::DevAppNotMounted
+                        } else {
+                            Error::AppNotInstalled
+                        }
+                    })?;
                 &installed
             }
         };
@@ -1258,18 +1274,20 @@ impl Repository {
         &self,
         id: &str,
         attempt: &str,
-        loaded: bool,
+        outcome: Result<(), Error>,
     ) -> Result<(), Error> {
-        let field = if loaded {
-            "hasLoaded"
-        } else {
-            "rustOpenFailed"
+        // Keep cancellation, access failures and internal errors generic.
+        let result = match outcome {
+            Ok(()) => doc! {"hasLoaded":true},
+            Err(Error::AppNotInstalled) => doc! {"rustOpenFailed":"appNotInstalled"},
+            Err(Error::DevAppNotMounted) => doc! {"rustOpenFailed":"devAppNotMounted"},
+            Err(_) => doc! {"rustOpenFailed":true},
         };
         self.db
             .collection::<Document>("sessions")
             .update_one(
                 doc! {"_id":id,"rustOpenAttempt":attempt},
-                doc! {"$set":{(field):true},"$unset":{"rustOpenAttempt":""}},
+                doc! {"$set":result,"$unset":{"rustOpenAttempt":""}},
             )
             .await
             .map_err(storage_error("grain_sessions.open_result"))?;
