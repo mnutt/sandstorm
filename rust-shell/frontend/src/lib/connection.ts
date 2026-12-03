@@ -105,10 +105,12 @@ export class ShellConnection {
     const socket = this.socket = new WebSocket(url);
     socket.onerror = () => fail(new Error('Unable to connect to the Rust shell'));
     socket.onclose = () => fail(new Error('Connection closed'));
-    this.startupTimer = setTimeout(() => fail(new Error('Live updates did not start. Retrying…')), 10000);
     socket.onopen = async () => {
       if (generation !== this.generation) return;
       try {
+        // The browser owns the opening handshake and reports transport failure.
+        // Give the subscription its full deadline once RPC can actually send.
+        this.startupTimer = setTimeout(() => fail(new Error('Live updates did not start. Retrying…')), 10000);
         const conn = this.conn = new Conn(new WebSocketTransport(socket, () => fail(new Error('Connection interrupted. Reconnecting…'))));
         conn.onError = () => fail(new Error('Connection interrupted. Reconnecting…'));
         const shell = this.client = conn.bootstrap(Shell);

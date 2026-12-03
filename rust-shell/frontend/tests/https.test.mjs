@@ -19,6 +19,9 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
   const socketPath = join(directory, 'http.sock');
   let proxy, browser, rust;
   let blockRpc = false;
+  let upgradeCount = 0;
+  let releaseHandshake;
+  const handshakeGate = new Promise(resolve => { releaseHandshake = resolve; });
   const connections = new Set();
   try {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -33,7 +36,8 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
       req.pipe(upstream);
     });
     proxy.on('connection', (socket) => { connections.add(socket); socket.on('close', () => connections.delete(socket)); });
-    proxy.on('upgrade', (req, downstream, head) => {
+    proxy.on('upgrade', async (req, downstream, head) => {
+      if (++upgradeCount === 1) await handshakeGate;
       if (blockRpc) { downstream.destroy(); return; }
       const upstream = createConnection(socketPath, () => {
         upstream.write(`${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`);
@@ -68,8 +72,15 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     page.on('pageerror', (error) => errors.push(error.message));
     let websocket;
     page.on('websocket', (ws) => { websocket = ws.url(); });
+    await page.clock.install();
+    const handshake = once(proxy, 'upgrade');
     await page.goto(origin);
+    await handshake;
+    // A slow HTTPS upgrade must survive the entire snapshot deadline.
+    await page.clock.fastForward(15000);
+    releaseHandshake();
     await page.getByRole('status').filter({ hasText: /^ready$/ }).waitFor();
+    assert.equal(upgradeCount, 1, 'the workspace should use the original handshake');
     assert.equal(websocket, origin.replace('https:', 'wss:') + '/rpc');
     await page.getByRole('button', { name: 'Add test notification' }).click();
     await page.getByRole('heading', { name: 'Test notification 2' }).waitFor();
