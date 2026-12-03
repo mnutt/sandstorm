@@ -302,12 +302,16 @@ async function nativeMaintenance(directory,page,context,grainId) {
       }).toBe(true);
     } finally {await rename(held,socket);}
     process.kill(await isolatedProcess(directory,'rust'),'SIGKILL');
-    await expect.poll(async ()=>{
-      try {await stat(path);return false;}catch{return true;}
-    },{timeout:30000,intervals:[250,500]}).toBe(true);
-    await expect.poll(async ()=>{
-      try {await mongo(directory,`if(db.packages.findOne({_id:${JSON.stringify(garbage)}}) || db.staticAssets.findOne({_id:'native-maintenance-icon'})) throw new Error('Cleanup metadata remains');`);return true;}catch{return false;}
-    }).toBe(true);
+    // Filesystem removal can precede the crash. Wait for the restarted worker
+    // to acknowledge both the package and its asset within the restart window.
+    await expect.poll(async () => ({
+      files: await stat(path).then(() => true, error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }),
+      metadata: await mongoValue(directory, `db.packages.countDocuments({_id:${JSON.stringify(garbage)}})
+        + db.staticAssets.countDocuments({_id:'native-maintenance-icon'})`),
+    }), {timeout:30000}).toEqual({files:false, metadata:0});
     await expect.poll(async ()=>{
       try{return (await context.request.get(origin+'/auth/session')).status();}catch{return 0;}
     },{timeout:30000}).toBe(200);
@@ -3044,6 +3048,11 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   const dismiss = key => page.evaluate(async key => (await import('/notification-probe.js')).dismiss(key), key);
   process.kill(meteor, 'SIGSTOP');
   try {
+    await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
+    await provider.locator('#do-fulfill').click();
+    await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
+    await expect(chooser).toHaveCount(0);
+
     await identityCall('/hold-wake-lock', '');
     const ongoing = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"}).ongoing`);
     const wakeId = createHash('sha256').update(ongoing).digest('base64');
@@ -3148,7 +3157,6 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   } finally {
     await legacy.close();
   }
-  await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
   process.kill(meteor, 'SIGSTOP');
   try {
     // An independently keyed notice for a live lock must deliver cancel to the app.
@@ -3292,9 +3300,6 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.ok((await postIdentity('/drop-grant', token)).ok());
     assert.ok((await postIdentity('/restore-claimed-object', child)).status() >= 400);
     assert.ok((await postIdentity('/restore-claimed-object', token)).status() >= 400);
-    await provider.locator('#do-fulfill').click();
-    await expect(requester.locator('#result-text, #pb-error')).toHaveText('Hosted Powerbox capability round trip', {timeout:30000});
-    await expect(chooser).toHaveCount(0);
   } finally {
     process.kill(meteor, 'SIGCONT');
   }
