@@ -3233,6 +3233,11 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
             .unwrap_err(),
         Error::NotFound
     );
+    // The final authority update can conflict after the notice was deleted in the transaction.
+    repo.db.client().database("admin").run_command(doc! {
+        "configureFailPoint":"failCommand","mode":{"times":1},
+        "data":{"failCommands":["update"],"errorCode":112,"errorLabels":["TransientTransactionError"]}
+    }).await.unwrap();
     session
         .dismiss_notification("native-dismiss")
         .await

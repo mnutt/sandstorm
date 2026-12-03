@@ -224,6 +224,10 @@ impl Repository {
 
     pub async fn dismiss_notification(&self, token: &str, key: &str) -> Result<(), Error> {
         validate_key(key)?;
+        super::writes::retry_aborted(|| self.dismiss_notification_once(token, key)).await
+    }
+
+    async fn dismiss_notification_once(&self, token: &str, key: &str) -> Result<(), Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = async {
