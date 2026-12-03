@@ -3985,14 +3985,32 @@ async function managedDnsFixture(directory, bundleRoot, keys) {
       const utc = ms => new Date(ms).toISOString().replace(/[-:]/g,'').replace('T','').slice(0,14)+'Z';
       const now = Date.now();
       const customName = 'standalone.test';
-      const leafExtensions = join(directory,'expiring-gateway.cnf');
-      await writeFile(leafExtensions,'subjectAltName=DNS:local.sandstorm.io,DNS:*.local.sandstorm.io,DNS:'+customName+'\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n');
-      // The CA already validated the custom name. Managed DNS owns the other names.
+      // "ca" supports explicit validity dates on Ubuntu 24.04's OpenSSL 3.0.
+      const caConfig = join(directory, 'expiring-gateway.cnf');
+      await writeFile(join(directory, 'expiring-index'), '');
+      await writeFile(join(directory, 'expiring-serial'), '58\n');
+      await writeFile(caConfig, `[ca]
+default_ca = fixture
+[fixture]
+database = expiring-index
+serial = expiring-serial
+new_certs_dir = .
+certificate = recovery-cert.pem
+private_key = recovery-key.pem
+default_md = sha256
+policy = subject
+x509_extensions = leaf
+[subject]
+commonName = supplied
+[leaf]
+subjectAltName = DNS:local.sandstorm.io,DNS:*.local.sandstorm.io,DNS:${customName}
+basicConstraints = CA:FALSE
+extendedKeyUsage = serverAuth
+`);
       acme.addVerifiedName(customName);
-      const {stdout: expiring} = await exec('openssl',['x509','-req','-in',csr,
-        '-CA',join(directory,'recovery-cert.pem'),'-CAkey',join(directory,'recovery-key.pem'),
-        '-set_serial','88','-not_before',utc(now-10*86400000),'-not_after',utc(now+86400000),
-        '-extfile',leafExtensions]);
+      const {stdout: expiring} = await exec('openssl', ['ca', '-batch', '-notext',
+        '-config', caConfig, '-in', csr, '-startdate', utc(now-10*86400000),
+        '-enddate', utc(now+86400000)], {cwd:directory});
       const fixtureKey = await readFile(key,'utf8');
       await mongo(directory,`db.settings.updateOne({_id:'tlsKeys'},{$set:{value:${JSON.stringify({key:fixtureKey,certChain:expiring})}}})`);
       await expect.poll(()=>acme.orders,{timeout:30000}).toBe(2);
