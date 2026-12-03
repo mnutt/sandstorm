@@ -25,6 +25,7 @@
 #include <sys/mount.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/prctl.h>
 #include <sys/capability.h>
@@ -92,6 +93,12 @@ void BackupMain::bind(kj::StringPtr src, kj::StringPtr dst, unsigned long flags)
   // mountflags are ignored on the initial bind.  We have to issue a subsequent remount to set
   // them.
   KJ_SYSCALL(mount(src.cStr(), dst.cStr(), nullptr, MS_BIND | MS_REC, nullptr), src, dst);
+  // A user namespace cannot clear restrictions inherited from the host mount
+  // (for example, noexec on /dev). Keep them when adding our own flags.
+  struct statvfs mounted;
+  KJ_SYSCALL(statvfs(dst.cStr(), &mounted));
+  flags |= mounted.f_flag & (MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC |
+                             MS_NOATIME | MS_NODIRATIME | MS_RELATIME);
   KJ_SYSCALL(mount(src.cStr(), dst.cStr(), nullptr,
                    MS_BIND | MS_REC | MS_REMOUNT | flags, nullptr),
       src, dst);
