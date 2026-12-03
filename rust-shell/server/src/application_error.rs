@@ -6,6 +6,8 @@ impl From<crate::repository::Error> for Error {
     fn from(error: crate::repository::Error) -> Self {
         let status = match &error {
             crate::repository::Error::BackupUnavailable
+            | crate::repository::Error::AppNotInstalled
+            | crate::repository::Error::DevAppNotMounted
             | crate::repository::Error::GrainUnavailable
             | crate::repository::Error::NotFound => StatusCode::NOT_FOUND,
             crate::repository::Error::RestoreQuotaExceeded => StatusCode::PAYMENT_REQUIRED,

@@ -53,9 +53,16 @@ async fn failed_browser_open_wakes_waiters_and_a_new_attempt_can_succeed() {
                 Err(Error::GrainUnavailable)
             );
 
+            for error in [Error::AppNotInstalled, Error::DevAppNotMounted] {
+                let attempt = repo.begin_browser_open(id, origin).await.unwrap();
+                repo.finish_browser_open(id, &attempt, Err(error.clone()))
+                    .await
+                    .unwrap();
+                assert_eq!(repo.session_response(id, None).await, Err(error));
+            }
             let retry = repo.begin_browser_open(id, origin).await.unwrap();
-            for loaded in [true, false] {
-                repo.finish_browser_open(id, &first, loaded).await.unwrap();
+            for result in [Ok(()), Err(Error::DevAppNotMounted)] {
+                repo.finish_browser_open(id, &first, result).await.unwrap();
             }
             let retry_wait = repo.session_response(id, None);
             tokio::pin!(retry_wait);
@@ -64,7 +71,7 @@ async fn failed_browser_open_wakes_waiters_and_a_new_attempt_can_succeed() {
                     .await
                     .is_err()
             );
-            repo.finish_browser_open(id, &retry, true).await.unwrap();
+            repo.finish_browser_open(id, &retry, Ok(())).await.unwrap();
             tokio::time::timeout(Duration::from_secs(3), retry_wait)
                 .await
                 .unwrap()

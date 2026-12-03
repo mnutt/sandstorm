@@ -116,6 +116,15 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
     await relaunch('Test App');
     command('remove',dev,devOnly);
     await expect(devTile).toHaveCount(0);
+    await expect.poll(() => mongoValue(directory,
+      `db.grains.countDocuments({_id:${JSON.stringify(unrelated)},rustPendingUpgrade:true})`)).toBe(0);
+    await other.goto(origin+'/grain/'+unrelated);
+    await expect(other.getByRole('alert')).toContainText('This development app is not currently mounted.');
+    // Represent an installed-package grain whose recorded package is absent.
+    await mongoValue(directory, `db.grains.updateOne({_id:${JSON.stringify(grain)}},
+      {$set:{packageId:${JSON.stringify('f'.repeat(32))}}}).modifiedCount`);
+    await page.goto(grainUrl);
+    await expect(page.getByRole('alert')).toContainText('This app is not installed.');
   } finally {
     command('remove',override,appId);
     command('remove',dev,devOnly);
