@@ -1,7 +1,12 @@
 // Download the locally built test app through the normal installer on the disposable Node-free site.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {cp, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {writeTestAppVariant} from './installed-fixture.mjs';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {expect} from '@playwright/test';
@@ -66,6 +71,54 @@ async function verifyClientOffer(page, origin) {
   }
 }
 
+async function verifyUploadedUpgrade(grain, origin, originalId, title) {
+  const destination = grain.url();
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const work = await mkdtemp(join(tmpdir(), 'sandstorm-upgrade-spk-'));
+  const apps = await grain.context().newPage();
+  try {
+    // Sign version 1 with the same fixture key as the installed version 0.
+    const stage = join(work, 'app');
+    await cp(join(root, 'build/dev/packages/spk-stage/sandstorm/test-app'), stage, {recursive:true});
+    const definition = join(stage, 'test-app.capnp');
+    const source = await readFile(definition, 'utf8');
+    assert.ok(source.includes('appVersion = 0,'));
+    await writeFile(definition, source.replace('appVersion = 0,', 'appVersion = 1,'));
+    const binary = join(stage, 'test-app');
+    await writeTestAppVariant(await readFile(binary), binary, 'Test Two');
+    const spk = join(work, 'replacement.spk');
+    execFileSync(join(root, 'build/dev/bin/spk'), ['pack',
+      '-k', join(root, 'src/sandstorm/test-app/test-app.key'), '-I', join(root, 'src'),
+      '-p', definition + ':pkgdef', spk]);
+    const id = createHash('sha256').update(await readFile(spk)).digest('hex').slice(0, 32);
+    assert.notEqual(id, originalId);
+
+    await apps.goto(origin + '/apps');
+    const chooser = apps.waitForEvent('filechooser');
+    await apps.getByRole('button', {name:'Upload an SPK', exact:true}).click();
+    await (await chooser).setFiles(spk);
+    await expect(apps).toHaveURL(origin + '/install/' + id, {timeout:60000});
+    await apps.getByRole('button', {name:'Install app', exact:true}).click();
+    const upgrade = apps.getByRole('button', {name:'Upgrade 1 existing grain', exact:true});
+    await expect(upgrade).toBeVisible();
+    const original = grain.frameLocator('.frame-stage iframe:visible');
+    await expect(original.getByRole('heading', {name:'Test App', exact:true})).toBeVisible();
+    await upgrade.click();
+    await expect(apps.getByRole('button', {name:/^(Upgrade \d+ existing grains?|Upgrading…)$/})).toHaveCount(0);
+    await expect(apps.getByRole('button', {name:'Open app', exact:true})).toBeEnabled();
+
+    await apps.getByRole('link', {name:'Grains', exact:true}).click();
+    await apps.getByRole('table', {name:'Grains'}).getByRole('link')
+      .filter({has:apps.getByText(title, {exact:true})}).click();
+    await expect(apps).toHaveURL(destination);
+    const reopened = apps.frameLocator('.frame-stage iframe:visible');
+    await expect(reopened.getByRole('heading', {name:'Test Two', exact:true})).toBeVisible({timeout:60000});
+  } finally {
+    await apps.close();
+    await rm(work, {recursive:true, force:true});
+  }
+}
+
 export async function verifyGrainCreation(page, origin) {
   const bytes = await readFile(new URL('../../../build/dev/packages/test-app.spk', import.meta.url));
   const packageId = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
@@ -109,6 +162,8 @@ export async function verifyGrainCreation(page, origin) {
     await tasks.getByRole('button',{name:'Close',exact:true}).click();
     await expect(heading).toBeVisible();
     await verifyClientOffer(page, origin);
+    await verifyUploadedUpgrade(page, origin, packageId, title);
+    console.log('Verified an uploaded replacement SPK upgrades the existing grain and serves the new app.');
     console.log('Verified signed-in client offer, discovery, renewal and scoped API access.');
     console.log('Verified app action creation, first start and reopening on a Node-free installation.');
   } finally {

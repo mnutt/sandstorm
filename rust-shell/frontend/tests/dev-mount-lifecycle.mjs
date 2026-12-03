@@ -1,9 +1,9 @@
 // Called after recovery.mjs verifies the disposable installation and disables Node.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {chmod, cp, mkdtemp, readFile, rename, writeFile} from 'node:fs/promises';
+import {chmod, cp, mkdtemp, readFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
-import {seedTestPackage} from './installed-fixture.mjs';
+import {seedTestPackage, writeTestAppVariant} from './installed-fixture.mjs';
 import {expect} from '@playwright/test';
 
 export async function verifyDevMountLifecycle(directory, page, origin, mongoValue, isolatedProcess) {
@@ -30,21 +30,8 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
     await expect(p).toHaveURL(/\/grain\/[^/]+$/, {timeout:45000});
     return new URL(p.url()).pathname.split('/')[2];
   }
-  // Replace the fixture's embedded heading with an equal-length marker. Use a
-  // fresh inode on update so an already-running executable retains its old bytes.
   const executable = await readFile(join(installed,'test-app'));
-  const template = '<h1>Test App</h1>';
-  const index = executable.indexOf(template);
-  assert.ok(index >= 0 && executable.indexOf(template,index+1) < 0);
-  async function variant(mount, name) {
-    const html = '<h1>'+name+'</h1>';
-    assert.equal(html.length,template.length);
-    const bytes = Buffer.from(executable);
-    bytes.write(html,index);
-    const tmp = join(mount,'test-app.next');
-    await writeFile(tmp, bytes, {mode:0o755});
-    await rename(tmp,join(mount,'test-app'));
-  }
+  const variant = (mount, name) => writeTestAppVariant(executable, join(mount,'test-app'), name);
   async function mountCopy(name) {
     const mount = await mkdtemp(join(apps,'dev-'));
     await cp(installed,mount,{recursive:true});

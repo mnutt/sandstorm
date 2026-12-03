@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {access, readFile, realpath} from 'node:fs/promises';
+import {access, readFile, realpath, rename, writeFile} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -33,4 +33,19 @@ export async function seedTestPackage(directory, mongoValue) {
   await mongoValue(directory, `db.packages.updateOne({_id:${JSON.stringify(packageId)}},
     {$setOnInsert:${JSON.stringify({appId,manifest,status:'ready'})}}, {upsert:true}).acknowledged`);
   return {installed, packageId, appId, manifestBytes, manifest};
+}
+
+// The HTML is embedded in the test executable. An equal-length heading identifies
+// the bytes actually running inside a grain, independently of shell metadata.
+export async function writeTestAppVariant(executable, destination, heading) {
+  const original = '<h1>Test App</h1>';
+  const replacement = Buffer.from('<h1>' + heading + '</h1>');
+  assert.equal(replacement.length, original.length);
+  const bytes = Buffer.from(executable);
+  const index = bytes.indexOf(original);
+  assert.ok(index >= 0 && bytes.indexOf(original, index + 1) < 0);
+  replacement.copy(bytes, index);
+  // Dev mount updates must leave the running executable's inode intact.
+  await writeFile(destination + '.next', bytes, {mode:0o755});
+  await rename(destination + '.next', destination);
 }
