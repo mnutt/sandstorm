@@ -5,6 +5,7 @@ use crate::{
 };
 use openidconnect::{
     core::{CoreClient, CoreGenderClaim, CoreJsonWebKeySet, CoreProviderMetadata},
+    url::Host,
     AccessTokenHash, AuthType, AuthorizationCode, ClientId, ClientSecret, Nonce,
     OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl, TokenResponse, UserInfoClaims,
 };
@@ -26,8 +27,17 @@ impl Configuration {
     pub fn validate(&self) -> Result<(), Error> {
         let issuer = self.metadata.issuer().url();
         let allow_http = issuer.scheme() == "http";
-        let valid =
-            |url: &reqwest::Url| url.scheme() == "https" || (allow_http && url.scheme() == "http");
+        let valid = |url: &reqwest::Url| {
+            url.scheme() == "https"
+                || (allow_http
+                    && url.scheme() == "http"
+                    && match url.host() {
+                        Some(Host::Domain("localhost")) => true,
+                        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                        _ => false,
+                    })
+        };
         let safe = |url: &reqwest::Url| {
             valid(url)
                 && url.host_str().is_some()
@@ -184,4 +194,48 @@ pub async fn exchange(
         refresh_token: tokens.refresh_token().map(|token| token.secret().clone()),
         expires_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate(issuer: &str, endpoint: &str) -> Result<(), Error> {
+        Configuration {
+            metadata: serde_json::from_value(serde_json::json!({
+                "issuer": issuer,
+                "authorization_endpoint": endpoint,
+                "token_endpoint": endpoint,
+                "userinfo_endpoint": endpoint,
+                "jwks_uri": endpoint,
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": ["RS256"]
+            }))
+            .unwrap(),
+            authentication: ClientAuthentication::Basic,
+            scopes: vec![],
+        }
+        .validate()
+    }
+
+    #[test]
+    fn plaintext_requires_a_loopback_issuer_and_loopback_http_endpoints() {
+        let secure = "https://identity.example";
+        assert!(validate(secure, secure).is_ok());
+        for local in ["http://localhost:8000", "http://127.1.2.3", "http://[::1]"] {
+            assert!(validate(local, local).is_ok());
+            assert!(validate(local, secure).is_ok());
+            assert!(validate(secure, local).is_err());
+        }
+        for remote in [
+            "http://identity.example",
+            "http://localhost.example",
+            "http://10.0.0.1",
+            "http://[::2]",
+        ] {
+            assert!(validate(remote, secure).is_err());
+            assert!(validate("http://localhost", remote).is_err());
+        }
+    }
 }
