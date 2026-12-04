@@ -5,16 +5,24 @@ use std::time::Duration;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub(super) fn package_chunks<S, E>(
+pub(super) fn package_chunks<'a, S, E>(
     source: S,
-) -> impl Stream<Item = Result<axum::body::Bytes, String>>
+    limit: usize,
+    too_large: &'a mut bool,
+) -> impl Stream<Item = Result<axum::body::Bytes, String>> + 'a
 where
-    S: Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+    S: Stream<Item = Result<axum::body::Bytes, E>> + Unpin + 'a,
 {
-    futures::stream::unfold(Some(source), |source| async move {
-        let mut source = source?;
+    futures::stream::unfold(Some((source, limit, too_large)), |state| async move {
+        let (mut source, remaining, too_large) = state?;
         match tokio::time::timeout(IDLE_TIMEOUT, source.next()).await {
-            Ok(Some(Ok(bytes))) => Some((Ok(bytes), Some(source))),
+            Ok(Some(Ok(bytes))) => match remaining.checked_sub(bytes.len()) {
+                Some(left) => Some((Ok(bytes), Some((source, left, too_large)))),
+                None => {
+                    *too_large = true;
+                    Some((Err(super::PACKAGE_TOO_LARGE.into()), None))
+                }
+            },
             Ok(Some(Err(_))) => Some((Err("Package transfer was interrupted.".into()), None)),
             Err(_) => Some((Err("Package transfer timed out.".into()), None)),
             Ok(None) => None,
@@ -57,4 +65,26 @@ pub async fn download(repo: &Repository, url: &str) -> Result<Response, String> 
         }
     }
     unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Bytes;
+
+    #[tokio::test]
+    async fn package_limit_counts_all_chunks_and_stops_on_overflow() {
+        let chunk = Bytes::from_static(b"ab");
+        for (count, overflow) in [(2, false), (4, true)] {
+            let source = futures::stream::iter(vec![Ok::<_, ()>(chunk.clone()); count]);
+            let mut too_large = false;
+            let result: Vec<_> = package_chunks(source, 4, &mut too_large).collect().await;
+            let mut expected = vec![Ok(chunk.clone()), Ok(chunk.clone())];
+            if overflow {
+                expected.push(Err(crate::package_install::PACKAGE_TOO_LARGE.into()));
+            }
+            assert_eq!(result, expected);
+            assert_eq!(too_large, overflow);
+        }
+    }
 }
