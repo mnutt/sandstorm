@@ -27,7 +27,7 @@ const serverServiceSettings = {};
 if (Meteor.isServer) {
   Meteor.startup(() => {
     globalDb.collections.settings.find({
-      _id: { $in: ["github", "google", "emailToken", "ldap", "oidc"] },
+      _id: { $in: ["github", "google", "emailToken", "ldap", "oidc", "saml"] },
     }).observeAsync({
       added(doc) {
         serverServiceSettings[doc._id] = !!doc.value;
@@ -175,7 +175,7 @@ Accounts.loginServices.saml = {
   },
 
   getLoginId: function (identity) {
-    return identity.services.saml.id;
+    return identity.services.saml.nameID || identity.services.saml.id;
   },
 
   initiateLogin: function (_loginId) {

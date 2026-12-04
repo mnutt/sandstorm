@@ -9,6 +9,7 @@ import SandstormAccountSettingsUi from "/imports/client/accounts/account-setting
 import AccountsUi from "/imports/client/accounts/accounts-ui";
 import { isDevelopmentServer } from "/imports/client/dev-mode";
 import downloadFile from "/imports/client/download-file";
+import { initSmtpSecurity, smtpSecurityEdit, smtpSecurityForm } from "/imports/client/admin/smtp-security";
 import { globalDb } from "/imports/db-deprecated";
 
 import "/imports/client/setup-wizard/styles/setup-wizard-ui.scss";
@@ -536,8 +537,11 @@ Template.setupWizardOrganization.events({
   },
 });
 
+smtpSecurityForm(Template.setupWizardEmailConfig);
+
 Template.setupWizardEmailConfig.onCreated(function () {
   const smtpConfig = globalDb.getSmtpConfig();
+  initSmtpSecurity(this, smtpConfig);
   this.errorMessage = new ReactiveVar(undefined);
   this.smtpHostname = new ReactiveVar(smtpConfig && smtpConfig.hostname);
   this.smtpPort = new ReactiveVar(smtpConfig && smtpConfig.port);
@@ -548,6 +552,7 @@ Template.setupWizardEmailConfig.onCreated(function () {
   this.getSmtpConfig = () => {
     const portValue = parseInt(this.smtpPort.get());
     const smtpConfig = {
+      ...smtpSecurityEdit(this),
       hostname: this.smtpHostname.get().trim(),
       port: Number.isNaN(portValue) ? 25 : portValue,
       auth: {

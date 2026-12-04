@@ -17,15 +17,15 @@
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 
-import { inMeteor } from "/imports/server/async-helpers";
+import { httpAuthorization } from "./http-authorization.mjs";
+import { RPC_BYTES } from "./http-limits.mjs";
 import { httpCallAsync } from "/imports/server/http-helpers";
 import { PersistentImpl } from "/imports/server/persistent";
-import { ssrfSafeLookup } from "/imports/server/networking";
-import { REQUEST_HEADER_WHITELIST, RESPONSE_HEADER_WHITELIST }
-    from "/imports/server/header-whitelist";
+import { makePinnedLookup, ssrfSafeLookup } from "/imports/server/networking";
+import { REQUEST_HEADER_WHITELIST } from "/imports/server/header-whitelist";
 import { globalDb } from "/imports/db-deprecated";
 
-import { responseCodes } from "/imports/server/web-session";
+import { readHttpResponse } from "/imports/server/drivers/external-http-response";
 
 import Url from "url";
 import Http from "http";
@@ -58,10 +58,6 @@ function getOAuthServiceInfo(url) {
 }
 
 async function refreshOAuth(url, refreshToken) {
-  // TODO(perf): Cache access tokens until they expire? Currently we re-do the refresh on every
-  //   restore. In particular, this means we always drop the first access token returned (which
-  //   is returned together with the refresh token) and then immediately request a new one.
-
   const serviceInfo = getOAuthServiceInfo(url);
   if (!serviceInfo) {
     throw new Error("Don't know how to OAuth for: " + url);
@@ -76,6 +72,8 @@ async function refreshOAuth(url, refreshToken) {
 
   const response = await httpCallAsync("POST", serviceInfo.endpoint, {
     ssrfSafeDb: globalDb,
+    redirect: "error",
+    maxResponseBytes: RPC_BYTES,
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json",
@@ -94,7 +92,6 @@ function newExternalHttpSession(url, auth, db, saveTemplate) {
 
   const createCap = () => {
     return new Capnp.Capability(new ExternalWebSession(url,
-        {},
         auth,
         db, saveTemplate), PersistentApiSession);
   };
@@ -111,7 +108,7 @@ function registerHttpApiFrontendRef(registry) {
       return newExternalHttpSession(value.url, value.auth, db, saveTemplate);
     },
 
-    validate(db, session, request) {
+    async validate(db, session, request) {
       check(request, {
         url: String,
         auth: Match.OneOf(
@@ -156,18 +153,21 @@ function registerHttpApiFrontendRef(registry) {
 
       if (request.auth.oauth) {
         // We did an OAuth handshake client-side.
-        const oauthResult = OAuth.retrieveCredential(request.auth.oauth.credentialToken,
+        const oauthResult = await OAuth.retrieveCredential(request.auth.oauth.credentialToken,
                                                      request.auth.oauth.credentialSecret);
 
         if (oauthResult instanceof Error) {
           throw oauthResult;
         }
 
+        if (!oauthResult || oauthResult.serviceName !== getOAuthServiceInfo(request.url)?.service) {
+          throw new Meteor.Error(403, "OAuth credential does not match this API service.");
+        }
         const serviceData = oauthResult.serviceData;
         if (serviceData.refreshToken) {
-          request.auth = { refresh: serviceData.refreshToken };
+          request.auth = { refresh: OAuth.openSecret(serviceData.refreshToken) };
         } else {
-          request.auth = { bearer: serviceData.accessToken };
+          request.auth = { bearer: OAuth.openSecret(serviceData.accessToken) };
         }
 
         // TODO(security): We could maybe add a MembraneRequirement that this user account
@@ -229,352 +229,144 @@ Meteor.startup(() => { registerHttpApiFrontendRef(globalThis.globalFrontendRefRe
 
 // =======================================================================================
 
-function composeETag(etag) {
-  if (etag.weak) {
-    return "W/\"" + etag.value + "\"";
-  } else {
-    return "\"" + etag.value + "\"";
+function requestUrl(base, path) {
+  const url = new URL(base);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      url.href.includes("#") || path.includes("#")) {
+    throw new Error("Invalid HTTP capability URL or request path.");
   }
+
+  const queryAt = path.indexOf("?");
+  const child = queryAt < 0 ? path : path.slice(0, queryAt);
+  if (child) {
+    const original = url.pathname;
+    const prefix = original.replace(/\/$/, "");
+    url.pathname = prefix + "/" + child;
+    if (url.pathname !== original && !url.pathname.startsWith(prefix + "/")) {
+      throw new Error("Request path leaves the granted URL.");
+    }
+  }
+
+  const query = queryAt < 0 ? "" : path.slice(queryAt + 1);
+  if (query) {
+    const fixed = url.search;
+    const fixedKeys = new Set(url.searchParams.keys());
+    url.search = "?" + query;
+    if (fixed) {
+      for (const key of url.searchParams.keys()) {
+        if (fixedKeys.has(key)) throw new Error("Request query conflicts with the granted URL.");
+      }
+
+      url.search = fixed + "&" + url.search.slice(1);
+    }
+  }
+
+  return url;
 }
 
-function parseETag(input) {
-  const etag = { value: "", weak: false };
-
-  input = input.trim();
-  if (input.startsWith("W/")) {
-    input = input.slice(2);
-    etag.weak = true;
+function requestHeaders(context, authorization, content) {
+  const headers = Object.create(null);
+  headers["user-agent"] = "sandstorm app";
+  if (authorization.header) headers.authorization = authorization.header;
+  if (content?.mimeType) headers["content-type"] = content.mimeType;
+  if (content?.encoding) headers["content-encoding"] = content.encoding;
+  headers.accept = context.accept
+    ? context.accept.map(t => t.mimeType + "; q=" + t.qValue).join(", ") : "*/*";
+  if (context.cookies?.length) {
+    headers.cookie = context.cookies.map(c => c.key + "=" + c.val).join("; ");
   }
 
-  if (!(input.startsWith("\"") && input.endsWith("\"") && input.length >= 2)) {
-    // Invalid etag. Drop.
-    // (It would be nice to tell the developer about this but... how?)
-    return undefined;
+  const condition = context.eTagPrecondition || {};
+  const compose = tags => tags.map(tag =>
+    (tag.weak ? "W/" : "") + JSON.stringify(tag.value)).join(", ");
+  if ("exists" in condition) headers["if-match"] = "*";
+  else if ("doesntExist" in condition) headers["if-none-match"] = "*";
+  else if (condition.matchesOneOf) headers["if-match"] = compose(condition.matchesOneOf);
+  else if (condition.matchesNoneOf) headers["if-none-match"] = compose(condition.matchesNoneOf);
+
+  for (const header of context.additionalHeaders || []) {
+    if (REQUEST_HEADER_WHITELIST.matches(header.name)) {
+      const key = header.name.toLowerCase();
+      (headers[key] ||= []).push(header.value);
+    }
   }
 
-  try {
-    // Since the text starts with a quote, the only way it could parse as JSON is if it is a single
-    // string. This nicely handles escape sequences for us.
-    etag.value = JSON.parse(input);
-    return etag;
-  } catch (err) {
-    // Invalid etag.
-    return undefined;
-  }
+  return headers;
 }
+
+// Node keys pooled sockets by origin (and TLS options). Include the approved
+// address too, so a DNS change cannot select a socket for the previous peer.
+function pinnedAgent(transport) {
+  class Agent extends transport.Agent {
+    getName(options) {
+      return JSON.stringify([super.getName(options), options.approvedAddress]);
+    }
+  }
+
+  return new Agent({ ...transport.globalAgent.options, keepAlive: true });
+}
+
+const httpAgent = pinnedAgent(Http);
+const httpsAgent = pinnedAgent(Https);
 
 class ExternalWebSession extends PersistentImpl {
-  constructor(url, options, auth, db, saveTemplate) {
+  constructor(url, auth, db, saveTemplate) {
     super(db, saveTemplate);
 
-    if (!options) options = {};
-    this.options = options;
-    this.auth = auth || { none: null };
+    this._authorization = httpAuthorization(auth || {}, token => refreshOAuth(url, token));
     this._url = url;
     this._db = db;
-    this._resolvedTargetPromise = null;
-    this._authorizationPromise = null;
-  }
-
-  _ensureResolvedTarget() {
-    if (!this._resolvedTargetPromise) {
-      this._resolvedTargetPromise = ssrfSafeLookup(this._db, this._url).then((safe) => {
-        if (!this.options.headers) this.options.headers = {};
-        this.options.headers.host = safe.host;
-        this.options.servername = safe.host.split(":")[0];
-
-        const parsedUrl = Url.parse(safe.url);
-        this.host = parsedUrl.hostname;
-        if (parsedUrl.path === "/") {
-          // The URL parser says path = "/" for both "http://foo" and "http://foo/".
-          this.path = this._url.endsWith("/") ? "/" : "";
-        } else {
-          this.path = parsedUrl.path;
-        }
-
-        this.port = parsedUrl.port;
-        this.protocol = parsedUrl.protocol;
-      });
-    }
-
-    return this._resolvedTargetPromise;
   }
 
   _ensureAuthorization() {
-    if (!this._authorizationPromise) {
-      this._authorizationPromise = Promise.resolve().then(async () => {
-        if (this.auth.refresh) {
-          const refreshed = await refreshOAuth(this._url, this.auth.refresh);
-          return "Bearer " + refreshed.access_token;
-        } else if (this.auth.bearer) {
-          return "Bearer " + this.auth.bearer;
-        } else if (this.auth.basic) {
-          const userpass = [this.auth.basic.username, this.auth.basic.password].join(":");
-          return "Basic " + Buffer.from(userpass, "utf8").toString("base64");
-        } else {
-          return undefined;
-        }
-      });
-    }
-
-    return this._authorizationPromise;
+    return this._authorization.get();
   }
 
-  get(path, context) {
-    return this._requestHelper("GET", path, context);
+  _rejectAuthorization(authorization) {
+    this._authorization.reject(authorization);
+  }
+
+  get(path, context, ignoreBody) {
+    return this._requestHelper(ignoreBody ? "HEAD" : "GET", path, context);
   }
 
   post(path, content, context) {
-    return this._requestHelper("POST", path, context, content.content, content.mimeType);
+    return this._requestHelper("POST", path, context, content);
   }
 
   put(path, content, context) {
-    return this._requestHelper("PUT", path, context, content.content, content.mimeType);
+    return this._requestHelper("PUT", path, context, content);
   }
 
   delete(path, context) {
     return this._requestHelper("DELETE", path, context);
   }
 
-  // TODO(someday): implement streaming and websockets for ExternalWebSession
-  //postStreaming(path, mimeType, context) {
-  //}
-
-  //putStreaming(path, mimeType, context) {
-  //}
-
-  //openWebSocket(path, context, protocol, clientStream) {
-  //}
-
-  _requestHelper(method, path, context, content, contentType) {
-    const _this = this;
-    const session = _this;
+  async _requestHelper(method, path, context, content) {
+    const url = requestUrl(this._url, path);
+    const authorization = await this._ensureAuthorization();
+    const headers = requestHeaders(context, authorization, content);
+    const safe = await ssrfSafeLookup(this._db, url.href);
+    const transport = url.protocol === "https:" ? Https : Http;
     return new Promise((resolve, reject) => {
-      Promise.resolve()
-          .then(() => session._ensureResolvedTarget())
-          .then(() => session._ensureAuthorization())
-          .then((authorization) => {
-      const options = { ...session.options };
-      options.headers = options.headers || {};
-      if (authorization) {
-        options.headers.authorization = authorization;
-      }
-
-      if (!options.headers["user-agent"]) {
-        options.headers["user-agent"] = "sandstorm app";
-      }
-      options.path = this.path + "/" + path;
-      options.method = method;
-      if (contentType) {
-        options.headers["content-type"] = contentType;
-      }
-
-      // set accept header
-      if ("accept" in context) {
-        options.headers.accept = context.accept.map((acceptedType) => {
-          return acceptedType.mimeType + "; q=" + acceptedType.qValue;
-        }).join(", ");
-      } else if (!("accept" in options.headers)) {
-        options.headers.accept = "*/*";
-      }
-
-      // set cookies
-      if (context.cookies && context.cookies.length > 0) {
-        options.headers.cookies = options.headers.cookies || "";
-        context.cookies.forEach((keyVal) => {
-          options.headers.cookies += keyVal.key + "=" + keyVal.val + ",";
-        });
-        options.headers.cookies = options.headers.cookies.slice(0, -1);
-      }
-
-      // set precondition
-      if (context.eTagPrecondition) {
-        if (context.eTagPrecondition.none) {
-          // nothing
-        } else if (context.eTagPrecondition.exists) {
-          options.headers["if-match"] = "*";
-        } else if (context.eTagPrecondition.doesntExist) {
-          options.headers["if-none-match"] = "*";
-        } else if (context.eTagPrecondition.matchesOneOf) {
-          options.headers["if-match"] =
-              context.eTagPrecondition.matchesOneOf.map(composeETag).join(", ");
-        } else if (context.eTagPrecondition.matchesNoneOf) {
-          options.headers["if-none-match"] =
-              context.eTagPrecondition.matchesNoneOf.map(composeETag).join(", ");
-        }
-      }
-
-      // set additional headers
-      (context.additionalHeaders || []).forEach(header => {
-        if (REQUEST_HEADER_WHITELIST.matches(header.name)) {
-          options.headers[header.name] = header.value;
-        }
+      const req = transport.request(url, {
+        method,
+        headers,
+        agent: transport === Https ? httpsAgent : httpAgent,
+        approvedAddress: safe.address,
+        lookup: makePinnedLookup(safe.address, safe.family),
+      }, resp => {
+        if (resp.statusCode === 401) this._rejectAuthorization(authorization);
+        resolve(readHttpResponse(resp, method === "HEAD"));
       });
 
-      options.host = session.host;
-      options.port = session.port;
-
-      let requestMethod = Http.request;
-      if (session.protocol === "https:") {
-        requestMethod = Https.request;
-      }
-
-      let req = requestMethod(options, (resp) => {
-        try {
-          const buffers = [];
-          const statusInfo = responseCodes[resp.statusCode];
-
-          const rpcResponse = {};
-
-          rpcResponse.additionalHeaders = [];
-          for (const headerName in resp.headers) {
-            if (RESPONSE_HEADER_WHITELIST.matches(headerName)) {
-              rpcResponse.additionalHeaders.push({
-                name: headerName,
-                value: resp.headers[headerName],
-              });
-            }
-          }
-
-          resp.on("data", (buf) => {
-            buffers.push(buf);
-          });
-
-          resp.on("end", () => {
-            try {
-              const data = Buffer.concat(buffers);
-
-              function fillInErrorBody(error) {
-                const contentType = resp.headers["content-type"];
-                if (contentType && (contentType == "text/html" ||
-                                    contentType.startsWith("text/html;"))) {
-                  // TODO(someday): Check for non-UTF-8 charset and translate?
-                  error.descriptionHtml = data.toString("utf8");
-                } else if (contentType || data.length > 0) {
-                  const content = { data };
-                  if (contentType) content.mimeType = contentType;
-                  if ("content-encoding" in resp.headers) content.encoding = resp.headers["content-encoding"];
-                  if ("content-language" in resp.headers) content.language = resp.headers["content-language"];
-                  error.nonHtmlBody = content;
-                }
-              }
-
-              switch (statusInfo ? statusInfo.type : resp.statusCode) {
-                case "content": {
-                  const content = {};
-                  rpcResponse.content = content;
-
-                  content.statusCode = statusInfo.code;
-                  if ("content-encoding" in resp.headers) content.encoding = resp.headers["content-encoding"];
-                  if ("content-language" in resp.headers) content.language = resp.headers["content-language"];
-                  if ("content-type" in resp.headers) content.mimeType = resp.headers["content-type"];
-                  if ("content-disposition" in resp.headers) {
-                    const disposition = resp.headers["content-disposition"];
-                    const parts = disposition.split(";");
-                    if (parts[0].toLowerCase().trim() === "attachment") {
-                      parts.forEach((part) => {
-                        const splitPart = part.split("=");
-                        if (splitPart[0].toLowerCase().trim() === "filename") {
-                          content.disposition = { download: splitPart[1].trim() };
-                        }
-                      });
-                    }
-                  }
-
-                  if (resp.headers.etag) {
-                    content.eTag = parseETag(resp.headers.etag);
-                  }
-
-                  content.body = {};
-                  content.body.bytes = data;
-
-                  resolve(rpcResponse);
-                  break;
-                }
-                case "noContent": {
-                  const noContent = {};
-                  rpcResponse.noContent = noContent;
-                  noContent.setShouldResetForm = statusInfo.shouldResetForm;
-                  if (resp.headers.etag) {
-                    noContent.eTag = parseETag(resp.headers.etag);
-                  }
-
-                  resolve(rpcResponse);
-                  break;
-                }
-                case "redirect": {
-                  const redirect = {};
-                  rpcResponse.redirect = redirect;
-                  redirect.isPermanent = statusInfo.isPermanent;
-                  redirect.switchToGet = statusInfo.switchToGet;
-                  if ("location" in resp.headers) redirect.location = resp.headers.location;
-                  resolve(rpcResponse);
-                  break;
-                }
-                case "clientError": {
-                  const clientError = {};
-                  rpcResponse.clientError = clientError;
-                  clientError.statusCode = statusInfo.clientErrorCode;
-
-                  fillInErrorBody(clientError);
-                  resolve(rpcResponse);
-                  break;
-                }
-                case "serverError": {
-                  const serverError = {};
-                  rpcResponse.serverError = serverError;
-                  fillInErrorBody(serverError);
-                  resolve(rpcResponse);
-                  break;
-                }
-                case "preconditionFailed": {
-                  const preconditionFailed = {};
-                  rpcResponse.preconditionFailed = preconditionFailed;
-                  if (resp.headers.etag) {
-                    preconditionFailed.matchingETag = parseETag(resp.headers.etag);
-                  }
-
-                  resolve(rpcResponse);
-                  break;
-
-                // TODO(soon): Handle token-expired errors by throwing DISCONNECTED -- this will
-                //   force the client to reload the capability which will refresh the token.
-
-                }
-                default: {
-                  // ???
-                  const err = new Error(
-                      "Invalid status code " + resp.statusCode + " received in response.");
-                  reject(err);
-                  break;
-                }
-              }
-            } catch (err) {
-              reject(err);
-            }
-          });
-        } catch (err) {
-          reject(err);
-        }
-      });
-
-      req.on("error", (e) => {
-        reject(e);
-      });
-
+      req.on("error", reject);
       req.setTimeout(15000, () => {
-        req.abort();
         const err = new Error("Request timed out.");
         err.kjType = "overloaded";
-        reject(err);
+        req.destroy(err);
       });
-
-      if (content) {
-        req.end(content);
-      } else {
-        req.end();
-      }
-      }).catch(reject);
+      req.end(content?.content);
     });
   }
 }

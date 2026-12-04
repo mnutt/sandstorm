@@ -1,5 +1,6 @@
+import { EJSON } from "meteor/ejson";
 import crypto from "crypto";
-import Url from "url";
+import { canonicalLoginOrigin } from "/imports/server/login-origin.mjs";
 
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
@@ -56,37 +57,31 @@ SandstormDb.periodicCleanup(TOKEN_EXPIRATION_MS, () => {
   });
 });
 
-const hashToken = (token) => {
-  return {
-    digest: SHA256(token),
-    algorithm: "sha-256",
-  };
-};
-
-const checkToken = function (tokens, token) {
-  // Looks for an object in `tokens` with `algorithm` and `digest` fields matching those in `token`.
-  // Returns the matching object, if one is found, or undefined if none match.
-  let foundToken = undefined;
-  tokens.forEach(function (userToken) {
-    if ((userToken.algorithm === token.algorithm) &&
-       (userToken.digest === token.digest)) {
-      foundToken = userToken;
-    }
-  });
-
-  return foundToken;
-};
-
-const consumeToken = async function (user, token) {
-  const hashedToken = hashToken(token);
-  const foundToken = checkToken(user.services.email.tokens, hashedToken);
-
-  if (foundToken !== undefined) {
-    await Meteor.users.updateAsync({ _id: user._id },
-        { $pull: { "services.email.tokens": hashedToken } });
+const tokenBinding = (account, linking, session) => {
+  if (session && (!linking || linking.allowLogin || typeof session !== "string" || session.length > 256)) {
+    throw new Meteor.Error(400, "Invalid verification request.");
   }
+  if (!linking) return { kind: "login" };
+  if (!account) throw new Meteor.Error(403, "Sign in before linking an address.");
+  if (session) return { kind: "powerbox", account, session };
+  return { kind: "link", account, allowLogin: linking.allowLogin };
+};
 
-  return foundToken;
+const hashToken = (token, purpose) => ({
+  digest: SHA256(token), algorithm: "sha-256-scoped-v1", purpose,
+});
+
+const consumeToken = async function (user, token, purpose, session) {
+  const selector = hashToken(token, purpose);
+  const record = (user.services.email.tokens || []).find(candidate =>
+    candidate.algorithm === selector.algorithm && candidate.digest === selector.digest &&
+    EJSON.equals(candidate.purpose, purpose));
+  if (!record) return undefined;
+  const live = { ...selector, createdAt: { $gt: new Date(Date.now() - TOKEN_EXPIRATION_MS) } };
+  const consumed = await Meteor.users.rawCollection().updateOne(
+    { _id: user._id, "services.email.tokens": { $elemMatch: live } },
+    { $pull: { "services.email.tokens": selector } }, { session });
+  return consumed.matchedCount ? record : undefined;
 };
 
 const makeBox = function (token, plaintext) {
@@ -167,7 +162,7 @@ export const emailTokenLoginHandler = async function (options) {
   }
 
   const tokenString = options.token.trim();
-  const maybeToken = await consumeToken(user, tokenString);
+  const maybeToken = await consumeToken(user, tokenString, { kind: "login" });
   if (!maybeToken) {
     console.error("Token not found:", options.email);
     return {
@@ -188,11 +183,12 @@ export const emailTokenLoginHandler = async function (options) {
 
 Accounts.registerLoginHandler("email", emailTokenLoginHandler);
 
-const makeTokenUrl = function (email, token, options) {
+const makeTokenUrl = function (email, token, options, accountId, powerboxSession) {
   if (options.linking) {
     return options.rootUrl + "/_emailLinkCredential/" + encodeURIComponent(email) + "/" +
-      encodeURIComponent(token) + "/" + Meteor.userId() +
-      "?allowLogin=" + options.linking.allowLogin;
+      encodeURIComponent(token) + "/" + accountId +
+      "?allowLogin=" + options.linking.allowLogin +
+      (powerboxSession ? "&powerbox=" + encodeURIComponent(powerboxSession) : "");
   } else {
     return options.rootUrl + "/_emailLogin/" + encodeURIComponent(email) + "/" + encodeURIComponent(token);
   }
@@ -201,11 +197,11 @@ const makeTokenUrl = function (email, token, options) {
 ///
 /// EMAIL VERIFICATION
 ///
-const sendTokenEmail = async function (db, email, token, options) {
+const sendTokenEmail = async function (db, email, token, options, accountId, powerboxSession) {
   let subject;
   let text;
 
-  const rootHostname = Url.parse(options.rootUrl).hostname;
+  const rootHostname = new URL(options.rootUrl).hostname;
 
   if (!options.linking) {
     subject = "Log in to " + rootHostname;
@@ -215,10 +211,15 @@ const sendTokenEmail = async function (db, email, token, options) {
     text = "To confirm this email address on ";
   }
 
-  text = text + rootHostname + ", click on the following link:\n\n" +
-      makeTokenUrl(email, token, options) + "\n\n" +
+  if (powerboxSession) {
+    text = "To share this address with the app on " + rootHostname +
+        ", enter this code in the connection dialog:\n\n" + token;
+  } else {
+    text = text + rootHostname + ", click on the following link:\n\n" +
+      makeTokenUrl(email, token, options, accountId, powerboxSession) + "\n\n" +
       "Alternatively, enter the following one-time authentication code into the log-in form:\n\n" +
       token;
+  }
 
   const sendOptions = {
     to:  email,
@@ -230,28 +231,24 @@ const sendTokenEmail = async function (db, email, token, options) {
   await tokenEmailSender(sendOptions);
 };
 
-const parsedRootUrl = Url.parse(process.env.ROOT_URL);
+
 ///
 /// CREATING USERS
 ///
 // returns the user id
-const createAndEmailTokenForUser = async function (db, email, options) {
+export const createAndEmailTokenForUser = async function (db, email, options, accountId = null, powerboxSession = null) {
   check(email, String);
   check(options, {
     resumePath: String,
     linking: Match.Optional({ allowLogin: Boolean }),
+    powerboxSession: Match.Optional(String),
     rootUrl: String,
   });
 
-  const parsedUrl = Url.parse(options.rootUrl);
-  const standaloneHost = await db.collections.standaloneDomains.findOneAsync({ _id: parsedUrl.hostname });
-  if ((parsedUrl.hostname !== parsedRootUrl.hostname ||
-       parsedUrl.protocol !== parsedRootUrl.protocol) &&
-      !standaloneHost) {
-    // Ignore port and only check hostname/protocol since IE will differ from other browsers and
-    // sometimes include port 80/443 and sometimes won't
-    throw new Meteor.Error(400, "rootUrl is not valid");
-  }
+  const rootUrl = await canonicalLoginOrigin(options.rootUrl, process.env.ROOT_URL,
+      db.collections.standaloneDomains, true);
+  if (!rootUrl) throw new Meteor.Error(400, "rootUrl is not valid");
+  options = { ...options, rootUrl };
 
   const atIndex = email.indexOf("@");
   if (atIndex === -1) {
@@ -265,22 +262,24 @@ const createAndEmailTokenForUser = async function (db, email, options) {
   // TODO(someday): make this shorter, and handle requests that try to brute force it.
   // Alternately, require using the link over copy/pasting the code, and crank up the entropy.
   const token = Random.id(12);
-  const tokenObj = hashToken(token);
+  powerboxSession = powerboxSession || options.powerboxSession;
+  const purpose = tokenBinding(accountId, options.linking, powerboxSession);
+  const tokenObj = hashToken(token, purpose);
   tokenObj.createdAt = new Date();
   tokenObj.secureBox = makeBox(token, options.resumePath);
 
   if (user) {
-    if (user.services.email.tokens && user.services.email.tokens.length > 2) {
-      throw new Meteor.Error(
-        "alreadySentEmailToken",
-        "It looks like we sent a log in email to this address not long " +
-        "ago. Please use the one that was already sent (check your spam folder if you can't find " +
-        "it), or wait a while and try again.");
-    }
-
     userId = user._id;
-
-    await Meteor.users.updateAsync({ _id: user._id }, { $push: { "services.email.tokens": tokenObj } });
+    const issued = await Meteor.users.updateAsync(
+      { _id: userId, "services.email.tokens.2": { $exists: false } },
+      { $push: { "services.email.tokens": tokenObj } });
+    if (!issued) {
+      const matching = user.services.email.tokens?.some(record => record.algorithm === tokenObj.algorithm &&
+          EJSON.equals(record.purpose, purpose) && +record.createdAt > Date.now() - TOKEN_EXPIRATION_MS);
+      throw new Meteor.Error(matching ? "alreadySentEmailToken" : "emailTokenLimit",
+          matching ? "Use the code already sent for this request." :
+              "Three codes are pending for this address. Wait for a code to expire, then try again.");
+    }
   } else {
     const options = {};
     user = {
@@ -292,13 +291,46 @@ const createAndEmailTokenForUser = async function (db, email, options) {
       },
     };
 
-    userId = Accounts.insertUserDoc(options, user);
+    userId = await Accounts.insertUserDoc(options, user);
   }
 
-  await sendTokenEmail(db, email, token, options);
+  try {
+    await sendTokenEmail(db, email, token, options, accountId, powerboxSession);
+  } catch (error) {
+    // A failed delivery must not use up the pending-code allowance. Remove only
+    // this attempt's code, preserving any previously delivered codes.
+    await Meteor.users.updateAsync({ "services.email.email": email },
+        { $pull: { "services.email.tokens": hashToken(token, purpose) } });
+    console.error("Login email delivery failed:", error.code || error.name || "unknown");
+    throw new Meteor.Error(503,
+        "Could not send the email. Ask the server administrator to check outgoing SMTP settings, then try again.");
+  }
 
   return userId;
 };
+
+export async function linkEmailCredentialForAccount(db, accountId, email, token, allowLogin,
+    beforeWrite = async () => {}, powerboxSession = null, onProofAccepted = () => {}) {
+  check(email, String);
+  check(token, String);
+  check(allowLogin, Boolean);
+  const purpose = tokenBinding(accountId, { allowLogin }, powerboxSession);
+  const credential = await Meteor.users.findOneAsync({ "services.email.email": email },
+      { fields: { "services.email.tokens": 1 } });
+  if (!credential) throw new Meteor.Error(403, "Invalid authentication code.");
+  return Accounts.linkCredentialWithProof(credential._id, accountId, allowLogin, async session => {
+    await beforeWrite();
+    const enabled = await db.collections.settings.rawCollection().updateOne({ _id: "emailToken", value: true },
+        { $inc: { rustShellRevision: 1 } }, { session });
+    if (!enabled.matchedCount) throw new Meteor.Error(403, "Email login service is disabled.");
+    const code = token.trim();
+    const record = await consumeToken(credential, code, purpose, session);
+    if (!record) throw new Meteor.Error(403, "Invalid authentication code.");
+    const proof = tryUnbox(record.secureBox, code);
+    onProofAccepted();
+    return proof;
+  });
+}
 
 Meteor.methods({
   createAndEmailTokenForUser: async function (email, options) {
@@ -310,6 +342,7 @@ Meteor.methods({
     check(options, {
       resumePath: String,
       linking: Match.Optional({ allowLogin: Boolean }),
+      powerboxSession: Match.Optional(String),
       rootUrl: String,
     });
 
@@ -317,36 +350,12 @@ Meteor.methods({
       throw new Meteor.Error(403, "Email login service is disabled.");
     }
     // Create user. result contains id and token.
-    await createAndEmailTokenForUser(this.connection.sandstormDb, email, options);
+    await createAndEmailTokenForUser(this.connection.sandstormDb, email, options, this.userId);
   },
 
-  linkEmailCredentialToAccount: async function (email, token, allowLogin) {
+  linkEmailCredentialToAccount: async function (email, token, allowLogin, powerboxSession = null) {
     // Links the email credential with address `email` and login token `token` to the current
     // account.
-    check(email, String);
-    check(token, String);
-    check(allowLogin, Boolean);
-    const account = await Meteor.users.findOneAsync({ _id: this.userId });
-    if (!account || !account.loginCredentials) {
-      throw new Meteor.Error(403, "Must be logged in to an account to link an email credential.");
-    }
-
-    const credential = await Meteor.users.findOneAsync({ "services.email.email": email },
-                                                       { fields: { "services.email": 1 } });
-    if (!credential) {
-      throw new Meteor.Error(403, "Invalid authentication code.");
-    }
-
-    const maybeToken = await consumeToken(credential, token.trim());
-    if (!maybeToken) {
-      throw new Meteor.Error(403, "Invalid authentication code.");
-    }
-
-    await Accounts.linkCredentialToAccount(this.connection.sandstormDb, this.connection.sandstormBackend,
-                                           credential._id, account._id, allowLogin);
-
-    // Return the resume path, if we have one.
-    const resumePath = tryUnbox(maybeToken.secureBox, token);
-    return resumePath;
+    return linkEmailCredentialForAccount(this.connection.sandstormDb, this.userId, email, token, allowLogin, undefined, powerboxSession);
   },
 });

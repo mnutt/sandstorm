@@ -1,0 +1,598 @@
+<script lang="ts">
+  import { presentation } from './lib/shell-configuration';
+  import { readTabs, saveTabs } from './lib/workspace-storage';
+  import MaintenanceBanner from './components/configuration/MaintenanceBanner.svelte';
+  import LazyPage from './components/LazyPage.svelte';
+  import {adminPages} from './lib/admin-pages';
+  import SignIn from './SignIn.svelte';
+  import OAuthComplete from './OAuthComplete.svelte';
+  import { readSidebarCollapsed, saveSidebarCollapsed } from './lib/preferences';
+  import LoadingStatus from './components/ui/LoadingStatus.svelte';
+  import GrainIcon from './components/ui/GrainIcon.svelte';
+  import ShellIcon from './components/ui/ShellIcon.svelte';
+  import Button from './components/ui/Button.svelte';
+  import Panel from './components/ui/Panel.svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { grainRoute, sharedRoute, rememberRoute } from './lib/router';
+  import { NavigationController } from './lib/navigation';
+  import { ShellService, initialShellState, type ShellState } from './lib/shell';
+  import SharedGrain from './SharedGrain.svelte';
+  import GrainFrame from './GrainFrame.svelte';
+  import Apps from './Apps.svelte';
+  import AccountMenu from './AccountMenu.svelte';
+  import Grains from './Grains.svelte';
+  import { listScheduledTasks } from './lib/grain-management';
+  import Notifications from './Notifications.svelte';
+  import './styles.css';
+
+  let live = $state.raw<ShellState>(initialShellState());
+  let held = $state.raw<ShellState | null>(null);
+  let connectionRevision = $state(0);
+  const model = $derived(held ?? live);
+  const service = new ShellService(next => untrack(() => {
+    // Retain only the rendered view. ShellService releases the failed
+    // connection, its capabilities and any pending mutations as usual.
+    if (!held && live.rpcReady && live.status === 'ready' && (!next.rpcReady || next.status === 'connecting')) held = live;
+    if (held && (held.accountKey !== next.accountKey || next.status === 'signed-out' ||
+        next.status === 'stopped' || (next.status === 'ready' && next.rpcReady))) {
+      held = null;
+      // Recreate route subscriptions against the new connection.
+      connectionRevision++;
+    }
+    live = next;
+  }));
+  let content: HTMLDivElement;
+  let header: HTMLElement;
+  let toolbarTarget = $state<HTMLDivElement>();
+  let headerHeight = $state(44);
+  let focusVersion = 0;
+  let presentationAccount: string | null | undefined;
+  $effect(() => {
+    const account = model.accountKey;
+    if (presentationAccount !== undefined && presentationAccount !== account) {
+      window.dispatchEvent(new Event('sandstorm-presentation-viewer-changed'));
+    }
+    presentationAccount = account;
+  });
+  let sharedAccount = $state<string>();
+  let sharedTabs = $state<{webkey:string;path:string;title:string;iconSrc:string;opened:boolean}[]>([]);
+  $effect(() => {
+    const current = route;
+    // Login, callback, and log pages do not restore a workspace.
+    if (['login','oauth-complete','grainlog'].includes(current.page)) {
+      if (sharedAccount && sharedAccount !== (model.accountKey || 'guest')) {
+        sharedAccount = undefined;
+        sharedTabs = [];
+      }
+      return;
+    }
+    if (model.status === 'ready' || model.status === 'signed-out') {
+      const account = model.accountKey || 'guest';
+      if (sharedAccount !== account) {
+        sharedAccount = account;
+        sharedTabs = readTabs(account,'shared').map(tab=>({webkey:tab.id,path:tab.path,title:'Shared grain',iconSrc:'',opened:false}));
+      }
+    }
+    if (current.page === 'shared' && (model.status === 'ready' || model.status === 'signed-out')) {
+      const tab = sharedTabs.find(tab => tab.webkey === current.webkey);
+      if (tab) {
+        tab.path = current.path;
+        tab.opened = true;
+      } else {
+        sharedTabs.push({webkey:current.webkey,path:current.path,title:'Shared grain',iconSrc:'',opened:true});
+      }
+    }
+  });
+  $effect(() => {
+    if (sharedAccount) saveTabs(sharedAccount,'shared',sharedTabs.map(tab=>({id:tab.webkey,path:tab.path})));
+  });
+  function sharedPathChanged(webkey:string,path:string) {
+    sharedTabs = sharedTabs.map(tab=>tab.webkey===webkey?{...tab,path}:tab);
+    navigation.updateSharedPath(webkey,path);
+  }
+  function closeShared(webkey:string) {
+    sharedTabs=sharedTabs.filter(tab=>tab.webkey!==webkey);
+    if (route.page==='shared' && route.webkey===webkey) navigate('/grains');
+  }
+  let sidebarCollapsed = $state(readSidebarCollapsed());
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    saveSidebarCollapsed(sidebarCollapsed);
+  }
+  const navigation = new NavigationController({
+    close: () => service.selectGrain(null),
+    open: (id, path) => service.openGrain(id, path),
+    changed: (next, focus) => {
+      route = next;
+      service.selectGrain(next.page === 'grain' ? next.grainId : null);
+      if (focus) {
+        const version = ++focusVersion;
+        void tick().then(() => { if (version === focusVersion) content?.focus(); });
+      }
+    },
+  });
+  let route = $state(navigation.route);
+  const connecting = $derived(!model.activeGrain && !(route.page === 'grain' && model.rpcReady) && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
+  const view = $derived(route.page === 'grain' ? 'grains' : route.page);
+  const pageTitle = $derived(model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
+  $effect(() => {
+    const current = route;
+    if (held) return;
+    navigation.sync(live);
+    if (model.status === 'ready' && !model.openingGrain && !['login','oauth-complete','grainlog'].includes(current.page)) {
+      void service.restoreWorkspace(current.page === 'grain' ? current.grainId : undefined);
+    }
+  });
+  const menuById = $derived(new Map(model.grains.map(grain => [grain.key,grain])));
+  const bannerApp = $derived(model.activeGrain && menuById.get(model.activeGrain.grainId)?.appTitle || '');
+  const homeLabel = $derived($presentation.whitelabelUseServerTitleForHomeText && $presentation.serverTitle || 'Sandstorm');
+  const navigate = (path: string) => navigation.navigate(path);
+  onMount(() => {
+    const observer = new ResizeObserver(() => { headerHeight = header.getBoundingClientRect().height; });
+    observer.observe(header);
+    service.start();
+    return () => { observer.disconnect(); service.stop(); };
+  });
+  function closeTab(id: string) {
+    service.closeGrain(id);
+    if (route.page === 'grain' && route.grainId === id) navigate('/grains');
+  }
+  function pathChanged(id: string, path: string) {
+    service.grainPathChanged(id, path);
+    navigation.updatePath(id, path);
+  }
+</script>
+
+<svelte:window onpopstate={() => navigation.navigate(location.pathname + location.search + location.hash, true)} />
+<svelte:head><title>{pageTitle} · {$presentation.serverTitle || 'Sandstorm'}</title><meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." /></svelte:head>
+
+<div class="shell" style:--ss-header-height={`${headerHeight}px`}>
+  {#if live.updateAvailable || held}
+    <div class="update-notice"><span role="status">{live.updateAvailable ? 'Sandstorm was updated.' : 'Reconnecting to Sandstorm…'}</span>
+      {#if live.updateAvailable}<Button variant="secondary" onclick={() => location.reload()}>Reload page</Button>{/if}</div>
+  {/if}
+<header inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
+  <div class="brand-group">
+    <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>{homeLabel}</span></a>
+  </div>
+  <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || route.page === 'grains' || route.page === 'trash' || route.page === 'install' || route.page === 'admin'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
+  <MaintenanceBanner appName={bannerApp} />
+  <div class="topbar-actions">
+    <a class="notifications" href="/notifications" aria-label="Notifications" title="Notifications" aria-current={view === 'notifications' ? 'page' : undefined}
+      onclick={event => navigation.link(event, '/notifications')}>
+      <ShellIcon name="bell" toolbar />
+      {#if (model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread)}<span class="unread" aria-label="Unread notifications"></span>{/if}
+    </a>
+    <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} disconnect={() => service.logout()} />
+  </div>
+</header>
+<main inert={!!held} class="shell-layout" class:collapsed={sidebarCollapsed}>
+  <aside id="shell-sidebar" aria-label="Shell navigation">
+    <nav aria-label="Shell pages">
+      <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => navigation.link(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
+      <a href="/grains" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => navigation.link(event, '/grains')}><ShellIcon name="folder" /><span>Grains</span></a>
+      <ul class="open-grains" aria-label="Open grains">
+        {#each model.openGrains as grain (grain.url)}
+          <li class:current={model.activeGrain?.grainId === grain.grainId}><a href={grainRoute(grain.grainId, grain.path)} aria-label={`Switch to ${grain.title}${menuById.get(grain.grainId)?.unread ? ", unread activity" : ""}`} title={grain.title}
+            aria-current={model.activeGrain?.grainId === grain.grainId ? 'page' : undefined}
+            onclick={event => navigation.link(event, grainRoute(grain.grainId, grain.path))}>
+            <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>{#if menuById.get(grain.grainId)?.unread}<small aria-hidden="true">●</small>{/if}
+          </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${grain.title}`} title={`Close ${grain.title}`} onclick={() => closeTab(grain.grainId)}><ShellIcon name="close" /></Button></div></li>
+        {/each}
+        {#each model.retryTabs as tab (tab.grainId)}
+          {@const title = menuById.get(tab.grainId)?.title || tab.grainId}
+          <li><a href={grainRoute(tab.grainId, tab.path)} aria-label={`Reopen ${title}`}
+            onclick={event => navigation.link(event, grainRoute(tab.grainId, tab.path))}>
+            <GrainIcon src={menuById.get(tab.grainId)?.iconSrc || ''} /><span>{title}</span>
+          </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${title}`} onclick={() => closeTab(tab.grainId)}><ShellIcon name="close" /></Button></div></li>
+        {/each}
+        {#each sharedTabs as tab (tab.webkey)}
+          <li class:current={route.page === 'shared' && route.webkey === tab.webkey}>
+            <a href={sharedRoute(tab.webkey,tab.path)} aria-label={`Switch to ${tab.title}`} title={tab.title}
+              aria-current={route.page==='shared' && route.webkey===tab.webkey?'page':undefined}
+              onclick={event=>navigation.link(event,sharedRoute(tab.webkey,tab.path))}><GrainIcon src={tab.iconSrc} /><span>{tab.title}</span></a>
+            <div class="close-grain"><Button variant="chrome" aria-label={`Close ${tab.title}`} title={`Close ${tab.title}`} onclick={()=>closeShared(tab.webkey)}><ShellIcon name="close" /></Button></div>
+          </li>
+        {/each}
+      </ul>
+    </nav>
+    <div class="shell-links">{#if model.hasMainShell}<a href="/main-shell" aria-label="Main shell" title="Main shell"><ShellIcon name="external" /><span>Main shell</span></a>{/if}<div class="sidebar-toggle"><Button variant="chrome" onclick={toggleSidebar} aria-controls="shell-sidebar" aria-expanded={!sidebarCollapsed}
+      aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}><ShellIcon name="sidebar" /></Button></div></div>
+  </aside>
+  <div class="route-content" class:connecting class:workspace={!!model.activeGrain || route.page === 'shared'} bind:this={content} tabindex="-1">
+  <p class="sr-only" aria-live="polite" aria-atomic="true">{pageTitle}</p>
+  {#if model.connectionError && !held}<p class="error" role="alert">{model.connectionError}</p>{/if}
+  {#if model.notificationError || model.grainError}
+    <div class="error" role="alert"><p>{model.notificationError}</p><p>{model.grainError}</p>
+      <Button onclick={() => service.clearErrors()}>Dismiss message</Button></div>
+  {/if}
+  {#if toolbarTarget}
+    {#each sharedTabs.filter(tab => tab.opened) as tab (tab.webkey)}
+      <SharedGrain unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} active={route.page==='shared' && route.webkey===tab.webkey}
+        openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
+        {toolbarTarget} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
+        metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
+    {/each}
+    {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
+      <GrainFrame {toolbarTarget} active={route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
+        suspended={!!held} activityReady={!held && model.status === 'ready'} unread={menuById.get(grain.grainId)?.unread}
+        acknowledgeActivity={() => service.acknowledgeActivity(grain)}
+        onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}
+        openOffer={target => {
+          if (navigation.route.page === 'grain' && navigation.route.grainId === grain.grainId && model.activeGrain?.url === grain.url) navigate(target);
+        }}
+        scheduledTasks={after => listScheduledTasks(service.connection, grain.grainId, after)}
+        restart={() => service.manageGrain(grain.grainId, 'restart')} prepareBackup={() => service.prepareBackup(grain.grainId)}
+        pathChanged={path => pathChanged(grain.grainId, path)} rename={title => service.renameGrain(grain.grainId, title)}
+        powerboxActions={service.powerbox(grain.grainId)} sharingActions={service.sharing(grain.grainId)} renderTemplate={(input, lifetime) => service.renderTemplate(grain.grainId, input, lifetime)} {grain} />
+    {/each}
+  {/if}
+  {#if !model.activeGrain}
+  {#if connecting}
+    <div class="connection-loading"><LoadingStatus
+      label={model.status === 'waiting' ? 'Waiting for Sandstorm…' : model.status === 'reconnecting' ? 'Reconnecting to Sandstorm…' : 'Connecting to Sandstorm…'}
+      detail={model.status === 'waiting' ? 'Your login will be checked when the server returns.' : ''} /></div>
+  {/if}
+  <div class="route-page" hidden={connecting}>
+  {#key connectionRevision}
+  {#if route.page === 'missing'}
+    <Panel><h2>Page not found</h2><Button onclick={() => navigate('/grains')}>Go to grains</Button></Panel>
+  {:else if route.page === 'oauth-complete'}
+    <OAuthComplete />
+  {:else if route.page === 'login' || (model.status === 'signed-out' && route.page==='notifications' && location.pathname==='/' && $presentation.splashUrl)}
+    <SignIn />
+  {:else if route.page === 'admin'}
+    {@const section = route.section}
+    {#key model.accountKey}
+      <LazyPage module={import('./Admin.svelte')}>
+        {#snippet children(Admin)}<Admin isAdmin={model.isAdmin} {section} connection={service.connection} ready={model.status==='ready'} signedOut={model.status==='signed-out'} link={(e,path)=>navigation.link(e,path)} />{/snippet}
+      </LazyPage>
+    {/key}
+  {:else if route.page === 'users'}
+    {@const id = route.id}
+    {#key [model.accountKey, id].join(':')}
+      <LazyPage module={import('./Users.svelte')}>
+        {#snippet children(Users)}<Users {id} settings={service.accountSettings} ready={model.status === 'ready' && !model.fixture} signedOut={model.status === 'signed-out'} link={(event,path)=>navigation.link(event,path)} />{/snippet}
+      </LazyPage>
+    {/key}
+  {:else if route.page === 'invite-users'}
+    {#key model.accountKey}
+      <LazyPage module={import('./InviteUsers.svelte')}>
+        {#snippet children(InviteUsers)}<InviteUsers {model} settings={service.accountSettings} />{/snippet}
+      </LazyPage>
+    {/key}
+  {:else if route.page === 'signup'}
+    {@const invitationKey = route.key}
+    {#key model.accountKey + invitationKey}
+      <LazyPage module={import('./Invitation.svelte')}>
+        {#snippet children(Invitation)}<Invitation settings={service.accountSettings} {invitationKey} signedIn={model.status === 'ready'} />{/snippet}
+      </LazyPage>
+    {/key}
+  {:else if route.page === 'install'}
+    {@const {packageId, url} = route}
+    {#key (packageId || '') + url + model.accountKey}
+      <LazyPage module={import('./Install.svelte')}>
+        {#snippet children(Install)}<Install {service} {model} {navigate} {packageId} {url} />{/snippet}
+      </LazyPage>
+    {/key}
+  {:else if route.page === 'shared'}
+    {@const webkey = route.webkey}
+    {#if !sharedTabs.some(tab=>tab.webkey===webkey)}<Panel><LoadingStatus label="Connecting…" /></Panel>{/if}
+  {:else if route.page === 'grainlog'}
+    {#if model.status === 'ready'}
+      {@const id = route.grainId}
+      {#key JSON.stringify([model.accountKey, id])}
+        <LazyPage module={import('./GrainLog.svelte')}>
+          {#snippet children(GrainLog)}<GrainLog grainId={id} title={model.grains.find(grain => grain.key === id)?.title || id} />{/snippet}
+        </LazyPage>
+      {/key}
+    {:else if model.status === 'signed-out'}
+      <Panel><a href="/login" onclick={rememberRoute}>Sign in to view the grain debug log</a></Panel>
+    {/if}
+  {:else if route.page === 'grain'}
+    <Panel aria-label="Grain route">
+      <h2>Grain</h2>
+      {#if model.status === 'signed-out'}
+        <p><a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a> to open this grain.</p>
+      {:else if model.status === 'waiting'}
+        <LoadingStatus label="Waiting for Sandstorm…" detail="Your login will be checked when the server returns." />
+      {:else if !model.rpcReady || model.openingGrain}<LoadingStatus label="Opening grain…" detail="Starting the app and establishing its session." />
+      {:else}<Button onclick={() => navigation.reopen()}>Reopen grain</Button>{/if}
+      <Button variant="secondary" onclick={() => navigate('/grains')}>Back to grains</Button>
+    </Panel>
+  {:else if view === 'account'}
+    <LazyPage module={import('./Account.svelte')}>
+      {#snippet children(Account)}<Account {model} {service} link={(event, path) => navigation.link(event, path)} />{/snippet}
+    </LazyPage>
+  {:else if view === 'apps'}
+    <Apps {service} {model} {navigate} appId={route.page === 'apps' ? route.appId : undefined}
+      created={id => navigate(grainRoute(id))} checkGrains={() => navigate('/grains')} />
+  {:else if view === 'grains' || view === 'trash'}
+    <Grains {model} {service} {navigate} trash={route.page === 'trash'} />
+  {:else}
+    <Notifications {model} {service} {navigate} />
+  {/if}
+  {/key}
+  </div>
+  {/if}
+  </div>
+</main>
+</div>
+
+<style>
+  .update-notice {
+    position: fixed;
+    z-index: calc(var(--ss-layer-chrome) + 1);
+    top: var(--ss-space-2);
+    inset-inline: 0;
+    width: max-content;
+    max-width: calc(100% - 2 * var(--ss-space-2));
+    margin-inline: auto;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ss-space-2);
+    padding: var(--ss-space-2) var(--ss-space-3);
+    background: var(--ss-surface);
+    border: 1px solid var(--ss-border);
+    border-radius: var(--ss-radius-panel);
+    box-shadow: var(--ss-shadow-dialog);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .update-notice { animation: update-arrives 100ms ease-out; }
+  }
+  @keyframes update-arrives {
+    from { transform: translateY(calc(-100% - var(--ss-space-2))); }
+    to { transform: translateY(0); }
+  }
+  .page-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--ss-chrome-text); }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: var(--ss-layer-chrome);
+
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: 2.75rem;
+    --ss-control-height: 2.25rem;
+    padding: 0 var(--ss-space-3);
+    background: var(--ss-chrome-header);
+    color: var(--ss-chrome-text);
+  }
+
+  .brand-group {
+    display: flex;
+    align-items: center;
+    gap: var(--ss-space-2);
+    min-width: 0;
+  }
+
+  .brand span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .brand img {flex-shrink:0; filter: brightness(0) invert(1); }
+
+  .brand {
+    min-width:0;
+    display: flex;
+    align-items: center;
+    gap: var(--ss-space-2);
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: -.03em;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--ss-space-1);
+    min-width: 0;
+  }
+
+  .notifications {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.125rem;
+    min-height: 2.125rem;
+    padding: var(--ss-space-1);
+    border: 1px solid transparent;
+    border-radius: var(--ss-radius-control);
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .notifications:hover, .notifications[aria-current=page] {
+    background: var(--ss-chrome-hover);
+  }
+
+  .unread {
+    position: absolute;
+    top: .2rem;
+    right: .2rem;
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    background: white;
+  }
+
+  .shell-layout {
+    display: grid;
+    grid-template-columns: 12rem minmax(0, 1fr);
+    min-height: calc(100dvh - var(--ss-header-height));
+
+  }
+
+  .shell-layout.collapsed {
+    grid-template-columns: 3.5rem minmax(0, 1fr);
+  }
+
+  aside {
+    position: sticky;
+    top: var(--ss-header-height);
+    height: calc(100dvh - var(--ss-header-height));
+    overflow: clip;
+    align-self: start;
+    scrollbar-width: thin;
+    color-scheme: dark;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--ss-chrome-border);
+    background: linear-gradient(12deg, transparent 35%, #ffffff08) top / 100% 5rem no-repeat var(--ss-chrome);
+    color: var(--ss-chrome-text);
+    padding: var(--ss-space-2) 0;
+  }
+
+  nav {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+    min-height: 0;
+    display: grid;
+    gap: 0;
+  }
+
+  nav a {
+    display: flex;
+    align-items: center;
+    min-height: var(--ss-control-height);
+    padding: 0 var(--ss-space-3);
+    gap: var(--ss-space-3);
+    border-radius: 0;
+    color: var(--ss-chrome-muted);
+    text-decoration: none;
+    font-weight: 600;
+  }
+
+  nav a:hover {
+    background: var(--ss-chrome-hover);
+  }
+
+  nav a[aria-current=page] {
+    color: var(--ss-chrome-text);
+    background: var(--ss-chrome-selected);
+  }
+
+  .shell-links {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--ss-space-1);
+    margin-top: auto;
+    padding: var(--ss-space-2) 0;
+    font-size: var(--ss-text-small);
+  }
+
+  .shell-links a {
+    display: flex;
+    align-items: center;
+    gap: var(--ss-space-3);
+    min-height: var(--ss-control-height);
+    padding: 0 var(--ss-space-3);
+    color: var(--ss-chrome-muted);
+    text-decoration: none;
+  }
+
+  .shell-links a:hover {
+    background: var(--ss-chrome-hover);
+    color: var(--ss-chrome-text);
+  }
+
+  .sidebar-toggle { margin-left: auto; }
+  .collapsed .sidebar-toggle { margin: auto; }
+  .collapsed .shell-links { flex-direction: column; align-items: center; }
+
+  .collapsed nav a, .collapsed .shell-links a {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .collapsed aside span {
+    display: none;
+  }
+
+  aside a:focus-visible {
+    outline-color: var(--ss-chrome-focus);
+  }
+
+  a {
+    color: var(--ss-brand);
+    text-underline-offset: .2em;
+  }
+
+  a:focus-visible {
+    outline: 3px solid var(--ss-focus);
+    outline-offset: -3px;
+  }
+
+  header a:focus-visible {
+    outline-color: white;
+  }
+
+  h2 {
+    font-size: var(--ss-text-title);
+  }
+
+  .route-content {
+    grid-column: 2;
+    min-width: 0;
+    padding: var(--ss-space-3);
+  }
+
+  .route-content.connecting { display: flex; flex-direction: column; }
+  .connection-loading { flex: 1; display: grid; place-items: center; min-width: 0; }
+  .route-page { display: contents; }
+  .route-page[hidden] { display: none; }
+
+  .route-content:focus {
+    outline: none;
+  }
+
+  .error {
+    padding: var(--ss-space-3);
+    margin: 0 0 var(--ss-space-3);
+    color: var(--ss-danger);
+    background: var(--ss-danger-subtle);
+    border-radius: var(--ss-radius-control);
+  }
+
+  .grain-toolbar { flex: 1; min-width: 0; padding: 0 var(--ss-space-3); }
+  .brand-group { flex: 0 0 11.25rem; }
+  .workspace { padding: 0; height: calc(100dvh - var(--ss-header-height)); display: flex; flex-direction: column; }
+  .workspace > :global(.grain-view:not([hidden])), .workspace > :global(.shared-view:not([hidden])) { flex: 1; min-height: 0; }
+  .open-grains { list-style: none; padding: 0; margin: 0; }
+  .open-grains li { display: flex; align-items: center; min-width: 0; position: relative; }
+  .open-grains li.current { background: var(--ss-chrome-selected); }
+  .open-grains a { flex: 1; min-width: 0; font-weight: 400; font-size: .8125rem; padding-left: var(--ss-space-3); padding-right: 0; }
+  .close-grain { flex: none; opacity: 0; }
+  .open-grains li:hover .close-grain, .open-grains li:focus-within .close-grain { opacity: 1; }
+  .collapsed .open-grains li { flex-wrap: wrap; }
+  .collapsed .open-grains a { flex-basis: 100%; }
+  .collapsed .close-grain { display: none; margin: auto; }
+  .collapsed .open-grains li:hover .close-grain, .collapsed .open-grains li:focus-within .close-grain { display: block; }
+  @media (hover: none) {
+    .close-grain { opacity: 1; }
+    .collapsed .open-grains li { flex-wrap: wrap; }
+    .collapsed .open-grains a { flex-basis: 100%; }
+    .collapsed .close-grain { display: block; }
+  }
+  .open-grains span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 1000px) {
+    header.has-grain { flex-wrap: wrap; }
+    .has-grain .grain-toolbar { order: 3; flex-basis: 100%; padding: var(--ss-space-2) 0; }
+  }
+  @media (max-width: 600px) {
+    .shell-layout, .shell-layout.collapsed { grid-template-columns: 3.5rem minmax(0, 1fr); }
+    aside { z-index: var(--ss-layer-chrome); }
+    .shell-layout:not(.collapsed) aside { position: fixed; width: 13rem; bottom: 0; }
+    header { padding: 0 var(--ss-space-2); }
+    .brand-group { flex: 0 1 auto; max-width:40vw; }
+    .brand { font-size: 1rem; }
+    .route-content:not(.workspace) { padding: var(--ss-space-2); }
+  }
+</style>

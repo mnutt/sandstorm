@@ -136,6 +136,7 @@ Please install the following:
 * `g++`
 * `libcap` with headers
 * `xz`
+* `bsdtar`
 * `zip`
 * `unzip`
 * `which`
@@ -152,7 +153,7 @@ Please install the following:
 
 On Debian or Ubuntu, you should be able to get all these with:
 
-    sudo apt-get install build-essential libcap-dev xz-utils zip \
+    sudo apt-get install build-essential libcap-dev xz-utils libarchive-tools zip \
         unzip strace curl discount git python3 zlib1g-dev \
         cmake ninja-build flex bison locales
     GO_VERSION=$(curl 'https://go.dev/VERSION?m=text')
@@ -179,7 +180,7 @@ To add the Go `bin` directory to your path permanently, add it to your `~/.profi
 On Fedora 34 you should be able to get the prerequisites with:
 
     sudo dnf install make libcap-devel libstdc++-devel libstdc++-static \
-       glibc-headers glibc-static glibc-locale-source gcc-c++ xz zip \
+       glibc-headers glibc-static glibc-locale-source gcc-c++ xz bsdtar zip \
        unzip strace curl discount git python zlib-devel zlib-static \
        golang cmake ninja-build strace flex bison which diffutils
     curl https://install.meteor.com/ | sh

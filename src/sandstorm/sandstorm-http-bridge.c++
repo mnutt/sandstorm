@@ -58,6 +58,8 @@
 
 #include "version.h"
 #include "util.h"
+#include "maildir.h"
+#include "bridge-powerbox.h"
 #include "bridge-proxy.h"
 
 namespace sandstorm {
@@ -2034,149 +2036,8 @@ WebSession::Client newPowerboxApiSession(
 class EmailSessionImpl final: public HackEmailSession::Server {
 public:
   kj::Promise<void> send(SendContext context) override {
-    // We're receiving an e-mail. We place the message in maildir format under /var/mail.
-
-    auto email = context.getParams().getEmail();
-    auto id = genRandomString();
-
-    // TODO(perf): The following does a lot more copying than necessary.
-
-    // Construct the mail file.
-    kj::Vector<kj::String> lines;
-
-    addDateHeader(lines, email.getDate());
-
-    addHeader(lines, "To", email.getTo());
-    addHeader(lines, "From", email.getFrom());
-    addHeader(lines, "Reply-To", email.getReplyTo());
-    addHeader(lines, "CC", email.getCc());
-    addHeader(lines, "BCC", email.getBcc());
-    addHeader(lines, "Subject", email.getSubject());
-
-    addHeader(lines, "Message-Id", email.getMessageId());
-    addHeader(lines, "References", email.getReferences());
-    addHeader(lines, "In-Reply-To", email.getInReplyTo());
-
-    addHeader(lines, "Content-Type",
-        kj::str("multipart/alternative; boundary=", id));
-
-    lines.add(nullptr);  // blank line starts body.
-
-    if (email.hasText()) {
-      lines.add(kj::str("--", id));
-      addHeader(lines, "Content-Type", kj::str("text/plain; charset=UTF-8"));
-      lines.add(nullptr);
-      lines.add(kj::str(email.getText()));
-    }
-    if (email.hasHtml()) {
-      lines.add(kj::str("--", id));
-      addHeader(lines, "Content-Type", kj::str("text/html; charset=UTF-8"));
-      lines.add(nullptr);
-      lines.add(kj::str(email.getHtml()));
-    }
-    for (auto attachment : email.getAttachments()) {
-      addAttachment(lines, id, attachment);
-    }
-    lines.add(kj::str("--", id, "--"));
-
-    lines.add(nullptr);
-    auto text = kj::strArray(lines, "\n");
-
-    // Write to temp file. Prefix name with _ in case `id` starts with '.'.
-    auto tmpFilename = kj::str("/var/mail/tmp/_", id);
-    auto mailFd = raiiOpen(tmpFilename, O_WRONLY | O_CREAT | O_EXCL);
-    kj::FdOutputStream((int)mailFd).write(text.begin(), text.size());
-    mailFd = nullptr;
-
-    // Move to final location.
-    KJ_SYSCALL(rename(tmpFilename.cStr(), kj::str("/var/mail/new/_", id).cStr()));
-
+    deliverToMaildir("/var/mail", context.getParams().getEmail());
     return kj::READY_NOW;
-  }
-
-private:
-  static kj::String genRandomString() {
-    // Generate a unique random string.
-
-    // Get 16 random bytes.
-    kj::byte bytes[16];
-    kj::FdInputStream(raiiOpen("/dev/urandom", O_RDONLY)).read(bytes, sizeof(bytes));
-
-    // Base64 encode, using digits safe for MIME boundary or a filename.
-    static const char DIGITS[65] =
-        "0123456789"
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        "abcdefghijklmnopqrstuvwxyz_.";
-    uint buffer = 0;
-    uint bufBits = 0;
-    auto chars = kj::heapArrayBuilder<char>(23);
-    for (kj::byte b: bytes) {
-      buffer |= b << bufBits;
-      bufBits += 8;
-
-      while (bufBits >= 6) {
-        chars.add(DIGITS[buffer & 63]);
-        buffer >>= 6;
-        bufBits -= 6;
-      }
-    }
-    chars.add(DIGITS[buffer & 63]);
-    chars.add('\0');
-
-    return kj::String(chars.finish());
-  }
-
-  static void addHeader(kj::Vector<kj::String>& lines, kj::StringPtr name, kj::StringPtr value) {
-    if (value.size() > 0) {
-      lines.add(kj::str(name, ": ", value));
-    }
-  }
-
-  static kj::String formatAddress(EmailAddress::Reader email) {
-    auto name = email.getName();
-    auto address = email.getAddress();
-    if (name.size() == 0) {
-      return kj::str(address);
-    } else {
-      return kj::str(name, " <", address, ">");
-    }
-  }
-
-  static void addHeader(kj::Vector<kj::String>& lines, kj::StringPtr name,
-                        EmailAddress::Reader email) {
-    addHeader(lines, name, formatAddress(email));
-  }
-
-  static void addHeader(kj::Vector<kj::String>& lines, kj::StringPtr name,
-                        capnp::List<EmailAddress>::Reader emails) {
-    addHeader(lines, name, kj::strArray(KJ_MAP(e, emails) { return formatAddress(e); }, ", "));
-  }
-
-  static void addHeader(kj::Vector<kj::String>& lines, kj::StringPtr name,
-                        capnp::List<capnp::Text>::Reader items) {
-    // Used for lists of message IDs (e.g. References an In-Reply-To). Each ID should be "quoted"
-    // with <>.
-    addHeader(lines, name, kj::strArray(KJ_MAP(i, items) { return kj::str('<', i, '>'); }, " "));
-  }
-
-  static void addDateHeader(kj::Vector<kj::String>& lines, int64_t nanoseconds) {
-    time_t seconds(nanoseconds / 1000000000u);
-    struct tm *tm = gmtime(&seconds);
-    char date[40];
-    strftime(date, sizeof(date), "%a, %d %b %Y %H:%M:%S %z", tm);
-
-    addHeader(lines, "Date", date);
-  }
-
-  static void addAttachment(kj::Vector<kj::String>& lines, kj::StringPtr boundaryId, EmailAttachment::Reader & attachment) {
-    lines.add(kj::str("--", boundaryId));
-    addHeader(lines, "Content-Type", attachment.getContentType());
-    addHeader(lines, "Content-Disposition", attachment.getContentDisposition());
-    addHeader(lines, "Content-Transfer-Encoding", "base64");
-    addHeader(lines, "Content-Id", attachment.getContentId());
-    lines.add(nullptr);
-
-    lines.add(kj::encodeBase64(attachment.getContent(), true));
   }
 };
 
@@ -2184,12 +2045,13 @@ class RequestSessionImpl final: public WebSession::Server {
 public:
   RequestSessionImpl(kj::NetworkAddress& serverAddress, BridgeContext& bridgeContext,
                      SessionContext::Client sessionContext,
-                     kj::Array<byte>&& identityId, kj::Array<bool>&& permissions)
+                     kj::Array<byte>&& identityId, capnp::List<bool>::Reader permissions,
+                     capnp::List<PowerboxDescriptor>::Reader query)
       : serverAddress(serverAddress),
         bridgeContext(bridgeContext),
         sessionContext(kj::mv(sessionContext)),
         identityId(kj::mv(identityId)),
-        permissions(kj::mv(permissions)) {
+        apis(selectPowerboxApis(bridgeContext.getPowerboxApis(), query, permissions)) {
     // Find where we're supposed to inject the config blob into the HTML.
     kj::StringPtr html = *BRIDGE_REQUEST_SESSION_HTML;
 
@@ -2207,30 +2069,6 @@ public:
     auto results = context.getResults();
 
     if (path == "") {
-      // Determine the subset of PowerboxApis which the user has permission to choose.
-      //
-      // TODO(soon): Also match against descriptors.
-      kj::Vector<spk::BridgeConfig::PowerboxApi::Reader> apis;
-      for (auto api: bridgeContext.getPowerboxApis()) {
-        bool requirementsMet = true;
-
-        if (api.hasPermissions()) {
-          auto requiredPermissions = api.getPermissions();
-          for (size_t i: kj::indices(requiredPermissions)) {
-            if (requiredPermissions[i]) {
-              if (permissions.size() <= i || !permissions[i]) {
-                requirementsMet = false;
-                break;
-              }
-            }
-          }
-        }
-
-        if (requirementsMet) {
-          apis.add(api);
-        }
-      }
-
       // JSON-ify that list as the config blob.
       capnp::MallocMessageBuilder filteredConfig;
       auto list = filteredConfig.getRoot<spk::BridgeConfig>().initPowerboxApis(apis.size());
@@ -2265,7 +2103,7 @@ public:
     if (path == "") {
       auto name = kj::str(params.getContent().getContent().asChars());
 
-      for (auto api: bridgeContext.getPowerboxApis()) {
+      for (auto api: apis) {
         if (api.getName() == name) {
           auto req = sessionContext.fulfillRequestRequest();
 
@@ -2291,7 +2129,10 @@ public:
         }
       }
 
-      KJ_FAIL_REQUIRE("unknown API", name);
+      auto error = results.initClientError();
+      error.setStatusCode(WebSession::Response::ClientErrorCode::NOT_FOUND);
+      error.setDescriptionHtml("API unavailable");
+      return kj::READY_NOW;
 
     } else {
       auto error = results.initClientError();
@@ -2306,7 +2147,7 @@ private:
   BridgeContext& bridgeContext;
   SessionContext::Client sessionContext;
   kj::Array<byte> identityId;
-  kj::Array<bool> permissions;
+  kj::Vector<spk::BridgeConfig::PowerboxApi::Reader> apis;
 
   kj::ArrayPtr<const char> prefix;
   kj::ArrayPtr<const char> suffix;
@@ -2549,8 +2390,6 @@ public:
       bridgeContext.saveIdentity(userInfo.getIdentityId(), userInfo.getIdentity());
     }
 
-    auto permissions = kj::heapArrayFromIterable<bool>(userInfo.getPermissions());
-
     auto requestInfo = params.getRequestInfo();
     bool allApiSession = true;
     for(const auto& desc : requestInfo) {
@@ -2567,7 +2406,7 @@ public:
       UiSession::Client session =
           kj::heap<RequestSessionImpl>(
               serverAddress, bridgeContext, params.getContext(),
-              kj::heapArray(userInfo.getIdentityId()), kj::mv(permissions));
+              kj::heapArray(userInfo.getIdentityId()), userInfo.getPermissions(), requestInfo);
 
       context.getResults(capnp::MessageSize {2, 1}).setSession(
           connectPromise.addBranch().then([KJ_MVCAP(session)]() mutable {

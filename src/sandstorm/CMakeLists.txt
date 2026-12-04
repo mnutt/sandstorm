@@ -11,6 +11,7 @@ set(_sandstorm_schema_relative_paths
   appid-replacements-test.capnp
   appid-replacements.capnp
   backend.capnp
+  tls.capnp
   bridge-proxy.capnp
   control-socket.capnp
   email-impl.capnp
@@ -57,12 +58,15 @@ add_library(sandstorm_core STATIC
   appid-replacements.c++
   backend.c++
   backup.c++
+  bridge-powerbox.c++
   bridge-proxy.c++
   cgroup2.c++
   config.c++
   fuse.c++
   gateway.c++
+  gateway-http.c++
   id-to-text.c++
+  maildir.c++
   sandbox.c++
   send-fd.c++
   smtp-proxy.c++
@@ -136,7 +140,26 @@ sandstorm_add_executable(test-app test-app/test-app.c++)
 sandstorm_make_static(test-app)
 
 if(BUILD_TESTING)
-  foreach(_test IN ITEMS appid-replacements config id-to-text util)
+  add_executable(sandstorm-maildir-fixture maildir-fixture.c++)
+  target_link_libraries(sandstorm-maildir-fixture PRIVATE sandstorm_core)
+  add_test(NAME sandstorm/maildir COMMAND python3
+    "${CMAKE_CURRENT_SOURCE_DIR}/maildir-test.py" "$<TARGET_FILE:sandstorm-maildir-fixture>")
+  add_test(NAME sandstorm/backup-filenames COMMAND python3
+    "${CMAKE_CURRENT_SOURCE_DIR}/backup-filenames-test.py" "$<TARGET_FILE:sandstorm>")
+  find_program(BWRAP_EXECUTABLE bwrap)
+  if(BWRAP_EXECUTABLE)
+    add_executable(sandstorm-backend-lifecycle-test backend-lifecycle-test.c++)
+    target_link_libraries(sandstorm-backend-lifecycle-test PRIVATE sandstorm_core)
+    add_test(NAME sandstorm/backend-lifecycle COMMAND "${BWRAP_EXECUTABLE}"
+      --ro-bind / / --dev /dev --tmpfs /var --dir /var/sandstorm/grains --dir /var/sandstorm/tmp
+      --setenv SANDSTORM_BACKEND_TEST_PRIVATE_VAR 1 -- "$<TARGET_FILE:sandstorm-backend-lifecycle-test>")
+    add_executable(sandstorm-backend-upgrade-test backend-upgrade-test.c++ cgroup2-test.c++)
+    target_link_libraries(sandstorm-backend-upgrade-test PRIVATE sandstorm_core CapnProto::kj-test)
+    add_test(NAME sandstorm/backend-upgrade COMMAND "${BWRAP_EXECUTABLE}"
+      --ro-bind / / --dev /dev --tmpfs /var --dir /var/sandstorm/grains
+      --setenv SANDSTORM_UPGRADE_TEST_PRIVATE_VAR 1 -- "$<TARGET_FILE:sandstorm-backend-upgrade-test>")
+  endif()
+  foreach(_test IN ITEMS appid-replacements backup-metadata bridge-powerbox config gateway-boundary native-upload id-to-text util)
     set(_target "sandstorm-${_test}-test")
     add_executable("${_target}" "${_test}-test.c++")
     target_link_libraries("${_target}" PRIVATE

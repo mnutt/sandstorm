@@ -16,7 +16,6 @@
 
 import { Meteor } from "meteor/meteor";
 
-import { fetchApiToken } from "/imports/server/persistent";
 import Capnp from "/imports/server/capnp";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
@@ -58,6 +57,7 @@ const KEEP_ALIVE_INTERVAL_MILLIS = 60 * 1000;
 const MAX_DISCONNECTED_RETRIES = 5;
 
 export const runDueJobs = async (nowMillis) => {
+  if (Meteor.settings.public.rustShellOrigin) return;
   const db = globalDb;
   const staleKeepAlive = new Date(nowMillis - 3 * KEEP_ALIVE_INTERVAL_MILLIS);
   const jobs = await db.getReadyScheduledJobs(nowMillis, staleKeepAlive);
@@ -77,15 +77,10 @@ export const runDueJobs = async (nowMillis) => {
       }
     }
 
-    const token = await fetchApiToken(db, job.callback);
-    if (!token) {
-      throw new Error("could not find ApiToken for callback", job.callback);
-    }
-
     let intervalHandle;
 
     promises.push(Promise.resolve().then(async () => {
-      let callback = (await globalThis.restoreInternal(db, job.callback, { frontend: null }, [], token)).cap;
+      let callback = (await globalThis.restoreInternal(db, job.callback, { frontend: null })).cap;
       callback = callback.castAs(ScheduledJob.Callback);
 
       intervalHandle = Meteor.setInterval(() => {
@@ -144,13 +139,15 @@ Meteor.publish("scheduledJobs", async function() {
   const sub = this;
   const publishedIds = new Set();
   const cursor = db.collections.scheduledJobs.find({}, {
-    _id: 1,
-    grainId: 1,
-    name: 1,
-    created: 1,
-    period: 1,
-    nextPeriodStart: 1,
-    previousError: 1,
+    fields: {
+      _id: 1,
+      grainId: 1,
+      name: 1,
+      created: 1,
+      period: 1,
+      nextPeriodStart: 1,
+      previousError: 1,
+    },
   });
 
   const shouldPublish = async (job) => {

@@ -5,118 +5,21 @@ import nodemailer from "nodemailer";
 
 import { globalDb } from "/imports/db-deprecated";
 
-const smtpConfigFromMailUrl = (mailUrl) => {
-  if (!mailUrl) return undefined;
+import { smtpDelivery, smtpSettings, smtpTransportOptions } from "./smtp-pool.mjs";
 
-  let parsed;
-  try {
-    parsed = new URL(mailUrl);
-  } catch (err) {
-    return undefined;
-  }
-
-  if (!parsed.hostname) return undefined;
-
-  const auth = parsed.username || parsed.password ? {
-    user: decodeURIComponent(parsed.username || ""),
-    pass: decodeURIComponent(parsed.password || ""),
-  } : undefined;
-
-  return {
-    hostname: parsed.hostname,
-    port: parsed.port ? parseInt(parsed.port, 10) : (parsed.protocol === "smtps:" ? 465 : 25),
-    auth,
-  };
-};
-
-const getSmtpConfig = async function () {
+let observing = false;
+const delivery = smtpDelivery(async () => {
   const config = await globalDb.collections.settings.findOneAsync({ _id: "smtpConfig" });
-  const value = config && config.value;
-  const mailUrlConfig = smtpConfigFromMailUrl(process.env.MAIL_URL);
-  if (!value || !value.hostname) return mailUrlConfig;
-
-  const looksLikeLegacyDefault =
-      value.hostname === "localhost" &&
-      (value.port === 25 || value.port === "25") &&
-      (!value.auth || (!value.auth.user && !value.auth.pass));
-  if (looksLikeLegacyDefault && mailUrlConfig) {
-    return { ...value, ...mailUrlConfig };
-  }
-
-  return value;
-};
-
-const makePool = function (mailConfig) {
-  if (!mailConfig.hostname) {
-    throw new Error("This Sandstorm server has not been configured to send email.");
-  }
-
-  let auth = false;
-  if (mailConfig.auth && (mailConfig.auth.user || mailConfig.auth.pass)) {
-    auth = mailConfig.auth;
-  }
-
-  const secure = (mailConfig.port === 465);
-  const tlsOptions = {
-    // Previously, node 0.10 did not attempt to validate certificates received when connecting
-    // with STARTTLS, so to avoid regressing we need to preserve that behavior here for now.
-    rejectUnauthorized: false,
-  };
-
-  const pool = nodemailer.createTransport({
-    pool: true,
-    host: mailConfig.hostname,
-    port: mailConfig.port,
-    secure,
-    tls: tlsOptions,
-    auth,
-    // TODO(someday): allow maxConnections to be configured?
-  });
-
-  pool._sendMailAsync = pool.sendMail.bind(pool);
-  return pool;
-};
-
-// We construct the SMTP pool at the first call to Email.send, so that
-// other code like migrations can modify the SMTP configuration.
-let pool;
-let configured = false;
+  return smtpSettings(config?.value, process.env.MAIL_URL);
+}, config => nodemailer.createTransport(smtpTransportOptions(config)), () => observing);
 
 Meteor.startup(function () {
   globalDb.collections.settings.find({ _id: "smtpConfig" }).observeChangesAsync({
-    removed: function () {
-      configured = false;
-    },
-
-    changed: function () {
-      configured = false;
-    },
-
-    added: function () {
-      configured = false;
-    },
-  }).catch((err) => {
-    console.error("Failed to observe smtpConfig changes:", err);
-  });
+    added: delivery.invalidate,
+    changed: delivery.invalidate,
+    removed: delivery.invalidate,
+  }).then(() => { observing = true; }).catch(err => console.error("Failed to observe smtpConfig changes:", err));
 });
-
-const getPool = async function (smtpConfig) {
-  if (smtpConfig) {
-    return makePool(smtpConfig);
-  } else if (!configured) {
-    configured = true;
-    const config = await getSmtpConfig();
-    if (config) {
-      pool = makePool(config);
-    }
-  }
-
-  return pool;
-};
-
-const smtpSend = async function (pool, mailOptions) {
-  await pool._sendMailAsync(mailOptions);
-};
 
 // From http://emailregex.com/, which claims this is the W3C standard for the HTML input element,
 // although their link is broken and I can find no evidence that this is a standard. The page
@@ -144,7 +47,7 @@ function validateEmail(email) {
   }
 }
 
-const rawSend = async function (mailOptions, smtpConfig) {
+const rawSend = async function (mailOptions, smtpConfig, beforeDispatch) {
   // Sends an email mailOptions object structured as described in
   // https://github.com/nodemailer/mailcomposer#e-mail-message-fields
   // across the transport described by smtpConfig.
@@ -156,34 +59,8 @@ const rawSend = async function (mailOptions, smtpConfig) {
     validateEmail(mailOptions[field]);
   });
 
-  const pool = await getPool(smtpConfig);
-  if (pool) {
-    await smtpSend(pool, mailOptions);
-  } else {
-    throw new Error("SMTP pool is misconfigured.");
-  }
+  await delivery.send(mailOptions, smtpConfig, beforeDispatch);
 };
-
-// Old comment below
-/**
- * Send an email.
- *
- * Connects to the mail server configured via the MAIL_URL environment
- * variable. If unset, prints formatted message to stdout. The "from" option
- * is required, and at least one of "to", "cc", and "bcc" must be provided;
- * all other options are optional.
- *
- * @param options
- * @param options.from {String} RFC5322 "From:" address
- * @param options.to {String|String[]} RFC5322 "To:" address[es]
- * @param options.cc {String|String[]} RFC5322 "Cc:" address[es]
- * @param options.bcc {String|String[]} RFC5322 "Bcc:" address[es]
- * @param options.replyTo {String|String[]} RFC5322 "Reply-To:" address[es]
- * @param options.subject {String} RFC5322 "Subject:" line
- * @param options.text {String} RFC5322 mail body (plain text)
- * @param options.html {String} RFC5322 mail body (HTML)
- * @param options.headers {Object} custom RFC5322 headers (dictionary)
- */
 
 // New API doc comment below
 /**

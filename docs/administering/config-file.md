@@ -245,5 +245,4 @@ Personalization section of the admin panel to configure this and other related o
 
 ### MAIL_URL
 
-**Deprecated.** URL for outbound SMTP. Configure SMTP using the admin area within Sandstorm
-instead.
+**Deprecated.** URL for outbound SMTP. The `smtps://` scheme starts TLS immediately on any port. The `smtp://` scheme starts an SMTP connection and negotiates STARTTLS. To configure a relay or add a private CA, use the [admin email configuration](email.md#relay-tls-and-private-certificate-authorities).

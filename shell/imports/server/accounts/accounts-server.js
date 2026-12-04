@@ -57,16 +57,13 @@ Accounts.onCreateUser(async function (options, user) {
       user.experiments = {
         freeGrainLimit: Math.random() < 0.1 ? 100 : "control",
       };
-      if (!("expires" in user)) {
-        globalDb.sendReferralProgramNotification(user._id);
-      }
     }
 
     if (!options.profile) throw new Error("missing profile");
 
     user.profile = options.profile;
 
-    await globalDb.preinstallAppsForUser(user._id);
+    await globalDb.preinstallAppsForUser(user._id, options.credentialSession);
 
     return user;
   }
@@ -120,6 +117,8 @@ Accounts.onCreateUser(async function (options, user) {
         {
           digest: String,
           algorithm: String,
+          purpose: { kind: String, account: Match.Optional(String),
+            session: Match.Optional(String), allowLogin: Match.Optional(Boolean) },
           createdAt: Date,
           secureBox: Match.Optional({
             version: Number,
@@ -161,7 +160,7 @@ export async function validateSandstormLoginAttempt(attempt) {
   const user = attempt.user;
   if (!user) return false;
 
-  if (user.suspended && user.suspended.admin) {
+  if (user.suspended?.purging || user.suspended?.admin) {
     throw new Meteor.Error(403, "User has been suspended. Please contact the administrator " +
       "of this server if you believe this to be in error.");
   }

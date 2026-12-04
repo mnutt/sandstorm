@@ -14,16 +14,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { MongoInternals } from "meteor/mongo";
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
-import { pick } from "/imports/shared/collection-utils";
+import { deepEqual, pick } from "/imports/shared/collection-utils";
 
+import { powerboxTransaction, lockPowerboxSession, liveSessionSelector, requirePowerboxAccount, grantAuthority } from "/imports/server/powerbox-publication";
 import Crypto from "crypto";
+import { atDeadline, SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 import { inMeteor } from "/imports/server/async-helpers";
 import { globalFrontendRefRegistry } from "/imports/server/frontend-ref";
 import { StaticAssetImpl, IdenticonStaticAssetImpl } from "/imports/server/static-asset";
-import { PersistentImpl, hashSturdyRef, generateSturdyRef, checkRequirements,
-         fetchApiToken, insertApiToken } from "/imports/server/persistent";
+import { PersistentImpl, hashSturdyRef, generateSturdyRef, resolveRestoreToken,
+         checkRequirements, decryptApiToken, encodeApiToken, fetchApiToken, insertApiToken } from "/imports/server/persistent";
 import { SandstormBackend } from "/imports/server/backend";
 import { hashAppIdForIdenticon } from "/imports/sandstorm-identicons/helpers";
 import { globalDb } from "/imports/db-deprecated";
@@ -50,15 +53,8 @@ class SandstormCoreImpl {
   restore(sturdyRef) {
     return inMeteor(async () => {
       sturdyRef = sturdyRef.toString("utf8");
-      const token = await fetchApiToken(this.db, sturdyRef,
-          { "owner.grain.grainId": this.grainId });
-      if (!token) {
-        throw new Error("no such token");
-      }
-
       return await globalThis.restoreInternal(this.db, sturdyRef,
-          { grain: Match.ObjectIncluding({ grainId: this.grainId }) },
-          [], token);
+          { grain: Match.ObjectIncluding({ grainId: this.grainId }) });
     });
   }
 
@@ -291,6 +287,29 @@ const makePersistentUiView = async function (db, saveTemplate, grainId) {
                               PersistentUiView);
 };
 
+// Called only by the trusted app router after it validates the grant in Mongo.
+async function materializePowerboxDriver(db, leafKey, { target, parents, template }) {
+  decryptApiToken(leafKey, template);
+
+  let key = leafKey;
+  for (const parent of parents) {
+    if (!key || !parent.key) {
+      key = undefined;
+      break;
+    }
+    key = decryptApiToken(key, { parentTokenKey: parent.key }).parentTokenKey;
+    if (hashSturdyRef(key) !== parent.id) throw new Error("Invalid Powerbox parent key");
+  }
+  if (key) {
+    decryptApiToken(key, target);
+  } else if (target.frontendRef.http?.auth && Object.keys(target.frontendRef.http.auth)
+      .some(field => ["bearer", "basic", "refresh"].includes(field))) {
+    throw new Error("Missing Powerbox parent key");
+  }
+
+  return { cap: globalFrontendRefRegistry.restore(db, template, target.frontendRef) };
+}
+
 globalFrontendRefRegistry.register({
   frontendRefField: "notificationHandle",
 
@@ -303,29 +322,28 @@ globalFrontendRefRegistry.register({
 async function dismissNotification(db, notificationId, callCancel) {
   const notification = await db.collections.notifications.findOneAsync({ _id: notificationId });
   if (notification) {
-    await db.collections.notifications.removeAsync({ _id: notificationId });
     if (notification.ongoing) {
-      const id = notification.ongoing;
-
-      if (!callCancel) {
-        await dropInternal(db, id, { frontend: null });
-      } else {
-        const notificationCap = (await globalThis.restoreInternal(db, id, { frontend: null }, [])).cap;
-        const castedNotification = notificationCap.castAs(PersistentOngoingNotification);
-        await dropInternal(db, id, { frontend: null });
-        try {
-          await castedNotification.cancel();
-          castedNotification.close();
-          notificationCap.close();
-        } catch (err) {
-          if (err.kjType !== "disconnected") {
-            // ignore disconnected errors, since cancel may shutdown the grain before the supervisor
-            // responds.
-            throw err;
-          }
-        }
+      const token = notification.ongoing;
+      const selector = { _id: hashSturdyRef(token), grainId: notification.grainId,
+        owner: { frontend: null }, "objectId.wakeLockNotification": { $exists: true } };
+      const wake = await db.collections.apiTokens.findOneAsync(selector);
+      if (wake) {
+        await globalThis.globalBackend.cap().finishWakeLock(notification.grainId,
+            wake.objectId.wakeLockNotification, Buffer.from(token), !!callCancel);
       }
-    } else if (notification.appUpdates) {
+
+      // Keep the supervisor callback outside the retryable Mongo transaction.
+      const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+      await client.withSession(session => session.withTransaction(async () => {
+        await db.collections.apiTokens.rawCollection().deleteOne(selector, { session });
+        await db.collections.notifications.rawCollection().deleteOne(
+            { _id: notificationId, ongoing: token }, { session });
+      }));
+      return;
+    }
+
+    await db.collections.notifications.removeAsync({ _id: notificationId });
+    if (notification.appUpdates) {
       Object.keys(notification.appUpdates).forEach((appId) => {
         db.deleteUnusedPackages(appId).catch((err) => {
           console.error("Failed deleting unused packages after dismissNotification:", err);
@@ -335,37 +353,42 @@ async function dismissNotification(db, notificationId, callCancel) {
   }
 }
 
+export async function dismissNotificationForUser(db, userId, notificationId) {
+  // This will remove notifications from the database and from view of the user.
+  // For ongoing notifications, it will begin the process of cancelling and dropping them from
+  // the app.
+
+  check(notificationId, String);
+
+  const notification = await db.collections.notifications.findOneAsync({ _id: notificationId });
+  if (!notification) {
+    throw new Meteor.Error(404, "Notification id not found.");
+  } else if (!userId || notification.userId !== userId) {
+    throw new Meteor.Error(403, "Notification does not belong to current user.");
+  } else {
+    await dismissNotification(db, notificationId, true);
+  }
+}
+
+export async function readNotificationsForUser(db, userId, notificationId) {
+  // Omit the ID to mark all notifications; individual reads retain account scoping.
+  if (!userId) {
+    throw new Meteor.Error(403, "User not logged in.");
+  }
+
+  if (notificationId !== undefined) check(notificationId, String);
+  await db.collections.notifications.updateAsync(
+    notificationId === undefined ? { userId } : { userId, _id: notificationId },
+    { $set: { isUnread: false } },
+    { multi: true });
+}
+
 Meteor.methods({
   async dismissNotification(notificationId) {
-    // This will remove notifications from the database and from view of the user.
-    // For ongoing notifications, it will begin the process of cancelling and dropping them from
-    // the app.
-
-    check(notificationId, String);
-
-    const db = this.connection.sandstormDb;
-
-    const notification = await db.collections.notifications.findOneAsync({ _id: notificationId });
-    if (!notification) {
-      throw new Meteor.Error(404, "Notification id not found.");
-    } else if (notification.userId !== this.userId) {
-      throw new Meteor.Error(403, "Notification does not belong to current user.");
-    } else {
-      await dismissNotification(db, notificationId, true);
-    }
+    return dismissNotificationForUser(this.connection.sandstormDb, this.userId, notificationId);
   },
-
   async readAllNotifications() {
-    // Marks all notifications as read for the current user.
-    if (!this.userId) {
-      throw new Meteor.Error(403, "User not logged in.");
-    }
-
-    const db = this.connection.sandstormDb;
-    await db.collections.notifications.updateAsync(
-      { userId: this.userId },
-      { $set: { isUnread: false } },
-      { multi: true });
+    return readNotificationsForUser(this.connection.sandstormDb, this.userId);
   },
 
   async acceptPowerboxOffer(sessionId, sturdyRef, sessionToken) {
@@ -374,59 +397,38 @@ Meteor.methods({
     check(sturdyRef, String);
     check(sessionToken, Match.OneOf(String, null, undefined));
 
-    const sessionQuery = { _id: sessionId };
-    if (sessionToken) {
-      sessionQuery.hashedToken = hashSturdyRef(sessionToken);
-    } else {
-      sessionQuery.userId = this.userId;
-    }
-
-    const session = await db.collections.sessions.findOneAsync(sessionQuery);
-    if (!session) {
-      throw new Meteor.Error(404, "No matching session found.");
-    }
-
-    const apiToken = await fetchApiToken(db, sturdyRef,
-        { "owner.clientPowerboxOffer.sessionId": sessionId });
-    if (!apiToken) {
-      throw new Meteor.Error(404, "No such token.");
-    }
-
-    const tokenId = apiToken._id;
-
-    let newSturdyRef;
-    if (sessionToken && apiToken.parentToken) {
-      // An anonymous user is being offered a child token. To avoid bloating the database,
-      // we deterministically derive the sturdyref from the session token and the hashed parent
-      // token.
-      //
-      // Note that an attacker with read access to the database might be able to derive
-      // `newSturdyRef` from `sessionToken` and gain access to the capability without ever having
-      // been explicitly offered it by the grain. Therefore, grains must assume that offering
-      // a capability to an anonymous user can possibly make that capability accessible to any
-      // other anonymous user who has connected through the same URL.
-
-      newSturdyRef = Crypto.createHash("sha256")
-        .update(sessionToken)
-        .update(apiToken.parentToken)
-        .digest("base64")
-        .slice(0, -1)                             // removing trailing "="
-        .replace(/\+/g, "-").replace(/\//g, "_"); // make URL-safe
-
-      if (await fetchApiToken(db, newSturdyRef)) {
-        // We have already generated this token.
-        await db.removeApiTokens({ _id: tokenId });
-        return newSturdyRef;
+    return powerboxTransaction(async tx => {
+      if (!sessionToken) await requirePowerboxAccount(db, this.userId, tx);
+      await lockPowerboxSession(db, { ...liveSessionSelector(sessionId),
+        ...(sessionToken ? { hashedToken: hashSturdyRef(sessionToken) } : { userId: this.userId }) }, tx);
+      const tokens = db.collections.apiTokens.rawCollection();
+      const tokenId = hashSturdyRef(sturdyRef);
+      const seal = { _id: tokenId, "owner.clientPowerboxOffer.sessionId": sessionId };
+      const pending = await tokens.findOne(seal, { session: tx, promoteBuffers: true });
+      if (!pending) throw new Meteor.Error(404, "No such offer.");
+      if (!await SandstormPermissions.requirementsSatisfied(db, [{ tokenValid: tokenId }], tx)) {
+        throw new Meteor.Error(403, "Powerbox grant ended.");
       }
-    } else {
-      newSturdyRef = generateSturdyRef();
-    }
-
-    apiToken.owner = { webkey: null };
-
-    await insertApiToken(db, apiToken, newSturdyRef);
-    await db.removeApiTokens({ _id: tokenId });
-    return newSturdyRef;
+      const token = decryptApiToken(sturdyRef, pending);
+      token.owner = { webkey: null };
+      let key = generateSturdyRef();
+      let existing;
+      if (sessionToken && token.parentToken) {
+        key = Crypto.createHash("sha256").update(sessionToken).update(token.parentToken).digest("base64url");
+        const authority = grantAuthority(token);
+        const { BSON } = MongoInternals.NpmModules.mongodb.module;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          existing = await tokens.findOne({ _id: hashSturdyRef(key) }, { session: tx, promoteBuffers: true });
+          if (!existing || deepEqual(authority, grantAuthority(decryptApiToken(key, existing)))) break;
+          existing = null;
+          key = attempt === 0 ? Crypto.createHmac("sha256", sessionToken)
+              .update("powerbox-offer-v2").update(BSON.serialize(authority)).digest("base64url") : generateSturdyRef();
+        }
+      }
+      if (!existing) await tokens.insertOne(encodeApiToken(token, key), { session: tx });
+      await tokens.deleteOne(seal, { session: tx });
+      return key;
+    });
   },
 
 });
@@ -495,12 +497,14 @@ const makeSaveTemplateForChild = async function (db, parentToken, requirements, 
   return saveTemplate;
 };
 
-class DummyObserver {
+class RestoreObserver {
   constructor() {
     this.revokers = [];
   }
 
   close() {
+    this.handle?.stop();
+    this.stopDeadline?.();
     if (this.revokers) {
       this.revokers.forEach(revoker => revoker.close());
       this.revokers = null;
@@ -516,109 +520,111 @@ class DummyObserver {
   }
 }
 
-globalThis.restoreInternal = async (db, originalToken, ownerPattern, requirements, originalTokenInfo,
-                         currentTokenId, currentTokenKey) => {
-  // Restores the token `originalToken`, which is a Buffer.
-  //
-  // `ownerPattern` is a match pattern (i.e. used with check()) that the token's owner must match.
-  // This is used to enforce than an entity can't use tokens owned by some other entity.
-  //
-  // `requirements` is a list of additional MembraneRequirements to add to the returned capability,
-  // beyond what's already stored in ApiTokens. This is often an empty list.
-  //
-  // `originalTokenInfo` is optional. If specified, it should be the ApiToken record associated
-  // with `originalToken`. Provide this if you happen to have looked it up already.
-  //
-  // `currentTokenId` is only provided when this function calls itself recursively. It is the
-  // _id (hashed token) of an ancestor of originalToken. The function recurses until it gets to
-  // the top-level token.
-
-  requirements = requirements || [];
-
-  if (!originalTokenInfo) {
-    originalTokenInfo = await fetchApiToken(db, originalToken);
-    if (!originalTokenInfo) {
-      throw new Meteor.Error(403, "No token found to restore");
+globalThis.restoreInternal = async (db, originalToken, ownerPattern, requirements = [], markPublishing = () => {}) => {
+  const { leaf: originalTokenInfo, root: token, chain } =
+      await resolveRestoreToken(db, originalToken, ownerPattern, requirements, markPublishing, { prepare: true });
+  markPublishing();
+  async function confirm(restored) {
+    try {
+      await resolveRestoreToken(db, originalToken, ownerPattern, requirements, markPublishing, { expected: chain });
+      return restored;
+    } catch (error) {
+      restored.cap.close();
+      throw error;
     }
   }
-
-  const token = !currentTokenId ? originalTokenInfo :
-      typeof currentTokenKey === "string" ? await fetchApiToken(db, currentTokenKey) :
-      await db.collections.apiTokens.findOneAsync(currentTokenId);
-  if (!token) {
-    if (!originalTokenInfo) {
-      throw new Meteor.Error(403, "Couldn't restore token because parent token has been deleted");
-    }
-  }
-
-  if (token.revoked) {
-    throw new Meteor.Error(403, "Token has been revoked");
-  }
-
-  // The ownerPattern should specify the appropriate user or grain involved, if appropriate.
-  check(token.owner, ownerPattern);
-
-  // Check requirements on the token.
-  await checkRequirements(db, token.requirements);
-
-  // Check expiration.
-  if (token.expires && token.expires.getTime() <= Date.now()) {
-    throw new Meteor.Error(403, "Authorization token expired");
-  }
-
-  if (token.expiresIfUnused) {
-    if (token.expiresIfUnused.getTime() <= Date.now()) {
-      throw new Meteor.Error(403, "Authorization token expired");
-    } else {
-      // It's getting used now, so clear the expiresIfUnused field.
-      await db.collections.apiTokens.updateAsync(token._id, { $unset: { expiresIfUnused: "" } });
-    }
-  }
-
-  // If this token has a parent, go ahead and recurse to it now.
-  if (token.parentToken) {
-    // A token which chains to some parent token.  Restore the parent token (possibly recursively),
-    // checking requirements on the way up.
-    return globalThis.restoreInternal(db, originalToken, Match.Any, requirements,
-                           originalTokenInfo, token.parentToken, token.parentTokenKey);
-  }
-
-  // Check the passed-in `requirements`.
-  await checkRequirements(db, requirements);
 
   if (token.objectId) {
-    // A token which represents a specific capability exported by a grain.
-
-    // Fix Mongo converting Buffers to Uint8Arrays.
-    if (token.objectId.appRef) {
-      token.objectId.appRef = new Buffer(token.objectId.appRef);
+    if (token.objectId.wakeLockNotification != null) {
+      if (requirements.length) throw new Meteor.Error(403, "Wake locks cannot carry additional requirements.");
+      const restored = await globalThis.globalBackend.useGrain(token.grainId, supervisor =>
+        supervisor.restore(token.objectId, [], Buffer.from(originalToken, "utf8")));
+      return confirm(restored);
     }
 
-    // TODO(security): Actually observe requirements. For now, we only arrange to drop the revoker
-    //   when the observer is dropped.
-    const observer = new DummyObserver();
-
-    // Ensure the grain is running, then restore the capability.
-    const cap = (await globalThis.globalBackend.useGrain(token.grainId, (supervisor) => {
-      // Note that in this case it is the supervisor's job to implement SystemPersistent, so we
-      // don't generate a saveTemplate here.
-      let promise = supervisor.restore(token.objectId, [], new Buffer(originalToken, "utf8"));
-      if (requirements.length > 0) {
-        promise = promise.cap.castAs(SystemPersistent).addRequirements(requirements, observer);
+    const observer = new RestoreObserver();
+    const persisted = [...requirements];
+    // A temporary Powerbox leaf is copied when saved. Its permanent parent
+    // and copied requirements must also travel with caps returned by app methods.
+    if (originalTokenInfo.owner?.clientPowerboxRequest || originalTokenInfo.owner?.clientPowerboxOffer) {
+      persisted.push(...(originalTokenInfo.requirements || []));
+      if (originalTokenInfo.parentToken) persisted.push({ tokenValid: originalTokenInfo.parentToken });
+    } else {
+      persisted.push({ tokenValid: hashSturdyRef(originalToken) });
+    }
+    const template = await makeSaveTemplateForChild(db, originalToken, requirements, originalTokenInfo);
+    delete template.expiresIfUnused;
+    if (template.expires) observer.stopDeadline = atDeadline(+template.expires, () => observer.close());
+    function saveObject(owner, conditions, objectId) {
+      return inMeteor(async () => {
+        if (!owner || owner.user) throw new Meteor.Error(403, "Invalid app object owner.");
+        const grant = objectId === undefined ? { ...template } :
+            { grainId: token.grainId, objectId: { appRef: objectId }, expires: template.expires || null };
+        grant.requirements = [...(objectId === undefined ? template.requirements || [] : persisted)];
+        for (const req of conditions || []) {
+          if (!grant.requirements.some(other => deepEqual(req, other))) grant.requirements.push(req);
+        }
+        const key = generateSturdyRef();
+        await powerboxTransaction(async tx => {
+          if (!observer.revokers || (template.expires && +template.expires <= Date.now())) {
+            throw new Meteor.Error(403, "Capability revoked.");
+          }
+          await checkRequirements(db, [...persisted, ...grant.requirements], tx);
+          await db.collections.apiTokens.rawCollection().insertOne(
+              encodeApiToken({ ...grant, owner, created: new Date() }, key), { session: tx });
+        });
+        return { token: Buffer.from(key) };
+      });
+    }
+    const persistence = {
+      save: (owner, conditions) => saveObject(owner, conditions),
+      saveDerived: (objectId, owner, conditions) => saveObject(owner, conditions, objectId),
+    };
+    try {
+      const proof = await SandstormPermissions.observeRequirements(db,
+          persisted, () => observer.close());
+      observer.handle = proof.observeHandle;
+      if (!proof.permissions || !observer.revokers) throw new Meteor.Error(403, "Capability revoked.");
+      const result = await globalThis.globalBackend.useGrain(token.grainId, async supervisor => {
+        const { cap: raw, persistsClaimDescendants } = await supervisor.restore(
+            token.objectId, [], Buffer.from(originalToken, "utf8"), persistence);
+        if (!persistsClaimDescendants) {
+          raw.close();
+          throw new Meteor.Error(503, "The provider supervisor needs to restart to restore this object.");
+        }
+        const persistent = raw.castAs(SystemPersistent);
+        try {
+          return await persistent.addRequirements(persisted, observer);
+        } finally {
+          persistent.close();
+          raw.close();
+        }
+      });
+      await confirm(result);
+      if (!observer.revokers) {
+        result.cap.close();
+        throw new Meteor.Error(403, "Capability revoked.");
       }
-      return promise;
-    })).cap;
-
-    return { cap };
+      return result;
+    } catch (err) {
+      observer.close();
+      throw err;
+    }
   } else {
     // Construct a template ApiToken for use if the restored capability is save()d later.
     const saveTemplate = await makeSaveTemplateForChild(db, originalToken, requirements, originalTokenInfo);
 
+    delete saveTemplate.expiresIfUnused;
     if (token.frontendRef) {
       // A token which represents a capability implemented by a pseudo-driver.
 
-      const cap = globalThis.globalFrontendRefRegistry.restore(db, saveTemplate, token.frontendRef);
-      return { cap };
+      if (token.frontendRef.notificationHandle !== undefined) {
+        // Dropping an unpublished notification handle can dismiss the notification.
+        await resolveRestoreToken(db, originalToken, ownerPattern, requirements, markPublishing, { expected: chain });
+        return { cap: globalFrontendRefRegistry.restore(db, saveTemplate, token.frontendRef) };
+      }
+      const cap = await globalThis.globalFrontendRefRegistry.restore(db, saveTemplate, token.frontendRef);
+      return confirm({ cap });
     } else if (token.grainId) {
       // It's a UiView.
 
@@ -626,7 +632,7 @@ globalThis.restoreInternal = async (db, originalToken, ownerPattern, requirement
       // the method calls.  In the future, we may allow grains to restore UiViews that pass along the
       // "is human" pseudopermission (say, to allow an app to proxy all requests to some grain and
       // do some transformation), which will return a different capability.
-      return { cap: await makePersistentUiView(db, saveTemplate, token.grainId) };
+      return confirm({ cap: await makePersistentUiView(db, saveTemplate, token.grainId) });
     } else {
       throw new Meteor.Error(500, "Unknown token type. ID: " + token._id);
     }
@@ -666,7 +672,7 @@ async function dropInternal(db, sturdyRef, ownerPattern) {
     }
   } else if (token.objectId) {
     await globalThis.globalBackend.useGrain(token.grainId, (supervisor) => {
-      return supervisor.drop(token.objectId);
+      return supervisor.drop(token.objectId, Buffer.from(sturdyRef));
     });
 
     await db.removeApiTokens({ _id: hashedSturdyRef });
@@ -690,7 +696,7 @@ class SandstormCoreFactoryImpl {
 
   getGatewayRouter() {
     return startupCompleted.then(() => {
-      return { router: makeGatewayRouter() };
+      return { router: makeGatewayRouter(materializePowerboxDriver) };
     });
   }
 

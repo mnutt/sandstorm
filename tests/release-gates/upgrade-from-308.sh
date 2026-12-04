@@ -203,7 +203,7 @@ current_mongo_eval '
     oidcUnique: oidc && oidc.unique,
     oidcSparse: oidc && oidc.sparse,
   };
-  if (state.migration !== 42 || state.marker !== "build308-preserved" ||
+  if (state.migration !== 45 || state.marker !== "build308-preserved" ||
       state.users < 2 || state.grains < 1 || state.packages < 1 ||
       !state.oidcUnique || !state.oidcSparse) {
     throw new Error(`post-upgrade database validation failed: ${JSON.stringify(state)}`);
@@ -256,7 +256,7 @@ current_mongo_eval '
   const migration = d.migrations.findOne({_id: "migrations_applied"});
   const marker = d.settings.findOne({_id: "meteorUpgradeGate"});
   const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 42 ||
+  if (!migration || migration.value !== 45 ||
       !marker || marker.value !== "build308-preserved" ||
       !oidc || !oidc.unique || !oidc.sparse) {
     throw new Error("migration restart recovery validation failed");

@@ -103,9 +103,11 @@ if (Meteor.isServer) {
 
         "services.oidc.id": 1,
         "services.oidc.email": 1,
+        "services.oidc.email_verified": 1,
         "services.oidc.name": 1,
 
         "services.saml.id": 1,
+        "services.saml.nameID": 1,
         "services.saml.email": 1,
         "services.saml.displayName": 1,
       },
@@ -329,7 +331,7 @@ SandstormDb.getIntrinsicName = function (credential, usePrivate) {
   } else if (services.ldap) {
     return services.ldap.username;
   } else if (services.saml) {
-    return services.saml.id;
+    return services.saml.nameID || services.saml.id;
   } else {
     throw new Error("unrecognized authentication service: " +
                     SandstormDb.getServiceName(credential));
@@ -379,15 +381,15 @@ SandstormDb.prototype.getAccountIntrinsicNamesAsync = async function (account, u
 SandstormDb.getVerifiedEmailsForCredential = function (credential, ldapEmailField) {
   const services = credential.services;
   if (services.google && services.google.email &&
-      services.google.verified_email) { // jscs:ignore requireCamelCaseOrUpperCaseIdentifiers
+      services.google.verified_email === true) { // jscs:ignore requireCamelCaseOrUpperCaseIdentifiers
     return [{ email: services.google.email, primary: true }];
-  } else if (services.oidc) {
+  } else if (services.oidc && services.oidc.email && services.oidc.email_verified === true) {
     return [{ email: services.oidc.email, primary: true }];
   } else if (services.email) {
     return [{ email: services.email.email, primary: true }];
   } else if (services.github && services.github.emails) {
     return services.github.emails
-      .filter((email) => email.verified)
+      .filter((email) => email.verified === true)
       .map((email) => pick(email, "email", "primary"));
   } else if (services.ldap) {
     // TODO(cleanup): don't create a new SandstormDb here, make this non-static
@@ -508,10 +510,15 @@ SandstormDb.getUserEmails = function (user) {
 SandstormDb.getUserEmailsAsync = async function (user) {
   // Async server-side equivalent of getUserEmails().
   const credentialIds = SandstormDb.getUserCredentialIds(user);
-  const verifiedEmails = {};
-  const unverifiedEmails = {};
   const ldapEmailField = await globalDb.getLdapEmailFieldAsync();
   const credentials = await Meteor.users.find({ _id: { $in: credentialIds } }).fetchAsync();
+  return SandstormDb.getUserEmailsFromCredentials(user, credentials, ldapEmailField);
+};
+
+SandstormDb.getUserEmailsFromCredentials = function (user, credentials, ldapEmailField) {
+  const credentialIds = SandstormDb.getUserCredentialIds(user);
+  const verifiedEmails = {};
+  const unverifiedEmails = {};
   const credentialsById = {};
   credentials.forEach((credential) => {
     credentialsById[credential._id] = credential;

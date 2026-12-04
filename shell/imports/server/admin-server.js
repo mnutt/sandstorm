@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { writeDirectorySetting, writeDirectorySettings } from "/imports/server/accounts/ldap";
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import { omit, difference } from "/imports/shared/collection-utils";
@@ -23,6 +24,7 @@ import { ServiceConfiguration } from "meteor/service-configuration";
 
 import Fs from "fs";
 import Crypto from "crypto";
+import { createSecureContext } from "tls";
 import { writeHeapSnapshot } from "v8";
 import { SANDSTORM_LOGDIR } from "/imports/server/constants";
 import { clearAdminToken, checkAuthAsync, tokenIsValid, tokenIsSetupSessionAsync } from "/imports/server/auth";
@@ -34,6 +36,8 @@ import { computeStats } from "/imports/server/stats-server";
 import { httpCallAsync } from "/imports/server/http-helpers";
 import { createAcmeAccount, renewCertificateNow } from "/imports/server/acme";
 import { None, allowInsecureRequests, discovery } from "openid-client";
+
+import { smtpConfigEdit, smtpConfigUpdate, smtpTestConfig } from "./smtp-config-edit.mjs";
 
 let adminEmailSender = sendEmail;
 
@@ -60,6 +64,8 @@ const publicAdminSettings = [
 ];
 
 const smtpConfigShape = {
+  smtpTlsMode: Match.Optional(String),
+  caPem: Match.Optional(String),
   hostname: String,
   port: Number,
   auth: {
@@ -68,6 +74,15 @@ const smtpConfigShape = {
   },
   returnAddress: String,
 };
+
+function checkedSmtpEdit(config) {
+  check(config, smtpConfigShape);
+  try {
+    return smtpConfigEdit(config);
+  } catch (err) {
+    throw new Meteor.Error(400, err.message);
+  }
+}
 
 Meteor.methods({
   setAccountSetting: async function (token, serviceName, value) {
@@ -97,18 +112,33 @@ Meteor.methods({
       }
     }
 
-    await globalDb.collections.settings.upsertAsync({ _id: serviceName }, { $set: { value: value } });
+    if (!await writeDirectorySetting(globalDb, serviceName, value)) {
+      await globalDb.collections.settings.upsertAsync({ _id: serviceName }, { $set: { value: value } });
+    }
     if (value) {
       await globalDb.collections.settings.updateAsync(
           { _id: serviceName }, { $unset: { automaticallyReset: 1 } });
     }
   },
 
+  async saveLdapConfiguration(token, fields) {
+    await checkAuthAsync(this.connection.sandstormDb, this.userId, token);
+    check(fields, { ldapNamespace: String, ldapUrl: String, ldapSearchBindDn: String,
+      ldapSearchBindPassword: String, ldapBase: String, ldapSearchUsername: String,
+      ldapNameField: String, ldapEmailField: String, ldapFilter: String, ldapCaCert: String });
+    if (!fields.ldapUrl.startsWith("ldaps://") || !fields.ldapSearchBindDn.trim() || !fields.ldapSearchBindPassword) {
+      throw new Meteor.Error(400, "LDAPS and search account credentials are required.");
+    }
+    if (Buffer.byteLength(fields.ldapNamespace) > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(fields.ldapNamespace)) {
+      throw new Meteor.Error(400, "Invalid LDAP identity namespace.");
+    }
+    await writeDirectorySettings(this.connection.sandstormDb, { ...fields, ldap: true });
+  },
+
   setSmtpConfig: async function (token, config) {
     await checkAuthAsync(this.connection.sandstormDb, this.userId, token);
-    check(config, smtpConfigShape);
-
-    await globalDb.collections.settings.upsertAsync({ _id: "smtpConfig" }, { $set: { value: config } });
+    const edit = checkedSmtpEdit(config);
+    await globalDb.collections.settings.upsertAsync({ _id: "smtpConfig" }, smtpConfigUpdate(edit));
   },
 
   disableEmail: async function (token) {
@@ -123,7 +153,9 @@ Meteor.methods({
     check(name, String);
     check(value, Match.OneOf(null, String, Date, Boolean));
 
-    await globalDb.collections.settings.upsertAsync({ _id: name }, { $set: { value: value } });
+    if (!await writeDirectorySetting(globalDb, name, value)) {
+      await globalDb.collections.settings.upsertAsync({ _id: name }, { $set: { value: value } });
+    }
   },
 
   async saveOrganizationSettings(token, params) {
@@ -223,11 +255,11 @@ Meteor.methods({
 
   testSend: async function (token, smtpConfig, to) {
     await checkAuthAsync(this.connection.sandstormDb, this.userId, token);
-    check(smtpConfig, smtpConfigShape);
+    const edit = checkedSmtpEdit(smtpConfig);
     check(to, String);
-    const { returnAddress, ...restConfig } = smtpConfig;
-
+    const saved = await globalDb.getSmtpConfigAsync();
     try {
+      const { returnAddress, ...restConfig } = smtpTestConfig(edit, saved, process.env.MAIL_URL);
       await adminEmailSender({
         to: to,
         from: { name: await globalDb.getServerTitleAsync(), address: returnAddress },
@@ -318,11 +350,7 @@ Meteor.methods({
     check(capId, String);
     check(value, Boolean);
 
-    if (value) {
-      await globalDb.collections.apiTokens.updateAsync({ _id: capId }, { $set: { revoked: true } });
-    } else {
-      await globalDb.collections.apiTokens.updateAsync({ _id: capId }, { $set: { revoked: false } });
-    }
+    await globalDb.setApiTokenFields({ _id: capId }, { revoked: value });
   },
 
   updateQuotas: async function (token, list, quota) {
@@ -426,6 +454,19 @@ Meteor.methods({
     if (globalThis.currentTlsKeysCallback) {
       // Validate by calling setKeys() directly.
       await globalThis.currentTlsKeysCallback.setKeys(keys.key, keys.certChain);
+    } else {
+      // Native key publication has no Meteor callback. Validate before persisting,
+      // including key/certificate agreement and encrypted private keys.
+      try {
+        if (!keys.key.trim() || !keys.certChain.trim()) throw new Error("Missing TLS keys");
+        createSecureContext({
+          key: keys.key,
+          cert: keys.certChain,
+          passphrase: process.env.SANDSTORM_PRIVATE_KEY_PASSWORD,
+        });
+      } catch (_) {
+        throw new Meteor.Error(400, "Invalid TLS private key or certificate chain.");
+      }
     }
 
     await globalDb.collections.settings.upsertAsync({ _id: "tlsKeys" }, { $set: { value: keys } });

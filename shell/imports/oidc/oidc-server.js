@@ -1,3 +1,4 @@
+import { ensureOidcBindingIndex, oidcServiceId } from "./identity.mjs";
 import { Accounts } from "meteor/accounts-base";
 import { check } from "meteor/check";
 import { Meteor } from "meteor/meteor";
@@ -20,7 +21,6 @@ import {
   authorizationCodeGrant,
   buildAuthorizationUrl,
   fetchUserInfo,
-  skipSubjectCheck,
 } from "openid-client";
 
 // accounts-oauth creates this index as soon as registerService() is called. Reconcile the
@@ -38,6 +38,7 @@ if (Meteor.settings.replicaNumber) {
 }
 
 await reconcileOidcUsersIndex(oidcMigrationDb);
+await ensureOidcBindingIndex(oidcMigrationDb.collections.users.rawCollection());
 Accounts.oauth.registerService("oidc");
 
 Accounts.addAutopublishFields({
@@ -78,13 +79,13 @@ const oidcServiceHandler = async ({code}) => {
 
   // accounts-oauth validates and consumes its integrity-protected state before
   // invoking this handler, so only the authorization code is passed onward.
-  const token = await authorizationCodeGrant(client, callbackUrl);
-  const expectedSubject = token.claims()?.sub || skipSubjectCheck;
-  const userinfo = await fetchUserInfo(client, token.access_token, expectedSubject);
+  const token = await authorizationCodeGrant(client, callbackUrl, { idTokenExpected: true });
+  const { iss: issuer, sub: subject } = token.claims();
+  const userinfo = await fetchUserInfo(client, token.access_token, subject);
   const expiresIn = token.expiresIn();
 
   const meteorUserinfo = {
-    id      : userinfo.id || userinfo.sub,
+    id      : await oidcServiceId(Meteor.users, issuer, subject),
     username: userinfo.username || userinfo.preferred_username,
     email   : userinfo.email,
     name    : userinfo.name
@@ -92,11 +93,14 @@ const oidcServiceHandler = async ({code}) => {
 
   const serviceData = {
     id         : meteorUserinfo.id,
+    issuer,
+    subject,
     username   : meteorUserinfo.username,
     accessToken: OAuth.sealSecret(token.access_token),
     expiresAt  : expiresIn === undefined
       ? undefined
       : Math.floor(Date.now() / 1000) + expiresIn,
+    email_verified: !!meteorUserinfo.email && userinfo.email_verified === true,
     email      : meteorUserinfo.email
   }
 
@@ -130,27 +134,20 @@ export const Oidc = {
     OAuth.retrieveCredential(credentialToken, credentialSecret)
 }
 
-Meteor.methods({
-  async resolveOidcSigninUrl(state) {
-    check(state, String);
+// Shared by the Meteor login form and the native shell. Provider metadata and
+// requested scopes always come from the administrator's configuration.
+export async function resolveOidcSigninUrl(state) {
+  check(state, String);
+  const config = await getConfiguration();
+  const redirectUri = OAuth._redirectUri("oidc", config);
+  const client = getClientConfiguration(config, redirectUri);
+  const scope = [...new Set(["openid", ...(config.requestPermissions || ["profile", "email"])])];
+  return buildAuthorizationUrl(client, {
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: scope.join(" "),
+    state,
+  }).href;
+}
 
-    // Strictly, this method does not need to run on the server: It just builds
-    // a URL from the information contained in config.issuer. However, the `Issuer`
-    // and `Client` classes cannot easily be used from the browser.
-
-    const config = await ServiceConfiguration.configurations.findOneAsync({ service: "oidc" });
-    if (!config) {
-      throw new ServiceConfiguration.ConfigError("Service oidc not configured.");
-    }
-
-    const redirectUri = OAuth._redirectUri("oidc", config);
-    const client = getClientConfiguration(config, redirectUri);
-    const scope = config.requestPermissions || ["openid", "profile", "email"];
-    return buildAuthorizationUrl(client, {
-      redirect_uri: redirectUri,
-      response_type: "code",
-      scope: scope.join(" "),
-      state,
-    }).href;
-  }
-});
+Meteor.methods({ resolveOidcSigninUrl });

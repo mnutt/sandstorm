@@ -34,6 +34,7 @@ public:
 
   private:
     friend class WebSessionBridge;
+    friend class GatewayService;
 
     const kj::HttpHeaderTable& headerTable;
 
@@ -154,6 +155,9 @@ private:
     kj::Own<kj::PromiseFulfiller<ByteStream::Client>> streamer;
     bool hadIfNoneMatch = false;
   };
+
+  template <typename Request>
+  kj::Promise<void> sendBuffered(Request& req, ContextInitInfo&& ctx, Response& response);
 
   ContextInitInfo initContext(
       WebSession::Context::Builder context, const kj::HttpHeaders& headers);

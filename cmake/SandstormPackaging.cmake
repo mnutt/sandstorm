@@ -179,6 +179,56 @@ function(sandstorm_add_packaging_targets)
 
   set(_bundle_dir "${CMAKE_BINARY_DIR}/bundle")
   set(_bundle_stamp "${CMAKE_BINARY_DIR}/bundle.stamp")
+  set(_rust_shell_dependencies)
+  set(_rust_shell_dir "")
+  if(SANDSTORM_BUILD_RUST_SHELL)
+    find_program(SANDSTORM_CARGO_EXECUTABLE cargo REQUIRED)
+    find_program(SANDSTORM_NPM_EXECUTABLE npm REQUIRED)
+    set(_rust_shell_dir "${PROJECT_SOURCE_DIR}/rust-shell")
+    set(_rust_ui_stamp "${CMAKE_BINARY_DIR}/rust-shell-ui.stamp")
+    set(_rust_server_stamp "${CMAKE_BINARY_DIR}/rust-shell-server.stamp")
+    set(_rust_dependencies "${_rust_shell_dir}/frontend/node_modules/.sandstorm-dependencies.stamp")
+    add_custom_command(OUTPUT "${_rust_dependencies}"
+      COMMAND "${SANDSTORM_NPM_EXECUTABLE}" ci --ignore-scripts
+      COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_dependencies}"
+      WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
+      DEPENDS "${_rust_shell_dir}/frontend/package.json"
+        "${_rust_shell_dir}/frontend/package-lock.json"
+      USES_TERMINAL
+      COMMENT "Installing Rust shell frontend dependencies" VERBATIM)
+    file(GLOB_RECURSE _rust_ui_sources CONFIGURE_DEPENDS
+      "${_rust_shell_dir}/frontend/src/*.ts" "${_rust_shell_dir}/frontend/src/*.svelte"
+      "${_rust_shell_dir}/frontend/src/*.css" "${_rust_shell_dir}/frontend/public/*")
+    list(FILTER _rust_ui_sources EXCLUDE REGEX "/generated/")
+    file(GLOB _rust_shell_schemas CONFIGURE_DEPENDS "${_rust_shell_dir}/schema/*.capnp")
+    add_custom_command(OUTPUT "${_rust_ui_stamp}"
+      BYPRODUCTS "${_rust_shell_dir}/frontend/dist/shell-build-id.txt"
+      COMMAND "${SANDSTORM_NPM_EXECUTABLE}" run build
+      COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_ui_stamp}"
+      WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
+      DEPENDS ${_rust_ui_sources} ${_rust_shell_schemas} "${_rust_dependencies}"
+        "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/setup.html" "${_rust_shell_dir}/frontend/standalone.html"
+        "${_rust_shell_dir}/frontend/vite.config.ts" "${_rust_shell_dir}/frontend/tsconfig.json"
+      USES_TERMINAL
+      COMMENT "Building the Rust shell frontend (Vite)" VERBATIM)
+
+    file(GLOB_RECURSE _rust_server_sources CONFIGURE_DEPENDS "${_rust_shell_dir}/server/src/*.rs")
+    file(GLOB _rust_backend_schemas CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/sandstorm/*.capnp")
+    set(_cargo_progress "${PROJECT_SOURCE_DIR}/cmake/RunWithProgress.py")
+    add_custom_command(OUTPUT "${_rust_server_stamp}"
+      BYPRODUCTS "${_rust_shell_dir}/target/release/sandstorm-rust-shell"
+      COMMAND python3 "${_cargo_progress}" "Rust shell release build" "${SANDSTORM_CARGO_EXECUTABLE}"
+        build --locked --release --manifest-path "${_rust_shell_dir}/Cargo.toml"
+      COMMAND "${CMAKE_COMMAND}" -E touch "${_rust_server_stamp}"
+      WORKING_DIRECTORY "${_rust_shell_dir}"
+      DEPENDS "${_cargo_progress}" ${_rust_server_sources} ${_rust_shell_schemas} ${_rust_backend_schemas}
+        "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/capnp/persistent.capnp"
+        "${_rust_shell_dir}/server/build.rs" "${_rust_shell_dir}/server/Cargo.toml"
+        "${_rust_shell_dir}/Cargo.toml" "${_rust_shell_dir}/Cargo.lock"
+      USES_TERMINAL
+      COMMENT "Building the Rust shell server (Cargo release profile)" VERBATIM)
+    set(_rust_shell_dependencies "${_rust_ui_stamp}" "${_rust_server_stamp}")
+  endif()
   file(GLOB _bundle_capnp_schemas CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/src/capnp/*.capnp"
     "${PROJECT_SOURCE_DIR}/src/sandstorm/*.capnp")
@@ -191,6 +241,7 @@ function(sandstorm_add_packaging_targets)
       "SANDSTORM_SHELL_BUILD_DIR=${CMAKE_BINARY_DIR}/shell-build"
       "SANDSTORM_BUNDLE_DIR=${_bundle_dir}"
       "SANDSTORM_WORK_DIR=${CMAKE_BINARY_DIR}/bundle-work"
+      "SANDSTORM_RUST_SHELL_DIR=${_rust_shell_dir}"
       "${PROJECT_SOURCE_DIR}/make-bundle.sh"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_bundle_stamp}"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
@@ -209,6 +260,7 @@ function(sandstorm_add_packaging_targets)
       "${PROJECT_SOURCE_DIR}/localedata-C"
       "${PROJECT_SOURCE_DIR}/meteor-bundle-main.js"
       ${_bundle_capnp_schemas}
+      ${_rust_shell_dependencies}
     COMMENT "Assembling the Sandstorm bundle"
     VERBATIM)
   add_custom_target(bundle DEPENDS "${_bundle_stamp}")

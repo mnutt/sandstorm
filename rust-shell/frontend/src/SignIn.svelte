@@ -1,0 +1,138 @@
+<script lang="ts">
+  import { presentation } from './lib/shell-configuration';
+  import { authorizePopup, providerRequest, signInProviders, type SignInProviderName } from './lib/oauth';
+  import { refreshLoginFlow, nativeLogin, type LoginOptions } from './lib/native-auth';
+  import { onMount } from 'svelte';
+  import PolicyLinks from './components/configuration/PolicyLinks.svelte';
+  import Panel from './components/ui/Panel.svelte';
+  import Button from './components/ui/Button.svelte';
+  import TextInput from './components/ui/TextInput.svelte';
+  import LoadingStatus from './components/ui/LoadingStatus.svelte';
+  let options = $state<LoginOptions>();
+  let pending = $state(false);
+  let error = $state('');
+  let email = $state('');
+  let code = $state('');
+  let sent = $state(false);
+  let username = $state('');
+  let password = $state('');
+  const lifetime = new AbortController();
+  function consumeEmailLink() {
+    const link = new URLSearchParams(location.hash.slice(1));
+    if (!link.has('email') || !link.has('code')) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    email = link.get('email') || ''; code = link.get('code') || ''; sent = true;
+  }
+  onMount(() => {
+    consumeEmailLink();
+    void (async () => {
+      try {
+        options = await refreshLoginFlow(lifetime.signal);
+      } catch (failure) { if (!lifetime.signal.aborted) error = String(failure); }
+    })();
+    return () => { lifetime.abort(); password = ''; code = ''; };
+  });
+  function standaloneAttempt() {
+    const id = new URLSearchParams(location.search).get('standalone');
+    return id && /^[0-9a-f]{64}$/.test(id) ? id : null;
+  }
+  function loginDestination() {
+    const query = new URLSearchParams(location.search);
+    if (query.get('setup') === '1') return {query:'?setup=1', path:'/setup'};
+    const attempt = standaloneAttempt();
+    if (attempt) {
+      return {query:'?standalone='+attempt, path:'/_sandstorm/standalone/authorize?id='+attempt};
+    }
+    return {query:'', path:'/'};
+  }
+  function finishLogin() { location.assign(loginDestination().path); }
+  async function oauth(provider:SignInProviderName) {
+    if (pending) return;
+    pending = true; error = '';
+    const call = (stage:'Start' | 'Finish' | 'Cancel', signal:AbortSignal, request?:string) => {
+      const {operation,data} = providerRequest(provider,stage,request);
+      return nativeLogin(operation,data,signal,stage === 'Cancel');
+    };
+    try {
+      await authorizePopup(async signal => {
+        await refreshLoginFlow(signal);
+        return call('Start',signal);
+      }, async (request,signal) => {
+        const result = await call('Finish',signal,request);
+        return result.pending ? null : result;
+      }, (request,signal) => call('Cancel',signal,request), lifetime.signal, provider);
+      finishLogin();
+    } catch (failure) { if (!lifetime.signal.aborted) error = String(failure); }
+    finally { if (!lifetime.signal.aborted) pending = false; }
+  }
+  async function signIn(operation: string, data: Record<string,string>) {
+    if (pending) return;
+    pending = true; error = ''; password = ''; code = '';
+    try {
+      const signal = AbortSignal.any([lifetime.signal,AbortSignal.timeout(25000)]);
+      await refreshLoginFlow(signal);
+      const attempt = standaloneAttempt();
+      if (operation === 'sendEmail' && attempt) data.standalone = attempt;
+      const result = await nativeLogin(operation,data,signal);
+      if (result.signedIn) finishLogin();
+      else if (result.sent) sent = true;
+    } catch (failure) { if (!lifetime.signal.aborted) error = String(failure); }
+    finally { if (!lifetime.signal.aborted) pending = false; }
+  }
+</script>
+<svelte:window onhashchange={consumeEmailLink} />
+<div class="login" class:splash={!!$presentation.splashUrl}>
+  {#if $presentation.splashUrl}
+    <iframe src={$presentation.splashUrl} sandbox="" title="Server welcome page" referrerpolicy="no-referrer"></iframe>
+  {/if}
+  <div class="dialog">
+<Panel aria-labelledby="sign-in-title">
+  <img class="login-logo" src={$presentation.logoUrl || '/sandstorm-logo.svg'} alt={$presentation.logoUrl ? $presentation.serverTitle || 'Server logo' : ''} />
+  <h2 id="sign-in-title">Sign in to {$presentation.serverTitle || 'Sandstorm'}</h2>
+  {#if !options && !error}<LoadingStatus label="Loading sign-in methods…" />{/if}
+  {#each signInProviders as provider}
+    {#if options?.[provider.key]}<Button disabled={pending} onclick={() => oauth(provider.key)}>{provider.key==='saml' && $presentation.whitelabelCustomLoginProviderName ? 'Sign in '+$presentation.whitelabelCustomLoginProviderName : 'Sign in with '+provider.label}</Button>{/if}
+  {/each}
+  {#if options?.dev}
+    <h3>Development accounts</h3>
+    <div class="dev-accounts">{#each ['Alice','Bob','Carol','Dave'] as name}<Button variant="secondary" disabled={pending} onclick={() => signIn('dev',{name})}>{name}{name === 'Alice' ? ' (admin)' : ''}</Button>{/each}</div>
+  {/if}
+  {#if options?.email}
+    <form onsubmit={event => {event.preventDefault(); void signIn(sent ? 'email' : 'sendEmail',sent ? {email,code} : {email});}}>
+      <h3>Email</h3>
+      <label for="sign-in-email">Email address</label><TextInput id="sign-in-email" type="email" bind:value={email} required disabled={pending || sent} autocomplete="email" />
+      {#if sent}<label for="sign-in-code">One-time code</label><TextInput id="sign-in-code" bind:value={code} required autocomplete="one-time-code" disabled={pending} />{/if}
+      <div><Button type="submit" disabled={pending}>{sent ? 'Sign in' : 'Send sign-in code'}</Button>{#if sent}<Button variant="secondary" disabled={pending} onclick={() => {sent=false;code='';}}>Change email</Button>{/if}</div>
+    </form>
+  {/if}
+  {#if options?.ldap}
+    <form onsubmit={event => {event.preventDefault(); void signIn('ldap',{username,password});}}>
+      <h3>Directory account</h3>
+      <label for="directory-username">Username</label><TextInput id="directory-username" bind:value={username} required autocomplete="username" disabled={pending} />
+      <label for="directory-password">Password</label><TextInput id="directory-password" type="password" bind:value={password} required autocomplete="current-password" disabled={pending} />
+      <Button type="submit" disabled={pending}>{$presentation.whitelabelCustomLoginProviderName ? 'Sign in '+$presentation.whitelabelCustomLoginProviderName : 'Sign in with directory account'}</Button>
+    </form>
+  {/if}
+  {#if pending}<p role="status">Working…</p>{/if}
+  {#if error}<p role="alert">{error}</p>{/if}
+  {#if options?.hasMainShell}<p><a href={'/auth/start'+loginDestination().query}>Use main shell sign-in</a> to reuse an existing session.</p>{/if}
+  <nav aria-label="Sign-in help">
+    {#if $presentation.status==='ready' && !$presentation.whitelabelHideTroubleshooting}<a href="https://docs.sandstorm.org/en/latest/administering/faq/" target="_blank" rel="noreferrer">Troubleshooting</a>{/if}
+    {#if $presentation.status==='ready' && !$presentation.whiteLabelHideAbout}<a href="https://sandstorm.io/" target="_blank" rel="noreferrer">About Sandstorm</a>{/if}
+    <PolicyLinks />
+  </nav>
+</Panel>
+  </div>
+</div>
+<style>
+  .login.splash {position:relative; min-height:calc(100dvh - var(--ss-header-height) - 2rem); display:grid; place-items:center; padding:1rem}
+  .splash iframe {position:absolute; inset:0; width:100%; height:100%; border:0}
+  .splash .dialog {position:relative; width:min(28rem,100%); z-index:1}
+  .login-logo {display:block; max-width:min(18rem,100%); max-height:5rem; margin-bottom:.5rem}
+  nav {display:flex; gap:.65rem; flex-wrap:wrap; margin-top:1rem}
+  h2 { font-size: var(--ss-text-title); }
+  h3 { font-size: var(--ss-text-small); margin: .75rem 0 .25rem; }
+  form { display:grid; gap:.5rem; max-width:28rem; margin-block:1rem; }
+  .dev-accounts { display:flex; gap:.5rem; flex-wrap:wrap; }
+  [role=alert] { color:var(--ss-danger); }
+</style>

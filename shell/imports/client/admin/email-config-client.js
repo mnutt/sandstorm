@@ -2,12 +2,16 @@ import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
 import { ReactiveVar } from "meteor/reactive-var";
 
+import { initSmtpSecurity, smtpSecurityEdit, smtpSecurityForm } from "/imports/client/admin/smtp-security";
 import { globalDb } from "/imports/db-deprecated";
 
 import "/imports/client/admin/styles/email-ui.scss";
 
+smtpSecurityForm(Template.newAdminEmailConfig);
+
 Template.newAdminEmailConfig.onCreated(function () {
   const c = globalDb.getSmtpConfig();
+  initSmtpSecurity(this, c);
   this.hostname = new ReactiveVar(c && c.hostname || "");
   this.port = new ReactiveVar(c && c.port || "25");
   this.username = new ReactiveVar(c && c.auth && c.auth.user || "");
@@ -25,6 +29,7 @@ Template.newAdminEmailConfig.onCreated(function () {
     const pass = this.password.get().trim();
     const returnAddress = this.returnAddress.get().trim();
     const formData = {
+      ...smtpSecurityEdit(this),
       hostname,
       port,
       auth: {

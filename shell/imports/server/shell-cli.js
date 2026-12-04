@@ -39,7 +39,7 @@ class ShellCliImpl {
 
   renewCertificateNow() {
     return inMeteor(async () => {
-      await renewCertificateNow();
+      if (!(await renewCertificateNow())) throw new Error("Certificate renewal did not start.");
     });
   }
 }

@@ -18,6 +18,7 @@
 
 set -euo pipefail
 
+RUST_PLAYWRIGHT=false
 BUNDLE_PATH=""
 SANDSTORM_TESTAPP_PATH=""
 THIS_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -38,10 +39,9 @@ cleanExit () {
   "$SANDSTORM_DIR/sandstorm" stop
   sleep 1
 
-  if [ $rc -eq 0 ]; then
-    # Only clean up the test directory if the test run was successful - if tests failed,
-    # it's nice to be able to inspect the logs.  We wipe out $SANDSTORM_DIR before starting
-    # a new test run, so this is fine.
+  if "$RUST_PLAYWRIGHT" || [ $rc -eq 0 ]; then
+    # Playwright has a fresh directory per run and reports failures above.
+    # A failed Nightwatch run keeps its fixed directory until the next run.
     rm -rf "$SANDSTORM_DIR"
   fi
 
@@ -51,6 +51,9 @@ cleanExit () {
 # Parse arguments.
 while [ $# -gt 0 ] ; do
   case $1 in
+    --rust-playwright)
+      RUST_PLAYWRIGHT=true
+      ;;
     --no-selenium)
       RUN_SELENIUM="false"
       ;;
@@ -80,10 +83,22 @@ fi
 
 # We'll use this env var from the tests.
 export SANDSTORM_TESTAPP_PATH
+export SANDSTORM_TEST_BUNDLE="$BUNDLE_PATH"
 
 cd "$THIS_DIR"
 
-"$NPM" install
+if "$RUST_PLAYWRIGHT"; then
+  PLAYWRIGHT_ARGS=()
+  case "${PACKAGE_TEST:-}" in
+    "") ;;
+    auth|tests/rust-auth.js|tests/rust-credential-linking.js) PLAYWRIGHT_ARGS+=(--test-name-pattern="Installed authentication") ;;
+    observation|tests/rust-shell.js) PLAYWRIGHT_ARGS+=(--test-name-pattern="Installed Mongo observation") ;;
+    grain|tests/rust-grain-session.js) PLAYWRIGHT_ARGS+=(--test-name-pattern="Installed grain sessions") ;;
+    *) echo "Unknown packaged Rust shell test: $PACKAGE_TEST" >&2; exit 1 ;;
+  esac
+else
+  "$NPM" install
+fi
 
 # run-tests.sh starts the ChromeDriver supplied by the chromedriver npm package.
 
@@ -98,7 +113,12 @@ export SMTP_OUTGOING_PORT=9003
 export IP_INTERFACE_TEST_PORT=9004
 export LAUNCH_URL="http://local.sandstorm.io:$PORT"
 
-rm -rf "$SANDSTORM_DIR"
+if "$RUST_PLAYWRIGHT"; then
+  SANDSTORM_DIR=$(mktemp -d "$THIS_DIR/tmp-sandstorm.XXXXXXXX")
+  export OVERRIDE_SANDSTORM_DEFAULT_DIR=$SANDSTORM_DIR
+else
+  rm -rf "$SANDSTORM_DIR"
+fi
 ../install.sh -d -u "$BUNDLE_PATH"
 
 echo "IS_TESTING=true
@@ -143,6 +163,10 @@ echo
 set +e
 
 export RUN_XFAIL="${RUN_XFAIL:-false}"
-"$NPM" test
+if "$RUST_PLAYWRIGHT"; then
+  "$NODEJS" --test "${PLAYWRIGHT_ARGS[@]}" ../rust-shell/frontend/tests/installed.mjs
+else
+  "$NPM" test
+fi
 
 cleanExit $?

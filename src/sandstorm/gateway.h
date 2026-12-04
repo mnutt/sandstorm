@@ -19,17 +19,19 @@
 
 #include <kj/compat/http.h>
 #include <sandstorm/backend.capnp.h>
+#include <sandstorm/tls.capnp.h>
 #include <kj/compat/url.h>
 #include <map>
 #include <kj/compat/tls.h>
 #include "web-session-bridge.h"
+#include "util/http.h"
 
 namespace sandstorm {
 
 class WildcardMatcher {
 public:
   WildcardMatcher() = default;
-  WildcardMatcher(kj::StringPtr wildcardHost);
+  WildcardMatcher(kj::StringPtr wildcardHost, kj::StringPtr scheme);
 
   kj::Maybe<kj::String> match(const kj::HttpHeaders& headers);
   kj::Maybe<kj::String> match(kj::StringPtr host);
@@ -81,6 +83,12 @@ public:
                  Tables& tables, kj::StringPtr baseUrl, kj::StringPtr wildcardHost,
                  kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP);
 
+  void connectAppRouter(TlsKeySource::Client source);
+  void setRustShellService(kj::HttpService& service, bool primary) {
+    rustShellHttp = service;
+    rustShellOnly = primary;
+  }
+
   kj::Promise<void> cleanupLoop();
   // Must run this to purge expired capabilities.
 
@@ -91,14 +99,20 @@ public:
 private:
   kj::Timer& timer;
   kj::Own<kj::HttpService> shellHttp;
+  kj::Maybe<kj::HttpService&> rustShellHttp;
+  bool rustShellOnly = false;
   GatewayRouter::Client router;
+  GatewayRouter::Client appRouter = nullptr;
   Tables& tables;
 
   kj::Url baseUrl;
   WildcardMatcher wildcardHost;
   kj::Maybe<kj::StringPtr> termsPublicId;
 
+  uint64_t nextSessionGeneration = 0;
   struct UiHostEntry {
+    uint64_t generation;
+    kj::String host;
     kj::TimePoint lastUsed;
     kj::Own<WebSessionBridge> bridge;
   };
@@ -106,17 +120,19 @@ private:
   std::map<kj::StringPtr, UiHostEntry> uiHosts;
 
   struct ApiHostEntry {
+    uint64_t generation;
     kj::TimePoint lastUsed;
     kj::Own<WebSessionBridge> bridge;
+    kj::ForkedPromise<uint> status;
   };
 
-  std::map<kj::StringPtr, ApiHostEntry> apiHosts;
+  std::map<kj::String, ApiHostEntry, std::less<>> apiHosts;
 
   struct StaticPublisherEntry {
     kj::String id;
     uint generation;
     kj::TimePoint lastUsed;
-    Supervisor::Client supervisor;
+    kj::ForkedPromise<kj::Maybe<Supervisor::Client>> lookup;
 
     StaticPublisherEntry(const StaticPublisherEntry&) = delete;
     StaticPublisherEntry(StaticPublisherEntry&&) = default;
@@ -143,6 +159,7 @@ private:
     ForeignHostnameEntry& operator=(ForeignHostnameEntry&&) = default;
   };
 
+  friend class AltPortService;
   std::map<kj::StringPtr, ForeignHostnameEntry> foreignHostnames;
 
   bool isPurging = false;
@@ -155,28 +172,36 @@ private:
 
   kj::Promise<void> requestHelper(
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody, Response& response);
+      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response);
 
   kj::Promise<void> send401Unauthorized(Response& response);
   kj::Promise<void> sendError(
-      uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message);
+      uint statusCode, kj::StringPtr statusText, Response& response, kj::StringPtr message,
+      bool allowCrossOrigin = false);
 
-  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(kj::HttpHeaders& headers);
+  kj::Maybe<kj::Own<kj::HttpService>> getUiBridge(
+      const kj::HttpHeaders& headers, kj::String sessionId, bool nativeSession);
 
   kj::Maybe<kj::String> getAuthToken(
-      const kj::HttpHeaders& headers, kj::StringPtr& path, bool isDedicatedHost);
+      const kj::HttpHeaders& headers, kj::StringPtr path, bool allowLegacyCredentials);
   kj::Promise<void> handleApiRequest(kj::StringPtr token,
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody, Response& response);
-  kj::Own<kj::HttpService> getApiBridge(kj::StringPtr token, const kj::HttpHeaders& headers);
+      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response);
+  kj::Promise<void> requestApiSession(kj::StringPtr token, kj::HttpMethod method, kj::StringPtr url,
+      const kj::HttpHeaders& headers, kj::AsyncInputStream& requestBody,
+      util::http::ExtraHeadersResponse& response);
 
   kj::Promise<void> getStaticPublished(
-      kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
-      kj::HttpService::Response& response, uint retryCount = 0);
+      kj::HttpMethod method, kj::StringPtr publicId, kj::StringPtr path, const kj::HttpHeaders& headers,
+      util::http::ExtraHeadersResponse& response, uint retryCount = 0);
+
+  kj::Promise<void> readPublishedFile(kj::HttpMethod method, Supervisor::Client& supervisor,
+      kj::StringPtr path, util::http::ExtraHeadersResponse& response);
 
   kj::Promise<void> handleForeignHostname(kj::StringPtr host,
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody, Response& response);
+      kj::AsyncInputStream& requestBody, util::http::ExtraHeadersResponse& response,
+      bool fromHttpAlternate = false);
 
   kj::String unknownForeignHostnameError(kj::StringPtr host);
 
@@ -194,6 +219,7 @@ public:
   // Password, if provided, must remain valid while GatewayTlsManager exists.
 
   kj::Promise<void> listenHttps(kj::ConnectionReceiver& port);
+  kj::Promise<void> listenHttps(kj::ConnectionReceiver& port, kj::HttpServer& target);
   // Given a raw network port, listen for connections, perform TLS handshakes, and serve HTTP over
   // the TLS conenction.
   //
@@ -206,6 +232,8 @@ public:
   void unsetKeys();
 
   kj::Promise<void> subscribeKeys(GatewayRouter::Client gatewayRouter);
+  kj::Promise<void> subscribeKeys(kj::NetworkAddress& source, kj::Timer& timer,
+      GatewayService& gateway, kj::Duration retryDelay = 50 * kj::MILLISECONDS);
 
 private:
   struct RefcountedTlsContext: public kj::Refcounted {
@@ -233,12 +261,13 @@ private:
                     kj::Maybe<kj::StringPtr> privateKeyPassword,
                     kj::PromiseFulfillerPair<void> readyPaf);
 
-  kj::Promise<void> listenLoop(kj::ConnectionReceiver& port);
+  kj::Promise<void> listenLoop(kj::ConnectionReceiver& port, kj::HttpServer& target);
   kj::Promise<void> listenSmtpLoop(kj::ConnectionReceiver& port);
   kj::Promise<void> listenSmtpsLoop(kj::ConnectionReceiver& port);
 
   void taskFailed(kj::Exception&& exception) override;
 
+  kj::Promise<void> watchKeys(TlsKeySource::Client source, kj::String version);
   class TlsKeyCallbackImpl;
 };
 
@@ -246,7 +275,9 @@ class RealIpService final: public kj::HttpService {
   // Wrapper that should be instantiated for each connection to capture IP address in X-Real-IP.
 
 public:
-  RealIpService(kj::HttpService& inner, kj::HttpHeaderId hXRealIp, kj::AsyncIoStream& connection);
+  RealIpService(kj::HttpService& inner, kj::HttpHeaderId hXRealIp, kj::AsyncIoStream& connection,
+                const kj::HttpHeaderTable& table, kj::StringPtr scheme,
+                kj::Maybe<kj::StringPtr> requiredHost = nullptr);
 
   kj::Promise<void> request(
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
@@ -255,6 +286,9 @@ public:
 private:
   kj::HttpService& inner;
   kj::HttpHeaderId hXRealIp;
+  const kj::HttpHeaderTable& table;
+  kj::StringPtr scheme;
+  kj::Maybe<kj::StringPtr> requiredHost;
   kj::Maybe<kj::String> address;
   bool trustClient = false;
 };
@@ -264,22 +298,23 @@ class AltPortService final: public kj::HttpService {
   // clients to the main port where appropriate.
 
 public:
-  AltPortService(kj::HttpService& inner, kj::HttpHeaderTable& headerTable,
-                 kj::StringPtr baseUrl, kj::StringPtr wildcardHost);
+  AltPortService(GatewayService& inner, kj::HttpHeaderTable& headerTable,
+                 kj::StringPtr baseUrl, kj::StringPtr wildcardHost, kj::Maybe<uint> bookmarkPort = nullptr);
 
   kj::Promise<void> request(
       kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody, Response& response) override;
 
 private:
-  kj::HttpService& inner;
+  GatewayService& inner;
   kj::HttpHeaderTable& headerTable;
   kj::Url baseUrl;
   kj::String baseHostWithoutPort;
   WildcardMatcher wildcardHost;
   WildcardMatcher wildcardHostWithoutPort;
+  kj::Maybe<uint> bookmarkPort;
 
-  bool maybeRedirect(kj::StringPtr url, const kj::HttpHeaders& headers, Response& response);
+  bool maybeRedirect(kj::HttpMethod method, kj::StringPtr url, const kj::HttpHeaders& headers, Response& response);
 };
 
 }  // namespace sandstorm

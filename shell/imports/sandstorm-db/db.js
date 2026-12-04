@@ -16,8 +16,11 @@
 
 // This file defines the database schema.
 
+import { chargeMailAllowance } from "./mail-allowance.mjs";
+import { deleteClaimedAccount, deleteOrphanCredential } from "./credential-cleanup";
 import { Meteor } from "meteor/meteor";
-import { Mongo } from "meteor/mongo";
+import { Mongo, MongoInternals } from "meteor/mongo";
+import { removeApiTokens } from "./api-discovery.mjs";
 import { Match, check } from "meteor/check";
 import { Random } from "meteor/random";
 import { SHA256 } from "meteor/sha";
@@ -150,7 +153,8 @@ const collectionOptions = { defineMutationMethods: Meteor.isClient };
 //              TODO(cleanup): Use for referral bonus too.
 //   storageUsage: Number of bytes this user is currently storing.
 //   payments: Object defined by payments module, if loaded.
-//   dailySentMailCount: Number of emails sent by this user today; used to limit spam.
+//   dailySentMailCount: Number of messages charged to this account for dailySentMailDay.
+//   dailySentMailDay: UTC midnight at the start of the quota day.
 //   accessRequests: Object containing the following fields; used to limit spam.
 //       count: Number of "request access" emails during sent during the current interval.
 //       resetOn: Date when the count should be reset.
@@ -186,6 +190,7 @@ Meteor.users.ensureIndexOnServer("services.github.id", { unique: 1, sparse: 1 })
 // index with the same generated name, so eager creation here would race migration 42's drop.
 Meteor.users.ensureIndexOnServer("suspended.willDelete", { sparse: 1 });
 
+const RustShellMaintenance = new Mongo.Collection("rustShellMaintenance", collectionOptions);
 const Packages = new Mongo.Collection("packages", collectionOptions);
 // Packages which are installed or downloading.
 //
@@ -248,6 +253,8 @@ const UserActions = new Mongo.Collection("userActions", collectionOptions);
 //       `{defaultText: "New Spreadsheet"}`.
 //   nounPhrase: JSON-encoded LocalizedText describing what is created when this action is run.
 //   command:  Manifest.Command to run this action (see package.capnp).
+
+UserActions.ensureIndexOnServer({ userId: 1, appId: 1, _id: 1 });
 
 const Grains = new Mongo.Collection("grains", collectionOptions);
 // Grains belonging to users.
@@ -313,6 +320,8 @@ const Contacts = new Mongo.Collection("contacts", collectionOptions);
 //            the contact to the owner.
 //   created: Date when this contact was created.
 //   accountId: The `_id` of the acount whose contact info this contains.
+
+Contacts.ensureIndexOnServer("ownerId", { sparse: 1 });
 
 const Sessions = new Mongo.Collection("sessions", collectionOptions);
 // UI sessions open to particular grains.  A new session is created each time a user opens a grain.
@@ -630,7 +639,10 @@ const ApiTokens = new Mongo.Collection("apiTokens", collectionOptions);
 //     frontendRef.http.auth.bearer
 //     frontendRef.http.auth.refresh
 
+ApiTokens.ensureIndexOnServer("accountId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer("grainId", { sparse: 1 });
+ApiTokens.ensureIndexOnServer({ grainId: 1, accountId: 1, parentToken: 1 });
+ApiTokens.ensureIndexOnServer({ grainId: 1, parentToken: 1 });
 ApiTokens.ensureIndexOnServer("owner.user.accountId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer("frontendRef.emailVerifier.id", { sparse: 1 });
 
@@ -645,6 +657,7 @@ const ApiHosts = new Mongo.Collection("apiHosts", collectionOptions);
 //   _id:          apiHostIdHashForToken() of the corresponding API token.
 //   hash2:        hash(hash(token)), aka hash(ApiToken._id). Used to allow ApiHosts to be cleaned
 //                 up when ApiTokens are deleted.
+//   revoked:     Set together with ApiTokens.revoked to withdraw published resources and options.
 //   options:      Specifies how to respond to unauthenticated OPTIONS requests on this host.
 //                 This is an object containing fields:
 //     dav:        List of strings specifying DAV header `compliance-class`es, e.g. "1" or
@@ -658,6 +671,8 @@ const ApiHosts = new Mongo.Collection("apiHosts", collectionOptions);
 //     language:   Content-Language.
 //     encoding:   Content-Encoding.
 //     body:       Entity-body as a string or buffer.
+
+ApiHosts.ensureIndexOnServer("hash2");
 
 const Notifications = new Mongo.Collection("notifications", collectionOptions);
 // Notifications for a user.
@@ -1125,6 +1140,7 @@ class SandstormDb {
       users: Meteor.users,
 
       packages: Packages,
+      rustShellMaintenance: RustShellMaintenance,
       devPackages: DevPackages,
       userActions: UserActions,
       grains: Grains,
@@ -1172,7 +1188,7 @@ class SandstormDb {
   async isAdminById(id) {
     // Returns true if the user's id is the administrator.
 
-    const user = await Meteor.users.findOneAsync({ _id: id }, { fields: { isAdmin: 1 } });
+    const user = await this.collections.users.findOneAsync({ _id: id, suspended: { $exists: false } }, { fields: { isAdmin: 1 } });
     if (user && user.isAdmin) {
       return true;
     } else {
@@ -1445,75 +1461,30 @@ if (Meteor.isServer) {
     }
   };
 
-  SandstormDb.prototype.removeApiTokens = async function (query, saveOldUsers) {
-    // Remove all API tokens matching the query, making sure to clean up ApiHosts as well.
-    //
-    // If saveOldUsers is true, then for each deleted ApiToken that defines an identity ID on a
-    // grain, the grain's oldUsers table will be updated to remember what that identity ID once
-    // pointed to.
-    let grains = {};
-    let oldAccountIds = new Set();
+  SandstormDb.prototype.setApiTokenFields = async function (selector, fields) {
+    if (fields.revoked === undefined) {
+      return this.collections.apiTokens.updateAsync(selector, { $set: fields });
+    }
 
-    const tokens = await this.collections.apiTokens.find(query).fetchAsync();
-    for (const token of tokens) {
-      // Clean up ApiHosts for webkey tokens.
+    const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+    return client.withSession(session => session.withTransaction(async () => {
+      const tokens = this.collections.apiTokens.rawCollection();
+      const token = await tokens.findOne(selector, { session, projection: { hasApiHost: 1 } });
+      if (!token) return false;
+      await tokens.updateOne(selector, { $set: fields }, { session });
       if (token.hasApiHost) {
         const hash2 = Crypto.createHash("sha256").update(token._id).digest("base64");
-        await this.collections.apiHosts.removeAsync({ hash2: hash2 });
+        await this.collections.apiHosts.rawCollection().updateOne({ hash2 },
+            { $set: { revoked: fields.revoked } }, { session });
       }
+      return true;
+    }));
+  };
 
-      if (saveOldUsers && token.grainId && token.owner && token.owner.user) {
-        let user = token.owner.user;
-        let grainUsers = grains[token.grainId];
-        if (!grainUsers) {
-          grainUsers = grains[token.grainId] = {};
-        }
-        grainUsers[user.identityId] = user.accountId;
-
-        oldAccountIds.add(user.accountId);
-      }
-
-      // TODO(soon): Drop remote OAuth tokens for frontendRef.http. Unfortunately the way to do
-      //   this is different for every service. :( Also we may need to clarify with the "bearer"
-      //   type whether or not the token is "owned" by us...
-    }
-
-    await this.collections.apiTokens.removeAsync(query);
-
-    if (saveOldUsers) {
-      // Collect user info for all accounts.
-      let oldUserInfos = {};
-      const accounts = await Meteor.users.find({ _id: { $in: [...oldAccountIds] } }).fetchAsync();
-      accounts.forEach(account => {
-        let credentialIds = account.loginCredentials.map(credential => credential.id);
-
-        oldUserInfos[account._id] = {
-          credentialIds,
-          profile: {
-            displayName: { defaultText: account.profile.name },
-            preferredHandle: account.profile.handle,
-            pronouns: account.profile.pronoun,
-          }
-        };
-      });
-
-      // Add to each grain.
-      for (let [grainId, identities] of Object.entries(grains)) {
-        let oldUsersToInsert = [];
-        for (let [identityId, accountId] of Object.entries(identities)) {
-          let userInfo = oldUserInfos[accountId];
-          if (userInfo) {
-            oldUsersToInsert.push(Object.assign({ identityId }, userInfo));
-          }
-        }
-
-        if (oldUsersToInsert.length > 0) {
-          await this.collections.grains.updateAsync({ _id: grainId }, {
-            $push: { oldUsers: { $each: oldUsersToInsert } }
-          });
-        }
-      }
-    }
+  SandstormDb.prototype.removeApiTokens = async function (query, saveOldUsers) {
+    const { client, db } = MongoInternals.defaultRemoteCollectionDriver().mongo;
+    // Keep the same ID shorthand and missing-selector protection as removeAsync.
+    await removeApiTokens(client, db, Mongo.Collection._rewriteSelector(query), saveOldUsers);
   };
 }
 
@@ -1755,14 +1726,18 @@ Object.assign(SandstormDb.prototype, {
     return value;
   },
 
-  async addUserActions(userId, packageId, simulation) {
+  async addUserActions(userId, packageId, simulation, creationSession) {
     check(userId, String);
     check(packageId, String);
 
-    const pack = await this.collections.packages.findOneAsync({ _id: packageId });
+    const pack = creationSession ? await this.collections.packages.rawCollection().findOneAndUpdate(
+        { _id: packageId, status: "ready" }, { $inc: { rustShellInstallRevision: 1 }, $unset: { shouldCleanup: "" } },
+        { session: creationSession, returnDocument: "after" }) :
+        await this.collections.packages.findOneAsync({ _id: packageId });
     if (pack) {
       // Remove old versions.
-      const numRemoved = await this.collections.userActions.removeAsync({ userId: userId, appId: pack.appId });
+      // A fresh account has no older actions to remove.
+      const numRemoved = creationSession ? 0 : await this.collections.userActions.removeAsync({ userId: userId, appId: pack.appId });
 
       // Install new.
       const actions = pack.manifest.actions;
@@ -1780,7 +1755,12 @@ Object.assign(SandstormDb.prototype, {
             nounPhrase: action.nounPhrase,
             command: action.command,
           };
-          await this.collections.userActions.insertAsync(userAction);
+          if (creationSession) {
+            await this.collections.userActions.rawCollection().insertOne(
+                { _id: Random.id(), ...userAction }, { session: creationSession });
+          } else {
+            await this.collections.userActions.insertAsync(userAction);
+          }
         } else {
           // TODO(someday):  Implement actions with capability inputs.
         }
@@ -1852,44 +1832,21 @@ Object.assign(SandstormDb.prototype, {
     return { name: sanitized, address: await this.getReturnAddressAsync() };
   },
 
-  async getPrimaryEmail(accountId) {
+  async getPrimaryEmail(accountId, { verifiedOnly = false } = {}) {
     check(accountId, String);
 
     const account = await Meteor.users.findOneAsync(accountId);
     let result = null;
     (await SandstormDb.getUserEmailsAsync(account)).forEach(email => {
-      if (email.primary) result = email.email;
+      if (email.primary && (!verifiedOnly || email.verified)) result = email.email;
     });
 
     return result;
   },
 
-  async incrementDailySentMailCount(accountId) {
+  async incrementDailySentMailCount(accountId, session, deadline) {
     check(accountId, String);
-
-    const DAILY_LIMIT = 50;
-    const updated = await Meteor.users.updateAsync({
-      _id: accountId,
-      $or: [
-        { dailySentMailCount: { $exists: false } },
-        { dailySentMailCount: { $lt: DAILY_LIMIT } },
-      ],
-    }, {
-      $inc: {
-        dailySentMailCount: 1,
-      },
-    });
-
-    if (updated === 0) {
-      if (!await Meteor.users.findOneAsync({ _id: accountId })) {
-        throw new Error("Couldn't update daily sent mail count.");
-      }
-
-      throw new Error(
-          "Sorry, you've reached your e-mail sending limit for today. Currently, Sandstorm " +
-          "limits each user to " + DAILY_LIMIT + " e-mails per day for spam control reasons. " +
-          "Please feel free to contact us if this is a problem.");
-    }
+    return chargeMailAllowance(Meteor.users.rawCollection(), accountId, session, deadline);
   },
 
   async getLdapUrl() {
@@ -2232,7 +2189,17 @@ Object.assign(SandstormDb.prototype, {
     return ret.map((app) => app.appId);
   },
 
-  async preinstallAppsForUser(userId) {
+  async preinstallAppsForUser(userId, creationSession) {
+    if (creationSession) {
+      const setting = await this.collections.settings.rawCollection().findOne({ _id: "preinstalledApps" },
+          { session: creationSession, projection: { value: 1 } });
+      for (const app of setting?.value || []) {
+        if (app.status === "ready" && typeof app.packageId === "string") {
+          await this.addUserActions(userId, app.packageId, false, creationSession);
+        }
+      }
+      return;
+    }
     const appIds = await this.getReadyPreinstalledAppIds();
     for (const appId of appIds) {
       try {
@@ -2503,7 +2470,8 @@ Object.assign(SandstormDb.prototype, {
       suspension.voluntary = true;
     }
 
-    await this.collections.users.updateAsync({ _id: userId }, { $set: { suspended: suspension } });
+    if (!await this.collections.users.updateAsync({ _id: userId, "suspended.purging": { $ne: true } },
+        { $set: { suspended: suspension } })) throw new Meteor.Error(403, "Account unavailable.");
     await this.collections.grains.updateAsync({ userId: userId }, { $set: { suspended: true } }, { multi: true });
 
     await this.collections.apiTokens.updateAsync({ "owner.user.accountId": userId },
@@ -2541,7 +2509,8 @@ Object.assign(SandstormDb.prototype, {
     check(userId, String);
 
     const user = await this.collections.users.findOneAsync({ _id: userId });
-    await this.collections.users.updateAsync({ _id: userId }, { $unset: { suspended: 1 } });
+    if (!await this.collections.users.updateAsync({ _id: userId, "suspended.purging": { $ne: true } },
+        { $unset: { suspended: 1 } })) throw new Meteor.Error(403, "Account unavailable.");
     await this.collections.grains.updateAsync({ userId: userId }, { $unset: { suspended: 1 } }, { multi: true });
 
     await this.collections.apiTokens.updateAsync({ "owner.user.accountId": userId },
@@ -2560,14 +2529,9 @@ Object.assign(SandstormDb.prototype, {
     check(deletionCoolingOffTime, Number);
 
     const queryDate = new Date(Date.now() - deletionCoolingOffTime);
-    const users = await this.collections.users.find({
-      "suspended.willDelete": true,
-      "suspended.timestamp": { $lt: queryDate },
-    }).fetchAsync();
-    for (const user of users) {
-      if (cb) cb(this, user);
-      await this.deleteAccount(user._id, backend);
-    }
+    const eligible = { type: "account", "suspended.willDelete": true, "suspended.timestamp": { $lt: queryDate } };
+    const users = await this.collections.users.find(eligible, { fields: { _id: 1 } }).fetchAsync();
+    for (const user of users) await this.deleteAccount(user._id, backend, eligible, cb);
   },
 
   hostIsStandalone: function (hostname) {
@@ -3011,6 +2975,10 @@ if (Meteor.isServer) {
 
   SandstormDb.prototype.sendAppUpdateNotifications = async function (appId, packageId, name,
                                                                           versionNumber, marketingVersion) {
+    if (Meteor.settings.public.rustShellOrigin) {
+      await this.collections.packages.updateAsync({_id:packageId,status:"ready"},{$set:{isAutoUpdated:true}});
+      return;
+    }
     const actions = await this.collections.userActions.find(
         { appId: appId, appVersion: { $lt: versionNumber } },
         { fields: { userId: 1 } }).fetchAsync();
@@ -3053,19 +3021,21 @@ if (Meteor.isServer) {
     // obsolete
   };
 
-  SandstormDb.prototype.upgradeGrains = async function (appId, version, packageId, backend) {
+  SandstormDb.prototype.upgradeGrains = async function (appId, version, packageId, backend, accountId = Meteor.userId(), beforeWrite = async () => {}) {
     check(appId, String);
     check(version, Match.Integer);
     check(packageId, String);
 
+    check(accountId, String);
     const selector = {
-      userId: Meteor.userId(),
+      userId: accountId,
       appId: appId,
       appVersion: { $lte: version },
       packageId: { $ne: packageId },
     };
 
     const grains = await this.collections.grains.find(selector, {fields: {oldUsers: 0}}).fetchAsync();
+    await beforeWrite();
     grains.forEach((grain) => {
       backend.shutdownGrain(grain._id, grain.userId);
     });
@@ -3107,6 +3077,11 @@ if (Meteor.isServer) {
 
     check(keyFingerprint, ValidKeyFingerprint);
 
+    if (Meteor.settings.public.rustShellOrigin) {
+      await this.collections.rustShellMaintenance.upsertAsync({_id:"keybase:"+keyFingerprint},
+          {$inc:{revision:1},$set:{nextRun:new Date(0)}});
+      return;
+    }
     console.log("fetching keybase", keyFingerprint);
 
     if (!serverHttpCall) throw new Error("Sandstorm server HTTP client is not configured.");
@@ -3167,24 +3142,6 @@ if (Meteor.isServer) {
       }
     } catch (err) {
       console.log("keybase lookup error:", err.stack);
-    }
-  };
-
-  SandstormDb.prototype.deleteUnusedAccount = function (backend, credentialId) {
-    // If there is an *unused* account that has `credentialId` as a login credential, deletes it.
-
-    check(credentialId, String);
-    const account = this.collections.users.findOne({ "loginCredentials.id": credentialId });
-    if (account &&
-        account.loginCredentials.length == 1 &&
-        account.nonloginCredentials.length == 0 &&
-        !this.collections.grains.findOne({ userId: account._id }, {fields: {}}) &&
-        !this.collections.apiTokens.findOne({ accountId: account._id }) &&
-        (!account.plan || account.plan === "free") &&
-        !(account.payments && account.payments.id) &&
-        !this.collections.contacts.findOne({ ownerId: account._id })) {
-      this.collections.users.remove({ _id: account._id });
-      backend.deleteUser(account._id);
     }
   };
 
@@ -3357,44 +3314,31 @@ if (Meteor.isServer) {
 }
 
 if (Meteor.isServer) {
-  SandstormDb.prototype.deleteCredential = async function (credentialId) {
+  SandstormDb.prototype.deleteCredential = async function (credentialId, eligibility) {
     check(credentialId, String);
-
-    await Meteor.users.removeAsync({ _id: credentialId });
+    const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+    const users = this.collections.users.rawCollection();
+    await client.withSession(session => session.withTransaction(() =>
+      deleteOrphanCredential(users, session, credentialId, eligibility)));
   };
 
-  SandstormDb.prototype.deleteAccount = async function (userId, backend) {
+  SandstormDb.prototype.deleteAccount = async function (userId, backend, eligibility, cb) {
     check(userId, String);
-
-    const user = await Meteor.users.findOneAsync({ _id: userId });
+    const users = this.collections.users.rawCollection();
+    const claimed = await users.findOneAndUpdate({ ...eligibility, _id: userId, type: "account" },
+        { $set: { "suspended.purging": true } }, { returnDocument: "after" });
+    if (!claimed) return false;
+    if (cb) await cb(this, claimed);
     await this.deleteGrains({ userId: userId }, backend, "grain");
     await this.removeApiTokens({ "owner.user.accountId": userId });
     await this.collections.userActions.removeAsync({ userId: userId });
     await this.collections.notifications.removeAsync({ userId: userId });
-    for (const credential of user.loginCredentials) {
-      if (await Meteor.users.find({ $or: [
-        { "loginCredentials.id": credential.id },
-        { "nonloginCredentials.id": credential.id },
-      ], }).countAsync() === 1) {
-        // If this is the only account with the credential, then delete it
-        await this.deleteCredential(credential.id);
-      }
-    }
-
-    for (const credential of user.nonloginCredentials) {
-      if (await Meteor.users.find({ $or: [
-        { "loginCredentials.id": credential.id },
-        { "nonloginCredentials.id": credential.id },
-      ], }).countAsync() === 1) {
-        // If this is the only account with the credential, then delete it
-        await this.deleteCredential(credential.id);
-      }
-    }
-
     await this.collections.contacts.removeAsync({ accountId: userId });
     await this.collections.contacts.removeAsync({ ownerId: userId });
     await backend.deleteUser(userId);
-    await Meteor.users.removeAsync({ _id: userId });
+    const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+    return client.withSession(session => session.withTransaction(() =>
+      deleteClaimedAccount(users, session, userId)));
   };
 }
 

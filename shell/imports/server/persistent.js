@@ -14,15 +14,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { MongoInternals } from "meteor/mongo";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
-import { pick } from "/imports/shared/collection-utils";
+import { deepEqual, pick } from "/imports/shared/collection-utils";
 import { Random } from "meteor/random";
 
 import Crypto from "crypto";
 import { inMeteor } from "/imports/server/async-helpers";
 import Capnp from "/imports/server/capnp";
-import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
+import { SandstormPermissions, tokenDeadline } from "/imports/sandstorm-permissions/permissions";
 
 const privateDb = Symbol("PersistentImpl.db");
 const privateTemplate = Symbol("PersistentImpl.template");
@@ -58,28 +59,7 @@ class PersistentImpl {
       const newToken = { ...this[privateTemplate] };
       newToken.owner = params.sealFor;
       if (newToken.owner.user) {
-        if (!newToken.accountId || !newToken.grainId) {
-          throw new Error("can't save non-UiView with user as owner");
-        }
-
-        // Only "accountId" and "title" are allowed to be passed to save().
-        const userOwner = pick(newToken.owner.user, "accountId", "title");
-
-        const grain = await db.getGrainAsync(newToken.grainId);
-        if (!grain) {
-          throw new Error("unknown grain ID");
-        }
-
-        userOwner.identityId = await db.getOrGenerateIdentityId(userOwner.accountId, grain);
-
-        // Fill in denormalizedGrainMetadata and upstreamTitle ourselves.
-        userOwner.denormalizedGrainMetadata = await db.getDenormalizedGrainInfo(newToken.grainId);
-
-        if (grain.title !== userOwner.title) {
-          userOwner.upstreamTitle = grain.title;
-        }
-
-        newToken.owner.user = userOwner;
+        newToken.owner.user = await uiViewUserOwner(db, newToken, newToken.owner.user);
       }
 
       newToken.created = new Date();
@@ -91,6 +71,19 @@ class PersistentImpl {
   }
 
   // TODO(someday): Implement SystemPersistent.addRequirements().
+}
+
+export async function uiViewUserOwner(db, token, owner) {
+  if (!token.accountId || !token.grainId || token.objectId || token.frontendRef) {
+    throw new Error("can't save non-UiView with user as owner");
+  }
+  const grain = await db.getGrainAsync(token.grainId);
+  if (!grain) throw new Error("unknown grain ID");
+  const user = pick(owner, "accountId", "title");
+  user.identityId = await db.getOrGenerateIdentityId(user.accountId, grain);
+  user.denormalizedGrainMetadata = await db.getDenormalizedGrainInfo(token.grainId);
+  if (grain.title !== user.title) user.upstreamTitle = grain.title;
+  return user;
 }
 
 function hashSturdyRef(sturdyRef) {
@@ -137,9 +130,7 @@ function cryptApiToken(key, entry, cryptIn, cryptOut) {
   }
 }
 
-async function fetchApiToken(db, key, moreQuery) {
-  // Reads an ApiToken from the database and decrypts its encrypted fields.
-
+export function decryptApiToken(key, entry) {
   function bufferToString(buf) {
     // un-pad short secrets
     let size = buf.length;
@@ -150,22 +141,19 @@ async function fetchApiToken(db, key, moreQuery) {
     return buf.slice(0, size).toString("utf8");
   }
 
-  const query = { _id: hashSturdyRef(key) };
-  Object.assign(query, moreQuery || {});
-  const entry = await db.collections.apiTokens.findOneAsync(query);
-  if (entry) {
-    cryptApiToken(key, entry, x => x, bufferToString);
-  }
-
+  cryptApiToken(key, entry, x => x, bufferToString);
   return entry;
 }
 
-async function insertApiToken(db, entry, key) {
-  // Adds a new ApiToken to the database. `key`, if specified, *must* be a base64-encoded 256-bit
-  // value. If omitted, a key will be generated. Either way, the key is returned, and entry._id
-  // is filled in. Also, as a side effect, some fields of `entry` will become encrypted, but
-  // ideally callers should not depend on this behavior.
+async function fetchApiToken(db, key, moreQuery) {
+  const query = { _id: hashSturdyRef(key) };
+  Object.assign(query, moreQuery || {});
+  const entry = await db.collections.apiTokens.findOneAsync(query);
+  return entry && decryptApiToken(key, entry);
+}
 
+export function encodeApiToken(entry, key) {
+  // Encrypt sensitive fields under the new leaf key before publication.
   function stringToBuffer(str) {
     const buf = new Buffer(str, "utf8");
     if (buf.length >= 32) return buf;
@@ -176,81 +164,81 @@ async function insertApiToken(db, entry, key) {
     return padded;
   }
 
-  if (!key) key = generateSturdyRef();
   entry._id = hashSturdyRef(key);
   cryptApiToken(key, entry, stringToBuffer, x => x);
-  await db.collections.apiTokens.insertAsync(entry);
+  return entry;
+}
+
+async function insertApiToken(db, entry, key) {
+  if (!key) key = generateSturdyRef();
+  await db.collections.apiTokens.insertAsync(encodeApiToken(entry, key));
   return key;
 }
 
-async function checkRequirements(db, requirements) {
-  // Checks if the given list of MembraneRequirements are all satisfied, returning true if so and
-  // false otherwise.
-
-  // TODO(cleanup): SandstormPermissions has a different way of checking the same requirements.
-  //   Reuse?
-
-  // TODO(security): Eventually we want checkRequirements(), when it passes, to produce an observer
-  //   that can be used to receive a notification when the requirements may no longer be satisfied,
-  //   in order to revoke the live object. See RequirementObserver in supervisor.capnp.
-
-  if (!requirements) {
-    return true;
-  }
-
-  for (const requirement of requirements) {
-    if (requirement.tokenValid) {
-      const token = await db.collections.apiTokens.findOneAsync(
-          { _id: requirement.tokenValid, revoked: { $ne: true }, },
-          { fields: { requirements: 1 } });
-      if (!token) {
-        throw new Meteor.Error(403,
-            "Capability revoked because the link through which it was introduced has been " +
-            "revoked or deleted.");
+// Resolve the actual capability and all of its membrane conditions against
+// the same snapshot. Only the direct restore chain consumes unused deadlines.
+export async function resolveRestoreToken(db, key, ownerPattern, additional, markPublishing = () => {}, { prepare = false, expected } = {}) {
+  const tokens = db.collections.apiTokens.rawCollection();
+  const client = MongoInternals.defaultRemoteCollectionDriver().mongo.client;
+  return client.withSession(session => session.withTransaction(async () => {
+    const seen = new Set();
+    const chain = [];
+    const firstUses = [];
+    const requirements = [...additional];
+    let deadline = Infinity;
+    let leaf;
+    let currentKey = key;
+    let id = hashSturdyRef(key);
+    for (;;) {
+      if (seen.has(id)) throw new Meteor.Error(403, "Capability has circular ancestry.");
+      seen.add(id);
+      const row = await tokens.findOne({ _id: id, revoked: { $ne: true }, suspended: { $ne: true },
+        trashed: { $exists: false } }, { session, promoteBuffers: true });
+      if (!row) throw new Meteor.Error(403, "Capability is no longer available.");
+      const token = currentKey == null ? row : decryptApiToken(currentKey, row);
+      const { lastUsed, expiresIfUnused, ...authority } = token;
+      chain.push(authority);
+      if (!leaf) {
+        check(token.owner, ownerPattern);
+        leaf = token;
       }
-
-      await checkRequirements(db, token.requirements);
-
-      if (token.parentToken) {
-        await checkRequirements(db, [{ tokenValid: token.parentToken }]);
+      deadline = Math.min(deadline, tokenDeadline(token));
+      if (deadline <= Date.now()) throw new Meteor.Error(403, "Authorization token expired");
+      if (token.expiresIfUnused) firstUses.push(id);
+      if (token.requirements != null) {
+        if (!Array.isArray(token.requirements)) throw new Meteor.Error(403, "Invalid capability requirements.");
+        for (const req of token.requirements) requirements.push(req);
       }
-    } else if (requirement.permissionsHeld) {
-      const p = requirement.permissionsHeld;
-      const grain = await db.collections.grains.findOneAsync(
-          p.grainId, { fields: { cachedViewInfo: 1 } });
-      const viewInfo = grain && grain.cachedViewInfo;
-      let vertex;
-      if (p.accountId) {
-        vertex = { grain: { _id: p.grainId, accountId: p.accountId } };
-      } else {
-        vertex = { token: { _id: p.tokenId, grainId: p.grainId } };
-      }
-
-      const currentPermissions = (await SandstormPermissions.grainPermissionsAsync(db,
-          vertex, viewInfo || {})).permissions;
-      if (!currentPermissions) {
-        throw new Meteor.Error(403,
-            "Capability revoked because a user involved in introducing it no longer has " +
-            "the necessary permissions.");
-      }
-
-      const requiredPermissions = p.permissions || [];
-      for (let ii = 0; ii < requiredPermissions.length; ++ii) {
-        if (requiredPermissions[ii] && !currentPermissions[ii]) {
-          throw new Meteor.Error(403,
-              "Capability revoked because a user involved in introducing it no longer has " +
-              "the necessary permissions.");
+      if (token.parentToken == null) {
+        await checkRequirements(db, requirements, session);
+        if (deadline <= Date.now()) throw new Meteor.Error(403, "Authorization token expired");
+        if (expected && !deepEqual(expected, chain)) throw new Meteor.Error(403, "Capability changed.");
+        if (firstUses.length && !prepare) {
+          markPublishing();
+          await tokens.updateMany({ _id: { $in: firstUses } }, { $unset: { expiresIfUnused: 1 } }, { session });
+          delete leaf.expiresIfUnused;
+          delete token.expiresIfUnused;
         }
+        return { leaf, root: token, chain };
       }
-    } else if (requirement.userIsAdmin) {
-      if (!await db.isAdminById(requirement.userIsAdmin)) {
-        throw new Meteor.Error(403,
-            "Capability revoked because the user who created it has lost their admin " +
-            "rights.");
+      id = token.parentToken;
+      // Older children store only a parent ID. The next row's encrypted
+      // parent key is usable only if we could decrypt that row first.
+      currentKey = currentKey == null ? undefined : token.parentTokenKey;
+      if (typeof id !== "string" || !id ||
+          (currentKey != null && (typeof currentKey !== "string" || hashSturdyRef(currentKey) !== id))) {
+        throw new Meteor.Error(403, "Capability parent is invalid.");
       }
-    } else {
-      throw new Meteor.Error(403, "Unknown requirement type.");
     }
+  }, { readConcern: { level: "snapshot" }, readPreference: "primary" }));
+}
+
+async function checkRequirements(db, requirements, session) {
+  if (!await SandstormPermissions.requirementsSatisfied(db, requirements, session)) {
+    const reason = requirements.every(req => req.permissionsHeld)
+        ? "a user involved in introducing it no longer has the necessary permissions"
+        : "its requirements are no longer satisfied";
+    throw new Meteor.Error(403, "Capability revoked because " + reason + ".");
   }
 }
 

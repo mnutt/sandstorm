@@ -564,7 +564,7 @@ void registerSignalHandlers() {
 // =======================================================================================
 
 SupervisorMain::SupervisorMain(kj::ProcessContext& context)
-    : context(context), systemConnector(&DEFAULT_CONNECTOR_INSTANCE) {
+    : context(context), systemConnector(&defaultConnector) {
   // Make sure we didn't inherit a weird signal mask from the parent process.  Gotta do this as
   // early as possible so as not to confuse KJ code that deals with signals.
   sigset_t sigset;
@@ -580,6 +580,10 @@ kj::MainFunc SupervisorMain::getMain() {
       .addOptionWithArg({"uid"}, KJ_BIND_METHOD(*this, setUid), "<uid>",
                         "Use setuid sandbox rather than userns. Must start as root, but swiches "
                         "to <uid> to run the app.")
+      .addOptionWithArg({"generation"}, [this](kj::StringPtr value) {
+        generation = value.parseAs<uint32_t>();
+        return true;
+      }, "<generation>", "Bind background activity to this grain upgrade generation.")
       .addOptionWithArg({"pkg"}, KJ_BIND_METHOD(*this, setPkg), "<path>",
                         "Set directory containing the app package.  "
                         "Defaults to '$SANDSTORM_HOME/var/sandstorm/apps/<app-name>'.")
@@ -600,6 +604,8 @@ kj::MainFunc SupervisorMain::getMain() {
                  "Dump libseccomp PFC output.")
       .addOption({'n', "new"}, [this]() { setIsNew(true); return true; },
                  "Initializes a new grain.  (Otherwise, runs an existing one.)")
+      .addOption({"creation-lock"}, [this]() { defaultConnector.creationLock = true; return true; },
+                 "Inherit the backend startup lock on fd 3 until the supervisor listens.")
       .addOption({"use-experimental-seccomp-filter"},
                  [this]() { useExperimentalSeccompFilter = true; return true; },
                  "Use the new, experimental seccomp filter.")
@@ -682,6 +688,10 @@ kj::MainBuilder::Validity SupervisorMain::addCommandArg(kj::StringPtr arg) {
 // =====================================================================================
 
 kj::MainBuilder::Validity SupervisorMain::run() {
+  if (defaultConnector.creationLock) {
+    KJ_REQUIRE(isNew, "creation lock is only valid for a new grain");
+    KJ_SYSCALL(fcntl(3, F_SETFD, FD_CLOEXEC));
+  }
   setupSupervisor();
 
   // Exits if another supervisor is still running in this sandbox.
@@ -722,6 +732,7 @@ kj::MainBuilder::Validity SupervisorMain::run() {
   KJ_SYSCALL(childPid = fork());
   if (childPid == 0) {
     // We're in the child.
+    if (defaultConnector.creationLock) { KJ_SYSCALL(close(3)); }
     KJ_SYSCALL(close(fds[0]));  // just to be safe, even though it's CLOEXEC.
     runChild(fds[1], kj::mv(startEventFd), argv, env);
   } else {
@@ -841,7 +852,7 @@ void SupervisorMain::closeFds() {
   int saveFd = systemConnector->getSaveFd().orDefault(0);
 
   for (int fd: fds) {
-    if (fd != saveFd) {
+    if (fd != saveFd && !(defaultConnector.creationLock && fd == 3)) {
       // Ignore close errors -- we don't care, as long as the file is closed.  (Also, one close()
       // will always return EBADF because it's the directory FD closed in closedir().)
       close(fd);
@@ -1476,8 +1487,9 @@ class RequirementsMembranePolicy final: public capnp::MembranePolicy, public kj:
   // A MembranePolicy that revokes when some MembraneRequirements are no longer held.
 
 public:
-  explicit RequirementsMembranePolicy(SandstormCore::Client sandstormCore)
-      : sandstormCore(kj::mv(sandstormCore)) {}
+  explicit RequirementsMembranePolicy(SandstormCore::Client sandstormCore,
+      kj::Maybe<ClaimPersistence::Client> claim = nullptr)
+      : sandstormCore(kj::mv(sandstormCore)), claim(kj::mv(claim)) {}
   // Create root policy, which only needs to translate save/restore calls.
 
   RequirementsMembranePolicy(
@@ -1487,6 +1499,7 @@ public:
       SystemPersistent::RevocationObserver::Client observer,
       kj::Own<RequirementsMembranePolicy> parent)
       : sandstormCore(kj::mv(sandstormCore)),
+        claim(parent->claim),
         childInfo(ChildInfo {
           newOwnCapnp(requirements),
           parent->mergeRevoked(kj::mv(revoked)).fork(),
@@ -1541,6 +1554,9 @@ public:
   }
 
   MembranePolicy& rootPolicy() override {
+    // Keep objects obtained through distinct native claims and additional
+    // requirements sealed, including when passed back to the provider grain.
+    if (claim != nullptr) return *this;
     KJ_IF_MAYBE(c, childInfo) {
       return c->parent->rootPolicy();
     } else {
@@ -1548,8 +1564,30 @@ public:
     }
   }
 
+  capnp::Capability::Client exportInternal(capnp::Capability::Client internal) override {
+    // Repeated exports of the same app callback must retain capability identity
+    // (e.g. a UDP return port). Each policy owns a separate, non-owning cache.
+    auto inner = capnp::ClientHook::from(kj::mv(internal));
+    auto key = inner.get();
+    auto found = exports.find(key);
+    if (found != exports.end()) return capnp::Capability::Client(found->second->addRef());
+
+    // The membrane owns this reference until it is destroyed or revoked. Keep
+    // the policy alive through cleanup, but never keep the membrane alive here.
+    auto cleanup = kj::defer([self = kj::addRef(*this), key]() mutable { self->exports.erase(key); });
+    auto wrapped = capnp::ClientHook::from(MembranePolicy::exportInternal(
+        capnp::Capability::Client(inner.attach(kj::mv(cleanup)))));
+    exports.emplace(key, wrapped.get());
+    return capnp::Capability::Client(kj::mv(wrapped));
+  }
+
   capnp::Capability::Client importInternal(capnp::Capability::Client internal,
       capnp::MembranePolicy& exportPolicy, capnp::MembranePolicy& importPolicy) override {
+    if (claim != nullptr) {
+      // Even on the same claim, passing an exported descendant back into
+      // the app must preserve the original membrane and revocation handle.
+      return exportPolicy.exportInternal(kj::mv(internal));
+    }
     // If a capability originally from this app is returned to it, we drop all membrane
     // requirements, so that the app gets its original object back.
     //
@@ -1620,8 +1658,11 @@ public:
         kj::mv(revoked), kj::mv(observer), kj::addRef(*this));
   }
 
+  kj::Maybe<ClaimPersistence::Client&> claimPersistence() { return claim; }
+
 private:
   SandstormCore::Client sandstormCore;
+  kj::Maybe<ClaimPersistence::Client> claim;
 
   struct ChildInfo {
     OwnCapnp<capnp::List<MembraneRequirement>> requirements;
@@ -1630,6 +1671,7 @@ private:
     kj::Own<RequirementsMembranePolicy> parent;
   };
 
+  std::unordered_map<capnp::ClientHook*, capnp::ClientHook*> exports;
   kj::Maybe<ChildInfo> childInfo;
 
   kj::Promise<void> mergeRevoked(kj::Promise<void>&& promise) {
@@ -1650,10 +1692,11 @@ class ChildTokenMembranePolicy final: public capnp::MembranePolicy, public kj::R
 public:
   ChildTokenMembranePolicy(kj::Own<RequirementsMembranePolicy> policy,
                            capnp::Data::Reader token,
-                           SandstormCore::Client sandstormCore)
+                           SandstormCore::Client sandstormCore,
+                           kj::Maybe<ClaimPersistence::Client> claimPersistence)
       : policy(kj::mv(policy)),
         token(kj::heapArray<const byte>(token)),
-        sandstormCore(kj::mv(sandstormCore)) {}
+        sandstormCore(kj::mv(sandstormCore)), claimPersistence(kj::mv(claimPersistence)) {}
 
   bool shouldResolveBeforeRedirecting() override {
     return true;
@@ -1666,22 +1709,26 @@ public:
 
     kj::Promise<void> save(SaveContext context) override {
       // Save by creating a child token.
-      auto owner = context.getParams().getSealFor();
+      auto save = [&](auto req) {
+        req.setOwner(context.getParams().getSealFor());
+        req.adoptRequirements(membrane->policy->collectRequirements(
+            capnp::Orphanage::getForMessageContaining(req.getOwner())));
+        return req.send().then([context](auto args) mutable {
+          context.getResults().setSturdyRef(args.getToken());
+        });
+      };
+      KJ_IF_MAYBE(claim, membrane->claimPersistence) {
+        return save(claim->saveRequest());
+      }
       auto req = membrane->sandstormCore.makeChildTokenRequest();
       req.setParent(membrane->token);
-      req.setOwner(owner);
-      req.adoptRequirements(membrane->policy->collectRequirements(
-          capnp::Orphanage::getForMessageContaining(
-              SandstormCore::MakeChildTokenParams::Builder(req))));
-      return req.send().then([context](auto args) mutable -> void {
-        context.getResults().setSturdyRef(args.getToken());
-      });
+      return save(kj::mv(req));
     }
 
     kj::Promise<void> addRequirements(AddRequirementsContext context) override {
-      auto child = kj::heap<ChildTokenMembranePolicy>(
+      auto child = kj::refcounted<ChildTokenMembranePolicy>(
           membrane->policy->addRequirements(context.getParams()),
-          membrane->token, membrane->sandstormCore);
+          membrane->token, membrane->sandstormCore, membrane->claimPersistence);
       context.releaseParams();
       auto results = context.getResults();
       results.setCap(capnp::membrane(cap, kj::mv(child)).castAs<SystemPersistent>());
@@ -1701,6 +1748,11 @@ public:
           kj::heap<SaveHandler>(kj::mv(target), kj::addRef(*this)));
     }
 
+    if (claimPersistence != nullptr) {
+      // The root save copies the claim. Descendants save their own object ID
+      // through the same claim authority.
+      return capnp::membrane(kj::mv(target), kj::addRef(*policy));
+    }
     return policy->inboundCall(interfaceId, methodId, kj::mv(target));
   }
   kj::Maybe<capnp::Capability::Client> outboundCall(
@@ -1714,34 +1766,35 @@ public:
     return policy->onRevoked();
   }
   MembranePolicy& rootPolicy() override {
+    // Keep a claimed reference sealed even when it returns to its provider grain.
+    if (claimPersistence != nullptr) return *this;
     return policy->rootPolicy();
   }
 
+  capnp::Capability::Client importInternal(capnp::Capability::Client internal,
+      capnp::MembranePolicy& exportPolicy, capnp::MembranePolicy& importPolicy) override {
+    if (claimPersistence != nullptr) return exportPolicy.exportInternal(kj::mv(internal));
+    return policy->importInternal(kj::mv(internal), exportPolicy, importPolicy);
+  }
   capnp::Capability::Client importExternal(capnp::Capability::Client external) override {
     // Revert to regular policy.
     return policy->importExternal(kj::mv(external));
   }
   capnp::Capability::Client exportInternal(capnp::Capability::Client internal) override {
+    // membrane() also calls exportInternal when wrapping the initial capability
+    // and when its promise resolves. Preserve the save handler in both cases.
+    if (claimPersistence != nullptr) {
+      return MembranePolicy::exportInternal(kj::mv(internal));
+    }
     // Revert to regular policy.
     return policy->exportInternal(kj::mv(internal));
-  }
-
-  capnp::Capability::Client importInternal(capnp::Capability::Client internal,
-      capnp::MembranePolicy& exportPolicy, capnp::MembranePolicy& importPolicy) override {
-    // Only be called on root policy.
-    KJ_UNREACHABLE;
-  }
-
-  capnp::Capability::Client exportExternal(capnp::Capability::Client external,
-      capnp::MembranePolicy& importPolicy, capnp::MembranePolicy& exportPolicy) override {
-    // Only be called on root policy.
-    KJ_UNREACHABLE;
   }
 
 private:
   kj::Own<RequirementsMembranePolicy> policy;
   kj::Array<const byte> token;
   SandstormCore::Client sandstormCore;
+  kj::Maybe<ClaimPersistence::Client> claimPersistence;
 };
 
 class IncomingSaveHandler final: public SystemPersistent::Server {
@@ -1758,17 +1811,22 @@ public:
   kj::Promise<void> save(SaveContext context) override {
     return cap.saveRequest().send()
         .then([this,context](capnp::Response<AppPersistent<>::SaveResults> response) mutable {
-      auto owner = context.getParams().getSealFor();
+      auto save = [&](auto req) {
+        req.setOwner(context.getParams().getSealFor());
+        req.adoptRequirements(membrane->collectRequirements(
+            capnp::Orphanage::getForMessageContaining(req.getOwner())));
+        return req.send().then([context](auto args) mutable {
+          context.getResults().setSturdyRef(args.getToken());
+        });
+      };
+      KJ_IF_MAYBE(claim, membrane->claimPersistence()) {
+        auto req = claim->saveDerivedRequest();
+        req.getObjectId().set(response.getObjectId());
+        return save(kj::mv(req));
+      }
       auto req = sandstormCore.makeTokenRequest();
       req.initRef().setAppRef(response.getObjectId());
-      req.setOwner(owner);
-      req.adoptRequirements(membrane->collectRequirements(
-          capnp::Orphanage::getForMessageContaining(
-              SandstormCore::MakeTokenParams::Builder(req))));
-      // TODO(someday): Do something with response.getLabel()?
-      return req.send().then([context](auto args) mutable -> void {
-        context.getResults().setSturdyRef(args.getToken());
-      });
+      return save(kj::mv(req));
     });
   }
 
@@ -1807,8 +1865,10 @@ class WakeLockInfo {
 public:
   OngoingNotification::Client ongoingNotification;
 
-  WakeLockInfo(OngoingNotification::Client& ongoingNotification)
-    : ongoingNotification(ongoingNotification) {}
+  kj::Array<byte> token;
+
+  WakeLockInfo(OngoingNotification::Client& ongoingNotification, capnp::Data::Reader token)
+    : ongoingNotification(ongoingNotification), token(kj::heapArray(token)) {}
   WakeLockInfo(WakeLockInfo&&) = default;
   KJ_DISALLOW_COPY(WakeLockInfo);
 };
@@ -1846,7 +1906,7 @@ public:
     }
 
     kj::Promise<void> save(SaveContext context) override {
-      return wakelockSet.save(ongoingNotification).then([context] (auto args) mutable -> void {
+      return wakelockSet.save(ongoingNotification, wakelockSet.nextId()).then([context] (auto args) mutable -> void {
         context.getResults().setSturdyRef(args.getToken());
       });
     }
@@ -1861,15 +1921,29 @@ public:
     // Fun fact. This counter starts at 1 because javascript considers 0 to be a falsey value
     // and this makes it harder to check in the frontend. It's easier to just fix it here.
 
-  capnp::RemotePromise<sandstorm::SandstormCore::MakeTokenResults>
-  save(OngoingNotification::Client client) {
-    ++sandstorm::wakelockCount;
-    auto id = counter++;
-    wakelockMap.insert(std::make_pair(id, WakeLockInfo(client)));
+  kj::Promise<capnp::Response<SandstormCore::MakeTokenResults>>
+  save(OngoingNotification::Client client, uint32_t id) {
     auto req = sandstormCore.makeTokenRequest();
     req.getRef().setWakeLockNotification(id);
     req.getOwner().setFrontend();
-    return req.send();
+    return req.send().then([this, id, client = kj::mv(client)](auto response) mutable {
+      wakelockMap.emplace(id, WakeLockInfo(client, response.getToken()));
+      ++sandstorm::wakelockCount;
+      return kj::mv(response);
+    });
+  }
+
+  uint32_t nextId() { return counter++; }
+
+  kj::Promise<void> finish(uint32_t id, capnp::Data::Reader token, bool cancel) {
+    auto it = wakelockMap.find(id);
+    if (it == wakelockMap.end() || it->second.token.asPtr() != token) return kj::READY_NOW;
+    auto callback = kj::mv(it->second.ongoingNotification);
+    drop(id);
+    // The map entry is gone. App notification is best-effort and must not keep the
+    // durable release pending if this app never acknowledges cancellation.
+    if (cancel) tasks.add(callback.cancelRequest().send().ignoreResult());
+    return kj::READY_NOW;
   }
 
   void drop(uint32_t wakelockId) {
@@ -1882,9 +1956,9 @@ public:
     decrementWakelock();
   }
 
-  PersistentOngoingNotification::Client restore(uint32_t wakelockId) {
+  PersistentOngoingNotification::Client restore(uint32_t wakelockId, capnp::Data::Reader token) {
     auto iter = wakelockMap.find(wakelockId);
-    KJ_REQUIRE(iter != wakelockMap.end(), "Wakelock id not found");
+    KJ_REQUIRE(iter != wakelockMap.end() && iter->second.token.asPtr() == token, "Wake lock not found");
     return kj::heap<WakelockSet::WrappedOngoingNotification>(iter->second.ongoingNotification,
                                                              *this);
   }
@@ -1904,9 +1978,11 @@ private:
 class SupervisorMain::SandstormApiImpl final:
   public SandstormApi<>::Server, public kj::Refcounted, private kj::TaskSet::ErrorHandler  {
 public:
-  SandstormApiImpl(WakelockSet& wakelockSet, kj::StringPtr grainId,
-                   SandstormCore::Client& sandstormCore)
-    : wakelockSet(wakelockSet), grainId(grainId), sandstormCore(sandstormCore), tasks(*this) {}
+  SandstormApiImpl(WakelockSet& wakelockSet, kj::StringPtr grainId, uint32_t generation,
+                   UiView::Client& activityView,
+                   SandstormCore::Client& sandstormCore, kj::Timer& timer)
+    : wakelockSet(wakelockSet), grainId(grainId), generation(generation), activityView(activityView),
+      sandstormCore(sandstormCore), timer(timer), tasks(*this) {}
   // TODO(someday):  Implement API.
 //  kj::Promise<void> publish(PublishContext context) override {
 
@@ -1955,53 +2031,10 @@ public:
 //  }
 
   kj::Promise<void> stayAwake(StayAwakeContext context) override {
-    //   The supervisor maintains a map of "wake locks". Since wake locks
-    //   by their nature do not outlast the process, this map can be held in-memory. When
-    //   `stayAwake()` is called, the supervisor:
-    //   - Constructs a wrapper around `OngoingNotification` to be passed to the front-end. The
-    //     wrapper is persistent.
-    //   - Calls SandstormCore.getOwnerNotificationTarget().addOngoing(), passing along
-    //     this new wrapper object as well as the `displayInfo` provided from the app.
-    //   - On the handle returned by `addOngoing()`, immediately calls `save()` (with
-    //     sealFor = this grain; see `SystemPersistent`), storing the resulting `SturdyRef`
-    //     (actually, just an API token) into a wrapped handle.
-    //   - Constructs a wrapped handle object and returns it from `stayAwake()`.
-    //   - When that handle is destroyed, calls SandstormCore.drop() on the handle SturdyRef stored
-    //     and calls cancel on the original ongoing notification passed from the app.
-    //   - When SandstormCore calls the wrapper OngoingNotification's `cancel()` method, forwards
-    //     that call to the app.
-    //   - When SandstormCore drops the wrapper OngoingNotification (via `Supervisor.drop()`),
-    //     if it's the last reference, then disable backgrounding.
-    //
-    //   Meanwhile, until the point that SandstormCore calls cancel on the OngoingNotification, the
-    //   supervisor does not kill itself during its regular keep-alive check.
-    //
-    //   The main reason this is so complicated is that the front-end is supposed to be able to
-    //   restart independently of the app, but the `OngoingNotification` provided by the app is
-    //   not required to be persistent. The supervisor thus takes care of the complication of
-    //   dealing with persistence through front-end restarts.
-    auto params = context.getParams();
-
-    OngoingNotification::Client notification =
-      kj::heap<WakelockSet::WrappedOngoingNotification>(params.getNotification(), wakelockSet);
-
-    auto req = sandstormCore.getOwnerNotificationTargetRequest().send().getOwner()
-      .addOngoingRequest();
-    req.setDisplayInfo(params.getDisplayInfo());
-    req.setNotification(notification);
-
-    context.releaseParams();
-    // We actually don't need to catch errors here, since if an error occurs, the notification will
-    // be dropped and cleanup will happen automatically.
-    return req.send().then([this, context](auto args) mutable {
-      auto req = args.getHandle().template castAs<SystemPersistent>().saveRequest();
-      auto grainOwner = req.getSealFor().initGrain();
-      grainOwner.setGrainId(grainId);
-      grainOwner.getSaveLabel().setDefaultText("ongoing notification handle");
-      return req.send().then([this, context](auto args) mutable -> void {
-        SANDSTORM_LOG("Grain has enabled backgrounding.");
-        context.getResults().setHandle(kj::heap<WakelockHandle>(args.getSturdyRef(), *this));
-      });
+    return sandstormCore.getOwnerNotificationTargetRequest().send().then(
+        [this, context](auto target) mutable {
+      if (target.hasWakeLocks()) return publishWakeLock(context, target.getWakeLocks());
+      return publishLegacyNotification(context, target.getOwner());
     });
   }
 
@@ -2009,6 +2042,8 @@ public:
     auto params = context.getParams();
     auto req = sandstormCore.backgroundActivityRequest(params.totalSize());
     req.setEvent(params.getEvent());
+    req.setGeneration(generation);
+    req.setView(activityView);
     context.releaseParams();
     return req.send().ignoreResult();
   }
@@ -2050,12 +2085,70 @@ public:
   }
 
 private:
-  void dropHandle(kj::ArrayPtr<byte> sturdyRef) {
-    auto req = sandstormCore.dropRequest();
-    req.setToken(sturdyRef);
-    // TODO(someday): Handle failures for drop? Currently, if the the frontend never drops the
-    // notification or calls cancel on it, then this handle will essentially leak.
-    tasks.add(req.send().ignoreResult());
+  enum class WakeRelease { REGISTRAR, SAVED_HANDLE };
+
+  kj::Promise<void> publishWakeLock(StayAwakeContext context, WakeLockRegistrar::Client registrar) {
+    auto params = context.getParams();
+    auto id = wakelockSet.nextId();
+    return wakelockSet.save(params.getNotification(), id).then(
+        [this, context, id, registrar = kj::mv(registrar)](auto saved) mutable {
+      auto token = saved.getToken();
+      auto handle = kj::heap<Handle::Server>().attach(kj::defer(
+          [this, id, token = kj::heapArray(token)]() mutable {
+        tasks.add(wakelockSet.finish(id, token, false));
+        tasks.add(releaseWakeLock(WakeRelease::REGISTRAR, kj::mv(token), kj::SECONDS));
+      }));
+      auto req = registrar.publishRequest();
+      req.setToken(token);
+      req.setCaption(context.getParams().getDisplayInfo().getCaption());
+      return req.send().then([context, handle = kj::mv(handle)](auto) mutable {
+        context.getResults().setHandle(kj::mv(handle));
+        SANDSTORM_LOG("Grain has enabled backgrounding.");
+      });
+    });
+  }
+
+  kj::Promise<void> releaseWakeLock(WakeRelease kind, kj::Array<byte> token, kj::Duration delay) {
+    auto send = [&]() -> kj::Promise<void> {
+      if (kind == WakeRelease::SAVED_HANDLE) {
+        auto drop = sandstormCore.dropRequest();
+        drop.setToken(token);
+        return drop.send().ignoreResult();
+      }
+      auto release = sandstormCore.getOwnerNotificationTargetRequest()
+          .send().getWakeLocks().releaseRequest();
+      release.setToken(token);
+      return release.send().ignoreResult();
+    };
+    return send().catch_([this, kind, token = kj::mv(token), delay](kj::Exception&& e) mutable {
+      KJ_LOG(WARNING, "Retrying wake-lock cleanup", e);
+      return timer.afterDelay(delay).then([this, kind, token = kj::mv(token), delay]() mutable {
+        return releaseWakeLock(kind, kj::mv(token), kj::min(delay * 2, 30 * kj::SECONDS));
+      });
+    });
+  }
+
+  kj::Promise<void> publishLegacyNotification(StayAwakeContext context, NotificationTarget::Client owner) {
+    auto params = context.getParams();
+    auto notification = kj::heap<WakelockSet::WrappedOngoingNotification>(
+        params.getNotification(), wakelockSet);
+    auto req = owner.addOngoingRequest();
+    req.setDisplayInfo(params.getDisplayInfo());
+    req.setNotification(kj::mv(notification));
+
+    context.releaseParams();
+    // We actually don't need to catch errors here, since if an error occurs, the notification will
+    // be dropped and cleanup will happen automatically.
+    return req.send().then([this, context](auto args) mutable {
+      auto req = args.getHandle().template castAs<SystemPersistent>().saveRequest();
+      auto grainOwner = req.getSealFor().initGrain();
+      grainOwner.setGrainId(grainId);
+      grainOwner.getSaveLabel().setDefaultText("ongoing notification handle");
+      return req.send().then([this, context](auto args) mutable -> void {
+        SANDSTORM_LOG("Grain has enabled backgrounding.");
+        context.getResults().setHandle(kj::heap<WakelockHandle>(args.getSturdyRef(), *this));
+      });
+    });
   }
 
   void taskFailed(kj::Exception&& exception) override {
@@ -2069,7 +2162,7 @@ private:
       : sturdyRef(kj::heapArray(sturdyRef)), api(api) {
     }
     ~WakelockHandle() noexcept(false) {
-      api.dropHandle(sturdyRef);
+      api.tasks.add(api.releaseWakeLock(WakeRelease::SAVED_HANDLE, kj::mv(sturdyRef), kj::SECONDS));
     }
 
   private:
@@ -2079,7 +2172,10 @@ private:
 
   WakelockSet& wakelockSet;
   kj::StringPtr grainId;
+  const uint32_t generation;
+  UiView::Client& activityView;
   SandstormCore::Client sandstormCore;
+  kj::Timer& timer;
   kj::TaskSet tasks;
 };
 
@@ -2172,18 +2268,34 @@ public:
 
     switch (objectId.which()) {
       case SupervisorObjectId<>::WAKE_LOCK_NOTIFICATION: {
-        context.getResults().setCap(wakelockSet.restore(objectId.getWakeLockNotification()));
+        context.getResults().setCap(wakelockSet.restore(objectId.getWakeLockNotification(), params.getParentToken()));
         return kj::READY_NOW;
       }
       case SupervisorObjectId<>::APP_REF: {
         auto req = mainView.restoreRequest();
         req.setObjectId(objectId.getAppRef());
-        auto cap = req.send().getCap();
+        kj::Maybe<ClaimPersistence::Client> persistence;
+        if (params.hasClaimPersistence()) persistence = params.getClaimPersistence();
+        auto policy = persistence == nullptr ? kj::addRef(*rootMembranePolicy)
+            : kj::refcounted<RequirementsMembranePolicy>(sandstormCore, persistence);
+        auto restored = kj::refcounted<ChildTokenMembranePolicy>(
+            kj::mv(policy), params.getParentToken(), sandstormCore, kj::mv(persistence));
 
-        auto policy = kj::refcounted<ChildTokenMembranePolicy>(
-            kj::addRef(*rootMembranePolicy), params.getParentToken(), sandstormCore);
-
-        context.getResults().setCap(capnp::membrane(kj::mv(cap), kj::mv(policy)));
+        if (params.hasClaimPersistence()) {
+          // A successful native admission spends first use. A membrane can
+          // service addRequirements itself, so explicitly finish the provider's
+          // restore before acknowledging this materialization.
+          return req.send().then([context, restored = kj::mv(restored)](auto response) mutable {
+            KJ_REQUIRE(response.hasCap(), "Provider did not restore a capability");
+            auto cap = response.getCap();
+            return cap.whenResolved().then([context, cap = kj::mv(cap),
+                restored = kj::mv(restored)]() mutable {
+              context.getResults().setPersistsClaimDescendants(true);
+              context.getResults().setCap(capnp::membrane(kj::mv(cap), kj::mv(restored)));
+            });
+          });
+        }
+        context.getResults().setCap(capnp::membrane(req.send().getCap(), kj::mv(restored)));
         return kj::READY_NOW;
       }
       default:
@@ -2196,11 +2308,15 @@ public:
     auto objectId = context.getParams().getRef();
 
     if (objectId.which() == SupervisorObjectId<>::WAKE_LOCK_NOTIFICATION) {
-      wakelockSet.drop(objectId.getWakeLockNotification());
-      return kj::READY_NOW;
+      return wakelockSet.finish(objectId.getWakeLockNotification(), context.getParams().getToken(), false);
     } else {
       KJ_FAIL_REQUIRE("Supervisor can only drop wakelocks for now.");
     }
+  }
+
+  kj::Promise<void> finishWakeLock(FinishWakeLockContext context) override {
+    auto params = context.getParams();
+    return wakelockSet.finish(params.getId(), params.getToken(), params.getCancel());
   }
 
   kj::Promise<void> getWwwFileHack(GetWwwFileHackContext context) override {
@@ -2225,17 +2341,21 @@ public:
     }
 
     auto sandboxDir = raiiOpen("sandbox", O_RDONLY);
-    KJ_IF_MAYBE(wwwDir, raiiOpenAtIfExistsContained(sandboxDir.get(), kj::Path{"www"}, O_RDONLY)) {
-      KJ_IF_MAYBE(fd, raiiOpenAtIfExistsContained(wwwDir->get(), kj::Path::parse(path), O_RDONLY)) {
+    KJ_IF_MAYBE(wwwDir, raiiOpenAtIfExistsContained(sandboxDir.get(), kj::Path{"www"}, O_RDONLY | O_NONBLOCK)) {
+      KJ_IF_MAYBE(fd, raiiOpenAtIfExistsContained(wwwDir->get(), kj::Path::parse(path), O_RDONLY | O_NONBLOCK)) {
         struct stat stats;
         KJ_SYSCALL(fstat(*fd, &stats));
 
         if (S_ISREG(stats.st_mode)) {
+          bool metadataOnly = params.getMetadataOnly();
           auto stream = params.getStream();
           context.releaseParams();
           auto req = stream.expectSizeRequest();
           req.setSize(stats.st_size);
           auto expectSizeTask = req.send();
+          if (metadataOnly) {
+            return stream.doneRequest().send().ignoreResult().attach(kj::mv(expectSizeTask));
+          }
           auto inStream = kj::heap<kj::FdInputStream>(kj::mv(*fd));
           return pump(*inStream, kj::mv(stream)).attach(kj::mv(inStream), kj::mv(expectSizeTask));
         } else if (S_ISDIR(stats.st_mode)) {
@@ -2243,7 +2363,8 @@ public:
               .setStatus(Supervisor::WwwFileStatus::DIRECTORY);
           return kj::READY_NOW;
         } else {
-          KJ_FAIL_ASSERT("not a regular file");
+          context.getResults().setStatus(Supervisor::WwwFileStatus::NOT_FOUND);
+          return kj::READY_NOW;
         }
       }
     }
@@ -2368,7 +2489,7 @@ private:
 
 // -----------------------------------------------------------------------------
 
-constexpr SupervisorMain::DefaultSystemConnector SupervisorMain::DEFAULT_CONNECTOR_INSTANCE;
+
 
 class SupervisorMain::DefaultSystemConnector::ErrorHandlerImpl: public kj::TaskSet::ErrorHandler {
 public:
@@ -2385,8 +2506,9 @@ kj::Promise<void> SupervisorMain::DefaultSystemConnector::run(
 
   unlink("socket");  // Clear stale socket, if any.
   return ioContext.provider->getNetwork().parseAddress("unix:socket", 0).then(
-      [KJ_MVCAP(listener)](kj::Own<kj::NetworkAddress>&& addr) mutable {
+      [this, KJ_MVCAP(listener)](kj::Own<kj::NetworkAddress>&& addr) mutable {
     auto serverPort = addr->listen();
+    if (creationLock) { KJ_SYSCALL(close(3)); }
 
     // The front-end knows we're ready to accept connections when we write something to stdout.
     KJ_SYSCALL(write(STDOUT_FILENO, "Listening...\n", strlen("Listening...\n")));
@@ -2461,7 +2583,9 @@ void SupervisorMain::setupSeccomp() {
   capnp::TwoPartyVatNetwork appNetwork(*appConnection, capnp::rpc::twoparty::Side::SERVER);
   WakelockSet wakelockSet(grainId, coreCap);
 
-  SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(wakelockSet, grainId, coreCap);
+  UiView::Client activityView = nullptr;
+  SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(
+      wakelockSet, grainId, generation, activityView, coreCap, ioContext.provider->getTimer());
   auto rootMembranePolicy = kj::refcounted<RequirementsMembranePolicy>(coreCap);
   api = capnp::reverseMembrane(kj::mv(api), rootMembranePolicy->addRef());
   auto server = capnp::makeRpcServer(appNetwork, kj::mv(api));
@@ -2475,6 +2599,8 @@ void SupervisorMain::setupSeccomp() {
   auto hostId = message.initRoot<capnp::rpc::twoparty::VatId>();
   hostId.setSide(capnp::rpc::twoparty::Side::CLIENT);
   MainView<>::Client app = server.bootstrap(hostId).castAs<MainView<>>();
+
+  activityView = capnp::membrane(app, rootMembranePolicy->addRef());
 
   // Set up the external RPC interface, re-exporting the UiView.
   // TODO(someday):  If there are multiple front-ends, or the front-ends restart a lot, we'll
