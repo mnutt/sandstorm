@@ -1,16 +1,47 @@
 //! Foreign hosts may be registered standalone domains or DNS aliases for a published grain.
 use super::public_error;
+use axum::http::uri::Authority;
 use hickory_resolver::{
     net::{DnsError, NetError},
     proto::{op::ResponseCode, rr::RData},
     TokioResolver,
 };
 
+pub(crate) struct ForeignHost {
+    pub(crate) authority: Authority,
+    pub(crate) hostname: String,
+}
+
+impl ForeignHost {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        if raw.is_empty() || raw.contains('@') {
+            return None;
+        }
+        let authority: Authority = raw.parse().ok()?;
+        let host = authority.host();
+        let suffix = &raw[host.len()..];
+        if host.is_empty() {
+            return None;
+        }
+        if !suffix.is_empty() {
+            let port = suffix.strip_prefix(':')?;
+            if !port.bytes().all(|byte| byte.is_ascii_digit()) || authority.port_u16().is_none() {
+                return None;
+            }
+        }
+        let hostname = host.to_ascii_lowercase();
+        Some(Self {
+            authority,
+            hostname,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PublishingDns(tokio::sync::OnceCell<TokioResolver>);
 
 impl PublishingDns {
-    pub async fn public_id(&self, hostname: &str) -> capnp::Result<Option<String>> {
+    pub async fn public_id(&self, host: &ForeignHost) -> capnp::Result<Option<String>> {
         let resolver = self
             .0
             .get_or_try_init(|| async {
@@ -28,7 +59,7 @@ impl PublishingDns {
             .await?;
         let name = format!(
             "sandstorm-www.{}.",
-            hostname.strip_suffix('.').unwrap_or(hostname)
+            host.hostname.strip_suffix('.').unwrap_or(&host.hostname)
         );
         match resolver.txt_lookup(name).await {
             Ok(answer) => public_id(answer.answers().iter().map(|record| &record.data)).map(Some),
@@ -62,6 +93,25 @@ mod tests {
     use hickory_resolver::proto::rr::rdata::TXT;
 
     #[test]
+    fn canonicalizes_foreign_authorities() {
+        for raw in ["Site.Example", "SITE.example:443", "site.example:8443"] {
+            assert_eq!(ForeignHost::parse(raw).unwrap().hostname, "site.example");
+        }
+        for raw in [
+            "",
+            ":443",
+            "user@site.example",
+            "@site.example:443",
+            "site.example:",
+            "site.example:https",
+            "site.example:65536",
+        ] {
+            assert!(ForeignHost::parse(raw).is_none(), "{raw}");
+        }
+        assert_eq!(ForeignHost::parse("[::1]:8443").unwrap().hostname, "[::1]");
+    }
+
+    #[test]
     fn joins_chunks_of_one_txt_record() {
         let txt = RData::TXT(TXT::try_new([b"public".as_slice(), b"id"].into_iter()).unwrap());
         assert_eq!(public_id([&txt].into_iter()).unwrap(), "publicid");
@@ -93,6 +143,8 @@ mod tests {
             ("absent.example.com", ResponseCode::NXDomain, None),
             ("empty.example.com", ResponseCode::NoError, None),
         ] {
+            let foreign_host =
+                ForeignHost::parse(&format!("{}:8443", host.to_uppercase())).unwrap();
             let answer = async {
                 let mut buf = [0; 4096];
                 let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
@@ -120,7 +172,7 @@ mod tests {
                     .unwrap();
             };
             let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                tokio::join!(dns.public_id(host), answer)
+                tokio::join!(dns.public_id(&foreign_host), answer)
             })
             .await
             .unwrap();

@@ -1,4 +1,5 @@
 //! The custom origin gets a grain viewer and one domain-bound shared capability.
+use crate::app_router::ForeignHost;
 use crate::repository::LOGIN_LIFETIME_SECONDS;
 use crate::{repository::Repository, transport, AppState};
 use axum::{
@@ -61,13 +62,13 @@ pub(crate) async fn dispatch(
     if host == viewer.primary {
         return next.run(request).await;
     }
-    let Ok(authority) = host.parse::<Authority>() else {
+    let Some(ForeignHost {
+        authority,
+        hostname,
+    }) = ForeignHost::parse(host)
+    else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if host.contains('@') {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let hostname = authority.host().to_ascii_lowercase();
     match viewer.repo.is_standalone_domain(&hostname).await {
         Ok(true) => {}
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
