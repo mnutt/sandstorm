@@ -24,6 +24,8 @@ pub struct Upload {
     pub body: Body,
     pub reply: oneshot::Sender<Result<String, Error>>,
 }
+pub const MAX_PACKAGE_BYTES: usize = 1024 * 1024 * 1024;
+const PACKAGE_TOO_LARGE: &str = "Package exceeds the 1 GiB size limit.";
 pub const UPLOAD_QUEUE: usize = 4;
 const UPLOAD_WORKERS: usize = 4;
 const INSTALL_WORKERS: usize = 4;
@@ -41,6 +43,14 @@ pub async fn upload(State(state): State<AppState>, headers: HeaderMap, body: Bod
     let Some(repo) = &session.repository else {
         return auth::upload_error(crate::backend::unavailable().into());
     };
+    if headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|size| size > MAX_PACKAGE_BYTES as u64)
+    {
+        return auth::upload_error((StatusCode::PAYLOAD_TOO_LARGE, PACKAGE_TOO_LARGE.into()));
+    }
     let Ok(slot) = state.package_uploads.try_reserve() else {
         return auth::upload_error((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -104,11 +114,19 @@ async fn receive_upload(session: Session, body: Body) -> Result<String, Error> {
         .backend
         .as_ref()
         .ok_or_else(crate::backend::unavailable)?;
-    let stream = network::package_chunks(body.into_data_stream());
+    let mut too_large = false;
+    let stream =
+        network::package_chunks(body.into_data_stream(), MAX_PACKAGE_BYTES, &mut too_large);
     let staged = backend
         .stage_package(Box::pin(stream), None)
         .await
-        .map_err(verification_error)?;
+        .map_err(|error| {
+            if too_large {
+                (StatusCode::PAYLOAD_TOO_LARGE, PACKAGE_TOO_LARGE.into())
+            } else {
+                verification_error(error)
+            }
+        })?;
     let id = staged.id.clone();
     // Leave recovery a full minute beyond the RPC's deadline.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -220,30 +238,37 @@ async fn install(repo: &Repository, backend: &Backend, job: &PackageJob) -> Resu
             }
             let response = network::download(repo, &job.url).await?;
             let length = response.content_length();
+            if length.is_some_and(|size| size > MAX_PACKAGE_BYTES as u64) {
+                return Err(PACKAGE_TOO_LARGE.into());
+            }
             let mut received = 0u64;
             let mut last = std::time::Instant::now();
-            let stream = network::package_chunks(response.bytes_stream()).then(|chunk| {
-                if let Ok(bytes) = &chunk {
-                    received += bytes.len() as u64;
-                }
-                let progress = length
-                    .filter(|v| *v > 0)
-                    .map(|v| received as f64 / v as f64)
-                    .unwrap_or(received as f64);
-                let update = last.elapsed() >= Duration::from_millis(500);
-                if update {
-                    last = std::time::Instant::now();
-                }
-                async move {
-                    if update {
-                        repo.package_progress(job, "download", progress, None)
-                            .await
-                            .map_err(|_| "Could not save download progress.")?;
-                    }
-                    chunk
-                }
-            });
+            let mut too_large = false;
+            let stream =
+                network::package_chunks(response.bytes_stream(), MAX_PACKAGE_BYTES, &mut too_large)
+                    .then(|chunk| {
+                        if let Ok(bytes) = &chunk {
+                            received += bytes.len() as u64;
+                        }
+                        let progress = length
+                            .filter(|v| *v > 0)
+                            .map(|v| received as f64 / v as f64)
+                            .unwrap_or(received as f64);
+                        let update = last.elapsed() >= Duration::from_millis(500);
+                        if update {
+                            last = std::time::Instant::now();
+                        }
+                        async move {
+                            if update {
+                                repo.package_progress(job, "download", progress, None)
+                                    .await
+                                    .map_err(|_| "Could not save download progress.")?;
+                            }
+                            chunk
+                        }
+                    });
             let staged = backend.stage_package(Box::pin(stream),Some(&job.id)).await.map_err(|error| {
+                if too_large { return PACKAGE_TOO_LARGE.to_owned(); }
                 let _: Error = error.into();
                 "Package verification failed. The SPK may be invalid or may not match the requested package ID.".to_owned()
             })?;
