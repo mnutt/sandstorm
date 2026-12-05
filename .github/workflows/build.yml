@@ -42,7 +42,7 @@ jobs:
             sudo apt-get update && sudo apt-get install -y --no-install-recommends \
                 build-essential libcap-dev xz-utils zip unzip strace curl discount git gnupg python3 zlib1g-dev cmake ccache apparmor
 
-            # Install OpenSSL 1.1 (required for Meteor/Node compatibility)
+            # Install OpenSSL 1.1 for the bundled Ubuntu 20.04 MongoDB binary
             # Ubuntu 24.04 only ships OpenSSL 3.x, so we need to install 1.1 from older release
             wget http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb
             sudo dpkg -i libssl1.1_1.1.1f-1ubuntu2_amd64.deb
