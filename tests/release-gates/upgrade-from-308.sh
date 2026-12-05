@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Exercises a real build-308 installation through the MongoDB 2.6 -> 7.0 and
-# Meteor 2.16 -> 3.4.1 upgrade, including a deterministic migration failure and
-# restart recovery.
+# Meteor 2.16 -> current shell upgrade, including a deterministic migration
+# failure and restart recovery.
 
 set -euo pipefail
 
@@ -172,7 +172,7 @@ node -e '
   }
 ' "$STATE_FILE"
 
-echo "Migrating the build-308 database and starting the Meteor 3.4.1 shell"
+echo "Migrating the build-308 database and starting the $(<"$REPO_ROOT/shell/.meteor/release") shell"
 "$INSTALL_DIR/sandstorm" stop
 "$INSTALL_DIR/sandstorm" update "$CURRENT_BUNDLE"
 "$INSTALL_DIR/sandstorm" migrate-mongo
