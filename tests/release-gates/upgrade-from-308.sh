@@ -193,7 +193,7 @@ current_mongo_eval '
   const migration = d.migrations.findOne({_id: "migrations_applied"});
   const marker = d.settings.findOne({_id: "meteor34UpgradeGate"});
   const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 42 ||
+  if (!migration || migration.value !== 43 ||
       !marker || marker.value !== "build308-preserved" ||
       d.users.countDocuments() < 2 || d.grains.countDocuments() < 1 ||
       d.packages.countDocuments() < 1 || !oidc || !oidc.unique || !oidc.sparse) {
@@ -247,7 +247,7 @@ current_mongo_eval '
   const migration = d.migrations.findOne({_id: "migrations_applied"});
   const marker = d.settings.findOne({_id: "meteor34UpgradeGate"});
   const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 42 ||
+  if (!migration || migration.value !== 43 ||
       !marker || marker.value !== "build308-preserved" ||
       !oidc || !oidc.unique || !oidc.sparse) {
     throw new Error("migration restart recovery validation failed");
