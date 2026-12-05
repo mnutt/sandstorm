@@ -11,6 +11,7 @@ BUILD_308_URL=https://dl.sandstorm.org/sandstorm-308.tar.xz
 BUILD_308_SHA256=f1317754765b11f260a757724b28e92d5318d8b277f970c99662c01bd9291879
 GATE_PORT=${SANDSTORM_UPGRADE_GATE_PORT:-9120}
 GATE_MONGO_PORT=$((GATE_PORT + 1))
+GATE_SMTP_PORT=$((GATE_PORT + 2))
 CACHE_DIR="$REPO_ROOT/tmp/release-gates"
 OLD_BUNDLE="$CACHE_DIR/sandstorm-308.tar.xz"
 CURRENT_BUNDLE=${SANDSTORM_UPGRADE_GATE_BUNDLE:-"$REPO_ROOT/sandstorm-0-fast.tar.xz"}
@@ -110,6 +111,7 @@ run_upgraded_grain_test() {
 
 assert_port_free "$GATE_PORT"
 assert_port_free "$GATE_MONGO_PORT"
+assert_port_free "$GATE_SMTP_PORT"
 test -f "$CURRENT_BUNDLE" || fail "current bundle not found: $CURRENT_BUNDLE"
 
 if [ ! -f "$OLD_BUNDLE" ]; then
@@ -123,6 +125,7 @@ OVERRIDE_SANDSTORM_DEFAULT_DIR="$INSTALL_DIR" \
   "$REPO_ROOT/install.sh" -d -u -p "$GATE_PORT" "$OLD_BUNDLE"
 sed -i \
   -e "s/^PORT=.*/PORT=$GATE_PORT/" \
+  -e "s/^SMTP_LISTEN_PORT=.*/SMTP_LISTEN_PORT=$GATE_SMTP_PORT/" \
   -e "s/^MONGO_PORT=.*/MONGO_PORT=$GATE_MONGO_PORT/" \
   -e "s|^BASE_URL=.*|BASE_URL=http://local.sandstorm.org:$GATE_PORT|" \
   -e "s|^WILDCARD_HOST=.*|WILDCARD_HOST=*.local.sandstorm.org:$GATE_PORT|" \
