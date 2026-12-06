@@ -4,7 +4,7 @@ How to push a Sandstorm release
 You will need:
 * A Sandstorm.org release Yubikey.
 * GitHub write access to the sandstorm and install-website repositories.
-* Cloudflare R2 write access to dl.sandstorm.io.
+* Cloudflare R2 write access to dl.sandstorm.org.
 
 The release signing key is also the automatic-update signing key. Its complete primary-key
 fingerprint is stored in `keys/release-key-fingerprint`, and its public key must be present in

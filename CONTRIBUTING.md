@@ -26,14 +26,14 @@ If you'd like to work on one of these tasks, [join the sandstorm-dev mailing lis
 
 The easiest way to help Sandstorm is to write and/or package apps! See [the developer hub in the Sandstorm documentation](https://docs.sandstorm.org/en/latest/developing/) for how to get started.
 
-If you want to package *something* but don't know what, look for [issues labeled "app-requests"](https://github.com/sandstorm-io/sandstorm/issues?q=is%3Aissue+is%3Aopen+label%3Aapp-requests)
+If you want to package *something* but don't know what, look for [issues labeled "app-requests"](https://github.com/sandstorm-org/sandstorm/issues?q=is%3Aissue+is%3Aopen+label%3Aapp-requests)
 on the issue tracker.
 
 ### Internationalization (i18n)
 
 We need help translating the Sandstorm interface into multiple languages.
 
-The easiest way to help is to write translation tables for your language. Check out the [shell/i18n](https://github.com/sandstorm-io/sandstorm/tree/master/shell/i18n) directory to see existing tables. To add support for your language, start by copying en.i18n.json, then go through and change each piece of text to your own language. Check out the [Dutch translation](https://github.com/sandstorm-io/sandstorm/pull/2999) for an example. Don't forget to check with [the sandstorm-dev mailing list](https://groups.io/g/sandstorm-dev-group) before you start, to see if anyone else is already working on the same language.
+The easiest way to help is to write translation tables for your language. Check out the [shell/i18n](https://github.com/sandstorm-org/sandstorm/tree/dev/shell/i18n) directory to see existing tables. To add support for your language, start by copying en.i18n.json, then go through and change each piece of text to your own language. Check out the [Dutch translation](https://github.com/sandstorm-org/sandstorm/pull/2999) for an example. Don't forget to check with [the sandstorm-dev mailing list](https://groups.io/g/sandstorm-dev-group) before you start, to see if anyone else is already working on the same language.
 
 As a more advanced project, we also need help improving our i18n framework.
 
@@ -51,7 +51,7 @@ Let's face it: no one really likes writing tests. But automated tests are absolu
 
 Sandstorm uses a test framework based on Selenium and Nightwatch. This framework runs a real web browser and simulates real clicks on UI elements in order to verify that they do what they are supposed to do. It's fairly easy to write these tests, because you're simply writing a script that does the things _you_ would do -- click buttons and links, type text, etc.
 
-Check out [`/tests`](https://github.com/sandstorm-io/sandstorm/tree/master/tests) in the Sandstorm source tree to learn about tests.
+Check out [`/tests`](https://github.com/sandstorm-org/sandstorm/tree/dev/tests) in the Sandstorm source tree to learn about tests.
 
 Here is an incomplete list of things we need to test better:
 
@@ -72,34 +72,18 @@ Currently, Sandstorm supports authentication through E-mail, Google, Github, LDA
 
 Sandstorm has a framework for authentication which is relatively easy to extend with new types. But, you will want to consider the following:
 
-- As more types are added, the potential for user confusion grows. You may want to implement [de-duplification of credentials](https://github.com/sandstorm-io/sandstorm/tree/master/roadmap/platform/accounts#todofeature-de-duplicating-logins) before adding too many login mechanisms.
+- As more types are added, the potential for user confusion grows. You may want to implement [de-duplification of credentials](https://github.com/sandstorm-org/sandstorm/tree/dev/roadmap/platform/accounts#todofeature-de-duplicating-logins) before adding too many login mechanisms.
 - Perhaps the authentication system should be extensible by apps! You may want to implement an API by which a Sandstorm app can offer a new way of authenticating.
 
 ### Improve Notifications
 
-Sandstorm contains an [activity event API](https://github.com/sandstorm-io/sandstorm/tree/master/roadmap/platform/activity) which generates notifications. Currently, those notifications are delivered via the "bell menu" inside the Sandstorm UI. We'd like to send e-mail notifications as well, but we need to make sure that users are able to exercise tight control over this to prevent spam.
+Sandstorm contains an [activity event API](https://github.com/sandstorm-org/sandstorm/tree/dev/roadmap/platform/activity) which generates notifications. Currently, those notifications are delivered via the "bell menu" inside the Sandstorm UI. We'd like to send e-mail notifications as well, but we need to make sure that users are able to exercise tight control over this to prevent spam.
 
 More generally, we would like to create a user interface allowing users to subscribe to (or mute) specific notification types and specific threads within specific apps or grains.
 
 ### Activity / Audit Logs
 
-Related to notifications, we'd like to use the data that apps submit via the [activity event API](https://github.com/sandstorm-io/sandstorm/tree/master/roadmap/platform/activity) to generate an actual activity feed -- where users can see what's going on in their grains -- and a organization-wide audit logs -- where admins can find out what's going on globally.
-
-### The App Market
-
-The Sandstorm App Market needs some love.
-
-[The code is here.](https://github.com/sandstorm-io/sandstorm-app-market)
-
-The app market currently has no owner. We'd like someone to take over this code and make it better. You would have essentially free reign to make whatever improvements you deem fit. Sandstorm's designer, Nena, will be able to help design pretty graphics, so you only need to know how to code.
-
-Longer-term, we think the app market should be rewritten entirely. Here's why:
-
-The app market is a Meteor app, which generates all HTML dynamically on the client side in Javascript. This probably was not the right design for a web site that is mostly composed of static content. Among other problems, it is not search-engine-friendly.
-
-Also, the app market currently isn't a Sandstorm app -- although it sources metadata from the "app index", which *is* a Sandstorm app, but exports only JSON, raw package files, and image files.
-
-We'd like to re-design the app market to solve these problems. Perhaps the app index (whose code currently lives inside the main Sandstorm repository) should be extended to generate and serve static HTML content. However, we'll need to decide how to handle reviews. Ideally, reviews would live in an entirely separate database (grain) from the app index, for security reasons: it's very bad if someone compromises the app index, but less bad if someone compromises reviews.
+Related to notifications, we'd like to use the data that apps submit via the [activity event API](https://github.com/sandstorm-org/sandstorm/tree/dev/roadmap/platform/activity) to generate an actual activity feed -- where users can see what's going on in their grains -- and a organization-wide audit logs -- where admins can find out what's going on globally.
 
 ### Sandstorm Distro
 
@@ -133,8 +117,8 @@ You can also help by simply prodding people to write docs for their changes. If 
 
 ### Bite-sized issues
 
-The [Sandstorm issue tracker](https://github.com/sandstorm-io/sandstorm/issues) features a label called ["bite-sized"](https://github.com/sandstorm-io/sandstorm/issues?q=is%3Aopen+is%3Aissue+label%3Abite-size). These are issues which should be relatively easy to fix, but which no one has gotten around to. Try fixing one! Be sure to post to the issue that you're working on it before you start, to make sure that no one else takes the same issue while you're working on it.
+The [Sandstorm issue tracker](https://github.com/sandstorm-org/sandstorm/issues) features a label called ["bite-sized"](https://github.com/sandstorm-org/sandstorm/issues?q=is%3Aopen+is%3Aissue+label%3Abite-size). These are issues which should be relatively easy to fix, but which no one has gotten around to. Try fixing one! Be sure to post to the issue that you're working on it before you start, to make sure that no one else takes the same issue while you're working on it.
 
 ### Check the roadmap
 
-The tasks listed above are the things we feel are most important right now. But, [the Sandstorm roadmap](https://github.com/sandstorm-io/sandstorm/tree/master/roadmap) is full of things we'd like to implement. Browse around and look for "TODO" indicators. If you find something interesting, consider taking it up!
+The tasks listed above are the things we feel are most important right now. But, [the Sandstorm roadmap](https://github.com/sandstorm-org/sandstorm/tree/dev/roadmap) is full of things we'd like to implement. Browse around and look for "TODO" indicators. If you find something interesting, consider taking it up!

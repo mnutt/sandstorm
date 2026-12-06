@@ -112,7 +112,7 @@ It would only contain this error code: $error_code" "yes" ; then
     fi
     echo ""
   fi
-  echo "You can report bugs at: http://github.com/sandstorm-io/sandstorm" >&2
+  echo "You can report bugs at: http://github.com/sandstorm-org/sandstorm" >&2
   exit 1
 }
 
@@ -1033,7 +1033,7 @@ configure_hostnames() {
 
   # A typical server's DEFAULT_BASE_URL is its hostname plus port over HTTP. If the port is 80, then
   # don't add it to BASE_URL to avoid triggering this bug:
-  # https://github.com/sandstorm-io/sandstorm/issues/2252
+  # https://github.com/sandstorm-org/sandstorm/issues/2252
   local PORT_SUFFIX=""
   if [ "$PORT" = "80" ] ; then
     PORT_SUFFIX=""

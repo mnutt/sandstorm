@@ -525,8 +525,8 @@
     "admin": {
       "newAdmin": {
         "title": "Hallintapaneeli",
-        "wildcardHostBroken": "VAROITUS: Tällä palvelimella näyttää olevan WILDCARD_HOST väärät asetukset.  Ennenkuin korjaat sen, et pysty käyttämään mitään ohjelmia. Voit lukea tästä <a target=\"_blank\" href=\"https://docs.sandstorm.org/en/latest/administering/faq/#why-do-i-see-an-error-when-i-try-to-launch-an-app-even-when-the-sandstorm-interface-works-fine\"> enemmän tietoja Sandstorm ohjeista</a> ja selaimesi Javascript konsolista. Sinun tarvitsee säätää DNS, SSL/TLS sertifikaatteja, tai muokata sandstorm.conf tiedostoa. Jos et näe mitään tietoja JS konsolissa, tai haluat testata jos olet jo korjannut ongelman, lataa tämä sivu uudelleen ajaaksesi testin uudelleen. Jos sinulla on yhä ongelmia, <a href=\"https://github.com/sandstorm-io/sandstorm/issues\">ole hyvä ja avaa issue.</a>",
-        "websocketBroken": "VAROITUS: Tämä palvelin ei näytä pystyvän luomaan WebSockettia. Sandstorm voi näyttää toimivan hyvin, mutta monet ohjelmat eivät toimi kunnolla. <a target=\"_blank\" href=\"https://docs.sandstorm.org/en/latest/administering/faq/#how-do-i-enable-websockets-proxying-or-why-do-some-apps-seem-to-crash-reload\"> Lue lisää.</a>  Tavallisesti tämä johtuu reverse proxystä kuten nginx tai Apache jonka asetukset pitää määrittää uudelleen. Jos arvelet näkeväsi tämän viestin virheellisesti, ole hyvä ja lataa tämä sivu uudelleen tai <a href=\"https://github.com/sandstorm-io/sandstorm/issues\">avaa issue.</a>",
+        "wildcardHostBroken": "VAROITUS: Tällä palvelimella näyttää olevan WILDCARD_HOST väärät asetukset.  Ennenkuin korjaat sen, et pysty käyttämään mitään ohjelmia. Voit lukea tästä <a target=\"_blank\" href=\"https://docs.sandstorm.org/en/latest/administering/faq/#why-do-i-see-an-error-when-i-try-to-launch-an-app-even-when-the-sandstorm-interface-works-fine\"> enemmän tietoja Sandstorm ohjeista</a> ja selaimesi Javascript konsolista. Sinun tarvitsee säätää DNS, SSL/TLS sertifikaatteja, tai muokata sandstorm.conf tiedostoa. Jos et näe mitään tietoja JS konsolissa, tai haluat testata jos olet jo korjannut ongelman, lataa tämä sivu uudelleen ajaaksesi testin uudelleen. Jos sinulla on yhä ongelmia, <a href=\"https://github.com/sandstorm-org/sandstorm/issues\">ole hyvä ja avaa issue.</a>",
+        "websocketBroken": "VAROITUS: Tämä palvelin ei näytä pystyvän luomaan WebSockettia. Sandstorm voi näyttää toimivan hyvin, mutta monet ohjelmat eivät toimi kunnolla. <a target=\"_blank\" href=\"https://docs.sandstorm.org/en/latest/administering/faq/#how-do-i-enable-websockets-proxying-or-why-do-some-apps-seem-to-crash-reload\"> Lue lisää.</a>  Tavallisesti tämä johtuu reverse proxystä kuten nginx tai Apache jonka asetukset pitää määrittää uudelleen. Jos arvelet näkeväsi tämän viestin virheellisesti, ole hyvä ja lataa tämä sivu uudelleen tai <a href=\"https://github.com/sandstorm-org/sandstorm/issues\">avaa issue.</a>",
         "hasSetupToken": "Et ole kirjautunut sisään adminina, mutta sinulla on asetus token. Voit joko <a href=\"/setup\">käyttää ohjattua asennustoimintoa</a> tai <a href=\"/admin/status\">katsoa järjestelmän lokeja</a>.",
         "hasNoSetupToken": "Et ole kirjautunut sisäänn adminina. Käyttääksesi hallintapaneelia, kirjaudu sisään admin käyttäjänä tai luo token komentorivillä komennolla `sandstorm admin-token`."
       },
@@ -799,7 +799,7 @@
         },
         "splashUrl": {
           "label": "Splash URL (kokeellinen):",
-          "subtext": "Tämä nettisivu näytetään kirjautumis lomakkeen taustalla (kotisivulla kun ollaan kirjautuneena ulos). Tietoturvasyistä, tämä sivu tulee hostata jollakin tämän Sandstorm pavelimen wildcard hostilla (muutoin sen estää <code>Content-Security-Policy</code>). Suosittelemme käyttämään staattista web julkaisu ohjelmaa kuten <a target=\"_blank\" href=\"https://apps.sandstorm.io/app/nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh/?host=%s\">Hacker CMS</a> sisällön hostaamiseen.<strong>VAROITUS: Tämä ominaisuus on kokeellinen; erityisesti kirjautumis laatikon tyyli ja sijainti voi muuttua ilman varoitusta.</strong> Ole hyvä ja kerro meille jos haluaisit nähdä tämän vakautuvan."
+          "subtext": "Tämä nettisivu näytetään kirjautumis lomakkeen taustalla (kotisivulla kun ollaan kirjautuneena ulos). Tietoturvasyistä, tämä sivu tulee hostata jollakin tämän Sandstorm pavelimen wildcard hostilla (muutoin sen estää <code>Content-Security-Policy</code>). Suosittelemme käyttämään staattista web julkaisu ohjelmaa kuten <a target=\"_blank\" href=\"https://apps.sandstorm.org/app/nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh/?host=%s\">Hacker CMS</a> sisällön hostaamiseen.<strong>VAROITUS: Tämä ominaisuus on kokeellinen; erityisesti kirjautumis laatikon tyyli ja sijainti voi muuttua ilman varoitusta.</strong> Ole hyvä ja kerro meille jos haluaisit nähdä tämän vakautuvan."
         },
         "signupDialog": {
           "label": "Rekisteröitymis lomake:",
@@ -1143,7 +1143,7 @@
           "disableButton": "Älä lähetä",
           "control": {
             "explanation": "Sandstormin ohjelmoijat haluaisivat tietää miten monta Sandstorm käyttäjää on olemassa, tehdäksemme kaavioita jne.  Voit auttaa meitä valisemalla tämän sivun numeroiden jakamisen kerran päivässä Sandstorm tiimille, jotta voimme lisätä ne kokonaismääriin. Kaikki tilastot lähetetään anonyymisti.",
-            "label": "Anonyymi tilastojen jakaminen sandstorm.io:lle:",
+            "label": "Anonyymi tilastojen jakaminen Sandstorm:lle:",
             "enabled": "Käytössä",
             "disabled": "Ei käytössä",
             "disableButton": "Poista käytöstä",
