@@ -36,10 +36,10 @@ Vagrant.configure(VAGRANTFILE_API_VERSION) do |config|
     sudo service sandstorm restart
     printf '\nYour server is online. It has the dev accounts feature enabled, so anyone can log in.'
     printf '\nDetails and customization instructions are available here:'
-    printf '\n- https://github.com/sandstorm-io/sandstorm/wiki/Using-the-Vagrantfile'
+    printf '\n- https://github.com/sandstorm-org/sandstorm/wiki/Using-the-Vagrantfile'
     printf '\n'
     printf '\nVisit it at:'
-    printf '\n  http://local.sandstorm.io:6080/'
+    printf '\n  http://local.sandstorm.org:6080/'
     printf '\n'
 EOF
 

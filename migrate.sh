@@ -97,7 +97,7 @@ It would only contain this error code: $error_code" "yes" ; then
     fi
     echo ""
   fi
-  echo "You can report bugs at: http://github.com/sandstorm-io/sandstorm" >&2
+  echo "You can report bugs at: http://github.com/sandstorm-org/sandstorm" >&2
   exit 1
 }
 
