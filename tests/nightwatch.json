@@ -18,7 +18,7 @@
       },
       "webdriver": {
         "start_process": true,
-        "server_path": "node_modules/chromedriver/lib/chromedriver/chromedriver",
+        "server_path": "${NIGHTWATCH_CHROMEDRIVER_BINARY}",
         "port": 4444
       },
       "backwards_compatibility_mode": true,

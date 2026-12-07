@@ -94,9 +94,6 @@ checkInstalled chromium chromium
 
 "$NPM" install
 
-# Nightwatch v3 manages ChromeDriver automatically via the chromedriver npm package
-# No need to manually start selenium or chromedriver
-
 export SANDSTORM_DIR=$THIS_DIR/tmp-sandstorm
 export OVERRIDE_SANDSTORM_DEFAULT_DIR=$SANDSTORM_DIR
 # Picking some fixed ports because email tests are being flaky with system-assigned ports and we
