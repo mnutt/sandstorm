@@ -30,13 +30,23 @@ test -e assets/ssjekyll7.spk || curl https://dl.sandstorm.org/testapps/ssjekyll7
 
 NIGHTWATCH_PARAMS=()
 
-prepare_repo_local_chrome() {
-  local version=158.0.8127.107
-  local installer=./node_modules/.bin/browsers
-  local cache="$THIS_DIR/.browsers"
-  NIGHTWATCH_CHROME_BINARY=$("$installer" install "chrome@$version" --path "$cache" --format '{{path}}') || return 1
-  NIGHTWATCH_CHROMEDRIVER_BINARY=$("$installer" install "chromedriver@$version" --path "$cache" --format '{{path}}') || return 1
-  export NIGHTWATCH_CHROME_BINARY NIGHTWATCH_CHROMEDRIVER_BINARY
+chrome_version=158.0.8127.107
+
+resolve_browser_binary() {
+  local product=$1 candidate binary reported_version
+  shift
+  for candidate in "$@"; do
+    [[ -n "$candidate" ]] || continue
+    binary=$(type -P -- "$candidate") || continue
+    reported_version=$("$binary" --version 2>/dev/null) || continue
+    if [[ " $reported_version " == *" $chrome_version "* ]]; then
+      printf '%s\n' "$binary"
+      return
+    fi
+  done
+
+  ./node_modules/.bin/browsers install "$product@$chrome_version" \
+    --path "$THIS_DIR/.browsers" --format '{{path}}'
 }
 
 if [ ! -z "${TESTCASE:-}" ]; then
@@ -52,7 +62,11 @@ if [ ! -z "${TESTCASE:-}" ]; then
   SKIP_UNITTESTS=true
 fi
 
-prepare_repo_local_chrome || exit 1
+NIGHTWATCH_CHROME_BINARY=$(resolve_browser_binary chrome "${NIGHTWATCH_CHROME_BINARY:-}" \
+  chrome google-chrome google-chrome-stable chromium chromium-browser)
+NIGHTWATCH_CHROMEDRIVER_BINARY=$(resolve_browser_binary chromedriver \
+  "${NIGHTWATCH_CHROMEDRIVER_BINARY:-}" chromedriver)
+export NIGHTWATCH_CHROME_BINARY NIGHTWATCH_CHROMEDRIVER_BINARY
 
 if [[ -z "${LAUNCH_URL:-}" ]]; then
   if [[ -z "${SKIP_UNITTESTS:-}" ]]; then

@@ -151,14 +151,13 @@ jobs:
           distribution: 'temurin'
           java-version: '11'
       - name: setup chrome
+        id: setup-chrome
         uses: browser-actions/setup-chrome@v1
         with:
           chrome-version: 158.0.8127.107
-      - name: remove system chrome
-        run: |
-          sudo rm -f /usr/bin/google-chrome /usr/bin/google-chrome-stable
-          sudo rm -rf /opt/google/chrome
       - name: test
+        env:
+          NIGHTWATCH_CHROME_BINARY: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
           set -o pipefail
           set +e
