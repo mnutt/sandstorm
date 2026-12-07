@@ -14,19 +14,7 @@
     white-space: nowrap;
   }
 
-  .capabilities-table th, .capabilities-table td {
-    padding: 0.4em 0.6em;
-  }
-
-  .capabilities-table th {
-    white-space: nowrap;
-  }
-
-  .capabilities-table td {
-    overflow-wrap: anywhere;
-  }
-
-  .capabilities-table-scroll {
+  .settings-table-scroll {
     overflow-x: auto;
   }
 
@@ -99,7 +87,12 @@
     width: 100%;
   }
 
+  th, td {
+    padding: 0.4em 0.6em;
+  }
+
   th {
+    white-space: nowrap;
     text-align: left;
     font-weight: 400;
   }
@@ -108,6 +101,7 @@
   }
 
   td {
+    overflow-wrap: anywhere;
     border-right: none;
     border-left: none;
   }
