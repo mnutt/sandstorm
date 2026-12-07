@@ -26,6 +26,7 @@ import { Router } from "meteor/vlasky:galvanized-iron-router";
 import { inMeteor } from "/imports/server/async-helpers";
 import { httpCallAsync } from "/imports/server/http-helpers";
 import { globalDb } from "/imports/db-deprecated";
+import { makePinnedLookup, ssrfSafeLookup } from "/imports/server/networking";
 import { createGrainBackup, createBackupToken, restoreGrainBackup, storeGrainBackup }
   from "/imports/server/backup";
 
@@ -58,13 +59,17 @@ export function setTransferDownloaderDisabledForTests(disabled) {
   transferDownloaderDisabledForTests = !!disabled;
 }
 
-function defaultTransferBackupRequest(source, remoteFileToken) {
+async function defaultTransferBackupRequest(source, remoteFileToken) {
   let requestMethod = NodeHttp.request;
   if (source.startsWith("https:")) {
     requestMethod = NodeHttps.request;
   }
 
-  return requestMethod(source + "/downloadBackup/" + remoteFileToken);
+  // Validate the resolved address and pin the socket to it, so a DNS rebind cannot point the
+  // download at an internal host after the check.
+  const url = source + "/downloadBackup/" + encodeURIComponent(remoteFileToken);
+  const safe = await ssrfSafeLookup(globalDb, url);
+  return requestMethod(url, { lookup: makePinnedLookup(safe.address, safe.family) });
 }
 
 let transferBackupRequest = defaultTransferBackupRequest;
@@ -469,7 +474,7 @@ export class Downloader {
       // Start downloading.
       console.log("mass transfer: downloading:", this.grainId);
 
-      this.request = transferBackupRequest(this.source, this.remoteFileToken);
+      this.request = await transferBackupRequest(this.source, this.remoteFileToken);
       this.request.end();
 
       const response = await new Promise((resolve, reject) => {
