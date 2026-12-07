@@ -7,5 +7,9 @@
   },
   "devDependencies": {
     "fantasticon": "^4.1.0"
+  },
+  "overrides": {
+    "glob": "^15.0.2",
+    "tar": "^8.0.5"
   }
 }

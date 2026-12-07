@@ -30,39 +30,13 @@ test -e assets/ssjekyll7.spk || curl https://dl.sandstorm.org/testapps/ssjekyll7
 
 NIGHTWATCH_PARAMS=()
 
-extract_major_version() {
-  echo "$1" | sed -E 's/[^0-9]*([0-9]+)\..*/\1/'
-}
-
 prepare_repo_local_chrome() {
-  local driver_bin="node_modules/chromedriver/lib/chromedriver/chromedriver"
-  if [ ! -x "$driver_bin" ]; then
-    echo "Missing chromedriver binary at: $driver_bin" >&2
-    echo "Install test dependencies first (e.g. npm install in tests/)." >&2
-    exit 1
-  fi
-
-  local driver_version driver_major
-  driver_version="$("$driver_bin" --version | awk '{print $2}')"
-  driver_major="$(extract_major_version "$driver_version")"
-
-  echo "Ensuring repo-local Chrome-for-Testing version $driver_version"
-  ./node_modules/.bin/browsers \
-    install "chrome@$driver_version" --path ./.browsers >/dev/null
-
-  local chrome_bin
-  chrome_bin="$(find ./.browsers/chrome -type f -path "*linux-${driver_major}*/chrome-linux64/chrome" | sort | tail -n1)"
-  if [ -z "$chrome_bin" ]; then
-    chrome_bin="$(find ./.browsers/chrome -type f -path "*/chrome-linux64/chrome" | sort | tail -n1)"
-  fi
-
-  if [ -z "$chrome_bin" ] || [ ! -x "$chrome_bin" ]; then
-    echo "Failed to locate downloaded Chrome binary under tests/.browsers/chrome" >&2
-    exit 1
-  fi
-
-  export NIGHTWATCH_CHROME_BINARY="$chrome_bin"
-  echo "Using Chrome binary: $NIGHTWATCH_CHROME_BINARY"
+  local version=145.0.7632.46
+  local installer=./node_modules/.bin/browsers
+  local cache="$THIS_DIR/.browsers"
+  NIGHTWATCH_CHROME_BINARY=$("$installer" install "chrome@$version" --path "$cache" --format '{{path}}') || return 1
+  NIGHTWATCH_CHROMEDRIVER_BINARY=$("$installer" install "chromedriver@$version" --path "$cache" --format '{{path}}') || return 1
+  export NIGHTWATCH_CHROME_BINARY NIGHTWATCH_CHROMEDRIVER_BINARY
 }
 
 if [ ! -z "${TESTCASE:-}" ]; then
@@ -78,7 +52,7 @@ if [ ! -z "${TESTCASE:-}" ]; then
   SKIP_UNITTESTS=true
 fi
 
-prepare_repo_local_chrome
+prepare_repo_local_chrome || exit 1
 
 if [[ -z "${LAUNCH_URL:-}" ]]; then
   if [[ -z "${SKIP_UNITTESTS:-}" ]]; then
