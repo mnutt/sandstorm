@@ -153,7 +153,7 @@ jobs:
       - name: setup chrome
         uses: browser-actions/setup-chrome@v1
         with:
-          chrome-version: 144
+          chrome-version: 158.0.8127.107
       - name: remove system chrome
         run: |
           sudo rm -f /usr/bin/google-chrome /usr/bin/google-chrome-stable

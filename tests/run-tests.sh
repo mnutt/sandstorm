@@ -31,7 +31,7 @@ test -e assets/ssjekyll7.spk || curl https://dl.sandstorm.org/testapps/ssjekyll7
 NIGHTWATCH_PARAMS=()
 
 prepare_repo_local_chrome() {
-  local version=145.0.7632.46
+  local version=158.0.8127.107
   local installer=./node_modules/.bin/browsers
   local cache="$THIS_DIR/.browsers"
   NIGHTWATCH_CHROME_BINARY=$("$installer" install "chrome@$version" --path "$cache" --format '{{path}}') || return 1
