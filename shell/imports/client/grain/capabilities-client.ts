@@ -53,6 +53,8 @@ interface Descriptor {
   tags: Array<{
     id: string;
     interfaceName?: string;
+    methods?: string[];
+    decodedValue?: string;
     api?: { canonicalUrl?: string; authentication?: string; oauthScopes?: string[] };
     unreadable?: boolean;
   }>;
@@ -151,7 +153,9 @@ Template.sandstormGrainCapabilities.helpers({
         first: index === 0,
         id: "0x" + BigInt(tag.id).toString(16),
         name: tag.interfaceName,
-        hasDetails: !!(tag.api?.canonicalUrl || tag.api?.authentication ||
+        methods: tag.methods,
+        decodedValue: tag.decodedValue,
+        hasDetails: !!(tag.methods?.length || tag.decodedValue || tag.api?.canonicalUrl || tag.api?.authentication ||
             tag.api?.oauthScopes || tag.unreadable),
         canonicalUrl: tag.api?.canonicalUrl,
         authentication: tag.api?.authentication,

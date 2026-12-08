@@ -33,6 +33,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <errno.h>
 #include <sandstorm/package.capnp.h>
 #include <sandstorm/appid-replacements.capnp.h>
@@ -157,6 +158,70 @@ private:
   bool committed = false;
 };
 
+namespace {
+
+capnp::ParsedSchema nestedType(capnp::ParsedSchema file, kj::StringPtr name) {
+  KJ_REQUIRE(name.size() > 0, "missing public tag type name");
+  KJ_IF_MAYBE(dot, name.findFirst('.')) {
+    return nestedType(file.getNested(kj::heapString(name.slice(0, *dot))), name.slice(*dot + 1));
+  }
+  return file.getNested(name);
+}
+
+kj::String typeName(capnp::Type type) {
+  switch (type.which()) {
+    case capnp::schema::Type::STRUCT: return kj::str(type.asStruct().getUnqualifiedName());
+    case capnp::schema::Type::ENUM: return kj::str(type.asEnum().getUnqualifiedName());
+    case capnp::schema::Type::INTERFACE: return kj::str(type.asInterface().getUnqualifiedName());
+    case capnp::schema::Type::LIST:
+      return kj::str("List(", typeName(type.asList().getElementType()), ")");
+    default: {
+      static const char* const names[] = {"Void", "Bool", "Int8", "Int16", "Int32", "Int64",
+        "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64", "Text", "Data"};
+      auto kind = static_cast<uint>(type.which());
+      return kj::str(kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "AnyPointer");
+    }
+  }
+}
+
+kj::String signatureFields(capnp::StructSchema schema) {
+  auto fields = KJ_MAP(field, schema.getFields()) {
+    return kj::str(field.getProto().getName(), ": ", typeName(field.getType()));
+  };
+  return kj::str("(", kj::strArray(fields, ", "), ")");
+}
+
+void collectMethods(capnp::InterfaceSchema schema, std::set<uint64_t>& seen,
+                    kj::Vector<kj::String>& methods) {
+  if (!seen.insert(schema.getProto().getId()).second) return;
+  for (auto method: schema.getMethods()) {
+    methods.add(kj::str(method.getProto().getName(), signatureFields(method.getParamType()),
+                        " -> ", signatureFields(method.getResultType())));
+  }
+  for (auto parent: schema.getSuperclasses()) collectMethods(parent, seen, methods);
+}
+
+void collectValueSchemas(capnp::Type type, std::map<uint64_t, capnp::Schema>& nodes) {
+  if (type.isList()) return collectValueSchemas(type.asList().getElementType(), nodes);
+  if (type.isEnum()) {
+    nodes.emplace(type.asEnum().getProto().getId(), type.asEnum());
+  } else if (type.isInterface()) {
+    nodes.emplace(type.asInterface().getProto().getId(), type.asInterface());
+  } else if (type.isStruct()) {
+    auto schema = type.asStruct();
+    // Two fields can instantiate the same generic struct with different argument types.
+    for (auto scope: schema.getGenericScopeIds()) {
+      for (auto arg: schema.getBrandArgumentsAtScope(scope)) collectValueSchemas(arg, nodes);
+    }
+    if (!nodes.emplace(schema.getProto().getId(), schema).second) return;
+    for (auto field: schema.getGeneric().asStruct().getFields()) {
+      collectValueSchemas(field.getType(), nodes);
+    }
+  }
+}
+
+}  // namespace
+
 class SpkTool final: public AbstractMain {
   // Main class for the Sandstorm spk tool.
 
@@ -201,6 +266,8 @@ public:
           "(In the future, we plan to add features to better protect your keyring.)\n"
           "\n"
           "Note that you may combine two keyring files by simply concatenating them.")
+        .addSubCommand("inspect-powerbox-values", KJ_BIND_METHOD(*this, getInspectValuesMain),
+                       "Decode a binary InspectPowerboxValues message from stdin for grain settings.")
         .addSubCommand("keygen", KJ_BIND_METHOD(*this, getKeygenMain),
                        "Generate a new app ID and private key.")
         .addSubCommand("listkeys", KJ_BIND_METHOD(*this, getListkeysMain),
@@ -231,6 +298,7 @@ private:
   capnp::SchemaParser parser;
   kj::Vector<kj::String> importPath;
   spk::PackageDefinition::Reader packageDef;
+  capnp::MallocMessageBuilder inspectedPackage;
   kj::String sourceDir;
   bool sawPkgDef = false;
 
@@ -261,6 +329,92 @@ private:
               "Don't write the keyring warning to stderr.");
     }
     return builder;
+  }
+
+  void buildCatalog(kj::ArrayPtr<const kj::StringPtr> imports) {
+    auto declarations = packageDef.getPublicTags();
+    if (declarations.size() == 0) return;
+    inspectedPackage.setRoot(packageDef);
+    auto catalog = inspectedPackage.getRoot<spk::PackageDefinition>().getManifest().initPowerboxCatalog();
+    auto tags = catalog.initTags(declarations.size());
+    std::set<uint64_t> tagIds;
+    std::map<uint64_t, capnp::Schema> nodes;
+    for (auto i: kj::indices(declarations)) {
+      auto decl = declarations[i];
+      auto file = decl.getSchemaFile();
+      kj::String path;
+      if (file.startsWith("/")) {
+        for (auto dir: imports) {
+          auto candidate = kj::str(dir, file);
+          if (access(candidate.cStr(), R_OK) == 0) {
+            path = kj::mv(candidate);
+            break;
+          }
+        }
+        KJ_REQUIRE(path.size() > 0, "public tag schema not found", file);
+      } else {
+        path = sourceDir.size() ? kj::str(sourceDir, "/", file) : kj::str(file);
+      }
+      auto root = parser.parseDiskFile(file, path, imports);
+      auto schema = nestedType(root, decl.getTypeName());
+      auto tag = tags[i];
+      auto id = schema.getProto().getId();
+      KJ_REQUIRE(tagIds.insert(id).second, "duplicate public tag", decl.getTypeName());
+      tag.setId(id);
+      tag.setName(decl.getTypeName());
+      if (schema.getProto().isInterface()) {
+        std::set<uint64_t> seen;
+        kj::Vector<kj::String> methods;
+        collectMethods(schema.asInterface(), seen, methods);
+        auto output = tag.initMethods(methods.size());
+        for (auto j: kj::indices(methods)) output.set(j, methods[j]);
+        if (!decl.hasValueTypeName()) continue;
+        schema = nestedType(root, decl.getValueTypeName());
+      } else {
+        KJ_REQUIRE(!decl.hasValueTypeName(), "only interface tags can override the payload type");
+      }
+      collectValueSchemas(schema.asStruct(), nodes);
+      tag.setValueType(schema.getProto().getId());
+    }
+    capnp::MallocMessageBuilder schemas;
+    auto output = schemas.initRoot<capnp::schema::CodeGeneratorRequest>().initNodes(nodes.size());
+    uint index = 0;
+    for (auto& entry: nodes) output.setWithCaveats(index++, entry.second.getProto());
+    catalog.setSchemas(capnp::messageToFlatArray(schemas).asBytes());
+    packageDef = inspectedPackage.getRoot<spk::PackageDefinition>().asReader();
+  }
+
+  kj::MainFunc getInspectValuesMain() {
+    return kj::MainBuilder(context, "spk", "Decode powerbox tag values.")
+        .callAfterParsing(KJ_BIND_METHOD(*this, inspectValues)).build();
+  }
+
+  kj::MainBuilder::Validity inspectValues() {
+    // Both schema and payload are app-controlled. Isolate decoding from the shell process.
+    struct rlimit memory = {256u << 20, 256u << 20};
+    struct rlimit cpu = {2, 2};
+    KJ_SYSCALL(setrlimit(RLIMIT_AS, &memory));
+    KJ_SYSCALL(setrlimit(RLIMIT_CPU, &cpu));
+    capnp::StreamFdMessageReader request(STDIN_FILENO);
+    auto input = request.getRoot<spk::InspectPowerboxValues>();
+    kj::ArrayInputStream stream(input.getSchemas());
+    capnp::InputStreamMessageReader schemas(stream);
+    capnp::SchemaLoader loader;
+    for (auto node: schemas.getRoot<capnp::schema::CodeGeneratorRequest>().getNodes()) loader.load(node);
+    capnp::MallocMessageBuilder response;
+    auto values = input.getValues();
+    auto output = response.initRoot<spk::InspectPowerboxValues::Result>().initValues(values.size());
+    for (auto i: kj::indices(values)) {
+      try {
+        auto schema = loader.get(values[i].getTypeId()).asStruct();
+        kj::ArrayInputStream bytes(values[i].getValue());
+        capnp::InputStreamMessageReader payload(bytes);
+        auto text = kj::str(payload.getRoot<capnp::DynamicStruct>(schema));
+        if (text.size() <= 8192) output.set(i, text);
+      } catch (kj::Exception&) { /* Leave unreadable values empty. */ }
+    }
+    capnp::writeMessageToFd(STDOUT_FILENO, response);
+    return true;
   }
 
   kj::MainBuilder::Validity setPackageDef(kj::StringPtr arg) {
@@ -301,6 +455,7 @@ private:
         }
 
         packageDef = symbol->asConst().as<spk::PackageDefinition>();
+        buildCatalog(importPathPtrs);
         sawPkgDef = true;
 
         auto manifest = packageDef.getManifest();

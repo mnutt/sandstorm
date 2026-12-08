@@ -140,7 +140,7 @@ Meteor.methods({
 Meteor.publish("packageInfo", async function (packageId) {
   check(packageId, String);
   const db = this.connection.sandstormDb;
-  const pkgCursor = db.collections.packages.find(packageId);
+  const pkgCursor = db.collections.packages.find(packageId, { fields: { "manifest.powerboxCatalog": 0 } });
   const pkg = await db.collections.packages.findOneAsync(packageId);
   if (pkg && this.userId) {
     return [

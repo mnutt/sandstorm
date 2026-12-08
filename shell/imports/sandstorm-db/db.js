@@ -2995,7 +2995,9 @@ if (Meteor.isServer) {
       return packageCache[packageId];
     }
 
-    const pkg = await this.collections.packages.findOneAsync(packageId);
+    // The settings inspector fetches the compiled schema catalog separately on demand.
+    const pkg = await this.collections.packages.findOneAsync(packageId,
+        { fields: { "manifest.powerboxCatalog": 0 } });
     if (pkg && pkg.status === "ready") {
       packageCache[packageId] = pkg;
     }

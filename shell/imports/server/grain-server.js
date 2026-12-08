@@ -133,7 +133,8 @@ Meteor.publish("packageByGrainId", async function (grainId) {
   });
   publishThis.push(thisGrainCursor);
 
-  const thisPackageCursor = globalDb.collections.packages.find({ _id: thisGrain.packageId });
+  const thisPackageCursor = globalDb.collections.packages.find({ _id: thisGrain.packageId },
+      { fields: { "manifest.powerboxCatalog": 0 } });
   publishThis.push(thisPackageCursor);
 
   return publishThis;
