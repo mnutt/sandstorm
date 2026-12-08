@@ -44,7 +44,10 @@ class GrainViewList {
       Meteor._localStorage.removeItem(key);
     }
 
-    window.addEventListener("unload", () => {
+    window.addEventListener("pagehide", (event) => {
+      // A page in the back/forward cache keeps its live grain views.
+      if (event.persisted) return;
+
       // If more than one grain is open, save a list to restore later. We don't save if just one grain
       // because people who like to open grains in separate browser tabs probably don't want this
       // feature. Also, anonymous users who can only open one grain at a time (because they have no
