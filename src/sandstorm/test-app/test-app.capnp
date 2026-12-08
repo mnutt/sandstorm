@@ -77,6 +77,12 @@ const testDescWildcard :Powerbox.PowerboxDescriptor = (
 const pkgdef :Spk.PackageDefinition = (
   id = "6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh",
 
+  publicTags = [
+    (schemaFile = "test-app.capnp", typeName = "TestPowerboxCap",
+     valueTypeName = "TestPowerboxCap.PowerboxTag"),
+    (schemaFile = "test-app.capnp", typeName = "TestPowerboxCap.PowerboxTag")
+  ],
+
   manifest = (
     appTitle = (defaultText = "Sandstorm Test App"),
 

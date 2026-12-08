@@ -77,6 +77,15 @@ private:
 
 // =======================================================================================
 
+void describeTestObject(PowerboxDescriptor::Builder descriptor) {
+  auto tags = descriptor.initTags(2);
+  auto tag = tags[0];
+  tag.setId(capnp::typeId<TestPowerboxCap>());
+  tag.initValue().setAs<TestPowerboxCap::PowerboxTag>(TEST_TAG);
+  tags[1].setId(capnp::typeId<TestPowerboxCap::PowerboxTag>());
+  tags[1].initValue().setAs<TestPowerboxCap::PowerboxTag>(TEST_TAG);
+}
+
 class TestPowerboxCapImpl final: public TestPowerboxCap::Server {
 public:
   explicit TestPowerboxCapImpl(kj::String text): text(kj::mv(text)) {}
@@ -210,7 +219,7 @@ public:
       auto req = sessionContext.fulfillRequestRequest();
       req.setCap(kj::heap<TestPowerboxCapImpl>(
           kj::str(context.getParams().getContent().getContent().asChars())));
-      req.setDescriptor(TEST_DESC);
+      describeTestObject(req.initDescriptor());
 
       return req.send().ignoreResult();
     } else if (path == "accept") {
@@ -291,9 +300,7 @@ public:
     auto viewInfo = context.initResults();
 
     auto descriptor = viewInfo.initMatchRequests(1)[0];
-    auto tag = descriptor.initTags(1)[0];
-    tag.setId(capnp::typeId<TestPowerboxCap>());
-    tag.initValue().setAs<TestPowerboxCap::PowerboxTag>(TEST_TAG);
+    describeTestObject(descriptor);
 
     return kj::READY_NOW;
   }

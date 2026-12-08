@@ -33,7 +33,7 @@ Meteor.publish("adminPackages", async function (packageIds) {
     },
   }, {
     fields: {
-      manifest: 1,
+      "manifest.appTitle": 1,
     },
   });
 });
