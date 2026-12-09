@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { SandstormDb } from "/imports/sandstorm-db/db";
+import { FrontendRefRegistry } from "/imports/server/frontend-ref";
+import { listAdvertisedApis } from "/imports/server/grain-capabilities";
+import Capnp from "/imports/server/capnp";
 import { dropGrainCapabilityAndRestart } from "/imports/server/saved-capabilities";
 import { Mongo } from "meteor/mongo";
 
@@ -56,5 +60,93 @@ describe("dropping a saved grain capability", function () {
     backend.continueGrain = async () => { throw new Error("start failed"); };
     await assert.rejects(drop("owner", "recipient", "first"), { error: "grain-restart-failed" });
     assert.equal(await tokens.findOneAsync("first"), undefined);
+  });
+});
+
+describe("browsing advertised APIs", function () {
+  let db;
+  let registry;
+  beforeEach(async function () {
+    db = new SandstormDb();
+    for (const name of ["users", "apiTokens", "grains", "packages", "devPackages"]) {
+      db.collections[name] = new Mongo.Collection(null);
+    }
+    await db.collections.users.insertAsync({ _id: "alice", loginCredentials: [] });
+    registry = new FrontendRefRegistry();
+  });
+
+  it("resolves just the advertised tags of owned and accessible shared grains", async function () {
+    const tag = { id: "123", name: "Conversation", methods: ["read() -> (text: Text)"] };
+    const reachable = [{ id: "123", members: [{ fieldTypes: ["42"] }] },
+      { id: "42", members: [{ fieldTypes: ["123"] }] }];
+    const catalog = { tags: [tag, { id: "789", name: "Unadvertised" }],
+      types: [...reachable, { id: "789", name: "Unadvertised" }] };
+    await db.collections.packages.insertAsync({ _id: "pkg", manifest: { powerboxCatalog: catalog } });
+    const grain = { private: true, appId: "app", packageId: "pkg", cachedViewInfo: { matchRequests: [
+      { tags: [{ id: "123", value: "private payload" }, { id: "456" }] },
+      { quality: "unacceptable", tags: [{ id: "789" }] },
+    ] } };
+    for (const [id, userId] of [["mine", "alice"], ["shared", "bob"], ["private", "bob"]]) {
+      await db.collections.grains.insertAsync({ ...grain, _id: id, userId });
+    }
+    await db.collections.grains.insertAsync({ ...grain, _id: "trash", userId: "alice", trashed: new Date() });
+    await db.collections.apiTokens.insertAsync({ _id: "parent", grainId: "shared", accountId: "bob",
+      owner: { webkey: null }, roleAssignment: { allAccess: null } });
+    await db.collections.apiTokens.insertAsync({ _id: "share", grainId: "shared", parentToken: "parent",
+      owner: { user: { accountId: "alice", title: "Alice’s title" } }, roleAssignment: { allAccess: null } });
+
+    const browse = () => listAdvertisedApis(db, registry, "alice");
+    const { rows, definitions } = await browse();
+    assert.deepEqual(rows.map(r => r.grainId).sort(), ["mine", "shared"]);
+    assert.deepEqual(definitions, [{ ...tag, types: reachable }, { id: "456" }]);
+    for (const row of rows) assert.deepEqual(row.tags, [0, 1]);
+
+    await db.collections.apiTokens.updateAsync("parent", { $set: { revoked: true } });
+    await db.collections.devPackages.insertAsync({ _id: "dev", appId: "app",
+      manifest: { powerboxCatalog: { tags: [{ ...tag, name: "DevConversation" }] } } });
+    assert.deepEqual(await browse(), {
+      rows: [{ grainId: "mine", tags: [0, 1] }],
+      definitions: [{ ...tag, name: "DevConversation" }, { id: "456" }],
+    });
+  });
+
+  it("keeps decoded ApiSession values on the owner's offer and preserves tag order", async function () {
+    const api = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
+    const details = { canonicalUrl: "https://example.org/api", authentication: "basic", oauthScopes: ["read"] };
+    const value = Capnp.serialize(api.PowerboxTag, { ...details, oauthScopes: [{ name: "read" }] });
+    const offer = { quality: "preferred", tags: [{ id: "456" }, { id: api.typeId, value }] };
+    for (const [id, owner] of [["mine", "alice"], ["shared", "bob"]]) {
+      await db.collections.grains.insertAsync({ _id: id, userId: owner, private: true,
+        appId: "app", packageId: "pkg", cachedViewInfo: { matchRequests: [offer] } });
+    }
+    await db.collections.apiTokens.insertAsync({ _id: "share", grainId: "shared", accountId: "bob",
+      owner: { user: { accountId: "alice", title: "Shared" } }, roleAssignment: { allAccess: null } });
+    const { rows, definitions } = await listAdvertisedApis(db, registry, "alice");
+    assert.deepEqual(rows.find(row => row.grainId === "mine"),
+        { grainId: "mine", tags: [0, 1], preferred: true, details: [null, details] });
+    assert.deepEqual(rows.find(row => row.grainId === "shared"),
+        { grainId: "shared", tags: [0, 1], preferred: true });
+    assert.deepEqual(definitions.map(tag => tag.id), ["456", api.typeId]);
+  });
+
+  it("shows schema details only for eligible shell handlers and omits their picker options", async function () {
+    const api = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
+    registry.register({ typeId: api.typeId, query: () => [{ _id: "private picker detail" }] });
+    registry.register({ typeId: "100", query: () => [] });
+    registry.register({ typeId: "101", availableForDiscovery: (_db, _id, hasGrains) => hasGrains,
+      query: () => assert.fail("unnecessary picker lookup") });
+    registry.register({ frontendRefField: "restoreOnly" });
+
+    await assert.rejects(listAdvertisedApis(db, registry, null), { error: 403 });
+    const { rows, definitions } = await listAdvertisedApis(db, registry, "alice");
+    assert.deepEqual(rows, [{ tags: [0] }]);
+    const [apiTag] = definitions;
+    assert.equal(apiTag.id, api.typeId);
+    assert.equal(apiTag.name, "ApiSession");
+    assert.ok(apiTag.methods.some(method => method.startsWith("get(")));
+    assert.ok(apiTag.fields.includes("canonicalUrl: Text"));
+    assert.ok(apiTag.types.some(type => type.id === apiTag.valueTypeId));
+    assert.ok(apiTag.types.some(type => type.name === "Context"));
+    assert.ok(!apiTag.types.some(type => type.name === "IpNetwork"));
   });
 });

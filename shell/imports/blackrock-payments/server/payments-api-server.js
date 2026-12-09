@@ -82,6 +82,8 @@ globalThis.BlackrockPayments.registerPaymentsApi =
   frontendRefRegistry.register({
     frontendRefField: "stripePaymentSource",
     typeId: PaymentsRpc.PaymentSource.typeId,
+    // The "add card" option is always offered. Browsing types needn't contact Stripe.
+    availableForDiscovery: () => true,
 
     restore(db, saveTemplate, params) {
       return new Capnp.Capability(new PaymentSourceImpl(db, saveTemplate, params),

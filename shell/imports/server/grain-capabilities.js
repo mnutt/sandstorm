@@ -56,10 +56,13 @@ function summarizeOfferedTag(tag) {
   }
 }
 
+function advertisedDescriptors(grain) {
+  return (grain.cachedViewInfo?.matchRequests || []).filter(d => d.quality !== "unacceptable");
+}
+
 function offeredCapabilityFields(grain) {
-  const { matchRequests = [] } = grain.cachedViewInfo || {};
   return {
-    offers: matchRequests.filter(descriptor => descriptor.quality !== "unacceptable")
+    offers: advertisedDescriptors(grain)
         .map(descriptor => ({
           quality: descriptor.quality,
           tags: (descriptor.tags || []).map(summarizeOfferedTag),
@@ -135,6 +138,123 @@ async function capabilityProviderDetails(db, accountId, token) {
     role: assignedRoleDetails(token.roleAssignment, grain.cachedViewInfo || {}),
   };
 }
+
+let shellCatalog;
+
+function indexCatalog(catalog) {
+  const types = new Map((catalog?.types || []).map(type => [type.id, type]));
+  const tags = new Map((catalog?.tags || []).map(tag => [tag.id, tag]));
+  return {
+    get(id) {
+      const tag = tags.get(id);
+      if (!tag || tag.types || !types.size) return tag;
+      // Send only types reachable from this advertised tag, including its payload.
+      const reachable = [];
+      const pending = new Set([id, tag.valueTypeId]);
+      for (const typeId of pending) {
+        const type = types.get(typeId);
+        if (!type) continue;
+        reachable.push(type);
+        for (const member of type.members || []) {
+          for (const ref of member.fieldTypes || []) pending.add(ref);
+        }
+      }
+      const result = { ...tag, types: reachable };
+      tags.set(id, result);
+      return result;
+    },
+  };
+}
+
+export async function listAdvertisedApis(db, registry, accountId) {
+  if (!accountId || !await db.collections.users.findOneAsync(
+      { _id: accountId, loginCredentials: { $exists: true } }, { fields: { _id: 1 } })) {
+    throw new Meteor.Error(403, "Sign in to browse advertised APIs.");
+  }
+  const active = { trashed: { $exists: false }, suspended: { $ne: true } };
+  const shares = await db.collections.apiTokens.find({
+    "owner.user.accountId": accountId, objectId: { $exists: false }, revoked: { $ne: true }, ...active,
+  }, { fields: { grainId: 1 } }).fetchAsync();
+  const grainFields = { userId: 1, appId: 1, packageId: 1 };
+  const [owned, shared] = await Promise.all([
+    db.collections.grains.find({ ...active, userId: accountId }, {
+      fields: { ...grainFields, "cachedViewInfo.matchRequests": 1 },
+    }).fetchAsync(),
+    db.collections.grains.find({
+      ...active, userId: { $ne: accountId }, _id: { $in: shares.map(token => token.grainId) },
+    }, { fields: { ...grainFields,
+      "cachedViewInfo.matchRequests.tags.id": 1, "cachedViewInfo.matchRequests.quality": 1,
+    } }).fetchAsync(),
+  ]);
+
+  const providers = [];
+  let hasVisibleGrains = false;
+  for (const grain of owned.concat(shared)) {
+    const vertex = { grain: { _id: grain._id, accountId } };
+    if (grain.userId !== accountId && !await SandstormPermissions.mayOpenGrainAsync(db, vertex)) {
+      continue;
+    }
+    hasVisibleGrains = true;
+    const offers = advertisedDescriptors(grain);
+    if (offers.length) providers.push({ grain, offers });
+  }
+
+  // Shared grains' packages aren't necessarily published to this client. Resolve their
+  // advertised IDs here, sending only the definitions referenced by each descriptor.
+  const packageFields = { fields: { appId: 1, "manifest.powerboxCatalog": 1 } };
+  const [packages, devPackages] = await Promise.all([
+    db.collections.packages.find({ _id: { $in: providers.map(p => p.grain.packageId) } }, packageFields).fetchAsync(),
+    db.collections.devPackages.find({ appId: { $in: providers.map(p => p.grain.appId) } }, packageFields).fetchAsync(),
+  ]);
+  const definitionsFor = pkg => indexCatalog(pkg.manifest?.powerboxCatalog);
+  const installed = new Map(packages.map(pkg => [pkg._id, definitionsFor(pkg)]));
+  const dev = new Map(devPackages.map(pkg => [pkg.appId, definitionsFor(pkg)]));
+  shellCatalog ??= indexCatalog(JSON.parse(await Assets.getTextAsync("powerbox-catalog.json")));
+
+  // Many grains can advertise the same large interface. Send each definition once, while
+  // keeping definitions from different package versions distinct even if their IDs coincide.
+  const definitions = [];
+  const indexes = new Map();
+  function tagIndex(id, catalog) {
+    const tag = catalog?.get(id) || shellCatalog.get(id);
+    const key = tag || id;
+    if (!indexes.has(key)) {
+      indexes.set(key, definitions.length);
+      definitions.push(tag || { id });
+    }
+    return indexes.get(key);
+  }
+
+  const rows = [];
+  for (const { grain, offers } of providers) {
+    const catalog = dev.get(grain.appId) || installed.get(grain.packageId);
+    for (const offer of offers) {
+      const tags = offer.tags || [];
+      const row = { grainId: grain._id, tags: tags.map(({ id }) => tagIndex(id, catalog)) };
+      if (offer.quality === "preferred") row.preferred = true;
+      // Instance-specific tag values are visible in the owner's settings. Shared-grain
+      // discovery exposes the schema, which is sufficient to describe the request.
+      if (grain.userId === accountId) {
+        const details = tags.map(tag => {
+          const { api, unreadable } = summarizeOfferedTag(tag);
+          return unreadable ? { unreadable } : api;
+        });
+        if (details.some(Boolean)) row.details = details.map(detail => detail || null);
+      }
+      rows.push(row);
+    }
+  }
+  for (const id of await registry.advertisedTypeIds(db, accountId, hasVisibleGrains)) {
+    rows.push({ tags: [tagIndex(id, shellCatalog)] });
+  }
+  return { rows, definitions };
+}
+
+Meteor.methods({
+  listAdvertisedApis() {
+    return listAdvertisedApis(this.connection.sandstormDb, this.connection.frontendRefRegistry, this.userId);
+  },
+});
 
 Meteor.publish("grainCapabilities", async function (grainId) {
   check(grainId, String);
