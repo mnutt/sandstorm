@@ -13,7 +13,7 @@ const fixture = path.join(source, "sandstorm/test-app");
 const spk = path.join(root, "bin/spk");
 const pkg = capnp.importSystem("sandstorm/package.capnp");
 
-test("packaged schemas describe an interface and decode each advertised payload independently", t => {
+test("packaged catalog describes interface methods and tag field types", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "powerbox-catalog-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.cpSync(fixture, dir, { recursive: true });
@@ -23,34 +23,19 @@ test("packaged schemas describe an interface and decode each advertised payload 
       { cwd: dir });
   execFileSync(spk, ["unpack", "test.spk", "unpacked"], { cwd: dir });
   const manifest = capnp.parse(pkg.Manifest, fs.readFileSync(path.join(dir, "unpacked/sandstorm-manifest")));
-  const { schemas, tags } = manifest.powerboxCatalog;
+  const { tags } = manifest.powerboxCatalog;
   const [iface, struct] = tags;
   assert.equal(iface.name, "TestPowerboxCap");
   assert.ok(iface.methods.includes("read() -> (text: Text)"));
   assert.equal(struct.name, "TestPowerboxCap.PowerboxTag");
-  assert.equal(iface.valueType, struct.id);
-  assert.equal(struct.valueType, struct.id);
-
-  const value = execFileSync(path.join(root, "bin/capnp"),
-      ["eval", "-I" + source, "-b", "test-app.capnp", "testTag"], { cwd: dir });
-  const input = capnp.serialize(pkg.InspectPowerboxValues, { schemas, values: [
-    { typeId: iface.valueType, value },
-    { typeId: struct.id, value: Buffer.from("incomplete") },
-    { typeId: struct.id, value },
-  ] });
-  const output = execFileSync(spk, ["inspect-powerbox-values"], { input });
-  assert.deepEqual(capnp.parse(pkg.InspectPowerboxValues.Result, output).values,
-      ['(i = 123, s = "foo")', "", '(i = 123, s = "foo")']);
+  assert.deepEqual(iface.fields, ["i: UInt32", "s: Text"]);
+  assert.deepEqual(struct.fields, iface.fields);
 });
 
 test("ApiSession can publish its payload explicitly and older packages can omit the catalog", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "powerbox-api-catalog-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const options = { cwd: dir, env: { ...process.env, PWD: dir } };
-  fs.writeFileSync(path.join(dir, "api.capnp"), `@0x842c95dc5bb73eee;
-using Api = import "/sandstorm/api-session.capnp".ApiSession;
-const value :Api.PowerboxTag = (canonicalUrl = "https://example.org/calendar");
-`);
   function pack(publicTags, filename) {
     fs.writeFileSync(path.join(dir, "pkg.capnp"), `@0xcfa44cbba29bfb66;
 using Spk = import "/sandstorm/package.capnp";
@@ -68,17 +53,12 @@ const pkgdef :Spk.PackageDefinition = (
   }
 
   assert.equal(pack("", "legacy").powerboxCatalog, undefined);
-  const { tags, schemas } = pack(`publicTags = [
+  const { tags } = pack(`publicTags = [
     (schemaFile = "/sandstorm/api-session.capnp", typeName = "ApiSession",
      valueTypeName = "ApiSession.PowerboxTag")
   ]`, "calendar").powerboxCatalog;
   const [api] = tags;
   assert.equal(api.name, "ApiSession");
   assert.ok(api.methods.some(method => method.startsWith("get(")));
-  const value = execFileSync(path.join(root, "bin/capnp"),
-      ["eval", "-I" + source, "-b", "api.capnp", "value"], options);
-  const input = capnp.serialize(pkg.InspectPowerboxValues, { schemas, values: [{ typeId: api.valueType, value }] });
-  const output = execFileSync(spk, ["inspect-powerbox-values"], { input });
-  assert.match(capnp.parse(pkg.InspectPowerboxValues.Result, output).values[0],
-      /canonicalUrl = "https:\/\/example\.org\/calendar"/);
+  assert.ok(api.fields.includes("canonicalUrl: Text"));
 });

@@ -171,8 +171,7 @@ if (allowDemo) {
     // that package isn't installed, store the version number so we can filter on it later.
     let packageQuery = {};
     if (appIndexData) {
-      let appIndexPackageQuery = globalDb.collections.packages.find({ _id: appIndexData.packageId },
-          { fields: { "manifest.powerboxCatalog": 0 } });
+      let appIndexPackageQuery = globalDb.collections.packages.find({ _id: appIndexData.packageId });
       if (await globalDb.collections.packages.findOneAsync({ _id: appIndexData.packageId })) {
         return packageCursorAndMaybeUserActions(this.userId, appId, appIndexPackageQuery);
       }
@@ -188,7 +187,7 @@ if (allowDemo) {
     packageQuery.appId = appId;
     const packageCursor = globalDb.collections.packages.find(
       packageQuery,
-      { fields: { "manifest.powerboxCatalog": 0 }, sort: { "manifest.appVersion": -1 },
+      { sort: { "manifest.appVersion": -1 },
         limit: 1,
       });
     return packageCursorAndMaybeUserActions(this.userId, appId, packageCursor);

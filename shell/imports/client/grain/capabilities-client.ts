@@ -48,13 +48,18 @@ interface ReceivedCapability {
 
 const receivedCapabilities = new Mongo.Collection<ReceivedCapability>("grainReceivedCapabilities");
 const capabilityKey = "grains.capabilities.";
+interface CatalogTag {
+  id: string;
+  name: string;
+  methods?: string[];
+  fields?: string[];
+}
+
 interface Descriptor {
   quality?: string;
   tags: Array<{
     id: string;
     interfaceName?: string;
-    methods?: string[];
-    decodedValue?: string;
     api?: { canonicalUrl?: string; authentication?: string; oauthScopes?: string[] };
     unreadable?: boolean;
   }>;
@@ -148,21 +153,29 @@ Template.sandstormGrainCapabilities.helpers({
   offeredCapabilitiesTable() {
     const grainId = Template.currentData().grain.grainId();
     const descriptors: Descriptor[] = offeredCapabilities.findOne(grainId)?.offers || [];
+    const grain = globalDb.getGrain(grainId);
+    const pkg = grain && (globalDb.collections.devPackages.findOne({ appId: grain.appId }) ||
+        globalDb.collections.packages.findOne(grain.packageId));
+    const catalog: CatalogTag[] = pkg?.manifest?.powerboxCatalog?.tags || [];
+    const definitions = new Map(catalog.map(tag => [tag.id, tag]));
     const offers = descriptors.map(descriptor => {
-      const tags = descriptor.tags.map((tag, index) => ({
-        first: index === 0,
-        id: "0x" + BigInt(tag.id).toString(16),
-        name: tag.interfaceName,
-        methods: tag.methods,
-        decodedValue: tag.decodedValue,
-        hasDetails: !!(tag.methods?.length || tag.decodedValue || tag.api?.canonicalUrl || tag.api?.authentication ||
-            tag.api?.oauthScopes || tag.unreadable),
-        canonicalUrl: tag.api?.canonicalUrl,
-        authentication: tag.api?.authentication,
-        oauthScopes: tag.api?.oauthScopes?.join(", "),
-        hasOAuth: tag.api?.oauthScopes !== undefined,
-        unreadable: tag.unreadable,
-      }));
+      const tags = descriptor.tags.map((tag, index) => {
+        const definition = definitions.get(tag.id);
+        return {
+          first: index === 0,
+          id: "0x" + BigInt(tag.id).toString(16),
+          name: definition?.name || tag.interfaceName,
+          methods: definition?.methods,
+          fields: definition?.fields,
+          hasDetails: !!(definition?.methods?.length || definition?.fields?.length || tag.api?.canonicalUrl || tag.api?.authentication ||
+              tag.api?.oauthScopes || tag.unreadable),
+          canonicalUrl: tag.api?.canonicalUrl,
+          authentication: tag.api?.authentication,
+          oauthScopes: tag.api?.oauthScopes?.join(", "),
+          hasOAuth: tag.api?.oauthScopes !== undefined,
+          unreadable: tag.unreadable,
+        };
+      });
       return {
         tags,
         preferred: descriptor.quality === "preferred",

@@ -22,7 +22,10 @@
                   {{#if table.columns.details}}
                     <td>
                       {{#each method in tag.methods}}<div><code>{{method}}</code></div>{{/each}}
-                      {{#if tag.decodedValue}}<div><code>{{tag.decodedValue}}</code></div>{{/if}}
+                      {{#if tag.fields.length}}
+                        <div>{{_ "grains.capabilities.tagFields"}}</div>
+                        {{#each field in tag.fields}}<div><code>{{field}}</code></div>{{/each}}
+                      {{/if}}
                       {{#if tag.canonicalUrl}}<div>{{_ "grains.capabilities.canonicalUrl"}} <code>{{tag.canonicalUrl}}</code></div>{{/if}}
                       {{#if tag.authentication}}<div>{{_ "grains.capabilities.authentication"}}: {{tag.authentication}}</div>{{/if}}
                       {{#if tag.hasOAuth}}
