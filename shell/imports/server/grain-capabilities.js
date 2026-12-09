@@ -14,8 +14,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { execFile } from "child_process";
-import { SANDSTORM_ALTHOME } from "/imports/server/constants";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
@@ -58,61 +56,10 @@ function summarizeOfferedTag(tag) {
   }
 }
 
-const InspectValues = Capnp.importSystem("sandstorm/package.capnp").InspectPowerboxValues;
-
-async function inspectOfferedTags(db, grain, offers) {
-  const fields = { "manifest.powerboxCatalog": 1 };
-  const dev = await db.collections.devPackages.findOneAsync({ appId: grain.appId }, { fields });
-  const pkg = dev || await db.collections.packages.findOneAsync(grain.packageId, { fields });
-  const catalog = pkg?.manifest?.powerboxCatalog;
-  if (!catalog?.tags?.length) return false;
-
-  const definitions = new Map(catalog.tags.map(tag => [tag.id, tag]));
-  const values = [];
-  const summaries = [];
-  for (const [i, descriptor] of advertisedDescriptors(grain).entries()) {
-    for (const [j, tag] of (descriptor.tags || []).entries()) {
-      const definition = definitions.get(tag.id);
-      if (!definition) continue;
-      const summary = offers[i].tags[j];
-      summary.interfaceName = definition.name;
-      summary.methods = definition.methods;
-      if (tag.value && definition.valueType && definition.valueType !== "0") {
-        values.push({ typeId: definition.valueType, value: Buffer.from(tag.value) });
-        summaries.push(summary);
-      }
-    }
-  }
-
-  if (!values.length) return true;
-  const input = Capnp.serialize(InspectValues, { schemas: Buffer.from(catalog.schemas), values });
-  const spk = SANDSTORM_ALTHOME ? SANDSTORM_ALTHOME + "/latest/bin/spk" : "/bin/spk";
-  try {
-    const output = await new Promise((resolve, reject) => {
-      const child = execFile(spk, ["inspect-powerbox-values"],
-          { encoding: "buffer", timeout: 4000, maxBuffer: 1024 * 1024 },
-          (err, stdout) => err ? reject(err) : resolve(stdout));
-      child.stdin.on("error", reject);
-      child.stdin.end(input);
-    });
-    const decoded = Capnp.parse(InspectValues.Result, output).values;
-    summaries.forEach((summary, i) => {
-      if (decoded[i]) summary.decodedValue = decoded[i];
-      else summary.unreadable = true;
-    });
-  } catch {
-    summaries.forEach(summary => { summary.unreadable = true; });
-  }
-  return true;
-}
-
-function advertisedDescriptors(grain) {
-  return (grain.cachedViewInfo?.matchRequests || []).filter(d => d.quality !== "unacceptable");
-}
-
 function offeredCapabilityFields(grain) {
+  const { matchRequests = [] } = grain.cachedViewInfo || {};
   return {
-    offers: advertisedDescriptors(grain)
+    offers: matchRequests.filter(descriptor => descriptor.quality !== "unacceptable")
         .map(descriptor => ({
           quality: descriptor.quality,
           tags: (descriptor.tags || []).map(summarizeOfferedTag),
@@ -195,22 +142,10 @@ Meteor.publish("grainCapabilities", async function (grainId) {
   if (!this.userId) return this.ready();
 
   const owner = db.collections.grains.find({ _id: grainId, userId: this.userId },
-      { fields: { "cachedViewInfo.matchRequests": 1, appId: 1, packageId: 1 } });
-  let revision = 0;
-  this.onStop(() => { ++revision; });
-  const publishOffers = (event, grain) => {
-    const current = ++revision;
-    const fields = offeredCapabilityFields(grain);
-    this[event]("grainOfferedCapabilities", grainId, fields);
-    if (!fields.offers.length) return;
-    const inspected = offeredCapabilityFields(grain);
-    inspectOfferedTags(db, grain, inspected.offers).then(found => {
-      if (found && current === revision) this.changed("grainOfferedCapabilities", grainId, inspected);
-    }).catch(err => console.error("Error inspecting powerbox tags:", err));
-  };
+      { fields: { "cachedViewInfo.matchRequests": 1 } });
   const ownership = await owner.observeAsync({
-    added: grain => publishOffers("added", grain),
-    changed: grain => publishOffers("changed", grain),
+    added: grain => this.added("grainOfferedCapabilities", grainId, offeredCapabilityFields(grain)),
+    changed: grain => this.changed("grainOfferedCapabilities", grainId, offeredCapabilityFields(grain)),
     removed: () => this.stop(),
   });
   this.onStop(() => ownership.stop());

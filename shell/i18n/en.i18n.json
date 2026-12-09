@@ -261,6 +261,7 @@
       "actions": "Actions",
       "tags": "Capability",
       "apiDetails": "API details",
+      "tagFields": "Tag fields",
       "status": "Status",
       "revoked": "Revoked",
       "expires": "Expires __date__",

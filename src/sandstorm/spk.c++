@@ -33,7 +33,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
-#include <sys/resource.h>
 #include <errno.h>
 #include <sandstorm/package.capnp.h>
 #include <sandstorm/appid-replacements.capnp.h>
@@ -184,9 +183,13 @@ kj::String typeName(capnp::Type type) {
   }
 }
 
+kj::String describeField(capnp::StructSchema::Field field) {
+  return kj::str(field.getProto().getName(), ": ", typeName(field.getType()));
+}
+
 kj::String signatureFields(capnp::StructSchema schema) {
   auto fields = KJ_MAP(field, schema.getFields()) {
-    return kj::str(field.getProto().getName(), ": ", typeName(field.getType()));
+    return describeField(field);
   };
   return kj::str("(", kj::strArray(fields, ", "), ")");
 }
@@ -199,25 +202,6 @@ void collectMethods(capnp::InterfaceSchema schema, std::set<uint64_t>& seen,
                         " -> ", signatureFields(method.getResultType())));
   }
   for (auto parent: schema.getSuperclasses()) collectMethods(parent, seen, methods);
-}
-
-void collectValueSchemas(capnp::Type type, std::map<uint64_t, capnp::Schema>& nodes) {
-  if (type.isList()) return collectValueSchemas(type.asList().getElementType(), nodes);
-  if (type.isEnum()) {
-    nodes.emplace(type.asEnum().getProto().getId(), type.asEnum());
-  } else if (type.isInterface()) {
-    nodes.emplace(type.asInterface().getProto().getId(), type.asInterface());
-  } else if (type.isStruct()) {
-    auto schema = type.asStruct();
-    // Two fields can instantiate the same generic struct with different argument types.
-    for (auto scope: schema.getGenericScopeIds()) {
-      for (auto arg: schema.getBrandArgumentsAtScope(scope)) collectValueSchemas(arg, nodes);
-    }
-    if (!nodes.emplace(schema.getProto().getId(), schema).second) return;
-    for (auto field: schema.getGeneric().asStruct().getFields()) {
-      collectValueSchemas(field.getType(), nodes);
-    }
-  }
 }
 
 }  // namespace
@@ -266,8 +250,6 @@ public:
           "(In the future, we plan to add features to better protect your keyring.)\n"
           "\n"
           "Note that you may combine two keyring files by simply concatenating them.")
-        .addSubCommand("inspect-powerbox-values", KJ_BIND_METHOD(*this, getInspectValuesMain),
-                       "Decode a binary InspectPowerboxValues message from stdin for grain settings.")
         .addSubCommand("keygen", KJ_BIND_METHOD(*this, getKeygenMain),
                        "Generate a new app ID and private key.")
         .addSubCommand("listkeys", KJ_BIND_METHOD(*this, getListkeysMain),
@@ -338,7 +320,6 @@ private:
     auto catalog = inspectedPackage.getRoot<spk::PackageDefinition>().getManifest().initPowerboxCatalog();
     auto tags = catalog.initTags(declarations.size());
     std::set<uint64_t> tagIds;
-    std::map<uint64_t, capnp::Schema> nodes;
     for (auto i: kj::indices(declarations)) {
       auto decl = declarations[i];
       auto file = decl.getSchemaFile();
@@ -373,48 +354,11 @@ private:
       } else {
         KJ_REQUIRE(!decl.hasValueTypeName(), "only interface tags can override the payload type");
       }
-      collectValueSchemas(schema.asStruct(), nodes);
-      tag.setValueType(schema.getProto().getId());
+      auto fields = schema.asStruct().getFields();
+      auto descriptions = tag.initFields(fields.size());
+      for (auto j: kj::indices(fields)) descriptions.set(j, describeField(fields[j]));
     }
-    capnp::MallocMessageBuilder schemas;
-    auto output = schemas.initRoot<capnp::schema::CodeGeneratorRequest>().initNodes(nodes.size());
-    uint index = 0;
-    for (auto& entry: nodes) output.setWithCaveats(index++, entry.second.getProto());
-    catalog.setSchemas(capnp::messageToFlatArray(schemas).asBytes());
     packageDef = inspectedPackage.getRoot<spk::PackageDefinition>().asReader();
-  }
-
-  kj::MainFunc getInspectValuesMain() {
-    return kj::MainBuilder(context, "spk", "Decode powerbox tag values.")
-        .callAfterParsing(KJ_BIND_METHOD(*this, inspectValues)).build();
-  }
-
-  kj::MainBuilder::Validity inspectValues() {
-    // Both schema and payload are app-controlled. Isolate decoding from the shell process.
-    struct rlimit memory = {256u << 20, 256u << 20};
-    struct rlimit cpu = {2, 2};
-    KJ_SYSCALL(setrlimit(RLIMIT_AS, &memory));
-    KJ_SYSCALL(setrlimit(RLIMIT_CPU, &cpu));
-    capnp::StreamFdMessageReader request(STDIN_FILENO);
-    auto input = request.getRoot<spk::InspectPowerboxValues>();
-    kj::ArrayInputStream stream(input.getSchemas());
-    capnp::InputStreamMessageReader schemas(stream);
-    capnp::SchemaLoader loader;
-    for (auto node: schemas.getRoot<capnp::schema::CodeGeneratorRequest>().getNodes()) loader.load(node);
-    capnp::MallocMessageBuilder response;
-    auto values = input.getValues();
-    auto output = response.initRoot<spk::InspectPowerboxValues::Result>().initValues(values.size());
-    for (auto i: kj::indices(values)) {
-      try {
-        auto schema = loader.get(values[i].getTypeId()).asStruct();
-        kj::ArrayInputStream bytes(values[i].getValue());
-        capnp::InputStreamMessageReader payload(bytes);
-        auto text = kj::str(payload.getRoot<capnp::DynamicStruct>(schema));
-        if (text.size() <= 8192) output.set(i, text);
-      } catch (kj::Exception&) { /* Leave unreadable values empty. */ }
-    }
-    capnp::writeMessageToFd(STDOUT_FILENO, response);
-    return true;
   }
 
   kj::MainBuilder::Validity setPackageDef(kj::StringPtr arg) {

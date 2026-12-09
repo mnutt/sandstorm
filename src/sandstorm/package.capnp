@@ -183,18 +183,7 @@ struct PowerboxCatalog {
     id @0 :UInt64;
     name @1 :Text;
     methods @2 :List(Text);
-    valueType @3 :UInt64; # Zero for tags with no published payload.
-  }
-  schemas @1 :Data; # Serialized capnp/schema.capnp CodeGeneratorRequest containing payload nodes.
-}
-
-struct InspectPowerboxValues {
-  struct Result { values @0 :List(Text); }
-  schemas @0 :Data;
-  values @1 :List(Value);
-  struct Value {
-    typeId @0 :UInt64;
-    value @1 :Data; # Framed Cap'n Proto message from the cached descriptor.
+    fields @3 :List(Text); # Top-level payload field names and types, formatted by spk.
   }
 }
 
