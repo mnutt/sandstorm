@@ -63,14 +63,10 @@ class FrontendRefRegistry {
     }
   }
 
-  async advertisedTypeIds(db, accountId, hasVisibleGrains) {
+  async advertisedTypeIds(db, account, hasVisibleGrains) {
     const ids = [];
     for (const [id, handler] of Object.entries(this._typeIdHandlers)) {
-      // Only return the type. Picker options can contain addresses, contacts, or payment details.
-      const available = handler.availableForDiscovery
-          ? await handler.availableForDiscovery(db, accountId, hasVisibleGrains)
-          : (await handler.query(db, accountId)).length > 0;
-      if (available) ids.push(id);
+      if (await handler.availableForDiscovery?.(db, account, hasVisibleGrains)) ids.push(id);
     }
     return ids;
   }
@@ -136,8 +132,8 @@ class FrontendRefRegistry {
     //         powerbox request will fail if they aren't met.
     //     `frontendRef` (returned) is the value that will be written for the key specified
     //         by `frontendRefField` in the single-key object `ApiTokens.frontendRef`.
-    //   `availableForDiscovery`: Optional cheaper test for whether an unconstrained query
-    //       has an option. Receives (db, accountId, hasVisibleGrains).
+    //   `availableForDiscovery`: Opt in to listing this type when an unconstrained query has an option.
+    //       Receives (db, account, hasVisibleGrains) and must not enumerate picker options.
     //    `query`: Callback to populate options for a powerbox request for this type ID. Has
     //        signature `(db, userAccountId, tagValue) -> options`, where:
     //      `tagValue`: A Buffer of the Cap'n-Proto-encoded `PowerboxDescriptor.Tag.value`.

@@ -194,6 +194,7 @@ globalThis.BlackrockPayments.registerPaymentsApi =
   frontendRefRegistry.register({
     frontendRefField: "stripePaymentAcceptor",
     typeId: PaymentsRpc.PaymentAcceptor.typeId,
+    availableForDiscovery: (_db, account) => account.isAdmin,
 
     restore(db, saveTemplate, params) {
       return new Capnp.Capability(new PaymentAcceptorImpl(db, saveTemplate, params),

@@ -212,7 +212,7 @@ function registerUiViewQueryHandler(frontendRefRegistry) {
 
   frontendRefRegistry.register({
     typeId: Grain.UiView.typeId,
-    availableForDiscovery: (db, accountId, hasVisibleGrains) => hasVisibleGrains,
+    availableForDiscovery: (_db, _account, hasVisibleGrains) => hasVisibleGrains,
 
     async query(db, userId, value) {
       if (!userId) return [];

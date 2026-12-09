@@ -158,8 +158,9 @@ describe("browsing advertised APIs", function () {
 
   it("shows schema details only for eligible shell handlers and omits their picker options", async function () {
     const api = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
-    registry.register({ typeId: api.typeId, query: () => [{ _id: "private picker detail" }] });
-    registry.register({ typeId: "100", query: () => [] });
+    const query = () => assert.fail("discovery must not query picker options");
+    registry.register({ typeId: api.typeId, query, availableForDiscovery: (_db, account) => account._id === "alice" });
+    registry.register({ typeId: "100", query });
     registry.register({ typeId: "101", availableForDiscovery: (_db, _id, hasGrains) => hasGrains,
       query: () => assert.fail("unnecessary picker lookup") });
     registry.register({ frontendRefField: "restoreOnly" });

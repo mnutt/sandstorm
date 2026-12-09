@@ -445,6 +445,7 @@ Meteor.startup(() => {
   globalThis.globalFrontendRefRegistry.register({
     frontendRefField: "emailVerifier",
     typeId: EmailRpc.EmailVerifier.typeId,
+    availableForDiscovery: () => true,
 
     restore(db, saveTemplate, params) {
       return new Capnp.Capability(new EmailVerifierImpl(db, saveTemplate, params),
@@ -498,6 +499,7 @@ Meteor.startup(() => {
   globalThis.globalFrontendRefRegistry.register({
     frontendRefField: "verifiedEmail",
     typeId: EmailRpc.VerifiedEmail.typeId,
+    availableForDiscovery: () => true,
 
     restore(db, saveTemplate) {
       return new Capnp.Capability(new VerifiedEmailImpl(db, saveTemplate),

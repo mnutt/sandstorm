@@ -107,6 +107,7 @@ function registerHttpApiFrontendRef(registry) {
   registry.register({
     frontendRefField: "http",
     typeId: ApiSession.typeId,
+    availableForDiscovery: () => true,
 
     restore(db, saveTemplate, value) {
       return newExternalHttpSession(value.url, value.auth, db, saveTemplate);

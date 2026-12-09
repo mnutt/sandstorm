@@ -133,6 +133,7 @@ Meteor.startup(() => {
   globalThis.globalFrontendRefRegistry.register({
     frontendRefField: "ipInterface",
     typeId: IpRpc.IpInterface.typeId,
+    availableForDiscovery: (_db, account) => account.isAdmin,
 
     restore(db, saveTemplate) {
       return new Capnp.Capability(new IpInterfaceImpl(db, saveTemplate),
@@ -268,6 +269,7 @@ Meteor.startup(() => {
   globalThis.globalFrontendRefRegistry.register({
     frontendRefField: "ipNetwork",
     typeId: IpRpc.IpNetwork.typeId,
+    availableForDiscovery: (_db, account) => account.isAdmin,
 
     restore(db, saveTemplate, value) {
       return new Capnp.Capability(

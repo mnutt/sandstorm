@@ -163,8 +163,9 @@ function reachableTypes(catalog, roots) {
 }
 
 export async function listAdvertisedApis(db, registry, accountId) {
-  if (!accountId || !await db.collections.users.findOneAsync(
-      { _id: accountId, loginCredentials: { $exists: true } }, { fields: { _id: 1 } })) {
+  const account = accountId && await db.collections.users.findOneAsync(
+      { _id: accountId, loginCredentials: { $exists: true } }, { fields: { isAdmin: 1, loginCredentials: 1 } });
+  if (!account) {
     throw new Meteor.Error(403, "Sign in to browse advertised APIs.");
   }
   const active = { trashed: { $exists: false }, suspended: { $ne: true } };
@@ -250,7 +251,7 @@ export async function listAdvertisedApis(db, registry, accountId) {
       rows.push(row);
     }
   }
-  for (const id of await registry.advertisedTypeIds(db, accountId, hasVisibleGrains)) {
+  for (const id of await registry.advertisedTypeIds(db, account, hasVisibleGrains)) {
     rows.push({ tags: [tagIndex(id, shellCatalog)] });
   }
   const typeTables = Array.from(tables, ([catalog, table]) => reachableTypes(catalog, table.roots));

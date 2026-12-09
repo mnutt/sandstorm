@@ -81,6 +81,22 @@ globalThis.globalFrontendRefRegistry.register({
   frontendRefField: "identity",
   typeId: Identity.typeId,
 
+  async availableForDiscovery(db, account) {
+    // An organization member can pick their own identity when directory sharing is enabled.
+    if (await db.getOrganizationShareContacts() && await db.isUserInOrganizationAsync(account)) return true;
+
+    // Stop at the first contact whose account still exists.
+    const contacts = db.collections.contacts.rawCollection();
+    const match = await contacts.aggregate([
+      { $match: { ownerId: account._id } },
+      { $lookup: { from: "users", localField: "accountId", foreignField: "_id", as: "account" } },
+      { $match: { "account.0": { $exists: true } } },
+      { $limit: 1 },
+      { $project: { _id: 1 } },
+    ]).toArray();
+    return match.length > 0;
+  },
+
   restore(db, saveTemplate, accountId) {
     return new Capnp.Capability(new IdentityImpl(db, saveTemplate, accountId),
                                 IdentityRpc.PersistentIdentity);
