@@ -314,7 +314,7 @@ private:
   }
 
   void buildCatalog(kj::ArrayPtr<const kj::StringPtr> imports) {
-    auto declarations = packageDef.getPublicTags();
+    auto declarations = packageDef.getPowerboxTags();
     if (declarations.size() == 0) return;
     inspectedPackage.setRoot(packageDef);
     auto catalog = inspectedPackage.getRoot<spk::PackageDefinition>().getManifest().initPowerboxCatalog();

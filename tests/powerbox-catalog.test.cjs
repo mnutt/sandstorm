@@ -36,14 +36,14 @@ test("ApiSession can publish its payload explicitly and older packages can omit 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "powerbox-api-catalog-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const options = { cwd: dir, env: { ...process.env, PWD: dir } };
-  function pack(publicTags, filename) {
+  function pack(powerboxTags, filename) {
     fs.writeFileSync(path.join(dir, "pkg.capnp"), `@0xcfa44cbba29bfb66;
 using Spk = import "/sandstorm/package.capnp";
 const pkgdef :Spk.PackageDefinition = (
   id = "6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh",
   manifest = (appTitle = (defaultText = "Calendar"), appMarketingVersion = (defaultText = "1")),
   alwaysInclude = ["sandstorm-manifest"],
-  ${publicTags}
+  ${powerboxTags}
 );
 `);
     execFileSync(spk, ["pack", "-I" + source, "-k" + path.join(fixture, "test-app.key"),
@@ -53,7 +53,7 @@ const pkgdef :Spk.PackageDefinition = (
   }
 
   assert.equal(pack("", "legacy").powerboxCatalog, undefined);
-  const { tags } = pack(`publicTags = [
+  const { tags } = pack(`powerboxTags = [
     (schemaFile = "/sandstorm/api-session.capnp", typeName = "ApiSession",
      valueTypeName = "ApiSession.PowerboxTag")
   ]`, "calendar").powerboxCatalog;
