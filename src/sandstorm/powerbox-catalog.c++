@@ -64,7 +64,9 @@ kj::String describeField(capnp::StructSchema::Field field, TypeGraph& graph, Mem
   return kj::str(field.getProto().getName(), ": ", typeName(field.getType(), graph, member.fieldTypes));
 }
 
-kj::String signatureFields(capnp::StructSchema schema, TypeGraph& graph, Member& member) {
+kj::String signatureType(capnp::StructSchema schema, TypeGraph& graph, Member& member) {
+  // Only inline parameter and result lists have compiler-generated structs with no scope.
+  if (schema.getProto().getScopeId() != 0) return typeName(schema, graph, member.fieldTypes);
   auto fields = KJ_MAP(field, schema.getFields()) { return describeField(field, graph, member); };
   return kj::str("(", kj::strArray(fields, ", "), ")");
 }
@@ -74,9 +76,11 @@ void collectMethods(capnp::InterfaceSchema schema, std::set<uint64_t>& seen,
   if (!seen.insert(schema.getProto().getId()).second) return;
   for (auto method: schema.getMethods()) {
     auto& member = members.add();
-    auto params = signatureFields(method.getParamType(), graph, member);
-    auto results = signatureFields(method.getResultType(), graph, member);
-    member.text = kj::str(method.getProto().getName(), params, " -> ", results);
+    auto params = signatureType(method.getParamType(), graph, member);
+    auto results = method.isStreaming() ? kj::str("stream")
+                                        : signatureType(method.getResultType(), graph, member);
+    member.text = kj::str(method.getProto().getName(), params.startsWith("(") ? "" : " ",
+                          params, " -> ", results);
   }
   for (auto parent: schema.getSuperclasses()) collectMethods(parent, seen, graph, members);
 }

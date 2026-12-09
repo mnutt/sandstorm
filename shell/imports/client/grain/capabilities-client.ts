@@ -455,13 +455,11 @@ Template.powerboxSchemaCode.helpers({
     const refs = (member || (method ? tag?.methodMembers : tag?.fieldMembers)?.[index])?.fieldTypes;
     let fieldIndex = 0;
     let code: string = text;
-    // spk emits name(fields) -> (fields). Nested List types contain no commas.
-    // Keep short signatures inline and put long argument lists on indented lines.
+    // Each side of a signature can be an inline field list or a named struct.
     if (method && code.length > 88) {
-      const group = (fields: string) => fields.includes(", ")
-          ? "(\n  " + fields.split(", ").join(",\n  ") + "\n)" : "(" + fields + ")";
-      const signature = /^([A-Za-z_][A-Za-z_0-9]*)\((.*?)\) -> \((.*)\)$/.exec(code);
-      if (signature) code = signature[1] + group(signature[2]) + " -> " + group(signature[3]);
+      code = code.split(" -> ").map(side => side.includes(", ")
+          ? side.replace("(", "(\n  ").replace(/, /g, ",\n  ").replace(/\)$/, "\n)")
+          : side).join(" -> ");
     }
     const parts = code.match(/[A-Za-z_][A-Za-z_0-9]*|[^A-Za-z_]+/g) || [];
     let field = "";
@@ -482,7 +480,12 @@ Template.powerboxSchemaCode.helpers({
         const id = refs?.[fieldIndex++];
         if (tag?.typesById?.has(id)) typeId = id;
       }
-      const label = method ? `${parts[0]}(${field})` : field;
+      let label = field;
+      if (method) {
+        if (parts[i - 1]?.includes("->")) label = `${parts[0]}() -> ${part}`;
+        else if (!field) label = `${parts[0]} ${part}`;
+        else label = `${parts[0]}(${field})`;
+      }
       return { text: part, kind, typeId, label, current: selected?.type.id === typeId && selected?.label === label };
     });
   },

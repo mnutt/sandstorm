@@ -196,8 +196,8 @@ struct PowerboxCatalog {
     struct Member {
       text @0 :Text; # A field, method signature, or enumerant.
       fieldTypes @1 :List(UInt64);
-      # One ID per field in text, in display order. For List, use the innermost element.
-      # Zero denotes a built-in type.
+      # One ID per field type or named method parameter/result struct, in display order.
+      # For List, use the innermost element. Zero denotes a built-in field type.
       unionCase @2 :Bool;
     }
   }

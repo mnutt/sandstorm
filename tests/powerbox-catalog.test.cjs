@@ -53,7 +53,11 @@ const pkgdef :Spk.PackageDefinition = (
   }
 
   fs.writeFileSync(path.join(dir, "provider.capnp"), `@0xdac3983843e6b209;
-interface Provider { generate @0 (request :Request, sink :Sink) -> (result :Sink.Request); }
+interface Provider {
+  generate @0 (request :Request, sink :Sink) -> (result :Sink.Request);
+  dispatch @1 Request -> Message;
+  send @2 Request -> stream;
+}
 interface Sink { struct Request { value @0 :Text; } }
 struct Request { messages @0 :List(List(Message)); }
 struct Message { union { retry @0 :Request; role @1 :Role; } }
@@ -70,6 +74,11 @@ struct Unused { secret @0 :Text; }
   assert.notEqual(result.id, request.id);
   assert.equal(request.members[0].text, "messages: List(List(Message))");
   const message = byId.get(request.members[0].fieldTypes[0]);
+  const [, dispatch, send] = byId.get(catalog.tags[0].id).members;
+  assert.equal(dispatch.text, "dispatch Request -> Message");
+  assert.deepEqual(dispatch.fieldTypes, [request.id, message.id]);
+  assert.equal(send.text, "send Request -> stream");
+  assert.deepEqual(send.fieldTypes, [request.id]);
   assert.deepEqual(message.members.map(member => member.unionCase), [true, true]);
   assert.deepEqual(message.members[0].fieldTypes, [request.id]);
   const role = byId.get(message.members[1].fieldTypes[0]);
@@ -85,6 +94,6 @@ struct Unused { secret @0 :Text; }
   ]`, "calendar").powerboxCatalog;
   const [api] = tags;
   assert.equal(api.name, "ApiSession");
-  assert.ok(api.methods.some(method => method.startsWith("get(")));
+  assert.ok(api.methods.includes("get(path: Text, context: Context, ignoreBody: Bool) -> Response"));
   assert.ok(api.fields.includes("canonicalUrl: Text"));
 });

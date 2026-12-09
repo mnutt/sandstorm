@@ -28,7 +28,8 @@ module.exports["Browse shell-provided APIs from Grains"] = function (browser) {
     .assert.textContains(".api-methods .schema-field", "path")
     .assert.textContains(".api-methods .schema-type", "Text")
     .execute(function () {
-      return document.querySelector(".api-methods pre").textContent.includes("\n  path: Text,\n");
+      return Array.from(document.querySelectorAll(".api-methods pre"))
+          .some(method => method.textContent.includes("\n  path: Text,\n"));
     }, [], function (result) {
       browser.assert.equal(result.value, true, "long signatures indent each argument on a separate line");
     })
@@ -68,6 +69,14 @@ module.exports["Browse shell-provided APIs from Grains"] = function (browser) {
     }, [], function (result) {
       browser.assert.equal(result.value, true, "closing restores focus and preserves the method list position");
     })
+    .click(".api-methods button[data-label='get() -> Response']")
+    .assert.textContains(".type-inspector h2", "ApiSession.get() -> Response")
+    .assert.textContains(".type-column h3", "struct Response")
+    .assert.textContains(".type-column", "union {")
+    .click(".type-column button[data-label='content']")
+    .assert.textContains(".type-column:last-child", "statusCode: SuccessCode")
+    .click(".type-inspector .close-type")
+    .waitForElementNotPresent("dialog.type-inspector", medium_wait)
     .click(".toggle-methods")
     .waitForElementNotPresent(".api-methods", medium_wait)
     .clearValue(search)
