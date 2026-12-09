@@ -17,6 +17,7 @@
 // This is a tool for manipulating Sandstorm .spk files.
 
 #include "spk.h"
+#include "powerbox-catalog.h"
 #include <kj/debug.h>
 #include <kj/io.h>
 #include <kj/encoding.h>
@@ -167,43 +168,6 @@ capnp::ParsedSchema nestedType(capnp::ParsedSchema file, kj::StringPtr name) {
   return file.getNested(name);
 }
 
-kj::String typeName(capnp::Type type) {
-  switch (type.which()) {
-    case capnp::schema::Type::STRUCT: return kj::str(type.asStruct().getUnqualifiedName());
-    case capnp::schema::Type::ENUM: return kj::str(type.asEnum().getUnqualifiedName());
-    case capnp::schema::Type::INTERFACE: return kj::str(type.asInterface().getUnqualifiedName());
-    case capnp::schema::Type::LIST:
-      return kj::str("List(", typeName(type.asList().getElementType()), ")");
-    default: {
-      static const char* const names[] = {"Void", "Bool", "Int8", "Int16", "Int32", "Int64",
-        "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64", "Text", "Data"};
-      auto kind = static_cast<uint>(type.which());
-      return kj::str(kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "AnyPointer");
-    }
-  }
-}
-
-kj::String describeField(capnp::StructSchema::Field field) {
-  return kj::str(field.getProto().getName(), ": ", typeName(field.getType()));
-}
-
-kj::String signatureFields(capnp::StructSchema schema) {
-  auto fields = KJ_MAP(field, schema.getFields()) {
-    return describeField(field);
-  };
-  return kj::str("(", kj::strArray(fields, ", "), ")");
-}
-
-void collectMethods(capnp::InterfaceSchema schema, std::set<uint64_t>& seen,
-                    kj::Vector<kj::String>& methods) {
-  if (!seen.insert(schema.getProto().getId()).second) return;
-  for (auto method: schema.getMethods()) {
-    methods.add(kj::str(method.getProto().getName(), signatureFields(method.getParamType()),
-                        " -> ", signatureFields(method.getResultType())));
-  }
-  for (auto parent: schema.getSuperclasses()) collectMethods(parent, seen, methods);
-}
-
 }  // namespace
 
 class SpkTool final: public AbstractMain {
@@ -318,7 +282,7 @@ private:
     if (declarations.size() == 0) return;
     inspectedPackage.setRoot(packageDef);
     auto catalog = inspectedPackage.getRoot<spk::PackageDefinition>().getManifest().initPowerboxCatalog();
-    auto tags = catalog.initTags(declarations.size());
+    kj::Vector<PowerboxTagSchema> schemas;
     std::set<uint64_t> tagIds;
     for (auto i: kj::indices(declarations)) {
       auto decl = declarations[i];
@@ -338,26 +302,18 @@ private:
       }
       auto root = parser.parseDiskFile(file, path, imports);
       auto schema = nestedType(root, decl.getTypeName());
-      auto tag = tags[i];
       auto id = schema.getProto().getId();
       KJ_REQUIRE(tagIds.insert(id).second, "duplicate public tag", decl.getTypeName());
-      tag.setId(id);
-      tag.setName(decl.getTypeName());
+      kj::Maybe<capnp::StructSchema> payload;
       if (schema.getProto().isInterface()) {
-        std::set<uint64_t> seen;
-        kj::Vector<kj::String> methods;
-        collectMethods(schema.asInterface(), seen, methods);
-        auto output = tag.initMethods(methods.size());
-        for (auto j: kj::indices(methods)) output.set(j, methods[j]);
-        if (!decl.hasValueTypeName()) continue;
-        schema = nestedType(root, decl.getValueTypeName());
+        if (decl.hasValueTypeName()) payload = nestedType(root, decl.getValueTypeName()).asStruct();
       } else {
         KJ_REQUIRE(!decl.hasValueTypeName(), "only interface tags can override the payload type");
+        payload = schema.asStruct();
       }
-      auto fields = schema.asStruct().getFields();
-      auto descriptions = tag.initFields(fields.size());
-      for (auto j: kj::indices(fields)) descriptions.set(j, describeField(fields[j]));
+      schemas.add(PowerboxTagSchema{decl.getTypeName(), schema, payload});
     }
+    describePowerboxCatalog(catalog, schemas);
     packageDef = inspectedPackage.getRoot<spk::PackageDefinition>().asReader();
   }
 

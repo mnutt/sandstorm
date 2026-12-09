@@ -69,7 +69,7 @@ struct PackageDefinition {
   # Types published for the grain settings inspector. Names are relative to schemaFile.
   struct PowerboxTagDefinition {
     schemaFile @0 :Text; # Relative to the pkgdef, or absolute within the Cap'n Proto import path.
-    typeName @1 :Text;   # Interface or struct, including enclosing names if nested.
+    typeName @1 :Text;   # Interface or struct whose type ID identifies the tag. Use a qualified name if nested.
     valueTypeName @2 :Text; # Optional struct payload for an interface tag.
   }
 
@@ -179,11 +179,27 @@ struct Manifest {
 
 struct PowerboxCatalog {
   tags @0 :List(Tag);
+  types @1 :List(TypeDefinition); # Reachable named types, each listed once by Cap'n Proto ID.
   struct Tag {
     id @0 :UInt64;
     name @1 :Text;
+    valueTypeId @4 :UInt64; # Zero if no payload schema was declared.
     methods @2 :List(Text);
     fields @3 :List(Text); # Top-level payload field names and types, formatted by spk.
+  }
+  struct TypeDefinition {
+    id @0 :UInt64;
+    name @1 :Text;
+    kind @2 :Kind;
+    enum Kind { structType @0; enumType @1; interfaceType @2; }
+    members @3 :List(Member);
+    struct Member {
+      text @0 :Text; # A field, method signature, or enumerant.
+      fieldTypes @1 :List(UInt64);
+      # One ID per field in text, in display order. For List, use the innermost element.
+      # Zero denotes a built-in type.
+      unionCase @2 :Bool;
+    }
   }
 }
 

@@ -52,6 +52,32 @@ const pkgdef :Spk.PackageDefinition = (
     return capnp.parse(pkg.Manifest, fs.readFileSync(path.join(dir, filename, "sandstorm-manifest")));
   }
 
+  fs.writeFileSync(path.join(dir, "provider.capnp"), `@0xdac3983843e6b209;
+interface Provider { generate @0 (request :Request, sink :Sink) -> (result :Sink.Request); }
+interface Sink { struct Request { value @0 :Text; } }
+struct Request { messages @0 :List(List(Message)); }
+struct Message { union { retry @0 :Request; role @1 :Role; } }
+enum Role { user @0; assistant @1; }
+struct Unused { secret @0 :Text; }
+`);
+  const provider = pack('powerboxTags = [(schemaFile = "provider.capnp", typeName = "Provider")]', "provider");
+  const catalog = provider.powerboxCatalog;
+  const byId = new Map(catalog.types.map(type => [type.id, type]));
+  const [request, sink, result] = byId.get(catalog.tags[0].id).members[0].fieldTypes.map(id => byId.get(id));
+  assert.equal(request.name, "Request");
+  assert.equal(sink.kind, "interfaceType");
+  assert.equal(result.name, "Request");
+  assert.notEqual(result.id, request.id);
+  assert.equal(request.members[0].text, "messages: List(List(Message))");
+  const message = byId.get(request.members[0].fieldTypes[0]);
+  assert.deepEqual(message.members.map(member => member.unionCase), [true, true]);
+  assert.deepEqual(message.members[0].fieldTypes, [request.id]);
+  const role = byId.get(message.members[1].fieldTypes[0]);
+  assert.equal(role.kind, "enumType");
+  assert.deepEqual(role.members.map(member => member.text), ["user", "assistant"]);
+  assert.equal(byId.size, catalog.types.length);
+  assert.ok(!catalog.types.some(type => type.name === "Unused"));
+
   assert.equal(pack("", "legacy").powerboxCatalog, undefined);
   const { tags } = pack(`powerboxTags = [
     (schemaFile = "/sandstorm/api-session.capnp", typeName = "ApiSession",
