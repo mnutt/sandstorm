@@ -223,7 +223,11 @@ limitations under the License.
 </template>
 
 <template name="grains">
-  {{> sandstormGrainListPage . }}
+  {{#if viewAdvertisedApis}}
+    {{> sandstormAdvertisedApis}}
+  {{else}}
+    {{> sandstormGrainListPage . }}
+  {{/if}}
 </template>
 
 <template name="appDetails">

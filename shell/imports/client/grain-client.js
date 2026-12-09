@@ -1892,6 +1892,7 @@ Router.map(function () {
         _quotaEnforcer: globalQuotaEnforcer,
         _staticHost: globalDb.makeWildcardHost("static"),
         viewTrash: this.getParams().hash === "trash",
+        viewAdvertisedApis: this.getParams().hash === "advertised-apis",
       };
     },
   });

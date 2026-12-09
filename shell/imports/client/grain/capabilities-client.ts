@@ -2,6 +2,9 @@ import { TAPi18n } from "/imports/tapi18n";
 import { Meteor } from "meteor/meteor";
 import { Mongo } from "meteor/mongo";
 import { Template } from "meteor/templating";
+import type { Blaze } from "meteor/blaze";
+import { ReactiveVar } from "meteor/reactive-var";
+import { Router } from "meteor/vlasky:galvanized-iron-router";
 import { check } from "meteor/check";
 import { globalDb } from "/imports/db-deprecated";
 import { computeTitleFromTokenOwnerUser } from "/imports/client/model-helpers";
@@ -50,7 +53,7 @@ const receivedCapabilities = new Mongo.Collection<ReceivedCapability>("grainRece
 const capabilityKey = "grains.capabilities.";
 interface CatalogTag {
   id: string;
-  name: string;
+  name?: string;
   methods?: string[];
   fields?: string[];
 }
@@ -153,7 +156,7 @@ Template.sandstormGrainCapabilities.helpers({
   offeredCapabilitiesTable() {
     const grainId = Template.currentData().grain.grainId();
     const descriptors: Descriptor[] = offeredCapabilities.findOne(grainId)?.offers || [];
-    const grain = globalDb.getGrain(grainId);
+    const grain = globalDb.collections.grains.findOne(grainId);
     const pkg = grain && (globalDb.collections.devPackages.findOne({ appId: grain.appId }) ||
         globalDb.collections.packages.findOne(grain.packageId));
     const catalog: CatalogTag[] = pkg?.manifest?.powerboxCatalog?.tags || [];
@@ -210,6 +213,161 @@ Template.sandstormGrainCapabilities.events({
       } else if (err) {
         window.alert(TAPi18n.__(capabilityKey + "dropFailed", { message: err.message }));
       }
+    });
+  },
+});
+
+interface AdvertisedTagDetails {
+  canonicalUrl?: string;
+  authentication?: string;
+  oauthScopes?: string[];
+  unreadable?: boolean;
+}
+
+interface AdvertisedApi {
+  grainId?: string;
+  preferred?: boolean;
+  tags: Array<CatalogTag & AdvertisedTagDetails>;
+}
+
+interface AdvertisedApiList {
+  definitions: CatalogTag[];
+  rows: Array<{ grainId?: string; preferred?: boolean; tags: number[]; details?: Array<AdvertisedTagDetails | null> }>;
+}
+
+interface ApiBrowser extends Blaze.TemplateInstance {
+  result: ReactiveVar<AdvertisedApi[] | null | undefined>;
+  filter: ReactiveVar<string>;
+  refresh: ReactiveVar<number>;
+}
+
+const advertisedApis = Template.sandstormAdvertisedApis as Blaze.Template<unknown, ApiBrowser>;
+const apiBrowser = () => Template.instance() as ApiBrowser;
+
+advertisedApis.onCreated(function () {
+  this.result = new ReactiveVar<AdvertisedApi[] | null | undefined>(undefined);
+  this.filter = new ReactiveVar("");
+  this.refresh = new ReactiveVar(0);
+  this.autorun(computation => {
+    let stale = false;
+    computation.onInvalidate(() => { stale = true; });
+    const accountId = Meteor.userId();
+    this.refresh.get();
+    this.result.set(undefined);
+    if (!accountId) return;
+    Meteor.call("listAdvertisedApis", (err: Meteor.Error | undefined, list: AdvertisedApiList) => {
+      if (stale || Meteor.userId() !== accountId) return;
+      if (err) {
+        this.result.set(null);
+        return;
+      }
+      this.result.set(list.rows.map(row => ({
+        grainId: row.grainId, preferred: row.preferred,
+        tags: row.tags.map((index, i) => ({ ...list.definitions[index], ...row.details?.[i] })),
+      })));
+    });
+  });
+});
+
+advertisedApis.helpers({
+  loading: () => apiBrowser().result.get() === undefined,
+  failed: () => apiBrowser().result.get() === null,
+  searching: () => !!apiBrowser().filter.get(),
+  table() {
+    const instance = apiBrowser();
+    const terms = instance.filter.get().toLowerCase().split(/\s+/).filter(Boolean);
+    const result = instance.result.get() || [];
+    const rows = result.flatMap(({ grainId, preferred, tags }) => {
+      const provider = grainId ? providerLink(grainId)?.title : TAPi18n.__("grains.advertisedApis.shell");
+      if (!provider) return [];
+      const displayTags = tags.map(tag => ({ ...tag, id: "0x" + BigInt(tag.id).toString(16) }));
+      const label = displayTags.map(tag => tag.name || tag.id).join(" + ") || TAPi18n.__(capabilityKey + "untagged");
+      const text = [provider, label, ...displayTags.flatMap(tag => [
+        tag.id, tag.canonicalUrl, tag.authentication, ...(tag.oauthScopes || []),
+        ...(tag.methods || []), ...(tag.fields || []),
+      ])].join(" ").toLowerCase();
+      if (!terms.every(term => text.includes(term))) return [];
+      return [{ grainId, provider, preferred, label,
+        multipleTags: tags.length > 1, tags: tags.length ? displayTags : [{ id: "", name: label }] }];
+    });
+    rows.sort((a, b) => a.label.localeCompare(b.label) || a.provider.localeCompare(b.provider));
+    const tags = rows.flatMap(row => row.tags);
+    const columns = {
+      fields: tags.some(tag => tag.fields?.length),
+      url: tags.some(tag => tag.canonicalUrl),
+      auth: tags.some(tag => tag.authentication),
+      scopes: tags.some(tag => tag.oauthScopes !== undefined),
+      quality: rows.some(row => row.preferred),
+    };
+    return { rows, columns, width: 2 + Object.values(columns).filter(Boolean).length };
+  },
+});
+
+advertisedApis.events({
+  "click .view-grains-list"() {
+    Router.go("grains", {}, { hash: "" });
+  },
+  "input .search-bar"(event: Event, instance) {
+    instance.filter.set((event.target as HTMLInputElement).value.trim());
+  },
+  "click .refresh"(_event: Event, instance) {
+    instance.refresh.set(instance.refresh.get() + 1);
+  },
+});
+
+interface ApiOfferInstance extends Blaze.TemplateInstance {
+  selectedTag: ReactiveVar<number | null>;
+}
+const apiOffer = Template.advertisedApiOffer as Blaze.Template<unknown, ApiOfferInstance>;
+apiOffer.onCreated(function () {
+  this.selectedTag = new ReactiveVar<number | null>(null);
+});
+apiOffer.helpers({
+  expandedTag() {
+    const instance = Template.instance() as ApiOfferInstance;
+    const index = instance.selectedTag.get();
+    return index === null ? undefined : instance.data.row.tags[index];
+  },
+  ariaExpanded(index: number) {
+    return String((Template.instance() as ApiOfferInstance).selectedTag.get() === index);
+  },
+  scopesText(tag: AdvertisedTagDetails) {
+    if (!tag.oauthScopes) return "—";
+    return tag.oauthScopes.join(", ") || TAPi18n.__(capabilityKey + "noNamedScopes");
+  },
+});
+apiOffer.events({
+  "click .toggle-methods"(event, instance) {
+    const index = Number((event.currentTarget as HTMLButtonElement).dataset.index);
+    instance.selectedTag.set(instance.selectedTag.get() === index ? null : index);
+  },
+});
+
+Template.powerboxSchemaCode.helpers({
+  tokens() {
+    const { text, method } = Template.currentData();
+    let code: string = text;
+    // spk emits name(fields) -> (fields). Nested List types contain no commas.
+    // Keep short signatures inline and put long argument lists on indented lines.
+    if (method && code.length > 88) {
+      const group = (fields: string) => fields.includes(", ")
+          ? "(\n  " + fields.split(", ").join(",\n  ") + "\n)" : "(" + fields + ")";
+      const signature = /^([A-Za-z_][A-Za-z_0-9]*)\((.*?)\) -> \((.*)\)$/.exec(code);
+      if (signature) code = signature[1] + group(signature[2]) + " -> " + group(signature[3]);
+    }
+    const parts = code.match(/[A-Za-z_][A-Za-z_0-9]*|[^A-Za-z_]+/g) || [];
+    return parts.map((part, i) => {
+      let kind;
+      if (/^[A-Za-z_]/.test(part)) {
+        if (method && i === 0) {
+          kind = "method";
+        } else if (parts[i + 1]?.trimStart().startsWith(":")) {
+          kind = "field";
+        } else {
+          kind = "type";
+        }
+      }
+      return { text: part, kind };
     });
   },
 });

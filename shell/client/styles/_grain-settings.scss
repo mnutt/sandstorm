@@ -80,7 +80,10 @@
     font-size: 24px;
     font-weight: normal;
   }
+}
 
+// Shared table geometry and colors for grain settings and the Powerbox API browser.
+.grain-settings, .advertised-apis .api-table-scroll {
   table {
     border-collapse: collapse;
     border: 1px solid colors.$default-table-border-color;

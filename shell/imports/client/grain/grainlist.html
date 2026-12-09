@@ -11,6 +11,7 @@
         {{#if showTrash }}
           <button type="button" class="show-main-list">{{_ "grains.grainlist.sandstormGrainListPage.mainListButton"}}</button>
         {{else}}
+          <a class="button" href="{{pathFor route='grains'}}#advertised-apis">{{_ "grains.advertisedApis.title"}}</a>
           <button type="button" class="show-trash">{{_ "grains.grainlist.sandstormGrainListPage.trashButton" trashCount}}</button>
         {{/if}}
 
@@ -236,4 +237,104 @@
       ▴
     {{/if}}
   {{/if}}
+</template>
+
+<template name="sandstormAdvertisedApis">
+  {{>title (_ "grains.advertisedApis.title")}}
+  <div class="grain-list advertised-apis">
+    <h1>
+      {{_ "grains.advertisedApis.title"}}
+      <button type="button" class="view-grains-list">{{_ "grains.advertisedApis.viewGrainsList"}}</button>
+    </h1>
+    <div class="maybe-row">
+      <div class="search-row">
+        <label><span class="search-icon"></span>
+          <input class="search-bar" type="search" aria-label="{{_ "grains.advertisedApis.search"}}"
+                 placeholder="{{_ "grains.advertisedApis.search"}}">
+        </label>
+      </div>
+      <button type="button" class="refresh" disabled="{{loading}}">{{_ "grains.advertisedApis.refresh"}}</button>
+    </div>
+    {{#if loading}}
+      <p role="status">{{_ "grains.capabilities.loadingOffered"}}</p>
+    {{else if failed}}
+      <p role="alert">{{_ "grains.advertisedApis.failed"}}</p>
+    {{else}}
+      {{#let table=table}}
+        {{#if table.rows.length}}
+          <div class="api-table-scroll">
+            <table class="api-table">
+              <thead><tr class="header-row">
+                <th scope="col">{{_ "grains.capabilities.tags"}}</th>
+                <th scope="col">{{_ "grains.advertisedApis.provider"}}</th>
+                {{#if table.columns.fields}}<th scope="col">{{_ "grains.capabilities.tagFields"}}</th>{{/if}}
+                {{#if table.columns.url}}<th scope="col">{{_ "grains.advertisedApis.url"}}</th>{{/if}}
+                {{#if table.columns.auth}}<th scope="col">{{_ "grains.capabilities.authentication"}}</th>{{/if}}
+                {{#if table.columns.scopes}}<th scope="col">{{_ "grains.capabilities.oauthScopes"}}</th>{{/if}}
+                {{#if table.columns.quality}}<th scope="col">{{_ "grains.capabilities.matchQuality"}}</th>{{/if}}
+              </tr></thead>
+              {{#each row in table.rows}}
+                {{> advertisedApiOffer row=row columns=table.columns width=table.width}}
+              {{/each}}
+            </table>
+          </div>
+        {{else}}
+          <p>{{#if searching}}{{_ "grains.advertisedApis.noMatch"}}{{else}}{{_ "grains.advertisedApis.empty"}}{{/if}}</p>
+        {{/if}}
+      {{/let}}
+    {{/if}}
+  </div>
+</template>
+
+<template name="advertisedApiOffer">
+  <tbody>
+    {{#each tag in row.tags}}
+      <tr>
+        <td class="api-name">
+          {{#if tag.methods.length}}
+            <button type="button" class="toggle-methods" data-index="{{@index}}" aria-expanded="{{ariaExpanded @index}}"
+                    title="{{_ "grains.advertisedApis.methods"}}">{{#if tag.name}}{{tag.name}}{{else}}{{tag.id}}{{/if}}</button>
+          {{else}}
+            <strong>{{#if tag.name}}{{tag.name}}{{else}}{{tag.id}}{{/if}}</strong>
+          {{/if}}
+          {{#if tag.name}}{{#if tag.id}}<small><code>{{tag.id}}</code></small>{{/if}}{{/if}}
+          {{#if tag.unreadable}}<small>{{_ "grains.capabilities.unreadableTag"}}</small>{{/if}}
+        </td>
+        {{#unless @index}}
+          <td rowspan="{{row.tags.length}}" class="provider">
+            {{#if row.grainId}}
+              <a href="{{pathFor route='grain' grainId=row.grainId}}">{{row.provider}}</a>
+            {{else}}
+              {{row.provider}}
+            {{/if}}
+          </td>
+        {{/unless}}
+        {{#if columns.fields}}
+          <td>{{#each field in tag.fields}}<div>{{> powerboxSchemaCode text=field}}</div>{{else}}—{{/each}}</td>
+        {{/if}}
+        {{#if columns.url}}<td>{{#if tag.canonicalUrl}}<code>{{tag.canonicalUrl}}</code>{{else}}—{{/if}}</td>{{/if}}
+        {{#if columns.auth}}<td>{{#if tag.authentication}}{{tag.authentication}}{{else}}—{{/if}}</td>{{/if}}
+        {{#if columns.scopes}}<td>{{scopesText tag}}</td>{{/if}}
+        {{#unless @index}}
+          {{#if columns.quality}}
+            <td rowspan="{{row.tags.length}}">
+              {{#if row.preferred}}{{_ "grains.capabilities.preferred"}}{{else}}{{_ "grains.capabilities.acceptable"}}{{/if}}
+            </td>
+          {{/if}}
+        {{/unless}}
+      </tr>
+    {{/each}}
+    {{#let tag=expandedTag}}
+      {{#if tag.methods.length}}
+        <tr class="api-methods"><td colspan="{{width}}">
+          <strong>{{#if row.multipleTags}}{{tag.name}} · {{/if}}{{_ "grains.advertisedApis.methods"}}</strong>
+          {{#each method in tag.methods}}<pre>{{> powerboxSchemaCode text=method method=true}}</pre>{{/each}}
+        </td></tr>
+      {{/if}}
+    {{/let}}
+  </tbody>
+</template>
+
+<template name="powerboxSchemaCode">
+  <code class="powerbox-schema">{{#each token in tokens}}{{#if token.kind}}<span class="schema-{{token.kind}}">{{token.text}}</span>{{else}}{{token.text}}{{/if}}{{/each}}</code>
 </template>

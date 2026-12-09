@@ -246,6 +246,19 @@
       "hint": "Share access to this grain",
       "text": "Share access"
     },
+    "advertisedApis": {
+      "viewGrainsList": "View grains list",
+      "provider": "Provider",
+      "methods": "Methods",
+      "url": "Canonical API URL",
+      "title": "Advertised APIs",
+      "search": "Search APIs and providers",
+      "shell": "Sandstorm shell",
+      "refresh": "Refresh",
+      "failed": "Couldn’t load advertised APIs. Refresh to try again.",
+      "empty": "No advertised APIs are available.",
+      "noMatch": "No advertised APIs match your search."
+    },
     "capabilities": {
       "received": "Outside resources this grain can access",
       "offered": "Access this grain grants to others",
