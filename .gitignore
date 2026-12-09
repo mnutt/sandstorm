@@ -63,6 +63,7 @@ shell-build
 shell/_build
 shell/public/build-assets
 shell/public/build-chunks
+shell/private/powerbox-catalog.json*
 shell/private/build-assets
 shell/private/build-chunks
 meteor-testapp/_build
