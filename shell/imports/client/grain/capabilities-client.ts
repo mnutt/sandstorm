@@ -2,7 +2,8 @@ import { TAPi18n } from "/imports/tapi18n";
 import { Meteor } from "meteor/meteor";
 import { Mongo } from "meteor/mongo";
 import { Template } from "meteor/templating";
-import type { Blaze } from "meteor/blaze";
+import { Blaze } from "meteor/blaze";
+import { Tracker } from "meteor/tracker";
 import { ReactiveVar } from "meteor/reactive-var";
 import { Router } from "meteor/vlasky:galvanized-iron-router";
 import { check } from "meteor/check";
@@ -51,7 +52,22 @@ interface ReceivedCapability {
 
 const receivedCapabilities = new Mongo.Collection<ReceivedCapability>("grainReceivedCapabilities");
 const capabilityKey = "grains.capabilities.";
+interface SchemaMember {
+  text: string;
+  fieldTypes?: string[];
+  unionCase?: boolean;
+}
+
+interface SchemaType {
+  id: string;
+  name: string;
+  kind: "structType" | "enumType" | "interfaceType";
+  members?: SchemaMember[];
+}
+
 interface CatalogTag {
+  valueTypeId?: string;
+  types?: SchemaType[];
   id: string;
   name?: string;
   methods?: string[];
@@ -235,7 +251,20 @@ interface AdvertisedApiList {
   rows: Array<{ grainId?: string; preferred?: boolean; tags: number[]; details?: Array<AdvertisedTagDetails | null> }>;
 }
 
+interface InspectedTag extends CatalogTag {
+  typesById: Map<string, SchemaType>;
+}
+
+type TypeStep = { type: SchemaType; label: string };
+
+interface Inspection {
+  tag: InspectedTag;
+  path: TypeStep[];
+  outgoing?: TypeStep[]; // Keep departing columns visible until Back finishes scrolling.
+}
+
 interface ApiBrowser extends Blaze.TemplateInstance {
+  inspection: ReactiveVar<Inspection | null>;
   result: ReactiveVar<AdvertisedApi[] | null | undefined>;
   filter: ReactiveVar<string>;
   refresh: ReactiveVar<number>;
@@ -246,6 +275,7 @@ const apiBrowser = () => Template.instance() as ApiBrowser;
 
 advertisedApis.onCreated(function () {
   this.result = new ReactiveVar<AdvertisedApi[] | null | undefined>(undefined);
+  this.inspection = new ReactiveVar<Inspection | null>(null);
   this.filter = new ReactiveVar("");
   this.refresh = new ReactiveVar(0);
   this.autorun(computation => {
@@ -253,6 +283,7 @@ advertisedApis.onCreated(function () {
     computation.onInvalidate(() => { stale = true; });
     const accountId = Meteor.userId();
     this.refresh.get();
+    this.inspection.set(null);
     this.result.set(undefined);
     if (!accountId) return;
     Meteor.call("listAdvertisedApis", (err: Meteor.Error | undefined, list: AdvertisedApiList) => {
@@ -261,9 +292,14 @@ advertisedApis.onCreated(function () {
         this.result.set(null);
         return;
       }
+      const definitions = list.definitions.map(tag => {
+        const types = new Map(tag.types?.map(type => [type.id, type]));
+        return { ...tag, typesById: types, methodMembers: types.get(tag.id)?.members,
+          fieldMembers: tag.valueTypeId && types.get(tag.valueTypeId)?.members };
+      });
       this.result.set(list.rows.map(row => ({
         grainId: row.grainId, preferred: row.preferred,
-        tags: row.tags.map((index, i) => ({ ...list.definitions[index], ...row.details?.[i] })),
+        tags: row.tags.map((index, i) => ({ ...definitions[index], ...row.details?.[i] })),
       })));
     });
   });
@@ -273,6 +309,19 @@ advertisedApis.helpers({
   loading: () => apiBrowser().result.get() === undefined,
   failed: () => apiBrowser().result.get() === null,
   searching: () => !!apiBrowser().filter.get(),
+  inspector() {
+    const inspection = apiBrowser().inspection.get();
+    if (!inspection) return;
+    const { tag, path } = inspection;
+    const columns = path.concat(inspection.outgoing || []).map(({ type }, index) => {
+      const members = type.members || [];
+      return { _id: index, name: type.name, departing: index >= path.length,
+        kind: { interfaceType: "interface", structType: "struct", enumType: "enum" }[type.kind],
+        method: type.kind === "interfaceType", selected: path[index + 1],
+        members: members.filter(member => !member.unionCase), cases: members.filter(member => member.unionCase) };
+    });
+    return { tag, title: (tag.name || tag.id) + "." + path[0].label, columns, back: path.length > 1 };
+  },
   table() {
     const instance = apiBrowser();
     const terms = instance.filter.get().toLowerCase().split(/\s+/).filter(Boolean);
@@ -303,7 +352,63 @@ advertisedApis.helpers({
   },
 });
 
+// Keep the newest column in view without moving the page behind the modal.
+function showInspection(instance: ApiBrowser, inspection: Inspection) {
+  instance.inspection.set(inspection);
+  Tracker.afterFlush(() => {
+    const dialog = instance.find(".type-inspector") as HTMLDialogElement | null;
+    if (!dialog || instance.inspection.get() !== inspection) return;
+    if (!dialog.open) {
+      dialog.addEventListener("close", () => instance.inspection.set(null), { once: true });
+      dialog.showModal();
+    }
+
+    const strip = dialog.querySelector<HTMLElement>(".type-columns")!;
+    const column = strip.children[inspection.path.length - 1] as HTMLElement;
+    column.querySelector("h3")!.focus({ preventScroll: true });
+
+    // Align the selected column's right edge. The parent stays beside it on wide screens.
+    const left = Math.max(0, column.offsetLeft + column.offsetWidth - strip.clientWidth);
+    const distance = left - strip.scrollLeft;
+    const animate = Math.abs(distance) > 1 && window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+    const started = performance.now();
+    function slide(now: number) {
+      if (!strip.isConnected || instance.inspection.get() !== inspection) return;
+      const progress = animate ? Math.min(1, (now - started) / 160) : 1;
+      strip.scrollLeft = left - distance * (1 - progress) ** 3;
+      if (progress < 1) {
+        requestAnimationFrame(slide);
+      } else if (inspection.outgoing) {
+        instance.inspection.set({ tag: inspection.tag, path: inspection.path });
+      }
+    }
+    slide(started);
+  });
+}
+
 advertisedApis.events({
+  "click .type-inspector"(event: MouseEvent) {
+    // Browsers without closedby report backdrop clicks on the dialog itself.
+    if ("closedBy" in HTMLDialogElement.prototype || event.target !== event.currentTarget) return;
+    const dialog = event.currentTarget as HTMLDialogElement;
+    const { left, top, right, bottom } = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) {
+      dialog.close();
+    }
+  },
+  "click .schema-type-link"(event, instance) {
+    const button = event.currentTarget as HTMLButtonElement;
+    const { tag } = Blaze.getData(button.closest("code")!) as { tag: InspectedTag };
+    const type = tag.typesById.get(button.dataset.typeId!)!;
+    const column = button.closest<HTMLElement>(".type-column");
+    const path = column ? instance.inspection.get()!.path.slice(0, Number(column.dataset.index) + 1) : [];
+    if (!column) button.focus({ preventScroll: true }); // Native dialogs restore focus to their opener.
+    showInspection(instance, { tag, path: [...path, { type, label: button.dataset.label! }] });
+  },
+  "click .back-type"(_event, instance) {
+    const { tag, path, outgoing = [] } = instance.inspection.get()!;
+    showInspection(instance, { tag, path: path.slice(0, -1), outgoing: path.slice(-1).concat(outgoing) });
+  },
   "click .view-grains-list"() {
     Router.go("grains", {}, { hash: "" });
   },
@@ -345,7 +450,9 @@ apiOffer.events({
 
 Template.powerboxSchemaCode.helpers({
   tokens() {
-    const { text, method } = Template.currentData();
+    const { text, method, tag, index, member, selected } = Template.currentData();
+    const refs = (member || (method ? tag?.methodMembers : tag?.fieldMembers)?.[index])?.fieldTypes;
+    let fieldIndex = 0;
     let code: string = text;
     // spk emits name(fields) -> (fields). Nested List types contain no commas.
     // Keep short signatures inline and put long argument lists on indented lines.
@@ -356,6 +463,7 @@ Template.powerboxSchemaCode.helpers({
       if (signature) code = signature[1] + group(signature[2]) + " -> " + group(signature[3]);
     }
     const parts = code.match(/[A-Za-z_][A-Za-z_0-9]*|[^A-Za-z_]+/g) || [];
+    let field = "";
     return parts.map((part, i) => {
       let kind;
       if (/^[A-Za-z_]/.test(part)) {
@@ -363,11 +471,18 @@ Template.powerboxSchemaCode.helpers({
           kind = "method";
         } else if (parts[i + 1]?.trimStart().startsWith(":")) {
           kind = "field";
+          field = part;
         } else {
           kind = "type";
         }
       }
-      return { text: part, kind };
+      let typeId;
+      if (kind === "type" && !(part === "List" && parts[i + 1]?.startsWith("("))) {
+        const id = refs?.[fieldIndex++];
+        if (tag?.typesById?.has(id)) typeId = id;
+      }
+      const label = method ? `${parts[0]}(${field})` : field;
+      return { text: part, kind, typeId, label, current: selected?.type.id === typeId && selected?.label === label };
     });
   },
 });

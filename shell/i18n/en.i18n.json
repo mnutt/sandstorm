@@ -248,6 +248,8 @@
     },
     "advertisedApis": {
       "viewGrainsList": "View grains list",
+      "back": "Back",
+      "close": "Close definition",
       "provider": "Provider",
       "methods": "Methods",
       "url": "Canonical API URL",

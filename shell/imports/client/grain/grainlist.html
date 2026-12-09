@@ -283,6 +283,37 @@
         {{/if}}
       {{/let}}
     {{/if}}
+    {{#with inspector}}
+      <dialog class="type-inspector" closedby="any" aria-labelledby="type-inspector-title">
+        <header>
+          <h2 id="type-inspector-title"><code>{{title}}</code></h2>
+          {{#if back}}<button type="button" class="back-type">{{_ "grains.advertisedApis.back"}}</button>{{/if}}
+          <form method="dialog">
+            <button class="close-type" aria-label="{{_ 'grains.advertisedApis.close'}}"
+                    title="{{_ 'grains.advertisedApis.close'}}"><img src="/close-m.svg" width="32" height="32" alt=""></button>
+          </form>
+        </header>
+        <div class="type-columns">
+          {{#each column in columns}}
+            <section class="type-column" data-index="{{@index}}" inert="{{column.departing}}">
+              <div class="type-definition">
+                <h3 tabindex="-1"><code>{{column.kind}} {{column.name}}</code></h3>
+                {{#each member in column.members}}
+                  <pre>{{> powerboxSchemaCode text=member.text member=member tag=tag method=column.method selected=column.selected}}</pre>
+                {{/each}}
+                {{#if column.cases.length}}
+                  <pre>union {</pre>
+                  {{#each member in column.cases}}
+                    <pre>  {{> powerboxSchemaCode text=member.text member=member tag=tag selected=column.selected}}</pre>
+                  {{/each}}
+                  <pre>}</pre>
+                {{/if}}
+              </div>
+            </section>
+          {{/each}}
+        </div>
+      </dialog>
+    {{/with}}
   </div>
 </template>
 
@@ -310,7 +341,7 @@
           </td>
         {{/unless}}
         {{#if columns.fields}}
-          <td>{{#each field in tag.fields}}<div>{{> powerboxSchemaCode text=field}}</div>{{else}}—{{/each}}</td>
+          <td>{{#each field in tag.fields}}<div>{{> powerboxSchemaCode text=field tag=tag index=@index}}</div>{{else}}—{{/each}}</td>
         {{/if}}
         {{#if columns.url}}<td>{{#if tag.canonicalUrl}}<code>{{tag.canonicalUrl}}</code>{{else}}—{{/if}}</td>{{/if}}
         {{#if columns.auth}}<td>{{#if tag.authentication}}{{tag.authentication}}{{else}}—{{/if}}</td>{{/if}}
@@ -328,7 +359,7 @@
       {{#if tag.methods.length}}
         <tr class="api-methods"><td colspan="{{width}}">
           <strong>{{#if row.multipleTags}}{{tag.name}} · {{/if}}{{_ "grains.advertisedApis.methods"}}</strong>
-          {{#each method in tag.methods}}<pre>{{> powerboxSchemaCode text=method method=true}}</pre>{{/each}}
+          {{#each method in tag.methods}}<pre>{{> powerboxSchemaCode text=method method=true tag=tag index=@index}}</pre>{{/each}}
         </td></tr>
       {{/if}}
     {{/let}}
@@ -336,5 +367,5 @@
 </template>
 
 <template name="powerboxSchemaCode">
-  <code class="powerbox-schema">{{#each token in tokens}}{{#if token.kind}}<span class="schema-{{token.kind}}">{{token.text}}</span>{{else}}{{token.text}}{{/if}}{{/each}}</code>
+  <code class="powerbox-schema">{{#each token in tokens}}{{#if token.typeId}}<button type="button" class="schema-type schema-type-link" data-type-id="{{token.typeId}}" data-label="{{token.label}}" aria-current="{{#if token.current}}true{{/if}}">{{token.text}}</button>{{else}}{{#if token.kind}}<span class="schema-{{token.kind}}">{{token.text}}</span>{{else}}{{token.text}}{{/if}}{{/if}}{{/each}}</code>
 </template>
