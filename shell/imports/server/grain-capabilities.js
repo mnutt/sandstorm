@@ -142,28 +142,24 @@ async function capabilityProviderDetails(db, accountId, token) {
 let shellCatalog;
 
 function indexCatalog(catalog) {
-  const types = new Map((catalog?.types || []).map(type => [type.id, type]));
-  const tags = new Map((catalog?.tags || []).map(tag => [tag.id, tag]));
   return {
-    get(id) {
-      const tag = tags.get(id);
-      if (!tag || tag.types || !types.size) return tag;
-      // Send only types reachable from this advertised tag, including its payload.
-      const reachable = [];
-      const pending = new Set([id, tag.valueTypeId]);
-      for (const typeId of pending) {
-        const type = types.get(typeId);
-        if (!type) continue;
-        reachable.push(type);
-        for (const member of type.members || []) {
-          for (const ref of member.fieldTypes || []) pending.add(ref);
-        }
-      }
-      const result = { ...tag, types: reachable };
-      tags.set(id, result);
-      return result;
-    },
+    types: new Map((catalog?.types || []).map(type => [type.id, type])),
+    tags: new Map((catalog?.tags || []).map(tag => [tag.id, tag])),
   };
+}
+
+function reachableTypes(catalog, roots) {
+  const types = [];
+  const pending = new Set(roots);
+  for (const id of pending) {
+    const type = catalog.types.get(id);
+    if (!type) continue;
+    types.push(type);
+    for (const member of type.members || []) {
+      for (const ref of member.fieldTypes || []) pending.add(ref);
+    }
+  }
+  return types;
 }
 
 export async function listAdvertisedApis(db, registry, accountId) {
@@ -215,12 +211,22 @@ export async function listAdvertisedApis(db, registry, accountId) {
   // keeping definitions from different package versions distinct even if their IDs coincide.
   const definitions = [];
   const indexes = new Map();
+  const tables = new Map();
   function tagIndex(id, catalog) {
-    const tag = catalog?.get(id) || shellCatalog.get(id);
+    if (!catalog?.tags.has(id)) catalog = shellCatalog;
+    const tag = catalog.tags.get(id);
     const key = tag || id;
     if (!indexes.has(key)) {
       indexes.set(key, definitions.length);
-      definitions.push(tag || { id });
+      if (tag && catalog.types.size) {
+        if (!tables.has(catalog)) tables.set(catalog, { index: tables.size, roots: [] });
+        const table = tables.get(catalog);
+        table.roots.push(id);
+        if (tag.valueTypeId) table.roots.push(tag.valueTypeId);
+        definitions.push({ ...tag, typeTable: table.index });
+      } else {
+        definitions.push(tag || { id });
+      }
     }
     return indexes.get(key);
   }
@@ -247,7 +253,8 @@ export async function listAdvertisedApis(db, registry, accountId) {
   for (const id of await registry.advertisedTypeIds(db, accountId, hasVisibleGrains)) {
     rows.push({ tags: [tagIndex(id, shellCatalog)] });
   }
-  return { rows, definitions };
+  const typeTables = Array.from(tables, ([catalog, table]) => reachableTypes(catalog, table.roots));
+  return { rows, definitions, typeTables };
 }
 
 Meteor.methods({

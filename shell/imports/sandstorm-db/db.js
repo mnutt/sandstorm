@@ -2987,15 +2987,14 @@ if (Meteor.isServer) {
   const packageCache = {};
   // Package info is immutable. Let's cache to save on mongo queries.
 
-  SandstormDb.prototype.getPackage = async function (packageId) {
-    // Get the given package record. Since package info is immutable, cache the data in the server
-    // to reduce mongo query overhead, since it turns out we have to fetch specific packages a
-    // lot.
+  SandstormDb.prototype.getPackageSummary = async function (packageId) {
+    // The schema inspector fetches its type definitions on demand.
     if (packageId in packageCache) {
       return packageCache[packageId];
     }
 
-    const pkg = await this.collections.packages.findOneAsync(packageId);
+    const pkg = await this.collections.packages.findOneAsync(packageId,
+        { fields: { "manifest.powerboxCatalog.types": 0 } });
     if (pkg && pkg.status === "ready") {
       packageCache[packageId] = pkg;
     }
@@ -3232,7 +3231,7 @@ if (Meteor.isServer) {
 
       if (!hasPackage[packageId]) {
         hasPackage[packageId] = true;
-        db.getPackage(packageId).then((pkg) => {
+        db.getPackageSummary(packageId).then((pkg) => {
           if (pkg) {
             this.added("packages", packageId, pkg);
           }

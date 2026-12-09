@@ -96,9 +96,10 @@ describe("browsing advertised APIs", function () {
       owner: { user: { accountId: "alice", title: "Alice’s title" } }, roleAssignment: { allAccess: null } });
 
     const browse = () => listAdvertisedApis(db, registry, "alice");
-    const { rows, definitions } = await browse();
+    const { rows, definitions, typeTables } = await browse();
     assert.deepEqual(rows.map(r => r.grainId).sort(), ["mine", "shared"]);
-    assert.deepEqual(definitions, [{ ...tag, types: reachable }, { id: "456" }]);
+    assert.deepEqual(definitions, [{ ...tag, typeTable: 0 }, { id: "456" }]);
+    assert.deepEqual(typeTables, [reachable]);
     for (const row of rows) assert.deepEqual(row.tags, [0, 1]);
 
     await db.collections.apiTokens.updateAsync("parent", { $set: { revoked: true } });
@@ -107,7 +108,33 @@ describe("browsing advertised APIs", function () {
     assert.deepEqual(await browse(), {
       rows: [{ grainId: "mine", tags: [0, 1] }],
       definitions: [{ ...tag, name: "DevConversation" }, { id: "456" }],
+      typeTables: [],
     });
+  });
+
+  it("sends shared dependencies once per package version and keeps them out of package summaries", async function () {
+    const tags = [{ id: "100", valueTypeId: "42" }, { id: "200" }];
+    for (const version of ["v1", "v2"]) {
+      const types = [
+        { id: "100" }, { id: "200", members: [{ fieldTypes: ["42"] }] },
+        { id: "42", name: version, members: [{ fieldTypes: ["42"] }] }, { id: "999" },
+      ];
+      await db.collections.packages.insertAsync({ _id: version, manifest: { powerboxCatalog: { tags, types } } });
+      await db.collections.grains.insertAsync({ _id: version, appId: "app", packageId: version,
+        userId: "alice", cachedViewInfo: { matchRequests: [{ tags: [{ id: "100" }, { id: "200" }] }] } });
+      const summary = await db.getPackageSummary(version);
+      assert.deepEqual(summary.manifest.powerboxCatalog, { tags });
+    }
+
+    const { rows, definitions, typeTables } = await listAdvertisedApis(db, registry, "alice");
+    assert.equal(typeTables.length, 2);
+    for (const row of rows) {
+      const [first, second] = row.tags.map(i => definitions[i]);
+      assert.equal(first.typeTable, second.typeTable);
+      const types = typeTables[first.typeTable];
+      assert.deepEqual(types.map(type => type.id).sort(), ["100", "200", "42"]);
+      assert.equal(types.find(type => type.id === "42").name, row.grainId);
+    }
   });
 
   it("keeps decoded ApiSession values on the owner's offer and preserves tag order", async function () {
@@ -138,15 +165,16 @@ describe("browsing advertised APIs", function () {
     registry.register({ frontendRefField: "restoreOnly" });
 
     await assert.rejects(listAdvertisedApis(db, registry, null), { error: 403 });
-    const { rows, definitions } = await listAdvertisedApis(db, registry, "alice");
+    const { rows, definitions, typeTables } = await listAdvertisedApis(db, registry, "alice");
     assert.deepEqual(rows, [{ tags: [0] }]);
     const [apiTag] = definitions;
     assert.equal(apiTag.id, api.typeId);
     assert.equal(apiTag.name, "ApiSession");
     assert.ok(apiTag.methods.some(method => method.startsWith("get(")));
     assert.ok(apiTag.fields.includes("canonicalUrl: Text"));
-    assert.ok(apiTag.types.some(type => type.id === apiTag.valueTypeId));
-    assert.ok(apiTag.types.some(type => type.name === "Context"));
-    assert.ok(!apiTag.types.some(type => type.name === "IpNetwork"));
+    const types = typeTables[apiTag.typeTable];
+    assert.ok(types.some(type => type.id === apiTag.valueTypeId));
+    assert.ok(types.some(type => type.name === "Context"));
+    assert.ok(!types.some(type => type.name === "IpNetwork"));
   });
 });

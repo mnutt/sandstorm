@@ -246,7 +246,7 @@ class PersistentUiViewImpl extends PersistentImpl {
         throw new Error("grain no longer exists");
       }
 
-      let pkg = await this._db.getPackage(grain.packageId) ||
+      let pkg = await this._db.getPackageSummary(grain.packageId) ||
         await globalDb.collections.devPackages.findOneAsync({ appId: grain.appId }) ||
         {};
 

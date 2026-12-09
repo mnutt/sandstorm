@@ -67,7 +67,6 @@ interface SchemaType {
 
 interface CatalogTag {
   valueTypeId?: string;
-  types?: SchemaType[];
   id: string;
   name?: string;
   methods?: string[];
@@ -247,7 +246,8 @@ interface AdvertisedApi {
 }
 
 interface AdvertisedApiList {
-  definitions: CatalogTag[];
+  definitions: Array<CatalogTag & { typeTable?: number }>;
+  typeTables: SchemaType[][];
   rows: Array<{ grainId?: string; preferred?: boolean; tags: number[]; details?: Array<AdvertisedTagDetails | null> }>;
 }
 
@@ -292,10 +292,11 @@ advertisedApis.onCreated(function () {
         this.result.set(null);
         return;
       }
+      const typeTables = list.typeTables.map(types => new Map(types.map(type => [type.id, type])));
       const definitions = list.definitions.map(tag => {
-        const types = new Map(tag.types?.map(type => [type.id, type]));
-        return { ...tag, typesById: types, methodMembers: types.get(tag.id)?.members,
-          fieldMembers: tag.valueTypeId && types.get(tag.valueTypeId)?.members };
+        const types = tag.typeTable === undefined ? undefined : typeTables[tag.typeTable];
+        return { ...tag, typesById: types, methodMembers: types?.get(tag.id)?.members,
+          fieldMembers: tag.valueTypeId && types?.get(tag.valueTypeId)?.members };
       });
       this.result.set(list.rows.map(row => ({
         grainId: row.grainId, preferred: row.preferred,
