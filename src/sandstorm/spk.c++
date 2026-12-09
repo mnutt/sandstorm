@@ -158,18 +158,6 @@ private:
   bool committed = false;
 };
 
-namespace {
-
-capnp::ParsedSchema nestedType(capnp::ParsedSchema file, kj::StringPtr name) {
-  KJ_REQUIRE(name.size() > 0, "missing public tag type name");
-  KJ_IF_MAYBE(dot, name.findFirst('.')) {
-    return nestedType(file.getNested(kj::heapString(name.slice(0, *dot))), name.slice(*dot + 1));
-  }
-  return file.getNested(name);
-}
-
-}  // namespace
-
 class SpkTool final: public AbstractMain {
   // Main class for the Sandstorm spk tool.
 
@@ -283,37 +271,12 @@ private:
     inspectedPackage.setRoot(packageDef);
     auto catalog = inspectedPackage.getRoot<spk::PackageDefinition>().getManifest().initPowerboxCatalog();
     kj::Vector<PowerboxTagSchema> schemas;
-    std::set<uint64_t> tagIds;
-    for (auto i: kj::indices(declarations)) {
-      auto decl = declarations[i];
-      auto file = decl.getSchemaFile();
-      kj::String path;
-      if (file.startsWith("/")) {
-        for (auto dir: imports) {
-          auto candidate = kj::str(dir, file);
-          if (access(candidate.cStr(), R_OK) == 0) {
-            path = kj::mv(candidate);
-            break;
-          }
-        }
-        KJ_REQUIRE(path.size() > 0, "public tag schema not found", file);
-      } else {
-        path = sourceDir.size() ? kj::str(sourceDir, "/", file) : kj::str(file);
-      }
-      auto root = parser.parseDiskFile(file, path, imports);
-      auto schema = nestedType(root, decl.getTypeName());
-      auto id = schema.getProto().getId();
-      KJ_REQUIRE(tagIds.insert(id).second, "duplicate public tag", decl.getTypeName());
-      kj::Maybe<capnp::StructSchema> payload;
-      if (schema.getProto().isInterface()) {
-        if (decl.hasValueTypeName()) payload = nestedType(root, decl.getValueTypeName()).asStruct();
-      } else {
-        KJ_REQUIRE(!decl.hasValueTypeName(), "only interface tags can override the payload type");
-        payload = schema.asStruct();
-      }
-      schemas.add(PowerboxTagSchema{decl.getTypeName(), schema, payload});
+    for (auto decl: declarations) {
+      kj::Maybe<kj::StringPtr> payload;
+      if (decl.hasValueTypeName()) payload = decl.getValueTypeName();
+      schemas.add(PowerboxTagSchema{decl.getSchemaFile(), decl.getTypeName(), payload});
     }
-    describePowerboxCatalog(catalog, schemas);
+    describePowerboxCatalog(catalog, schemas, sourceDir, imports);
     packageDef = inspectedPackage.getRoot<spk::PackageDefinition>().asReader();
   }
 

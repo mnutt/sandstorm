@@ -196,9 +196,9 @@ struct PowerboxCatalog {
     struct Member {
       text @0 :Text; # A field, method signature, or enumerant.
       fieldTypes @1 :List(UInt64);
-      # One ID per field type or named method parameter/result struct, in display order.
-      # For List, use the innermost element. Zero denotes a built-in field type.
+      # IDs of linked types in display order, paired with offsets into text.
       unionCase @2 :Bool;
+      typeOffsets @3 :List(UInt32); # Byte offset of each linked identifier (Cap'n Proto identifiers are ASCII).
     }
   }
 }

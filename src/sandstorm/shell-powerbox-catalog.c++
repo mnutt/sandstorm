@@ -16,12 +16,6 @@
 
 // Build the shell's display metadata from the same schemas used by its Powerbox handlers.
 #include "powerbox-catalog.h"
-#include "api-session.capnp.h"
-#include "email.capnp.h"
-#include "grain.capnp.h"
-#include "identity.capnp.h"
-#include "ip.capnp.h"
-#include "payments.capnp.h"
 #include <capnp/compat/json.h>
 #include <capnp/message.h>
 #include <cstdio>
@@ -29,29 +23,22 @@
 namespace sandstorm {
 namespace {
 
-struct ShellTag {
-  capnp::InterfaceSchema type;
-  kj::Maybe<capnp::StructSchema> payload;
-};
-
 int writeCatalog() {
-  const ShellTag types[] = {
-    {capnp::Schema::from<UiView>(), capnp::Schema::from<UiView::PowerboxTag>()},
-    {capnp::Schema::from<ApiSession>(), capnp::Schema::from<ApiSession::PowerboxTag>()},
-    {capnp::Schema::from<Identity>(), capnp::Schema::from<Identity::PowerboxTag>()},
-    {capnp::Schema::from<IpNetwork>(), capnp::Schema::from<IpNetwork::PowerboxTag>()},
-    {capnp::Schema::from<IpInterface>(), nullptr},
-    {capnp::Schema::from<VerifiedEmail>(), capnp::Schema::from<VerifiedEmail::PowerboxTag>()},
-    {capnp::Schema::from<EmailVerifier>(), nullptr},
-    {capnp::Schema::from<blackrock::PaymentSource>(), nullptr},
-    {capnp::Schema::from<blackrock::PaymentAcceptor>(), nullptr},
+  const PowerboxTagSchema types[] = {
+    {"grain.capnp", "UiView", kj::StringPtr("UiView.PowerboxTag")},
+    {"api-session.capnp", "ApiSession", kj::StringPtr("ApiSession.PowerboxTag")},
+    {"identity.capnp", "Identity", kj::StringPtr("Identity.PowerboxTag")},
+    {"ip.capnp", "IpNetwork", kj::StringPtr("IpNetwork.PowerboxTag")},
+    {"ip.capnp", "IpInterface", nullptr},
+    {"email.capnp", "VerifiedEmail", kj::StringPtr("VerifiedEmail.PowerboxTag")},
+    {"email.capnp", "EmailVerifier", nullptr},
+    {"payments.capnp", "PaymentSource", nullptr},
+    {"payments.capnp", "PaymentAcceptor", nullptr},
   };
   capnp::MallocMessageBuilder message;
   auto catalog = message.initRoot<spk::PowerboxCatalog>();
-  auto declarations = KJ_MAP(entry, types) -> PowerboxTagSchema {
-    return {entry.type.getUnqualifiedName(), entry.type, entry.payload};
-  };
-  describePowerboxCatalog(catalog, declarations);
+  const kj::StringPtr imports[] = {"src"};
+  describePowerboxCatalog(catalog, types, "src/sandstorm", imports);
   auto json = capnp::JsonCodec().encode(catalog.asReader());
   return std::puts(json.cStr()) < 0 ? 1 : 0;
 }

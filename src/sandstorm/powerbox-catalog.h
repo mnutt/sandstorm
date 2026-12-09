@@ -17,17 +17,17 @@
 #pragma once
 
 #include "package.capnp.h"
-#include <capnp/schema.h>
 
 namespace sandstorm {
 
 struct PowerboxTagSchema {
+  kj::StringPtr file;
   kj::StringPtr name;
-  capnp::Schema type;
-  kj::Maybe<capnp::StructSchema> payload;
+  kj::Maybe<kj::StringPtr> payload;
 };
 
 void describePowerboxCatalog(spk::PowerboxCatalog::Builder catalog,
-                             kj::ArrayPtr<const PowerboxTagSchema> declarations);
+                             kj::ArrayPtr<const PowerboxTagSchema> declarations,
+                             kj::StringPtr sourceDir, kj::ArrayPtr<const kj::StringPtr> imports);
 
 }  // namespace sandstorm

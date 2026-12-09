@@ -52,16 +52,27 @@ const pkgdef :Spk.PackageDefinition = (
     return capnp.parse(pkg.Manifest, fs.readFileSync(path.join(dir, filename, "sandstorm-manifest")));
   }
 
+  fs.writeFileSync(path.join(dir, "outer.capnp"), `@0xc9202381975f6aed;
+struct Outer(A) { struct Inner { value @0 :A; } }
+`);
   fs.writeFileSync(path.join(dir, "provider.capnp"), `@0xdac3983843e6b209;
 interface Provider {
   generate @0 (request :Request, sink :Sink) -> (result :Sink.Request);
   dispatch @1 Request -> Message;
   send @2 Request -> stream;
+  boxes @3 (pair :Pair(List(Message), Request), nested :Pair(Text, Message).Inner) -> (sink :Sink);
+  echo @4 [Item] (item :Item) -> (item :Item);
+  outer @5 () -> (value :import "outer.capnp".Outer(Message).Inner);
 }
 interface Sink { struct Request { value @0 :Text; } }
 struct Request { messages @0 :List(List(Message)); }
 struct Message { union { retry @0 :Request; role @1 :Role; } }
 enum Role { user @0; assistant @1; }
+struct Pair(A, B) {
+  first @0 :A;
+  second @1 :B;
+  struct Inner { value @0 :B; }
+}
 struct Unused { secret @0 :Text; }
 `);
   const provider = pack('powerboxTags = [(schemaFile = "provider.capnp", typeName = "Provider")]', "provider");
@@ -84,6 +95,18 @@ struct Unused { secret @0 :Text; }
   const role = byId.get(message.members[1].fieldTypes[0]);
   assert.equal(role.kind, "enumType");
   assert.deepEqual(role.members.map(member => member.text), ["user", "assistant"]);
+  const [boxes, echo, outer] = byId.get(catalog.tags[0].id).members.slice(3);
+  assert.equal(boxes.text, "boxes(pair: Pair(List(Message), Request), nested: Pair(Text, Message).Inner) -> (sink: Sink)");
+  const linked = boxes.fieldTypes.map((id, i) => {
+    const name = boxes.text.slice(boxes.typeOffsets[i]).match(/^\w+/)[0];
+    return [name, byId.get(id).name];
+  });
+  assert.deepEqual(linked, [["Pair", "Pair(A, B)"], ["Message", "Message"], ["Request", "Request"],
+    ["Pair", "Pair(A, B)"], ["Message", "Message"], ["Inner", "Inner"], ["Sink", "Sink"]]);
+  assert.deepEqual(byId.get(boxes.fieldTypes[0]).members.map(m => m.text), ["first: A", "second: B"]);
+  assert.equal(byId.get(boxes.fieldTypes[5]).members[0].text, "value: B");
+  assert.equal(echo.text, "echo [Item](item: Item) -> (item: Item)");
+  assert.equal(outer.text, "outer() -> (value: Outer(Message).Inner)");
   assert.equal(byId.size, catalog.types.length);
   assert.ok(!catalog.types.some(type => type.name === "Unused"));
 

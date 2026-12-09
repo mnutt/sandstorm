@@ -55,6 +55,7 @@ const capabilityKey = "grains.capabilities.";
 interface SchemaMember {
   text: string;
   fieldTypes?: string[];
+  typeOffsets?: number[];
   unionCase?: boolean;
 }
 
@@ -452,20 +453,27 @@ apiOffer.events({
 Template.powerboxSchemaCode.helpers({
   tokens() {
     const { text, method, tag, index, member, selected } = Template.currentData();
-    const refs = (member || (method ? tag?.methodMembers : tag?.fieldMembers)?.[index])?.fieldTypes;
-    let fieldIndex = 0;
+    const definition = member || (method ? tag?.methodMembers : tag?.fieldMembers)?.[index];
+    const refs = definition?.fieldTypes;
+    const offsets = definition?.typeOffsets;
+    let refIndex = 0;
+    let sourceOffset = 0;
     let code: string = text;
-    // Each side of a signature can be an inline field list or a named struct.
     if (method && code.length > 88) {
-      code = code.split(" -> ").map(side => side.includes(", ")
-          ? side.replace("(", "(\n  ").replace(/, /g, ",\n  ").replace(/\)$/, "\n)")
-          : side).join(" -> ");
+      // Only inline field lists have commas followed by another field name and a colon.
+      const separator = /, (?=[A-Za-z_]\w*:)/g;
+      code = code.split(" -> ").map(side => side.search(separator) < 0 ? side
+          : side.replace("(", "(\n  ").replace(separator, ",\n  ").replace(/\)$/, "\n)")).join(" -> ");
     }
     const parts = code.match(/[A-Za-z_][A-Za-z_0-9]*|[^A-Za-z_]+/g) || [];
     let field = "";
     return parts.map((part, i) => {
       let kind;
+      let typeId;
       if (/^[A-Za-z_]/.test(part)) {
+        // Line wrapping changes only whitespace. Links refer to names in the original text.
+        const start = text.indexOf(part, sourceOffset);
+        sourceOffset = start + part.length;
         if (method && i === 0) {
           kind = "method";
         } else if (parts[i + 1]?.trimStart().startsWith(":")) {
@@ -474,11 +482,11 @@ Template.powerboxSchemaCode.helpers({
         } else {
           kind = "type";
         }
-      }
-      let typeId;
-      if (kind === "type" && !(part === "List" && parts[i + 1]?.startsWith("("))) {
-        const id = refs?.[fieldIndex++];
-        if (tag?.typesById?.has(id)) typeId = id;
+        if (offsets ? offsets[refIndex] === start
+                    : kind === "type" && !(part === "List" && parts[i + 1]?.startsWith("("))) {
+          const id = refs?.[refIndex++];
+          if (tag?.typesById?.has(id)) typeId = id;
+        }
       }
       let label = field;
       if (method) {
