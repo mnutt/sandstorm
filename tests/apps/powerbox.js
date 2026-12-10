@@ -296,17 +296,31 @@ module.exports["System grain fulfills a request for an unrelated account"] = fun
     });
 };
 
-module.exports["A grain owner cannot edit an admin’s system grant"] = function (browser) {
+module.exports["System grains require an administrator owner at designation"] = function (browser) {
   browser.loginDevAccount(null, false, owner => {
-    browser.uploadTestApp().url(result => {
-      const id = result.value.split("/").pop();
+    browser.uploadTestApp().execute(function () {
+      const id = window.location.pathname.split("/").pop();
+      return { id, ownerId: window.Grains.findOne(id).userId };
+    }, [], result => {
+      const { id, ownerId } = result.value;
+      function setOwnerAdmin(userId, isAdmin, done) {
+        window.Package.meteor.Meteor.call("adminUpdateUser", undefined, { userId, signupKey: true, isAdmin },
+            err => done(err ? err.message : "ok"));
+      }
+
       browser.logoutAndWait()
         .loginDevAccount(null, true)
         .url(browser.launch_url + "/admin/system-grains")
         .waitForElementVisible("input[name=grainId]", medium_wait)
         .setValue("input[name=grainId]", id)
         .click("button[type=submit]")
+        .waitForElementVisible(".error-message", medium_wait)
+        .assert.textContains(".error-message", "owned by an administrator")
+        .assert.elementNotPresent('a[href="/grain/' + id + '"]')
+        .executeAsync(setOwnerAdmin, [ownerId, true], result => browser.assert.equal(result.value, "ok"))
+        .click("button[type=submit]")
         .waitForElementVisible('a[href="/grain/' + id + '"]', medium_wait)
+        .executeAsync(setOwnerAdmin, [ownerId, false], result => browser.assert.equal(result.value, "ok"))
         .logoutAndWait()
         .loginDevAccount(owner)
         .url(browser.launch_url + "/grain")
