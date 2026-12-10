@@ -537,6 +537,15 @@ class Context {
     }
   }
 
+  addSystemGrant(grain) {
+    if (grain.systemPowerboxGrant) {
+      // Only the admin designation creates this edge. It has no bearer secret or editable
+      // ApiTokens record. Removing the field invalidates requirements on this grant ID.
+      this.addToken({ _id: grain.systemPowerboxGrant, grainId: grain._id, accountId: grain.userId,
+                      roleAssignment: { none: null } });
+    }
+  }
+
   addGrains(db, grainIds) {
     // Retrieves grains from the database.
 
@@ -550,6 +559,7 @@ class Context {
       suspended: { $ne: true },
     }).forEach((grain) => {
       this.grains[grain._id] = grain;
+      this.addSystemGrant(grain);
     });
 
     const query = { grainId: { $in: grainIds },
@@ -572,6 +582,7 @@ class Context {
     }).fetchAsync();
     grains.forEach((grain) => {
       this.grains[grain._id] = grain;
+      this.addSystemGrant(grain);
     });
 
     const query = { grainId: { $in: grainIds },
@@ -1449,7 +1460,9 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
       const grainCursor = db.collections.grains.find({ _id: { $in: neededGrains } });
       observeHandle.push(grainCursor.observe({
         changed(newGrain, oldGrain) {
-          if (newGrain.trashed || newGrain.suspended ||
+          if ((oldGrain.systemPowerboxGrant !== newGrain.systemPowerboxGrant &&
+               neededTokens.includes(oldGrain.systemPowerboxGrant)) ||
+              newGrain.trashed || newGrain.suspended ||
               (!oldGrain.private && newGrain.private)
              ) {
             observeHandle.stop();
@@ -1465,6 +1478,14 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
     }
 
     context.addTokensFromCursor(tokenCursor);
+    for (const id of neededGrains) {
+      const grantId = context.grains[id]?.systemPowerboxGrant;
+      if (grantId && neededTokens.includes(grantId)) {
+        const grain = db.collections.grains.findOne({ _id: id, systemPowerboxGrant: grantId,
+          trashed: { $exists: false }, suspended: { $ne: true } });
+        if (grain) context.addSystemGrant(grain);
+      }
+    }
 
     // TODO(someday): Also account for accounts losing admin privileges. Currently we do not call
     //   `onInvalided()` on such events. We would need to set up more cursor observers.
@@ -1560,7 +1581,9 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
       const grainCursor = db.collections.grains.find({ _id: { $in: neededGrains } });
       observeHandle.push(grainCursor.observe({
         changed(newGrain, oldGrain) {
-          if (newGrain.trashed || newGrain.suspended ||
+          if ((oldGrain.systemPowerboxGrant !== newGrain.systemPowerboxGrant &&
+               neededTokens.includes(oldGrain.systemPowerboxGrant)) ||
+              newGrain.trashed || newGrain.suspended ||
               (!oldGrain.private && newGrain.private)
              ) {
             observeHandle.stop();

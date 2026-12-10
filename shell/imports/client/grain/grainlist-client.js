@@ -1,4 +1,5 @@
 
+import { moveGrainsToTrash } from "/imports/client/grain/trash";
 import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
 import { ReactiveVar } from "meteor/reactive-var";
@@ -273,7 +274,7 @@ SandstormGrainListPage.bulkActionButtons = function (showTrash) {
         },
 
         onClicked: function (ownedGrainIds, sharedGrainIds) {
-          globalThis.callMeteor("moveGrainsToTrash", ownedGrainIds.concat(sharedGrainIds));
+          moveGrainsToTrash(ownedGrainIds.concat(sharedGrainIds));
         },
       },
       {

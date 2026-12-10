@@ -846,6 +846,28 @@ describe("permissions", function() {
     chai.assert.isOk(bob.mayOpenGrain(otherGrain));
   });
 
+  it("revokes a saved capability across system grain designations", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const grantId = "system-" + grain.id;
+    const grains = globalDb.collections.grains;
+    await grains.updateAsync(grain.id, { $set: { systemPowerboxGrant: grantId } });
+    const saved = await owner.shareToWebkey(grain, { none: null }, [{
+      permissionsHeld: { grainId: grain.id, tokenId: grantId, permissions: [] },
+    }]);
+    const vertex = { token: { grainId: grain.id, _id: saved.hashedToken } };
+    const permissions = async () => (await SandstormPermissions.grainPermissionsAsync(
+        globalDb, vertex, commonViewInfo)).permissions;
+    chai.assert.isOk(await permissions());
+    chai.assert.isOk(saved.mayOpenGrain(grain));
+    chai.assert.isUndefined(await globalDb.collections.apiTokens.findOneAsync(grantId));
+    await grains.updateAsync(grain.id, { $unset: { systemPowerboxGrant: 1 } });
+    chai.assert.isNull(await permissions());
+    await grains.updateAsync(grain.id, { $set: { systemPowerboxGrant: grantId + "-new" } });
+    chai.assert.isNull(await permissions());
+    chai.assert.isNotOk(saved.mayOpenGrain(grain));
+  });
+
   it("permissionsHeld with tokenId", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);

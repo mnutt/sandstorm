@@ -16,6 +16,7 @@
 
 // This file implements /grain, i.e. the main view into an app.
 
+import { moveGrainsToTrash } from "/imports/client/grain/trash";
 import { Meteor } from "meteor/meteor";
 import { Mongo } from "meteor/mongo";
 import { Match, check } from "meteor/check";
@@ -159,12 +160,11 @@ Template.grainTitle.events({
 });
 
 Template.grainDeleteButton.events({
-  "click button": function (event) {
+  "click button": async function (event) {
     const activeGrain = globalGrains.getActive();
     const grainId = activeGrain.grainId();
     let confirmationMessage = TAPi18n.__("grains.grainDeletePopup.confirmationMessage");
-    if (window.confirm(confirmationMessage)) {
-      globalThis.callMeteor("moveGrainsToTrash", [grainId]);
+    if (window.confirm(confirmationMessage) && await moveGrainsToTrash([grainId])) {
       globalGrains.remove(grainId, true);
     }
   },
@@ -775,6 +775,12 @@ Template.grainView.events({
 Template.grain.helpers({
   currentGrain: function () {
     return globalGrains.getActive();
+  },
+
+  canOpenSettings() {
+    const grain = globalGrains.getActive();
+    return grain && (grain.isOwner() ||
+        (globalDb.isAdmin() && Sessions.findOne(grain.sessionId()) && !grain.error()));
   },
 
   hasAccess: function () {

@@ -14,6 +14,7 @@ Template.sandstormGrainSettingsPage.onCreated(function() {
 })
 
 Template.sandstormGrainSettingsPage.helpers({
+  isAdmin() { return globalDb.isAdmin(); },
   scheduledJobs() {
     const data = Template.currentData();
     return globalDb.collections.scheduledJobs.find({grainId: data.grain.grainId()});

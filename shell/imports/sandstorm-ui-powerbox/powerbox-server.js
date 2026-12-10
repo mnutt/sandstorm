@@ -19,6 +19,7 @@ import { check } from "meteor/check";
 import { unique } from "/imports/shared/collection-utils";
 
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
+import { matchesHostedDescriptor } from "/imports/server/hosted-powerbox";
 import Capnp from "/imports/server/capnp";
 
 const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
@@ -263,8 +264,8 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
   //         permissions when requesting a plain UiView.
   //   hostedObject: If present, this grain advertises that it publishes capabilities that might
   //       match the query. If selected, a request session to the grain embedded should be shown
-  //       embedded in the powerbox and the same request should be passed to it. Only present when
-  //       `grainId` is also present. `hostedObject`, when present, is (for now) an empty object.
+  //       embedded in the powerbox. For a system grain, hostedObject.title supplies a display
+  //       title even when the user has no share.
   //   cardTemplate: Names the client-side template to use to display this powerbox option. The
   //       template's data context will be a "card" object as returned by
   //       SandstormPowerboxRequest.filteredCardData(). Also, the template definition (in client
@@ -331,60 +332,31 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
         const sharedGrainTokens = await db.userApiTokens(this.userId).fetchAsync();
         const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
 
-        // Among all grains owned by the user or shared with the user, search for grains having
-        // any powerbox tag IDs matching the tag IDs in the query.
+        // Search owned, shared, and system grains for any tag IDs in the query.
         const grains = await db.collections.grains
             .find({
-              $or: [{ userId: this.userId }, { _id: { $in: sharedGrainIds } }],
+              $or: [{ userId: this.userId }, { _id: { $in: sharedGrainIds } },
+                { systemPowerboxGrant: { $exists: true }, trashed: { $exists: false }, suspended: { $ne: true } }],
               "cachedViewInfo.matchRequests.tags.id":
                   { $in: queryDescriptor.tags.map(tag => tag.id) },
-            }, { fields: { "cachedViewInfo.matchRequests": 1 } })
+            }, { fields: { "cachedViewInfo.matchRequests": 1, title: 1, systemPowerboxGrant: 1 } })
             .fetchAsync();
         grains.forEach((grain) => {
           // Filter down to grains that actually have a matching descriptor.
-          let alreadyMatched = false;
-          grain.cachedViewInfo.matchRequests.forEach(grainDescriptor => {
-            if (alreadyMatched) return;
-
-            // Build map of descriptor tags by ID.
-            const grainTagsById = {};
-            grainDescriptor.tags.forEach(tag => {
-              grainTagsById[tag.id] = tag.value;
+          if (matchesHostedDescriptor(queryDescriptor, grain.cachedViewInfo.matchRequests)) {
+            const option = new PowerboxOption({
+              _id: "grain-" + grain._id,
+              grainId: grain._id,
+              hostedObject: grain.systemPowerboxGrant ? { title: grain.title } : {},
+              cardTemplate: "grainPowerboxCard",
+              configureTemplate: "uiViewPowerboxConfiguration",  // TODO(cleanup): rename
             });
-
-            let allMatched = true;
-            queryDescriptor.tags.forEach(queryTag => {
-              if (!allMatched) return;
-
-              if (queryTag.id in grainTagsById) {
-                const value = grainTagsById[queryTag.id];
-                // Null values match everything, so only pay attention if non-null.
-                if (value && queryTag.value) {
-                  if (!Capnp.matchPowerboxQuery(queryTag.value, value)) {
-                    allMatched = false;
-                  }
-                }
-              } else {
-                allMatched = false;
-              }
-            });
-
-            if (allMatched) {
-              alreadyMatched = true;
-              const option = new PowerboxOption({
-                _id: "grain-" + grain._id,
-                grainId: grain._id,
-                hostedObject: {},
-                cardTemplate: "grainPowerboxCard",
-                configureTemplate: "uiViewPowerboxConfiguration",  // TODO(cleanup): rename
-              });
-              if (option._id in matches) {
-                matches[option._id].union(option);
-              } else {
-                matches[option._id] = option;
-              }
+            if (option._id in matches) {
+              matches[option._id].union(option);
+            } else {
+              matches[option._id] = option;
             }
-          });
+          }
         });
       }
 
