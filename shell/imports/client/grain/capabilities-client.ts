@@ -68,12 +68,12 @@ const offeredCapabilities = new Mongo.Collection<OfferedCapability>("grainOffere
 function providerLink(id?: string) {
   if (!id) return;
   const accountId = Meteor.userId();
-  const available = { trashed: { $exists: false }, suspended: { $ne: true } };
   const grain = globalDb.collections.grains.findOne(id);
   if (grain && grain.userId === accountId && !grain.trashed && !grain.suspended) {
     return { id, title: grain.title || TAPi18n.__(capabilityKey + "openProvider") };
   }
 
+  const available = { trashed: { $exists: false }, suspended: { $ne: true } };
   const share = globalDb.collections.apiTokens.findOne({
     grainId: id, "owner.user.accountId": accountId, revoked: { $ne: true }, ...available,
   }, { sort: { created: 1 } });
