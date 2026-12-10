@@ -58,8 +58,12 @@ interface Descriptor {
   }>;
 }
 
-const offeredCapabilities = new Mongo.Collection<{ _id: string; offers: Descriptor[] }>(
-    "grainOfferedCapabilities");
+interface OfferedCapability {
+  _id: string;
+  offers: Descriptor[];
+}
+
+const offeredCapabilities = new Mongo.Collection<OfferedCapability>("grainOfferedCapabilities");
 
 function providerLink(id?: string) {
   if (!id) return;
