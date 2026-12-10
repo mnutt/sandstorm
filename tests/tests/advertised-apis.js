@@ -140,7 +140,18 @@ module.exports["A live grain links its offers to the schema of its running packa
     .waitForElementVisible(".api-table .provider a", medium_wait)
     .assert.textContains(".api-table .provider a", "Sandstorm Test App")
     .click(".api-table .toggle-methods")
-    .assert.textContains(".api-methods", "read() -> (text: Text)");
+    .assert.textContains(".api-methods", "read() -> (text: Text)")
+    .clearValue(".advertised-apis input")
+    .setValue(".advertised-apis input", "newSession")
+    .assert.textEquals(".api-table .toggle-methods", "UiView")
+    .assert.attributeEquals(".api-table .toggle-methods", "aria-expanded", "false")
+    .click(".api-table .toggle-methods")
+    .waitForElementVisible(".api-methods button[data-label='newSession(context)']", medium_wait)
+    .click(".api-methods button[data-label='newSession(context)']")
+    .assert.textContains(".type-column", "Assignable(List(Bool)).Getter")
+    .click(".type-column button[data-label='getSharedPermissions(var)']:last-of-type")
+    .assert.textContains(".type-column:last-child h3", "interface Getter")
+    .assert.textContains(".type-column:last-child", "get() -> (value: T)");
 };
 
 module.exports["A grain provider links to the grain independently of the method disclosure"] = function (browser) {

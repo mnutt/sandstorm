@@ -331,7 +331,7 @@ advertisedApis.helpers({
     const instance = apiBrowser();
     const terms = instance.filter.get().toLowerCase().split(/\s+/).filter(Boolean);
     const result = instance.result.get() || [];
-    const rows = result.flatMap(({ grainId, preferred, tags }) => {
+    const rows = result.flatMap(({ grainId, preferred, tags }, index) => {
       const provider = grainId ? providerLink(grainId)?.title : TAPi18n.__("grains.advertisedApis.shell");
       if (!provider) return [];
       const displayTags = tags.map(tag => ({ ...tag, id: "0x" + BigInt(tag.id).toString(16) }));
@@ -341,7 +341,7 @@ advertisedApis.helpers({
         ...(tag.methods || []), ...(tag.fields || []),
       ])].join(" ").toLowerCase();
       if (!terms.every(term => text.includes(term))) return [];
-      return [{ grainId, provider, preferred, label,
+      return [{ _id: index, grainId, provider, preferred, label,
         multipleTags: tags.length > 1, tags: tags.length ? displayTags : [{ id: "", name: label }] }];
     });
     rows.sort((a, b) => a.label.localeCompare(b.label) || a.provider.localeCompare(b.provider));
