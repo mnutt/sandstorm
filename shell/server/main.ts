@@ -75,6 +75,7 @@ import "../imports/server/accounts/accounts-ui-server";
 import "../imports/server/admin/admin-alert-server";
 import "../imports/server/admin/admin-user-invite";
 import "../imports/server/admin/network-capabilities-server";
+import "../imports/server/admin/system-grains";
 import "../imports/server/admin/personalization-server";
 import "../imports/server/admin/system-status-server";
 import "../imports/server/drivers/external-ui-view";

@@ -349,6 +349,50 @@ SandstormDb.periodicCleanup(86400000, () => {
 });
 
 Meteor.methods({
+  async moveGrainsToTrash(grainIds, confirmedSystemGrains = []) {
+    check(grainIds, [String]);
+    check(confirmedSystemGrains, [String]);
+    if (!this.userId) return;
+    const db = this.connection.sandstormDb;
+    const owned = { userId: this.userId, _id: { $in: grainIds }, trashed: { $exists: false } };
+
+    for (;;) {
+      const remaining = await db.collections.grains.find(owned,
+          { fields: { title: 1, systemPowerboxGrant: 1 } }).fetchAsync();
+      if (!remaining.length) break;
+      const providers = remaining.filter(grain => grain.systemPowerboxGrant &&
+          !confirmedSystemGrains.includes(grain._id));
+      if (providers.length) {
+        throw new Meteor.Error("confirm-system-grain-trash", "Confirm trashing system grains",
+            JSON.stringify(providers.map(({ _id, title }) => ({ _id, title }))));
+      }
+
+      // Check again on the write. If an admin marked a grain after the read, leave it running
+      // and recheck the remaining selection before asking for confirmation.
+      const trashed = new Date();
+      const count = await db.collections.grains.updateAsync({
+        ...owned, _id: { $in: remaining.map(grain => grain._id) },
+        $or: [{ systemPowerboxGrant: { $exists: false } }, { _id: { $in: confirmedSystemGrains } }],
+      }, { $set: { trashed } }, { multi: true });
+      if (count) {
+        const moved = await db.collections.grains.find({ ...owned, trashed },
+            { fields: { _id: 1 } }).fetchAsync();
+        for (const grain of moved) {
+          try {
+            await this.connection.sandstormBackend.shutdownGrain(grain._id, this.userId);
+          } catch (err) {
+            console.error("Failed to shutdown trashed grain", grain._id, err);
+          }
+        }
+      }
+      if (count === remaining.length) break;
+    }
+
+    await db.collections.apiTokens.updateAsync({
+      grainId: { $in: grainIds }, "owner.user.accountId": this.userId, trashed: { $exists: false },
+    }, { $set: { trashed: new Date() } }, { multi: true });
+  },
+
   async newGrain(packageId, command, title) {
     // Create and start a new grain.
 

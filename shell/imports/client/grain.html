@@ -588,6 +588,8 @@
     {{>sandstormTopbarItem name="clone" topbar=globalTopbar template="grainCloneButton"
                            data=globalTopbar popupTemplate="grainClonePopup"}}
     {{>sandstormTopbarItem name="restart" topbar=globalTopbar template="grainRestartButton" data=globalTopbar}}
+  {{/if}}
+  {{#if canOpenSettings}}
     {{>sandstormTopbarItem name="settings" topbar=globalTopbar template="grainSettingsButton" data=globalTopbar}}
   {{/if}}
 

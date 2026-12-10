@@ -15,6 +15,7 @@
 // limitations under the License.
 
 import { inMeteor } from "/imports/server/async-helpers";
+import { matchesHostedDescriptor } from "/imports/server/hosted-powerbox";
 import Crypto from "crypto";
 import Dns from "dns";
 
@@ -174,7 +175,7 @@ async function validateWebkey(apiToken, refreshedExpiration) {
   }
 }
 
-async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sessionId, observer) {
+async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sessionId, observer, systemGrant = false) {
   if (!accountId && await globalDb.getOrganizationDisallowGuestsAsync()) {
     throw new Meteor.Error("no-guests", "server doesn't allow guest access");
   }
@@ -217,7 +218,7 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
     // TODO(now): What happens here when the user is accessing an unredeemed token but revealing
     //   their identity? Should this requirement be based on `vertex` instead of `accountId`?
     const idCapRequirement = {
-      permissionsHeld: { accountId, grainId },
+      permissionsHeld: systemGrant ? { tokenId: vertex.token._id, grainId } : { accountId, grainId },
     };
 
     userInfo = {
@@ -356,15 +357,17 @@ class GatewayRouterImpl {
 
       let vertex;
       if (session.hashedToken) {
-        const tokenInfo = await globalDb.collections.apiTokens.findOneAsync(session.hashedToken);
-        await validateWebkey(tokenInfo);
+        if (!session.powerboxRequest?.systemGrant) {
+          await validateWebkey(await globalDb.collections.apiTokens.findOneAsync(session.hashedToken));
+        }
         vertex = { token: { _id: session.hashedToken, grainId: session.grainId } };
       } else {
         vertex = { grain: { _id: session.grainId, accountId: actingAccountId } };
       }
 
       const { uiView, userInfo } = await getUiViewAndUserInfo(
-          session.grainId, vertex, actingAccountId, session.identityId, sessionId, observer);
+          session.grainId, vertex, actingAccountId, session.identityId, sessionId, observer,
+          session.powerboxRequest?.systemGrant);
 
       const serializedParams = Capnp.serialize(WebSession.Params, params);
 
@@ -921,6 +924,26 @@ async function createSession(db, userId, sessionId, options) {
       descriptors: parsePowerboxDescriptorList(options.powerboxRequest.descriptors),
       requestingSession: options.powerboxRequest.requestingSession,
     };
+
+    if (session.userId && !token) {
+      grain = grain || await db.collections.grains.findOneAsync(grainId);
+      const vertex = { grain: { _id: grainId, accountId: session.userId } };
+      if (grain?.systemPowerboxGrant && !await SandstormPermissions.mayOpenGrainAsync(db, vertex)) {
+        const parent = await db.collections.sessions.findOneAsync({
+          _id: session.powerboxRequest.requestingSession, userId: session.userId,
+        });
+        const offers = grain.cachedViewInfo?.matchRequests || [];
+        const descriptors = session.powerboxRequest.descriptors.filter(desc =>
+          desc.quality !== "unacceptable" && matchesHostedDescriptor(desc, offers));
+        if (!parent || !descriptors.length) {
+          throw new Meteor.Error(403, "No matching system grain request");
+        }
+
+        session.powerboxRequest.descriptors = descriptors;
+        session.powerboxRequest.systemGrant = true;
+        session.hashedToken = grain.systemPowerboxGrant;
+      }
+    }
   }
 
   await globalDb.collections.sessions.insertAsync(session);

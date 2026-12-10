@@ -289,6 +289,8 @@ const Grains = new Mongo.Collection("grains", collectionOptions);
 //   publicId:  An id used to publicly identify this grain. Used e.g. to route incoming e-mail and
 //       web publishing. This field is initialized when first requested by the app.
 
+// systemPowerboxGrant is a fresh permission-graph token ID for each admin designation.
+Grains.ensureIndexOnServer("systemPowerboxGrant", { unique: true, sparse: true });
 Grains.ensureIndexOnServer("userId");
 Grains.ensureIndexOnServer("cachedViewInfo.matchRequests.tags.id", { sparse: 1 });
 
@@ -335,8 +337,8 @@ const Sessions = new Mongo.Collection("sessions", collectionOptions);
 //       period.
 //   userId:  Account ID of the user who owns this session.
 //   identityId:  Identity ID by which the user is known to the grain.
-//   hashedToken: If the session is owned by an anonymous user, the _id of the entry in ApiTokens
-//       that was used to open it. Note that for old-style sharing (i.e. when !grain.private),
+//   hashedToken: The permission-graph token ID authorizing a token-based session. For system
+//       Powerbox requests this is the grant ID on the grain. Note that for old-style sharing (i.e. when !grain.private),
 //       anonymous users can get access without an API token and so neither userId nor hashedToken
 //       are present.
 //   powerboxView: Information about a server-initiated powerbox interaction taking place in this
@@ -357,6 +359,7 @@ const Sessions = new Mongo.Collection("sessions", collectionOptions);
 //   powerboxRequest: If present, this session is a powerbox request session. Object containing:
 //     descriptors: Array of PowerboxDescriptors representing the request.
 //     requestingSession: Session ID of the session initiating the request.
+//     systemGrant: Set by the server when hashedToken identifies a system grain grant.
 //   viewInfo: The UiView.ViewInfo corresponding to the underlying UiSession. This isn't populated
 //       until newSession is called on the UiView.
 //   permissions: The permissions for the current user on this UiView. This isn't populated

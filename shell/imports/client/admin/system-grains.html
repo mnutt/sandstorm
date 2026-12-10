@@ -1,0 +1,30 @@
+<template name="newAdminSystemGrains">
+  <h1><ul class="admin-breadcrumbs">
+    <li>{{#linkTo route="newAdminRoot"}}{{_ "admin.title"}}{{/linkTo}}</li>
+    <li>{{_ "admin.systemGrains.name"}}</li>
+  </ul></h1>
+  <p>{{_ "admin.systemGrains.description"}}</p>
+  {{#if error}}{{#focusingErrorBox}}{{error}}{{/focusingErrorBox}}{{/if}}
+  <form>
+    <label>{{_ "admin.systemGrains.grainId"}} <input name="grainId" required></label>
+    <button type="submit">{{_ "admin.systemGrains.add"}}</button>
+  </form>
+  <ul>
+    {{#each grains}}
+      <li><a href="{{pathFor route='grain' grainId=_id}}">{{title}}</a> ({{_id}}) <button type="button" class="remove">{{_ "admin.systemGrains.remove"}}</button></li>
+    {{/each}}
+  </ul>
+</template>
+
+<template name="systemGrainSetting">
+  <h2>{{_ "admin.systemGrains.setting"}}</h2>
+  <p>{{_ "admin.systemGrains.description"}}</p>
+  {{#if error}}{{#focusingErrorBox}}{{error}}{{/focusingErrorBox}}{{/if}}
+  {{#if Template.subscriptionsReady}}
+    {{#if marked}}
+      <button type="button" class="unmark-system-grain">{{_ "admin.systemGrains.remove"}}</button>
+    {{else}}
+      <button type="button" class="mark-system-grain">{{_ "admin.systemGrains.add"}}</button>
+    {{/if}}
+  {{/if}}
+</template>

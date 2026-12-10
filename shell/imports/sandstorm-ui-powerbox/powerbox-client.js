@@ -154,6 +154,9 @@ export class SandstormPowerboxRequest {
 
       if (option.grainId) {
         result.grainInfo = this.collectGrainInfo(option.grainId);
+        if (!result.grainInfo.title && option.hostedObject) {
+          result.grainInfo.title = option.hostedObject.title;
+        }
       }
 
       return result;

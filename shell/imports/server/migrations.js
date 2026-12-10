@@ -1225,6 +1225,21 @@ async function migrateAppSourceUrls(db) {
   await settings.updateAsync({ _id: "appIndexUrl", value: "https://app-index.sandstorm.io" }, update);
 }
 
+// Preserve existing permissionsHeld references when upgrading a server that used grant tokens.
+async function migrateSystemGrants(db) {
+  const grants = await db.collections.apiTokens.find({
+    systemPowerboxGrainId: { $exists: true },
+  }).fetchAsync();
+  for (const grant of grants) {
+    if (!grant.revoked && !grant.suspended && !grant.trashed) {
+      await db.collections.grains.updateAsync({
+        _id: grant.systemPowerboxGrainId, systemPowerboxGrant: { $exists: false },
+      }, { $set: { systemPowerboxGrant: grant._id } });
+    }
+    await db.collections.apiTokens.removeAsync(grant._id);
+  }
+}
+
 // This must come after all the functions named within are defined.
 // Only append to this list!  Do not modify or remove list entries;
 // doing so is likely change the meaning and semantics of user databases.
@@ -1272,6 +1287,7 @@ const MIGRATIONS = [
   deleteHackSessionHttpSetting,
   reconcileOidcUsersIndex,
   migrateAppSourceUrls,
+  migrateSystemGrants,
 ];
 
 const NEW_SERVER_STARTUP = [

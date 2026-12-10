@@ -54,54 +54,6 @@ Meteor.methods({
     }
   },
 
-  moveGrainsToTrash: async function (grainIds) {
-    check(grainIds, [String]);
-
-    if (this.userId) {
-      if (Meteor.isServer) {
-        await globalDb.collections.grains.updateAsync({ userId: { $eq: this.userId },
-                          _id: { $in: grainIds },
-                          trashed: { $exists: false }, },
-                        { $set: { trashed: new Date() } },
-                        { multi: true });
-
-        await globalDb.collections.apiTokens.updateAsync({ grainId: { $in: grainIds },
-                          "owner.user.accountId": Meteor.userId(),
-                          trashed: { $exists: false }, },
-                         { $set: { "trashed": new Date() } },
-                         { multi: true });
-      } else {
-        globalDb.collections.grains.update({ userId: { $eq: this.userId },
-                        _id: { $in: grainIds },
-                        trashed: { $exists: false }, },
-                      { $set: { trashed: new Date() } },
-                      { multi: true });
-
-        globalDb.collections.apiTokens.update({ grainId: { $in: grainIds },
-                          "owner.user.accountId": Meteor.userId(),
-                          trashed: { $exists: false }, },
-                         { $set: { "trashed": new Date() } },
-                         { multi: true });
-      }
-
-      if (!this.isSimulation) {
-        const grainsOwned = await globalDb.collections.grains.find({
-          userId: { $eq: this.userId },
-          _id: { $in: grainIds },
-        }, { fields: { _id: 1, }, }).fetchAsync();
-
-        for (const grain of grainsOwned) {
-          await globalDb.collections.sessions.removeAsync({ grainId: grain._id, });
-          try {
-            await this.connection.sandstormBackend.shutdownGrain(grain._id, this.userId);
-          } catch (err) {
-            console.error("Failed to shutdown trashed grain", grain._id, err);
-          }
-        }
-      }
-    }
-  },
-
   moveGrainsOutOfTrash: async function (grainIds) {
     check(grainIds, [String]);
 
