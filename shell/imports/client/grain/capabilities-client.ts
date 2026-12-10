@@ -9,6 +9,7 @@ import { Router } from "meteor/vlasky:galvanized-iron-router";
 import { check } from "meteor/check";
 import { globalDb } from "/imports/db-deprecated";
 import { computeTitleFromTokenOwnerUser } from "/imports/client/model-helpers";
+import { packageVersion } from "/imports/shared/package-version";
 import { externalHttpMethods } from "/imports/shared/external-http-methods";
 import { GrainView } from "/imports/client/grain/grainview";
 
@@ -84,7 +85,7 @@ interface Descriptor {
   }>;
 }
 
-const offeredCapabilities = new Mongo.Collection<{ _id: string; offers: Descriptor[] }>(
+const offeredCapabilities = new Mongo.Collection<{ _id: string; offers: Descriptor[]; packageVersion?: string }>(
     "grainOfferedCapabilities");
 
 function providerLink(id?: string) {
@@ -171,11 +172,13 @@ Template.sandstormGrainCapabilities.helpers({
 
   offeredCapabilitiesTable() {
     const grainId = Template.currentData().grain.grainId();
-    const descriptors: Descriptor[] = offeredCapabilities.findOne(grainId)?.offers || [];
+    const cached = offeredCapabilities.findOne(grainId);
     const grain = globalDb.collections.grains.findOne(grainId);
     const pkg = grain && (globalDb.collections.devPackages.findOne({ appId: grain.appId }) ||
         globalDb.collections.packages.findOne(grain.packageId));
-    const catalog: CatalogTag[] = pkg?.manifest?.powerboxCatalog?.tags || [];
+    const stale = cached?.packageVersion && cached.packageVersion !== packageVersion(pkg?._id, pkg?.devRevision);
+    const descriptors = stale ? [] : cached?.offers || [];
+    const catalog: CatalogTag[] = cached?.packageVersion ? pkg?.manifest?.powerboxCatalog?.tags || [] : [];
     const definitions = new Map(catalog.map(tag => [tag.id, tag]));
     const offers = descriptors.map(descriptor => {
       const tags = descriptor.tags.map((tag, index) => {

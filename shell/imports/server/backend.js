@@ -132,12 +132,12 @@ class SandstormBackend {
     }
 
     const result = await this.startGrainInternal(
-        packageId, grainId, grain.userId, manifest.continueCommand, false, isDev, mountProc);
+        packageId, grainId, grain.userId, manifest.continueCommand, false, isDev, mountProc, pkg.devRevision);
     result.packageSalt = isDev ? pkg._id : grain.packageSalt;
     return result;
   }
 
-  async startGrainInternal(packageId, grainId, ownerId, command, isNew, isDev, mountProc) {
+  async startGrainInternal(packageId, grainId, ownerId, command, isNew, isDev, mountProc, devRevision = 0) {
     // Starts the grain supervisor.  Must be executed in a Meteor context.  Blocks until grain is
     // started. Returns a promise for an object containing two fields: `owner` (the ID of the owning
     // user) and `supervisor` (the supervisor capability).
@@ -167,7 +167,7 @@ class SandstormBackend {
     }
 
     return await this._backendCap.startGrain(ownerId, grainId, packageId, command, isNew, isDev,
-                                             mountProc);
+                                             mountProc, devRevision);
   }
 
   async updateLastActive(grainId, userId, obsolete) {

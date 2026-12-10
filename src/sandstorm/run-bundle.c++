@@ -3542,7 +3542,7 @@ private:
   void updateDevPackage(const Config& config, kj::StringPtr pkgId, spk::Manifest::Reader manifest) {
     FdBundle fakeBundle(nullptr);
     mongoCommand(config, fakeBundle, kj::str(
-        "db.devpackages.updateOne({_id:\"", pkgId, "\"}, {$set: {"
+        "db.devpackages.updateOne({_id:\"", pkgId, "\"}, {$inc: {devRevision: 1}, $set: {"
           "timestamp:", time(nullptr), ","
           "manifest:", toMongoJson(manifest),
         "}})"));

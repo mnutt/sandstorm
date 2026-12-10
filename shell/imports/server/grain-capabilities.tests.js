@@ -83,7 +83,7 @@ describe("browsing advertised APIs", function () {
     const catalog = { tags: [tag, { id: "789", name: "Unadvertised" }],
       types: [...reachable, { id: "789", name: "Unadvertised" }] };
     await db.collections.packages.insertAsync({ _id: "pkg", manifest: { powerboxCatalog: catalog } });
-    const grain = { private: true, appId: "app", packageId: "pkg", cachedViewInfo: { matchRequests: [
+    const grain = { private: true, appId: "app", packageId: "pkg", cachedViewInfoPackageVersion: "pkg", cachedViewInfo: { matchRequests: [
       { tags: [{ id: "123", value: "private payload" }, { id: "456" }] },
       { quality: "unacceptable", tags: [{ id: "789" }] },
     ] } };
@@ -106,6 +106,8 @@ describe("browsing advertised APIs", function () {
     await db.collections.apiTokens.updateAsync("parent", { $set: { revoked: true } });
     await db.collections.devPackages.insertAsync({ _id: "dev", appId: "app",
       manifest: { powerboxCatalog: { tags: [{ ...tag, name: "DevConversation" }] } } });
+    assert.deepEqual((await browse()).rows, []);
+    await db.collections.grains.updateAsync("mine", { $set: { cachedViewInfoPackageVersion: "dev" } });
     assert.deepEqual(await browse(), {
       rows: [{ grainId: "mine", tags: [0, 1] }],
       definitions: [{ ...tag, name: "DevConversation" }, { id: "456" }],
@@ -122,7 +124,7 @@ describe("browsing advertised APIs", function () {
       ];
       await db.collections.packages.insertAsync({ _id: version, manifest: { powerboxCatalog: { tags, types } } });
       await db.collections.grains.insertAsync({ _id: version, appId: "app", packageId: version,
-        userId: "alice", cachedViewInfo: { matchRequests: [{ tags: [{ id: "100" }, { id: "200" }] }] } });
+        userId: "alice", cachedViewInfoPackageVersion: version, cachedViewInfo: { matchRequests: [{ tags: [{ id: "100" }, { id: "200" }] }] } });
       const summary = await db.getPackageSummary(version);
       assert.deepEqual(summary.manifest.powerboxCatalog, { tags });
     }
@@ -136,6 +138,28 @@ describe("browsing advertised APIs", function () {
       assert.deepEqual(types.map(type => type.id).sort(), ["100", "200", "42"]);
       assert.equal(types.find(type => type.id === "42").name, row.grainId);
     }
+  });
+
+  it("pairs offers only with the installed package or dev revision that produced them", async function () {
+    const manifest = { powerboxCatalog: { tags: [{ id: "100", name: "Example" }] } };
+    await db.collections.packages.insertAsync({ _id: "updated", manifest });
+    await db.collections.grains.insertAsync({ _id: "mine", appId: "app", userId: "alice", packageId: "updated",
+      cachedViewInfoPackageVersion: "previous", cachedViewInfo: { matchRequests: [{ tags: [{ id: "100" }] }] } });
+    const browse = () => listAdvertisedApis(db, registry, "alice");
+    const observe = version => db.collections.grains.updateAsync("mine", { $set: { cachedViewInfoPackageVersion: version } });
+    assert.deepEqual((await browse()).rows, []);
+    await observe(null);
+    assert.deepEqual((await browse()).definitions, [{ id: "100" }]);
+    await observe("updated");
+    assert.deepEqual((await browse()).definitions, manifest.powerboxCatalog.tags);
+
+    await db.collections.devPackages.insertAsync({ _id: "mount", appId: "app", devRevision: 2, manifest });
+    await observe("mount:1");
+    assert.deepEqual((await browse()).rows, []);
+    await observe("mount:2");
+    assert.deepEqual((await browse()).definitions, manifest.powerboxCatalog.tags);
+    await db.collections.devPackages.removeAsync("mount");
+    assert.deepEqual((await browse()).rows, []);
   });
 
   it("keeps decoded ApiSession values on the owner's offer and preserves tag order", async function () {

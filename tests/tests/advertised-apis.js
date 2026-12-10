@@ -128,6 +128,21 @@ module.exports["Admins can inspect shell network capabilities"] = function (brow
     .waitForElementVisible("a[href$='#advertised-apis']", medium_wait);
 };
 
+module.exports["A live grain links its offers to the schema of its running package"] = function (browser) {
+  browser.loginDevAccount()
+    .uploadTestApp()
+    .grainFrame()
+    .waitForElementPresent("#do-powerbox-request", medium_wait)
+    .frameParent()
+    .url(browser.launch_url + "/grain#advertised-apis")
+    .waitForElementVisible(".advertised-apis input", medium_wait)
+    .setValue(".advertised-apis input", "TestPowerboxCap")
+    .waitForElementVisible(".api-table .provider a", medium_wait)
+    .assert.textContains(".api-table .provider a", "Sandstorm Test App")
+    .click(".api-table .toggle-methods")
+    .assert.textContains(".api-methods", "read() -> (text: Text)");
+};
+
 module.exports["A grain provider links to the grain independently of the method disclosure"] = function (browser) {
   browser.loginDevAccount()
     .url(browser.launch_url + "/grain#advertised-apis")

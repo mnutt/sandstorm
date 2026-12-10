@@ -401,7 +401,7 @@ Meteor.methods({
     });
 
     globalThis.globalBackend.startGrainInternal(packageId, grainId, this.userId, command, true,
-                                     isDev, mountProc);
+                                     isDev, mountProc, pkg.devRevision);
 
     return grainId;
   },

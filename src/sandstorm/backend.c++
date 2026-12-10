@@ -74,7 +74,7 @@ void BackendImpl::taskFailed(kj::Exception&& exception) {
 
 kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
     kj::StringPtr grainId, kj::StringPtr packageId,
-    spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProc,
+    spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProc, uint32_t devRevision,
     bool isRetry) {
   auto iter = supervisors.find(grainId);
   if (iter != supervisors.end()) {
@@ -82,7 +82,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
       KJ_CASE_ONEOF(g, BackingUpGrain) {
         // Wait until it's done backing up, and try again.
         return g.promise.addBranch().then([=]() {
-            return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, isRetry);
+            return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, devRevision, isRetry);
         });
       }
       KJ_CASE_ONEOF(g, StartingGrain) {
@@ -109,7 +109,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
               // re-run.
               KJ_ASSERT(!isRetry, "retry supervisor startup logic failed");
               return kj::evalLater([=]() mutable {
-                return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, true);
+                return bootGrain(grainId, packageId, command, isNew, devMode, mountProc, devRevision, true);
               });
             } else {
               return kj::mv(exception);
@@ -137,6 +137,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
 
   if (devMode) {
     argv.add(kj::heapString("--dev"));
+    if (devRevision != 0) argv.add(kj::str("--package-version=", packageId, ":", devRevision));
 
     if (mountProc) {
       argv.add(kj::heapString("--proc"));
@@ -281,7 +282,7 @@ kj::Promise<void> BackendImpl::startGrain(StartGrainContext context) {
   auto params = context.getParams();
   return bootGrain(validateId(params.getGrainId()),
                    validateId(params.getPackageId()), params.getCommand(),
-                   params.getIsNew(), params.getDevMode(), params.getMountProc(), false)
+                   params.getIsNew(), params.getDevMode(), params.getMountProc(), params.getDevRevision(), false)
       .then([context](Supervisor::Client client) mutable {
     context.getResults().setSupervisor(kj::mv(client));
   });

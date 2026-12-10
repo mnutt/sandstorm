@@ -18,6 +18,7 @@ import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 import { receivedCapabilityQuery, dropGrainCapabilityAndRestart } from "/imports/server/saved-capabilities";
+import { packageVersion } from "/imports/shared/package-version";
 import Capnp from "/imports/server/capnp";
 
 const ApiSession = Capnp.importSystem("sandstorm/api-session.capnp").ApiSession;
@@ -62,6 +63,7 @@ function advertisedDescriptors(grain) {
 
 function offeredCapabilityFields(grain) {
   return {
+    packageVersion: grain.cachedViewInfoPackageVersion,
     offers: advertisedDescriptors(grain)
         .map(descriptor => ({
           quality: descriptor.quality,
@@ -172,7 +174,7 @@ export async function listAdvertisedApis(db, registry, accountId) {
   const shares = await db.collections.apiTokens.find({
     "owner.user.accountId": accountId, objectId: { $exists: false }, revoked: { $ne: true }, ...active,
   }, { fields: { grainId: 1 } }).fetchAsync();
-  const grainFields = { userId: 1, appId: 1, packageId: 1 };
+  const grainFields = { userId: 1, appId: 1, packageId: 1, cachedViewInfoPackageVersion: 1 };
   const [owned, shared] = await Promise.all([
     db.collections.grains.find({ ...active, userId: accountId }, {
       fields: { ...grainFields, "cachedViewInfo.matchRequests": 1 },
@@ -209,12 +211,14 @@ export async function listAdvertisedApis(db, registry, accountId) {
 
   // Shared grains' packages aren't necessarily published to this client. Resolve their
   // advertised IDs here, sending only the definitions referenced by each descriptor.
-  const packageFields = { fields: { appId: 1, "manifest.powerboxCatalog": 1 } };
+  const packageFields = { fields: { appId: 1, devRevision: 1, "manifest.powerboxCatalog": 1 } };
   const [packages, devPackages] = await Promise.all([
     db.collections.packages.find({ _id: { $in: providers.map(p => p.grain.packageId) } }, packageFields).fetchAsync(),
     db.collections.devPackages.find({ appId: { $in: providers.map(p => p.grain.appId) } }, packageFields).fetchAsync(),
   ]);
-  const definitionsFor = pkg => indexCatalog(pkg.manifest?.powerboxCatalog);
+  const definitionsFor = pkg => ({
+    version: packageVersion(pkg._id, pkg.devRevision), catalog: indexCatalog(pkg.manifest?.powerboxCatalog),
+  });
   const installed = new Map(packages.map(pkg => [pkg._id, definitionsFor(pkg)]));
   const dev = new Map(devPackages.map(pkg => [pkg.appId, definitionsFor(pkg)]));
   shellCatalog ??= indexCatalog(JSON.parse(await Assets.getTextAsync("powerbox-catalog.json")));
@@ -245,7 +249,11 @@ export async function listAdvertisedApis(db, registry, accountId) {
 
   const rows = [];
   for (const { grain, offers } of providers) {
-    const catalog = dev.get(grain.appId) || installed.get(grain.packageId);
+    const pkg = dev.get(grain.appId) || installed.get(grain.packageId);
+    const version = grain.cachedViewInfoPackageVersion;
+    if (version && version !== pkg?.version) continue;
+    // Caches written by older supervisors carry IDs but cannot identify an app schema.
+    const catalog = version ? pkg.catalog : undefined;
     for (const offer of offers) {
       const tags = offer.tags || [];
       const row = { grainId: grain._id, tags: tags.map(({ id }) => tagIndex(id, catalog)) };
@@ -281,7 +289,7 @@ Meteor.publish("grainCapabilities", async function (grainId) {
   if (!this.userId) return this.ready();
 
   const owner = db.collections.grains.find({ _id: grainId, userId: this.userId },
-      { fields: { "cachedViewInfo.matchRequests": 1 } });
+      { fields: { "cachedViewInfo.matchRequests": 1, cachedViewInfoPackageVersion: 1 } });
   const ownership = await owner.observeAsync({
     added: grain => this.added("grainOfferedCapabilities", grainId, offeredCapabilityFields(grain)),
     changed: grain => this.changed("grainOfferedCapabilities", grainId, offeredCapabilityFields(grain)),

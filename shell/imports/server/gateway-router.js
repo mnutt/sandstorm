@@ -21,6 +21,7 @@ import Dns from "dns";
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import { omit } from "/imports/shared/collection-utils";
+import { packageVersion } from "/imports/shared/package-version";
 import { Random } from "meteor/random";
 
 import Capnp from "/imports/server/capnp";
@@ -191,15 +192,14 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
   // TODO(now): Observe the grain lookup to see if it becomes trashed or suspended, or if it
   //   switches from old to new sharing model.
 
-  let pkg = await globalDb.collections.packages.findOneAsync(grain.packageId);
-  if (!pkg || pkg.status !== "ready") {
-    let devapp = await globalDb.collections.devPackages.findOneAsync({appId: grain.appId});
-    if (!devapp) {
-      let err = new Meteor.Error("missing-package", "grain's package is not installed");
-      err.missingPackageId = grain.packageId;
-      throw err;
-    }
+  const dev = await globalDb.collections.devPackages.findOneAsync({ appId: grain.appId }, { fields: { devRevision: 1 } });
+  if (!dev && !await globalDb.collections.packages.findOneAsync(
+      { _id: grain.packageId, status: "ready" }, { fields: { _id: 1 } })) {
+    const err = new Meteor.Error("missing-package", "grain's package is not installed");
+    err.missingPackageId = grain.packageId;
+    throw err;
   }
+  const expectedVersion = dev ? packageVersion(dev._id, dev.devRevision) : grain.packageId;
 
   let userInfo = null;
   if (accountId) {
@@ -243,9 +243,13 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
   }
 
   let uiView;
-  const viewInfo = await globalThis.globalBackend.useGrain(grainId, supervisor => {
-    uiView = supervisor.getMainView().view;
-    return uiView.getViewInfo();
+  let viewVersion;
+  const viewInfo = await globalThis.globalBackend.useGrain(grainId, async supervisor => {
+    const main = supervisor.getMainView();
+    uiView = main.view;
+    const [source, info] = await Promise.all([main, uiView.getViewInfo()]);
+    viewVersion = source.packageVersion || null;
+    return info;
   }).catch(error => {
     if (error.kjType === "failed" || error.kjType === "unimplemented") {
       // Method not implemented.
@@ -258,9 +262,13 @@ async function getUiViewAndUserInfo(grainId, vertex, accountId, identityId, sess
     }
   });
 
-  if (viewInfo) {
+  if (viewInfo && (!viewVersion || viewVersion === expectedVersion)) {
     const cachedViewInfo = omit(viewInfo, "appTitle", "grainIcon");
-    await globalDb.collections.grains.updateAsync(grainId, { $set: { cachedViewInfo: cachedViewInfo } });
+    // A slower reply from before a dev restart must not replace the new revision's cache.
+    await globalDb.collections.grains.updateAsync({
+      _id: grainId, packageId: grain.packageId,
+      cachedViewInfoPackageVersion: { $in: [grain.cachedViewInfoPackageVersion || null, viewVersion] },
+    }, { $set: { cachedViewInfo, cachedViewInfoPackageVersion: viewVersion } });
   }
 
   const permissionsResult = await SandstormPermissions.grainPermissionsAsync(

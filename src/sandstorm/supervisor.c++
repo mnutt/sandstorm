@@ -583,6 +583,10 @@ kj::MainFunc SupervisorMain::getMain() {
       .addOptionWithArg({"pkg"}, KJ_BIND_METHOD(*this, setPkg), "<path>",
                         "Set directory containing the app package.  "
                         "Defaults to '$SANDSTORM_HOME/var/sandstorm/apps/<app-name>'.")
+      .addOptionWithArg({"package-version"}, [this](kj::StringPtr version) {
+        packageVersion = kj::str(version);
+        return true;
+      }, "<version>", "Identify the revision of a mutable development package.")
       .addOptionWithArg({"var"}, KJ_BIND_METHOD(*this, setVar), "<path>",
                         "Set directory where grain's mutable persistent data will be stored.  "
                         "Defaults to '$SANDSTORM_HOME/var/sandstorm/grains/<grain-id>'.")
@@ -2085,19 +2089,20 @@ private:
 
 class SupervisorMain::SupervisorImpl final: public Supervisor::Server {
 public:
-  inline SupervisorImpl(kj::UnixEventPort& eventPort, MainView<>::Client&& mainView,
+  inline SupervisorImpl(kj::StringPtr packageVersion, kj::UnixEventPort& eventPort, MainView<>::Client&& mainView,
                         kj::Own<RequirementsMembranePolicy> rootMembranePolicy,
                         WakelockSet& wakelockSet, kj::AutoCloseFd startAppEvent,
                         SandstormCore::Client sandstormCore, kj::Own<CapRedirector> coreRedirector)
-      : eventPort(eventPort), mainView(kj::mv(mainView)),
+      : packageVersion(packageVersion), eventPort(eventPort), mainView(kj::mv(mainView)),
         rootMembranePolicy(kj::mv(rootMembranePolicy)),
         wakelockSet(wakelockSet), sandstormCore(kj::mv(sandstormCore)),
         coreRedirector(kj::mv(coreRedirector)), startAppEvent(kj::mv(startAppEvent)) {}
 
   kj::Promise<void> getMainView(GetMainViewContext context) override {
     ensureStarted();
-    context.getResults(capnp::MessageSize {4, 1})
-        .setView(capnp::membrane(mainView, kj::addRef(*rootMembranePolicy)));
+    auto results = context.getResults();
+    results.setView(capnp::membrane(mainView, kj::addRef(*rootMembranePolicy)));
+    results.setPackageVersion(packageVersion);
     return kj::READY_NOW;
   }
 
@@ -2253,6 +2258,7 @@ public:
   }
 
 private:
+  kj::StringPtr packageVersion;
   kj::UnixEventPort& eventPort;
   MainView<>::Client mainView;  // INTERNAL TO rootMembranePolicy; use carefully
   kj::Own<RequirementsMembranePolicy> rootMembranePolicy;
@@ -2481,7 +2487,7 @@ void SupervisorMain::setupSeccomp() {
   //   want to wrap the UiView and cache session objects.  Perhaps we could do this by making
   //   them persistable, though it's unclear how that would work with SessionContext.
   Supervisor::Client mainCap = kj::heap<SupervisorImpl>(
-      ioContext.unixEventPort, kj::mv(app), kj::mv(rootMembranePolicy),
+      packageVersion.size() ? packageVersion : appName, ioContext.unixEventPort, kj::mv(app), kj::mv(rootMembranePolicy),
       wakelockSet, kj::mv(startEventFd), coreCap, kj::addRef(*coreRedirector));
 
   auto acceptTask = systemConnector->run(ioContext, kj::mv(mainCap), kj::mv(coreRedirector));

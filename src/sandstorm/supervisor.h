@@ -86,6 +86,7 @@ private:
   kj::ProcessContext& context;
 
   kj::String appName;
+  kj::String packageVersion;
   kj::String grainId;
   kj::String pkgPath;
   kj::String varPath;

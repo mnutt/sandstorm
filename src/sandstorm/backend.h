@@ -109,7 +109,7 @@ private:
   class FileUploadStream;
 
   kj::Promise<Supervisor::Client> bootGrain(kj::StringPtr grainId, kj::StringPtr packageId,
-      spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProce,
+      spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProc, uint32_t devRevision,
       bool isRetry);
 
   static kj::Promise<void> ignoreAll(kj::AsyncInputStream& input);

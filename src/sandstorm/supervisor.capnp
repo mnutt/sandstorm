@@ -29,8 +29,8 @@ using Identity = import "identity.capnp";
 interface Supervisor {
   # Default capability exported by the supervisor process.
 
-  getMainView @0 () -> (view :Grain.UiView);
-  # Get the grain's main UiView.
+  getMainView @0 () -> (view :Grain.UiView, packageVersion :Text);
+  # Get the main UiView and the package version that actually started this supervisor.
 
   keepAlive @1 (core :SandstormCore);
   # Must call periodically to prevent supervisor from killing itself off.  Call at least once

@@ -228,6 +228,7 @@ const DevPackages = new Mongo.Collection("devpackages", collectionOptions);
 //     published, all running instances are reset. This is used e.g. to reset the app each time
 //     changes are made to the source code.
 //   manifest:  The app's manifest, as with Packages.manifest.
+//   devRevision: Incremented on each dev restart. An initial mount has revision zero.
 //   mountProc: True if the supervisor should mount /proc.
 
 const UserActions = new Mongo.Collection("userActions", collectionOptions);
@@ -270,6 +271,7 @@ const Grains = new Mongo.Collection("grains", collectionOptions);
 //   private: If true, then knowledge of `_id` does not suffice to open this grain.
 //   cachedViewInfo: The JSON-encoded result of `UiView.getViewInfo()`, cached from the most recent
 //                   time a session to this grain was opened.
+//   cachedViewInfoPackageVersion: Package version reported by the supervisor that returned cachedViewInfo.
 //   trashed: If present, the Date when this grain was moved to the trash bin. Thirty days after
 //            this date, the grain will be automatically deleted.
 //   suspended: If true, the owner of this grain has been suspended. They will soon be deleted,
@@ -3072,6 +3074,7 @@ if (Meteor.isServer) {
 
     await this.collections.grains.updateAsync(selector, {
       $set: { appVersion: version, packageId: packageId, packageSalt: Random.secret() },
+      $unset: { "cachedViewInfo.matchRequests": 1 },
     }, { multi: true });
   };
 
