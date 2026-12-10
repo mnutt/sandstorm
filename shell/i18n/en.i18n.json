@@ -1285,7 +1285,7 @@
     },
     "systemGrains": {
       "name": "System grains",
-      "description": "Make a grain’s advertised Powerbox capabilities available to all signed-in users. Its ordinary sharing settings still control who can open it.",
+      "description": "Mark an administrator-owned grain to make its advertised Powerbox capabilities available to all signed-in users. Its ordinary sharing settings still control who can open it.",
       "grainId": "Grain ID",
       "add": "Mark as system grain",
       "remove": "Unmark and revoke system access",

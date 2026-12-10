@@ -30,15 +30,24 @@ Meteor.methods({
     if (!await db.isAdminById(this.userId)) throw new Meteor.Error(403, "Administrator required");
 
     const grains = db.collections.grains;
+    const grain = await grains.findOneAsync(grainId,
+        { fields: { userId: 1, trashed: 1, systemPowerboxGrant: 1 } });
     if (enabled) {
-      const marked = await grains.updateAsync({
-        _id: grainId, trashed: { $exists: false }, systemPowerboxGrant: { $exists: false },
-      }, { $set: { systemPowerboxGrant: "system-" + Random.id() } });
-      if (!marked && !await grains.findOneAsync({ _id: grainId, trashed: { $exists: false } })) {
+      if (!grain || grain.trashed) {
         throw new Meteor.Error(404, "Grain is missing or in the trash");
       }
+      if (grain.systemPowerboxGrant) return;
+      if (!await db.isAdminById(grain.userId)) {
+        throw new Meteor.Error(403, "The grain must be owned by an administrator.");
+      }
+
+      const eligible = { _id: grainId, userId: grain.userId, trashed: { $exists: false } };
+      const marked = await grains.updateAsync({ ...eligible, systemPowerboxGrant: { $exists: false } },
+          { $set: { systemPowerboxGrant: "system-" + Random.id() } });
+      if (!marked && !await grains.findOneAsync({ ...eligible, systemPowerboxGrant: { $exists: true } })) {
+        throw new Meteor.Error(409, "The grain changed while it was being marked. Try again.");
+      }
     } else {
-      const grain = await grains.findOneAsync(grainId, { fields: { userId: 1, systemPowerboxGrant: 1 } });
       if (!grain?.systemPowerboxGrant) return;
       const revoked = await grains.updateAsync({ _id: grainId, systemPowerboxGrant: grain.systemPowerboxGrant },
           { $unset: { systemPowerboxGrant: 1 } });
