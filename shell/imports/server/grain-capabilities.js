@@ -185,15 +185,26 @@ export async function listAdvertisedApis(db, registry, accountId) {
   ]);
 
   const providers = [];
-  let hasVisibleGrains = false;
+  const sharedWithoutOffers = [];
+  const mayOpen = grain => SandstormPermissions.mayOpenGrainAsync(db, { grain: { _id: grain._id, accountId } });
   for (const grain of owned.concat(shared)) {
-    const vertex = { grain: { _id: grain._id, accountId } };
-    if (grain.userId !== accountId && !await SandstormPermissions.mayOpenGrainAsync(db, vertex)) {
-      continue;
-    }
-    hasVisibleGrains = true;
     const offers = advertisedDescriptors(grain);
-    if (offers.length) providers.push({ grain, offers });
+    if (!offers.length) {
+      if (grain.userId !== accountId) sharedWithoutOffers.push(grain);
+    } else if (grain.userId === accountId || await mayOpen(grain)) {
+      providers.push({ grain, offers });
+    }
+  }
+
+  // The shell's UiView handler needs only one accessible grain, even if it advertises no APIs.
+  let hasVisibleGrains = owned.length > 0 || providers.length > 0;
+  if (!hasVisibleGrains) {
+    for (const grain of sharedWithoutOffers) {
+      if (await mayOpen(grain)) {
+        hasVisibleGrains = true;
+        break;
+      }
+    }
   }
 
   // Shared grains' packages aren't necessarily published to this client. Resolve their

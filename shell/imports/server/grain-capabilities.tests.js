@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { SandstormDb } from "/imports/sandstorm-db/db";
+import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 import { FrontendRefRegistry } from "/imports/server/frontend-ref";
 import { listAdvertisedApis } from "/imports/server/grain-capabilities";
 import Capnp from "/imports/server/capnp";
@@ -154,6 +155,34 @@ describe("browsing advertised APIs", function () {
     assert.deepEqual(rows.find(row => row.grainId === "shared"),
         { grainId: "shared", tags: [0, 1], preferred: true });
     assert.deepEqual(definitions.map(tag => tag.id), ["456", api.typeId]);
+  });
+
+  it("checks empty shares only until one accessible grain establishes UiView eligibility", async function () {
+    registry.register({ typeId: "1", availableForDiscovery: (_db, _account, hasGrains) => hasGrains });
+    for (const id of ["a", "b", "c"]) {
+      await db.collections.grains.insertAsync({ _id: id, userId: "bob", private: true });
+      await db.collections.apiTokens.insertAsync({ _id: id, grainId: id, owner: { user: { accountId: "alice" } } });
+    }
+    const original = SandstormPermissions.mayOpenGrainAsync;
+    const checked = [];
+    try {
+      SandstormPermissions.mayOpenGrainAsync = async (_db, vertex) => {
+        checked.push(vertex.grain._id);
+        return checked.length === 2;
+      };
+      const browse = () => listAdvertisedApis(db, registry, "alice");
+      assert.deepEqual((await browse()).rows, [{ tags: [0] }]);
+      assert.equal(checked.length, 2);
+      await db.collections.grains.insertAsync({ _id: "mine", userId: "alice" });
+      checked.length = 0;
+      assert.deepEqual((await browse()).rows, [{ tags: [0] }]);
+      assert.deepEqual(checked, []);
+      await db.collections.grains.updateAsync("c", { $set: { cachedViewInfo: { matchRequests: [{ tags: [] }] } } });
+      assert.deepEqual((await browse()).rows, [{ tags: [0] }]);
+      assert.deepEqual(checked, ["c"]);
+    } finally {
+      SandstormPermissions.mayOpenGrainAsync = original;
+    }
   });
 
   it("shows schema details only for eligible shell handlers and omits their picker options", async function () {
