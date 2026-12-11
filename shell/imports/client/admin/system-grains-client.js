@@ -11,10 +11,10 @@ function initSystemGrainControls() {
   this.error = new ReactiveVar("");
   this.subscribe("adminSystemGrains", this.data?.grainId || null);
   this.setSystemGrain = (id, enabled) => {
-    if (!enabled) {
-      const title = systemGrains.findOne(id)?.title || id;
-      if (!window.confirm(TAPi18n.__("admin.systemGrains.revokeConfirmation", { title }))) return;
-    }
+    const message = enabled
+      ? TAPi18n.__("admin.systemGrains.enableConfirmation")
+      : TAPi18n.__("admin.systemGrains.revokeConfirmation", { title: systemGrains.findOne(id)?.title || id });
+    if (!window.confirm(message)) return;
 
     Meteor.call("setSystemGrain", id, enabled, err => this.error.set(err ? err.message : ""));
   };

@@ -1290,6 +1290,7 @@
       "add": "Mark as system grain",
       "remove": "Unmark and revoke system access",
       "setting": "System grain",
+      "enableConfirmation": "Any signed-in user on this server will be able to discover every capability this grain advertises through the Powerbox. Mark this grain as a system grain?",
       "revokeConfirmation": "Revoke system access to “__title__” and restart this grain? Restarting disconnects live capabilities hosted by this grain. Capabilities it passed through from another provider can remain live.",
       "trashWarning": "Moving these system grains to the trash will interrupt their Powerbox capabilities for everyone on this server. Move them to the trash?"
     },
