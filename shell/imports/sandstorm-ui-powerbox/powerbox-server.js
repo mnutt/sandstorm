@@ -19,7 +19,7 @@ import { check } from "meteor/check";
 import { unique } from "/imports/shared/collection-utils";
 
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
-import { matchesHostedDescriptor } from "/imports/server/hosted-powerbox";
+import { canUseSystemPowerbox, matchesHostedDescriptor } from "/imports/server/hosted-powerbox";
 import Capnp from "/imports/server/capnp";
 
 const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
@@ -283,6 +283,8 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
 
   const runQuery = async () => {
     if (descriptorList.length > 0) {
+      const ownerIds = this.userId ? await db.managedGrainOwners(this.userId) : [];
+      const includeSystemProviders = this.userId && await canUseSystemPowerbox(db, this.userId);
       const descriptorMatches = await Promise.all(descriptorList.map(async packedDescriptor => {
       // Decode the descriptor.
       // TODO(now): Also single-segment? Canonical?
@@ -332,11 +334,16 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
         const sharedGrainTokens = await db.userApiTokens(this.userId).fetchAsync();
         const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
 
-        // Search owned, shared, and system grains for any tag IDs in the query.
+        const providers = [{ userId: { $in: ownerIds } }, { _id: { $in: sharedGrainIds } }];
+        if (includeSystemProviders) {
+          providers.push({ systemPowerboxGrant: { $exists: true },
+            trashed: { $exists: false }, suspended: { $ne: true } });
+        }
+
+        // Search the eligible providers for any tag IDs in the query.
         const grains = await db.collections.grains
             .find({
-              $or: [{ userId: this.userId }, { _id: { $in: sharedGrainIds } },
-                { systemPowerboxGrant: { $exists: true }, trashed: { $exists: false }, suspended: { $ne: true } }],
+              $or: providers,
               "cachedViewInfo.matchRequests.tags.id":
                   { $in: queryDescriptor.tags.map(tag => tag.id) },
             }, { fields: { "cachedViewInfo.matchRequests": 1, title: 1, systemPowerboxGrant: 1 } })

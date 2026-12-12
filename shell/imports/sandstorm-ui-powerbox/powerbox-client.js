@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import { Random } from "meteor/random";
@@ -174,7 +175,8 @@ export class SandstormPowerboxRequest {
 
     // Look for an owned grain.
     const grain = this._db.collections.grains.findOne(grainId);
-    if (grain && grain.userId === Meteor.userId()) {
+    if (grain && (grain.userId === Meteor.userId() ||
+        (grain.userId === SYSTEM_GRAIN_OWNER && this._db.isAdmin()))) {
       const pkg = this._db.collections.packages.findOne(grain.packageId);
       return {
         title: grain.title,

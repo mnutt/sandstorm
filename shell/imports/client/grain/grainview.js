@@ -28,7 +28,7 @@ import { computeTitleFromTokenOwnerUser } from "/imports/client/model-helpers";
 import { isStandalone } from "/imports/client/standalone";
 import { GrainViewList } from "/imports/client/grain/grainview-list";
 import { identiconForApp, iconSrcForPackage } from "/imports/sandstorm-identicons/helpers";
-import { SandstormDb } from "/imports/sandstorm-db/db";
+import { SandstormDb, SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 
 let counter = 0;
@@ -237,12 +237,10 @@ class GrainView {
 
   isOwner() {
     this._dep.depend();
-    // See if this is one of our own grains.
-    // If we're not logged in, we can't be the owner.
-    if (!Meteor.userId()) return false;
-    const grain = this._db.collections.grains.findOne({ _id: this._grainId,
-                                                        userId: Meteor.userId(), });
-    return grain != undefined;
+    const userId = Meteor.userId();
+    const grain = this._db.getGrain(this._grainId);
+    return !!userId && !!grain && (grain.userId === userId ||
+        (grain.userId === SYSTEM_GRAIN_OWNER && this._db.isAdmin()));
   }
 
   _isUsingAnonymously() {
@@ -435,7 +433,7 @@ class GrainView {
 
   setPath(newPath) {
     this._path = newPath;
-    if (this.isActive()) {
+    if (this._grains && this.isActive()) {
       window.history.replaceState({}, "", this.route());
     }
 
@@ -879,7 +877,7 @@ class GrainView {
 
     if (this._token) {
       return false;
-    } else if (grain && Meteor.userId() === grain.userId) {
+    } else if (grain && this.isOwner()) {
       return !!grain.trashed;
     } else {
       return !!this._db.collections.apiTokens.findOne({

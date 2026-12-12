@@ -20,7 +20,7 @@ import { Accounts } from "meteor/accounts-base";
 import { pick } from "/imports/shared/collection-utils";
 
 import { fetchPicture, userPictureUrl } from "/imports/server/accounts/picture";
-import { SandstormDb } from "/imports/sandstorm-db/db";
+import { SandstormDb, SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 
 import Crypto from "crypto";
@@ -38,6 +38,7 @@ Accounts.onCreateUser(async function (options, user) {
   }
 
   if (user.type === "account") {
+    if (user._id === SYSTEM_GRAIN_OWNER) throw new Error("Reserved system grain owner ID");
     // it's an account
     check(user, { _id: String,
                   type: String,

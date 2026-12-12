@@ -588,8 +588,6 @@
     {{>sandstormTopbarItem name="clone" topbar=globalTopbar template="grainCloneButton"
                            data=globalTopbar popupTemplate="grainClonePopup"}}
     {{>sandstormTopbarItem name="restart" topbar=globalTopbar template="grainRestartButton" data=globalTopbar}}
-  {{/if}}
-  {{#if canOpenSettings}}
     {{>sandstormTopbarItem name="settings" topbar=globalTopbar template="grainSettingsButton" data=globalTopbar}}
   {{/if}}
 
@@ -598,15 +596,7 @@
         {{>sandstormTopbarItem name="webkey" topbar=globalTopbar
             template="grainApiTokenButton" popupTemplate="grainApiTokenPopup"}}
     {{/if}}
-    {{#if showPowerboxRequest}}
-    {{>sandstormTopbarItem name="request" topbar=globalTopbar template="grainPowerboxRequest"
-          startOpenModal=true popupTemplate="grainPowerboxRequestPopup" data=powerboxRequestData
-          onDismiss=cancelPowerboxRequest}}
-    {{/if}}
-    {{#if showPowerboxOffer}}
-      {{>sandstormTopbarItem name="offer" topbar=globalTopbar template="grainPowerboxOffer"
-          startOpenModal=true popupTemplate="grainPowerboxOfferPopup" data=powerboxOfferData}}
-    {{/if}}
+    {{#with currentGrain}}{{> grainPowerboxTopbar}}{{/with}}
   {{/if}}
 </template>
 
@@ -631,4 +621,16 @@
       </div>
     </div>
   </div>
+</template>
+
+<template name="grainPowerboxTopbar">
+  {{#if showPowerboxRequest}}
+    {{>sandstormTopbarItem name="request" topbar=globalTopbar template="grainPowerboxRequest"
+          startOpenModal=true popupTemplate="grainPowerboxRequestPopup" data=powerboxRequestData
+          onDismiss=cancelPowerboxRequest}}
+  {{/if}}
+  {{#if showPowerboxOffer}}
+    {{>sandstormTopbarItem name="offer" topbar=globalTopbar template="grainPowerboxOffer"
+          startOpenModal=true popupTemplate="grainPowerboxOfferPopup" data=powerboxOfferData}}
+  {{/if}}
 </template>

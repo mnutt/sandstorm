@@ -6,3 +6,8 @@ export function matchesHostedDescriptor(query, offers) {
       candidate.id === tag.id && (!candidate.value || !tag.value ||
         Capnp.matchPowerboxQuery(tag.value, candidate.value)))));
 }
+
+export async function canUseSystemPowerbox(db, accountId) {
+  const account = await db.getUser(accountId);
+  return !!account && !account.suspended && await db.isAccountSignedUpAsync(account);
+}

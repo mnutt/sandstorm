@@ -1,53 +1,171 @@
-import { Mongo } from "meteor/mongo";
 import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
+import { Tracker } from "meteor/tracker";
 import { ReactiveVar } from "meteor/reactive-var";
+import { Router } from "meteor/vlasky:galvanized-iron-router";
 
+import { GrainView } from "/imports/client/grain/grainview";
+import { moveGrainsToTrash } from "/imports/client/grain/trash";
+import { globalDb } from "/imports/db-deprecated";
+import { SandstormDb, SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
+import { indexBy } from "/imports/shared/collection-utils";
 import { TAPi18n } from "/imports/tapi18n";
 
-const systemGrains = new Mongo.Collection("adminSystemGrains");
+const grains = globalDb.collections.grains;
+const active = { userId: SYSTEM_GRAIN_OWNER, trashed: { $exists: false } };
+const order = { sort: { title: 1, _id: 1 } };
 
-function initSystemGrainControls() {
-  this.error = new ReactiveVar("");
-  this.subscribe("adminSystemGrains", this.data?.grainId || null);
-  this.setSystemGrain = (id, enabled) => {
-    const message = enabled
-      ? TAPi18n.__("admin.systemGrains.enableConfirmation")
-      : TAPi18n.__("admin.systemGrains.revokeConfirmation", { title: systemGrains.findOne(id)?.title || id });
-    if (!window.confirm(message)) return;
-
-    Meteor.call("setSystemGrain", id, enabled, err => this.error.set(err ? err.message : ""));
-  };
+function actionsForApp(appId) {
+  return globalDb.collections.userActions.find({ userId: Meteor.userId(), appId }).fetch();
 }
 
-Template.newAdminSystemGrains.onCreated(initSystemGrainControls);
-Template.systemGrainSetting.onCreated(initSystemGrainControls);
-
-Template.systemGrainSetting.helpers({
-  marked() { return !!systemGrains.findOne(this.grainId); },
-  error() { return Template.instance().error.get(); },
-});
-
-Template.systemGrainSetting.events({
-  "click .mark-system-grain"(event, instance) {
-    instance.setSystemGrain(this.grainId, true);
-  },
-  "click .unmark-system-grain"(event, instance) {
-    instance.setSystemGrain(this.grainId, false);
-  },
+Template.newAdminSystemGrains.onCreated(function () {
+  this.subscribe("adminSystemGrains");
+  this.error = new ReactiveVar("");
+  this.showCreate = new ReactiveVar(false);
+  this.dismissCreate = () => {
+    if (!this.creating.get()) {
+      this.showCreate.set(false);
+      this.error.set("");
+      this.find(".create-system-grain")?.focus();
+    }
+  };
+  this.creating = new ReactiveVar(false);
+  this.selectedAppId = new ReactiveVar("");
+  this.autorun(() => {
+    const packageIds = grains.find(active, { fields: { packageId: 1 } }).map(grain => grain.packageId);
+    if (packageIds.length) this.subscribe("adminPackages", [...new Set(packageIds)]);
+  });
 });
 
 Template.newAdminSystemGrains.helpers({
-  grains() { return systemGrains.find({}, { sort: { title: 1 } }); },
+  apps() {
+    const installed = indexBy(globalDb.currentUserActions().fetch(), "appId");
+    return Object.values(installed).map(action => ({
+      _id: action.appId,
+      title: action.appTitle?.defaultText || SandstormDb.appNameFromActionName(action.title?.defaultText),
+    })).sort((a, b) => a.title.localeCompare(b.title));
+  },
+  multipleActions() {
+    const actions = actionsForApp(Template.instance().selectedAppId.get());
+    return actions.length > 1 ? actions : null;
+  },
+  showCreate() { return Template.instance().showCreate.get(); },
+  dismissCreate() { return Template.instance().dismissCreate; },
+  creating() { return Template.instance().creating.get(); },
+  grains() { return grains.find(active, order); },
+  trashedGrains() { return grains.find({ userId: SYSTEM_GRAIN_OWNER, trashed: { $exists: true } }, order); },
+  appName() {
+    const pkg = globalDb.collections.packages.findOne(this.packageId);
+    return pkg ? SandstormDb.appNameFromPackage(pkg) : "—";
+  },
   error() { return Template.instance().error.get(); },
 });
 
 Template.newAdminSystemGrains.events({
+  "click .create-system-grain"(event, instance) {
+    instance.error.set("");
+    instance.selectedAppId.set("");
+    instance.showCreate.set(true);
+    Tracker.afterFlush(() => instance.find('[name="appId"]')?.focus());
+  },
+  "change select[name=appId]"(event, instance) {
+    instance.selectedAppId.set(event.currentTarget.value);
+  },
   "submit form"(event, instance) {
     event.preventDefault();
-    instance.setSystemGrain(event.currentTarget.elements.grainId.value.trim(), true);
+    if (instance.creating.get()) return;
+    const form = event.currentTarget;
+    const actions = actionsForApp(form.elements.appId.value);
+    const action = actions.length === 1 ? actions[0] :
+        actions.find(candidate => candidate._id === form.elements.actionId?.value);
+    const title = form.elements.title.value.trim();
+    if (!action || !title) return;
+    instance.creating.set(true);
+    Meteor.call("newGrain", action.packageId, action.command, title, true, (err, id) => {
+      instance.creating.set(false);
+      instance.error.set(err ? err.message : "");
+      if (!err) {
+        instance.dismissCreate();
+        Router.go("newAdminSystemGrain", { grainId: id });
+      }
+    });
   },
-  "click .remove"(event, instance) {
-    instance.setSystemGrain(this._id, false);
+  "click .restore"(event, instance) {
+    Meteor.call("moveGrainsOutOfTrash", [this._id], err => instance.error.set(err ? err.message : ""));
   },
+  "click .system-grain-list tbody tr"(event) {
+    if (!event.target.closest("a, button, [popover]")) {
+      event.currentTarget.querySelector("a").click();
+    }
+  },
+});
+
+Template.newAdminSystemGrain.onCreated(function () {
+  this.autorun(() => {
+    const { grainId } = Router.current().params;
+    if (grainId) this.subscribe("adminSystemGrains", grainId);
+  });
+});
+
+Template.newAdminSystemGrain.helpers({
+  currentGrain() {
+    return grains.find({ ...active, _id: Router.current().params.grainId });
+  },
+});
+
+function reportMenuError(err) {
+  if (err) window.alert(err.reason || err.message);
+}
+
+Template.adminSystemGrainMenu.events({
+  "click .rename"(event) {
+    event.currentTarget.closest("[popover]").hidePopover();
+    const title = window.prompt(TAPi18n.__("grains.grainTitlePopup.prompt"), this.title)?.trim();
+    if (title) {
+      Meteor.call("updateGrainTitle", this._id, title, reportMenuError);
+    }
+  },
+  "click .publish-system-grain"(event) {
+    event.currentTarget.closest("[popover]").hidePopover();
+    const enabled = !this.systemPowerboxGrant;
+    const message = enabled ? TAPi18n.__("admin.systemGrains.enableConfirmation", { title: this.title })
+        : TAPi18n.__("admin.systemGrains.revokeConfirmation", { title: this.title });
+    if (window.confirm(message)) {
+      Meteor.call("setSystemGrainPowerboxAccess", this._id, enabled, reportMenuError);
+    }
+  },
+  async "click .trash"(event) {
+    event.currentTarget.closest("[popover]").hidePopover();
+    if (window.confirm(TAPi18n.__("grains.grainDeletePopup.confirmationMessage"))) {
+      if (await moveGrainsToTrash([this._id]) && Router.current().params.grainId === this._id) {
+        Router.go("newAdminSystemGrains");
+      }
+    }
+  },
+});
+
+Template.adminSystemGrainFrame.onCreated(function () {
+  this.subscribe("packageByGrainId", this.data._id);
+  this.viewOfGrain = new ReactiveVar(null);
+});
+
+Template.adminSystemGrainFrame.onRendered(function () {
+  const view = Tracker.nonreactive(() =>
+      new GrainView(null, globalDb, this.data._id, "/", null, this.find(".system-grain-frame")));
+  this.viewOfGrain.set(view);
+  view.setActive(true);
+  view.openSession();
+});
+
+Template.adminSystemGrainFrame.helpers({
+  view() { return Template.instance().viewOfGrain.get(); },
+});
+
+Template.adminSystemGrainFrame.onDestroyed(function () {
+  const view = this.viewOfGrain.get();
+  if (view) {
+    view.setPowerboxRequest(undefined);
+    view.destroy();
+  }
 });

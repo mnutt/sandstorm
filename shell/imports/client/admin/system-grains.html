@@ -1,30 +1,111 @@
 <template name="newAdminSystemGrains">
-  <h1><ul class="admin-breadcrumbs">
-    <li>{{#linkTo route="newAdminRoot"}}{{_ "admin.title"}}{{/linkTo}}</li>
-    <li>{{_ "admin.systemGrains.name"}}</li>
-  </ul></h1>
-  <p>{{_ "admin.systemGrains.description"}}</p>
-  {{#if error}}{{#focusingErrorBox}}{{error}}{{/focusingErrorBox}}{{/if}}
-  <form>
-    <label>{{_ "admin.systemGrains.grainId"}} <input name="grainId" required></label>
-    <button type="submit">{{_ "admin.systemGrains.add"}}</button>
-  </form>
-  <ul>
-    {{#each grains}}
-      <li><a href="{{pathFor route='grain' grainId=_id}}">{{title}}</a> ({{_id}}) <button type="button" class="remove">{{_ "admin.systemGrains.remove"}}</button></li>
-    {{/each}}
-  </ul>
+  <header class="system-grain-heading">
+    <h1><ul class="admin-breadcrumbs">
+      <li>{{#linkTo route="newAdminRoot"}}{{_ "admin.title"}}{{/linkTo}}</li>
+      <li>{{_ "admin.systemGrains.name"}}</li>
+    </ul></h1>
+    <button type="button" class="create-system-grain">{{_ "admin.systemGrains.create"}}</button>
+  </header>
+  {{#if showCreate}}
+    {{#modalDialogWithBackdrop onDismiss=dismissCreate class="create-system-grain-dialog"}}
+      <h2>{{_ "admin.systemGrains.create"}}</h2>
+      {{#if error}}{{#focusingErrorBox}}{{error}}{{/focusingErrorBox}}{{/if}}
+      {{#if apps.length}}
+        <form class="standard-form">
+          <label>{{_ "admin.systemGrains.app"}}
+            <select name="appId" required>
+              <option value="" disabled selected>{{_ "admin.systemGrains.selectApp"}}</option>
+              {{#each apps}}<option value="{{_id}}">{{title}}</option>{{/each}}
+            </select>
+          </label>
+          {{#with multipleActions}}
+            <label>{{_ "admin.systemGrains.action"}}
+              <select name="actionId" required>
+                {{#each this}}<option value="{{_id}}">{{title.defaultText}}</option>{{/each}}
+              </select>
+            </label>
+          {{/with}}
+          <label>{{_ "admin.systemGrains.grainTitle"}} <input name="title" required></label>
+          <div class="button-row">
+            <button type="submit" disabled="{{creating}}">{{_ "admin.systemGrains.create"}}</button>
+          </div>
+        </form>
+      {{else}}
+        <p>{{_ "admin.systemGrains.installApp"}}</p>
+      {{/if}}
+    {{/modalDialogWithBackdrop}}
+  {{else}}
+    {{#if error}}{{#focusingErrorBox}}{{error}}{{/focusingErrorBox}}{{/if}}
+  {{/if}}
+
+  {{#if grains.count}}
+    <table class="system-grain-list">
+      <thead><tr>
+        <th scope="col">{{_ "admin.systemGrains.grainTitle"}}</th>
+        <th scope="col">{{_ "admin.systemGrains.app"}}</th>
+        <th scope="col">{{_ "admin.systemGrains.powerboxAccess"}}</th>
+        <th scope="col">{{_ "grains.grainlist.sandstormGrainTable.tableHeader.lastUsed"}}</th>
+        <th scope="col">{{_ "admin.systemGrains.actions"}}</th>
+      </tr></thead>
+      <tbody>
+        {{#each grains}}
+          <tr class="grain">
+            <td><a href="{{pathFor 'newAdminSystemGrain' grainId=_id}}">{{title}}</a></td>
+            <td>{{appName}}</td>
+            <td>{{#if systemPowerboxGrant}}{{_ "admin.systemGrains.enabled"}}{{else}}{{_ "admin.systemGrains.disabled"}}{{/if}}</td>
+            <td>{{#if lastUsed}}{{dateString lastUsed}}{{else}}—{{/if}}</td>
+            <td>{{> adminSystemGrainMenu}}</td>
+          </tr>
+        {{/each}}
+      </tbody>
+    </table>
+  {{else}}
+    {{#if Template.subscriptionsReady}}<p>{{_ "admin.systemGrains.empty"}}</p>{{/if}}
+  {{/if}}
+  {{#if trashedGrains.count}}
+    <details class="system-grain-trash">
+      <summary>{{_ "admin.systemGrains.trash"}}</summary>
+      {{#each trashedGrains}}
+        <p>{{title}} <button type="button" class="restore">{{_ "admin.systemGrains.restore"}}</button></p>
+      {{/each}}
+    </details>
+  {{/if}}
 </template>
 
-<template name="systemGrainSetting">
-  <h2>{{_ "admin.systemGrains.setting"}}</h2>
-  <p>{{_ "admin.systemGrains.description"}}</p>
-  {{#if error}}{{#focusingErrorBox}}{{error}}{{/focusingErrorBox}}{{/if}}
-  {{#if Template.subscriptionsReady}}
-    {{#if marked}}
-      <button type="button" class="unmark-system-grain">{{_ "admin.systemGrains.remove"}}</button>
-    {{else}}
-      <button type="button" class="mark-system-grain">{{_ "admin.systemGrains.add"}}</button>
+<template name="newAdminSystemGrain">
+  {{#each currentGrain}}
+    <header class="system-grain-heading">
+      <h1><ul class="admin-breadcrumbs">
+        <li>{{#linkTo route="newAdminRoot"}}{{_ "admin.title"}}{{/linkTo}}</li>
+        <li>{{#linkTo route="newAdminSystemGrains"}}{{_ "admin.systemGrains.name"}}{{/linkTo}}</li>
+        <li>{{title}}</li>
+      </ul></h1>
+      {{> adminSystemGrainMenu}}
+    </header>
+    {{> adminSystemGrainFrame}}
+  {{else}}
+    {{#if Template.subscriptionsReady}}
+      <p>{{_ "admin.systemGrains.unavailable"}}</p>
+      {{#linkTo route="newAdminSystemGrains"}}{{_ "admin.systemGrains.name"}}{{/linkTo}}
     {{/if}}
-  {{/if}}
+  {{/each}}
+</template>
+
+<template name="adminSystemGrainMenu">
+  <button type="button" class="manage-system-grain" popovertarget="system-grain-menu-{{_id}}"
+          aria-label="{{_ "admin.systemGrains.manage" title=title}}" title="{{_ "admin.systemGrains.manage" title=title}}">
+    <span aria-hidden="true">☰</span>
+  </button>
+  <div id="system-grain-menu-{{_id}}" class="system-grain-menu" popover="auto">
+    <button type="button" class="publish-system-grain">
+      {{#if systemPowerboxGrant}}{{_ "admin.systemGrains.disable"}}{{else}}{{_ "admin.systemGrains.enable"}}{{/if}}
+    </button>
+    <button type="button" class="rename">{{_ "admin.systemGrains.rename"}}</button>
+    <button type="button" class="trash">{{_ "grains.grainDeleteButton.text"}}</button>
+  </div>
+</template>
+
+<template name="adminSystemGrainFrame">
+  <div class="system-grain-frame"></div>
+  {{#with view}}{{> grainPowerboxTopbar}}{{/with}}
 </template>

@@ -57,7 +57,7 @@ Meteor.startup(() => {
 export const createGrainBackup = async (userId, grainId, async) => {
   check(grainId, String);
   const grain = await globalDb.collections.grains.findOneAsync(grainId);
-  if (!grain || !userId || grain.userId !== userId) {
+  if (!grain || !userId || !(await globalDb.managedGrainOwners(userId)).includes(grain.userId)) {
     throw new Meteor.Error(403, "Unauthorized", "User is not the owner of this grain");
   }
 
@@ -102,7 +102,7 @@ export const createGrainBackup = async (userId, grainId, async) => {
 
   await globalDb.collections.fileTokens.insertAsync(token);
 
-  const promise = globalThis.globalBackend.cap().backupGrain(token._id, userId, grainId, grainInfo);
+  const promise = globalThis.globalBackend.cap().backupGrain(token._id, grain.userId, grainId, grainInfo);
 
   if (async) {
     promise.then(() => {

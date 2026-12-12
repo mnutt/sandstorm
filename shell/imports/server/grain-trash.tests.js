@@ -7,7 +7,7 @@ describe("system grain trash confirmation", function () {
   it("leaves a provider running when an admin marks it between the read and write", async function () {
     const grains = new Mongo.Collection(null);
     await grains.insertAsync({ _id: "provider", userId: "owner", title: "Provider" });
-    const db = { collections: { grains: {
+    const db = { managedGrainOwners: async id => [id], collections: { grains: {
       find: (...args) => grains.find(...args),
       async updateAsync(...args) {
         await grains.updateAsync("provider", { $set: { systemPowerboxGrant: "system-first" } });

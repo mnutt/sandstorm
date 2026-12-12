@@ -21,7 +21,7 @@ import { Match, check } from "meteor/check";
 import { Mongo } from "meteor/mongo";
 import chai from "chai";
 
-import { SandstormDb } from "/imports/sandstorm-db/db";
+import { SandstormDb, SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 // We import profile.js for the side-effect of defining more methods on SandstormDb.
 // TODO(cleanup): Avoid adding methods to an object from another module like this; ew.
 import {} from "/imports/sandstorm-db/profile";
@@ -844,6 +844,35 @@ describe("permissions", function() {
 
     chai.assert.isOk(bob.mayOpenGrain(collectionGrain));
     chai.assert.isOk(bob.mayOpenGrain(otherGrain));
+  });
+
+  it("grants full system grain access only while an account is an admin", async function () {
+    const alice = await Account.create(globalDb, true);
+    const bob = await Account.create(globalDb, false);
+    const system = new Account(globalDb, SYSTEM_GRAIN_OWNER);
+    const grain = await Grain.create(globalDb, system, commonViewInfo);
+    const personal = await Grain.create(globalDb, bob, commonViewInfo);
+    const vertex = { grain: { _id: grain.id, accountId: alice.id } };
+    chai.assert.isNull(alice.grainPermissions(personal));
+    chai.assert.isNull(bob.grainPermissions(grain));
+    chai.assert.deepEqual(alice.grainPermissions(grain), [true, true, true]);
+
+    const share = await alice.shareToWebkey(grain, { allAccess: null });
+    const delegated = { token: { grainId: grain.id, _id: share.hashedToken } };
+    let invalidated = false;
+    const access = await SandstormPermissions.grainPermissionsAsync(globalDb, delegated,
+        commonViewInfo, () => { invalidated = true; });
+    try {
+      chai.assert.deepEqual(access.permissions, [true, true, true]);
+      await globalDb.collections.users.updateAsync(alice.id, { $unset: { isAdmin: 1 } });
+      chai.assert.isTrue(invalidated);
+      chai.assert.isFalse(await SandstormPermissions.mayOpenGrainAsync(globalDb, vertex));
+      chai.assert.isNull(share.grainPermissions());
+      await globalDb.collections.users.updateAsync(bob.id, { $set: { isAdmin: true } });
+      chai.assert.deepEqual(bob.grainPermissions(grain), [true, true, true]);
+    } finally {
+      access.observeHandle.stop();
+    }
   });
 
   it("revokes a saved capability across system grain designations", async function () {

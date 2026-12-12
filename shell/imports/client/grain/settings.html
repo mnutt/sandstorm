@@ -5,10 +5,6 @@
       <button type="button" class="close-grain-page" aria-label="{{_ 'grains.settings.returnToGrain'}}"
               title="{{_ 'grains.settings.returnToGrain'}}">&times;</button>
     </header>
-    {{#if isAdmin}}
-      {{> systemGrainSetting grainId=grain.grainId}}
-    {{/if}}
-    {{#if grain.isOwner}}
     <h2>{{_ "grains.settings.scheduledTasks.title" }}</h2>
     <div class="settings-table-scroll">
       <table class="grain-settings-scheduled-jobs-table">
@@ -23,6 +19,7 @@
         {{/each}}
       </table>
     </div>
+    {{#if grain.isOwner}}
       {{> sandstormGrainCapabilities grain=grain}}
     {{/if}}
   </div>

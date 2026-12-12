@@ -16,7 +16,14 @@
 
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
+import { SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
+
+async function managedOwnerSelector(userId) {
+  const owners = Meteor.isServer ? await globalDb.managedGrainOwners(userId)
+      : globalDb.isAdmin() ? [userId, SYSTEM_GRAIN_OWNER] : [userId];
+  return { $in: owners };
+}
 
 Meteor.methods({
   // Methods defined in this file have meaningful latency compensation (client-side prediction)
@@ -29,10 +36,10 @@ Meteor.methods({
     check(this.userId, String);
 
     if (Meteor.isServer) {
-      await globalDb.collections.grains.updateAsync({ _id: grainId, userId: this.userId },
+      await globalDb.collections.grains.updateAsync({ _id: grainId, userId: await managedOwnerSelector(this.userId) },
                                                     { $set: { "ownerSeenAllActivity": true } });
     } else {
-      globalDb.collections.grains.update({ _id: grainId, userId: this.userId },
+      globalDb.collections.grains.update({ _id: grainId, userId: await managedOwnerSelector(this.userId) },
                                          { $set: { "ownerSeenAllActivity": true } });
     }
   },
@@ -59,7 +66,7 @@ Meteor.methods({
 
     if (this.userId) {
       if (Meteor.isServer) {
-        await globalDb.collections.grains.updateAsync({ userId: { $eq: this.userId },
+        await globalDb.collections.grains.updateAsync({ userId: await managedOwnerSelector(this.userId),
                           _id: { $in: grainIds },
                           trashed: { $exists: true }, },
                         { $unset: { trashed: 1 } },
@@ -71,7 +78,7 @@ Meteor.methods({
                          { $unset: { "trashed": 1 } },
                          { multi: true });
       } else {
-        globalDb.collections.grains.update({ userId: { $eq: this.userId },
+        globalDb.collections.grains.update({ userId: await managedOwnerSelector(this.userId),
                         _id: { $in: grainIds },
                         trashed: { $exists: true }, },
                       { $unset: { trashed: 1 } },
@@ -92,7 +99,7 @@ Meteor.methods({
     if (this.userId) {
       const grainsQuery = {
         _id: grainId,
-        userId: this.userId,
+        userId: await managedOwnerSelector(this.userId),
         trashed: { $exists: true },
       };
 

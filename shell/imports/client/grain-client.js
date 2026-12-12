@@ -20,6 +20,7 @@ import { moveGrainsToTrash } from "/imports/client/grain/trash";
 import { Meteor } from "meteor/meteor";
 import { Mongo } from "meteor/mongo";
 import { Match, check } from "meteor/check";
+import { Blaze } from "meteor/blaze";
 import { Template } from "meteor/templating";
 import { Tracker } from "meteor/tracker";
 import { Session } from "meteor/session";
@@ -119,7 +120,7 @@ Tracker.autorun(function () {
     const grainId = grain.grainId();
     if (grainId) {
       Meteor.subscribe("grainTopBar", grainId);
-      if (grain.isOwner()) {
+      if (grain.isOwner() || globalDb.isAdmin()) {
         Meteor.subscribe("packageByGrainId", grainId);
       }
 
@@ -777,12 +778,6 @@ Template.grain.helpers({
     return globalGrains.getActive();
   },
 
-  canOpenSettings() {
-    const grain = globalGrains.getActive();
-    return grain && (grain.isOwner() ||
-        (globalDb.isAdmin() && Sessions.findOne(grain.sessionId()) && !grain.error()));
-  },
-
   hasAccess: function () {
     const grain = globalGrains.getActive();
     const error = grain && grain.error();
@@ -822,13 +817,7 @@ Template.grain.helpers({
     const grainview = globalGrains.getActive();
     if (!grainview) return false;
     const grainId = grainview.grainId();
-    const grain = globalDb.collections.grains.findOne({
-      _id: grainId,
-      userId: Meteor.userId(),
-      trashed: { $exists: false },
-    });
-
-    if (grain) return true;
+    if (grainview.isOwner() && !grainview.isInMyTrash()) return true;
 
     return !!globalDb.collections.apiTokens.findOne({
       grainId: grainId,
@@ -836,31 +825,13 @@ Template.grain.helpers({
       trashed: { $exists: false },
     });
   },
+});
 
-  showPowerboxOffer: function () {
-    const current = globalGrains.getActive();
-    return current && current.showPowerboxOffer();
-  },
-
-  powerboxOfferData: function () {
-    const current = globalGrains.getActive();
-    return current && current.powerboxOfferData();
-  },
-
-  showPowerboxRequest: function () {
-    const current = globalGrains.getActive();
-    return current && current.showPowerboxRequest();
-  },
-
-  powerboxRequestData: function () {
-    const current = globalGrains.getActive();
-    return current && current.powerboxRequestData();
-  },
-
-  cancelPowerboxRequest: function () {
+Template.grainPowerboxTopbar.helpers({
+  cancelPowerboxRequest() {
+    const grain = Template.currentData();
     return () => {
-      const current = globalGrains.getActive();
-      current.setPowerboxRequest(undefined);
+      grain.setPowerboxRequest(undefined);
       return "remove";
     };
   },
@@ -1538,9 +1509,12 @@ Meteor.startup(function () {
       return;
     }
 
-    // Look up the grain that this postmessage came from, so we can map behavior into that
-    // particular grain's state
-    const senderGrain = globalGrains.getByOrigin(event.origin);
+    // System grain pages embed a GrainView outside the personal grain list. Bind its messages
+    // to both the actual iframe window and the origin assigned by the session.
+    const frame = document.querySelector(".system-grain-frame iframe.grain-frame");
+    const embedded = frame && frame.contentWindow === event.source && Blaze.getData(frame)?.grainView;
+    const senderGrain = embedded && embedded.origin() === event.origin
+        ? embedded : globalGrains.getByOrigin(event.origin);
     if (!senderGrain) {
       // We got a postMessage from an origin that is not a grain we currently believe is open.
       // Ignore it. (It may be aimed at some other message listener registered elsewhere...)
