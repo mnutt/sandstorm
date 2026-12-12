@@ -625,6 +625,13 @@
   .open-grains li.current { background: var(--ss-chrome-selected); }
   .open-grains a { flex: 1; min-width: 0; font-weight: 400; font-size: .8125rem; padding-left: var(--ss-space-3); padding-right: 0; }
   .close-grain { flex: none; opacity: 0; }
+  /* Inset the hover fill without shrinking the button's hit area. */
+  .shell-layout:not(.collapsed) .close-grain :global(button.chrome) {
+    padding: 0;
+    border-width: 5px;
+    border-radius: 9px;
+    background-clip: padding-box;
+  }
   .shell-layout:not(.collapsed) .open-grains li:is(:hover, :focus-within) .close-grain { opacity: 1; }
   @media (hover: none) {
     .shell-layout:not(.collapsed) .close-grain { opacity: 1; }
@@ -642,12 +649,12 @@
     width: 14px;
     height: 14px;
     padding: 0;
-    border-radius: 50%;
-    background: var(--ss-chrome-header);
+    border-radius: 4px;
+    background: var(--ss-chrome-header) padding-box;
     color: var(--ss-chrome-text);
   }
   .collapsed .close-grain :global(button.chrome:hover) {
-    background: var(--ss-chrome-text);
+    background: var(--ss-chrome-text) padding-box;
     color: var(--ss-chrome-header);
   }
   .collapsed .close-grain :global(button.chrome:focus-visible) { outline-offset: 1px; }
