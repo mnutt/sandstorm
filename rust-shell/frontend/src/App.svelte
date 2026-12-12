@@ -2,6 +2,8 @@
   import { presentation } from './lib/shell-configuration';
   import { readTabs, saveTabs } from './lib/workspace-storage';
   import MaintenanceBanner from './components/configuration/MaintenanceBanner.svelte';
+  import { Tooltip } from 'bits-ui';
+  import ToolbarTip from './components/ui/ToolbarTip.svelte';
   import LazyPage from './components/LazyPage.svelte';
   import {adminPages} from './lib/admin-pages';
   import SignIn from './SignIn.svelte';
@@ -151,6 +153,7 @@
 <svelte:window onpopstate={() => navigation.navigate(location.pathname + location.search + location.hash, true)} />
 <svelte:head><title>{pageTitle} · {$presentation.serverTitle || 'Sandstorm'}</title><meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." /></svelte:head>
 
+<Tooltip.Provider delayDuration={200}>
 <div class="shell" style:--ss-header-height={`${headerHeight}px`}>
   {#if live.updateAvailable || held}
     <div class="update-notice"><span role="status">{live.updateAvailable ? 'Sandstorm was updated.' : 'Reconnecting to Sandstorm…'}</span>
@@ -167,11 +170,14 @@
   <MaintenanceBanner appName={bannerApp} />
   <div class="topbar-actions">
     {#if !hideNavigation}
-    <a class="notifications" href="/notifications" aria-label="Notifications" title="Notifications" aria-current={view === 'notifications' ? 'page' : undefined}
-      onclick={event => navigation.link(event, '/notifications')}>
-      <ShellIcon name="bell" toolbar />
-      {#if (model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread)}<span class="unread" aria-label="Unread notifications"></span>{/if}
-    </a>
+    <ToolbarTip label="Notifications" onclick={event => navigation.link(event, '/notifications')}>
+      {#snippet child({ props })}
+        <a {...props} class="notifications" href="/notifications" aria-current={view === 'notifications' ? 'page' : undefined}>
+          <ShellIcon name="bell" toolbar />
+          {#if (model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread)}<span class="unread" aria-label="Unread notifications"></span>{/if}
+        </a>
+      {/snippet}
+    </ToolbarTip>
     {/if}
     <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} disconnect={() => service.logout()} />
   </div>
@@ -330,6 +336,7 @@
   </div>
 </main>
 </div>
+</Tooltip.Provider>
 
 <style>
   .update-notice {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Dialog } from 'bits-ui';
   import type { Snippet } from 'svelte';
+  import ToolbarTip from './ToolbarTip.svelte';
   import Button from './Button.svelte';
   let { open = $bindable(false), title, description, triggerLabel, triggerVariant = 'secondary', triggerContent, onTrigger, returnFocus, wide = false, busy = false, children }:
     { open?: boolean; wide?: boolean; title: string; description: string; triggerLabel?: string; returnFocus?: HTMLElement; triggerContent?: Snippet; triggerVariant?: 'secondary' | 'chrome'; onTrigger?: () => void; busy?: boolean; children: Snippet } = $props();
@@ -8,7 +9,13 @@
 
 <Dialog.Root bind:open>
   {#if triggerLabel}<Dialog.Trigger onclick={onTrigger}>
-    {#snippet child({ props })}<Button {...props} variant={triggerVariant} aria-label={triggerLabel} title={triggerContent ? triggerLabel : undefined}>{#if triggerContent}{@render triggerContent()}{:else}{triggerLabel}{/if}</Button>{/snippet}
+    {#snippet child({ props })}
+      {#if triggerContent && triggerVariant === 'chrome'}
+        <ToolbarTip {...props} label={triggerLabel} expanded={open}>{@render triggerContent()}</ToolbarTip>
+      {:else}
+        <Button {...props} variant={triggerVariant} aria-label={triggerLabel}>{#if triggerContent}{@render triggerContent()}{:else}{triggerLabel}{/if}</Button>
+      {/if}
+    {/snippet}
   </Dialog.Trigger>{/if}
   <Dialog.Portal>
     <!-- Keep the backdrop above grain iframes through mouseup. Dismissing on

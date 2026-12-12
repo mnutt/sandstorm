@@ -14,6 +14,7 @@
   --ss-chrome-hover: #302b39;
   --ss-chrome-selected: #40384d;
   --ss-chrome-focus: #d4b5f2;
+  --ss-toolbar-popup: #efeff2;
   --ss-header-height: 3rem;
   --ss-layer-chrome: 20;
   --ss-canvas: #f6f5f8;
@@ -42,6 +43,7 @@
   --ss-control-height: 2.75rem;
   --ss-layer-overlay: 100;
   --ss-layer-dialog: 101;
+  --ss-layer-tooltip: 102;
   font: 16px/1.5 var(--ss-font);
   color: var(--ss-text);
   background: var(--ss-canvas);

@@ -1068,7 +1068,17 @@ async function runWorkflow(name) {
     await management.mouse.move(50, 20, {steps:12});
     assert.equal(await management.evaluate(() => getSelection().toString()), '');
     const tasksButton = management.getByRole('button',{name:'Scheduled tasks',exact:true});
-    await expect(tasksButton).toHaveAttribute('title','Scheduled tasks');
+    await expect(tasksButton).not.toHaveAttribute('title');
+    await tasksButton.hover();
+    const tip = management.getByRole('tooltip');
+    await expect(tip).toHaveText('Scheduled tasks');
+    const taskBox = await tasksButton.boundingBox();
+    assert.ok((await tip.boundingBox()).y > taskBox.y + taskBox.height);
+    const bar = await management.locator('header').first().boundingBox();
+    const notch = await tip.locator('svg').boundingBox();
+    assert.ok(notch.y < bar.y + bar.height && notch.y + notch.height > bar.y + bar.height);
+    await management.keyboard.press('Escape');
+    await expect(tip).toHaveCount(0);
     await expect(tasksButton).toHaveText('');
     await expect(tasksButton.locator('svg')).toBeVisible();
     const debugLog = management.getByRole('link',{name:'Open debug log'});
