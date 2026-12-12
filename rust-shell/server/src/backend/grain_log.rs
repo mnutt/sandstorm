@@ -2,7 +2,7 @@
 use super::{rpc_error, unavailable, Backend, Error, SessionBackend};
 use crate::{repository::GrainStart, sandstorm_capnp::util_capnp::byte_stream};
 use axum::body::Bytes;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
 const BACKLOG: usize = 8192;
@@ -44,6 +44,7 @@ impl Backend {
         launch: &GrainStart,
         output: mpsc::Sender<Bytes>,
         mut ready: oneshot::Sender<()>,
+        heartbeat: Duration,
     ) -> Result<(), Error> {
         let (done, finished) = oneshot::channel();
         let setup = async {
@@ -64,9 +65,9 @@ impl Backend {
                 .get()
                 .and_then(|r| r.get_handle())
                 .map_err(rpc_error("open grain log"))?;
-            Ok((connection, handle))
+            Ok((connection, supervisor, handle))
         };
-        let (connection, _handle) = tokio::select! {
+        let (connection, supervisor, _handle) = tokio::select! {
             biased;
             _ = ready.closed() => return Ok(()),
             _ = output.closed() => return Ok(()),
@@ -75,11 +76,27 @@ impl Backend {
         if ready.send(()).is_err() {
             return Ok(());
         }
+        // Holding the watch handle alone does not keep an idle supervisor alive.
+        // Drive the RPC connection and cancellation even during a pending keepAlive.
+        let keep_alive = async {
+            let mut ticks = tokio::time::interval(heartbeat);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                supervisor
+                    .keep_alive_request()
+                    .send()
+                    .promise
+                    .await
+                    .map_err(rpc_error("keep grain log alive"))?;
+            }
+        };
         tokio::select! {
             biased;
             _ = output.closed() => Ok(()),
             result = finished => result.map_err(|_| unavailable()),
             _ = connection.rpc => Err(unavailable()),
+            result = keep_alive => result,
         }
     }
 }
@@ -91,7 +108,6 @@ mod tests {
         backend_capnp::backend, supervisor_capnp::supervisor, util_capnp::handle,
     };
     use capnp_rpc::{rpc_twoparty_capnp::Side, twoparty, RpcSystem};
-    use std::time::Duration;
     use tokio::{net::UnixListener, task::LocalSet, time::timeout};
     use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
@@ -109,6 +125,7 @@ mod tests {
     }
 
     struct Watch {
+        heartbeat: mpsc::UnboundedSender<()>,
         sink: RefCell<Option<oneshot::Sender<byte_stream::Client>>>,
         released: RefCell<Option<oneshot::Sender<()>>>,
         attach: RefCell<Option<oneshot::Receiver<()>>>,
@@ -121,6 +138,15 @@ mod tests {
         }
     }
     impl supervisor::Server for Watch {
+        async fn keep_alive(
+            self: Rc<Self>,
+            _: supervisor::KeepAliveParams,
+            _: supervisor::KeepAliveResults,
+        ) -> capnp::Result<()> {
+            self.heartbeat.send(()).unwrap();
+            Ok(())
+        }
+
         async fn watch_log(
             self: Rc<Self>,
             p: supervisor::WatchLogParams,
@@ -160,12 +186,14 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("backend");
                 let listener = UnixListener::bind(&path).unwrap();
+                let (heartbeat, mut beats) = mpsc::unbounded_channel();
                 let (sink, stream) = oneshot::channel();
                 let (released, dropped) = oneshot::channel();
                 let (attach, gate) = oneshot::channel();
                 let server = tokio::task::spawn_local(async move {
                     let service: backend::Client =
                         capnp_rpc::new_client(Service(capnp_rpc::new_client(Watch {
+                            heartbeat,
                             sink: RefCell::new(Some(sink)),
                             released: RefCell::new(Some(released)),
                             attach: RefCell::new(Some(gate)),
@@ -184,7 +212,7 @@ mod tests {
                 let (output, mut body) = mpsc::channel(1);
                 let watch = tokio::task::spawn_local(async move {
                     Backend::new(path)
-                        .watch_grain_log(&launch(), output, ready)
+                        .watch_grain_log(&launch(), output, ready, Duration::from_millis(20))
                         .await
                 });
                 let sink = timeout(Duration::from_secs(5), stream)
@@ -201,6 +229,13 @@ mod tests {
                     .unwrap()
                     .unwrap();
 
+                // With no log traffic, the watcher must renew more than once.
+                for _ in 0..2 {
+                    timeout(Duration::from_secs(5), beats.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                }
                 let mut request = sink.write_request();
                 let data: Vec<u8> = (0..BACKLOG * 4).map(|i| (i % 251) as u8).collect();
                 request.get().set_data(&data);
@@ -252,7 +287,7 @@ mod tests {
         let (out, _body) = mpsc::channel(1);
         let (ready, opened) = oneshot::channel();
         assert!(backend
-            .watch_grain_log(&launch(), out.clone(), ready)
+            .watch_grain_log(&launch(), out.clone(), ready, Duration::from_secs(60))
             .await
             .is_err());
         assert!(opened.await.is_err());
@@ -269,7 +304,10 @@ mod tests {
             socket.read_to_end(&mut buffered).await.unwrap();
         };
         timeout(Duration::from_secs(5), async {
-            let (result, ()) = tokio::join!(backend.watch_grain_log(&launch, out, ready), peer);
+            let (result, ()) = tokio::join!(
+                backend.watch_grain_log(&launch, out, ready, Duration::from_secs(60)),
+                peer
+            );
             result.unwrap();
         })
         .await

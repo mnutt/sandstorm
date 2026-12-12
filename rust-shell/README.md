@@ -234,7 +234,9 @@ mail and DNS credentials stay on the server.
 
 Grain owners can choose **Open debug log** in the grain toolbar to open
 `/grainlog/:grainId` in a separate tab. The viewer shows the supervisor's
-last 8 KiB and follows new output. Scrolling up pauses automatic scrolling.
+last 8 KiB and follows new output. While the viewer is open, the shell sends
+a keep-alive every minute so a quiet grain stays running. Scrolling up pauses
+automatic scrolling.
 Closing the tab releases the watcher. Losing ownership or signing out ends
 the stream.
 

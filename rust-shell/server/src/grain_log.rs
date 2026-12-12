@@ -28,7 +28,12 @@ impl Watch {
     pub(crate) async fn run(self) {
         if let Err(error) = self
             .backend
-            .watch_grain_log(&self.launch, self.output, self.ready)
+            .watch_grain_log(
+                &self.launch,
+                self.output,
+                self.ready,
+                Duration::from_secs(60),
+            )
             .await
         {
             eprintln!("Rust shell: grain log watcher ended: {error}");
