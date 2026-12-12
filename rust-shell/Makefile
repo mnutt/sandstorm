@@ -27,6 +27,9 @@ test-built: check cpp-fixture
 	cargo test --locked $(RUST_TEST_ARGS)
 	cd frontend && npm test
 
+# Bound the number of simultaneous disposable mongod processes on CI.
+RUST_TEST_THREADS ?= 2
+
 # The installed suites bind fixed ports and must run one at a time.
 test-all:
 	$(MAKE) -j1 -C .. fast test-app.spk CMAKE_PRESET=dev BUILD=0
@@ -35,7 +38,7 @@ test-all:
 # CI builds the same artifacts with its own compiler settings.
 test-all-built: export RUST_SHELL_TEST_PROFILE := release
 test-all-built:
-	$(MAKE) -j1 test-built RUST_TEST_ARGS="-- --include-ignored --test-threads=1"
+	$(MAKE) -j1 test-built RUST_TEST_ARGS="-- --include-ignored --test-threads=$(RUST_TEST_THREADS)"
 	bash server/tests/standalone-bootstrap.sh
 	$(MAKE) test-installed
 
@@ -74,7 +77,7 @@ test-recovery:
 # Owns a temporary single-node replica set; never uses an installed database.
 .PHONY: test-mongo
 test-mongo:
-	cargo test --locked -- --ignored --test-threads=1
+	cargo test --locked -- --ignored --test-threads=$(RUST_TEST_THREADS)
 
 .PHONY: test-standalone-bootstrap
 test-standalone-bootstrap:

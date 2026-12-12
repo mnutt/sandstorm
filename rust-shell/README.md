@@ -1533,6 +1533,8 @@ From the repository root:
 | `make -C rust-shell test` | Day-to-day checks. Builds the shell and RPC fixture, checks formatting and types, runs Clippy, and runs the default Rust and frontend tests. |
 
 The full command also works under its original name, `make -C rust-shell test-all`.
+Rust tests in the full suite and `test-mongo` use up to two threads by default.
+Set `RUST_TEST_THREADS=1` for a low-memory machine or a serial run.
 The installed suites bind fixed ports, so run one suite at a time. In the full
 suite, the package tests and each recovery scenario get private copies of an
 unstarted installation, with separate configuration and data directories.
