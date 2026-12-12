@@ -72,8 +72,8 @@ meteor-testapp/private/build-assets
 meteor-testapp/private/build-chunks
 sandstorm-*.tar.xz
 sandstorm-*.tar.xz.sig
-sandstorm-*.tar.xz.update-sig
 install.sh.sig
+migrate.sh.sig
 bundle/
 .docker
 .shell-env
@@ -89,7 +89,6 @@ tests/sandstorm-tests.creator.user
 tests/sandstorm-tests.files
 tests/sandstorm-tests.includes
 tests/tmp-sandstorm
-app-index.spk
 test-app.spk
 deps/llvm-build
 
