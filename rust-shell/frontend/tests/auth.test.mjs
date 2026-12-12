@@ -952,10 +952,14 @@ async function runWorkflow(name) {
     assert.equal(await page.getByRole('link', { name: 'Bob grain', exact: true }).count(), 0);
     await page.locator('.grain-item').getByText('Owned by you', { exact: true }).waitFor();
     assert.equal(await page.locator('.grain-item .grain-name').first().innerText(), 'Zebra shared');
+    await expect(page.getByText('0 / 2 selected', {exact:true})).toBeVisible();
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-grains.png',fullPage:true});
     await page.getByLabel('Sort by').selectOption('title');
     assert.equal(await page.locator('.grain-item .grain-name').first().innerText(), 'Alice grain');
+    await page.getByRole('checkbox', {name:'Select Alice grain',exact:true}).check();
+    await expect(page.getByText('1 / 2 selected', {exact:true})).toBeVisible();
     await page.getByLabel('Filter shown grains').fill('editor');
+    await expect(page.getByText('0 / 1 selected', {exact:true})).toBeVisible();
     await expect(page.locator('.grain-item')).toHaveCount(1);
     await page.getByLabel('Filter shown grains').fill('');
     await page.getByLabel('Show', { exact: true }).selectOption('shared');
@@ -995,6 +999,25 @@ async function runWorkflow(name) {
     // legacy-side change arriving through the existing list subscription.
     const management=await context.newPage();
     await management.goto(proxy.origin+'/grains');
+    const move = management.getByRole('button',{name:'Move to Trash',exact:true});
+    const restoreBackup = management.getByRole('button',{name:'Restore backup',exact:true});
+    const trashLink = management.getByRole('link',{name:'Trash',exact:true});
+    await expect(restoreBackup).toBeVisible();
+    const viewport = management.viewportSize();
+    for (const width of [viewport.width, 375]) {
+      await management.setViewportSize({...viewport,width});
+      const [left,restore,trash,row] = await Promise.all(
+        [move,restoreBackup,trashLink,management.locator('.bulk-actions')].map(item => item.boundingBox()));
+      assert.ok(Math.abs(restore.y + restore.height/2 - trash.y - trash.height/2) < 1);
+      assert.ok(restore.x + restore.width <= trash.x);
+      assert.ok(Math.abs(trash.x + trash.width - row.x - row.width) < 1);
+      if (width === viewport.width) {
+        assert.ok(Math.abs(left.y + left.height/2 - restore.y - restore.height/2) < 1);
+      } else {
+        assert.ok(restore.x >= row.x && restore.y >= left.y + left.height);
+      }
+    }
+    await management.setViewportSize(viewport);
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
     const debugLog = management.getByRole('link',{name:'Open debug log'});
@@ -1087,7 +1110,11 @@ async function runWorkflow(name) {
     await management.getByRole('checkbox',{name:'Select all shown grains'}).check();
     await management.getByRole('button',{name:'Restore',exact:true}).click();
     await expect(management.getByText('2 grains restored.',{exact:true})).toBeVisible();
-    await management.getByRole('link',{name:'Grains',exact:true}).click();
+    const backToGrains = management.getByRole('link',{name:'Back to Grains',exact:true});
+    await expect(backToGrains).toHaveAttribute('href','/grains');
+    await backToGrains.click();
+    await expect(management).toHaveURL(proxy.origin+'/grains');
+    await expect(trashLink).toBeVisible();
     await management.getByRole('checkbox',{name:'Select all shown grains'}).check();
     await management.getByRole('button',{name:'Move to Trash',exact:true}).click();
     await expect(management.getByText('2 grains moved to Trash.',{exact:true})).toBeVisible();

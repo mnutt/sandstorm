@@ -119,23 +119,32 @@
       <TextInput id="grain-search" type="search" bind:value={search} placeholder="Search by title or app" /></div>
         <div><label for="grain-ownership">Show</label><NativeSelect id="grain-ownership" bind:value={ownership}><option value="all">All grains</option><option value="owned">Owned by you</option><option value="shared">Shared with you</option></NativeSelect></div>
         <div><label for="grain-sort">Sort by</label><NativeSelect id="grain-sort" bind:value={sort}><option value="recent">Recent use</option><option value="title">Title</option></NativeSelect></div>
-        {#if !trash && !appId}
-          {#key accountKey}<BackupRestore {service} {navigate} />{/key}
-          <a class="trash-link" href="/trash" onclick={event => { if (isPlainNavigation(event)) { event.preventDefault(); navigate('/trash'); } }}><ShellIcon name="trash" toolbar />Trash</a>
-        {/if}
       </div>
       <div class="bulk-actions">
-        <span>{selected.length} selected</span>
+        <span class="selection-count" aria-live="polite">{selected.length} / {visibleGrains.length} selected</span>
         {#if trash}
           <Button variant="secondary" disabled={working || !selected.length} onclick={() => change('restore')}>Restore</Button>
           <Button variant="danger" disabled={working || !selected.length} onclick={event => {deleteTrigger=event.currentTarget;deletionAccount=accountKey;deletion=visibleGrains.filter(grain=>selected.includes(grain.key));confirming=true;}}>Delete permanently</Button>
         {:else}<Button variant="secondary" disabled={working || !selected.length} onclick={() => change('trash')}>Move to Trash</Button>{/if}
         {#if working}<span role="status">Updating grains…</span>{/if}
+        {#if !appId}
+          {@const destination = trash ? '/grains' : '/trash'}
+          <div class="list-actions">
+            {#if !trash}
+              {#key accountKey}<BackupRestore {service} {navigate} />{/key}
+            {/if}
+            <a class="list-link" href={destination} onclick={event => {
+              if (isPlainNavigation(event)) { event.preventDefault(); navigate(destination); }
+            }}>
+              <ShellIcon name={trash ? 'folder' : 'trash'} toolbar />
+              {trash ? 'Back to Grains' : 'Trash'}
+            </a>
+          </div>
+        {/if}
       </div>
       {#if actionError}<p role="alert">{actionError}</p>{/if}
       {#if notice}<p role="status">{notice}</p>{/if}
       {#if trash}<p class="trash-help">Deleting owned grains permanently removes their data. Deleting shared grains only forgets your access.</p>{/if}
-      {#if !queryError && !pending}<p class="result-count" role="status">{visibleGrains.length} {visibleGrains.length === 1 ? 'grain' : 'grains'}{search || ownership !== 'all' ? ` matching your filters · ${model.grains.length} loaded` : ''}</p>{/if}
       {#if pending && !visibleGrains.length}<LoadingStatus label={trash ? 'Loading Trash…' : 'Loading grains…'} />{/if}
       {#if !queryError && !pending && visibleGrains.length === 0}<p class="empty">{search || ownership !== 'all' ? 'No matching grains.' : trash ? 'Trash is empty.' : 'You have no grains to show.'}</p>{/if}
       {#if visibleGrains.length}
@@ -170,7 +179,10 @@
   </Modal>
 {/if}
 <style>
-  .bulk-actions { display:flex; align-items:center; gap:var(--ss-space-2); margin:var(--ss-space-3); font-size:var(--ss-text-small); }
+  .selection-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bulk-actions, .list-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--ss-space-2); }
+  .list-actions { margin-inline-start:auto; justify-content:flex-end; }
+  .bulk-actions { margin:var(--ss-space-3); font-size:var(--ss-text-small); }
   .select-column { width:2.75rem; }
   input[type=checkbox] { accent-color:var(--ss-brand); }
   .trash-help { color:var(--ss-muted); font-size:var(--ss-text-small); }
@@ -183,12 +195,11 @@
   a { color: var(--ss-brand); text-underline-offset: .2em; }
   a:focus-visible { outline: 3px solid var(--ss-focus); outline-offset: 3px; }
   .grain-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--ss-space-3); margin: var(--ss-space-3); --ss-control-height: 2.375rem; font-size: var(--ss-text-small); }
-  .trash-link { display: inline-flex; align-items: center; gap: var(--ss-space-1); margin-inline-start: auto; min-height: var(--ss-control-height); padding-inline: var(--ss-space-2); text-decoration: none; white-space: nowrap; }
-  .trash-link:hover { background: var(--ss-brand-subtle); }
+  .list-link { display: inline-flex; align-items: center; gap: var(--ss-space-1); min-height: 2.125rem; padding-inline: var(--ss-space-2); text-decoration: none; white-space: nowrap; }
+  .list-link:hover { background: var(--ss-brand-subtle); }
   .search { flex: 1 1 15rem; }
   label:not(.sr-only) { display: block; margin-bottom: var(--ss-space-1); color: var(--ss-muted); font-size: .75rem; font-weight: 600; }
-  .result-count { margin: var(--ss-space-3); color: var(--ss-muted); font-size: .75rem; }
-  p:not(.result-count) { margin-inline: var(--ss-space-3); }
+  p { margin-inline: var(--ss-space-3); }
   .empty { color: var(--ss-muted); padding: var(--ss-space-5) 0; }
   /* Keep the heading in the page scroll context, below the shell topbar. */
   .table-scroll { overflow: visible; }
