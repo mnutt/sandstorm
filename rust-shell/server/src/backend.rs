@@ -676,6 +676,7 @@ mod tests {
                                 disconnect,
                             },
                         )
+                        .abort_handle()
                     };
                     let (_, server) = tokio::time::timeout(Duration::from_secs(5), async {
                         tokio::join!(heartbeat.refresh_at(&backend, "grain", now), accept)
