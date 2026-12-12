@@ -1053,6 +1053,10 @@ async function runWorkflow(name) {
     await expect(size).toHaveText('—');
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    const tasksButton = management.getByRole('button',{name:'Scheduled tasks',exact:true});
+    await expect(tasksButton).toHaveAttribute('title','Scheduled tasks');
+    await expect(tasksButton).toHaveText('');
+    await expect(tasksButton.locator('svg')).toBeVisible();
     const debugLog = management.getByRole('link',{name:'Open debug log'});
     await expect(debugLog).toHaveAttribute('href','/grainlog/alice-grain');
     await expect(debugLog).toHaveAttribute('target','_blank');

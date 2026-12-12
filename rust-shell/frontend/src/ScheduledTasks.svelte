@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ShellIcon from './components/ui/ShellIcon.svelte';
   import Modal from './components/ui/Modal.svelte';
   import Button from './components/ui/Button.svelte';
   import type { listScheduledTasks } from './lib/grain-management';
@@ -27,6 +28,7 @@
 
 <Modal bind:open title="Scheduled tasks" description={title} triggerLabel="Scheduled tasks" triggerVariant="chrome"
   onTrigger={() => { cursors = ['']; }} wide>
+  {#snippet triggerContent()}<ShellIcon name="calendar-clock" toolbar />{/snippet}
   {#if error}<p role="alert">{error}</p>
   {:else if !page}<p role="status">Loading scheduled tasks…</p>
   {:else if !page.tasks.length}<p>No scheduled tasks on this page.</p>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { name, toolbar = false }: { toolbar?: boolean; name: 'terminal' | 'download' | 'restart' | 'trash' | 'apps' | 'folder' | 'grains' | 'external' | 'sidebar' | 'pencil' | 'close' | 'share' | 'users' | 'bell' } = $props();
+  let { name, toolbar = false }: { toolbar?: boolean; name: 'terminal' | 'calendar-clock' | 'download' | 'restart' | 'trash' | 'apps' | 'folder' | 'grains' | 'external' | 'sidebar' | 'pencil' | 'close' | 'share' | 'users' | 'bell' } = $props();
 </script>
 <svg aria-hidden="true" width={toolbar ? 18 : 20} height={toolbar ? 18 : 20} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={toolbar ? 1.8 : 1.6} stroke-linecap={toolbar ? 'round' : 'square'} stroke-linejoin={toolbar ? 'round' : 'miter'}>
   {#if name === 'apps'}
@@ -12,6 +12,10 @@
     <path d="M12 3v12M7 10l5 5 5-5M4 16v5h16v-5" />
   {:else if name === 'terminal'}
     <path d="M3 4h18v16H3zM6 9l3 3-3 3m6 0h5" />
+  {:else if name === 'calendar-clock'}
+    <path d="M9 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v3M7 2v4m9-4v4M3 9h12" />
+    <circle cx="17" cy="17" r="5" />
+    <path d="M17 14.5V17l1.75 1" />
   {:else if name === 'restart'}
     <path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7M20 12l-4-4" />
   {:else if name === 'trash'}
