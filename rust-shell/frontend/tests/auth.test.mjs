@@ -1076,8 +1076,14 @@ async function runWorkflow(name) {
     await expect(tasksButton).toHaveText('');
     await expect(tasksButton.locator('svg')).toBeVisible();
     const tasksDialog = management.getByRole('dialog',{name:'Scheduled tasks'});
+    const accountMenu = management.locator('.account-menu');
+    await management.getByRole('button',{name:'Account: Alice',exact:true}).click();
+    await expect(accountMenu).toBeVisible();
+    await tasksButton.hover();
+    await expect(tip).toHaveText('Scheduled tasks');
     await tasksButton.click();
     await expect(tasksDialog).toBeVisible();
+    await expect(accountMenu).toBeHidden();
     await expect(management.locator('[data-dialog-overlay]')).toHaveCount(0);
     await expect(tasksDialog.locator('[data-arrow]')).toBeVisible();
     await expect.poll(async () => (await tasksDialog.boundingBox()).y).toBeGreaterThan(taskBox.y + taskBox.height);

@@ -17,7 +17,8 @@
     {/snippet}
   </Tooltip.Trigger>
   <Tooltip.Portal>
-    <Tooltip.Content side="bottom" sideOffset={1} collisionPadding={8}>
+    <!-- Let the open menu or panel handle outside clicks while a tooltip is visible. -->
+    <Tooltip.Content side="bottom" sideOffset={1} collisionPadding={8} interactOutsideBehavior="defer-otherwise-close">
       {#snippet child({ props, wrapperProps })}
         <div {...wrapperProps}>
           <div {...props} class="tip" role="tooltip">
