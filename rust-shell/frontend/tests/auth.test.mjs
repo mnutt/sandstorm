@@ -1053,6 +1053,20 @@ async function runWorkflow(name) {
     await expect(size).toHaveText('—');
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    await management.getByRole('button',{name:'Rename grain',exact:true}).click();
+    const renameDialog = management.getByRole('dialog',{name:'Rename grain',exact:true});
+    await expect(renameDialog).toBeVisible();
+    // Press on the backdrop above the cross-origin grain. The shell must
+    // receive the release, even when the mouse button is held down.
+    const frameBox = await management.locator('iframe').boundingBox();
+    await management.mouse.move(frameBox.x + 12, frameBox.y + 12);
+    await management.mouse.down();
+    await management.clock.runFor(100);
+    await expect(renameDialog).toBeVisible({timeout:500});
+    await management.mouse.up();
+    await expect(renameDialog).toHaveCount(0);
+    await management.mouse.move(50, 20, {steps:12});
+    assert.equal(await management.evaluate(() => getSelection().toString()), '');
     const tasksButton = management.getByRole('button',{name:'Scheduled tasks',exact:true});
     await expect(tasksButton).toHaveAttribute('title','Scheduled tasks');
     await expect(tasksButton).toHaveText('');

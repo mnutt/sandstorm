@@ -11,10 +11,12 @@
     {#snippet child({ props })}<Button {...props} variant={triggerVariant} aria-label={triggerLabel} title={triggerContent ? triggerLabel : undefined}>{#if triggerContent}{@render triggerContent()}{:else}{triggerLabel}{/if}</Button>{/snippet}
   </Dialog.Trigger>{/if}
   <Dialog.Portal>
-    <Dialog.Overlay>
+    <!-- Keep the backdrop above grain iframes through mouseup. Dismissing on
+         pointerdown can leave Firefox selecting shell text after release. -->
+    <Dialog.Overlay onmousedown={event => event.preventDefault()} onclick={() => { if (!busy) open = false; }}>
       {#snippet child({ props })}<div {...props} class="overlay"></div>{/snippet}
     </Dialog.Overlay>
-    <Dialog.Content onCloseAutoFocus={event => { if (returnFocus?.isConnected) { event.preventDefault(); returnFocus.focus(); } }} escapeKeydownBehavior={busy ? 'ignore' : 'close'} interactOutsideBehavior={busy ? 'ignore' : 'close'}>
+    <Dialog.Content onCloseAutoFocus={event => { if (returnFocus?.isConnected) { event.preventDefault(); returnFocus.focus(); } }} escapeKeydownBehavior={busy ? 'ignore' : 'close'} interactOutsideBehavior="ignore">
       {#snippet child({ props })}
         <div {...props} class="dialog" class:wide>
           <Dialog.Title>{#snippet child({ props })}<h2 {...props}>{title}</h2>{/snippet}</Dialog.Title>
