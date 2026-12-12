@@ -106,12 +106,15 @@ enum Listener {
 fn proxy_host(origin: &str) -> Result<String, Box<dyn std::error::Error>> {
     let uri: Uri = origin.parse()?;
     let authority = uri.authority().ok_or("RUST_SHELL_ORIGIN needs a host")?;
-    if uri.scheme_str() != Some("https")
+    let host = authority.host();
+    let local_http = uri.scheme_str() == Some("http")
+        && (matches!(host, "localhost" | "127.0.0.1") || host.ends_with(".localhost"));
+    if !(uri.scheme_str() == Some("https") || local_http)
         || authority.as_str().contains('@')
         || uri.path_and_query().is_some_and(|p| p.as_str() != "/")
         || origin.ends_with('/')
     {
-        return Err("RUST_SHELL_ORIGIN must be an https origin without a path".into());
+        return Err("RUST_SHELL_ORIGIN must be an HTTPS or local HTTP origin without a path".into());
     }
     Ok(authority.to_string())
 }
@@ -259,8 +262,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|path| bridge::Bridge::new(PathBuf::from(path)))
         .transpose()?;
     let mongo_uri = std::env::var("RUST_SHELL_MONGO_URL");
-    if (bridge.is_some() || mongo_uri.is_ok()) && !origin.starts_with("https://") {
-        return Err("The authenticated shell requires an HTTPS origin behind the gateway".into());
+    if (bridge.is_some() || mongo_uri.is_ok()) && matches!(listener, Listener::Tcp(_)) {
+        return Err("The authenticated shell requires the gateway Unix socket".into());
     }
     let standalone =
         std::env::var_os("RUST_SHELL_CLI_SOCKET").map(|_| repository::StandaloneSchema {
@@ -374,8 +377,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(url.origin().ascii_serialization())
     };
     let static_origin = wildcard_origin("static")?;
+    let local_sources = if origin.starts_with("http://") && !fixture {
+        " http://*.localhost:* http://localhost:* http://127.0.0.1:*"
+    } else {
+        ""
+    };
+    let offer_policy = HeaderValue::from_str(&format!(
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https:{local_sources}; frame-ancestors https:{local_sources}"
+    ))?;
     let shell_policy = HeaderValue::from_str(&format!(
-        "default-src 'self'; img-src 'self' data: https:; connect-src 'self' {} {}; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'none'",
+        "default-src 'self'; img-src 'self' data: https:{local_sources}; connect-src 'self' {} {}; style-src 'self' 'unsafe-inline'; frame-src https:{local_sources}; frame-ancestors 'none'",
         static_origin, wildcard_origin("selftest-monitor")?
     ))?;
     let dev_port = std::env::var("RUST_SHELL_DEV_PORT")
@@ -495,9 +506,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(DefaultBodyLimit::max(transport::MAX_MESSAGE))
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(SetResponseHeaderLayer::overriding(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")))
-        .layer(axum::middleware::from_fn_with_state(shell_policy, |State(shell_policy): State<HeaderValue>, request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
+        .layer(axum::middleware::from_fn_with_state((shell_policy, offer_policy), |State((shell_policy, offer_policy)): State<(HeaderValue, HeaderValue)>, request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
             let policy = if request.uri().path() == "/offer-template.html" {
-                HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https:; frame-ancestors https:")
+                offer_policy
             } else if request.uri().path().starts_with("/image-assets/")
                 || request.uri().path().starts_with("/profile-picture/") {
                 HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'")
@@ -635,7 +646,11 @@ mod tests {
     use super::proxy_host;
 
     #[test]
-    fn proxy_origin_is_exact_https_authority() {
+    fn proxy_origin_requires_https_except_on_localhost() {
+        assert_eq!(
+            proxy_host("http://sandstorm.localhost:6080").unwrap(),
+            "sandstorm.localhost:6080"
+        );
         assert_eq!(
             proxy_host("https://example.test:7443").unwrap(),
             "example.test:7443"
@@ -643,6 +658,10 @@ mod tests {
         assert_eq!(proxy_host("https://[::1]:7443").unwrap(), "[::1]:7443");
         for invalid in [
             "http://example.test",
+            "http://notlocalhost",
+            "http://localhost.example.test",
+            "http://user@localhost",
+            "http://localhost/path",
             "https://user@example.test",
             "https://example.test/",
             "https://example.test/path",

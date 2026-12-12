@@ -11,7 +11,7 @@ function isOffer(value) {
       typeof data.renderedTemplate !== 'string' ||
       typeof data.expires !== 'number' || !Number.isFinite(data.expires)) return false;
   try {
-    const url = new URL('https://' + data.host);
+    const url = new URL(location.protocol + '//' + data.host);
     if (url.host !== data.host || url.username || url.password) return false;
   } catch { return false; }
   return (data.clientapp === undefined || typeof data.clientapp === 'string') &&
@@ -79,7 +79,7 @@ function showOffer() {
     refreshing = true;
     lastRefresh = Date.now();
     try {
-      const response = await fetch('https://' + record.host, { method: 'POST', credentials: 'omit',
+      const response = await fetch(location.protocol + '//' + record.host, { method: 'POST', credentials: 'omit',
         headers: { Authorization: 'Bearer ' + record.token, 'X-Sandstorm-Token-Keepalive': '300000' },
         signal: AbortSignal.timeout(10000) });
       // Expiration/removal while this request was in flight must not revive it.

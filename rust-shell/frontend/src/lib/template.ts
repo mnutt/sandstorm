@@ -70,7 +70,7 @@ export class TemplateOffers {
     const result = await cached.promise;
     document?.throwIfAborted();
     if (generation !== this.generation) throw new Error('Grain session closed.');
-    const url = new URL('https://' + result.host);
+    const url = new URL(location.protocol + '//' + result.host);
     if (url.host !== result.host || url.username || url.password || !result.token) throw new Error('Invalid API host.');
     const slug = title.toLowerCase().trim().replace(/\s+/g, '-').replace(/[^\w-]+/g, '').replace(/--+/g, '-').replace(/^-+|-+$/g, '');
     const renderedTemplate = call.template.replace(/\$API_TOKEN/g, () => result.token)

@@ -76,6 +76,19 @@ KJ_TEST("Rust shell listener is opt-in and rejects conflicting ports or HTTP") {
   KJ_EXPECT_THROW_MESSAGE("requires", parse("BASE_URL=http://example.test\nRUST_SHELL_PORT=7443"));
 }
 
+KJ_TEST("Standalone Rust shell accepts local HTTP only on loopback") {
+  auto local = [](kj::StringPtr extra) {
+    return parseTestConfig(kj::str("PORT=6080\nRUST_SHELL_ONLY=true\n"
+        "BASE_URL=http://sandstorm.localhost:6080\n", extra, "\n"));
+  };
+  KJ_EXPECT(rustShellOrigin(local("")) == "http://sandstorm.localhost:6080");
+  KJ_EXPECT_THROW_MESSAGE("requires", local("BIND_IP=0.0.0.0"));
+  KJ_EXPECT_THROW_MESSAGE("requires", local("BASE_URL=http://notlocalhost:6080"));
+  KJ_EXPECT_THROW_MESSAGE("requires", local("BASE_URL=http://localhost:6080@other.test"));
+  KJ_EXPECT_THROW_MESSAGE("requires", local("RUST_SHELL_PORT=7443"));
+  KJ_EXPECT_THROW_MESSAGE("requires", local("HTTPS_PORT=443"));
+}
+
 KJ_TEST("Rust frontend development proxy is opt-in and rejects conflicting ports") {
   KJ_EXPECT(parse("RUST_SHELL_PORT=7443").rustShellDevPort == nullptr);
   auto config = parse("RUST_SHELL_PORT=7443\nRUST_SHELL_DEV_PORT=5173");

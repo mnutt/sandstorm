@@ -3024,8 +3024,8 @@ private:
         KJ_SYSCALL(unsetenv("RUST_SHELL_SANDCATS_DOMAIN"));
       }
       auto shellUrl = kj::Url::parse(rustShellOrigin(config));
-      auto origin = kj::str("https://", KJ_REQUIRE_NONNULL(
-          gatewayHttp::canonicalAuthority(shellUrl.host, "https")));
+      auto origin = kj::str(shellUrl.scheme, "://", KJ_REQUIRE_NONNULL(
+          gatewayHttp::canonicalAuthority(shellUrl.host, shellUrl.scheme)));
       KJ_SYSCALL(setenv("RUST_SHELL_ORIGIN", origin.cStr(), true));
       KJ_IF_MAYBE(port, config.rustShellDevPort) {
         KJ_SYSCALL(setenv("RUST_SHELL_DEV_PORT", kj::str(*port).cStr(), true));

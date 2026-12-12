@@ -165,7 +165,7 @@ its static assets. To omit it, configure CMake with
 `-DSANDSTORM_BUILD_RUST_SHELL=OFF`. Packaging does not enable the service by itself.
 The C++ fixture is test-only and is not included in the installed service.
 
-For an existing `/opt/sandstorm` installation with working HTTPS:
+For an existing `/opt/sandstorm` installation:
 
 ```sh
 make fast
@@ -173,8 +173,21 @@ sudo sandstorm update "$PWD/build/dev/packages/sandstorm-0-fast.tar.xz"
 ```
 
 Use the normal updater; there is no separate Rust-shell installer. Updates preserve
-`sandstorm.conf`. Enable the secondary listener once in that file, then restart
-(or update) Sandstorm. For this development machine, use `100.89.147.5` as the
+`sandstorm.conf`. Restart or update Sandstorm after changing it.
+
+For local development, run standalone Rust on the main HTTP port with
+`HTTPS_PORT` and `RUST_SHELL_PORT` unset. Keep the listener on loopback and
+use a localhost origin so the browser accepts the shell's Secure cookies.
+
+```ini
+RUST_SHELL_ONLY=true
+BIND_IP=127.0.0.1
+PORT=6080
+BASE_URL=http://sandstorm.localhost:6080
+WILDCARD_HOST=*.sandstorm.localhost:6080
+```
+
+For an HTTPS installation, you can enable a secondary Rust listener. For this development machine, use `100.89.147.5` as the
 bind address to reach **https://yertle.sandhost.org:7443** over Tailscale.
 For a loopback-only listener:
 

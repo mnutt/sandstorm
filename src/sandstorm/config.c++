@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <stdlib.h>
 #include <kj/debug.h>
+#include <kj/compat/url.h>
 #include <kj/parse/char.h>
 
 #include "util.h"
@@ -336,7 +337,18 @@ Config readConfig(const char *path, bool parseUids) {
         "SANDCATS_IP_ADDRESS requires SANDCATS_ADDRESS_MODE=explicit");
   }
 
-  if (config.usesRustShell()) {
+  if (config.rustShellOnly && config.rustShellPort == nullptr &&
+      config.httpsPort == nullptr && config.rootUrl.startsWith("http://")) {
+    // Local development keeps the shell's Secure, host-only cookies.
+    auto url = kj::Url::parse(config.rootUrl);
+    KJ_REQUIRE(config.rootUrl == kj::str("http://", url.host),
+        "Rust shell HTTP requires a plain localhost origin");
+    auto host = kj::mv(url.host);
+    KJ_IF_MAYBE(colon, host.findFirst(':')) { host = kj::str(host.slice(0, *colon)); }
+    KJ_REQUIRE((config.bindIp == "127.0.0.1" || config.bindIp == "::1") &&
+        (host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1"),
+        "Rust shell HTTP requires a loopback BIND_IP and localhost BASE_URL");
+  } else if (config.usesRustShell()) {
     KJ_REQUIRE(config.httpsPort != nullptr && config.rootUrl.startsWith("https://"),
         "Rust shell requires HTTPS_PORT and an https BASE_URL");
   }

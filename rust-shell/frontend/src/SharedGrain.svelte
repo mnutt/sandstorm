@@ -70,7 +70,7 @@
   async function start() {
     clear(); phase = 'loading'; error = '';
     const current = generation;
-    const url = new URL(standalone ? '/_sandstorm/viewer/rpc' : '/shared-rpc',location.href); url.protocol = 'wss:';
+    const url = new URL(standalone ? '/_sandstorm/viewer/rpc' : '/shared-rpc',location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = socket = new WebSocket(url);
     const failed = () => { if (generation === current) fail('Shared session ended or access was revoked. Reopen to check access again.'); };
     ws.onerror = ws.onclose = failed;

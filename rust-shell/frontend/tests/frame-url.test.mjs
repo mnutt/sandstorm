@@ -25,3 +25,12 @@ test('normalized grain paths remain root-relative when reused', () => {
     assert.equal(appPath(path), null);
   }
 });
+
+test('local HTTP shell permits isolated local grain frames only', () => {
+  const shell = 'http://sandstorm.localhost:6080';
+  const app = 'http://ui-abc.sandstorm.localhost:6080';
+  assert.equal(frameUrl(app + '/init', app, shell).origin, app);
+  for (const origin of [shell, 'http://notlocalhost', 'http://localhost.example.test']) {
+    assert.throws(() => frameUrl(origin + '/init', origin, shell));
+  }
+});
