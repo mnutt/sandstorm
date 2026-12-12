@@ -1,6 +1,7 @@
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import Capnp from "/imports/server/capnp";
+import { liveSessionSelector } from "/imports/server/powerbox-publication";
 
 const SystemPersistent = Capnp.importSystem("sandstorm/supervisor.capnp").SystemPersistent;
 
@@ -12,8 +13,10 @@ export async function redeemPowerboxWebkey(db, accountId, sessionId, webkeyUrl, 
   check(webkeyUrl, String);
   if (!accountId) throw new Meteor.Error(403, "Not logged in.");
   if (webkeyUrl.length > 16384) throw new Meteor.Error(400, "Capability link is too long.");
-  const session = await db.collections.sessions.findOneAsync({_id:sessionId,userId:accountId});
-  if (!session || session.denied) throw new Meteor.Error(403, "Invalid requesting session.");
+  const session = await db.collections.sessions.findOneAsync({
+    ...liveSessionSelector(sessionId), userId: accountId,
+  });
+  if (!session) throw new Meteor.Error(403, "Invalid requesting session.");
   let url;
   try { url = new URL(webkeyUrl.trim()); } catch { throw new Meteor.Error(400, "Paste a complete API capability link, including its #token."); }
   if (!["https:","http:"].includes(url.protocol) || url.username || url.password) {
