@@ -1846,10 +1846,14 @@ async function verifyIssuedDiscovery(directory, legacy, page, grainId) {
   await dialog.getByRole('button',{name:'Done'}).click();
 }
 
+function discoveryUrl(token) {
+  const hostId = createHash('sha256').update('x' + token).digest('hex').slice(0,32);
+  return mainOrigin.replace('local.sandstorm.io', 'api-' + hostId + '.local.sandstorm.io') + '/';
+}
+
 async function verifyDiscoveryRestart(directory, context) {
   const token = 'restart-check';
-  const hostId = createHash('sha256').update('x' + token).digest('hex').slice(0,32);
-  const url = mainOrigin.replace('local.sandstorm.io', 'api-' + hostId + '.local.sandstorm.io') + '/';
+  const url = discoveryUrl(token);
   const request = method => context.request.fetch(url, {method, timeout:5000});
   process.kill(await isolatedProcess(directory, 'rust'), 'SIGKILL');
   const [keepalive, ...discovery] = await Promise.all([context.request.post(url, {headers:{
@@ -2511,6 +2515,10 @@ async function coldOwnerOpen(directory, page, grainId) {
     await expect.poll(() => mongoValue(directory,
       `db.scheduledJobs.countDocuments({_id:${JSON.stringify(scheduled._id)}})`), {timeout:45000}).toBe(0);
     assert.match(await readFile(join(directory,'var/sandstorm/grains',grainId,'log'),'utf8'), /Running job native-schedule/);
+    // The worker can finish before the gateway reconnects to the new Rust
+    // app router. Wait for it to reject a missing token before opening a grain.
+    await expect.poll(async () => (await page.request.get(discoveryUrl('restart-check'))).status(),
+      {timeout:30000}).toBe(401);
   } finally {
     process.kill(meteor, 'SIGCONT');
   }
@@ -2686,8 +2694,13 @@ async function coldOwnerOpen(directory, page, grainId) {
     }
     process.kill(meteor, 'SIGSTOP');
     try {
-      await sibling.close();
+      // Losing the socket leaves the session resumable. Explicitly close the
+      // shared tab to check that only its lease is released immediately.
+      const closeSibling = sibling.locator('.close-grain button');
+      await sibling.locator('li').filter({has:closeSibling}).hover();
+      await closeSibling.click();
       await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(siblingId)}})`)).toBe(0);
+      await sibling.close();
       assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(viewerId)}})`), 1);
       await row.getByRole('button', {name:'Edit'}).click();
       await sharing.getByLabel('Edit permissions').selectOption('none');
