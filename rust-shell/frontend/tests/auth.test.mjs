@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, chmod, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -16,23 +16,24 @@ import { httpsProxy } from './https-harness.mjs';
 import { memorySessionStore } from '../../../shell/imports/server/rust-shell-session-store.mjs';
 import { createRustShellBridge, bridgeHandler } from '../../../shell/imports/server/rust-shell-bridge-core.mjs';
 
-// Uses the production bridge authority/HTTP implementation with an in-memory DB
-// adapter. No test writes or login tokens touch the installed Meteor/Mongo server.
-test('authenticated shell browser workflows', { concurrency: 2 }, async t => {
-  await Promise.all([
+const viteSmoke = 'Vite sign-in, private notifications, and reload';
+const installWatch = 'Installation recovers from failed status watches and delayed actions';
+const notices = 'Notification page clamp and delayed fallback navigation';
+
+// Each workflow owns its browser, temporary directory and in-memory bridge.
+const concurrency = Math.min(4, availableParallelism());
+test('authenticated shell browser workflows', { concurrency }, async t => {
+  const workflows = [
     'Workspace and Powerbox',
     'Recovery and revocation',
     'Sign-in, account and apps',
     'Grain management',
-  ].map(name => t.test(name, { timeout: 180000 }, () => runWorkflow(name))));
+  ];
+  await Promise.all([
+    ...workflows.map(name => t.test(name, { timeout: 180000 }, () => runWorkflow(name))),
+    ...[installWatch, notices, viteSmoke].map(name => t.test(name, { timeout: 60000 }, () => runWorkflow(name))),
+  ]);
 });
-
-const viteSmoke = 'Vite sign-in, private notifications, and reload';
-const installWatch = 'Installation recovers from failed status watches and delayed actions';
-test(installWatch, {timeout:60000}, () => runWorkflow(installWatch));
-const notices = 'Notification page clamp and delayed fallback navigation';
-test(notices, {timeout:60000}, () => runWorkflow(notices));
-test(viteSmoke, { timeout: 60000 }, () => runWorkflow(viteSmoke));
 
 async function prefersDark(iframe) {
   return iframe.contentFrame().locator('body').evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
