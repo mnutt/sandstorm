@@ -585,16 +585,37 @@
   .open-grains li.current { background: var(--ss-chrome-selected); }
   .open-grains a { flex: 1; min-width: 0; font-weight: 400; font-size: .8125rem; padding-left: var(--ss-space-3); padding-right: 0; }
   .close-grain { flex: none; opacity: 0; }
-  .open-grains li:hover .close-grain, .open-grains li:focus-within .close-grain { opacity: 1; }
-  .collapsed .open-grains li { flex-wrap: wrap; }
-  .collapsed .open-grains a { flex-basis: 100%; }
-  .collapsed .close-grain { display: none; margin: auto; }
-  .collapsed .open-grains li:hover .close-grain, .collapsed .open-grains li:focus-within .close-grain { display: block; }
+  .shell-layout:not(.collapsed) .open-grains li:is(:hover, :focus-within) .close-grain { opacity: 1; }
   @media (hover: none) {
-    .close-grain { opacity: 1; }
-    .collapsed .open-grains li { flex-wrap: wrap; }
-    .collapsed .open-grains a { flex-basis: 100%; }
-    .collapsed .close-grain { display: block; }
+    .shell-layout:not(.collapsed) .close-grain { opacity: 1; }
+  }
+  .collapsed .close-grain {
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    display: flex;
+    pointer-events: none;
+  }
+  .collapsed .close-grain :global(button.chrome) {
+    min-width: 0;
+    min-height: 0;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--ss-chrome-header);
+    color: var(--ss-chrome-text);
+  }
+  .collapsed .close-grain :global(button.chrome:hover) {
+    background: var(--ss-chrome-text);
+    color: var(--ss-chrome-header);
+  }
+  .collapsed .close-grain :global(button.chrome:focus-visible) { outline-offset: 1px; }
+  .collapsed .close-grain :global(svg) { width: 12px; height: 12px; stroke-width: 3; }
+  .collapsed .close-grain:has(:global(button:focus-visible)),
+  .collapsed .open-grains li:hover .close-grain {
+    opacity: 1;
+    pointer-events: auto;
   }
   .open-grains span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @media (max-width: 1000px) {
