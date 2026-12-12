@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 import { Meteor } from "meteor/meteor";
 import { inMeteor } from "/imports/server/async-helpers";
 import Capnp from "/imports/server/capnp";
@@ -142,7 +143,8 @@ class SandstormBackend {
     // started. Returns a promise for an object containing two fields: `owner` (the ID of the owning
     // user) and `supervisor` (the supervisor capability).
 
-    if (await this._db.isUserExcessivelyOverQuota(await Meteor.users.findOneAsync(ownerId))) {
+    if (ownerId !== SYSTEM_GRAIN_OWNER &&
+        await this._db.isUserExcessivelyOverQuota(await Meteor.users.findOneAsync(ownerId))) {
       throw new Meteor.Error("quota-exhausted",
                              ("Cannot start grain because owner's storage is exhausted.\n" +
                               "Please ask them to upgrade."));
@@ -180,10 +182,11 @@ class SandstormBackend {
       let grain = await globalDb.collections.grains.findOneAsync(grainId);
       if (!grain) return;  // must have been deleted
       ownerId = grain.userId;
-      storagePromise = this._backendCap.getUserStorageUsage(ownerId);
-
-      // Squelch Node.js's "unhandled rejection" warning. We handle errors for real later on.
-      storagePromise.catch(err => {});
+      if (ownerId !== SYSTEM_GRAIN_OWNER) {
+        storagePromise = this._backendCap.getUserStorageUsage(ownerId);
+        // Handle the error after recording activity.
+        storagePromise.catch(err => {});
+      }
     }
 
     const now = new Date();

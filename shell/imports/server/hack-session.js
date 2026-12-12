@@ -386,6 +386,7 @@ class HackSessionContextImpl extends SessionContextImpl {
 
     const user = await Meteor.users.findOneAsync({_id: grain.userId});
 
+    if (!user) return {};
     const email = findWhere(await SandstormDb.getUserEmailsAsync(user), { primary: true });
 
     const result = {};
@@ -415,7 +416,7 @@ class HackSessionContextImpl extends SessionContextImpl {
       const grain = await globalDb.collections.grains
           .findOneAsync(this.grainId, { fields: { userId: 1 } });
       const user = await Meteor.users.findOneAsync(grain.userId);
-      result.isDemoUser = user.expires ? true : false;
+      result.isDemoUser = !!user?.expires;
 
       return result;
     }).bind(this));

@@ -20,7 +20,7 @@ import { Match, check } from "meteor/check";
 import { Random } from "meteor/random";
 import { deepEqual } from "/imports/shared/collection-utils";
 
-import { SandstormDb } from "/imports/sandstorm-db/db";
+import { SandstormDb, SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 
 export const SandstormPermissions = {};
 
@@ -505,16 +505,6 @@ class Context {
     // the requirements were already active.
   }
 
-  reset() {
-    // Resets all state except this.grains and this.adminUsers.
-    this.tokensById = {};
-    this.tokensByRecipient = {};
-    this.unmetRequirements = new RequirementSet();
-    this.setToTrueStack = [];
-    this.variables = {};
-    this.activeTokens = {};
-  }
-
   addToken(token) {
     // Adds a token to `this.tokensById`. If the token is a UiView, also adds it to
     // `this.tokensByRecipient`. Does not activate the token.
@@ -537,8 +527,9 @@ class Context {
     }
   }
 
-  addSystemGrant(grain) {
-    if (grain.systemPowerboxGrant) {
+  addGrain(grain, neededTokens) {
+    this.grains[grain._id] = grain;
+    if (grain.systemPowerboxGrant && (!neededTokens || neededTokens.includes(grain.systemPowerboxGrant))) {
       // Only the admin designation creates this edge. It has no bearer secret or editable
       // ApiTokens record. Removing the field invalidates requirements on this grant ID.
       this.addToken({ _id: grain.systemPowerboxGrant, grainId: grain._id, accountId: grain.userId,
@@ -558,8 +549,7 @@ class Context {
       trashed: { $exists: false },
       suspended: { $ne: true },
     }).forEach((grain) => {
-      this.grains[grain._id] = grain;
-      this.addSystemGrant(grain);
+      this.addGrain(grain);
     });
 
     const query = { grainId: { $in: grainIds },
@@ -581,8 +571,7 @@ class Context {
       suspended: { $ne: true },
     }).fetchAsync();
     grains.forEach((grain) => {
-      this.grains[grain._id] = grain;
-      this.addSystemGrant(grain);
+      this.addGrain(grain);
     });
 
     const query = { grainId: { $in: grainIds },
@@ -932,10 +921,7 @@ class Context {
       } else if (req.userIsAdmin) {
         let accountId = req.userIsAdmin;
         if (!(accountId in this.adminUsers) && db) {
-          const usersCollection = (db.collections && db.collections.users) || Meteor.users;
-          usersCollection.find({ isAdmin: true }).forEach((user) => {
-            this.adminUsers[user._id] = true;
-          });
+          this.adminUsers[accountId] = db.activeAdmins([accountId]).count() > 0;
         }
 
         if (this.adminUsers[accountId]) {
@@ -1008,11 +994,7 @@ class Context {
       } else if (req.userIsAdmin) {
         const accountId = req.userIsAdmin;
         if (!(accountId in this.adminUsers) && db) {
-          const usersCollection = (db.collections && db.collections.users) || Meteor.users;
-          const admins = await usersCollection.find({ isAdmin: true }).fetchAsync();
-          admins.forEach((user) => {
-            this.adminUsers[user._id] = true;
-          });
+          this.adminUsers[accountId] = await db.activeAdmins([accountId]).countAsync() > 0;
         }
 
         if (this.adminUsers[accountId]) {
@@ -1092,7 +1074,8 @@ class Context {
     // This function works by walking backwards in the sharing graph, following this trail of
     // "responsible tokens".
     //
-    // Returns an object with two fields:
+    // Returns the dependencies that must still hold when the proof is verified:
+    //    adminIds: IDs of accounts required to be active administrators.
     //    tokenIds: list of IDs of the responsible tokens.
     //    grainIds: list of IDs of all relevant grains.
 
@@ -1118,6 +1101,7 @@ class Context {
       }
     }
 
+    const neededAdmins = new Set();
     const neededTokens = {}; // TokenId -> bool
 
     forEachPermission(this.getPermissions(grainId, vertexId).array, (permissionId) => {
@@ -1148,6 +1132,8 @@ class Context {
                 forEachPermission(requirement.permissionsHeld.permissions, (permissionId) => {
                   pushVertex(requirement.permissionsHeld.grainId, reqVertexId, permissionId);
                 });
+              } else if (requirement.userIsAdmin) {
+                neededAdmins.add(requirement.userIsAdmin);
               } else if (requirement.tokenValid) {
                 pushVertex("tokenValid", "t:" + requirement.tokenValid, "canAccess");
               }
@@ -1157,7 +1143,7 @@ class Context {
       }
     }
 
-    return { tokenIds: Object.keys(neededTokens), grainIds: Object.keys(visited) };
+    return { tokenIds: Object.keys(neededTokens), grainIds: Object.keys(visited), adminIds: [...neededAdmins] };
   }
 }
 
@@ -1246,7 +1232,16 @@ function computeRelevantTokens(context, grainId, vertexId) {
         incomingEdges = [{ sharerId: "o:Owner" }];
         ownerEdges.push({ accountId: accountId, role: { none: null } });
       } else {
-        // Not a special case. Gather all tokens where this user is the recipient.
+        if (grain.userId === SYSTEM_GRAIN_OWNER) {
+          // A conditional edge lets admin access compose with ordinary shares and revocation.
+          context.addToken({
+            _id: "system-admin:" + grainId + ":" + accountId,
+            grainId, accountId: SYSTEM_GRAIN_OWNER, owner: { user: { accountId } },
+            roleAssignment: { allAccess: null }, requirements: [{ userIsAdmin: accountId }],
+          });
+        }
+
+        // Gather all tokens where this user is the recipient.
         incomingEdges = ((context.tokensByRecipient[grainId] || {})[vertexId.slice(2)] || [])
           .map(tokenToEdge);
       }
@@ -1408,7 +1403,7 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
       observeHandle = null;
     }
 
-    const context = new Context();
+    let context = new Context();
     const allPermissions = PermissionSet.fromRoleAssignment({ allAccess: null }, viewInfo);
     const firstPhasePermissions = context.tryToProve(grainId, vertexId, allPermissions, db);
 
@@ -1420,7 +1415,7 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
 
     // Phase 2: Now let's verify those permissions.
 
-    context.reset();
+    context = new Context();
 
     let invalidated = false;
     function guardedOnInvalidated() {
@@ -1438,8 +1433,12 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
       objectId: { $exists: false },
     });
 
+    const admins = needed.adminIds.length && db.activeAdmins(needed.adminIds);
     if (onInvalidated) {
       observeHandle = new CompoundObserveHandle();
+      if (admins) {
+        observeHandle.push(admins.observeChanges({ removed: guardedOnInvalidated }));
+      }
       observeHandle.push(tokenCursor.observe({
         changed(newApiToken, oldApiToken) {
           if (newApiToken.trashed ||
@@ -1477,25 +1476,19 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
       }));
     }
 
+    const grains = db.collections.grains.find({ _id: { $in: neededGrains },
+      trashed: { $exists: false }, suspended: { $ne: true } });
+    grains.forEach(grain => context.addGrain(grain, neededTokens));
     context.addTokensFromCursor(tokenCursor);
-    for (const id of neededGrains) {
-      const grantId = context.grains[id]?.systemPowerboxGrant;
-      if (grantId && neededTokens.includes(grantId)) {
-        const grain = db.collections.grains.findOne({ _id: id, systemPowerboxGrant: grantId,
-          trashed: { $exists: false }, suspended: { $ne: true } });
-        if (grain) context.addSystemGrant(grain);
-      }
-    }
-
-    // TODO(someday): Also account for accounts losing admin privileges. Currently we do not call
-    //   `onInvalided()` on such events. We would need to set up more cursor observers.
+    if (admins) admins.forEach(admin => { context.adminUsers[admin._id] = true; });
 
     resultPermissions = context.tryToProve(grainId, vertexId, firstPhasePermissions);
 
-    if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
+    if (!invalidated && resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
       // We've confirmed the permissions that we found the in the first phase. Done!
       break;
     }
+    resultPermissions = null;
   } // for (let attemptCount ...) {
 
   onInvalidatedActive = true;
@@ -1531,7 +1524,7 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
       observeHandle = null;
     }
 
-    const context = new Context();
+    let context = new Context();
     const allPermissions = PermissionSet.fromRoleAssignment({ allAccess: null }, viewInfo);
     const firstPhasePermissions = await context.tryToProveAsync(grainId, vertexId, allPermissions, db);
 
@@ -1541,7 +1534,7 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
     const neededTokens = needed.tokenIds;
     const neededGrains = needed.grainIds;
 
-    context.reset();
+    context = new Context();
 
     let invalidated = false;
     function guardedOnInvalidated() {
@@ -1559,9 +1552,13 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
       objectId: { $exists: false },
     });
 
+    const admins = needed.adminIds.length && db.activeAdmins(needed.adminIds);
     if (onInvalidated) {
       observeHandle = new CompoundObserveHandle();
-      observeHandle.push(tokenCursor.observe({
+      if (admins) {
+        observeHandle.push(await admins.observeChangesAsync({ removed: guardedOnInvalidated }));
+      }
+      observeHandle.push(await tokenCursor.observeAsync({
         changed(newApiToken, oldApiToken) {
           if (newApiToken.trashed ||
               !deepEqual(newApiToken.roleAssignment, oldApiToken.roleAssignment) ||
@@ -1579,7 +1576,7 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
       }));
 
       const grainCursor = db.collections.grains.find({ _id: { $in: neededGrains } });
-      observeHandle.push(grainCursor.observe({
+      observeHandle.push(await grainCursor.observeAsync({
         changed(newGrain, oldGrain) {
           if ((oldGrain.systemPowerboxGrant !== newGrain.systemPowerboxGrant &&
                neededTokens.includes(oldGrain.systemPowerboxGrant)) ||
@@ -1598,16 +1595,21 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
       }));
     }
 
-    const tokens = await tokenCursor.fetchAsync();
-    tokens.forEach((token) => context.addToken(token));
-    await context.addGrainsAsync(db, neededGrains.filter((id) => id !== "tokenValid"));
+    const grains = db.collections.grains.find({ _id: { $in: neededGrains },
+      trashed: { $exists: false }, suspended: { $ne: true } });
+    (await grains.fetchAsync()).forEach(grain => context.addGrain(grain, neededTokens));
+    (await tokenCursor.fetchAsync()).forEach(token => context.addToken(token));
+    if (admins) {
+      (await admins.fetchAsync()).forEach(admin => { context.adminUsers[admin._id] = true; });
+    }
 
     resultPermissions = await context.tryToProveAsync(
         grainId, vertexId, firstPhasePermissions, undefined);
 
-    if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
+    if (!invalidated && resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
       break;
     }
+    resultPermissions = null;
   }
 
   onInvalidatedActive = true;

@@ -173,85 +173,75 @@ module.exports["Test Powerbox embedded request flow"] = function (browser) {
     });
 };
 
+function createSystemGrain(browser, title) {
+  return browser.waitForElementVisible(".create-system-grain", medium_wait)
+    .click(".create-system-grain")
+    .waitForElementVisible(".create-system-grain-dialog", medium_wait)
+    .click('select[name=appId] option[value="6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh"]')
+    .assert.not.elementPresent("select[name=actionId]")
+    .setValue("input[name=title]", title)
+    .click(".create-system-grain-dialog button[type=submit]")
+    .waitForElementNotPresent(".create-system-grain-dialog", medium_wait)
+    .waitForElementVisible(".system-grain-heading .admin-breadcrumbs li:last-child", medium_wait)
+    .assert.textContains(".system-grain-heading .admin-breadcrumbs li:last-child", title)
+    .assert.elementNotPresent(".create-system-grain");
+}
+
 module.exports["System grain fulfills a request for an unrelated account"] = function (browser) {
   browser
     .init()
     .loginDevAccount(null, true)
-    .uploadTestApp()
-    .assert.textContains("#grainTitle", "Untitled Sandstorm Test App instance")
+    .uploadTestApp(true)
+    .url(browser.launch_url + "/admin/system-grains")
+    .perform(() => createSystemGrain(browser, "System Powerbox provider"))
     .grainFrame()
     .waitForElementPresent("#do-powerbox-request", medium_wait)
     .frameParent()
+    .resizeWindow(820, 540)
+    .execute(function () {
+      const pane = document.querySelector(".main-content");
+      const frame = document.querySelector(".system-grain-frame iframe").getBoundingClientRect();
+      const admin = document.querySelector(".admin-settings");
+      const heading = admin.querySelector("h1").getBoundingClientRect();
+      const menu = admin.querySelector(".manage-system-grain").getBoundingClientRect();
+      const bounds = pane.getBoundingClientRect();
+      return pane.scrollHeight <= pane.clientHeight + 1 && pane.scrollWidth <= pane.clientWidth + 1 &&
+          Math.abs(frame.left - bounds.left) < 2 && Math.abs(frame.right - bounds.right) < 2 &&
+          Math.abs(bounds.bottom - frame.bottom) < 2 &&
+          menu.left >= heading.right && menu.top < heading.bottom;
+    }, [], result => browser.assert.equal(result.value, true, "Heading controls and iframe fit the admin pane"))
+    .resizeWindow(utils.default_width, utils.default_height)
     .url(function (grainUrl) {
-      var grainId = grainUrl.value.split("/").pop();
+      var grainId = new URL(grainUrl.value).pathname.split("/").pop();
       var cardSelector = ".powerbox-card button[data-card-id=\"grain-" + grainId + "\"]";
       browser
-        .clickTopbarButton("#grainSettings")
-        .waitForElementVisible("button.mark-system-grain", medium_wait)
-        .click("button.mark-system-grain")
-        .getAlertText(result => browser.assert.ok(result.value.includes("discover every capability")))
+        .click(".system-grain-heading .manage-system-grain")
+        .click(".system-grain-menu:popover-open .publish-system-grain")
+        .getAlertText(result => browser.assert.ok(result.value.includes("All invited users")))
         .dismissAlert()
-        .waitForElementVisible("button.mark-system-grain", medium_wait)
-        .click("button.mark-system-grain")
+        .click(".system-grain-heading .manage-system-grain")
+        .click(".system-grain-menu:popover-open .publish-system-grain")
         .acceptAlert()
-        .waitForElementVisible("button.unmark-system-grain", medium_wait)
+        .click(".system-grain-heading .manage-system-grain")
+        .assert.textContains(".system-grain-menu:popover-open .publish-system-grain", "Disable")
         .execute(function () {
           window.confirm = message => {
-            document.body.dataset.revokeWarning = message;
-            return false;
+            document.body.dataset.trashPrompt = message;
+            return !message.includes("Powerbox");
           };
         })
-        .click("button.unmark-system-grain")
-        .assert.attributeContains("body", "data-revoke-warning", "restart this grain")
-        .assert.elementPresent("button.unmark-system-grain")
-        .url(browser.launch_url + "/admin/system-grains")
-        .waitForElementVisible('a[href="/grain/' + grainId + '"]', medium_wait)
-        .url(browser.launch_url + "/grain")
-        .waitForElementVisible('input[data-grainid="' + grainId + '"]', medium_wait)
-        .click('input[data-grainid="' + grainId + '"]')
-        .execute(function () {
-          window.confirm = message => {
-            document.body.dataset.trashWarning = message;
-            return false;
-          };
-        })
-        .click(".bulk-action-buttons button.move-to-trash")
-        .waitForElementPresent("body[data-trash-warning]", medium_wait)
-        .assert.attributeContains("body", "data-trash-warning", "Powerbox")
-        .assert.elementPresent('input[data-grainid="' + grainId + '"]')
-        .url(grainUrl.value)
-        .waitForElementVisible("#deleteGrain", medium_wait)
-        .execute(function () {
-          const prompts = [];
-          window.confirm = message => {
-            prompts.push(message);
-            document.body.dataset.trashPrompts = JSON.stringify(prompts);
-            return prompts.length === 1;
-          };
-        })
-        .clickTopbarButton("#deleteGrain")
-        .waitForElementPresent('body[data-trash-prompts*="Powerbox"]', medium_wait)
-        .assert.elementPresent("#grainSettings")
-        .url(browser.launch_url + "/grain")
-        .waitForElementVisible('input[data-grainid="' + grainId + '"]', medium_wait)
-        .execute(function () { window.confirm = () => true; })
-        .click('input[data-grainid="' + grainId + '"]')
-        .click(".bulk-action-buttons button.move-to-trash")
-        .waitForElementNotPresent('input[data-grainid="' + grainId + '"]', medium_wait)
-        .click("button.show-trash")
-        .waitForElementVisible('input[data-grainid="' + grainId + '"]', medium_wait)
-        .click('input[data-grainid="' + grainId + '"]')
-        .click("button.restore-to-main-list")
-        .waitForElementNotPresent('input[data-grainid="' + grainId + '"]', medium_wait)
+        .click(".system-grain-menu:popover-open .trash")
+        .waitForElementPresent('body[data-trash-prompt*="Powerbox"]', medium_wait)
+        .assert.elementPresent(".system-grain-frame iframe")
         .logoutAndWait()
         .loginDevAccount("Requester " + grainId)
         .url(browser.launch_url + "/grain")
         .waitForElementVisible(".grain-list", medium_wait)
         .assert.elementNotPresent('a[href="/grain/' + grainId + '"]')
         .executeAsync(function (id, done) {
-          window.Package.meteor.Meteor.call("setSystemGrain", id, false, err => done(err && err.error));
+          window.Package.meteor.Meteor.call("setSystemGrainPowerboxAccess", id, false, err => done(err && err.error));
         }, [grainId], result => browser.assert.equal(result.value, 403))
-        .url(grainUrl.value)
+        .url(browser.launch_url + "/grain/" + grainId)
         .waitForElementVisible(".grain-interstitial.request-access", medium_wait)
         .uploadTestApp()
         .grainFrame()
@@ -272,21 +262,24 @@ module.exports["System grain fulfills a request for an unrelated account"] = fun
         .frameParent()
         .logoutAndWait()
         .loginDevAccount(null, true)
-        .url(browser.launch_url + "/admin/system-grains")
-        .waitForElementVisible("button.remove", medium_wait)
+        .url(grainUrl.value)
+        .waitForElementVisible(".system-grain-heading .manage-system-grain", medium_wait)
+        .click(".system-grain-heading .manage-system-grain")
         .execute(function () {
           window.confirm = message => {
             document.body.dataset.revokeWarning = message;
             return false;
           };
         })
-        .click("button.remove")
-        .assert.attributeContains("body", "data-revoke-warning", "Untitled Sandstorm Test App instance")
+        .click(".system-grain-menu:popover-open .publish-system-grain")
+        .assert.attributeContains("body", "data-revoke-warning", "System Powerbox provider")
         .assert.attributeContains("body", "data-revoke-warning", "another provider can remain live")
-        .assert.elementPresent("button.remove")
+        .assert.attributeContains("body", "data-revoke-warning", "will be revoked")
+        .click(".system-grain-heading .manage-system-grain")
         .execute(function () { window.confirm = () => true; })
-        .click("button.remove")
-        .waitForElementNotPresent("button.remove", medium_wait)
+        .click(".system-grain-menu:popover-open .publish-system-grain")
+        .click(".system-grain-heading .manage-system-grain")
+        .assert.textContains(".system-grain-menu:popover-open .publish-system-grain", "Enable")
         .logoutAndWait()
         .loginDevAccount("Requester " + grainId)
         .url(browser.launch_url + "/grain")
@@ -301,43 +294,65 @@ module.exports["System grain fulfills a request for an unrelated account"] = fun
     });
 };
 
-module.exports["System grains require an administrator owner at designation"] = function (browser) {
-  browser.loginDevAccount(null, false, owner => {
-    browser.uploadTestApp().execute(function () {
-      const id = window.location.pathname.split("/").pop();
-      return { id, ownerId: window.Grains.findOne(id).userId };
-    }, [], result => {
-      const { id, ownerId } = result.value;
-      function setOwnerAdmin(userId, isAdmin, done) {
-        window.Package.meteor.Meteor.call("adminUpdateUser", undefined, { userId, signupKey: true, isAdmin },
-            err => done(err ? err.message : "ok"));
-      }
-
-      browser.logoutAndWait()
-        .loginDevAccount(null, true)
-        .url(browser.launch_url + "/admin/system-grains")
-        .waitForElementVisible("input[name=grainId]", medium_wait)
-        .setValue("input[name=grainId]", id)
-        .click("button[type=submit]")
-        .acceptAlert()
-        .waitForElementVisible(".error-message", medium_wait)
-        .assert.textContains(".error-message", "owned by an administrator")
-        .assert.elementNotPresent('a[href="/grain/' + id + '"]')
-        .executeAsync(setOwnerAdmin, [ownerId, true], result => browser.assert.equal(result.value, "ok"))
-        .click("button[type=submit]")
-        .acceptAlert()
-        .waitForElementVisible('a[href="/grain/' + id + '"]', medium_wait)
-        .executeAsync(setOwnerAdmin, [ownerId, false], result => browser.assert.equal(result.value, "ok"))
+module.exports["System grain ownership follows the admin role"] = function (browser) {
+  browser.loginDevAccount(null, false, name => {
+    browser.execute(() => window.Package.meteor.Meteor.userId(), [], result => {
+      const secondAdmin = result.value;
+      browser.executeAsync(function (done) {
+        window.Package.meteor.Meteor.call("newGrain", "missing", {}, "Forbidden", true,
+            err => done(err.error));
+      }, [], result => browser.assert.equal(result.value, 403))
         .logoutAndWait()
-        .loginDevAccount(owner)
-        .url(browser.launch_url + "/grain")
-        .waitForElementVisible('input[data-grainid="' + id + '"]', medium_wait)
-        .executeAsync(function (grainId, done) {
-          const grantId = window.Grains.findOne(grainId).systemPowerboxGrant;
-          if (!grantId) return done("missing grant");
-          window.Package.meteor.Meteor.call("updateApiToken", grantId, { revoked: true },
-              err => done(err && err.error));
-        }, [id], result => browser.assert.equal(result.value, 404));
+        .loginDevAccount(null, true)
+        .execute(function () {
+          return !!window.UserActions.findOne({ appId: "6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh" });
+        }, [], result => {
+          if (!result.value) browser.uploadTestApp(true);
+        })
+        .url(browser.launch_url + "/admin/system-grains")
+        .perform(() => createSystemGrain(browser, "First system grain"))
+        .click('.admin-breadcrumbs a[href="/admin/system-grains"]')
+        .waitForElementVisible(".system-grain-list", medium_wait)
+        .assert.elementNotPresent(".system-grain-frame")
+        .perform(() => createSystemGrain(browser, "Server-owned test grain"))
+        .grainFrame()
+        .waitForElementPresent("#do-powerbox-request", medium_wait)
+        .frameParent()
+        .url(grainUrl => {
+          const id = new URL(grainUrl.value).pathname.split("/").pop();
+          browser.execute(function (id) {
+            return window.Grains.findOne(id).userId;
+          }, [id], result => browser.assert.equal(result.value, "system"))
+            .executeAsync(function (userId, done) {
+              window.Package.meteor.Meteor.call("adminUpdateUser", undefined,
+                  { userId, signupKey: true, isAdmin: true }, err => done(err ? err.message : "ok"));
+            }, [secondAdmin], result => browser.assert.equal(result.value, "ok"))
+            .logoutAndWait()
+            .loginDevAccount(name)
+            .url(browser.launch_url + "/admin/system-grains")
+            .waitForElementVisible('a[href="/admin/system-grains/' + id + '"]', medium_wait)
+            .assert.elementNotPresent(".system-grain-frame")
+            .assert.textContains('.system-grain-list tr:has(a[href$="/' + id + '"])', "Disabled")
+            .click('.system-grain-list tr:has(a[href$="/' + id + '"]) .manage-system-grain')
+            .waitForElementVisible(".system-grain-menu:popover-open .rename", medium_wait)
+            .click('.system-grain-list tr:has(a[href$="/' + id + '"]) .manage-system-grain')
+            .click('a[href="/admin/system-grains/' + id + '"]')
+            .waitForElementVisible(".system-grain-frame iframe[data-grainid='" + id + "']", medium_wait)
+            .grainFrame()
+            .waitForElementPresent("#do-powerbox-request", medium_wait)
+            .frameParent()
+            .click(".system-grain-heading .manage-system-grain")
+            .execute(function () { window.prompt = () => "Managed by second admin"; })
+            .click(".system-grain-menu:popover-open .rename")
+            .assert.textContains(".system-grain-heading .admin-breadcrumbs li:last-child", "Managed by second admin")
+            .execute(function (id) {
+              return window.globalGrains.getAll().some(view => view.grainId() === id);
+            }, [id], result => browser.assert.equal(result.value, false))
+            .grainFrame(id)
+            .click("#do-powerbox-request")
+            .frameParent()
+            .waitForElementVisible(".powerbox-card button[data-card-id^=grain-]", medium_wait);
+        });
     });
   });
 };

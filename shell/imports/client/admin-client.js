@@ -188,6 +188,10 @@ Router.map(function () {
     path: "/admin/system-grains",
     controller: newAdminRoute,
   });
+  this.route("newAdminSystemGrain", {
+    path: "/admin/system-grains/:grainId",
+    controller: newAdminRoute,
+  });
   this.route("newAdminHostingManagement", {
     path: "/admin/hosting-management",
     controller: newAdminRoute,

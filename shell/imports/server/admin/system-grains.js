@@ -2,32 +2,38 @@ import { Meteor } from "meteor/meteor";
 import { check, Match } from "meteor/check";
 import { Random } from "meteor/random";
 
-Meteor.publish("adminSystemGrains", async function (grainId) {
-  check(grainId, Match.Maybe(String));
-  const db = this.connection.sandstormDb;
-  if (!await db.isAdminById(this.userId)) return [];
-  const query = { systemPowerboxGrant: { $exists: true } };
-  if (grainId) query._id = grainId;
-  const admin = await Meteor.users.find({ _id: this.userId, isAdmin: true },
-      { fields: { _id: 1 } }).observeChangesAsync({ removed: () => this.stop() });
-  this.onStop(() => admin.stop());
-  if (!await db.isAdminById(this.userId)) return [];
-  const cursor = db.collections.grains.find(query, { fields: { title: 1 } });
-  const handle = await cursor.observeChangesAsync({
-    added: (id, fields) => this.added("adminSystemGrains", id, fields),
-    changed: (id, fields) => this.changed("adminSystemGrains", id, fields),
-    removed: id => this.removed("adminSystemGrains", id),
+import { SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
+
+// Keep privileged subscriptions tied to current membership, including after the initial query.
+export async function watchSystemGrainAdmin(sub) {
+  if (!sub.userId) return false;
+  let active = false;
+  const handle = await sub.connection.sandstormDb.activeAdmins([sub.userId]).observeChangesAsync({
+    added() { active = true; },
+    removed() { active = false; sub.stop(); },
   });
-  this.onStop(() => handle.stop());
-  this.ready();
+  sub.onStop(() => handle.stop());
+  return active;
+}
+
+Meteor.publish("adminSystemGrains", async function (grainId) {
+  check(grainId, Match.Optional(String));
+  if (!await watchSystemGrainAdmin(this)) return [];
+  const selector = { userId: SYSTEM_GRAIN_OWNER };
+  if (grainId !== undefined) selector._id = grainId;
+  return this.connection.sandstormDb.collections.grains.find(selector, {
+    fields: { userId: 1, title: 1, packageId: 1, lastUsed: 1, trashed: 1, systemPowerboxGrant: 1, private: 1 },
+  });
 });
 
 Meteor.methods({
-  async setSystemGrain(grainId, enabled) {
+  async setSystemGrainPowerboxAccess(grainId, enabled) {
     check(grainId, String);
     check(enabled, Boolean);
     const db = this.connection.sandstormDb;
-    if (!await db.isAdminById(this.userId)) throw new Meteor.Error(403, "Administrator required");
+    if (!this.userId || !await db.activeAdmins([this.userId]).countAsync()) {
+      throw new Meteor.Error(403, "Administrator required");
+    }
 
     const grains = db.collections.grains;
     const grain = await grains.findOneAsync(grainId,
@@ -36,10 +42,10 @@ Meteor.methods({
       if (!grain || grain.trashed) {
         throw new Meteor.Error(404, "Grain is missing or in the trash");
       }
-      if (grain.systemPowerboxGrant) return;
-      if (!await db.isAdminById(grain.userId)) {
-        throw new Meteor.Error(403, "The grain must be owned by an administrator.");
+      if (grain.userId !== SYSTEM_GRAIN_OWNER) {
+        throw new Meteor.Error(403, "Only system-owned grains can be published here.");
       }
+      if (grain.systemPowerboxGrant) return;
 
       const eligible = { _id: grainId, userId: grain.userId, trashed: { $exists: false } };
       const marked = await grains.updateAsync({ ...eligible, systemPowerboxGrant: { $exists: false } },

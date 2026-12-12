@@ -15,7 +15,7 @@
 // limitations under the License.
 
 import { inMeteor } from "/imports/server/async-helpers";
-import { matchesHostedDescriptor } from "/imports/server/hosted-powerbox";
+import { canUseSystemPowerbox, matchesHostedDescriptor } from "/imports/server/hosted-powerbox";
 import Crypto from "crypto";
 import Dns from "dns";
 
@@ -929,6 +929,10 @@ async function createSession(db, userId, sessionId, options) {
       grain = grain || await db.collections.grains.findOneAsync(grainId);
       const vertex = { grain: { _id: grainId, accountId: session.userId } };
       if (grain?.systemPowerboxGrant && !await SandstormPermissions.mayOpenGrainAsync(db, vertex)) {
+        if (!await canUseSystemPowerbox(db, session.userId)) {
+          throw new Meteor.Error(403, "An invited account is required to use system Powerbox capabilities");
+        }
+
         const parent = await db.collections.sessions.findOneAsync({
           _id: session.powerboxRequest.requestingSession, userId: session.userId,
         });

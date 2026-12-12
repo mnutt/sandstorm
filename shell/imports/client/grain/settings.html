@@ -2,10 +2,6 @@
   <div class="grain-settings">
     <h1>{{_ "grains.settings.title" }}</h1>
     <button class="grain-settings-return-to-grain-button">{{_ "grains.settings.returnToGrain" }}</button>
-    {{#if isAdmin}}
-      {{> systemGrainSetting grainId=grain.grainId}}
-    {{/if}}
-    {{#if grain.isOwner}}
     <h2>{{_ "grains.settings.scheduledTasks.title" }}</h2>
     <table class="grain-settings-scheduled-jobs-table">
       <tr class="header-row">
@@ -18,7 +14,6 @@
       <tr class="job-row">{{> sandstormGrainSettingsScheduledJob job=job}}</tr>
       {{/each}}
     </table>
-    {{/if}}
   </div>
 </template>
 

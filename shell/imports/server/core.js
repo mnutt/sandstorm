@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 import { pick } from "/imports/shared/collection-utils";
@@ -159,7 +160,7 @@ class SandstormCoreImpl {
     // before per-grain size tracking was implemented. In that case, we don't want to update the
     // user record because it may already be counting the grain (specifically on Blackrock, where
     // whole-user size counting has existed for some time).
-    if (await this.db.isQuotaEnabledAsync() && ("size" in grain)) {
+    if (grain.userId !== SYSTEM_GRAIN_OWNER && await this.db.isQuotaEnabledAsync() && ("size" in grain)) {
       // Update the user record, too. Note that we periodically recompute the user's storage usage
       // from scratch as well, so this doesn't have to be perfectly reliable.
       const diff = bytes - (grain.size || 0);

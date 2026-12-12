@@ -22,8 +22,9 @@ import { pick, findWhere } from "/imports/shared/collection-utils";
 import { Random } from "meteor/random";
 
 import { send as sendEmail } from "/imports/server/email";
-import { SandstormDb } from "/imports/sandstorm-db/db";
+import { SandstormDb, SYSTEM_GRAIN_OWNER } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
+import { watchSystemGrainAdmin } from "/imports/server/admin/system-grains";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
 const ROOT_URL = process.env.ROOT_URL;
@@ -115,21 +116,16 @@ Meteor.publish("packageByGrainId", async function (grainId) {
   const publishThis = [];
   // We need to publish the packageId so that client-side code can
   // find the right package.
+  if (!this.userId) return [];
   const thisGrain = await globalDb.collections.grains.findOneAsync({
-    _id: grainId,
-    userId: this.userId,
-  }, {
-    fields: { packageId: 1 },
-  });
-  if (!thisGrain) {
-    return publishThis;
-  }
+    _id: grainId, userId: { $in: [this.userId, SYSTEM_GRAIN_OWNER] },
+  }, { fields: { userId: 1, packageId: 1 } });
+  if (!thisGrain) return [];
+  const systemOwned = thisGrain.userId === SYSTEM_GRAIN_OWNER;
+  if (systemOwned && !await watchSystemGrainAdmin(this)) return [];
 
-  const thisGrainCursor = globalDb.collections.grains.find({
-    _id: grainId,
-    userId: this.userId,
-  }, {
-    fields: { packageId: 1 },
+  const thisGrainCursor = globalDb.collections.grains.find({ _id: grainId, userId: thisGrain.userId }, {
+    fields: systemOwned ? { oldUsers: 0 } : { packageId: 1 },
   });
   publishThis.push(thisGrainCursor);
 
@@ -292,7 +288,8 @@ Meteor.publish("grainLog", async function (grainId) {
   check(grainId, String);
   let id = 0;
   const grain = await globalDb.collections.grains.findOneAsync(grainId, { fields: { oldUsers: 0 } });
-  if (!grain || !this.userId || grain.userId !== this.userId) {
+  if (!grain || !this.userId || (grain.userId !== this.userId &&
+      (grain.userId !== SYSTEM_GRAIN_OWNER || !await watchSystemGrainAdmin(this)))) {
     this.added("grainLog", id++, { text: "Only the grain owner can view the debug log." });
     this.ready();
     return;
@@ -354,7 +351,7 @@ Meteor.methods({
     check(confirmedSystemGrains, [String]);
     if (!this.userId) return;
     const db = this.connection.sandstormDb;
-    const owned = { userId: this.userId, _id: { $in: grainIds }, trashed: { $exists: false } };
+    const owned = { userId: { $in: await db.managedGrainOwners(this.userId) }, _id: { $in: grainIds }, trashed: { $exists: false } };
 
     for (;;) {
       const remaining = await db.collections.grains.find(owned,
@@ -376,10 +373,10 @@ Meteor.methods({
       }, { $set: { trashed } }, { multi: true });
       if (count) {
         const moved = await db.collections.grains.find({ ...owned, trashed },
-            { fields: { _id: 1 } }).fetchAsync();
+            { fields: { userId: 1 } }).fetchAsync();
         for (const grain of moved) {
           try {
-            await this.connection.sandstormBackend.shutdownGrain(grain._id, this.userId);
+            await this.connection.sandstormBackend.shutdownGrain(grain._id, grain.userId);
           } catch (err) {
             console.error("Failed to shutdown trashed grain", grain._id, err);
           }
@@ -393,10 +390,11 @@ Meteor.methods({
     }, { $set: { trashed: new Date() } }, { multi: true });
   },
 
-  async newGrain(packageId, command, title) {
+  async newGrain(packageId, command, title, systemOwned = false) {
     // Create and start a new grain.
 
     check(packageId, String);
+    check(systemOwned, Boolean);
     check(command, Object);  // Manifest.Command from package.capnp.
     check(title, String);
 
@@ -405,12 +403,17 @@ Meteor.methods({
     }
 
     const account = await Meteor.users.findOneAsync({ _id: this.userId });
-    if (!await globalDb.isAccountSignedUpOrDemoAsync(account)) {
+    if (systemOwned && (!account?.isAdmin || account.suspended)) {
+      throw new Meteor.Error(403, "Administrator required");
+    }
+
+    const ownerId = systemOwned ? SYSTEM_GRAIN_OWNER : this.userId;
+    if (!systemOwned && !await globalDb.isAccountSignedUpOrDemoAsync(account)) {
       throw new Meteor.Error(403, "Unauthorized",
                              "Only invited users or demo users can create grains.");
     }
 
-    if (await globalDb.isUserOverQuotaAsync(account)) {
+    if (!systemOwned && await globalDb.isUserOverQuotaAsync(account)) {
       throw new Meteor.Error(402,
           "You are out of storage space. Please delete some things and try again.");
     }
@@ -437,14 +440,14 @@ Meteor.methods({
       packageId: packageId,
       appId: appId,
       appVersion: manifest.appVersion,
-      userId: this.userId,
+      userId: ownerId,
       identityId: SandstormDb.generateIdentityId(),
       title: title,
       private: true,
       size: 0,
     });
 
-    globalThis.globalBackend.startGrainInternal(packageId, grainId, this.userId, command, true,
+    globalThis.globalBackend.startGrainInternal(packageId, grainId, ownerId, command, true,
                                      isDev, mountProc);
 
     return grainId;
@@ -453,7 +456,7 @@ Meteor.methods({
   async shutdownGrain(grainId) {
     check(grainId, String);
     const grain = await globalDb.collections.grains.findOneAsync(grainId, { fields: { oldUsers: 0 } });
-    if (!grain || !this.userId || grain.userId !== this.userId) {
+    if (!grain || !this.userId || !(await globalDb.managedGrainOwners(this.userId)).includes(grain.userId)) {
       throw new Meteor.Error(403, "Unauthorized", "User is not the owner of this grain");
     }
 
@@ -466,9 +469,9 @@ Meteor.methods({
     if (this.userId) {
       const grain = await globalDb.collections.grains.findOneAsync(grainId, { fields: { oldUsers: 0 } });
       if (grain) {
-        if (grain.userId === this.userId) {
+        if ((await globalDb.managedGrainOwners(this.userId)).includes(grain.userId)) {
           await globalDb.collections.grains.updateAsync(
-              { _id: grainId, userId: this.userId }, { $set: { title: newTitle } });
+              { _id: grainId, userId: grain.userId }, { $set: { title: newTitle } });
 
           // Denormalize new title out to all sharing tokens.
           await globalDb.collections.apiTokens.updateAsync(
@@ -666,7 +669,7 @@ Meteor.methods({
       }
 
       const grainOwner = await globalDb.getUser(grain.userId);
-      const email = findWhere(await SandstormDb.getUserEmailsAsync(grainOwner), { primary: true });
+      const email = grainOwner && findWhere(await SandstormDb.getUserEmailsAsync(grainOwner), { primary: true });
       if (!email) {
         throw new Meteor.Error("no email", "Grain owner has no email address.");
       }

@@ -249,8 +249,11 @@ const UserActions = new Mongo.Collection("userActions", collectionOptions);
 //   nounPhrase: JSON-encoded LocalizedText describing what is created when this action is run.
 //   command:  Manifest.Command to run this action (see package.capnp).
 
+// Reserved storage and permission-graph principal. There is no corresponding user account.
+export const SYSTEM_GRAIN_OWNER = "system";
+
 const Grains = new Mongo.Collection("grains", collectionOptions);
-// Grains belonging to users.
+// Grains belonging to accounts or the server.
 //
 // Each contains:
 //   _id:  random
@@ -261,7 +264,7 @@ const Grains = new Mongo.Collection("grains", collectionOptions);
 //   appId:  Same as Packages.findOne(packageId).appId; denormalized for searchability.
 //   appVersion:  Same as Packages.findOne(packageId).manifest.appVersion; denormalized for
 //       searchability.
-//   userId: The _id of the account that owns this grain.
+//   userId: The owning account ID, or SYSTEM_GRAIN_OWNER for a server-owned grain.
 //   identityId: The identity ID by which the grain's owner is identified within this grain. Grains
 //       do not observe global user IDs, but rather grain-local user IDs, generated when each user
 //       first obtains access to the grain.
@@ -1170,6 +1173,17 @@ class SandstormDb {
     } else {
       return false;
     }
+  }
+
+  activeAdmins(accountIds) {
+    return this.collections.users.find({
+      _id: { $in: accountIds }, isAdmin: true, suspended: { $exists: false },
+    }, { fields: { _id: 1 } });
+  }
+
+  async managedGrainOwners(accountId) {
+    const admin = await this.activeAdmins([accountId]).countAsync();
+    return admin ? [accountId, SYSTEM_GRAIN_OWNER] : [accountId];
   }
 
   async isAdminById(id) {
@@ -3349,6 +3363,12 @@ if (Meteor.isServer) {
         } else {
           throw new Meteor.Error(500, "Don't know how to identity user under old sharing model.");
         }
+      }
+
+      // Admins can open a system grain without a sharing token to remember their identity.
+      // The grain's random identityId keeps the same account unlinkable across grains.
+      if (grain.userId === SYSTEM_GRAIN_OWNER) {
+        return Crypto.createHmac("sha256", grain.identityId).update(accountId).digest("hex");
       }
 
       // This user is new to this grain. Give them a freshly-generated identity ID.
