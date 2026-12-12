@@ -4310,7 +4310,18 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       const publicId = 'recoverymailbox';
       await mongo(directory,`db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$set:{publicId:${JSON.stringify(publicId)}}})`);
       const nodemailer = createRequire(new URL('../../../shell/package.json',import.meta.url))('nodemailer');
+      // Nodemailer ends its side of STARTTLS but the sockets can keep Node
+      // alive until the peer's idle timeout. Own them through test teardown.
+      const sockets = [];
       const incoming = nodemailer.createTransport({host:'127.0.0.1',port:Number(process.env.SMTP_LISTEN_PORT),
+        getSocket({host, port}, callback) {
+          const socket = tcpConnect(port, host, () => {
+            socket.off('error', callback);
+            callback(null, {connection: socket});
+          });
+          socket.once('error', callback);
+          sockets.push(socket);
+        },
         requireTLS:true,tls:{ca:keys.certChain,servername:'local.sandstorm.io'}});
       const message = {from:'sender@example.test',to:publicId+'@local.sandstorm.io',subject:'Incoming mail',
         text:'.First line',attachments:[{filename:'example.bin',content:Buffer.from('attachment contents')}]};
@@ -4330,7 +4341,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         })());
         await assert.rejects(incoming.sendMail({envelope:{from:message.from,to:message.to},raw:oversized}),
           e=>e.responseCode===552);
-      } finally {incoming.close();}
+      } finally {
+        incoming.close();
+        for (const socket of sockets) socket.destroy();
+      }
       // SMTP can acknowledge durable receipt before the app has accepted delivery.
       const delivered = join(directory, 'var/sandstorm/grains', grainId, 'sandbox/delivered-mail');
       await expect.poll(async () => {
