@@ -57,6 +57,7 @@
   let resumeKey = '';
   let resumeGeneration = 0;
   let recoveryMs = 0;
+  let retryDelay = 1000;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let retryUntil = 0;
   function clear(retain = false) {
@@ -88,7 +89,21 @@
     }
     clear(true);
     phase = 'loading';
-    retry = setTimeout(() => void start(), 1000);
+    // The browser may go offline during backoff. Wake immediately on
+    // connectivity changes and stop listening when this attempt is cleared.
+    const retryNow = () => {
+      clearTimeout(retry);
+      const remaining = retryUntil - Date.now();
+      if (remaining <= 0) return fail('Shared session expired. Reopen to check access again.');
+      if (!navigator.onLine) {
+        retry = setTimeout(retryNow, remaining);
+        return;
+      }
+      void start();
+    };
+    window.addEventListener('online', retryNow, {signal:lifetime.signal});
+    retry = setTimeout(retryNow, Math.min(retryDelay, retryUntil - Date.now()));
+    retryDelay = Math.min(120_000, retryDelay * 2);
   }
   async function start() {
     clear(!!grain); phase = 'loading'; error = '';
@@ -158,6 +173,7 @@
       const resumed = !!grain;
       resumeKey = result.resumeKey;
       recoveryMs = result.recoverySeconds * 1000;
+      retryDelay = 1000;
       retryUntil = 0;
       url.searchParams.set('path',path);
       grain = {ready:resumed,grainId:result.view.grainId,path,url:grain?.url ?? url.href,origin:result.view.origin,title:result.view.title || info.title,

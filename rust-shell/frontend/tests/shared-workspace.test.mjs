@@ -107,7 +107,12 @@ test('shared workspace restores on selection and follows explicit paths without 
   await expect(page).toHaveURL(origin+'/shared/first/app-path');
   await page.keyboard.type('typing');
   await expect(input).toHaveValue('typing');
+  await page.context().setOffline(true);
   await sharedSocket.close();
+  await expect(page.locator('.shared-view .grain-view')).toHaveAttribute('inert');
+  await page.waitForTimeout(1300); // Beyond the first retry deadline.
+  assert.deepEqual(resumed, []);
+  await page.context().setOffline(false);
   await expect.poll(() => resumed, {timeout:10000}).toEqual([
     ['first','fixture','shared-key',false,1], ['first','fixture','shared-key',false,2],
   ]);
