@@ -2,6 +2,7 @@
   import { Popover } from 'bits-ui';
   import type { ComponentProps, Snippet } from 'svelte';
   import ShellIcon from './ShellIcon.svelte';
+  import { onFrameFocus } from './frame-focus';
   import ToolbarTip from './ToolbarTip.svelte';
 
   let { label, dialogLabel = label, icon, children, switching, compact = false, open = $bindable() }: {
@@ -28,15 +29,11 @@
     if (target && target !== document.body && !panel?.contains(target)) event.preventDefault();
   }
 
-  // Clicks inside the grain iframe don't bubble to the shell.
-  function checkFrameFocus() {
-    if (open) requestAnimationFrame(() => {
-      if (document.activeElement instanceof HTMLIFrameElement) open = false;
-    });
-  }
+  $effect(() => {
+    if (open) return onFrameFocus(() => open = false);
+  });
 </script>
 
-<svelte:window onblur={checkFrameFocus} />
 <Popover.Root bind:open>
   <Popover.Trigger data-toolbar-panel-trigger="">
     {#snippet child({ props })}

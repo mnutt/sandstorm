@@ -526,8 +526,7 @@ async function runWorkflow(name) {
     const switcher = await context.newPage();
     await switcher.goto(proxy.origin);
     activeMainAccount = 'bob';
-    await switcher.getByRole('button',{name:'Account: Alice',exact:true}).click();
-    await switcher.getByRole('link',{name:'Switch account'}).click();
+    await switcher.goto(proxy.origin + '/login');
     await switcher.getByRole('link',{name:'Use main shell sign-in'}).click();
     await switcher.getByRole('button',{name:'Connect Bob'}).click();
     await expect(page.getByRole('heading',{name:'Bob notification'})).toBeVisible();
@@ -1488,12 +1487,26 @@ async function runWorkflow(name) {
     assert.equal(frameBox.height,page.viewportSize().height-frameBox.y);
     const accountTrigger = page.getByRole('button',{name:'Account: Alice',exact:true});
     await accountTrigger.click();
-    const accountBounds = await page.locator('.account-menu').boundingBox();
+    const menu = page.locator('.account-menu');
+    await expect(menu).not.toContainText('Connected as');
+    const accountBounds = await menu.boundingBox();
+    const signOut = menu.getByRole('button', {name:'Sign out', exact:true});
+    await signOut.hover();
+    const row = await signOut.boundingBox();
+    assert.equal(row.x, accountBounds.x + 1);
+    assert.equal(row.width, accountBounds.width - 2);
     const triggerBounds = await accountTrigger.boundingBox();
     assert.ok(accountBounds.y >= triggerBounds.y + triggerBounds.height);
     assert.ok(accountBounds.y < triggerBounds.y + triggerBounds.height + 12);
     assert.ok(accountBounds.y + accountBounds.height <= page.viewportSize().height);
-    await page.keyboard.press('Escape');
+    await page.getByRole('complementary').click({position: {x: 8, y: 400}});
+    await expect(menu).toBeHidden();
+    await accountTrigger.click();
+    await expect(menu).toBeVisible();
+    const grainInput = page.frameLocator('iframe:visible').getByLabel('App state');
+    await grainInput.click();
+    await expect(menu).toBeHidden();
+    await expect(grainInput).toBeFocused();
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-workspace.png'});
     await page.setViewportSize({width:390,height:844});
     await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
@@ -2071,9 +2084,12 @@ async function runWorkflow(name) {
     await other.getByRole('heading', { name: /Alice notification/ }).waitFor();
     activeMainAccount = 'bob';
     await page.getByRole('button', {name:'Account: Alice',exact:true}).click();
-    await page.getByRole('link', { name: 'Switch account' }).click();
+    await expect(page.getByRole('link', { name: 'Switch account' })).toHaveCount(0);
+    // Direct sign-in can still replace the session in other open tabs.
+    await page.goto(proxy.origin + '/login');
     await page.getByRole('link',{name:'Use main shell sign-in'}).click();
     await page.getByRole('button', { name: 'Connect Bob' }).click();
+    await page.getByRole('link', {name:'Notifications', exact:true}).click();
     await page.getByRole('heading', { name: /Bob notification/ }).waitFor();
     await other.getByRole('heading', { name: /Bob notification/ }).waitFor();
     assert.equal(await other.getByRole('heading', { name: /Alice notification/ }).count(), 0);
@@ -2086,14 +2102,15 @@ async function runWorkflow(name) {
     await other.frameLocator('iframe').locator('body').evaluate(() => parent.postMessage({ getGrainTitle: {}, rpcId: 'shared-title' }, '*'));
     await expect.poll(() => other.frameLocator('iframe').locator('body').evaluate(() => window.reply?.grainTitle)).toBe('Owner title');
     await page.getByRole('button', {name:'Account: Bob',exact:true}).click();
-    await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect.poll(() => liveGrains.size).toBe(0);
     await expect.poll(() => other.locator('iframe').count()).toBe(0);
     await other.getByRole('link', { name: 'Sign in with Sandstorm' }).waitFor();
     assert.equal(await other.locator('.grain-item').count(), 0);
-    await page.getByRole('link', { name: 'Sign in with Sandstorm' }).click();
+    await expect(page).toHaveURL(proxy.origin + '/login');
     await page.getByRole('link',{name:'Use main shell sign-in'}).click();
     await page.getByRole('button', { name: 'Connect Bob' }).click();
+    await page.getByRole('link', {name:'Notifications', exact:true}).click();
     await page.getByRole('heading', { name: /Bob notification/ }).waitFor();
     users.bob.hash = 'revoked-by-main-shell';
     await page.getByRole('link', { name: 'Sign in with Sandstorm' }).waitFor();
@@ -2112,7 +2129,7 @@ async function runWorkflow(name) {
       logoutMode=mode;
       if(mode==='redirect') await freshContext.route('https://idp.example/logout**',route=>route.fulfill({contentType:'text/html',body:'Identity provider signed out'}));
       await fresh.getByRole('button',{name:'Account: Alice',exact:true}).click();
-      await fresh.getByRole('button',{name:'Disconnect',exact:true}).click();
+      await fresh.getByRole('button',{name:'Sign out',exact:true}).click();
       if(mode==='redirect') {
         await fresh.waitForURL('https://idp.example/logout?SAMLRequest=fixture');
         assert.equal((await freshContext.cookies(proxy.origin)).some(cookie=>cookie.name==='__Host-sandstorm-rust-session'),false);
@@ -2120,7 +2137,7 @@ async function runWorkflow(name) {
       } else {
         await expect(fresh.getByRole('alert')).toContainText('Signed out of Sandstorm, but identity-provider logout could not start.');
         assert.equal((await freshContext.request.get(proxy.origin+'/auth/session',{ignoreHTTPSErrors:true})).status(),401);
-        await fresh.goto(proxy.origin+'/login');
+        await expect(fresh).toHaveURL(proxy.origin + '/login');
         await fresh.getByRole('button',{name:'Alice (admin)',exact:true}).click();
         await fresh.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
       }

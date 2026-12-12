@@ -97,6 +97,9 @@
     if (route.page==='shared' && route.webkey===webkey) navigate('/grains');
   }
   let sidebarCollapsed = $state(readSidebarCollapsed());
+  async function signOut() {
+    if (await service.logout()) navigation.navigate('/login');
+  }
   function toggleSidebar() {
     sidebarCollapsed = !sidebarCollapsed;
     saveSidebarCollapsed(sidebarCollapsed);
@@ -206,7 +209,7 @@
       {/snippet}
     </ToolbarTip>
     {/if}
-    <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} disconnect={() => service.logout()} />
+    <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} {signOut} />
   </div>
 </header>
 <main inert={!!held} class="shell-layout" class:login-page={hideNavigation} class:collapsed={sidebarCollapsed}>

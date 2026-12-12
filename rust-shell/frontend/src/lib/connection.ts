@@ -147,13 +147,17 @@ export class ShellConnection {
       const response = await fetch('/auth/logout', {
         method: 'POST', signal: AbortSignal.any([this.signal, AbortSignal.timeout(10000)]),
       });
-      if (!response.ok) throw new Error('Unable to disconnect. Please try again.');
+      if (!response.ok) throw new Error('Unable to sign out. Please try again.');
       const result = await response.json();
       if (generation !== this.generation) return;
       this.clear();
       this.events.session({ fixture: false, account: null });
       this.events.status('signed-out', typeof result.warning === 'string' ? result.warning : '');
-      if (result.redirectUrl) location.assign(result.redirectUrl);
+      if (result.redirectUrl) {
+        location.assign(result.redirectUrl);
+        return;
+      }
+      return true;
     } catch (error) {
       if (generation === this.generation) this.reconnect();
       throw error;

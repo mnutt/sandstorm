@@ -129,7 +129,7 @@ export class ShellService {
   acknowledgeCreation() { this.apps.acknowledge(); }
   clearErrors() { this.update({ notificationError: '', grainError: '' }); }
   async logout() {
-    try { await this.connection.logout(); }
+    try { return await this.connection.logout(); }
     catch (error) { this.update({ connectionError: errorMessage(error) }); }
   }
   private async withNotice(shell: Shell$Client, key: string, operation: (notice: NotificationHandle$Client) => PromiseLike<unknown>) {

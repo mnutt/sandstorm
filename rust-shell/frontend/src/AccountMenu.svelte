@@ -2,19 +2,24 @@
   import { presentation } from './lib/shell-configuration';
   import Avatar from './components/ui/Avatar.svelte';
   import { Popover } from 'bits-ui';
-  import Button from './components/ui/Button.svelte';
+  import { onFrameFocus } from './components/ui/frame-focus';
+  import ShellIcon from './components/ui/ShellIcon.svelte';
   import { isPlainNavigation } from './lib/navigation';
   import { rememberRoute } from './lib/router';
   import type { ShellState } from './lib/shell';
-  let { model, navigate, disconnect }: {
+  let { model, navigate, signOut }: {
     model: ShellState;
     navigate: (event: MouseEvent, path: string) => void;
-    disconnect: () => void;
+    signOut: () => void;
   } = $props();
   let open = $state(false);
   let navigating = false;
   const checking = $derived(!model.account && model.status !== 'ready' && model.status !== 'signed-out');
   const label = $derived(checking ? 'Connecting…' : model.account || (model.fixture ? 'Fixture mode' : 'Account'));
+
+  $effect(() => {
+    if (open) return onFrameFocus(() => open = false);
+  });
 </script>
 
 <Popover.Root bind:open>
@@ -24,23 +29,32 @@
     {/snippet}
   </Popover.Trigger>
   <Popover.Portal>
-    <Popover.Content align="end" sideOffset={6} onCloseAutoFocus={event => {
-      if (navigating) { event.preventDefault(); navigating = false; }
+    <Popover.Content align="end" sideOffset={6} trapFocus={false} onCloseAutoFocus={event => {
+      if (navigating || document.activeElement instanceof HTMLIFrameElement) event.preventDefault();
+      navigating = false;
     }}>
       {#snippet child({ props, wrapperProps })}
       <div {...wrapperProps}>
         <div {...props} class="account-menu" aria-label="Account controls">
-          <div class="identity"><Avatar name={model.account || ''} src={model.accountPictureUrl} size={28} /><strong>{model.account ? `Connected as ${model.account}` : label}</strong></div>
-          <a href="/account" onclick={event => { navigating = isPlainNavigation(event); navigate(event, '/account'); open = false; }}>Account</a>
-          {#if $presentation.status==='ready' && !$presentation.whitelabelHideSendFeedback}<a href="https://github.com/sandstorm-io/sandstorm/issues" target="_blank" rel="noreferrer">Send feedback</a>{/if}
+          <a href="/account" onclick={event => { navigating = isPlainNavigation(event); navigate(event, '/account'); open = false; }}>
+            <ShellIcon name="account" toolbar />Account
+          </a>
           {#if model.isAdmin && model.status === 'ready'}
-            <a href="/admin" onclick={event => { navigating = isPlainNavigation(event); navigate(event, '/admin'); open = false; }}>Administration</a>
+            <a href="/admin" onclick={event => { navigating = isPlainNavigation(event); navigate(event, '/admin'); open = false; }}>
+              <ShellIcon name="shield" toolbar />Administration
+            </a>
+          {/if}
+          {#if $presentation.status === 'ready' && !$presentation.whitelabelHideSendFeedback}
+            <a href="https://github.com/sandstorm-io/sandstorm/issues" target="_blank" rel="noreferrer">
+              <ShellIcon name="external" toolbar />Send feedback
+            </a>
           {/if}
           {#if model.account}
-            <a href="/login" onclick={rememberRoute}>Switch account</a>
-            <Button variant="secondary" onclick={() => { open = false; disconnect(); }}>Disconnect</Button>
+            <button type="button" onclick={() => { open = false; signOut(); }}>
+              <ShellIcon name="logout" toolbar />Sign out
+            </button>
           {:else if !model.fixture}
-            <a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a>
+            <a href="/login" onclick={rememberRoute}><ShellIcon name="account" toolbar />Sign in with Sandstorm</a>
           {:else}
             <p>Test data, private to this connection.</p>
           {/if}
@@ -52,7 +66,6 @@
 </Popover.Root>
 
 <style>
-  .identity { display:flex; align-items:center; gap:.5rem; }
   .trigger {
     display: flex;
     align-items: center;
@@ -78,7 +91,7 @@
     background: #ffffff18;
   }
 
-  .trigger:focus-visible, a:focus-visible {
+  button:focus-visible, a:focus-visible {
     outline: 3px solid var(--ss-focus);
     outline-offset: -3px;
   }
@@ -88,43 +101,47 @@
   }
 
   .account-menu {
-    display: grid;
-    gap: var(--ss-space-2);
-    width: min(17rem, calc(100vw - 1rem));
+    width: min(14rem, calc(100vw - 1rem));
     max-height: var(--bits-popover-content-available-height);
     overflow: auto;
-    padding: var(--ss-space-3);
     border: 1px solid var(--ss-border);
-    border-radius: var(--ss-radius-control);
+    border-radius: .5rem;
     background: var(--ss-surface);
     color: var(--ss-text);
-    box-shadow: var(--ss-shadow-dialog);
+    font-size: var(--ss-text-small);
+    box-shadow: 0 2px 5px #2923300d, 0 10px 28px #29233024;
     z-index: var(--ss-layer-dialog);
   }
 
-  strong {
-    font-size: var(--ss-text-small);
-    overflow-wrap: anywhere;
-  }
-
-  a {
+  .account-menu :is(a, button) {
     display: flex;
     align-items: center;
-    min-height: var(--ss-control-height);
-    color: var(--ss-brand);
+    gap: var(--ss-space-3);
+    width: 100%;
+    min-height: 2.375rem;
+    padding: var(--ss-space-1) var(--ss-space-4);
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
     text-decoration: none;
-    padding: 0 var(--ss-space-2);
-    border-radius: var(--ss-radius-control);
+    cursor: pointer;
   }
 
-  a:hover {
+  .account-menu :is(a, button):is(:hover, :focus-visible) {
     background: var(--ss-brand-subtle);
+    color: var(--ss-brand-hover);
   }
+
+  .account-menu :global(svg) { opacity: .8; }
 
   p {
-    margin: 0;
+    margin: var(--ss-space-2) var(--ss-space-4);
     color: var(--ss-muted);
-    font-size: var(--ss-text-small);
+  }
+
+  @media (pointer: coarse) {
+    .account-menu :is(a, button) { min-height: var(--ss-control-height); }
   }
 
   @media (max-width: 600px) {
