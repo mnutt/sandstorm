@@ -2,6 +2,41 @@ use super::*;
 
 #[tokio::test]
 #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn grain_sizes_are_optional_and_owner_only() {
+    let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
+    repo.db
+        .collection::<Document>("grains")
+        .insert_many([
+            doc! {"_id":"empty","userId":"owner","size":0},
+            doc! {"_id":"large","userId":"owner","size":5_000_000_000_i64},
+            doc! {"_id":"legacy","userId":"owner","size":1234.0},
+            doc! {"_id":"unknown","userId":"owner"},
+        ])
+        .await
+        .unwrap();
+    repo.db
+        .collection::<Document>("apiTokens")
+        .insert_one(doc! {"_id":"share","grainId":"large","owner":{"user":{
+            "accountId":"guest","title":"Shared","denormalizedGrainMetadata":{}
+        }}})
+        .await
+        .unwrap();
+    let (rows, _) = repo
+        .grains("owner", 0, Some(&GrainQuery::default()))
+        .await
+        .unwrap();
+    let size = |key: &str| rows.iter().find(|row| row.key == key).unwrap().size;
+    assert_eq!(size("empty"), Some(0));
+    assert_eq!(size("large"), Some(5_000_000_000));
+    assert_eq!(size("legacy"), Some(1234));
+    assert_eq!(size("unknown"), None);
+    let (shared, _) = repo.grains("guest", 0, None).await.unwrap();
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0].size, None);
+}
+
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
 async fn owned_grain_list_payload_is_independent_of_package_description() {
     let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
     let packages = repo.db.collection::<Document>("packages");

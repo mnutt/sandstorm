@@ -41,7 +41,7 @@ impl Repository {
         ];
         let mut pipeline = vec![
             doc! {"$match":{"userId":account,"trashed":{"$exists":trash},"suspended":{"$exists":false}}},
-            doc! {"$project":{"title":1,"packageId":1,"appId":1,"seen":"$ownerSeenAllActivity","lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
+            doc! {"$project":{"title":1,"packageId":1,"appId":1,"size":1,"seen":"$ownerSeenAllActivity","lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
             doc! {"$lookup":{"from":"devpackages","localField":"appId","foreignField":"appId",
             "pipeline":[{"$sort":{"_id":1}},{"$limit":1},{"$project":grain_package_projection()}],"as":"dev"}},
             doc! {"$lookup":{"from":"packages","localField":"packageId","foreignField":"_id",
@@ -129,6 +129,8 @@ impl Repository {
                     title,
                     owner_title: clipped(&owner_title, 160, "Untitled grain"),
                     owned,
+                    size: super::app_updates::number(row.get("size"))
+                        .and_then(|n| u64::try_from(n).ok()),
                     unread: !truth(at(row, "seen")),
                     app_id: string(row, "appId"),
                     app_title: clipped(&string(row, "appTitle"), 160, ""),

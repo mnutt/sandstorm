@@ -24,6 +24,7 @@ export interface Grain {
   iconSrc: string;
   href: string;
   owned: boolean;
+  sizeBytes?: bigint;
   lastUsed: string;
   appTitle: string;
 }

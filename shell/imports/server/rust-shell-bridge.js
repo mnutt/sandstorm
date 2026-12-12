@@ -196,7 +196,7 @@ export const rustShellBridge = createRustShellBridge({
       const callbacks = { added: changed, changed, removed: changed };
       handles.push(await globalDb.collections.notifications.find({ userId: accountId })
           .observeChangesAsync(callbacks));
-      handles.push(await globalDb.collections.grains.find({ userId: accountId }, { fields: { title: 1, appId: 1, packageId: 1, lastUsed: 1, created: 1, trashed: 1, suspended: 1 } })
+      handles.push(await globalDb.collections.grains.find({ userId: accountId }, { fields: { title: 1, appId: 1, packageId: 1, size: 1, lastUsed: 1, created: 1, trashed: 1, suspended: 1 } })
           .observeChangesAsync(callbacks));
       handles.push(await globalDb.collections.apiTokens.find({ "owner.user.accountId": accountId },
           { fields: { grainId: 1, "owner.user": 1, created: 1, lastUsed: 1, revoked: 1, trashed: 1, suspended: 1 } })

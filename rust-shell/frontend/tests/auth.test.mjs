@@ -118,6 +118,7 @@ async function runWorkflow(name) {
   const accountCalls = [];
   const oauthReady = {github:false,google:false,oidc:false,saml:false};
   const oauthUrl = provider => provider === 'saml' ? 'https://identity.example.test/saml?SAMLRequest=fixture' : provider === 'oidc' ? 'https://identity.example.test/authorize?state=fixture' : provider === 'google' ? 'https://accounts.google.com/o/oauth2/auth?state=fixture' : 'https://github.com/login/oauth/authorize?state=fixture';
+  let grainSize = 5_000_000_000;
   let paginatedTotal = 101;
   let heldRead;
   let paginated = false, laterTitle = 'Older notification';
@@ -327,9 +328,9 @@ async function runWorkflow(name) {
       if (paginated) return {entries:(pages.notifications || 0)*100 >= paginatedTotal ? [] : [{key:'paged-'+(pages.notifications || 0),title:pages.notifications ? laterTitle : 'First page',body:'',href:'',unread:false,ongoing:false,timestamp:''}],total:paginatedTotal,notificationPage:pages.notifications || 0,grainPage:pages.grains || 0,hasUnread:true};
       const entries = [...rows.values()].filter((row) => row.user === id).map(({ user, ...entry }) => entry);
       const snapshot = { hasUnread:entries.some(entry=>entry.unread), accountPictureUrl:profiles[id].pictureUrl || '', profileVersion:profileVersion(id), entries, total: entries.length, grains: [{ key: `${id}-grain`, title: grainTitles[id] || `${users[id].name} grain`, ownerTitle: grainTitles[id] || (id === 'alice' ? 'Alice grain' : 'Owner title'),
-        href: `${mainOrigin}/grain/${id}-grain`, appTitle: 'Text Editor', appId: 'test-app', owned: id === 'alice', lastUsed: new Date(0).toISOString() },
+        href: `${mainOrigin}/grain/${id}-grain`, appTitle: 'Text Editor', appId: 'test-app', owned: id === 'alice', size: grainSize, lastUsed: new Date(0).toISOString() },
         ...(id === 'alice' ? [{ key: 'alice-extra', title: 'Zebra shared', href: `${mainOrigin}/grain/alice-extra`,
-          owned: false, appTitle: 'Spreadsheet', lastUsed: new Date(1000).toISOString() }] : [])], grainsLimited: false };
+          owned: false, size: 123, appTitle: 'Spreadsheet', lastUsed: new Date(1000).toISOString() }] : [])], grainsLimited: false };
       snapshot.grains=snapshot.grains.filter(grain=>(grainStates.get(grain.key)||'active')===(query?.trash?'trashed':'active'));
       if (query) {
         snapshot.grains = snapshot.grains.filter(grain =>
@@ -1003,9 +1004,36 @@ async function runWorkflow(name) {
     const restoreBackup = management.getByRole('button',{name:'Restore backup',exact:true});
     const trashLink = management.getByRole('link',{name:'Trash',exact:true});
     await expect(restoreBackup).toBeVisible();
+    await expect(management.getByRole('columnheader',{name:'Size'})).toBeVisible();
+    const size = management.locator('.grain-item').filter({hasText:'Alice grain'}).locator('.size');
+    await expect(size).toHaveText('5 GB');
+    await expect(management.locator('.grain-item').filter({hasText:'Zebra shared'}).locator('.size')).toHaveText('—');
+    const appHeader = management.getByRole('columnheader',{name:'App',exact:true});
     const viewport = management.viewportSize();
     for (const width of [viewport.width, 375]) {
       await management.setViewportSize({...viewport,width});
+      const heading = management.locator('th.last-used');
+      await expect(heading).toHaveText('Last used');
+      if (width === viewport.width) {
+        await expect(appHeader).toBeVisible();
+        const title = management.locator('.grain-item .grain-name > span').first();
+        const fits = await title.evaluate(span => {
+          const original = span.firstChild.data;
+          try {
+            span.firstChild.data = 'Quarterly planning and budget review — notes and follow-up tasks';
+            return span.scrollWidth <= span.clientWidth;
+          } finally { span.firstChild.data = original; }
+        });
+        assert.ok(fits, 'a long grain name fits when metadata is short');
+      } else {
+        await expect(heading).toHaveCSS('position','static');
+        await expect(management.locator('th.size')).toHaveCSS('position','absolute');
+        await expect(appHeader).toHaveCount(0);
+        await expect(management.locator('td.app-name').first()).toBeHidden();
+      }
+      await expect(size).toBeVisible();
+      const bounds = await size.boundingBox();
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width);
       const [left,restore,trash,row] = await Promise.all(
         [move,restoreBackup,trashLink,management.locator('.bulk-actions')].map(item => item.boundingBox()));
       assert.ok(Math.abs(restore.y + restore.height/2 - trash.y - trash.height/2) < 1);
@@ -1018,6 +1046,11 @@ async function runWorkflow(name) {
       }
     }
     await management.setViewportSize(viewport);
+    await expect(appHeader).toBeVisible();
+    grainSize = 0; changed();
+    await expect(size).toHaveText('0 B');
+    grainSize = undefined; changed();
+    await expect(size).toHaveText('—');
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
     const debugLog = management.getByRole('link',{name:'Open debug log'});

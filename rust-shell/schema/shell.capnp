@@ -30,6 +30,8 @@ struct Grain {
   iconSrc @7 :Text;
   appId @8 :Text;
   unread @9 :Bool;
+  sizeBytes @10 :UInt64;
+  hasSize @11 :Bool;  # Only owned grains with a storage measurement.
 }
 
 # Every list update is atomic: reset on the first delivery, then consecutive

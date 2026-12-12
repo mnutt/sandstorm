@@ -109,6 +109,8 @@ pub struct Entry {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Grain {
     #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
     pub unread: bool,
     #[serde(default, rename = "appId")]
     pub app_id: String,

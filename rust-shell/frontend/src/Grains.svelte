@@ -96,6 +96,17 @@
     navigate(grainRoute(id));
   }
   const allSelected=$derived(visibleGrains.length>0 && visibleGrains.every(grain=>selected.includes(grain.key)));
+  const sizeFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
+  const units = ['B', 'kB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+  function formatSize(bytes: bigint) {
+    let value = Number(bytes);
+    let unit = 0;
+    while (value >= 999.5 && unit < units.length - 1) {
+      value /= 1000;
+      unit++;
+    }
+    return sizeFormat.format(value) + ' ' + units[unit];
+  }
   const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 </script>
   <Panel aria-label={trash ? "Trash" : "Grains"} padded={model.status !== 'ready' || model.fixture}>
@@ -150,17 +161,23 @@
       {#if visibleGrains.length}
       <div class="table-scroll">
         <table aria-label="Grains">
-          <colgroup><col class="select-column" /><col class="name-column" /><col class="app-column" /><col class="access-column" /><col class="date-column" /></colgroup>
-          <thead><tr><th scope="col"><input type="checkbox" aria-label="Select all shown grains" checked={allSelected} disabled={working} onchange={event=>{selected=event.currentTarget.checked?visibleGrains.map(grain=>grain.key):[];}} /></th><th scope="col">Name</th><th scope="col">App</th><th scope="col">Access</th><th scope="col" class="last-used">Last used</th></tr></thead>
+          <thead><tr><th scope="col"><input type="checkbox" aria-label="Select all shown grains" checked={allSelected} disabled={working} onchange={event=>{selected=event.currentTarget.checked?visibleGrains.map(grain=>grain.key):[];}} /></th><th scope="col">Name</th><th scope="col" class="app-name">App</th><th scope="col" class="access-cell">Access</th><th scope="col" class="size">Size</th><th scope="col" class="last-used">Last used</th></tr></thead>
           <tbody>
             {#each visibleGrains as grain (grain.key)}
               <tr class="grain-item">
                 <td><input type="checkbox" aria-label={`Select ${grain.title}`} checked={selected.includes(grain.key)} disabled={working} onchange={event=>toggle(grain.key,event.currentTarget.checked)} /></td>
-                <td>{#if trash}<span class="grain-name"><GrainIcon src={grain.iconSrc} /><span>{grain.title}</span></span>{:else}<a class="grain-name" href={grainRoute(grain.key)} onclick={event => openGrain(event, grain.key)} title={grain.title}>
+                <td class="name-cell">{#if trash}<span class="grain-name"><GrainIcon src={grain.iconSrc} /><span>{grain.title}</span></span>{:else}<a class="grain-name" href={grainRoute(grain.key)} onclick={event => openGrain(event, grain.key)} title={grain.title}>
                   <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>{#if grain.unread}<small aria-label="Unread activity" title="Unread activity">●</small>{/if}
                 </a>{/if}</td>
                 <td class="app-name"><span title={grain.appTitle}>{grain.appTitle || 'Unknown app'}</span></td>
-                <td><span class="access" class:shared={!grain.owned}>{grain.owned ? 'Owned by you' : 'Shared with you'}</span></td>
+                <td class="access-cell"><span class="access" class:shared={!grain.owned}>{grain.owned ? 'Owned by you' : 'Shared with you'}</span></td>
+                <td class="size">
+                  {#if grain.sizeBytes !== undefined}
+                    <span title={grain.sizeBytes.toLocaleString() + ' bytes'}>{formatSize(grain.sizeBytes)}</span>
+                  {:else}
+                    <span aria-label="Size unavailable">—</span>
+                  {/if}
+                </td>
                 <td class="last-used">{#if grain.lastUsed}<time datetime={grain.lastUsed} title={new Date(grain.lastUsed).toLocaleString()}>{dateFormat.format(new Date(grain.lastUsed))}</time>{:else}<span aria-label="Never used">—</span>{/if}</td>
               </tr>
             {/each}
@@ -183,7 +200,6 @@
   .bulk-actions, .list-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--ss-space-2); }
   .list-actions { margin-inline-start:auto; justify-content:flex-end; }
   .bulk-actions { margin:var(--ss-space-3); font-size:var(--ss-text-small); }
-  .select-column { width:2.75rem; }
   input[type=checkbox] { accent-color:var(--ss-brand); }
   .trash-help { color:var(--ss-muted); font-size:var(--ss-text-small); }
   .grain-skeleton { margin-bottom: var(--ss-space-4); }
@@ -202,12 +218,13 @@
   p { margin-inline: var(--ss-space-3); }
   .empty { color: var(--ss-muted); padding: var(--ss-space-5) 0; }
   /* Keep the heading in the page scroll context, below the shell topbar. */
-  .table-scroll { overflow: visible; }
-  table { width: 100%; min-width: 0; border-collapse: collapse; table-layout: fixed; font-size: var(--ss-text-small); }
-  .name-column { width: calc(44% - 2.75rem); }
-  .app-column { width: 22%; }
-  .access-column { width: 18%; }
-  .date-column { width: 16%; }
+  .table-scroll { container-type: inline-size; }
+  table { width: 100%; border-collapse: collapse; font-size: var(--ss-text-small); }
+  @container (width > 34rem) {
+    /* Let the other columns take their intrinsic widths before truncating the grain title. */
+    .name-cell { width: 100%; max-width: 0; }
+    .app-name span { max-width: 14rem; }
+  }
   th { position: sticky; top: var(--ss-header-height); z-index: 1; box-shadow: inset 0 1px var(--ss-border), inset 0 -1px var(--ss-border); padding: .5rem .75rem; text-align: left; color: var(--ss-muted); background: var(--ss-canvas); border-block: 1px solid var(--ss-border); font-size: .6875rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
   td { padding: .7rem .75rem; border-bottom: 1px solid color-mix(in srgb, var(--ss-border) 45%, var(--ss-surface)); vertical-align: middle; }
   tbody tr:last-child td { border-bottom: 0; }
@@ -219,14 +236,27 @@
   .app-name { color: var(--ss-muted); }
   .access { display: inline-block; font-size: .75rem; color: var(--ss-muted); white-space: nowrap; }
   .access.shared { color: var(--ss-brand); }
-  .last-used { text-align: right; white-space: nowrap; }
-  td.last-used { color: var(--ss-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+  .size, .last-used { text-align: right; white-space: nowrap; }
+  td.size, td.last-used { color: var(--ss-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
   @media (max-width: 700px) {
     .search { flex-basis: 100%; }
+  }
+  @container (max-width: 48rem) {
+    .app-name { display: none; }
+  }
+  @container (max-width: 34rem) {
+    /* Keep the checkbox, name and size on the first line of compact rows. */
+    table, thead, tbody { display: block; }
+    tr { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr) auto; align-items: center; }
+    thead { position: sticky; top: var(--ss-header-height); z-index: 1; }
+    th { position: static; }
     th, td { padding-inline: .5rem; }
-    .access, .last-used { white-space: normal; overflow-wrap: anywhere; }
-    .name-column { width: calc(38% - 2.75rem); }
-    .access-column { width: 22%; }
-    .date-column { width: 18%; }
+    th.access-cell, th.size { position: absolute; clip-path: inset(50%); }
+    td { border: 0; padding-block: .125rem; min-width: 0; }
+    tbody tr { padding-block: .5rem; border-bottom: 1px solid var(--ss-border); }
+    th.last-used, td.size { grid-column: 3; grid-row: 1; }
+    td.access-cell { grid-column: 2; grid-row: 2; }
+    .access { white-space: normal; }
+    td.last-used { grid-column: 3; grid-row: 2; }
   }
 </style>

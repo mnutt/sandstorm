@@ -22,6 +22,8 @@ export async function rustGrainTitles(db, accountId, grainId) {
 }
 
 const LIMIT = 50;
+const grainSize = (row, owned) =>
+  owned && Number.isSafeInteger(row.size) && row.size >= 0 ? row.size : undefined;
 const text = (value) => Buffer.from(String(value || "Untitled grain")).subarray(0, 160).toString();
 const date = (value) => value instanceof Date && Number.isFinite(+value) ? value.toISOString() : "";
 
@@ -32,7 +34,7 @@ export async function grainMenu(db, accountId, mainUrl, page = 0, query) {
   const owned = await db.collections.grains.find({ userId: accountId,
     trashed: { $exists: false }, suspended: { $exists: false } }, {
     sort: { lastUsed: -1, _id: 1 }, skip: page * LIMIT, limit: LIMIT + 1,
-    fields: { title: 1, appId: 1, packageId: 1, lastUsed: 1, created: 1 },
+    fields: { title: 1, appId: 1, packageId: 1, size: 1, lastUsed: 1, created: 1 },
   }).fetchAsync();
   const shared = await db.collections.apiTokens.rawCollection().aggregate([
     { $match: { "owner.user.accountId": accountId, grainId: { $type: "string" },
@@ -73,7 +75,7 @@ export async function grainMenu(db, accountId, mainUrl, page = 0, query) {
     ownerTitle: text(isOwned ? row.title : row.owner.upstreamTitle || row.owner.title),
     appTitle: Buffer.from(String(appName(row, isOwned))).subarray(0, 160).toString(),
     iconSrc: icon(row, isOwned),
-    owned: isOwned, lastUsed: date(row.lastUsed || row.created),
+    owned: isOwned, size: grainSize(row, isOwned), lastUsed: date(row.lastUsed || row.created),
     href: new URL("/grain/" + encodeURIComponent(row._id), mainUrl).href,
   });
   return {
@@ -100,7 +102,7 @@ async function queryGrains(db,accountId,mainUrl,page,query) {
   ];
   const pipeline=[
     {$match:{userId:accountId,trashed:{$exists:!!query.trash},suspended:{$exists:false}}},
-    {$project:{title:1,packageId:1,appId:1,lastUsed:{$ifNull:['$lastUsed','$created']},owned:{$literal:true}}},
+    {$project:{title:1,packageId:1,appId:1,size:1,lastUsed:{$ifNull:['$lastUsed','$created']},owned:{$literal:true}}},
     {$lookup:{from:'packages',localField:'packageId',foreignField:'_id',as:'package'}},
     {$set:{appTitle:{$arrayElemAt:['$package.manifest.appTitle.defaultText',0]}}},
     {$unionWith:{coll:'apiTokens',pipeline:shared}},
@@ -118,7 +120,7 @@ async function queryGrains(db,accountId,mainUrl,page,query) {
   return {grainsLimited:rows.length>100,grains:rows.slice(0,100).map(row=>{
     const pkg=row.package?.[0];const metadata=row.owner?.denormalizedGrainMetadata;
     return {key:row._id,title:text(row.title),ownerTitle:text(row.owned?row.title:row.owner.upstreamTitle||row.owner.title),
-      appId:row.appId||'',appTitle:Buffer.from(String(row.appTitle || '')).subarray(0, 160).toString(),owned:row.owned,lastUsed:date(row.lastUsed),
+      size:grainSize(row,row.owned),appId:row.appId||'',appTitle:Buffer.from(String(row.appTitle || '')).subarray(0, 160).toString(),owned:row.owned,lastUsed:date(row.lastUsed),
       iconSrc:pkg?iconSrcForPackage(pkg,'grain',staticPrefix):metadata?iconSrcForDenormalizedGrainMetadata(metadata,'grain',staticPrefix):'',
       href:new URL('/grain/'+encodeURIComponent(row._id),mainUrl).href};
   })};
