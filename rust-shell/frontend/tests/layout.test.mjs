@@ -19,16 +19,29 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     await ready();
     const sidebar = page.getByRole('complementary', {name:'Shell navigation'});
     async function checkIconAlignment() {
-      const logo = await page.locator('.brand img').boundingBox();
+      const desktop = page.viewportSize().width > 600;
+      const logo = page.locator('.brand-logo');
+      await expect(logo).toHaveCSS('margin-right', desktop ? '-6px' : '0px');
+      await expect(logo).toHaveCSS('margin-top', desktop ? '-4px' : '0px');
+      const box = await logo.boundingBox();
+      assert.equal(box.x, desktop ? 12 : 8);
       for (const name of ['Apps','Grains']) {
         const icon = await sidebar.getByRole('link',{name,exact:true}).locator('svg').boundingBox();
-        assert.equal(icon.x + icon.width / 2, logo.x + logo.width / 2, name);
+        assert.equal(icon.x + icon.width / 2, 22, name);
       }
     }
     await checkIconAlignment();
     const layout = page.locator('.shell-layout');
+    const wordmark = page.locator('.wordmark');
+    const home = page.getByRole('link',{name:'Sandstorm',exact:true});
+    await expect(wordmark).toBeVisible();
     async function checkTransition(button, property) {
       await page.evaluate(property => {
+        window.wordmarkTransition = new Promise(resolve => {
+          document.querySelector('.wordmark').addEventListener('transitionend', event => {
+            if (event.propertyName === 'transform') resolve(event.elapsedTime);
+          });
+        });
         window.sidebarTransition = new Promise(resolve => {
           function ended(event) {
             if (event.propertyName !== property) return;
@@ -39,11 +52,14 @@ test('sidebar preference survives reloads; navigation stays pinned while content
         });
       }, property);
       await page.getByRole('button', {name:button, exact:true}).click();
-      const seconds = await page.evaluate(() => window.sidebarTransition);
+      const [seconds, slide] = await page.evaluate(() => Promise.all([window.sidebarTransition, window.wordmarkTransition]));
+      assert.equal(slide, seconds);
       assert.ok(seconds > 0 && seconds <= 0.1);
     }
     const expandedWidth = (await sidebar.boundingBox()).width;
     await checkTransition('Collapse sidebar', 'grid-template-columns');
+    await expect(wordmark).toBeHidden();
+    await expect(home).toHaveAttribute('href','/grains');
     await expect(page.getByRole('button', {name:'Expand sidebar',exact:true})).toHaveAttribute('aria-expanded','false');
     await expect(sidebar).toHaveCSS('width','44px');
     await checkIconAlignment();
@@ -97,11 +113,14 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     await expect(sidebar).toHaveCSS('width','44px');
     await checkIconAlignment();
     await checkTransition('Expand sidebar', 'width');
+    await expect(wordmark).toBeVisible();
     await expect(sidebar).toHaveCSS('width','208px');
     await page.emulateMedia({reducedMotion:'reduce'});
     await expect(sidebar).toHaveCSS('transition-duration','0s');
+    await expect(wordmark).toHaveCSS('transition-duration','0s');
     await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
     assert.equal((await sidebar.boundingBox()).width,44);
+    await expect(wordmark).toBeHidden();
     await page.setViewportSize({width:1280,height:720});
     await expect(layout).toHaveCSS('transition-duration','0s');
     await page.getByRole('button',{name:'Expand sidebar',exact:true}).click();

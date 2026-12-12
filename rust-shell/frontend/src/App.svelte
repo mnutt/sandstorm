@@ -157,8 +157,11 @@
       {#if live.updateAvailable}<Button variant="secondary" onclick={() => location.reload()}>Reload page</Button>{/if}</div>
   {/if}
 <header inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
-  <div class="brand-group">
-    <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>{homeLabel}</span></a>
+  <div class="brand-group" class:compact={sidebarCollapsed && !hideNavigation}>
+    <a class="brand" href="/grains" aria-label={homeLabel} onclick={event => navigation.link(event, '/grains')}>
+      <img class="brand-logo" src="/sandstorm-logo.svg" width="28" height="30" alt="" />
+      <span class="wordmark-clip"><span class="wordmark">{homeLabel}</span></span>
+    </a>
   </div>
   <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || (route.page === 'grains' && !hideNavigation) || route.page === 'trash' || route.page === 'install' || route.page === 'admin'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
   <MaintenanceBanner appName={bannerApp} />
@@ -371,18 +374,34 @@
     color: var(--ss-chrome-text);
   }
 
+  .shell {
+    /* Match the expanded links' 20px icons and inline padding. */
+    --collapsed-width: calc(20px + 2 * var(--ss-space-3));
+    --sidebar-transition: 90ms ease-out;
+  }
   .brand-group {
+    flex: 0 0 11.25rem;
+    max-width: 11.25rem;
     display: flex;
     align-items: center;
     gap: var(--ss-space-2);
     min-width: 0;
   }
 
-  .brand span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-  .brand img {flex-shrink:0; filter: brightness(0) invert(1); }
+  .brand-group.compact { max-width: calc(var(--collapsed-width) - var(--ss-space-3)); }
+  .wordmark-clip { overflow: clip; min-width: 0; }
+  .wordmark {
+    display: block;
+    width: max-content;
+    max-width: calc(11.25rem - 28px - var(--ss-space-2));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .compact .wordmark { transform: translateX(-100%); visibility: hidden; }
+  .brand-logo { flex-shrink: 0; filter: brightness(0) invert(1); }
   @media (width > 600px) {
-    /* Center the 28px logo over the 20px navigation icons without moving the wordmark. */
-    .brand img { margin-inline: -4px 4px; }
+    .brand-logo { margin-right: -6px; margin-top: -4px; }
   }
 
   .brand {
@@ -433,8 +452,6 @@
   }
 
   .shell-layout {
-    /* Match the expanded links' 20px icons and inline padding. */
-    --collapsed-width: calc(20px + 2 * var(--ss-space-3));
     display: grid;
     grid-template-columns: 12rem minmax(0, 1fr);
     min-height: calc(100dvh - var(--ss-header-height));
@@ -577,7 +594,6 @@
   }
 
   .grain-toolbar { flex: 1; min-width: 0; padding: 0 var(--ss-space-3); }
-  .brand-group { flex: 0 0 11.25rem; }
   .workspace { padding: 0; height: calc(100dvh - var(--ss-header-height)); display: flex; flex-direction: column; }
   .workspace > :global(.grain-view:not([hidden])), .workspace > :global(.shared-view:not([hidden])) { flex: 1; min-height: 0; }
   .open-grains { list-style: none; padding: 0; margin: 0; }
@@ -623,11 +639,13 @@
     .has-grain .grain-toolbar { order: 3; flex-basis: 100%; padding: var(--ss-space-2) 0; }
   }
   @media (prefers-reduced-motion: no-preference) {
+    .brand-group { transition: max-width var(--sidebar-transition); }
+    .wordmark { transition: transform var(--sidebar-transition), visibility var(--sidebar-transition); }
     @media (width > 600px) {
-      .shell-layout { transition: grid-template-columns 90ms ease-out; }
+      .shell-layout { transition: grid-template-columns var(--sidebar-transition); }
     }
     @media (max-width: 600px) {
-      aside { transition: width 90ms ease-out; }
+      aside { transition: width var(--sidebar-transition); }
     }
   }
   @media (max-width: 600px) {
@@ -636,6 +654,7 @@
     .collapsed aside { width: var(--collapsed-width); }
     header { padding: 0 var(--ss-space-2); }
     .brand-group { flex: 0 1 auto; max-width:40vw; }
+    .wordmark { max-width: calc(40vw - 28px - var(--ss-space-2)); }
     .brand { font-size: 1rem; }
     .route-content:not(.workspace) { padding: var(--ss-space-2); }
   }
