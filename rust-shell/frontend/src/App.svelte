@@ -380,6 +380,10 @@
 
   .brand span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .brand img {flex-shrink:0; filter: brightness(0) invert(1); }
+  @media (width > 600px) {
+    /* Center the 28px logo over the 20px navigation icons without moving the wordmark. */
+    .brand img { margin-inline: -4px 4px; }
+  }
 
   .brand {
     min-width:0;
@@ -429,6 +433,8 @@
   }
 
   .shell-layout {
+    /* Match the expanded links' 20px icons and inline padding. */
+    --collapsed-width: calc(20px + 2 * var(--ss-space-3));
     display: grid;
     grid-template-columns: 12rem minmax(0, 1fr);
     min-height: calc(100dvh - var(--ss-header-height));
@@ -436,7 +442,7 @@
   }
 
   .shell-layout.collapsed {
-    grid-template-columns: 3.5rem minmax(0, 1fr);
+    grid-template-columns: var(--collapsed-width) minmax(0, 1fr);
   }
 
   aside {
@@ -450,7 +456,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    border-right: 1px solid var(--ss-chrome-border);
+    box-shadow: inset -1px 0 var(--ss-chrome-border);
     background: linear-gradient(12deg, transparent 35%, #ffffff08) top / 100% 5rem no-repeat var(--ss-chrome);
     color: var(--ss-chrome-text);
     padding: var(--ss-space-2) 0;
@@ -459,6 +465,7 @@
   nav {
     grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
+    overflow-x: hidden;
     min-height: 0;
     display: grid;
     gap: 0;
@@ -498,6 +505,7 @@
   }
 
   .shell-links a {
+    white-space: nowrap;
     display: flex;
     align-items: center;
     gap: var(--ss-space-3);
@@ -514,12 +522,8 @@
 
   .sidebar-toggle { margin-left: auto; }
   .collapsed .sidebar-toggle { margin: auto; }
-  .collapsed .shell-links { flex-direction: column; align-items: center; }
-
-  .collapsed nav a, .collapsed .shell-links a {
-    justify-content: center;
-    padding: 0;
-  }
+  .collapsed .shell-links { flex-direction: column; align-items: stretch; }
+  .collapsed nav a { padding-right: 0; }
 
   .collapsed aside span {
     display: none;
@@ -597,10 +601,18 @@
     header.has-grain { flex-wrap: wrap; }
     .has-grain .grain-toolbar { order: 3; flex-basis: 100%; padding: var(--ss-space-2) 0; }
   }
+  @media (prefers-reduced-motion: no-preference) {
+    @media (width > 600px) {
+      .shell-layout { transition: grid-template-columns 90ms ease-out; }
+    }
+    @media (max-width: 600px) {
+      aside { transition: width 90ms ease-out; }
+    }
+  }
   @media (max-width: 600px) {
-    .shell-layout, .shell-layout.collapsed { grid-template-columns: 3.5rem minmax(0, 1fr); }
-    aside { z-index: var(--ss-layer-chrome); }
-    .shell-layout:not(.collapsed) aside { position: fixed; width: 13rem; bottom: 0; }
+    .shell-layout, .shell-layout.collapsed { grid-template-columns: var(--collapsed-width) minmax(0, 1fr); }
+    aside { position: fixed; width: 13rem; bottom: 0; z-index: var(--ss-layer-chrome); }
+    .collapsed aside { width: var(--collapsed-width); }
     header { padding: 0 var(--ss-space-2); }
     .brand-group { flex: 0 1 auto; max-width:40vw; }
     .brand { font-size: 1rem; }

@@ -1328,10 +1328,17 @@ async function runWorkflow(name) {
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-workspace.png'});
     await page.setViewportSize({width:390,height:844});
     await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
+    await expect(page.locator('#shell-sidebar')).toHaveCSS('width','44px');
     const toggleBox = await page.getByRole('button',{name:'Expand sidebar',exact:true}).boundingBox();
-    assert.ok(toggleBox.x >= 0 && toggleBox.x+toggleBox.width <= 56, 'Collapsed toggle stays fully visible');
+    const railWidth = (await page.locator('#shell-sidebar').boundingBox()).width;
+    assert.ok(toggleBox.x >= 0 && toggleBox.x+toggleBox.width <= railWidth, 'Collapsed toggle stays fully visible');
     const mobileFrame = await page.locator('iframe:visible').boundingBox();
-    assert.equal(mobileFrame.x,56);
+    assert.equal(mobileFrame.x,railWidth);
+    const logo = await page.locator('.brand img').boundingBox();
+    for (const icon of await page.locator('#shell-sidebar a > :is(svg,img)').all()) {
+      const box = await icon.boundingBox();
+      assert.equal(box.x + box.width / 2, logo.x + logo.width / 2);
+    }
     assert.equal(mobileFrame.y,(await page.locator('header').boundingBox()).height + (await offerAlert.boundingBox()).height);
     assert.equal(mobileFrame.y+mobileFrame.height,844);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);

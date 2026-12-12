@@ -18,10 +18,35 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     await page.goto(running.match[1]);
     await ready();
     const sidebar = page.getByRole('complementary', {name:'Shell navigation'});
+    async function checkIconAlignment() {
+      const logo = await page.locator('.brand img').boundingBox();
+      for (const name of ['Apps','Grains']) {
+        const icon = await sidebar.getByRole('link',{name,exact:true}).locator('svg').boundingBox();
+        assert.equal(icon.x + icon.width / 2, logo.x + logo.width / 2, name);
+      }
+    }
+    await checkIconAlignment();
+    const layout = page.locator('.shell-layout');
+    async function checkTransition(button, property) {
+      await page.evaluate(property => {
+        window.sidebarTransition = new Promise(resolve => {
+          function ended(event) {
+            if (event.propertyName !== property) return;
+            document.removeEventListener('transitionend', ended);
+            resolve(event.elapsedTime);
+          }
+          document.addEventListener('transitionend', ended);
+        });
+      }, property);
+      await page.getByRole('button', {name:button, exact:true}).click();
+      const seconds = await page.evaluate(() => window.sidebarTransition);
+      assert.ok(seconds > 0 && seconds <= 0.1);
+    }
     const expandedWidth = (await sidebar.boundingBox()).width;
-    await page.getByRole('button', {name:'Collapse sidebar',exact:true}).click();
+    await checkTransition('Collapse sidebar', 'grid-template-columns');
     await expect(page.getByRole('button', {name:'Expand sidebar',exact:true})).toHaveAttribute('aria-expanded','false');
-    assert.ok((await sidebar.boundingBox()).width < expandedWidth / 2);
+    await expect(sidebar).toHaveCSS('width','44px');
+    await checkIconAlignment();
     await expect(sidebar.getByRole('link',{name:'Apps',exact:true})).toBeVisible();
     await page.reload();
     await ready();
@@ -57,6 +82,7 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-sticky.png'});
     for (const width of [390,320]) {
       await page.setViewportSize({width,height:844});
+      await checkIconAlignment();
       await page.evaluate(() => scrollTo(0,300));
       await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(100);
       assert.equal(Math.round((await page.locator('header').boundingBox()).y),0);
@@ -64,12 +90,22 @@ test('sidebar preference survives reloads; navigation stays pinned while content
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
     }
     await page.getByRole('button', {name:'Collapse sidebar',exact:true}).click();
-    assert.equal((await sidebar.boundingBox()).width,56);
+    await expect(sidebar).toHaveCSS('width','44px');
+    await checkIconAlignment();
     await page.reload();
     await ready();
-    assert.equal((await sidebar.boundingBox()).width,56);
-    await page.getByRole('button', {name:'Expand sidebar',exact:true}).click();
-    assert.equal((await sidebar.boundingBox()).width,208);
+    await expect(sidebar).toHaveCSS('width','44px');
+    await checkIconAlignment();
+    await checkTransition('Expand sidebar', 'width');
+    await expect(sidebar).toHaveCSS('width','208px');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await expect(sidebar).toHaveCSS('transition-duration','0s');
+    await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
+    assert.equal((await sidebar.boundingBox()).width,44);
+    await page.setViewportSize({width:1280,height:720});
+    await expect(layout).toHaveCSS('transition-duration','0s');
+    await page.getByRole('button',{name:'Expand sidebar',exact:true}).click();
+    assert.equal((await sidebar.boundingBox()).width,expandedWidth);
     // Storage refusal must not break the shell or the in-memory toggle.
     const restricted = await browser.newPage();
     await restricted.addInitScript(() => {
