@@ -323,6 +323,20 @@ impl SharedShell {
             }
             if self.phase.get() == Phase::Active {
                 let Ok(grain) = self.renew().await else {
+                    if let Some(SharedRow {
+                        id,
+                        resume_generation: Some(generation),
+                        ..
+                    }) = self.session_row.get()
+                    {
+                        if self
+                            .repository
+                            .expired_recoverable_view(id, *generation)
+                            .await
+                        {
+                            self.detach();
+                        }
+                    }
                     return;
                 };
                 if *self.ended.borrow() {
@@ -436,7 +450,7 @@ impl shared_shell::Server for SharedShell {
         let mut out = results.get().init_result().init_value();
         if let Some(key) = key {
             out.set_resume_key(key);
-            out.set_lease_seconds(crate::shell_capnp::GRAIN_LEASE_SECONDS);
+            out.set_recovery_seconds(crate::shell_capnp::GRAIN_RECOVERY_SECONDS);
         }
         out.set_session(capnp_rpc::new_client(lease));
         let primary_origin = self

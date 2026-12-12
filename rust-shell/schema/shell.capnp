@@ -76,6 +76,7 @@ interface Subscription {
 # attempt, even if the preceding response never arrived.
 struct Resume { lease @0 :Text; key @1 :Text; generation @2 :UInt32; }
 const grainLeaseSeconds :UInt32 = 45;
+const grainRecoverySeconds :UInt32 = 86400;
 
 struct GrainView {
   grainId @0 :Text;
@@ -818,7 +819,7 @@ struct OpenedGrain {
 }
 
 struct AppPage { actions @0 :List(AppAction); limited @1 :Bool; mostUsed @2 :List(AppAction); total @3 :UInt32; }
-struct OpenedSharedGrain { view @0 :GrainView; session @1 :SharedSession; resumeKey @2 :Text; leaseSeconds @3 :UInt32; }
+struct OpenedSharedGrain { view @0 :GrainView; session @1 :SharedSession; resumeKey @2 :Text; recoverySeconds @3 :UInt32; }
 
 # Metadata lists carry no capabilities or live session credentials. These
 # selectors are account-bound; each operation revalidates Meteor authority.

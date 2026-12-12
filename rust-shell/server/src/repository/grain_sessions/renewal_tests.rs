@@ -253,6 +253,7 @@ async fn resume_loaded_views_across_lost_replies_and_gateway_reopens() {
         .await
         .is_err());
     let current = third.generation;
+    assert!(!repo.expired_recoverable_view(id, current).await);
     repo.renew_account_session(&cookie, id, "grain", true, Some(current))
         .await
         .unwrap();
@@ -260,12 +261,55 @@ async fn resume_loaded_views_across_lost_replies_and_gateway_reopens() {
         .update_one(doc! {"_id":id}, doc! {"$set":{"rustShellLeaseExpires":0}})
         .await
         .unwrap();
-    assert!(open(&Resume {
+    assert!(repo.expired_recoverable_view(id, current).await);
+    assert!(!repo.expired_recoverable_view(id, old).await);
+    // An inactive row cannot serve app traffic or renew itself. Only a
+    // reauthorized browser can claim it within the retention window.
+    let saved = sessions.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    let now = DateTime::now().timestamp_millis();
+    assert!(
+        saved
+            .get_datetime("rustNativeExpiresAt")
+            .unwrap()
+            .timestamp_millis()
+            > now + 23 * 3_600_000
+    );
+    assert!(repo.begin_browser_open(id, &view.origin).await.is_err());
+    assert!(repo
+        .renew_account_session(&cookie, id, "grain", true, Some(current))
+        .await
+        .is_err());
+    repo.end_previous_native_sessions().await.unwrap();
+    let wrong_key = Resume {
+        generation: 3,
+        ..request(id, "wrong")
+    };
+    let overnight = Resume {
         generation: 3,
         ..request(id, &first.key)
-    })
-    .await
-    .is_err());
+    };
+    assert!(open(&wrong_key).await.is_err());
+    assert_eq!(open(&overnight).await.unwrap().url, view.url);
+    repo.begin_browser_open(id, &view.origin).await.unwrap();
+    sessions
+        .update_one(
+            doc! {"_id":id},
+            doc! {"$set":{
+                "rustShellLeaseExpires":0,"rustNativeExpiresAt":DateTime::from_millis(0)
+            }},
+        )
+        .await
+        .unwrap();
+    assert!(
+        !repo
+            .expired_recoverable_view(id, overnight.generation)
+            .await
+    );
+    let expired = Resume {
+        generation: 4,
+        ..request(id, &first.key)
+    };
+    assert!(open(&expired).await.is_err());
 
     let link = "share";
     let token = crate::repository::token_hash(link);
@@ -284,11 +328,12 @@ async fn resume_loaded_views_across_lost_replies_and_gateway_reopens() {
             .unwrap()
             .unwrap();
         let id = &view.lease;
+        let attempt = repo.begin_browser_open(id, &view.origin).await.unwrap();
+        repo.finish_browser_open(id, &attempt, Ok(()))
+            .await
+            .unwrap();
         sessions
-            .update_one(
-                doc! {"_id":id},
-                doc! {"$set":{"rustEverLoaded":true,"hasLoaded":false}},
-            )
+            .update_one(doc! {"_id":id}, doc! {"$set":{"rustShellLeaseExpires":0}})
             .await
             .unwrap();
         let second = request(id, &first.key);
@@ -317,5 +362,24 @@ async fn resume_loaded_views_across_lost_replies_and_gateway_reopens() {
         repo.try_renew_shared_session(id, "new", &token, identity)
             .await
             .unwrap();
+        let saved = sessions.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        assert!(
+            saved
+                .get_datetime("rustNativeExpiresAt")
+                .unwrap()
+                .timestamp_millis()
+                > now + 23 * 3_600_000
+        );
+        repo.release_shared_session(id, &token, Some(second.generation))
+            .await
+            .unwrap();
+        let retry = Resume {
+            generation: 2,
+            ..request(id, &first.key)
+        };
+        assert!(repo
+            .open_shared_session(link, "closed", mount, identity, Some(&retry))
+            .await
+            .is_err());
     }
 }

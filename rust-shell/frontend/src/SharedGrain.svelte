@@ -56,7 +56,7 @@
   }
   let resumeKey = '';
   let resumeGeneration = 0;
-  let leaseMs = 0;
+  let recoveryMs = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let retryUntil = 0;
   function clear(retain = false) {
@@ -81,7 +81,7 @@
   }
   function fail(message: string) { clear(); error = message; phase = 'error'; }
   function disconnected() {
-    if (!retryUntil) retryUntil = Date.now() + leaseMs;
+    if (!retryUntil) retryUntil = Date.now() + recoveryMs;
     if (!grain || !resumeKey || Date.now() >= retryUntil) {
       fail('Shared session ended or access was revoked. Reopen to check access again.');
       return;
@@ -157,7 +157,7 @@
       else initialDocument = true;
       const resumed = !!grain;
       resumeKey = result.resumeKey;
-      leaseMs = result.leaseSeconds * 1000;
+      recoveryMs = result.recoverySeconds * 1000;
       retryUntil = 0;
       url.searchParams.set('path',path);
       grain = {ready:resumed,grainId:result.view.grainId,path,url:grain?.url ?? url.href,origin:result.view.origin,title:result.view.title || info.title,

@@ -290,7 +290,8 @@ Meteor.startup(async () => {
     await rustShellBridge.pruneSessions();
     await rustShellBridge.sweepGrains();
     await globalDb.collections.sessions.removeAsync({ rustShellSession: true,
-      rustShellLeaseExpires: { $lt: Date.now() } });
+      rustShellLeaseExpires: { $lt: Date.now() },
+      $or: [{ rustResume: { $exists: false } }, { rustNativeExpiresAt: { $lte: new Date() } }] });
   })().catch((error) => {
     console.error("Rust grain session cleanup failed:", error.code || error.error || "unknown");
   }), 5000);

@@ -692,19 +692,23 @@ renewed every ten seconds. Closing removes the session record, never the grain.
 For native account and shared-link views the browser opts into recovery on
 open. The shell holds a per-lease key in memory, separate from the iframe URL.
 On transport loss it suspends the mounted frames and releases RPC capabilities.
-A loaded session can be reclaimed until its existing lease expires (at most
-45 seconds from the last renewal). Rust startup retains these rows, with the
-same MongoDB TTL. Pending opens and Powerbox provider views are not recovered.
+The gateway lease expires at most 45 seconds after its last renewal. MongoDB
+keeps a loaded session record for up to 24 hours from the last successful
+load, renewal or recovery. During that window the original shell tab can
+request a new lease for the same iframe, including after a server restart.
+An inactive record cannot serve requests or renew itself. If the server wakes
+with a connected socket and an expired recoverable lease, the failed heartbeat
+triggers the same reconnect and access checks. Explicit close deletes the record. Pending opens and Powerbox provider views are not recovered.
 
 Recovery runs the normal open authorization checks. One transaction matches
-the unexpired lease, key hash, grain, origin, login and sharing identity. Each
+the retained record, key hash, grain, origin, login and sharing identity. Each
 attempt increments a browser-side generation before sending. The server accepts
 only higher generations, so a lost reply can be retried with the same key.
 The first successful gateway response permanently marks the lease eligible for
 recovery even while a later backend connection is waiting for its first response.
 Anonymous views remain anonymous. Stale renewals and closes cannot affect the replacement
 connection. The browser retains its iframe document only for the same lease
-and origin. Login changes, revocation and expiry require a new authorized open.
+and origin. Login changes, revocation and recovery window expiry require a fresh open.
 Bridge-only sessions cannot be reclaimed. Rolling back to a bundle
 without this bridge leaves its existing three-minute idle-session cleanup in
 charge; it does not stop the grain.

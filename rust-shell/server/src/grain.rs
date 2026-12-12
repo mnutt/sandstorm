@@ -42,6 +42,7 @@ pub struct GrainScope {
     busy: Cell<bool>,
     ended: watch::Sender<bool>,
 }
+struct ExpiredLease;
 struct BusyGuard<'a>(&'a Cell<bool>);
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
@@ -240,23 +241,30 @@ impl GrainScope {
         self: &Rc<Self>,
         storage: Option<&Rc<crate::storage_usage::StorageUsage>>,
         interval: Duration,
-    ) {
+    ) -> Result<(), ExpiredLease> {
         let Some(lease) = self.active.borrow().clone() else {
-            return;
+            return Ok(());
         };
         let mut ended = self.ended.subscribe();
         let mut keep_alive = crate::backend::GrainKeepAlive::default();
         tokio::select! {
             biased;
-            _ = ended.wait_for(|closed| *closed) => return,
-            _ = async {
+            _ = ended.wait_for(|closed| *closed) => return Ok(()),
+            result = async {
                 loop {
                     tokio::time::sleep(interval).await;
                     if !self.keep(&lease, &mut keep_alive, storage).await { break; }
                 }
-            } => {}
+                if let (Some(repo), Some(generation)) = (&self.session.repository, self.resume_generation.get()) {
+                    if repo.expired_recoverable_view(&lease, *generation).await {
+                        return Err(ExpiredLease);
+                    }
+                }
+                Ok(())
+            } => result?,
         }
         let _ = self.close(&lease).await;
+        Ok(())
     }
 }
 pub(crate) struct Lease {
@@ -822,17 +830,24 @@ impl Scope {
         storage: Option<&Rc<crate::storage_usage::StorageUsage>>,
         interval: Duration,
     ) {
-        use futures::StreamExt;
+        use futures::{StreamExt, TryStreamExt};
         let renewals = self
             .renewals
             .borrow_mut()
             .take()
             .expect("one maintenance task per connection");
-        renewals
-            .for_each_concurrent(None, |grain| async move {
-                grain.maintain(storage, interval).await;
+        // Ending maintenance closes the socket. Detach all its live tabs
+        // first, just as for a transport disconnect.
+        if renewals
+            .map(Ok)
+            .try_for_each_concurrent(None, |grain| async move {
+                grain.maintain(storage, interval).await
             })
-            .await;
+            .await
+            .is_err()
+        {
+            self.detach();
+        }
     }
 }
 

@@ -407,8 +407,8 @@ class GatewayRouterImpl {
       });
 
       parentOrigin = session.parentOrigin || process.env.ROOT_URL;
-      if (session.rustSharedScope && !(session.rustShellLeaseExpires > Date.now())) {
-        throw new Meteor.Error(403, "Shared session ended.");
+      if ((session.rustSharedScope || session.rustResume) && !(session.rustShellLeaseExpires > Date.now())) {
+        throw new Meteor.Error(403, "Grain session ended.");
       }
 
       await awaitRateLimit("UI", sessionId, session.userId);
@@ -1128,7 +1128,9 @@ export async function closeRustGrainSession(db, handle) {
 const TIMEOUT_MS = 180000;
 SandstormDb.periodicCleanup(TIMEOUT_MS, () => {
   const now = new Date().getTime();
-  globalDb.collections.sessions.removeAsync({ timestamp: { $lt: (now - TIMEOUT_MS) } })
+  // Rust retains inactive iframe bindings for reauthorization until their Mongo TTL.
+  globalDb.collections.sessions.removeAsync({ timestamp: { $lt: (now - TIMEOUT_MS) },
+    $or: [{ rustResume: { $exists: false } }, { rustNativeExpiresAt: { $lte: new Date(now) } }] })
     .catch((err) => {
       console.error("Failed to cleanup expired sessions:", err);
     });

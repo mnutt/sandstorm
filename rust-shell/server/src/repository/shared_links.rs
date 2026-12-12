@@ -806,11 +806,7 @@ impl Repository {
             selector.insert("userId", doc! {"$exists":false});
             None
         };
-        let update = if visitor.is_some() {
-            doc! {"$max":{"timestamp":millis},"$set":{"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}}
-        } else {
-            doc! {"$max":{"timestamp":millis,"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}}
-        };
+        let update = super::grain_sessions::renew_view(millis, expires, visitor.is_none());
         let renewed = self
             .db
             .collection::<Document>("sessions")

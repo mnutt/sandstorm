@@ -40,6 +40,37 @@ fn active_grain_by(field: &str, value: &str) -> Document {
 
 pub(super) const LEASE_MS: i64 = crate::shell_capnp::GRAIN_LEASE_SECONDS as i64 * 1000;
 
+const RECOVERY_MS: i64 = crate::shell_capnp::GRAIN_RECOVERY_SECONDS as i64 * 1000;
+
+// Only rustShellLeaseExpires grants access. Mongo's TTL retains a loaded
+// document's binding so the shell can reauthorize it after a long disconnect.
+fn recovery_deadline(now: i64) -> DateTime {
+    DateTime::from_millis(now + RECOVERY_MS)
+}
+
+pub(super) fn renew_view(now: i64, expires: i64, anonymous: bool) -> Vec<Document> {
+    // Guest heartbeats can arrive out of order. Identified leases must also
+    // honor any reduction in the remaining login lifetime.
+    let mut update = doc! {
+        "timestamp":{"$max":["$timestamp",now]},
+        "rustShellLeaseExpires":expires,
+    };
+    if anonymous {
+        update.insert(
+            "rustShellLeaseExpires",
+            doc! {"$max":["$rustShellLeaseExpires",expires]},
+        );
+    }
+    vec![
+        doc! {"$set":update},
+        doc! {"$set":{"rustNativeExpiresAt":{"$cond":[
+            {"$and":["$rustResume","$rustEverLoaded"]},
+            {"$max":["$rustNativeExpiresAt",recovery_deadline(now)]},
+            {"$toDate":"$rustShellLeaseExpires"}
+        ]}}},
+    ]
+}
+
 // The key belongs to the browser document. Each connection owns one generation.
 // A lost reply can be retried with a higher generation and the same credential.
 pub(crate) struct Resume {
@@ -88,9 +119,14 @@ impl Repository {
         if let Some(resume) = resume {
             row.insert("rustResumeGeneration", resume.generation);
             if !resume.lease.is_empty() {
+                let now = DateTime::now();
+                row.insert(
+                    "rustNativeExpiresAt",
+                    recovery_deadline(now.timestamp_millis()),
+                );
                 let mut selector = doc! {
                     "rustResume": hash(&resume.key), "rustResumeGeneration":{"$lt":resume.generation}, "rustShellSession":true,
-                    "rustShellLeaseExpires":{"$gt":DateTime::now().timestamp_millis()},
+                    "rustNativeExpiresAt":{"$gt":now},
                     "powerboxRequest":{"$exists":false}, "denied":{"$exists":false},
                     "rustEverLoaded":true,
                 };
@@ -521,7 +557,7 @@ impl Repository {
         let renewed = self.db.collection::<Document>("sessions")
             .update_one(doc! {"_id":id,"grainId":grain,"userId":&account.account_id,"rustShellSession":true,(binding):hash(token),
                 "rustResumeGeneration":generation, "denied":{"$exists":false},"rustShellLeaseExpires":{"$gt":millis}},
-                doc! {"$max":{"timestamp":millis},"$set":{"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}})
+                renew_view(millis, expires, false))
             .await.map_err(storage_error("grain_sessions.renew"))?;
         if renewed.matched_count != 1 {
             return Err(Error::GrainUnavailable);
@@ -529,6 +565,22 @@ impl Repository {
         self.record_session_activity(grain, Some(&account.account_id), now)
             .await;
         Ok(storage_owner)
+    }
+
+    // Called only after a failed heartbeat. A suspended host can wake with
+    // an intact socket but an expired lease. Require a new authorized open.
+    pub(crate) async fn expired_recoverable_view(&self, id: &str, generation: u32) -> bool {
+        let now = DateTime::now();
+        self.db
+            .collection::<Document>("sessions")
+            .find_one(doc! {
+                "_id": id, "rustResumeGeneration":generation, "rustEverLoaded":true,
+                "rustShellLeaseExpires":{"$lte":now.timestamp_millis()},
+                "rustNativeExpiresAt":{"$gt":now}, "denied":{"$exists":false},
+            })
+            .projection(doc! {"_id":1})
+            .await
+            .is_ok_and(|row| row.is_some())
     }
 
     pub async fn session_response(&self, id: &str, webkey_hash: Option<&str>) -> Result<(), Error> {
@@ -1448,7 +1500,9 @@ impl Repository {
     ) -> Result<(), Error> {
         // Keep cancellation, access failures and internal errors generic.
         let result = match outcome {
-            Ok(()) => doc! {"hasLoaded":true,"rustEverLoaded":true},
+            Ok(()) => doc! {"hasLoaded":true,"rustEverLoaded":true,
+            "rustNativeExpiresAt":{"$cond":["$rustResume",
+                recovery_deadline(DateTime::now().timestamp_millis()), "$rustNativeExpiresAt"]}},
             Err(Error::AppNotInstalled) => doc! {"rustOpenFailed":"appNotInstalled"},
             Err(Error::DevAppNotMounted) => doc! {"rustOpenFailed":"devAppNotMounted"},
             Err(_) => doc! {"rustOpenFailed":true},
@@ -1457,7 +1511,7 @@ impl Repository {
             .collection::<Document>("sessions")
             .update_one(
                 doc! {"_id":id,"rustOpenAttempt":attempt},
-                doc! {"$set":result,"$unset":{"rustOpenAttempt":""}},
+                vec![doc! {"$set":result}, doc! {"$unset":"rustOpenAttempt"}],
             )
             .await
             .map_err(storage_error("grain_sessions.open_result"))?;

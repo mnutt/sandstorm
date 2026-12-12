@@ -73,7 +73,7 @@ test('shared workspace restores on selection and follows explicit paths without 
         else opens.push(params.webkey);
         const opened = results._initResult()._initValue();
         opened.resumeKey = 'shared-key';
-        opened.leaseSeconds = 45;
+        opened.recoverySeconds = 86400;
         opened.session = new SharedSession.Server({
           async close() { explicitCloses.push(params.webkey); }, async whenReady(_,r) { r._initResult()._initValue(); },
           async waitForViewOffer() { await new Promise(()=>{}); },
