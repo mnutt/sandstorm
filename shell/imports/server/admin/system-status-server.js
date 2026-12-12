@@ -70,87 +70,61 @@ Meteor.publish("systemStatus", async function () {
     throw new Meteor.Error(403, "User must be admin to view system status.");
   }
 
-  const _this = this;
-  const userIdToSessionHashes = {}; // Maps userId => list of (sha256(sessionId))
-  const grainIdToSessionHashes = {}; // Maps grainId => list of (sha256(sessionId))
+  const users = new Map();
+  const grains = new Map();
+  const active = new Map();
+  let counts = { activeUsers: 0, activeGrains: 0 };
+  this.added("systemStatus", "globalStatus", counts);
 
-  let userIdCount = 0;
-  let grainIdCount = 0;
+  function adjust(index, id, delta) {
+    if (!id) return;
+    const count = (index.get(id) || 0) + delta;
+    if (count) index.set(id, count);
+    else index.delete(id);
+  }
 
-  this.added("systemStatus", "globalStatus", {
-    activeUsers: userIdCount,
-    activeGrains: grainIdCount,
+  // Expiration alone does not produce a Mongo change. Stop counting the
+  // session at its lease deadline even if the iframe binding is retained.
+  const update = (key, session) => {
+    const previous = active.get(key);
+    if (previous) {
+      Meteor.clearTimeout(previous.timer);
+      adjust(users, previous.userId, -1);
+      adjust(grains, previous.grainId, -1);
+      active.delete(key);
+    }
+
+    if (session && !session.denied && !session.rustPowerboxClosing) {
+      const { userId, grainId, rustShellLeaseExpires } = session;
+      const remaining = rustShellLeaseExpires - Date.now();
+      if (!session.rustShellSession || remaining > 0) {
+        const timer = session.rustShellSession
+          ? Meteor.setTimeout(() => update(key), remaining) : undefined;
+        active.set(key, { userId, grainId, timer });
+        adjust(users, userId, 1);
+        adjust(grains, grainId, 1);
+      }
+    }
+
+    if (counts.activeUsers !== users.size || counts.activeGrains !== grains.size) {
+      counts = { activeUsers: users.size, activeGrains: grains.size };
+      this.changed("systemStatus", "globalStatus", counts);
+    }
+  };
+
+  const record = session => update(hashSessionId(session._id), session);
+  const handle = await db.collections.sessions.find({}, { fields: {
+    userId: 1, grainId: 1, denied: 1, rustPowerboxClosing: 1,
+    rustShellSession: 1, rustShellLeaseExpires: 1,
+  } }).observeAsync({
+    added: record,
+    changed: record,
+    removed: session => update(hashSessionId(session._id)),
   });
-
-  const query = db.collections.sessions.find();
-  const handle = await query.observeAsync({
-    added(session) {
-      const hashedSessionId = hashSessionId(session._id);
-      const changed = {};
-
-      // Update userId cache.
-      if (session.userId) {
-        if (userIdToSessionHashes[session.userId] === undefined) {
-          userIdToSessionHashes[session.userId] = [];
-          userIdCount = userIdCount + 1;
-          changed.activeUsers = userIdCount;
-        }
-
-        userIdToSessionHashes[session.userId] =
-            Array.from(new Set([...userIdToSessionHashes[session.userId], hashedSessionId]));
-      }
-
-      // Update grainId cache.
-      if (grainIdToSessionHashes[session.grainId] === undefined) {
-        grainIdToSessionHashes[session.grainId] = [];
-        grainIdCount = grainIdCount + 1;
-        changed.activeGrains = grainIdCount;
-      }
-
-      grainIdToSessionHashes[session.grainId] =
-          Array.from(new Set([...grainIdToSessionHashes[session.grainId], hashedSessionId]));
-
-      if (Object.keys(changed).length > 0) {
-        _this.changed("systemStatus", "globalStatus", changed);
-      }
-    },
-
-    removed(session) {
-      const hashedSessionId = hashSessionId(session._id);
-      const changed = {};
-
-      if (session.userId) {
-        userIdToSessionHashes[session.userId] =
-            userIdToSessionHashes[session.userId].filter(value => value !== hashedSessionId);
-
-        if (userIdToSessionHashes[session.userId].length === 0) {
-          delete userIdToSessionHashes[session.userId];
-          userIdCount = userIdCount - 1;
-          changed.activeUsers = userIdCount;
-        }
-      }
-
-      grainIdToSessionHashes[session.grainId] =
-          grainIdToSessionHashes[session.grainId].filter(value => value !== hashedSessionId);
-
-      if (grainIdToSessionHashes[session.grainId].length === 0) {
-        delete grainIdToSessionHashes[session.grainId];
-        grainIdCount = grainIdCount - 1;
-        changed.activeGrains = grainIdCount;
-      }
-
-      if (Object.keys(changed).length > 0) {
-        _this.changed("systemStatus", "globalStatus", changed);
-      }
-    },
-  });
-
   this.onStop(() => {
-    Promise.resolve(handle).then((h) => {
-      if (typeof h === "function") { h(); } else if (h && typeof h.stop === "function") h.stop();
-    }).catch((err) => {
-      console.error("Failed to stop systemStatus observer:", err);
-    });
+    for (const { timer } of active.values()) Meteor.clearTimeout(timer);
+    if (typeof handle === "function") handle();
+    else handle.stop();
   });
   this.ready();
 });
