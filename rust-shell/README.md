@@ -1533,13 +1533,16 @@ From the repository root:
 | `make -C rust-shell test` | Day-to-day checks. Builds the shell and RPC fixture, checks formatting and types, runs Clippy, and runs the default Rust and frontend tests. |
 
 The full command also works under its original name, `make -C rust-shell test-all`.
+The installed suites bind fixed ports, so run one suite at a time. In the full
+suite, the package tests and each recovery scenario get private copies of an
+unstarted installation, with separate configuration and data directories.
+
 Run the installed compatibility tests with `make -C rust-shell test-package`.
 Playwright shares one disposable server across auth, Mongo observation, and real
 grain workflows, with a fresh browser context for each. To select one workflow,
-set `PACKAGE_TEST=auth`, `observation`, or `grain`. Each recovery scenario
-gets a separate installation. Installed tests bind fixed ports, so run one suite
-at a time. To rerun a single installed recovery case after building the
-package, use e.g. `make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
+set `PACKAGE_TEST=auth`, `observation`, or `grain`. To rerun a single installed
+recovery case after building the package, use
+`make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
 List the available cases with `node rust-shell/frontend/tests/recovery-cases.cjs`.
 The repository-wide native CTest suite is separate.
 

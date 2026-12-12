@@ -119,7 +119,11 @@ if "$RUST_PLAYWRIGHT"; then
 else
   rm -rf "$SANDSTORM_DIR"
 fi
-../install.sh -d -u "$BUNDLE_PATH"
+if "$RUST_PLAYWRIGHT" && [ -n "${RUST_TEST_TEMPLATE:-}" ]; then
+  cp -a --reflink=auto "$RUST_TEST_TEMPLATE/." "$SANDSTORM_DIR/"
+else
+  ../install.sh -d -u "$BUNDLE_PATH"
+fi
 
 echo "IS_TESTING=true
 ALLOW_DEMO_ACCOUNTS=true

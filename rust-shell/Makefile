@@ -37,9 +37,21 @@ test-all-built: export RUST_SHELL_TEST_PROFILE := release
 test-all-built:
 	$(MAKE) -j1 test-built RUST_TEST_ARGS="-- --include-ignored --test-threads=1"
 	bash server/tests/standalone-bootstrap.sh
-	$(MAKE) test-package
-	$(MAKE) test-recovery RUST_RECOVERY_CASE=
-	set -e; cases=$$(node frontend/tests/recovery-cases.cjs); for scenario in $$cases; do $(MAKE) test-recovery RUST_RECOVERY_CASE=$$scenario; done
+	$(MAKE) test-installed
+
+# Copy an unstarted installation for each case. Never share a live database,
+# configuration or binaries between cases (some tests modify the bundle).
+.PHONY: test-installed
+test-installed:
+	set -eu; \
+	template=$$(mktemp -d "$(abspath ../tests)/tmp-template.XXXXXXXX"); \
+	trap 'rm -rf "$$template"' EXIT; \
+	OVERRIDE_SANDSTORM_DEFAULT_DIR="$$template" REPORT=no MONGO_PORT=9001 \
+	  ../install.sh -d -u ../build/dev/packages/sandstorm-0-fast.tar.xz; \
+	export RUST_TEST_TEMPLATE="$$template"; \
+	$(MAKE) test-package; \
+	cases=$$(node frontend/tests/recovery-cases.cjs); \
+	for scenario in "" $$cases; do $(MAKE) test-recovery RUST_RECOVERY_CASE=$$scenario; done
 
 # Tests the fast bundle in an isolated server, not the user's running install.
 # Build the bundle with `make fast` at the repository root first.

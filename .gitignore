@@ -94,6 +94,7 @@ tests/sandstorm-tests.files
 tests/sandstorm-tests.includes
 tests/tmp-sandstorm
 tests/tmp-sandstorm.????????
+tests/tmp-template.????????
 app-index.spk
 test-app.spk
 deps/llvm-build
