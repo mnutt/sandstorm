@@ -107,7 +107,7 @@ async fn open_authorized(
     let token = access.token.clone();
     let grain = access.grain.clone();
     let setup = async move {
-        let launch = repo
+        let (launch, title) = repo
             .authorized_grain_log(&token, &grain)
             .await
             .map_err(|error| auth::error(error.into()))?;
@@ -127,15 +127,20 @@ async fn open_authorized(
                 "Could not connect to the grain log.",
             )
                 .into_response()
-        })
+        })?;
+        Ok(title)
     };
     // Own the setup inputs independently so authorization can be monitored throughout.
     let Some(result) = access.while_authorized(setup).await else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if let Err(response) = result {
-        return response;
-    }
+    let title = match result {
+        Ok(title) => title,
+        Err(response) => return response,
+    };
+    // Keep the byte stream unchanged. Titles can contain Unicode and control characters.
+    let title = percent_encoding::utf8_percent_encode(&title, percent_encoding::NON_ALPHANUMERIC)
+        .to_string();
     let (demand, mut requests) = mpsc::channel::<oneshot::Sender<Bytes>>(1);
     let (cancel, closed) = oneshot::channel::<()>();
     tokio::spawn(async move {
@@ -164,6 +169,10 @@ async fn open_authorized(
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("sandstorm-grain-title"),
+                title.as_str(),
+            ),
         ],
         Body::from_stream(data),
     )

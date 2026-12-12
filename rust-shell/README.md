@@ -236,9 +236,11 @@ Grain owners can choose **Open debug log** in the grain toolbar to open
 `/grainlog/:grainId` in a separate tab. The viewer shows the supervisor's
 last 8 KiB and follows new output. While the viewer is open, the shell sends
 a keep-alive every minute so a quiet grain stays running. Scrolling up pauses
-automatic scrolling.
-Closing the tab releases the watcher. Losing ownership or signing out ends
-the stream.
+automatic scrolling. Reloading `/grainlog/:grainId` reopens the same log. The
+owner-authorized response includes the percent-encoded title in
+`Sandstorm-Grain-Title` for grains outside the initial list. Reconnecting the
+shell preserves a healthy log stream and its scroll position. Closing the
+window, losing ownership or signing out ends the stream.
 
 Administrators can suspend an account immediately or schedule deletion after
 seven days. Reactivating the account cancels a pending deletion until the

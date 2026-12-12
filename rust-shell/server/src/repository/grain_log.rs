@@ -1,6 +1,10 @@
 //! Log access follows the current owner login even while a supervisor stays attached.
 use super::{
-    denied, grain_management::validate_id, observation::network_read, sessions::session_key,
+    denied,
+    grain_management::validate_id,
+    observation::network_read,
+    presentation::{clipped, string},
+    sessions::session_key,
     storage_error, Error, GrainStart, Repository,
 };
 use mongodb::{
@@ -50,7 +54,7 @@ impl Repository {
             .db
             .collection::<Document>("grains")
             .find_one(grain_filter)
-            .projection(doc! {"userId":1,"packageId":1,"appId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1})
+            .projection(doc! {"title":1,"userId":1,"packageId":1,"appId":1,"rustPendingUpgrade":1,"rustUpgradeGeneration":1})
             .session(tx)
             .await
             .map_err(storage_error("grain_log.grain"))?
@@ -62,7 +66,7 @@ impl Repository {
         &self,
         token: &str,
         grain_id: &str,
-    ) -> Result<GrainStart, Error> {
+    ) -> Result<(GrainStart, String), Error> {
         self.with_resume_quota(|| self.authorized_grain_log_once(token, grain_id))
             .await
     }
@@ -71,7 +75,7 @@ impl Repository {
         &self,
         token: &str,
         grain_id: &str,
-    ) -> Result<GrainStart, Error> {
+    ) -> Result<(GrainStart, String), Error> {
         validate_id(grain_id)?;
         let key = session_key(token)?;
         let mut tx = self.gateway_snapshot().await?;
@@ -80,7 +84,8 @@ impl Repository {
         if expires <= DateTime::now().timestamp_millis() {
             return Err(denied());
         }
-        Ok(launch)
+        let title = clipped(&string(&grain, "title"), 256, "Untitled grain");
+        Ok((launch, title))
     }
 
     /// Suitable for NetworkWatch::track after attaching and whenever its dependencies change.
@@ -129,7 +134,7 @@ mod tests {
         }
     }
     async fn grain(repo: &Repository) {
-        repo.db.collection::<Document>("grains").insert_one(doc!{"_id":"example","userId":"owner","appId":"editor","packageId":"pkg","private":false}).await.unwrap();
+        repo.db.collection::<Document>("grains").insert_one(doc!{"_id":"example","title":"Notes 📝","userId":"owner","appId":"editor","packageId":"pkg","private":false}).await.unwrap();
         repo.db.collection::<Document>("packages").insert_one(doc!{"_id":"pkg","appId":"editor","status":"ready","manifest":{"continueCommand":{"argv":["/run","--resume"],"environ":[{"key":"LANG","value":"C"}]}}}).await.unwrap();
     }
 
@@ -251,7 +256,7 @@ mod tests {
                 Err(Error::GrainUnavailable)
             );
         }
-        let start = repo
+        let (start, title) = repo
             .authorized_grain_log(&owner.token, "example")
             .await
             .unwrap();
@@ -259,6 +264,7 @@ mod tests {
             (&*start.owner, &*start.grain, &*start.package),
             ("owner", "example", "pkg")
         );
+        assert_eq!(title, "Notes 📝");
         assert!(!start.dev);
         assert_eq!(start.command.argv, ["/run", "--resume"]);
         assert_eq!(start.command.environ[0].key, "LANG");
@@ -312,7 +318,7 @@ mod tests {
             .update_one(doc! {"_id":"example"}, doc! {"$set":{"suspended":false}})
             .await
             .unwrap();
-        let dev = repo
+        let (dev, _) = repo
             .authorized_grain_log(&owner.token, "example")
             .await
             .unwrap();

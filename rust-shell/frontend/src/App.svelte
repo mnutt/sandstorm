@@ -43,8 +43,8 @@
     }
     live = next;
   }));
-  let content: HTMLDivElement;
-  let header: HTMLElement;
+  let content = $state<HTMLDivElement>();
+  let header = $state<HTMLElement>();
   let toolbarTarget = $state<HTMLDivElement>();
   let headerHeight = $state(44);
   let focusVersion = 0;
@@ -131,14 +131,20 @@
     }
   });
   const menuById = $derived(new Map(model.grains.map(grain => [grain.key,grain])));
+  const windowTitle = $derived(pageTitle + ' · ' + ($presentation.serverTitle || 'Sandstorm'));
   const bannerApp = $derived(model.activeGrain && menuById.get(model.activeGrain.grainId)?.appTitle || '');
   const homeLabel = $derived($presentation.whitelabelUseServerTitleForHomeText && $presentation.serverTitle || 'Sandstorm');
   const navigate = (path: string) => navigation.navigate(path);
+  $effect(() => {
+    const bar = header;
+    if (!bar) return;
+    const observer = new ResizeObserver(() => { headerHeight = bar.getBoundingClientRect().height; });
+    observer.observe(bar);
+    return () => observer.disconnect();
+  });
   onMount(() => {
-    const observer = new ResizeObserver(() => { headerHeight = header.getBoundingClientRect().height; });
-    observer.observe(header);
     service.start();
-    return () => { observer.disconnect(); service.stop(); };
+    return () => service.stop();
   });
   function closeTab(id: string) {
     service.closeGrain(id);
@@ -151,8 +157,29 @@
 </script>
 
 <svelte:window onpopstate={() => navigation.navigate(location.pathname + location.search + location.hash, true)} />
-<svelte:head><title>{pageTitle} · {$presentation.serverTitle || 'Sandstorm'}</title><meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." /></svelte:head>
+<svelte:head>
+  {#if route.page !== 'grainlog' || model.status !== 'ready'}<title>{windowTitle}</title>{/if}
+  <meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." />
+</svelte:head>
 
+{#if route.page === 'grainlog'}
+  {@const id = route.grainId}
+  <main>
+    {#if model.status === 'ready'}
+      {#key JSON.stringify([model.accountKey, id])}
+        <LazyPage module={import('./GrainLog.svelte')}>
+          {#snippet children(GrainLog)}<GrainLog grainId={id} title={menuById.get(id)?.title} {windowTitle} {connectionRevision} />{/snippet}
+        </LazyPage>
+      {/key}
+    {:else if model.status === 'signed-out'}
+      <Panel><a href="/login" onclick={rememberRoute}>Sign in to view the grain debug log</a></Panel>
+    {:else if model.connectionError}
+      <p role="alert">{model.connectionError}</p>
+    {:else}
+      <LoadingStatus label="Connecting to Sandstorm…" />
+    {/if}
+  </main>
+{:else}
 <Tooltip.Provider delayDuration={200}>
 <div class="shell" style:--ss-header-height={`${headerHeight}px`}>
   {#if live.updateAvailable || held}
@@ -296,17 +323,6 @@
   {:else if route.page === 'shared'}
     {@const webkey = route.webkey}
     {#if !sharedTabs.some(tab=>tab.webkey===webkey)}<Panel><LoadingStatus label="Connecting…" /></Panel>{/if}
-  {:else if route.page === 'grainlog'}
-    {#if model.status === 'ready'}
-      {@const id = route.grainId}
-      {#key JSON.stringify([model.accountKey, id])}
-        <LazyPage module={import('./GrainLog.svelte')}>
-          {#snippet children(GrainLog)}<GrainLog grainId={id} title={model.grains.find(grain => grain.key === id)?.title || id} />{/snippet}
-        </LazyPage>
-      {/key}
-    {:else if model.status === 'signed-out'}
-      <Panel><a href="/login" onclick={rememberRoute}>Sign in to view the grain debug log</a></Panel>
-    {/if}
   {:else if route.page === 'grain'}
     <Panel aria-label="Grain route">
       <h2>Grain</h2>
@@ -337,6 +353,7 @@
 </main>
 </div>
 </Tooltip.Provider>
+{/if}
 
 <style>
   .update-notice {

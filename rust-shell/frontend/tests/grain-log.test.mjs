@@ -14,6 +14,12 @@ test('grain debug log streams safe text, follows the tail and cancels obsolete r
   await page.addInitScript(() => {
     const fetchOriginal = window.fetch.bind(window);
     window.streams = [];
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        if (new URL(this.url).pathname === '/rpc') window.shellSocket = this;
+      }
+    };
     window.fetch = (url, options) => {
       if (typeof url !== 'string' || !url.startsWith('/api/grains/')) return fetchOriginal(url, options);
       const response = new ReadableStream({
@@ -22,7 +28,10 @@ test('grain debug log streams safe text, follows the tail and cancels obsolete r
           options.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted','AbortError')));
         },
       });
-      return Promise.resolve(new Response(response, {status:window.logStatus ?? 200, headers:{'Content-Type':'text/plain; charset=utf-8'}}));
+      return Promise.resolve(new Response(response, {status:window.logStatus ?? 200, headers:{
+        'Content-Type':'text/plain; charset=utf-8',
+        ...(url.endsWith('/first/log') && {'Sandstorm-Grain-Title':encodeURIComponent('Notes 📝')}),
+      }}));
     };
   });
   const navigate = path => page.evaluate(path => {
@@ -39,6 +48,8 @@ test('grain debug log streams safe text, follows the tail and cancels obsolete r
   await expect(page.getByRole('status').filter({hasText:/^ready$/})).toBeVisible();
   await navigate('/grainlog/first');
   await expect(pane).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Debug log for Notes 📝'})).toBeVisible();
+  await expect(page).toHaveTitle(/^Notes 📝 · Grain debug log/);
   assert.deepEqual(await page.evaluate(() => window.streams.map(s => [s.method,s.url])), [['GET','/api/grains/first/log']]);
 
   await append('<img src=x onerror=alert(1)>\n');
@@ -68,6 +79,14 @@ test('grain debug log streams safe text, follows the tail and cancels obsolete r
   await expect.poll(() => pane.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
   await expect.poll(bottomGap).toBeLessThanOrEqual(5);
   await pane.evaluate(el => { el.scrollTop = 0; });
+  // The HTTP reader and scroll position survive an independent shell RPC reconnect.
+  const reconnect = page.waitForEvent('websocket', socket => new URL(socket.url()).pathname === '/rpc');
+  await page.evaluate(() => window.shellSocket.close());
+  const replacement = await reconnect;
+  await replacement.waitForEvent('framereceived');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.streams.length), 1);
+  await expect(pane).toContainText('colored / RGB');
   await append('while reading earlier lines\n');
   await expect(pane).toContainText('while reading earlier lines');
   assert.equal(await pane.evaluate(el => el.scrollTop),0);
@@ -105,7 +124,8 @@ test('grain debug log streams safe text, follows the tail and cancels obsolete r
   assert.equal(await pane.textContent(), 'finished\x1b[31', 'EOF preserves an incomplete escape literally');
   await page.getByRole('button',{name:'Reconnect to log'}).click();
   await expect(page.getByRole('status').filter({hasText:'Following live output.'})).toBeVisible();
-  await page.getByRole('link',{name:'Grains',exact:true}).click();
+  await expect(page.getByRole('link',{name:'Grains',exact:true})).toHaveCount(0);
+  await navigate('/grains');
   await expect(pane).toHaveCount(0);
   assert.ok(await page.evaluate(() => window.streams.at(-1).signal.aborted));
   await navigate('/grainlog/invalid/id');

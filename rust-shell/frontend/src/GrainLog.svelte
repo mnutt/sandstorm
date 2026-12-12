@@ -1,9 +1,32 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte';
   import { LogText } from './lib/grain-log';
-  import Button from './components/ui/Button.svelte';
-  import Panel from './components/ui/Panel.svelte';
+  import ToolbarHeading from './components/ui/ToolbarHeading.svelte';
+  import { grainLogRoute } from './lib/router';
 
-  let { grainId, title }: { grainId: string; title: string } = $props();
+  let { grainId, title, windowTitle, connectionRevision = 0, onclose }: {
+    grainId: string;
+    title?: string;
+    windowTitle?: string;
+    connectionRevision?: number;
+    onclose?: () => void;
+  } = $props();
+  let streamTitle = $state('');
+  const grainName = $derived(title || streamTitle || grainId);
+  let viewer: HTMLDivElement;
+  let blocked = $state(false);
+
+  function popOut() {
+    const features = `popup,width=${viewer.offsetWidth},height=${viewer.offsetHeight}`;
+    const popup = window.open(grainLogRoute(grainId), '_blank', features);
+    if (!popup) {
+      blocked = true;
+      return;
+    }
+    popup.opener = null;
+    onclose?.();
+  }
+
   let pane: HTMLPreElement;
   let status = $state('');
   let error = $state('');
@@ -41,7 +64,10 @@
       if (heightBeforeTrim) viewport.scrollTop = previousTop - (heightBeforeTrim - viewport.scrollHeight);
       pending = 0;
       batch = [];
-      if (follow) viewport.scrollTop = viewport.scrollHeight;
+      // A newly visible trimming notice changes the available height.
+      if (follow) void tick().then(() => {
+        if (!signal.aborted) viewport.scrollTop = viewport.scrollHeight;
+      });
     }
     function enqueue(text: string) {
       if (!text || signal.aborted) return;
@@ -62,6 +88,11 @@
           : 'Could not open the grain log.';
         await response.body?.cancel();
         return;
+      }
+      const encodedTitle = response.headers.get('Sandstorm-Grain-Title');
+      if (encodedTitle) {
+        try { streamTitle = decodeURIComponent(encodedTitle); }
+        catch { /* A malformed title must not interrupt the stream. */ }
       }
       status = 'Following live output.';
       const reader = response.body.getReader();
@@ -88,6 +119,12 @@
     }
   }
 
+  // The log uses its own HTTP stream. Only retry on shell recovery if it ended.
+  $effect(() => {
+    connectionRevision;
+    untrack(() => { if (ended) attempt++; });
+  });
+
   $effect(() => {
     const id = grainId;
     attempt;
@@ -99,16 +136,65 @@
   });
 </script>
 
-<Panel>
-  <h2>Debug log for {title}</h2>
-  {#if error}<p role="alert">{error}</p>{:else}<p role="status">{status}</p>{/if}
+<svelte:head>
+  {#if windowTitle}<title>{grainName} · {windowTitle}</title>{/if}
+</svelte:head>
+
+<div class="viewer" class:inline={!!onclose} bind:this={viewer}>
+  <ToolbarHeading icon="terminal" label="Debug log" grainName={onclose ? undefined : grainName} {onclose}
+    closeLabel="Close debug log" onpopout={onclose ? popOut : undefined} />
+  {#if blocked}<p role="alert">Allow pop-ups to open the log in a new window.</p>{/if}
+  {#if ended}
+    <div class="notice">
+      {#if error}<p role="alert">{error}</p>{:else}<p role="status">{status}</p>{/if}
+      <button onclick={() => attempt++}>Reconnect to log</button>
+    </div>
+  {:else}
+    <p role="status" class="sr-only">{status}</p>
+  {/if}
   {#if truncated}<p>Earlier log output has been trimmed.</p>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll through the log.) -->
   <pre bind:this={pane} tabindex="0" role="region" aria-label="Grain debug log"></pre>
-  {#if ended}<Button variant="secondary" onclick={() => attempt++}>Reconnect to log</Button>{/if}
-</Panel>
+</div>
 
 <style>
-  pre { height: min(65vh, 40rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
-    padding: var(--ss-space-3); background: var(--ss-surface); border: 1px solid var(--ss-border); }
+  .viewer {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    color-scheme: dark;
+    background: #19191d;
+    color: #e5e5eb;
+    --ss-focus: var(--ss-chrome-focus);
+  }
+  .inline {
+    height: var(--panel-height);
+    border-radius: inherit;
+    overflow: hidden;
+  }
+  pre {
+    flex: 1;
+    margin: 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 1rem;
+    font: .8125rem/1.6 ui-monospace, monospace;
+    scrollbar-width: thin;
+    outline-offset: -3px;
+  }
+  .notice { display: flex; align-items: center; gap: .75rem; padding: .5rem 1rem 0; }
+  .notice p, .viewer > p:not(.sr-only) { margin: 0; color: #bebec9; font-size: .75rem; }
+  .viewer > p:not(.sr-only) { padding: .5rem 1rem 0; }
+  .viewer p[role="alert"]:not(.sr-only) { color: #ffbdb7; }
+  .notice button {
+    flex: none;
+    padding: .25rem .5rem;
+    border: 1px solid #ffffff24;
+    border-radius: .375rem;
+    background: #ffffff08;
+    font: 500 .75rem var(--ss-font);
+    color: inherit;
+  }
+  .notice button:hover { background: #ffffff18; }
 </style>
