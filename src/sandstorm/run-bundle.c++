@@ -291,17 +291,19 @@ public:
     pipeFd = nullptr;
 
     int status;
-    KJ_SYSCALL(waitpid(pid, &status, 0)) { return; }
+    pid_t waited;
+    KJ_DTOR_SYSCALL(waited = waitpid(pid, &status, 0));
+    if (waited < 0) return;
     if (WIFEXITED(status)) {
       int exitCode = WEXITSTATUS(status);
       if (exitCode != 0) {
-        KJ_FAIL_ASSERT("curl failed", url, exitCode) { return; }
+        KJ_DTOR_FAIL_ASSERT("curl failed", url, exitCode);
       }
     } else if (WIFSIGNALED(status)) {
       int signalNumber = WTERMSIG(status);
-      KJ_FAIL_ASSERT("curl crashed", url, signalNumber) { return; }
+      KJ_DTOR_FAIL_ASSERT("curl crashed", url, signalNumber);
     } else {
-      KJ_FAIL_ASSERT("curl failed", url) { return; }
+      KJ_DTOR_FAIL_ASSERT("curl failed", url);
     }
   }
 
@@ -592,12 +594,12 @@ public:
         // Tell the child process its own PID, since being in a PID namespace its own getpid() will
         // unhelpfully return 1.
         pipe.readEnd = nullptr;
-        kj::FdOutputStream(kj::mv(pipe.writeEnd)).write(&mainPid, sizeof(mainPid));
+        kj::FdOutputStream(kj::mv(pipe.writeEnd)).write(kj::asBytes(mainPid));
 
         // Write the pidfile before exiting.
         {
           auto pidstr = kj::str(mainPid, '\n');
-          kj::FdOutputStream((int)pidfile).write(pidstr.begin(), pidstr.size());
+          kj::FdOutputStream((int)pidfile).write(pidstr.asBytes());
         }
 
         // Exit success.
@@ -607,7 +609,7 @@ public:
 
       // Read our (global) PID in from the parent process.
       pipe.writeEnd = nullptr;
-      kj::FdInputStream(kj::mv(pipe.readEnd)).read(&mainPid, sizeof(mainPid));
+      kj::FdInputStream(kj::mv(pipe.readEnd)).read(kj::asBytes(mainPid));
     }
 
     // Since we unshared the PID namespace, the first fork() should have produced pid 1 in the
@@ -890,7 +892,7 @@ public:
           O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0640);
       kj::FdOutputStream tokenFile(tokenFd.get());
       KJ_SYSCALL(fchown(tokenFd, -1, config.uids.gid));
-      tokenFile.write(hexString.begin(), hexString.size());
+      tokenFile.write(hexString.asBytes());
     }
 
     if (shortOutput) {
@@ -1065,7 +1067,7 @@ public:
     auto sock = connectToDevDaemon();
 
     // Send the command code.
-    kj::FdOutputStream((int)sock).write(&DEVMODE_COMMAND_CONNECT, 1);
+    kj::FdOutputStream((int)sock).write(kj::asBytes(DEVMODE_COMMAND_CONNECT));
 
     // Send our "stdout" (which is actually a socket) to the devmode server.
     sendFd(sock, STDOUT_FILENO);
@@ -1121,11 +1123,11 @@ public:
     sock = kj::AutoCloseFd(sockFd);
 
     // Send the command code.
-    kj::FdOutputStream(sock.get()).write(&DEVMODE_COMMAND_SHELL, 1);
+    kj::FdOutputStream(sock.get()).write(kj::asBytes(DEVMODE_COMMAND_SHELL));
 
     // Read how many FDs to expect.
     kj::byte count;
-    kj::FdInputStream(sock.get()).read(&count, 1);
+    kj::FdInputStream(sock.get()).read(kj::asBytes(count));
 
     // Expect to receive that many FDs and move them to their inherited slots.
     // Hack: Meteor's intermediate process appears to replace FD 3. So, we place our FDs way up
@@ -1144,7 +1146,7 @@ public:
     // file and open it with /proc/self/fd.
     {
       auto settingsFd = raiiOpen(".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
-      kj::FdOutputStream(settingsFd.get()).write(meteorSettings.begin(), meteorSettings.size());
+      kj::FdOutputStream(settingsFd.get()).write(meteorSettings.asBytes());
       KJ_SYSCALL(dup2(settingsFd, 63));    // See HACKs above.
     }
 
@@ -1439,7 +1441,7 @@ public:
     // 16. Write version file
     {
       auto fd = raiiOpen("../var/mongo/version", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-      kj::FdOutputStream(fd.get()).write("7", 1);
+      kj::FdOutputStream(fd.get()).write(kj::asBytes("7", 1));
     }
 
     context.exitInfo(kj::str(
@@ -1634,12 +1636,12 @@ private:
 
   void writeUserNSMap(const char *type, kj::StringPtr contents) {
     kj::FdOutputStream(raiiOpen(kj::str("/proc/self/", type, "_map").cStr(), O_WRONLY | O_CLOEXEC))
-        .write(contents.begin(), contents.size());
+        .write(contents.asBytes());
   }
 
   void writeSetgroupsIfPresent(const char *contents) {
     KJ_IF_MAYBE(fd, raiiOpenIfExists("/proc/self/setgroups", O_WRONLY | O_CLOEXEC)) {
-      kj::FdOutputStream(kj::mv(*fd)).write(contents, strlen(contents));
+      kj::FdOutputStream(kj::mv(*fd)).write(kj::asBytes(contents, strlen(contents)));
     }
   }
 
@@ -2516,7 +2518,7 @@ private:
         auto hexString = kj::encodeHex(randomBytes);
 
         auto keyFd = raiiOpen("/var/mongo/keyfile", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        kj::FdOutputStream(keyFd.get()).write(hexString.begin(), hexString.size());
+        kj::FdOutputStream(keyFd.get()).write(hexString.asBytes());
         KJ_SYSCALL(chown("/var/mongo/keyfile", config.uids.uid, config.uids.gid));
       }
 
@@ -2581,7 +2583,7 @@ private:
       // Get 20 random bytes for password.
       kj::byte bytes[20];
       kj::FdInputStream random(raiiOpen("/dev/urandom", O_RDONLY));
-      random.read(bytes, sizeof(bytes));
+      random.read(kj::asBytes(bytes));
 
       // Base64 encode them.
       // TODO(cleanup): Move to libkj.
@@ -2616,7 +2618,7 @@ private:
       // Store the password.
       auto outFd = raiiOpen("/var/mongo/passwd", O_WRONLY | O_CREAT | O_EXCL, 0640);
       if (runningAsRoot) { KJ_SYSCALL(fchown(outFd, config.uids.uid, config.uids.gid)); }
-      kj::FdOutputStream((int)outFd).write(password.begin(), password.size());
+      kj::FdOutputStream((int)outFd).write(password.asBytes());
     }
   }
 
@@ -3066,7 +3068,7 @@ private:
     if (mkdtemp(tmpdir) != tmpdir) {
       KJ_FAIL_SYSCALL("mkdtemp", errno);
     }
-    KJ_DEFER(recursivelyDelete(tmpdir));
+    KJ_DEFER(KJ_DTOR_CALL(recursivelyDelete(tmpdir)));
 
     pid_t tarPid = fork();
     if (tarPid == 0) {
@@ -3340,7 +3342,7 @@ private:
     auto exception = kj::runCatchingExceptions([&]() {
       // When someone connects, we expect them to pass us a one-byte command code.
       kj::byte commandCode;
-      kj::FdInputStream((int)internalFd).read(&commandCode, 1);
+      kj::FdInputStream((int)internalFd).read(kj::asBytes(commandCode));
 
       if (commandCode == DEVMODE_COMMAND_SHELL) {
         context.warning("** Accepted new shell dev session connection...");
@@ -3370,7 +3372,7 @@ private:
 
         // Write the number of FDs we're going to send first.
         kj::byte count = shellInherited.size();
-        kj::FdOutputStream(internalFd.get()).write(&count, 1);
+        kj::FdOutputStream(internalFd.get()).write(kj::asBytes(count));
         for (auto& fd: shellInherited) {
           sendFd(internalFd, fd.get());
         }
@@ -3378,7 +3380,7 @@ private:
 
         // Wait for close.
         char junk;
-        size_t n = kj::FdInputStream(internalFd.get()).tryRead(&junk, 1, 1);
+        size_t n = kj::FdInputStream(internalFd.get()).tryRead(kj::asBytes(junk), 1);
         if (n > 0) {
           KJ_LOG(ERROR, "dev-shell client sent unexpected data");
         }
@@ -3627,7 +3629,7 @@ private:
     // an unlinked temporary file instead of --eval. Using --file also preserves non-interactive
     // execution and a nonzero exit status on script errors.
     auto scriptFd = openTemporary("/tmp/sandstorm-mongo-script");
-    kj::FdOutputStream(scriptFd.get()).write(command.begin(), command.size());
+    kj::FdOutputStream(scriptFd.get()).write(command.asBytes());
     KJ_SYSCALL(lseek(scriptFd, 0, SEEK_SET));
     if (scriptFd.get() == STDIN_FILENO) {
       KJ_SYSCALL(ioctl(scriptFd, FIONCLEX));
@@ -3877,7 +3879,7 @@ private:
     char buffer[4096];
     ssize_t bytesRead;
     while ((bytesRead = read(srcFd, buffer, sizeof(buffer))) > 0) {
-      kj::FdOutputStream(dstFd.get()).write(buffer, bytesRead);
+      kj::FdOutputStream(dstFd.get()).write(kj::asBytes(buffer, bytesRead));
     }
     KJ_SYSCALL(bytesRead, "read failed during file copy");
   }

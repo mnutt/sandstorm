@@ -7,13 +7,13 @@ namespace sandstorm::sandbox {
 
 static void writeSetgroupsIfPresent(const char *contents) {
   KJ_IF_MAYBE(fd, raiiOpenIfExists("/proc/self/setgroups", O_WRONLY | O_CLOEXEC)) {
-    kj::FdOutputStream(kj::mv(*fd)).write(contents, strlen(contents));
+    kj::FdOutputStream(kj::mv(*fd)).write(kj::asBytes(contents, strlen(contents)));
   }
 }
 
 static void writeUserNSMap(const char *type, kj::StringPtr contents) {
   kj::FdOutputStream(raiiOpen(kj::str("/proc/self/", type, "_map").cStr(), O_WRONLY | O_CLOEXEC))
-      .write(contents.begin(), contents.size());
+      .write(contents.asBytes());
 }
 
 void hideUserGroupIds(uid_t realUid, gid_t realGid, bool randomize) {

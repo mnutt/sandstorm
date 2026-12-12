@@ -39,7 +39,7 @@ METEOR_DEV_BUNDLE=$(shell ./find-meteor-dev-bundle.sh)
 NODEJS=$(METEOR_DEV_BUNDLE)/bin/node
 NODE_HEADERS=$(METEOR_DEV_BUNDLE)/include/node
 WARNINGS=-Wall -Wextra -Wglobal-constructors -Wno-sign-compare -Wno-unused-parameter
-CXXFLAGS2=-std=c++1z -include cstdint $(WARNINGS) $(CXXFLAGS) -DSANDSTORM_BUILD=$(BUILD) -DKJ_HAS_OPENSSL -DKJ_HAS_ZLIB -DKJ_HAS_LIBDL -pthread -fPIC -I$(NODE_HEADERS) -DKJ_STD_COMPAT
+CXXFLAGS2=-std=c++23 -include cstdint $(WARNINGS) $(CXXFLAGS) -DSANDSTORM_BUILD=$(BUILD) -DKJ_HAS_OPENSSL -DKJ_HAS_ZLIB -DKJ_HAS_LIBDL -pthread -fPIC -I$(NODE_HEADERS) -DKJ_STD_COMPAT
 CFLAGS2=$(CFLAGS) -pthread -fPIC -DKJ_STD_COMPAT
 # -lrt is not used by sandstorm itself, but the test app uses it. It would be
 #  nice if we could not link everything against it.
@@ -189,7 +189,7 @@ DEPS=capnproto ekam libsodium node-capnp boringssl clang
 
 # We list remotes so that if projects move hosts, we can pull from their new
 # canonical location.
-REMOTE_capnproto=https://github.com/sandstorm-io/capnproto.git master
+REMOTE_capnproto=https://github.com/capnproto/capnproto.git v2
 REMOTE_ekam=https://github.com/sandstorm-io/ekam.git master
 REMOTE_libseccomp=https://github.com/seccomp/libseccomp master
 REMOTE_libsodium=https://github.com/jedisct1/libsodium.git stable
@@ -272,13 +272,39 @@ tmp/ekam-bin: tmp/.deps
 	    (cd deps/ekam && $(MAKE) bin/ekam-bootstrap && \
 	     cd ../.. && ln -s ../deps/ekam/bin/ekam-bootstrap tmp/ekam-bin)
 
-tmp/.ekam-run: shell/.meteor/release $(wildcard src/node-capnp/*) tmp/ekam-bin src/sandstorm/* tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+# Ekam discovers every source under src/. Omit Google Benchmark targets, the
+# upstream generated-source consistency check, and the generic Unix test that
+# defines a second copy of the Linux filesystem implementation.
+CAPNP_SRC = deps/capnproto/c++/src
+CAPNP_INPUTS = $(foreach dir,kj capnp,$(wildcard $(CAPNP_SRC)/$(dir)/* $(CAPNP_SRC)/$(dir)/*/*))
+tmp/.capnproto-src: Makefile $(CAPNP_INPUTS) | tmp/.deps
+	@rm -rf tmp/capnproto-src
+	@mkdir -p tmp/capnproto-src
+	@cp -R $(CAPNP_SRC)/kj $(CAPNP_SRC)/capnp tmp/capnproto-src/
+	@cd tmp/capnproto-src && rm -f kj/*-bench.c++ capnp/compat/*-bench.c++ \
+	    capnp/bootstrap-test.ekam-rule kj/filesystem-disk-generic-test.c++
+	@touch $@
+
+# Stage the Node binding for Ekam without modifying the pinned node-capnp checkout.
+# Its C++20 flags and StringPtr workaround only apply to the older KJ headers.
+NODE_CAPNP_SRC = deps/node-capnp/src/node-capnp
+tmp/node-capnp-v2/capnp.cc: patches/node-capnp-v2.patch Makefile \
+    $(wildcard $(NODE_CAPNP_SRC)/* $(NODE_CAPNP_SRC)/testdata/*) | tmp/.deps
+	@mkdir -p $(@D)
+	@cd $(NODE_CAPNP_SRC) && cp -R testdata *.js *.capnp *.ekam-manifest "$(abspath $(@D))/"
+	@patch -s -F0 -o - $(NODE_CAPNP_SRC)/capnp.cc < $< > $@.tmp
+	@mv $@.tmp $@
+
+EKAM_DEPS = tmp/.capnproto-src tmp/node-capnp-v2/capnp.cc tmp/.deps $(BORINGSSL_LIBS) \
+    deps/libsodium/build/src/libsodium/.libs/libsodium.a
+
+tmp/.ekam-run: $(EKAM_DEPS) shell/.meteor/release tmp/ekam-bin src/sandstorm/* | deps/llvm-build
 	@$(call color,building sandstorm with ekam)
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
 	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) tmp/ekam-bin -j$(PARALLEL)
 	@touch tmp/.ekam-run
 
-continuous: tmp/.deps deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+continuous: $(EKAM_DEPS) | deps/llvm-build
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
 	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) $(EKAM) -j$(PARALLEL) -c -n :41315 || \
 	    ($(call color,You probably need to install ekam and put it on your path; see github.com/sandstorm-io/ekam) && false)

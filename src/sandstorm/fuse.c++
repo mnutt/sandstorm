@@ -73,32 +73,14 @@ private:
   struct NodeMapEntry {
     kj::Own<fuse::Node> node;
     uint refcount = 0;  // number of "lookup" requests that have returned this node
-
-    // TODO(cleanup):  Come up with better map implementation that doesn't freak out about the
-    //   non-const copy constructor.
-    KJ_DISALLOW_COPY(NodeMapEntry);
-    NodeMapEntry(NodeMapEntry&&) = default;
-    NodeMapEntry& operator=(NodeMapEntry&&) = default;
   };
 
   struct FileMapEntry {
     kj::Own<fuse::File> cap;
-
-    // TODO(cleanup):  Come up with better map implementation that doesn't freak out about the
-    //   non-const copy constructor.
-    KJ_DISALLOW_COPY(FileMapEntry);
-    FileMapEntry(FileMapEntry&&) = default;
-    FileMapEntry& operator=(FileMapEntry&&) = default;
   };
 
   struct DirectoryMapEntry {
     kj::Own<fuse::Directory> cap;
-
-    // TODO(cleanup):  Come up with better map implementation that doesn't freak out about the
-    //   non-const copy constructor.
-    KJ_DISALLOW_COPY(DirectoryMapEntry);
-    DirectoryMapEntry(DirectoryMapEntry&&) = default;
-    DirectoryMapEntry& operator=(DirectoryMapEntry&&) = default;
   };
 
   struct ChildKey {
@@ -1107,7 +1089,7 @@ FuseMount::FuseMount(kj::StringPtr path, kj::StringPtr options): path(kj::heapSt
     int childStatus;
 
     {
-      KJ_DEFER(KJ_SYSCALL(waitpid(pid, &childStatus, 0)) {break;});
+      KJ_DEFER(KJ_DTOR_SYSCALL(waitpid(pid, &childStatus, 0)));
       fd = receiveFd(clientEnd);
     }
 
@@ -1131,10 +1113,10 @@ FuseMount::~FuseMount() noexcept(false) {
     KJ_UNREACHABLE;
   } else {
     int status;
-    KJ_SYSCALL(waitpid(pid, &status, 0)) { return; }
-    KJ_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fusermount failed") {
-      return;
-    }
+    pid_t waited;
+    KJ_DTOR_SYSCALL(waited = waitpid(pid, &status, 0));
+    if (waited < 0) return;
+    KJ_DTOR_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fusermount failed");
   }
 }
 

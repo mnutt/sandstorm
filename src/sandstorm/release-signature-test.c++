@@ -73,14 +73,14 @@ void writeBase64(kj::StringPtr path, kj::StringPtr encoded) {
   auto decoded = kj::decodeBase64(encoded.asArray());
   KJ_REQUIRE(!decoded.hadErrors);
   kj::FdOutputStream(raiiOpen(path, O_WRONLY | O_CREAT | O_TRUNC, 0600))
-      .write(decoded.begin(), decoded.size());
+      .write(decoded.asBytes());
 }
 
 void appendBase64(kj::StringPtr path, kj::StringPtr encoded) {
   auto decoded = kj::decodeBase64(encoded.asArray());
   KJ_REQUIRE(!decoded.hadErrors);
   kj::FdOutputStream(raiiOpen(path, O_WRONLY | O_APPEND))
-      .write(decoded.begin(), decoded.size());
+      .write(decoded.asBytes());
 }
 
 struct Fixture {
@@ -101,7 +101,7 @@ struct Fixture {
   }
 
   ~Fixture() noexcept(false) {
-    recursivelyDelete(path);
+    KJ_DTOR_CALL(recursivelyDelete(path));
   }
 
   void verify(kj::StringPtr signature, kj::StringPtr keyring, kj::StringPtr fingerprint) {
@@ -176,7 +176,7 @@ KJ_TEST("verify either known signer in a dual-signed release") {
 KJ_TEST("reject a release signature over different bytes") {
   Fixture fixture;
   kj::FdOutputStream(raiiOpen(kj::str(fixture.path, "/data"), O_WRONLY | O_TRUNC))
-      .write("modified\n", 9);
+      .write(kj::asBytes("modified\n", 9));
 
   KJ_EXPECT_THROW_MESSAGE("expected key",
       fixture.verify("a.sig", "key-a.gpg", KEY_A_FINGERPRINT));

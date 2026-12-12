@@ -124,7 +124,7 @@ void testSystemApi() {
   KJ_IF_MAYBE(exception, result) {
     auto msg = kj::str(*exception);
     std::cout << msg.cStr() << std::endl;
-    throw(*exception);
+    throw kj::mv(*exception);
   }
 
   std::cout << "testSystemApi() passed." << std::endl;

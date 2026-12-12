@@ -73,7 +73,7 @@ void verifyReleaseSignature(
 
   char homeTemplate[] = "/tmp/sandstorm-update-gpg.XXXXXX";
   KJ_REQUIRE(mkdtemp(homeTemplate) != nullptr, "could not create temporary GnuPG home", errno);
-  KJ_DEFER(recursivelyDelete(homeTemplate));
+  KJ_DEFER(KJ_DTOR_CALL(recursivelyDelete(homeTemplate)));
 
   auto nullFd = raiiOpen("/dev/null", O_RDONLY | O_CLOEXEC);
   auto statusPipe = Pipe::make();

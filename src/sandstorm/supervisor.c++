@@ -801,7 +801,7 @@ void SupervisorMain::closeFds() {
     if (dir == nullptr) {
       KJ_FAIL_SYSCALL("opendir(/proc/self/fd)", errno);
     }
-    KJ_DEFER(KJ_SYSCALL(closedir(dir)) { break; });
+    KJ_DEFER(KJ_DTOR_SYSCALL(closedir(dir)));
 
     for (;;) {
       struct dirent entry;
@@ -1457,7 +1457,7 @@ class RequirementsMembranePolicy;
 class ChildTokenMembranePolicy;
 
 SystemPersistent::Client newIncomingSaveHandler(AppPersistent<>::Client&& cap,
-                                                kj::Own<RequirementsMembranePolicy> membrane,
+                                                kj::Rc<RequirementsMembranePolicy> membrane,
                                                 SandstormCore::Client sandstormCore);
 
 class RevokerImpl final: public Handle::Server {
@@ -1472,7 +1472,7 @@ private:
   kj::Own<kj::PromiseFulfiller<void>> fulfiller;
 };
 
-class RequirementsMembranePolicy final: public capnp::MembranePolicy, public kj::Refcounted {
+class RequirementsMembranePolicy final: public capnp::MembranePolicy {
   // A MembranePolicy that revokes when some MembraneRequirements are no longer held.
 
 public:
@@ -1485,7 +1485,7 @@ public:
       capnp::List<MembraneRequirement>::Reader requirements,
       kj::Promise<void> revoked,
       SystemPersistent::RevocationObserver::Client observer,
-      kj::Own<RequirementsMembranePolicy> parent)
+      kj::Rc<RequirementsMembranePolicy> parent)
       : sandstormCore(kj::mv(sandstormCore)),
         childInfo(ChildInfo {
           newOwnCapnp(requirements),
@@ -1506,7 +1506,7 @@ public:
     if (interfaceId == capnp::typeId<capnp::Persistent<>>() ||
         interfaceId == capnp::typeId<SystemPersistent>()) {
       return newIncomingSaveHandler(kj::mv(target).castAs<AppPersistent<>>(),
-                                    kj::addRef(*this), sandstormCore);
+                                    addRefToThis(), sandstormCore);
     } else if (interfaceId == capnp::typeId<AppPersistent<>>()) {
       KJ_UNIMPLEMENTED("can't call AppPersistent.save() from outside grain");
     } else if (interfaceId == capnp::typeId<MainView<>>()) {
@@ -1528,9 +1528,6 @@ public:
     } else {
       return nullptr;
     }
-  }
-  kj::Own<MembranePolicy> addRef() override {
-    return kj::addRef(*this);
   }
   kj::Maybe<kj::Promise<void>> onRevoked() override {
     KJ_IF_MAYBE(c, childInfo) {
@@ -1592,7 +1589,7 @@ public:
           empty = false;
           parts.add(c->requirements);
         }
-        ptr = c->parent;
+        ptr = c->parent.get();
       } else {
         break;
       }
@@ -1605,7 +1602,7 @@ public:
     }
   }
 
-  kj::Own<RequirementsMembranePolicy> addRequirements(
+  kj::Rc<RequirementsMembranePolicy> addRequirements(
       SystemPersistent::AddRequirementsParams::Reader params) {
     auto paf = kj::newPromiseAndFulfiller<void>();
     auto observer = params.getObserver();
@@ -1615,9 +1612,9 @@ public:
         .then([]() -> kj::Promise<void> { return kj::NEVER_DONE; })
         .exclusiveJoin(kj::mv(paf.promise));
 
-    return kj::refcounted<RequirementsMembranePolicy>(
+    return kj::rc<RequirementsMembranePolicy>(
         sandstormCore, params.getRequirements(),
-        kj::mv(revoked), kj::mv(observer), kj::addRef(*this));
+        kj::mv(revoked), kj::mv(observer), addRefToThis());
   }
 
 private:
@@ -1627,7 +1624,7 @@ private:
     OwnCapnp<capnp::List<MembraneRequirement>> requirements;
     kj::ForkedPromise<void> revoked;
     SystemPersistent::RevocationObserver::Client observer;
-    kj::Own<RequirementsMembranePolicy> parent;
+    kj::Rc<RequirementsMembranePolicy> parent;
   };
 
   kj::Maybe<ChildInfo> childInfo;
@@ -1641,14 +1638,14 @@ private:
   }
 };
 
-class ChildTokenMembranePolicy final: public capnp::MembranePolicy, public kj::Refcounted {
+class ChildTokenMembranePolicy final: public capnp::MembranePolicy {
   // A special MembranePolicy to handle the case of an internal capability that was created by
   // restore(). If save() is called directly on this capability, it should create a child token.
   // But if any other capabilities are obtained through it, then regular membrane requirements
   // logic applies.
 
 public:
-  ChildTokenMembranePolicy(kj::Own<RequirementsMembranePolicy> policy,
+  ChildTokenMembranePolicy(kj::Rc<RequirementsMembranePolicy> policy,
                            capnp::Data::Reader token,
                            SandstormCore::Client sandstormCore)
       : policy(kj::mv(policy)),
@@ -1661,7 +1658,7 @@ public:
 
   class SaveHandler final: public SystemPersistent::Server {
   public:
-    SaveHandler(capnp::Capability::Client cap, kj::Own<ChildTokenMembranePolicy> membrane)
+    SaveHandler(capnp::Capability::Client cap, kj::Rc<ChildTokenMembranePolicy> membrane)
         : cap(kj::mv(cap)), membrane(kj::mv(membrane)) {}
 
     kj::Promise<void> save(SaveContext context) override {
@@ -1679,7 +1676,7 @@ public:
     }
 
     kj::Promise<void> addRequirements(AddRequirementsContext context) override {
-      auto child = kj::heap<ChildTokenMembranePolicy>(
+      auto child = kj::rc<ChildTokenMembranePolicy>(
           membrane->policy->addRequirements(context.getParams()),
           membrane->token, membrane->sandstormCore);
       context.releaseParams();
@@ -1690,7 +1687,7 @@ public:
 
   private:
     capnp::Capability::Client cap;
-    kj::Own<ChildTokenMembranePolicy> membrane;
+    kj::Rc<ChildTokenMembranePolicy> membrane;
   };
 
   kj::Maybe<capnp::Capability::Client> inboundCall(
@@ -1698,7 +1695,7 @@ public:
     if (interfaceId == capnp::typeId<capnp::Persistent<>>() ||
         interfaceId == capnp::typeId<SystemPersistent>()) {
       return capnp::Persistent<capnp::Data, ApiTokenOwner>::Client(
-          kj::heap<SaveHandler>(kj::mv(target), kj::addRef(*this)));
+          kj::heap<SaveHandler>(kj::mv(target), addRefToThis()));
     }
 
     return policy->inboundCall(interfaceId, methodId, kj::mv(target));
@@ -1706,9 +1703,6 @@ public:
   kj::Maybe<capnp::Capability::Client> outboundCall(
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
     return policy->outboundCall(interfaceId, methodId, kj::mv(target));
-  }
-  kj::Own<MembranePolicy> addRef() override {
-    return kj::addRef(*this);
   }
   kj::Maybe<kj::Promise<void>> onRevoked() override {
     return policy->onRevoked();
@@ -1739,7 +1733,7 @@ public:
   }
 
 private:
-  kj::Own<RequirementsMembranePolicy> policy;
+  kj::Rc<RequirementsMembranePolicy> policy;
   kj::Array<const byte> token;
   SandstormCore::Client sandstormCore;
 };
@@ -1749,7 +1743,7 @@ class IncomingSaveHandler final: public SystemPersistent::Server {
 
 public:
   IncomingSaveHandler(AppPersistent<>::Client&& cap,
-                      kj::Own<RequirementsMembranePolicy> membrane,
+                      kj::Rc<RequirementsMembranePolicy> membrane,
                       SandstormCore::Client sandstormCore)
       : cap(kj::mv(cap)),
         membrane(kj::mv(membrane)),
@@ -1782,12 +1776,12 @@ public:
 
 private:
   AppPersistent<>::Client cap;
-  kj::Own<RequirementsMembranePolicy> membrane;
+  kj::Rc<RequirementsMembranePolicy> membrane;
   SandstormCore::Client sandstormCore;
 };
 
 SystemPersistent::Client newIncomingSaveHandler(AppPersistent<>::Client&& cap,
-                                                kj::Own<RequirementsMembranePolicy> membrane,
+                                                kj::Rc<RequirementsMembranePolicy> membrane,
                                                 SandstormCore::Client sandstormCore) {
   return kj::heap<IncomingSaveHandler>(kj::mv(cap), kj::mv(membrane), kj::mv(sandstormCore));
 }
@@ -1902,7 +1896,7 @@ private:
 };
 
 class SupervisorMain::SandstormApiImpl final:
-  public SandstormApi<>::Server, public kj::Refcounted, private kj::TaskSet::ErrorHandler  {
+  public SandstormApi<>::Server, private kj::TaskSet::ErrorHandler  {
 public:
   SandstormApiImpl(WakelockSet& wakelockSet, kj::StringPtr grainId,
                    SandstormCore::Client& sandstormCore)
@@ -2086,7 +2080,7 @@ private:
 class SupervisorMain::SupervisorImpl final: public Supervisor::Server {
 public:
   inline SupervisorImpl(kj::UnixEventPort& eventPort, MainView<>::Client&& mainView,
-                        kj::Own<RequirementsMembranePolicy> rootMembranePolicy,
+                        kj::Rc<RequirementsMembranePolicy> rootMembranePolicy,
                         WakelockSet& wakelockSet, kj::AutoCloseFd startAppEvent,
                         SandstormCore::Client sandstormCore, kj::Own<CapRedirector> coreRedirector)
       : eventPort(eventPort), mainView(kj::mv(mainView)),
@@ -2097,7 +2091,7 @@ public:
   kj::Promise<void> getMainView(GetMainViewContext context) override {
     ensureStarted();
     context.getResults(capnp::MessageSize {4, 1})
-        .setView(capnp::membrane(mainView, kj::addRef(*rootMembranePolicy)));
+        .setView(capnp::membrane(mainView, rootMembranePolicy.addRef()));
     return kj::READY_NOW;
   }
 
@@ -2147,7 +2141,7 @@ public:
         kj::FdInputStream in(log1->get());
         auto req = params.getStream().writeRequest();
         auto data = req.initData(backlog1);
-        in.read(data.begin(), backlog1);
+        in.read(data.asBytes());
         firstWrite = req.send();
       }
     }
@@ -2180,8 +2174,8 @@ public:
         req.setObjectId(objectId.getAppRef());
         auto cap = req.send().getCap();
 
-        auto policy = kj::refcounted<ChildTokenMembranePolicy>(
-            kj::addRef(*rootMembranePolicy), params.getParentToken(), sandstormCore);
+        auto policy = kj::rc<ChildTokenMembranePolicy>(
+            rootMembranePolicy.addRef(), params.getParentToken(), sandstormCore);
 
         context.getResults().setCap(capnp::membrane(kj::mv(cap), kj::mv(policy)));
         return kj::READY_NOW;
@@ -2204,8 +2198,6 @@ public:
   }
 
   kj::Promise<void> getWwwFileHack(GetWwwFileHackContext context) override {
-    context.allowCancellation();
-
     auto params = context.getParams();
     auto path = params.getPath();
 
@@ -2255,7 +2247,7 @@ public:
 private:
   kj::UnixEventPort& eventPort;
   MainView<>::Client mainView;  // INTERNAL TO rootMembranePolicy; use carefully
-  kj::Own<RequirementsMembranePolicy> rootMembranePolicy;
+  kj::Rc<RequirementsMembranePolicy> rootMembranePolicy;
   WakelockSet& wakelockSet;
   SandstormCore::Client sandstormCore;
   kj::Own<CapRedirector> coreRedirector;
@@ -2311,7 +2303,7 @@ private:
       auto data = orphan.get();
 
       size_t n = kj::FdInputStream(logFile.get())
-          .tryRead(data.begin(), data.size(), data.size());
+          .tryRead(data.asBytes(), data.size());
       bool done = n < data.size();
       if (done) {
         orphan.truncate(n);
@@ -2462,8 +2454,8 @@ void SupervisorMain::setupSeccomp() {
   WakelockSet wakelockSet(grainId, coreCap);
 
   SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(wakelockSet, grainId, coreCap);
-  auto rootMembranePolicy = kj::refcounted<RequirementsMembranePolicy>(coreCap);
-  api = capnp::reverseMembrane(kj::mv(api), rootMembranePolicy->addRef());
+  auto rootMembranePolicy = kj::rc<RequirementsMembranePolicy>(coreCap);
+  api = capnp::reverseMembrane(kj::mv(api), rootMembranePolicy.addRef());
   auto server = capnp::makeRpcServer(appNetwork, kj::mv(api));
 
   // Limit outstanding calls from the app to 1MiW (8MiB) in order to prevent an errant or malicious

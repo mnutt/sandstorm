@@ -28,7 +28,7 @@ static HttpStatusDescriptor::Reader getHttpStatusAnnotation(
     capnp::EnumSchema::Enumerant enumerant) {
   for (auto annotation: enumerant.getProto().getAnnotations()) {
     if (annotation.getId() == HTTP_STATUS_ANNOTATION_ID) {
-      return annotation.getValue().getStruct().getAs<HttpStatusDescriptor>();
+      return annotation.getValue().getStruct().as<HttpStatusDescriptor>();
     }
   }
   KJ_FAIL_ASSERT("Missing httpStatus annotation on status code enumerant.",
@@ -136,9 +136,9 @@ kj::Promise<void> WebSessionBridge::request(
 
   static constexpr size_t MAX_NONSTREAMING_LENGTH = 65536;
 
-  switch (method) {
-    case kj::HttpMethod::GET:
-    case kj::HttpMethod::HEAD: {
+  switch (method.known()) {
+    case kj::HttpMethod::Known::GET:
+    case kj::HttpMethod::Known::HEAD: {
       auto req = session.getRequest();
       req.setPath(path);
       req.setIgnoreBody(method == kj::HttpMethod::HEAD);
@@ -146,7 +146,7 @@ kj::Promise<void> WebSessionBridge::request(
       return handleResponse(req.send(), kj::mv(streamer), response);
     }
 
-    case kj::HttpMethod::POST: {
+    case kj::HttpMethod::Known::POST: {
       auto doNonStreaming = [this,path,&headers,&requestBody,&response]() {
         return requestBody.readAllBytes()
             .then([this,path,&headers,&response]
@@ -195,7 +195,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::PUT: {
+    case kj::HttpMethod::Known::PUT: {
       auto doNonStreaming = [this,path,&headers,&requestBody,&response]() {
         return requestBody.readAllBytes()
             .then([this,path,&headers,&response]
@@ -244,14 +244,14 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::DELETE: {
+    case kj::HttpMethod::Known::DELETE: {
       auto req = session.deleteRequest();
       req.setPath(path);
       auto streamer = initContext(req.initContext(), headers);
       return handleResponse(req.send(), kj::mv(streamer), response);
     }
 
-    case kj::HttpMethod::PATCH: {
+    case kj::HttpMethod::Known::PATCH: {
       return requestBody.readAllBytes()
           .then([this,path,&headers,&response]
                 (kj::Array<byte>&& data) mutable {
@@ -265,7 +265,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::COPY: {
+    case kj::HttpMethod::Known::COPY: {
       auto req = session.copyRequest();
       req.setPath(path);
       req.setDestination(davDestination(headers));
@@ -275,7 +275,7 @@ kj::Promise<void> WebSessionBridge::request(
       return handleResponse(req.send(), kj::mv(streamer), response);
     }
 
-    case kj::HttpMethod::LOCK: {
+    case kj::HttpMethod::Known::LOCK: {
       return davXmlContent(headers, requestBody, response)
           .then([this,path,&headers,&response](kj::Maybe<kj::String> body) -> kj::Promise<void> {
         KJ_IF_MAYBE(b, body) {
@@ -291,7 +291,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::MKCOL: {
+    case kj::HttpMethod::Known::MKCOL: {
       return requestBody.readAllBytes()
           .then([this,path,&headers,&response](kj::Array<byte> data) {
         auto req = session.mkcolRequest();
@@ -304,7 +304,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::MOVE: {
+    case kj::HttpMethod::Known::MOVE: {
       auto req = session.moveRequest();
       req.setPath(path);
       req.setDestination(davDestination(headers));
@@ -313,7 +313,7 @@ kj::Promise<void> WebSessionBridge::request(
       return handleResponse(req.send(), kj::mv(streamer), response);
     }
 
-    case kj::HttpMethod::PROPFIND: {
+    case kj::HttpMethod::Known::PROPFIND: {
       return davXmlContent(headers, requestBody, response)
           .then([this,path,&headers,&response](kj::Maybe<kj::String> body) -> kj::Promise<void> {
         KJ_IF_MAYBE(b, body) {
@@ -329,7 +329,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::PROPPATCH: {
+    case kj::HttpMethod::Known::PROPPATCH: {
       return davXmlContent(headers, requestBody, response)
           .then([this,path,&headers,&response](kj::Maybe<kj::String> body) -> kj::Promise<void> {
         KJ_IF_MAYBE(b, body) {
@@ -344,7 +344,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::UNLOCK: {
+    case kj::HttpMethod::Known::UNLOCK: {
       auto req = session.unlockRequest();
       req.setPath(path);
       KJ_IF_MAYBE(token, headers.get(tables.hLockToken)) {
@@ -354,7 +354,7 @@ kj::Promise<void> WebSessionBridge::request(
       return handleResponse(req.send(), kj::mv(streamer), response);
     }
 
-    case kj::HttpMethod::ACL: {
+    case kj::HttpMethod::Known::ACL: {
       return davXmlContent(headers, requestBody, response)
           .then([this,path,&headers,&response](kj::Maybe<kj::String> body) -> kj::Promise<void> {
         KJ_IF_MAYBE(b, body) {
@@ -369,7 +369,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::REPORT: {
+    case kj::HttpMethod::Known::REPORT: {
       return requestBody.readAllBytes()
           .then([this,path,&headers,&response](kj::Array<byte> data) {
         auto req = session.reportRequest();
@@ -382,7 +382,7 @@ kj::Promise<void> WebSessionBridge::request(
       });
     }
 
-    case kj::HttpMethod::OPTIONS: {
+    case kj::HttpMethod::Known::OPTIONS: {
       auto req = session.optionsRequest();
       req.setPath(path);
       auto streamer = initContext(req.initContext(), headers);
@@ -535,9 +535,9 @@ public:
     outgoing = nullptr;
   }
 
-  kj::Promise<void> write(const void* buffer, size_t size) override {
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
     auto req = KJ_REQUIRE_NONNULL(outgoing, "already called shutdownWrite()").sendBytesRequest();
-    req.setMessage(kj::arrayPtr(reinterpret_cast<const byte*>(buffer), size));
+    req.setMessage(buffer);
     return req.send();
   }
 
@@ -808,7 +808,7 @@ kj::Promise<void> WebSessionBridge::openWebSocket(
     promises.add(wsToServer->pumpTo(*wsToClient));
     return kj::joinPromises(promises.finish()).attach(kj::mv(wsToClient), kj::mv(wsToServer));
   }, [&clientStreamFulfillerRef](kj::Exception&& e) -> kj::Promise<void> {
-    clientStreamFulfillerRef.reject(kj::cp(e));
+    clientStreamFulfillerRef.reject(e.clone());
     return kj::mv(e);
   }).attach(kj::mv(clientStreamPaf.fulfiller));
 }
@@ -848,7 +848,7 @@ public:
     auto fork = queue.then([this,context]() mutable {
       auto& stream = ensureStarted(nullptr);
       auto data = context.getParams().getData();
-      return stream.write(data.begin(), data.size());
+      return stream.write(data.asBytes());
     }).fork();
     queue = fork.addBranch();
     return fork.addBranch();
@@ -885,7 +885,7 @@ private:
 
   struct Done {};
 
-  class Aborter: public kj::Refcounted {
+  class Aborter {
   public:
     Aborter(ByteStreamImpl& obj): obj(obj) {
       KJ_REQUIRE(obj.aborter == nullptr);
@@ -1367,7 +1367,7 @@ kj::Promise<void> WebSessionBridge::handleResponse(
           case WebSession::Response::Content::Body::BYTES: {
             auto data = body.getBytes();
             auto stream = out.send(status.getId(), status.getTitle(), headers, data.size());
-            auto promise = stream->write(data.begin(), data.size());
+            auto promise = stream->write(data.asBytes());
             return promise.attach(kj::mv(stream), kj::mv(in));
           }
           case WebSession::Response::Content::Body::STREAM: {
@@ -1442,7 +1442,7 @@ kj::Promise<void> WebSessionBridge::handleResponse(
         auto body = kj::str(name, ": ", location);
 
         auto stream = out.send(code, name, headers, body.size());
-        auto promise = stream->write(body.begin(), body.size());
+        auto promise = stream->write(body.asBytes());
         return promise.attach(kj::mv(stream), kj::mv(body));
       }
 
@@ -1492,7 +1492,7 @@ kj::Promise<void> WebSessionBridge::handleErrorBody(
   }
 
   auto stream = out.send(statusCode, statusText, headers, data.size());
-  auto promise = stream->write(data.begin(), data.size());
+  auto promise = stream->write(data.asBytes());
   return promise.attach(kj::mv(stream), kj::mv(in));
 }
 

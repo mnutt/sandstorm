@@ -81,7 +81,8 @@ interface Supervisor {
     notFound @2;
   }
 
-  getWwwFileHack @9 (path :Text, stream :Util.ByteStream) -> (status :WwwFileStatus);
+  getWwwFileHack @9 (path :Text, stream :Util.ByteStream) -> (status :WwwFileStatus)
+      $import "/capnp/c++.capnp".allowCancellation;
   # Reads a file from under the grain's "/var/www" directory. If the path refers to a regular
   # file, the contents are written to `stream`, and `status` is returned as `file`. If the path
   # refers to a directory or is not found, then `stream` is NOT called at all and the method

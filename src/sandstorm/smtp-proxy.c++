@@ -73,14 +73,14 @@ public:
   kj::Promise<uint64_t> pumpTo(kj::AsyncOutputStream& output,
                                uint64_t amount = kj::maxValue) override {
     if (fill >= amount) {
-      return output.write(lineBuffer, amount)
+      return output.write(kj::asBytes(lineBuffer, amount))
          .then([this,amount]() {
         fill -= amount;
         memmove(lineBuffer, lineBuffer + amount, fill);
         return amount;
       });
     } else if (fill > 0) {
-      return output.write(lineBuffer, fill)
+      return output.write(kj::asBytes(lineBuffer, fill))
          .then([this,&output,amount]() {
         uint n = fill;
         fill = 0;
@@ -92,8 +92,8 @@ public:
     }
   }
 
-  kj::Promise<void> write(const void* buffer, size_t size) override {
-    return inner->write(buffer, size);
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    return inner->write(buffer);
   }
   kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const byte>> pieces) override {
     return inner->write(pieces);
@@ -139,7 +139,7 @@ public:
     // Wait for first line from server, forward to client. Then wait for client commands.
     return server->readLine()
         .then([this](kj::String line) {
-      auto promise = client->write(line.begin(), line.size());
+      auto promise = client->write(line.asBytes());
       return promise.attach(kj::mv(line))
           .then([this]() { return waitClient(); });
     });
@@ -154,13 +154,13 @@ private:
     return client->readLine()
         .then([this](kj::String line) {
       if (startsWithCaseInsensitive(line, "EHLO")) {
-        auto promise = server->write(line.begin(), line.size());
+        auto promise = server->write(line.asBytes());
         return promise.attach(kj::mv(line))
             .then([this]() { return waitServerEhlo(); });
       } else if (startsWithCaseInsensitive(line, "STARTTLS")) {
         // Yay security!
         constexpr kj::StringPtr REPLY = "220 Thank you for being secure\r\n"_kj;
-        return client->write(REPLY.begin(), REPLY.size())
+        return client->write(REPLY.asBytes())
             .then([this]() { return tls.wrapServer(kj::mv(client)); })
             .then([this](kj::Own<kj::AsyncIoStream> tlsClient) {
           // TODO(someday): In theory we should actually start an all-new connection here.
@@ -171,7 +171,7 @@ private:
         // would never execute any command except EHLO and STARTTLS in plaintext.
         //
         // TODO(someday): Allow server to refuse plaintext connections?
-        auto promise = server->write(line.begin(), line.size());
+        auto promise = server->write(line.asBytes());
         return promise.attach(kj::mv(line)).then([this]() {
           return pumpDuplex(kj::mv(client), kj::mv(server));
         });
@@ -192,7 +192,7 @@ private:
         end = true;
       }
 
-      auto promise = client->write(line.begin(), line.size());
+      auto promise = client->write(line.asBytes());
       return promise.attach(kj::mv(line))
           .then([this,end]() {
         if (end) {

@@ -110,7 +110,7 @@ HttpStatusInfo preconditionFailedInfo() {
 HttpStatusDescriptor::Reader getHttpStatusAnnotation(capnp::EnumSchema::Enumerant enumerant) {
   for (auto annotation: enumerant.getProto().getAnnotations()) {
     if (annotation.getId() == HTTP_STATUS_ANNOTATION_ID) {
-      return annotation.getValue().getStruct().getAs<HttpStatusDescriptor>();
+      return annotation.getValue().getStruct().as<HttpStatusDescriptor>();
     }
   }
   KJ_FAIL_ASSERT("Missing httpStatus annotation on status code enumerant.",
@@ -871,7 +871,7 @@ private:
 
 // Membrane policy, used to intercept calls to AppPersistent.save() on objects
 // provided by the application.
-class SaveMembranePolicy final: public capnp::MembranePolicy, public kj::Refcounted {
+class SaveMembranePolicy final: public capnp::MembranePolicy {
 public:
   kj::Maybe<capnp::Capability::Client> inboundCall(
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
@@ -899,9 +899,6 @@ public:
     return nullptr;
   }
 
-  kj::Own<capnp::MembranePolicy> addRef() override {
-    return kj::addRef(*this);
-  }
 
   bool shouldResolveBeforeRedirecting() override {
     return true;
@@ -946,7 +943,7 @@ protected:
     // Received bytes from the client.  Write them to serverStream.
     auto forked = upstreamOp.then([context,this]() mutable {
       auto message = context.getParams().getMessage();
-      return serverStream->write(message.begin(), message.size());
+      return serverStream->write(message.asBytes());
     }).fork();
     upstreamOp = forked.addBranch();
     return forked.addBranch();
@@ -979,14 +976,11 @@ public:
   RefcountedAsyncIoStream(kj::Own<kj::AsyncIoStream>&& stream)
       : stream(kj::mv(stream)) {}
 
-  kj::Promise<size_t> read(void* buffer, size_t minBytes, size_t maxBytes) override {
-    return stream->read(buffer, minBytes, maxBytes);
-  }
   kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
     return stream->tryRead(buffer, minBytes, maxBytes);
   }
-  kj::Promise<void> write(const void* buffer, size_t size) override {
-    return stream->write(buffer, size);
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    return stream->write(buffer);
   }
   kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const byte>> pieces) override {
     return stream->write(pieces);
@@ -1048,15 +1042,15 @@ public:
       if (isChunked) {
         kj::String chunkSize = kj::str(kj::hex(data.size()), "\r\n");
         kj::ArrayPtr<char> buffer = chunkSize.asArray();
-        return stream->write(buffer.begin(), buffer.size())
+        return stream->write(buffer.asBytes())
             .attach(kj::mv(chunkSize))
             .then([this, data] () {
-          return stream->write(data.begin(), data.size()).then([this] () {
-            return stream->write("\r\n", 2);
+          return stream->write(data.asBytes()).then([this] () {
+            return stream->write(kj::asBytes("\r\n", 2));
           });
         });
       } else {
-        return stream->write(data.begin(), data.size());
+        return stream->write(data.asBytes());
       }
     });
     auto fork = promise.fork();
@@ -1078,7 +1072,7 @@ public:
 
     if (isChunked) {
       previousWrite = previousWrite.then([this]() {
-        return stream->write("0\r\n\r\n", 5);
+        return stream->write(kj::asBytes("0\r\n\r\n", 5));
       });
     }
 
@@ -1128,7 +1122,7 @@ private:
 
       auto bytes = toBytes(reqString);
       kj::ArrayPtr<const byte> bytesRef = bytes;
-      previousWrite = stream->write(bytesRef.begin(), bytesRef.size()).attach(kj::mv(bytes));
+      previousWrite = stream->write(bytesRef.asBytes()).attach(kj::mv(bytes));
     }
   }
 };
@@ -1223,7 +1217,7 @@ public:
 
       // We need to verify the capability is still connected. Send a dummy call to check. We'll
       // use a known-invalid type ID / method number and expect to get an UNIMPLEMENTED error.
-      auto ping = identity.typelessRequest(0, 65535, capnp::MessageSize { 4, 0 });
+      auto ping = identity.typelessRequest(0, 65535, capnp::MessageSize { 4, 0 }, {});
       ping.initAsAnyStruct(0, 0);
       return ping.send().then([identity](auto&&) mutable -> kj::Promise<Identity::Client> {
         // Weird, we shouldn't get here.
@@ -1288,18 +1282,12 @@ private:
   kj::AutoCloseFd trashDir;
 
   struct SessionRecord {
-    SessionRecord(const SessionRecord& other) = default;
-    SessionRecord(SessionRecord&& other) = default;
-
     SessionContext::Client& sessionCtx;
     SessionInfo::Reader sessionInfo;
   };
   std::map<kj::StringPtr, SessionRecord> sessions;
 
   struct IdentityRecord {
-    IdentityRecord(const IdentityRecord& other) = delete;
-    IdentityRecord(IdentityRecord&& other) = default;
-
     kj::String textId;
     Identity::Client identity;
   };
@@ -1641,7 +1629,7 @@ public:
         (kj::Own<kj::AsyncIoStream>&& stream) mutable {
       kj::ArrayPtr<const byte> httpRequestRef = httpRequest;
       auto& streamRef = *stream;
-      return streamRef.write(httpRequestRef.begin(), httpRequestRef.size())
+      return streamRef.write(httpRequestRef.asBytes())
           .attach(kj::mv(httpRequest))
           .then([KJ_MVCAP(stream), KJ_MVCAP(clientStream), responseStream, context]
                 () mutable {
@@ -1893,7 +1881,7 @@ private:
         (kj::Own<kj::AsyncIoStream>&& stream) mutable {
       kj::ArrayPtr<const byte> httpRequestRef = httpRequest;
       auto& streamRef = *stream;
-      return streamRef.write(httpRequestRef.begin(), httpRequestRef.size())
+      return streamRef.write(httpRequestRef.asBytes())
           .attach(kj::mv(httpRequest))
           .then([KJ_MVCAP(stream), responseStream, context, ignoreBody]() mutable {
         // Note:  Do not do stream->shutdownWrite() as some HTTP servers will decide to close the
@@ -1936,7 +1924,7 @@ private:
         (kj::Own<kj::AsyncIoStream>&& stream) mutable {
       kj::StringPtr httpRequestRef = httpRequest;
       auto& streamRef = *stream;
-      return streamRef.write(httpRequestRef.begin(), httpRequestRef.size())
+      return streamRef.write(httpRequestRef.asBytes())
           .attach(kj::mv(httpRequest))
           .then([KJ_MVCAP(stream), context]() mutable {
         // Note:  Do not do stream->shutdownWrite() as some HTTP servers will decide to close the
@@ -2085,7 +2073,7 @@ public:
     // Write to temp file. Prefix name with _ in case `id` starts with '.'.
     auto tmpFilename = kj::str("/var/mail/tmp/_", id);
     auto mailFd = raiiOpen(tmpFilename, O_WRONLY | O_CREAT | O_EXCL);
-    kj::FdOutputStream((int)mailFd).write(text.begin(), text.size());
+    kj::FdOutputStream((int)mailFd).write(text.asBytes());
     mailFd = nullptr;
 
     // Move to final location.
@@ -2100,7 +2088,7 @@ private:
 
     // Get 16 random bytes.
     kj::byte bytes[16];
-    kj::FdInputStream(raiiOpen("/dev/urandom", O_RDONLY)).read(bytes, sizeof(bytes));
+    kj::FdInputStream(raiiOpen("/dev/urandom", O_RDONLY)).read(kj::asBytes(bytes));
 
     // Base64 encode, using digits safe for MIME boundary or a filename.
     static const char DIGITS[65] =
@@ -2413,12 +2401,12 @@ public:
 
   kj::Promise<void> getViewInfo(GetViewInfoContext context) override {
     KJ_IF_MAYBE(promise, appHooks) {
-      return (*promise)->addBranch().then([this, context](auto appHooks) -> kj::Promise<void> {
+      return (*promise)->addBranch().then([this, context](auto appHooks) mutable -> kj::Promise<void> {
         return appHooks.getViewInfoRequest().send()
           .then([context](auto results) mutable -> kj::Promise<void> {
             context.setResults(results);
             return kj::READY_NOW;
-          }, [this, context](kj::Exception&& e) -> kj::Promise<void> {
+          }, [this, context](kj::Exception&& e) mutable -> kj::Promise<void> {
             if(e.getType() == kj::Exception::Type::UNIMPLEMENTED) {
               return getViewInfoFromConfig(context);
             } else {
@@ -2635,7 +2623,7 @@ public:
 
     if (objectId.isApplication()) {
       KJ_IF_MAYBE(promise, appHooks) {
-        return (*promise)->addBranch().then([context, objectId](auto appHooks) -> kj::Promise<void> {
+        return (*promise)->addBranch().then([context, objectId](auto appHooks) mutable -> kj::Promise<void> {
             auto req = appHooks.restoreRequest();
             req.setObjectId(objectId.getApplication());
             return req.send().then([context](auto results) mutable -> kj::Promise<void> {
@@ -2749,7 +2737,7 @@ public:
   SandstormHttpBridgeMain(kj::ProcessContext& context)
       : context(context),
         ioContext(kj::setupAsyncIo()),
-        appMembranePolicy(kj::refcounted<SaveMembranePolicy>()),
+        appMembranePolicy(kj::rc<SaveMembranePolicy>()),
         appHooksFulfiller(nullptr) {
     kj::UnixEventPort::captureSignal(SIGCHLD);
   }
@@ -2798,7 +2786,7 @@ public:
     return serverPort.accept().then(
         [&, KJ_MVCAP(bridge)](kj::Own<kj::AsyncIoStream>&& connection) mutable {
       auto connectionState = kj::heap<AcceptedConnection>(
-          capnp::reverseMembrane(bridge, appMembranePolicy->addRef()),
+          capnp::reverseMembrane(bridge, appMembranePolicy.addRef()),
           kj::mv(connection));
 
       KJ_IF_MAYBE(fulfiller, appHooksFulfiller) {
@@ -2808,7 +2796,7 @@ public:
         (*fulfiller)->fulfill(
           capnp::membrane(
             connectionState->rpcSystem.bootstrap(vatId),
-            appMembranePolicy->addRef()
+            appMembranePolicy.addRef()
           ).castAs<AppHooks<>>()
         );
         fulfiller = nullptr;
@@ -2997,7 +2985,7 @@ private:
   kj::AsyncIoContext ioContext;
   kj::Own<kj::NetworkAddress> address;
   kj::Vector<kj::String> command;
-  kj::Own<SaveMembranePolicy> appMembranePolicy;
+  kj::Rc<SaveMembranePolicy> appMembranePolicy;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<AppHooks<>::Client>>> appHooksFulfiller;
 
   kj::Promise<int> onChildExit(pid_t pid) {

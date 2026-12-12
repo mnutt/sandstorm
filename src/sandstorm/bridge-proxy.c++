@@ -111,7 +111,7 @@ public:
           kj::HttpHeaders headers(headerTable);
           headers.set(kj::HttpHeaderId::CONTENT_TYPE, "application/json; charset=UTF-8");
           auto stream = response.send(200, "OK", headers, text.size());
-          auto promise = stream->write(text.begin(), text.size());
+          auto promise = stream->write(text.asBytes());
           return promise.attach(kj::mv(stream), kj::mv(text));
         });
       }
@@ -142,9 +142,6 @@ private:
   WebSessionBridge::Tables webSessionBridgeTables;
 
   struct TokenInfo {
-    TokenInfo(const TokenInfo&) = delete;
-    TokenInfo(TokenInfo&&) = default;
-
     kj::String key;
     kj::Own<WebSessionBridge> service;
   };
@@ -158,7 +155,7 @@ private:
       // to refcounting, the CapRedirector could outlive the BridgeProxy. Luckily it doesn't need
       // to capture "this".
       auto cap = capnp::Capability::Client(
-          kj::heap<CapRedirector>([sandstormApi=sandstormApi,token=kj::str(token)]() mutable {
+          kj::refcounted<CapRedirector>([sandstormApi=sandstormApi,token=kj::str(token)]() mutable {
         auto req = sandstormApi.restoreRequest();
         req.setToken(kj::decodeBase64(token));
         return req.send().getCap();

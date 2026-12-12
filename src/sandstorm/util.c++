@@ -218,7 +218,7 @@ kj::Promise<void> pump(kj::InputStream& input, ByteStream::Client stream) {
   auto orphan = orphanage.newOrphan<capnp::Data>(8192);
   auto buffer = orphan.get();
 
-  size_t n = input.tryRead(buffer.begin(), 1, buffer.size());
+  size_t n = input.tryRead(buffer.asBytes(), 1);
   if (n == 0) {
     return stream.doneRequest(capnp::MessageSize {4, 0}).send().then([](auto&&) {});
   }
@@ -352,14 +352,14 @@ void recursivelyDelete(kj::StringPtr path) {
       "refusing to recursively delete directory name with trailing / to reduce risk of "
       "catastrophic empty-string bugs");
   struct stat stats;
-  KJ_SYSCALL(lstat(path.cStr(), &stats), path) { return; }
+  KJ_SYSCALL(lstat(path.cStr(), &stats), path);
   if (S_ISDIR(stats.st_mode)) {
     for (auto& file: listDirectory(path)) {
       recursivelyDelete(kj::str(path, "/", file));
     }
-    KJ_SYSCALL(rmdir(path.cStr()), path) { break; }
+    KJ_SYSCALL(rmdir(path.cStr()), path);
   } else {
-    KJ_SYSCALL(unlink(path.cStr()), path) { break; }
+    KJ_SYSCALL(unlink(path.cStr()), path);
   }
 }
 
@@ -368,14 +368,14 @@ void recursivelyDeleteAt(int fd, kj::StringPtr path) {
       "refusing to recursively delete directory name with trailing / to reduce risk of "
       "catastrophic empty-string bugs");
   struct stat stats;
-  KJ_SYSCALL(fstatat(fd, path.cStr(), &stats, AT_SYMLINK_NOFOLLOW), path) { return; }
+  KJ_SYSCALL(fstatat(fd, path.cStr(), &stats, AT_SYMLINK_NOFOLLOW), path);
   if (S_ISDIR(stats.st_mode)) {
     for (auto& file: listDirectoryAt(fd, path)) {
       recursivelyDeleteAt(fd, kj::str(path, "/", file));
     }
-    KJ_SYSCALL(unlinkat(fd, path.cStr(), AT_REMOVEDIR), path) { break; }
+    KJ_SYSCALL(unlinkat(fd, path.cStr(), AT_REMOVEDIR), path);
   } else {
-    KJ_SYSCALL(unlinkat(fd, path.cStr(), 0), path) { break; }
+    KJ_SYSCALL(unlinkat(fd, path.cStr(), 0), path);
   }
 }
 
@@ -405,7 +405,7 @@ kj::Array<byte> readAllBytes(int fd) {
   kj::Vector<byte> content;
   for (;;) {
     byte buffer[4096];
-    size_t n = input.tryRead(buffer, sizeof(buffer), sizeof(buffer));
+    size_t n = input.tryRead(kj::asBytes(buffer), sizeof(buffer));
     content.addAll(buffer, buffer + n);
     if (n < sizeof(buffer)) {
       // Done!
@@ -420,7 +420,7 @@ kj::String readAll(int fd) {
   kj::Vector<char> content;
   for (;;) {
     char buffer[4096];
-    size_t n = input.tryRead(buffer, sizeof(buffer), sizeof(buffer));
+    size_t n = input.tryRead(kj::asBytes(buffer), sizeof(buffer));
     content.addAll(buffer, buffer + n);
     if (n < sizeof(buffer)) {
       // Done!
@@ -893,7 +893,7 @@ capnp::Capability::Server::DispatchCallResult CapRedirector::dispatchCall(
     uint64_t interfaceId, uint16_t methodId,
     capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) {
   capnp::AnyPointer::Reader params = context.getParams();
-  auto req = target.typelessRequest(interfaceId, methodId, params.targetSize());
+  auto req = target.typelessRequest(interfaceId, methodId, params.targetSize(), {});
   req.set(params);
 
   auto oldIteration = iteration;
@@ -915,7 +915,7 @@ capnp::Capability::Server::DispatchCallResult CapRedirector::dispatchCall(
     // OK, this disconnect is new to us. We need to determine if this disconnected capability
     // is our direct target or something else that was accessed as part of the call. So, send
     // a dummy call to check.
-    auto ping = target.typelessRequest(0, 65535, capnp::MessageSize { 4, 0 });
+    auto ping = target.typelessRequest(0, 65535, capnp::MessageSize { 4, 0 }, {});
     ping.initAsAnyStruct(0, 0);
     return ping.send().then([](auto&&) -> void {
       KJ_LOG(ERROR, "dummy ping request should have failed with UNIMPLEMENTED");
