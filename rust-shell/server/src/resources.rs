@@ -122,10 +122,16 @@ pub struct ViewReference {
 impl api::view_reference::Server for ViewReference {
     async fn open(
         self: Rc<Self>,
-        _: api::view_reference::OpenParams,
+        params: api::view_reference::OpenParams,
         mut results: api::view_reference::OpenResults,
     ) -> capnp::Result<()> {
-        let (view, session) = match self.scope.open(self.grain_id.clone()).await {
+        let input = params.get()?;
+        let resume = input
+            .has_resume()
+            .then(|| crate::repository::Resume::read(input.get_resume()?))
+            .transpose()?;
+        let key = resume.as_ref().map(|r| r.key.clone());
+        let (view, session) = match self.scope.open(self.grain_id.clone(), resume).await {
             Ok(opened) => opened,
             Err(error) => {
                 return crate::workflow::failure(error, results.get().init_result().init_failure())
@@ -133,6 +139,9 @@ impl api::view_reference::Server for ViewReference {
         };
         let mut out = results.get().init_result().init_value();
         out.set_session(session);
+        if let Some(key) = key.filter(|_| self.scope.supports_resume()) {
+            out.set_resume_key(key);
+        }
         let mut out = out.init_view();
         out.set_grain_id(&view.grain_id);
         out.set_origin(&view.origin);

@@ -49,19 +49,31 @@ export class GrainWorkspace {
     if (this.selected !== id) this.changed({grainError:''});
     this.selected = id;
     // An unfinished open is canceled on navigation; established tabs stay live.
-    for (const [key, tab] of this.tabs) if (key !== id && tab.opening && !tab.background) {
+    for (const [key, tab] of this.tabs) if (key !== id && tab.opening && !tab.grain && !tab.background) {
       this.tabs.delete(key);
       tab.service.close();
     }
     this.publish();
   }
-  reset() {
+  reset(suspend = false) {
     ++this.generation;
-    const tabs = [...this.tabs.values()];
-    this.tabs.clear();
     this.dispositionChecks.clear();
-    for (const tab of tabs) tab.service.reset();
+    for (const [id, tab] of [...this.tabs]) {
+      // Remove first to suppress callbacks from discarded capabilities.
+      this.tabs.delete(id);
+      const retained = tab.service.reset({suspend});
+      if (retained) {
+        tab.grain = retained;
+        tab.opening = false;
+        this.tabs.set(id, tab);
+      }
+    }
     this.publish();
+  }
+  resume(menu: Grain[]) {
+    for (const [id, tab] of this.tabs) {
+      if (tab.grain?.suspended && !tab.opening) void tab.service.open(id, tab.grain.path, menu);
+    }
   }
   close(id = this.selected) {
     const tab = id ? this.tabs.get(id) : undefined;

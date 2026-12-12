@@ -9,3 +9,17 @@ export function frameUrl(value: string, declaredOrigin: string, shellOrigin = lo
   }
   return url;
 }
+
+// A reconnect must reuse the exact iframe URL, including its original path.
+// The app may since have navigated and reported a new path to the shell.
+export function resumeLease(url: string): string {
+  const id = new URL(url).searchParams.get('sessionid');
+  if (!id) throw new Error('Missing grain session.');
+  return id;
+}
+
+export function checkResume(previous: string, next: URL, key: string) {
+  if (!key || next.origin !== new URL(previous).origin || resumeLease(next.href) !== resumeLease(previous)) {
+    throw new Error('Grain session changed.');
+  }
+}

@@ -685,22 +685,27 @@ view and its `GrainSession` capability. Expected access denials carry typed
 failures and no capability. The UI displays their application message and hides
 transport exception details. Late successes release their session; late failures
 have nothing to release. Malformed iframe URLs also release the issued session.
-There is no compatibility wrapper for the previous unwrapped result. Explicit close, capability
-release and WebSocket disconnect close the UI session. Navigation hides established
-iframes without unloading them; their independent sessions and app state stay live.
-Each tab has its own Meteor scope. Rust
-renews its lease every 10 seconds; Meteor expires abandoned leases after 45
-seconds, checked every five seconds. Closing, logout, or cancellation while opening also
-cleans up a session that finishes creation late. Old session handles cannot close
-a replacement session. Closing removes the UI session record, never the grain.
+Explicit close and capability release end the UI session. Navigation hides
+established iframes without unloading them. Each tab has an independent lease
+renewed every ten seconds. Closing removes the session record, never the grain.
 
-A Rust crash clears the old iframe; reconnect does not replay the open operation.
-The URL remains available for an explicit reopen or browser reload.
-The user can explicitly reopen with the same linked login. A Meteor restart
-removes bridge-issued leases. Rust-issued owner and shared leases survive that
-cleanup. Rust removes its leases at startup and records their deadlines in a
-MongoDB TTL index. If Mongo is unavailable during cleanup, the
-existing idle-session cleanup remains the fallback. Rolling back to a bundle
+For native account and shared-link views the browser opts into recovery on
+open. The shell holds a per-lease key in memory, separate from the iframe URL.
+On transport loss it suspends the mounted frames and releases RPC capabilities.
+A loaded session can be reclaimed until its existing lease expires (at most
+45 seconds from the last renewal). Rust startup retains these rows, with the
+same MongoDB TTL. Pending opens and Powerbox provider views are not recovered.
+
+Recovery runs the normal open authorization checks. One transaction matches
+the unexpired lease, key hash, grain, origin, login and sharing identity. Each
+attempt increments a browser-side generation before sending. The server accepts
+only higher generations, so a lost reply can be retried with the same key.
+The first successful gateway response permanently marks the lease eligible for
+recovery even while a later backend connection is waiting for its first response.
+Anonymous views remain anonymous. Stale renewals and closes cannot affect the replacement
+connection. The browser retains its iframe document only for the same lease
+and origin. Login changes, revocation and expiry require a new authorized open.
+Bridge-only sessions cannot be reclaimed. Rolling back to a bundle
 without this bridge leaves its existing three-minute idle-session cleanup in
 charge; it does not stop the grain.
 
@@ -872,8 +877,9 @@ grain menu; Meteor checks access and supplies the account-scoped grain title.
 Only explicit SPA routes serve the frontend index; unknown API and asset paths
 remain errors. Invalid app paths cannot navigate to another origin.
 
-A transient connection failure preserves the route but does not silently reopen
-the grain. Use **Reopen grain** or reload to restore it. Returning from the main
+A transient connection failure preserves the route and attempts to resume
+existing native sessions. If that fails, use **Reopen grain** or reload to
+start a fresh session. Returning from the main
 shell's sign-in handoff restores the route from a short-lived, tab-local record;
 only validated shell paths are accepted. Powerbox operations and API-token
 issuance are never replayed by the router.

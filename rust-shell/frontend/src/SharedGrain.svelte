@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { frameUrl } from './lib/frame-url';
+  import { checkResume, frameUrl, resumeLease } from './lib/frame-url';
   import Avatar from './components/ui/Avatar.svelte';
   import { onMount, untrack } from 'svelte';
   import { Conn } from 'capnp-es';
   import { SharedShell, type SharedShell$Client, type SharedSession$Client } from './generated/shell';
-  import { WebSocketTransport } from './lib/transport';
+  import { pipelined, WebSocketTransport } from './lib/transport';
   import { ViewOffers } from './lib/view-offers';
   import { runOperation } from './lib/operations';
   import { ApplicationError, unwrap, applicationErrorMessage } from './lib/results';
@@ -54,25 +54,48 @@
     if (grain) grain.path = next;
     pathChanged(next);
   }
-  function clear() {
+  let resumeKey = '';
+  let resumeGeneration = 0;
+  let leaseMs = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let retryUntil = 0;
+  function clear(retain = false) {
+    clearTimeout(retry);
     ++generation;
     lifetime.abort();
     lifetime = new AbortController();
     viewOffers?.close();
     viewOffers = undefined;
-    grain = null;
-    try { session?.client.close(); } catch { /* disconnected */ }
-    session = undefined; client = undefined;
-    connection?.shutdown(); connection = undefined;
-    if (socket) { socket.onopen = socket.onerror = socket.onclose = null; socket.close(); socket = undefined; }
+    if (!retain) { grain = null; resumeKey = ''; resumeGeneration = 0; retryUntil = 0; }
+    const oldSession = session, oldConnection = connection, oldSocket = socket;
+    session = undefined; client = undefined; connection = undefined; socket = undefined;
+    const shutdown = () => {
+      oldConnection?.shutdown();
+      oldSocket?.close();
+    };
+    // Let the old connection deliver explicit close before tearing it down.
+    if (!retain && oldSession && oldSocket?.readyState === WebSocket.OPEN) {
+      void runOperation(Promise.resolve().then(() => oldSession.close().promise()), 'Close shared grain')
+        .then(shutdown, shutdown);
+    } else shutdown();
   }
   function fail(message: string) { clear(); error = message; phase = 'error'; }
+  function disconnected() {
+    if (!retryUntil) retryUntil = Date.now() + leaseMs;
+    if (!grain || !resumeKey || Date.now() >= retryUntil) {
+      fail('Shared session ended or access was revoked. Reopen to check access again.');
+      return;
+    }
+    clear(true);
+    phase = 'loading';
+    retry = setTimeout(() => void start(), 1000);
+  }
   async function start() {
-    clear(); phase = 'loading'; error = '';
+    clear(!!grain); phase = 'loading'; error = '';
     const current = generation;
     const url = new URL(standalone ? '/_sandstorm/viewer/rpc' : '/shared-rpc',location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = socket = new WebSocket(url);
-    const failed = () => { if (generation === current) fail('Shared session ended or access was revoked. Reopen to check access again.'); };
+    const failed = () => { if (generation === current) disconnected(); };
     ws.onerror = ws.onclose = failed;
     try {
       await runOperation(new Promise<void>((resolve,reject) => {
@@ -82,7 +105,13 @@
       if (current !== generation) return;
       connection = new Conn(new WebSocketTransport(ws,failed));
       connection.onError = failed;
-      client = connection.bootstrap(SharedShell);
+      client = pipelined(connection.bootstrap(SharedShell));
+      if (grain) {
+        // Revalidate the same anonymous or identified session, never make a new choice.
+        phase = 'choice';
+        await open(revealedIdentity);
+        return;
+      }
       const response = await runOperation(client.inspect(params => {params.webkey=webkey;}).promise(), 'Check sharing link', {signal:lifetime.signal});
       if (current !== generation) return;
       const result = unwrap(response.result);
@@ -90,7 +119,11 @@
       accountChanged?.(info.signedIn);
       metadataChanged(info.title, '');
       phase = 'choice';
-    } catch (err) { if (current === generation) fail(applicationErrorMessage(err, 'Could not load this sharing link. Reopen it to check access again.')); }
+    } catch (err) {
+      if (current !== generation) return;
+      if (grain) disconnected();
+      else fail(applicationErrorMessage(err, 'Could not load this sharing link. Reopen it to check access again.'));
+    }
   }
   $effect(() => {
     if (!active || phase !== 'choice') return;
@@ -103,7 +136,16 @@
     phase = 'opening';
     const current = generation;
     try {
-      const response = await runOperation(client.open(params => {params.webkey=webkey;params.revealIdentity=revealIdentity;}).promise(),
+      const response = await runOperation(client.open(params => {
+        params.webkey = webkey;
+        params.revealIdentity = revealIdentity;
+        const resume = params._initResume();
+        if (grain) {
+          resume.lease = resumeLease(grain.url);
+          resume.key = resumeKey;
+          resume.generation = ++resumeGeneration;
+        }
+      }).promise(),
         'Open shared grain', {signal:lifetime.signal,onLateResult:response => {if (response.result._isValue) response.result.value.session.client.close();}});
       const result = unwrap(response.result);
       if (current !== generation) {result.session.client.close();return;}
@@ -111,13 +153,18 @@
       revealedIdentity = revealIdentity;
       viewOffers = new ViewOffers(session);
       const url = frameUrl(result.view.url, result.view.origin);
+      if (grain) checkResume(grain.url, url, result.resumeKey);
+      else initialDocument = true;
+      const resumed = !!grain;
+      resumeKey = result.resumeKey;
+      leaseMs = result.leaseSeconds * 1000;
+      retryUntil = 0;
       url.searchParams.set('path',path);
-      grain = {ready:false,grainId:result.view.grainId,path,url:url.href,origin:result.view.origin,title:result.view.title || info.title,
+      grain = {ready:resumed,grainId:result.view.grainId,path,url:grain?.url ?? url.href,origin:result.view.origin,title:result.view.title || info.title,
         backupWarning:'',owned:false,ownerTitle:result.view.ownerTitle,iconSrc:result.view.iconSrc,mainHref:result.view.mainHref};
       metadataChanged(grain.title, grain.iconSrc);
       phase = 'open';
-      initialDocument = true;
-      void session.whenReady().promise().then(response => {
+      if (!resumed) void session.whenReady().promise().then(response => {
         unwrap(response.result);
         if (current === generation && grain && initialDocument) grain = {...grain, ready:true};
       }).catch(err => {
@@ -125,12 +172,12 @@
       });
     } catch (err) {if (current === generation) fail(applicationErrorMessage(err, 'Could not load this sharing link. Reopen it to check access again.'));}
   }
-  onMount(() => {void start();return clear;});
+  onMount(() => {void start();return () => clear();});
 </script>
 <div class="shared-view" hidden={!active}>
   {#if grain}
     {#key frameRevision}
-      <GrainFrame {grain} {active} unread={revealedIdentity ? unreadFor?.(grain.grainId) : false}
+      <GrainFrame {grain} {active} suspended={phase !== 'open'} activityReady={phase === 'open'} unread={revealedIdentity ? unreadFor?.(grain.grainId) : false}
         acknowledgeActivity={revealedIdentity ? async () => {
           if (session && active) unwrap((await session.acknowledgeActivity().promise()).result);
         } : undefined} {toolbarTarget} pathChanged={appPathChanged} onFrameReload={() => { initialDocument = false; }} canManage={false} {viewOffers}

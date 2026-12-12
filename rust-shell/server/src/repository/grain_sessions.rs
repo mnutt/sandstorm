@@ -16,6 +16,13 @@ mod view_info;
 use view_info::ViewGeneration;
 
 #[derive(Clone, Copy)]
+struct AccountView<'a> {
+    grain_id: &'a str,
+    parent_origin: &'a str,
+    resume: Option<&'a Resume>,
+}
+
+#[derive(Clone, Copy)]
 struct ProviderQuery<'a> {
     packed: &'a [String],
     clauses: &'a std::sync::Arc<Vec<crate::powerbox::descriptor::Clause>>,
@@ -31,15 +38,150 @@ fn active_grain_by(field: &str, value: &str) -> Document {
     ]}}
 }
 
+pub(super) const LEASE_MS: i64 = crate::shell_capnp::GRAIN_LEASE_SECONDS as i64 * 1000;
+
+// The key belongs to the browser document. Each connection owns one generation.
+// A lost reply can be retried with a higher generation and the same credential.
+pub(crate) struct Resume {
+    pub lease: String,
+    pub generation: u32,
+    pub key: String,
+}
+
+impl Resume {
+    pub fn read(input: crate::shell_capnp::resume::Reader<'_>) -> capnp::Result<Self> {
+        let lease = input.get_lease()?.to_str()?;
+        let key = input.get_key()?.to_str()?;
+        let generation = input.get_generation();
+        if lease.len() > 128
+            || key.len() > 64
+            || lease.is_empty() != key.is_empty()
+            || lease.is_empty() != (generation == 0)
+        {
+            return Err(capnp::Error::failed(
+                "Invalid grain recovery request".into(),
+            ));
+        }
+        Ok(Self {
+            lease: lease.into(),
+            generation,
+            key: if lease.is_empty() {
+                secret().map_err(|_| capnp::Error::failed("Cannot create recovery key".into()))?
+            } else {
+                key.to_owned()
+            },
+        })
+    }
+}
+
 impl Repository {
+    // Both open paths have already authorized the new view in this transaction.
+    // On resume, match its complete identity against the *existing* row and only
+    // transfer ownership and deadlines. Never replace the app's live session.
+    pub(super) async fn save_view(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        mut row: Document,
+        resume: Option<&Resume>,
+    ) -> Result<(), Error> {
+        let sessions = self.db.collection::<Document>("sessions");
+        if let Some(resume) = resume {
+            row.insert("rustResumeGeneration", resume.generation);
+            if !resume.lease.is_empty() {
+                let mut selector = doc! {
+                    "rustResume": hash(&resume.key), "rustResumeGeneration":{"$lt":resume.generation}, "rustShellSession":true,
+                    "rustShellLeaseExpires":{"$gt":DateTime::now().timestamp_millis()},
+                    "powerboxRequest":{"$exists":false}, "denied":{"$exists":false},
+                    "rustEverLoaded":true,
+                };
+                // A private link can generate a random app identity at each fresh
+                // open. Preserve the original one after matching the login and user.
+                if row.contains_key("rustOwnerLogin") {
+                    selector.insert(
+                        "identityId",
+                        row.get_str("identityId")
+                            .map_err(|_| Error::GrainUnavailable)?,
+                    );
+                }
+                for field in [
+                    "_id",
+                    "hostId",
+                    "grainId",
+                    "parentOrigin",
+                    "userId",
+                    "rustOwnerLogin",
+                    "rustRecipientLogin",
+                    "hashedToken",
+                    "rustSharedLogin",
+                    "rustStandaloneLogin",
+                ] {
+                    selector.insert(
+                        field,
+                        row.get(field)
+                            .cloned()
+                            .unwrap_or_else(|| doc! {"$exists":false}.into()),
+                    );
+                }
+                let mut update = Document::new();
+                for field in [
+                    "rustResumeGeneration",
+                    "rustSharedScope",
+                    "timestamp",
+                    "rustShellLeaseExpires",
+                    "rustNativeExpiresAt",
+                ] {
+                    if let Some(value) = row.remove(field) {
+                        update.insert(field, value);
+                    }
+                }
+                let matched = sessions
+                    .update_one(selector, doc! {"$set":update})
+                    .session(tx)
+                    .await
+                    .map_err(storage_error("grain_sessions.resume"))?;
+                if matched.matched_count != 1 {
+                    return Err(Error::GrainUnavailable);
+                }
+                return Ok(());
+            }
+            row.insert("rustResume", hash(&resume.key));
+        }
+        sessions
+            .insert_one(row)
+            .session(tx)
+            .await
+            .map_err(storage_error("grain_sessions.insert"))?;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub async fn issue_account_session(
         &self,
         token: &str,
         grain_id: &str,
         parent_origin: &str,
     ) -> Result<crate::grain::View, Error> {
+        self.open_account_session(token, grain_id, parent_origin, None)
+            .await
+    }
+
+    pub(crate) async fn open_account_session(
+        &self,
+        token: &str,
+        grain_id: &str,
+        parent_origin: &str,
+        resume: Option<&Resume>,
+    ) -> Result<crate::grain::View, Error> {
         super::writes::retry_aborted(|| {
-            self.try_issue_account_session(token, grain_id, parent_origin, None)
+            self.try_issue_account_session(
+                token,
+                AccountView {
+                    grain_id,
+                    parent_origin,
+                    resume,
+                },
+                None,
+            )
         })
         .await
     }
@@ -59,7 +201,15 @@ impl Repository {
             clauses: &clauses,
         };
         super::writes::retry_aborted(|| {
-            self.try_issue_account_session(token, grain_id, origin, Some((requesters, query)))
+            self.try_issue_account_session(
+                token,
+                AccountView {
+                    grain_id,
+                    parent_origin: origin,
+                    resume: None,
+                },
+                Some((requesters, query)),
+            )
         })
         .await
     }
@@ -67,24 +217,20 @@ impl Repository {
     async fn try_issue_account_session(
         &self,
         token: &str,
-        grain_id: &str,
-        parent_origin: &str,
+        view: AccountView<'_>,
         request: Option<(&[String], ProviderQuery<'_>)>,
     ) -> Result<crate::grain::View, Error> {
-        self.with_resume_quota(|| {
-            self.try_issue_account_session_once(token, grain_id, parent_origin, request)
-        })
-        .await
+        self.with_resume_quota(|| self.try_issue_account_session_once(token, view, request))
+            .await
     }
 
     async fn try_issue_account_session_once(
         &self,
         token: &str,
-        grain_id: &str,
-        parent_origin: &str,
+        view: AccountView<'_>,
         request: Option<(&[String], ProviderQuery<'_>)>,
     ) -> Result<crate::grain::View, Error> {
-        validate_id(grain_id)?;
+        validate_id(view.grain_id)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let outcome = async {
@@ -100,7 +246,7 @@ impl Repository {
             } else {
                 None
             };
-            self.insert_account_session(tx, account, token, grain_id, parent_origin, request)
+            self.insert_account_session(tx, account, token, view, request)
                 .await
         }
         .await;
@@ -112,10 +258,14 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         account: &super::sessions::Account,
         token: &str,
-        grain_id: &str,
-        parent_origin: &str,
+        view: AccountView<'_>,
         request: Option<(&str, ProviderQuery<'_>)>,
     ) -> Result<crate::grain::View, Error> {
+        let AccountView {
+            grain_id,
+            parent_origin,
+            resume,
+        } = view;
         let grains = self.db.collection::<Document>("grains");
         let mut projection =
             doc! {"userId":1,"identityId":1,"title":1,"appId":1,"packageId":1,"private":1};
@@ -189,7 +339,10 @@ impl Repository {
         } else {
             (format!("rr-{}", secret()?), "rustRecipientLogin")
         };
-        let expires = account.expires.min(now.timestamp_millis() + 45000);
+        let expires = account.expires.min(now.timestamp_millis() + LEASE_MS);
+        let id = resume
+            .filter(|r| !r.lease.is_empty())
+            .map_or(id, |r| r.lease.clone());
         let host = hash(&id);
         let tab = hash(&format!("tab:{id}"));
         let mut row = doc! {
@@ -205,12 +358,7 @@ impl Repository {
                 doc! {"requestingSession":requester,"descriptors":descriptors},
             );
         }
-        self.db
-            .collection::<Document>("sessions")
-            .insert_one(row)
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("grain_sessions.insert"))?;
+        self.save_view(tx, row, resume).await?;
         let origin = format!(
             "{}://{}",
             self.main_url.scheme(),
@@ -309,30 +457,35 @@ impl Repository {
         Ok(Document::new()) // Legacy public grain opened by ID.
     }
 
+    #[cfg(test)]
     pub async fn keep_owner_session(
         &self,
         token: &str,
         id: &str,
         grain: &str,
     ) -> Result<Option<String>, Error> {
-        self.renew_account_session(token, id, grain, true).await
+        self.renew_account_session(token, id, grain, true, None)
+            .await
     }
 
+    #[cfg(test)]
     pub async fn keep_recipient_session(
         &self,
         token: &str,
         id: &str,
         grain: &str,
     ) -> Result<Option<String>, Error> {
-        self.renew_account_session(token, id, grain, false).await
+        self.renew_account_session(token, id, grain, false, None)
+            .await
     }
 
-    async fn renew_account_session(
+    pub(crate) async fn renew_account_session(
         &self,
         token: &str,
         id: &str,
         grain: &str,
         owned: bool,
+        generation: Option<u32>,
     ) -> Result<Option<String>, Error> {
         let account = self.authorize(token).await?;
         let mut snapshot = self.gateway_snapshot().await?;
@@ -364,10 +517,10 @@ impl Repository {
             .then(|| owner.to_owned());
         let now = DateTime::now();
         let millis = now.timestamp_millis();
-        let expires = (millis + 45000).min(account.expires);
+        let expires = (millis + LEASE_MS).min(account.expires);
         let renewed = self.db.collection::<Document>("sessions")
             .update_one(doc! {"_id":id,"grainId":grain,"userId":&account.account_id,"rustShellSession":true,(binding):hash(token),
-                "denied":{"$exists":false},"rustShellLeaseExpires":{"$gt":millis}},
+                "rustResumeGeneration":generation, "denied":{"$exists":false},"rustShellLeaseExpires":{"$gt":millis}},
                 doc! {"$max":{"timestamp":millis},"$set":{"rustShellLeaseExpires":expires,"rustNativeExpiresAt":DateTime::from_millis(expires)}})
             .await.map_err(storage_error("grain_sessions.renew"))?;
         if renewed.matched_count != 1 {
@@ -440,10 +593,19 @@ impl Repository {
         }
     }
 
+    #[cfg(test)]
     pub async fn discard_shared_session(&self, id: &str, webkey_hash: &str) -> Result<(), Error> {
+        self.release_shared_session(id, webkey_hash, None).await
+    }
+    pub(crate) async fn release_shared_session(
+        &self,
+        id: &str,
+        webkey_hash: &str,
+        generation: Option<u32>,
+    ) -> Result<(), Error> {
         self.db
             .collection::<Document>("sessions")
-            .delete_one(doc! {"_id":id,"rustShellSession":true,"hashedToken":webkey_hash})
+            .delete_one(doc! {"_id":id,"rustResumeGeneration":generation,"rustShellSession":true,"hashedToken":webkey_hash})
             .await
             .map_err(storage_error("grain_sessions.discard_shared"))?;
         Ok(())
@@ -454,8 +616,16 @@ impl Repository {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn discard_account_session(&self, id: &str) -> Result<(), Error> {
-        self.close_session_tree(doc! {"_id":id, "rustShellSession":true,"$or":[{"rustOwnerLogin":{"$exists":true}},{"rustRecipientLogin":{"$exists":true}}]}).await
+        self.release_account_session(id, None).await
+    }
+    pub(crate) async fn release_account_session(
+        &self,
+        id: &str,
+        generation: Option<u32>,
+    ) -> Result<(), Error> {
+        self.close_session_tree(doc! {"_id":id, "rustResumeGeneration":generation, "rustShellSession":true,"$or":[{"rustOwnerLogin":{"$exists":true}},{"rustRecipientLogin":{"$exists":true}}]}).await
     }
 }
 
@@ -1278,7 +1448,7 @@ impl Repository {
     ) -> Result<(), Error> {
         // Keep cancellation, access failures and internal errors generic.
         let result = match outcome {
-            Ok(()) => doc! {"hasLoaded":true},
+            Ok(()) => doc! {"hasLoaded":true,"rustEverLoaded":true},
             Err(Error::AppNotInstalled) => doc! {"rustOpenFailed":"appNotInstalled"},
             Err(Error::DevAppNotMounted) => doc! {"rustOpenFailed":"devAppNotMounted"},
             Err(_) => doc! {"rustOpenFailed":true},

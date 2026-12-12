@@ -44,6 +44,7 @@ export interface ActiveGrain {
   owned: boolean;
   ready: boolean;
   frameRevision?: number;
+  suspended?: boolean;
   path: string;
   grainId: string;
   origin: string;

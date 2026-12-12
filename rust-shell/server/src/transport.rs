@@ -68,6 +68,11 @@ pub async fn serve(
         bootstrap.client,
         service.synchronize(watch),
         maintain,
+        || {
+            if let Some(scope) = &service.grain {
+                scope.detach();
+            }
+        },
     )
     .await;
     service.observations.close();
@@ -97,6 +102,7 @@ pub async fn serve_shared(
         bootstrap.client,
         std::future::pending::<()>(),
         service.maintain(shared.backend.as_ref()),
+        || service.detach(),
     )
     .await;
     service.close().await;
@@ -107,6 +113,7 @@ async fn serve_rpc(
     bootstrap: capnp::capability::Client,
     synchronize: impl std::future::Future<Output = ()>,
     maintain: impl std::future::Future<Output = ()>,
+    disconnected: impl FnOnce(),
 ) {
     let (mut ws_out, mut ws_in) = socket.split();
     let (rpc_io, bridge_io) = tokio::io::duplex(64 * 1024);
@@ -118,7 +125,7 @@ async fn serve_rpc(
         rpc_twoparty_capnp::Side::Server,
         options(),
     );
-    let rpc = RpcSystem::new(Box::new(network), Some(bootstrap));
+    let mut rpc = RpcSystem::new(Box::new(network), Some(bootstrap));
     let protocol = RefCell::new(crate::rpc_protocol::Protocol::new());
     let incoming = async {
         while let Some(Ok(message)) = ws_in.next().await {
@@ -153,11 +160,12 @@ async fn serve_rpc(
             }
         }
     };
-    // Dropping any one future drops the RPC system, capabilities and both IO halves.
+    // Mark recoverable leases before dropping the RPC system and its capabilities.
+    // Authorization or maintenance failure still closes them immediately.
     tokio::select! {
-        _ = rpc => {},
-        _ = incoming => {},
-        _ = outgoing => {},
+        _ = &mut rpc => {},
+        _ = incoming => disconnected(),
+        _ = outgoing => disconnected(),
         _ = synchronize => {},
         _ = maintain => {},
     }

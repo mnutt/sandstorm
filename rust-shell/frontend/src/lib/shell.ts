@@ -40,7 +40,7 @@ export class ShellService {
         this.update({rpcReady: false});
         this.grainList.clear();
         this.notificationList.clear();
-        this.grains.reset();
+        this.grains.reset(true);
         clearStoredTemplateOffers();
         this.profile.reset();
         this.accountSettings.reset();
@@ -87,6 +87,7 @@ export class ShellService {
     this.update({isAdmin:snapshot.isAdmin, appsVersion:snapshot.appsVersion, hasUnread:snapshot.hasUnread, accountPictureUrl:snapshot.accountPictureUrl, status: 'ready', entries, grains, grainsLimited: snapshot.grains.hasMore,
       revision: snapshot.revision, total: snapshot.entries.total, connectionError: '' });
     this.grains.applyMenu(grains);
+    this.grains.resume(grains);
   }
   watchGrains(query:GrainQuery,changed:(grains:Grain[],more:boolean)=>void,failed:(error:unknown)=>void) {return watchGrains(this.connection,query,changed,failed);}
   watchNotifications(page:number,changed:(entries:Notification[],total:number)=>void,failed:(error:unknown)=>void) {return watchNotifications(this.connection,page,changed,failed);}

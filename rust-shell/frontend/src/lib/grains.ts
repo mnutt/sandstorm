@@ -1,4 +1,4 @@
-import { frameUrl } from './frame-url';
+import { checkResume, frameUrl, resumeLease } from './frame-url';
 import type { ShareGrant } from './sharing';
 import { sharingState, writeRole } from './sharing-client';
 import { ApplicationError, unwrap, applicationErrorMessage } from './results';
@@ -11,6 +11,7 @@ import type { ShellConnection } from './connection';
 import type { ActiveGrain, Grain } from './model';
 import { ViewOffers } from './view-offers';
 import { TemplateOffers } from './template';
+import { pipelined } from './transport';
 import { runOperation } from './operations';
 
 interface GrainState { activeGrain: ActiveGrain | null; openingGrain: boolean; grainError: string }
@@ -20,6 +21,8 @@ export class GrainService {
   private session?: GrainSession$Client;
   private sharing?: Sharing$Client;
   private active: ActiveGrain | null = null;
+  private resumeKey = '';
+  private resumeGeneration = 0;
   private opening?: {id:string; path:string; row?:Grain};
   private initialDocument = true;
   private renaming = false;
@@ -27,7 +30,7 @@ export class GrainService {
   private cleanup: Promise<void> = Promise.resolve();
   private offers = new TemplateOffers();
   constructor(private connection: ShellConnection, private changed: (state: Partial<GrainState>) => void) {this.requests=new PowerboxRequests(connection);}
-  reset(release = true, error?: string) {
+  reset({ release = true, error, suspend = false }: {release?: boolean; error?: string; suspend?: boolean} = {}) {
     ++this.generation;
     this.viewOffers?.close();
     this.viewOffers = undefined;
@@ -35,15 +38,17 @@ export class GrainService {
     this.offers.clear();
     try { this.sharing?.client.close(); } catch { /* already disconnected */ }
     this.sharing = undefined;
-    try { if (release) this.session?.client.close(); } catch { /* already disconnected */ }
+    try { if (release && !(suspend && this.resumeKey)) this.session?.client.close(); } catch { /* already disconnected */ }
     this.session = undefined;
-    this.active = null;
+    this.active = suspend && this.resumeKey && this.active ? {...this.active, suspended:true} : null;
+    if (!this.active) { this.resumeKey = ''; this.resumeGeneration = 0; }
     this.opening = undefined;
     this.cleanup = Promise.resolve();
-    this.changed({ activeGrain: null, openingGrain: false,
+    this.changed({ activeGrain: this.active, openingGrain: false,
       ...(error ? {grainError:error} : this.renaming ? { grainError: 'Could not confirm rename. Check the current title before trying again.' } : {}),
     });
     this.renaming = false;
+    return this.active;
   }
   private release(session: GrainSession$Client, current = true): Promise<void> {
     const promise = Promise.resolve().then(() => session.close().promise());
@@ -55,24 +60,32 @@ export class GrainService {
   close() {
     const session = this.session;
     const cleanup = this.cleanup;
-    this.reset(false);
+    this.reset({release:false});
     this.cleanup = cleanup;
     // Navigating away is local and immediate. A subsequent open waits only for
     // bounded cleanup. Late open results are released by the generation check.
     if (session) this.cleanup = this.release(session);
   }
   async open(grainId: string, path: string, menu: Grain[]) {
-    if (this.opening || this.active) return;
+    const previous = this.active;
+    if (this.opening || (previous && !previous.suspended)) return;
     const generation = ++this.generation;
-    this.initialDocument = true;
+    if (!previous) this.initialDocument = true;
     const pending = this.opening = {id:grainId, path, row:menu.find(grain => grain.key === grainId)};
     this.changed({ openingGrain: true, grainError: '' });
     let reference: ViewReference$Client | undefined;
     try {
       await this.cleanup;
       if (generation !== this.generation) return;
-      reference = this.connection.shell.grainView(params => { params.grainId = grainId; }).getView();
-      const response = await this.connection.run(reference.open().promise(), 'Open grain', { onLateResult: response => {
+      reference = pipelined(this.connection.shell.grainView(params => { params.grainId = grainId; }).getView());
+      const response = await this.connection.run(reference.open(params => {
+        const resume = params._initResume();
+        if (previous) {
+          resume.lease = resumeLease(previous.url);
+          resume.key = this.resumeKey;
+          resume.generation = ++this.resumeGeneration;
+        }
+      }).promise(), 'Open grain', { onLateResult: response => {
         if (response.result._isValue) return this.release(response.result.value.session, false);
       } });
       const result = unwrap(response.result);
@@ -80,43 +93,49 @@ export class GrainService {
       let url: URL;
       try {
         url = frameUrl(result.view.url, result.view.origin);
+        if (previous) checkResume(previous.url, url, result.resumeKey);
       } catch (error) {
         void this.release(result.session);
         throw error;
       }
       url.searchParams.set('path', pending.path);
       const known = pending.row;
+      this.resumeKey = result.resumeKey;
       const session = this.session = result.session;
       this.viewOffers = new ViewOffers(session);
       this.active = {
-        ready: false,
+        ready: !!previous, frameRevision: previous?.frameRevision,
         owned: result.view.owned,
         backupWarning: result.view.backupWarning,
         iconSrc: result.view.iconSrc || known?.iconSrc || '',
-        grainId, path:pending.path, origin: result.view.origin, url: url.href,
+        grainId, path:pending.path, origin: result.view.origin, url: this.active?.url ?? url.href,
         title: result.view.title || known?.title || 'Grain',
         ownerTitle: result.view.ownerTitle || known?.ownerTitle || '',
         mainHref: result.view.mainHref || known?.href || location.origin + '/main-shell',
       };
       this.changed({ activeGrain: this.active });
-      void session.whenReady().promise().then(response => {
+      if (!previous) void session.whenReady().promise().then(response => {
         unwrap(response.result);
         if (generation !== this.generation || !this.active || !this.initialDocument) return;
         this.active = {...this.active, ready: true};
         this.changed({activeGrain:this.active});
       }).catch(error => {
         if (!(error instanceof ApplicationError) || generation !== this.generation || !this.active || !this.initialDocument) return;
-        this.reset(false, error.message);
+        this.reset({release:false, error:error.message});
         void this.release(session);
       });
 
       const ended = () => {
         if (generation !== this.generation) return;
-        this.reset(true, 'This grain session ended. Reopen the grain to continue.');
+        this.reset({error:'This grain session ended. Reopen the grain to continue.'});
       };
       void session.whenClosed().promise().then(ended, ended);
     } catch (error) {
-      if (generation === this.generation) this.changed({ grainError: applicationErrorMessage(error, 'Unable to open grain. Please try opening it again.') });
+      if (generation === this.generation) {
+        const message = applicationErrorMessage(error, 'Unable to open grain. Please try opening it again.');
+        if (previous) this.reset({release:false, error:message});
+        else this.changed({ grainError: message });
+      }
     } finally {
       reference?.client.close();
       if (generation === this.generation) {
@@ -136,6 +155,7 @@ export class GrainService {
     this.changed({activeGrain:this.active});
   }
   pathChanged(path: string) {
+    if (this.opening) this.opening.path = path;
     if (this.active) { this.active = { ...this.active, path }; this.changed({activeGrain:this.active}); }
   }
   applyMenu(grains: Grain[]) {

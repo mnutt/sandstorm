@@ -518,6 +518,7 @@ impl Repository {
                                                     Some("sessions"),
                                                     "timestamp"
                                                         | "hasLoaded"
+                                                        | "rustEverLoaded"
                                                         | "rustOpenAttempt"
                                                         | "rustOpenFailed"
                                                 )

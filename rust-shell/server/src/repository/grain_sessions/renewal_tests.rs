@@ -191,3 +191,131 @@ async fn cancelled_native_close_finishes_deleting_the_lease() {
         })
         .await;
 }
+
+#[tokio::test]
+#[ignore = "owns an isolated Mongo replica set"]
+async fn resume_loaded_views_across_lost_replies_and_gateway_reopens() {
+    let (_dir, _mongo, repo) = fixture().await;
+    let cookie = repo
+        .login_with_dev_account("Alice", true, None)
+        .await
+        .unwrap()
+        .token;
+    let account = repo.authorize(&cookie).await.unwrap().account_id;
+    let origin = "https://example.org";
+    let col = |name| repo.db.collection::<Document>(name);
+    col("grains").insert_one(doc! {"_id":"grain","userId":&account,"appId":"app","packageId":"pkg","identityId":"a".repeat(64),"private":true}).await.unwrap();
+    let sessions = col("sessions");
+    let request = |lease: &str, key: &str| Resume {
+        lease: lease.into(),
+        generation: u32::from(!lease.is_empty()),
+        key: if lease.is_empty() {
+            secret().unwrap()
+        } else {
+            key.into()
+        },
+    };
+    let first = request("", "");
+    let view = repo
+        .open_account_session(&cookie, "grain", origin, Some(&first))
+        .await
+        .unwrap();
+    let id = &view.lease;
+    let second = request(id, &first.key);
+    let open = |r| repo.open_account_session(&cookie, "grain", origin, Some(r));
+    assert!(open(&second).await.is_err());
+    let attempt = repo.begin_browser_open(id, &view.origin).await.unwrap();
+    repo.finish_browser_open(id, &attempt, Ok(()))
+        .await
+        .unwrap();
+    // The gateway has reopened the backend but its first response is outstanding.
+    let _pending = repo.begin_browser_open(id, &view.origin).await.unwrap();
+    repo.end_previous_native_sessions().await.unwrap();
+    let wrong = request(id, "wrong");
+    assert!(open(&wrong).await.is_err());
+    assert!(repo
+        .open_account_session(&cookie, "grain", "https://other.example", Some(&second))
+        .await
+        .is_err());
+    assert_eq!(open(&second).await.unwrap().url, view.url);
+    assert!(open(&second).await.is_err());
+    // Lose the first reply. The client can still advance using its original key.
+    let third = Resume {
+        generation: 2,
+        ..request(id, &first.key)
+    };
+    assert_eq!(open(&third).await.unwrap().url, view.url);
+    assert!(open(&second).await.is_err());
+    let old = second.generation;
+    repo.release_account_session(id, Some(old)).await.unwrap();
+    assert!(repo
+        .renew_account_session(&cookie, id, "grain", true, Some(old))
+        .await
+        .is_err());
+    let current = third.generation;
+    repo.renew_account_session(&cookie, id, "grain", true, Some(current))
+        .await
+        .unwrap();
+    sessions
+        .update_one(doc! {"_id":id}, doc! {"$set":{"rustShellLeaseExpires":0}})
+        .await
+        .unwrap();
+    assert!(open(&Resume {
+        generation: 3,
+        ..request(id, &first.key)
+    })
+    .await
+    .is_err());
+
+    let link = "share";
+    let token = crate::repository::token_hash(link);
+    col("apiTokens").insert_one(doc!{"_id":&token,"accountId":&account,"grainId":"grain","forSharing":true,"owner":{"webkey":null},"roleAssignment":{"allAccess":null}}).await.unwrap();
+    let mount = crate::repository::SharedMount {
+        origin,
+        domain: None,
+        cookie: None,
+    };
+    let login = hash(&cookie);
+    for identity in [None, Some(login.as_str())] {
+        let first = request("", "");
+        let view = repo
+            .open_shared_session(link, "old", mount, identity, Some(&first))
+            .await
+            .unwrap()
+            .unwrap();
+        let id = &view.lease;
+        sessions
+            .update_one(
+                doc! {"_id":id},
+                doc! {"$set":{"rustEverLoaded":true,"hasLoaded":false}},
+            )
+            .await
+            .unwrap();
+        let second = request(id, &first.key);
+        let other = if identity.is_some() {
+            None
+        } else {
+            Some(login.as_str())
+        };
+        assert!(repo
+            .open_shared_session(link, "other", mount, other, Some(&second))
+            .await
+            .is_err());
+        let resumed = repo
+            .open_shared_session(link, "new", mount, identity, Some(&second))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.url, view.url);
+        repo.release_shared_session(id, &token, Some(first.generation))
+            .await
+            .unwrap();
+        assert!(repo
+            .try_renew_shared_session(id, "old", &token, identity)
+            .await
+            .is_err());
+        repo.try_renew_shared_session(id, "new", &token, identity)
+            .await
+            .unwrap();
+    }
+}

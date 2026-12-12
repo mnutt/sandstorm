@@ -34,6 +34,8 @@ pub struct GrainScope {
     session: Session,
     key: String,
     active: RefCell<Option<String>>,
+    resume_generation: std::cell::OnceCell<u32>,
+    detached: Cell<bool>,
     native_grain: RefCell<Option<(String, bool)>>,
     auxiliary: tokio::sync::Mutex<Option<String>>,
     offer_wait: OfferWait,
@@ -55,6 +57,8 @@ impl GrainScope {
             session,
             key: bytes.iter().map(|b| format!("{b:02x}")).collect(),
             active: RefCell::new(None),
+            resume_generation: Default::default(),
+            detached: Cell::new(false),
             native_grain: RefCell::new(None),
             auxiliary: Default::default(),
             offer_wait: Default::default(),
@@ -65,6 +69,7 @@ impl GrainScope {
     pub async fn open(
         self: &Rc<Self>,
         grain_id: String,
+        resume: Option<crate::repository::Resume>,
     ) -> Result<(View, grain_session::Client), crate::application_error::Error> {
         if self.busy.replace(true) {
             return Err((
@@ -79,21 +84,35 @@ impl GrainScope {
                 "Close the current grain first".into(),
             ));
         }
+        // A disconnect can race the transaction committing a reclaim.
+        if let Some(r) = &resume {
+            let _ = self.resume_generation.set(r.generation);
+        }
         let native = match &self.session.repository {
             Some(repo) => Some(
-                repo.issue_account_session(&self.session.token, &grain_id, &self.session.origin)
-                    .await?,
+                repo.open_account_session(
+                    &self.session.token,
+                    &grain_id,
+                    &self.session.origin,
+                    resume.as_ref(),
+                )
+                .await?,
             ),
+            None if resume.as_ref().is_some_and(|r| !r.lease.is_empty()) => {
+                return Err(crate::repository::Error::GrainUnavailable.into())
+            }
             None => None,
         };
         let view = if let Some(view) = native {
             if *self.ended.borrow() {
-                self.session
-                    .repository
-                    .as_ref()
-                    .unwrap()
-                    .discard_account_session(&view.lease)
-                    .await?;
+                if !self.detached.get() {
+                    self.session
+                        .repository
+                        .as_ref()
+                        .unwrap()
+                        .release_account_session(&view.lease, self.resume_generation.get().copied())
+                        .await?;
+                }
                 return Err((axum::http::StatusCode::GONE, "Grain session closed".into()));
             }
             self.native_grain.replace(Some((grain_id, view.owned)));
@@ -138,9 +157,11 @@ impl GrainScope {
             let lease = lease.to_owned();
             return tokio::task::spawn_local(async move {
                 let repo = scope.session.repository.as_ref().unwrap();
-                repo.discard_account_session(&lease)
-                    .await
-                    .map_err(|e| capnp::Error::failed(e.to_string()))?;
+                if !scope.detached.get() {
+                    repo.release_account_session(&lease, scope.resume_generation.get().copied())
+                        .await
+                        .map_err(|e| capnp::Error::failed(e.to_string()))?;
+                }
                 if scope.auxiliary.lock().await.take().is_some() {
                     scope
                         .session
@@ -184,13 +205,15 @@ impl GrainScope {
         let native_grain = self.native_grain.borrow().clone();
         if let Some((grain, owned)) = native_grain {
             let repo = self.session.repository.as_ref().unwrap();
-            let renewed = if owned {
-                repo.keep_owner_session(&self.session.token, lease, &grain)
-                    .await
-            } else {
-                repo.keep_recipient_session(&self.session.token, lease, &grain)
-                    .await
-            };
+            let renewed = repo
+                .renew_account_session(
+                    &self.session.token,
+                    lease,
+                    &grain,
+                    owned,
+                    self.resume_generation.get().copied(),
+                )
+                .await;
             let Ok(owner) = renewed else { return false };
             if let Some(backend) = &self.session.backend {
                 keep_alive.refresh(backend, &grain).await;
@@ -716,7 +739,7 @@ impl Drop for Lease {
 }
 
 // One independently authorized scope per open grain. The browser connection
-// owns the group, including pending opens, so disconnect still closes everything.
+// owns the group, including pending opens, so disconnect can stop renewals and release unfinished opens.
 pub struct Scope {
     session: Session,
     grains: RefCell<Vec<Rc<GrainScope>>>,
@@ -736,6 +759,7 @@ impl Scope {
     pub async fn open(
         self: &Rc<Self>,
         grain_id: String,
+        resume: Option<crate::repository::Resume>,
     ) -> Result<(View, grain_session::Client), crate::application_error::Error> {
         let grain = GrainScope::new(self.session.clone()).map_err(|_| {
             (
@@ -752,7 +776,7 @@ impl Scope {
         // so close_all or the returned lease can release the gateway row.
         let opened = self.opened.clone();
         tokio::task::spawn_local(async move {
-            let result = grain.open(grain_id).await;
+            let result = grain.open(grain_id, resume).await;
             if result.is_ok() {
                 let _ = opened.unbounded_send(grain);
             } else {
@@ -767,6 +791,21 @@ impl Scope {
                 "Grain open stopped".into(),
             )
         })?
+    }
+    pub fn supports_resume(&self) -> bool {
+        self.session.repository.is_some()
+    }
+    pub fn detach(&self) {
+        for grain in self.grains.borrow().iter() {
+            if grain
+                .resume_generation
+                .get()
+                .is_some_and(|&generation| generation > 0 || grain.active.borrow().is_some())
+                && !*grain.ended.borrow()
+            {
+                grain.detached.set(true);
+            }
+        }
     }
     pub async fn close_all(&self) {
         let grains = std::mem::take(&mut *self.grains.borrow_mut());

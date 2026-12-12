@@ -152,10 +152,12 @@
     owner.chooser.request(owner.request);
     if (open) owner.chooser.open();
   }
+  const reconnectError = 'Sandstorm is reconnecting. Please try again.';
   function requestPowerbox(value: unknown, source: Window, origin: string) {
     const data = record(value);
     if (!data || !rpcId(data.rpcId)) return;
     const reply = (result: Record<string, unknown>) => source.postMessage({rpcId:data.rpcId,...result}, origin);
+    if (suspended) { reply({error:reconnectError}); return; }
     if (!canManage) { reply({error:'Powerbox requests are unavailable in shared-link views.'}); return; }
     if (!active) { reply({canceled:true}); return; }
     if (pending) { reply({error:'A Powerbox request is already open.'}); return; }
@@ -175,8 +177,7 @@
   }
   onMount(() => () => { retireDocument(); cancelPowerbox(); });
   function message(event: MessageEvent) {
-    if (suspended) return;
-    if (active) pending?.chooser?.message(event);
+    if (active && !suspended) pending?.chooser?.message(event);
     if (event.origin !== grain.origin || event.source !== frame?.contentWindow) return;
     const data = record(event.data);
     if (!data) return;
@@ -198,8 +199,10 @@
           source.postMessage({ rpcId, ...result }, origin);
         }
       };
-      renderTemplate(template, lifetime).then(uri => reply({uri}), error => reply({error: String(error)}));
+      if (suspended) reply({error:reconnectError});
+      else renderTemplate(template, lifetime).then(uri => reply({uri}), error => reply({error: String(error)}));
     }
+    if (suspended) return;
     if (data.startSharing) toolbar?.showSharing('share', data.startSharing);
     if (data.showConnectionGraph) toolbar?.showSharing('access');
   }
@@ -207,7 +210,7 @@
 
 <svelte:document onvisibilitychange={() => { visible = document.visibilityState === 'visible'; }} />
 <svelte:window onmessage={message} onfocus={() => { focused = true; }} onblur={() => { focused = document.hasFocus(); }} />
-<section class="grain-view" aria-label="Open grain" hidden={!active}>
+<section class="grain-view" aria-label="Open grain" inert={suspended} hidden={!active}>
   <div class="toolbar" use:portal={toolbarTarget} hidden={!active}>
     <div class="grain-title">
       <GrainIcon src={grain.iconSrc} />

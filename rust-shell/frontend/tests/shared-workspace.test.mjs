@@ -48,7 +48,11 @@ test('shared workspace restores on selection and follows explicit paths without 
     loads.push(new URL(route.request().url()).searchParams.get('path'));
     return route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'});
   });
+  let sharedSocket;
+  const explicitCloses = [];
+  const resumed = [];
   await page.routeWebSocket('**/shared-rpc', socket => {
+    sharedSocket = socket;
     const conn = rpcConnection(socket);
     conn.initMain(SharedShell,{
       async inspect(params, results) {
@@ -59,10 +63,19 @@ test('shared workspace restores on selection and follows explicit paths without 
         info.guestsAllowed = true;
       },
       async open(params, results) {
-        opens.push(params.webkey);
+        if (params.resume.lease) {
+          resumed.push([params.webkey, params.resume.lease, params.resume.key, params.revealIdentity, params.resume.generation]);
+          if (params.resume.generation === 1) {
+            await socket.close();
+            return new Promise(() => {});
+          }
+        }
+        else opens.push(params.webkey);
         const opened = results._initResult()._initValue();
+        opened.resumeKey = 'shared-key';
+        opened.leaseSeconds = 45;
         opened.session = new SharedSession.Server({
-          async close() {}, async whenReady(_,r) { r._initResult()._initValue(); },
+          async close() { explicitCloses.push(params.webkey); }, async whenReady(_,r) { r._initResult()._initValue(); },
           async waitForViewOffer() { await new Promise(()=>{}); },
         }).client();
         Object.assign(opened._initView(),{grainId:'grain',title:'Document',origin:app,
@@ -94,6 +107,12 @@ test('shared workspace restores on selection and follows explicit paths without 
   await expect(page).toHaveURL(origin+'/shared/first/app-path');
   await page.keyboard.type('typing');
   await expect(input).toHaveValue('typing');
+  await sharedSocket.close();
+  await expect.poll(() => resumed, {timeout:10000}).toEqual([
+    ['first','fixture','shared-key',false,1], ['first','fixture','shared-key',false,2],
+  ]);
+  await expect(page.locator('.shared-view .grain-view')).not.toHaveAttribute('inert');
+  await expect(input).toHaveValue('typing');
   assert.equal(loads.length,1);
 
   // Create a second history entry for the same bearer, pointing back at the original iframe src.
@@ -122,6 +141,9 @@ test('shared workspace restores on selection and follows explicit paths without 
   assert.deepEqual(opens,['first']);
   await page.locator('a[href^="/shared/second"]').click();
   await expect.poll(()=>opens).toEqual(['first','second']);
+  assert.deepEqual(explicitCloses, []);
+  await page.locator('a[href^="/shared/first"]').locator('..').getByRole('button', {name:'Close Document'}).click();
+  await expect.poll(() => explicitCloses).toEqual(['first']);
 });
 
 test('account deep link opens before the snapshot and saved tabs recover on demand', {timeout:60000}, async t => {
@@ -141,7 +163,12 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
     loads.push([url.searchParams.get('sessionid'),url.searchParams.get('path')]);
     return route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'});
   });
-  await page.routeWebSocket(url => url.pathname === '/rpc', socket => rpcConnection(socket).initMain(Shell,{
+  let shellSocket;
+  const finishRecovery = Promise.withResolvers();
+  const resumed = [];
+  await page.routeWebSocket(url => url.pathname === '/rpc', socket => {
+    shellSocket = socket;
+    rpcConnection(socket).initMain(Shell,{
     async watch({observer},results) {
       results.subscription = new Subscription.Server({whenClosed:lifetime,async cancel(){}}).client();
       await snapshot.promise;
@@ -157,15 +184,20 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
       results.handle = new GrainHandle.Server({async read(_,out) {out._initResult()._initValue();}}).client();
     },
     async grainView({grainId},results) {
-      results.view = new ViewReference.Server({async open(_,out) {
-        opened.push(grainId);
-        const lease = grainId + opened.length;
+      results.view = new ViewReference.Server({async open(params,out) {
+        if (params.resume.lease) {
+          resumed.push([params.resume.lease,params.resume.key,params.resume.generation]);
+          await finishRecovery.promise;
+        }
+        else opened.push(grainId);
+        const lease = params.resume.lease || grainId + opened.length;
         const result = out._initResult();
         if (grainId === 'background' && opened.filter(id=>id===grainId).length === 1) {
           Object.assign(result._initFailure(),{code:FailureCode.RATE_LIMITED,message:'Try again later.'});
           return;
         }
         const value = result._initValue();
+        value.resumeKey = 'key-' + lease;
         Object.assign(value._initView(),{grainId,origin:app,title:grainId,url:app+'/init?sessionid='+lease,mainHref:origin});
         value.session = new GrainSession.Server({
           async close() {closed.push(lease);}, whenClosed:lifetime, waitForViewOffer:lifetime,
@@ -178,7 +210,8 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
         }).client();
       }}).client();
     },
-  }));
+    });
+  });
   await page.goto(origin+'/grain/foreground/chapter?draft=1#section');
   const frame = page.frameLocator('iframe:visible').getByRole('textbox');
   await expect(frame).toBeVisible();
@@ -210,6 +243,34 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   assert.deepEqual(opened,['foreground','background','foreground']);
   await page.getByRole('link',{name:'Reopen background'}).click();
   await expect.poll(()=>loads.at(-1)).toEqual(['background4','/saved']);
+  await frame.fill('active draft');
+  const hidden = page.frameLocator('.grain-view[hidden] iframe').locator('input');
+  await hidden.evaluate(el => { el.value = 'hidden draft'; });
+  const count = loads.length;
+  await shellSocket.close();
+  await expect.poll(() => resumed.slice().sort()).toEqual([
+    ['background4','key-background4',1], ['foreground3','key-foreground3',1],
+  ]);
+  const replies = await frame.evaluate(() => new Promise(resolve => {
+    const replies = {};
+    window.addEventListener('message', ({data}) => {
+      replies[data.rpcId] = data;
+      if (Object.keys(replies).length === 3) resolve(replies);
+    });
+    parent.postMessage({setPath:'/offline', getGrainTitle:{},rpcId:'title'},'*');
+    parent.postMessage({powerboxRequest:{rpcId:'box',query:[]}},'*');
+    parent.postMessage({renderTemplate:{rpcId:'template',template:'test'}},'*');
+  }));
+  assert.equal(replies.title.grainTitle, '');
+  assert.match(replies.box.error,/reconnecting/i);
+  assert.match(replies.template.error,/reconnecting/i);
+  finishRecovery.resolve();
+  await expect(page).toHaveURL(origin+'/grain/background/offline');
+  await expect(page.locator('.grain-view[inert]')).toHaveCount(0);
+  await expect(frame).toHaveValue('active draft');
+  assert.equal(await hidden.evaluate(el => el.value), 'hidden draft');
+  assert.equal(loads.length, count);
+  assert.ok(!await page.evaluate(() => JSON.stringify(sessionStorage).includes('key-foreground3')));
 });
 
 test('account chooser pages matches, corrects rejected selections and reports interrupted sharing', {timeout:60000}, async t => {

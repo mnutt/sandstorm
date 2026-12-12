@@ -1,5 +1,15 @@
-import { DeferredTransport, Message } from 'capnp-es';
+import { type Client, DeferredTransport, Message, Pipeline } from 'capnp-es';
 import { Message as RpcMessage } from 'capnp-es/capnp/rpc';
+
+// capnp-es rejects the parent question separately when a connection drops.
+// Observe it without delaying pipelined calls, which report their own failures.
+export function pipelined<T extends {client: Client}>(capability: T): T {
+  const client = capability.client;
+  if ('pipeline' in client && client.pipeline instanceof Pipeline) {
+    void client.pipeline.answer.struct().catch(() => {});
+  }
+  return capability;
+}
 
 // Meteor's default SockJS/faye websocket-driver MAX_LENGTH.
 const MAX_MESSAGE = 0x3ffffff;

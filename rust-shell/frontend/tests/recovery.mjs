@@ -4507,16 +4507,21 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await legacy.close();
     for (const action of ['restart','update']) {
       const previous=await page.locator('iframe').getAttribute('src');
+      await app().evaluate((el, value) => { el.dataset.recovery = value; }, action);
+      const lease = new URL(previous).searchParams.get('sessionid');
+      const generation = () => mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(lease)}})?.rustResumeGeneration ?? null`);
+      const before = await generation();
+      assert.ok(Number.isInteger(before));
       await control(...(action==='update'?['update',bundle]:['restart']));
-      await expect(page.locator('iframe')).toHaveCount(0,{timeout:30000});
       await ready();
-      await page.getByRole('button',{name:'Reopen grain',exact:true}).waitFor({timeout:90000});
+      await expect.poll(async () => {
+        return (await generation()) > before;
+      }, {timeout:45000}).toBe(true);
       assert.equal(await cookie(),login,action+' preserves the login cookie');
       assert.equal(new URL(page.url()).pathname,'/grain/'+grainId);
-      await expect(page.locator('iframe')).toHaveCount(0);
-      await page.getByRole('button',{name:'Reopen grain',exact:true}).click();
-      await app().waitFor({timeout:30000});
-      assert.notEqual(await page.locator('iframe').getAttribute('src'),previous,'reopen creates a fresh lease');
+      await expect(page.locator('.grain-view')).not.toHaveAttribute('inert');
+      await expect(page.locator('iframe')).toHaveAttribute('src',previous);
+      await expect(app()).toHaveAttribute('data-recovery',action);
       // A live legacy write proves the restarted Mongo observer reached the
       // existing Rust browser, rather than merely rendering a cached snapshot.
       // This tab supplies an independent test write. Authenticate it after the
@@ -4536,7 +4541,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await page.reload();
       await app().waitFor({timeout:30000});
       assert.equal(await cookie(),login,'reload after '+action+' preserves login');
-      console.log('Verified installed '+action+': login, fresh grain lease, live list/title updates, reload');
+      console.log('Verified installed '+action+': login, retained grain frame, live list/title updates, reload');
     }
     const runningGrain = await isolatedProcess(directory, 'grain', grainId);
     await page.getByRole('button', {name:'Restart app',exact:true}).click();

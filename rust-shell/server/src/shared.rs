@@ -45,6 +45,8 @@ pub struct SharedShell {
 enum Phase {
     Fresh,
     Opening,
+    Recovering,
+    Detached,
     Active,
     Closed,
 }
@@ -56,6 +58,7 @@ struct SharedRow {
     webkey: String,
     webkey_hash: String,
     reveal_identity: bool,
+    resume_generation: Option<u32>,
 }
 impl SharedRow {
     async fn authorize(
@@ -195,8 +198,25 @@ impl SharedShell {
         }
     }
 
+    pub fn detach(&self) {
+        if !*self.ended.borrow()
+            && (self.phase.get() == Phase::Recovering
+                || (self.phase.get() == Phase::Active
+                    && self
+                        .session_row
+                        .get()
+                        .is_some_and(|r| r.resume_generation.is_some())))
+        {
+            self.phase.set(Phase::Detached);
+            self.ended.send_replace(true);
+        }
+    }
+
     pub async fn close(&self) {
         self.ended.send_replace(true);
+        if self.phase.get() == Phase::Detached {
+            return;
+        }
         if self.phase.replace(Phase::Closed) == Phase::Active {
             self.release_session().await;
         }
@@ -207,7 +227,7 @@ impl SharedShell {
         if let Some(row) = self.session_row.get() {
             if let Err(error) = self
                 .repository
-                .discard_shared_session(&row.id, &row.webkey_hash)
+                .release_shared_session(&row.id, &row.webkey_hash, row.resume_generation)
                 .await
             {
                 eprintln!("Rust shell shared session cleanup: {error}");
@@ -218,14 +238,16 @@ impl SharedShell {
         self: Rc<Self>,
         webkey: String,
         reveal: bool,
+        resume: Option<crate::repository::Resume>,
     ) -> Result<(View, SharedLease), crate::application_error::Error> {
         let opened = async {
             self.repository
-                .issue_shared_session(
+                .open_shared_session(
                     &webkey,
                     &self.key,
                     self.mount(),
                     self.revealed_login(reveal)?,
+                    resume.as_ref(),
                 )
                 .await?
                 .ok_or(Error::SharedLinkUnavailable)
@@ -238,12 +260,16 @@ impl SharedShell {
                 webkey_hash: crate::repository::token_hash(&webkey),
                 webkey,
                 reveal_identity: reveal,
+                resume_generation: resume.map(|r| r.generation),
             });
         }
         let error = match opened {
-            Ok(view) if self.phase.get() == Phase::Opening => {
+            Ok(view) if matches!(self.phase.get(), Phase::Opening | Phase::Recovering) => {
                 self.phase.set(Phase::Active);
                 return Ok((view, SharedLease(self)));
+            }
+            Ok(_) if self.phase.get() == Phase::Detached => {
+                return Err(Error::GrainUnavailable.into())
             }
             Ok(_) => Error::GrainUnavailable,
             Err(error) => error,
@@ -380,13 +406,24 @@ impl shared_shell::Server for SharedShell {
                 )
             }
         };
-        self.phase.set(Phase::Opening);
+        let resume = input
+            .has_resume()
+            .then(|| crate::repository::Resume::read(input.get_resume()?))
+            .transpose()?;
+        let key = resume.as_ref().map(|r| r.key.clone());
+        self.phase
+            .set(if resume.as_ref().is_some_and(|r| r.generation > 0) {
+                Phase::Recovering
+            } else {
+                Phase::Opening
+            });
         // The session write can commit after the RPC is cancelled. Let it finish
         // and give the task result a lease whose Drop handles an abandoned reply.
-        let opening = tokio::task::spawn_local(
-            self.clone()
-                .finish_open(webkey, input.get_reveal_identity()),
-        );
+        let opening = tokio::task::spawn_local(self.clone().finish_open(
+            webkey,
+            input.get_reveal_identity(),
+            resume,
+        ));
         let (view, lease) = match opening
             .await
             .map_err(|_| capnp::Error::failed("Shared session task stopped".into()))?
@@ -397,6 +434,10 @@ impl shared_shell::Server for SharedShell {
             }
         };
         let mut out = results.get().init_result().init_value();
+        if let Some(key) = key {
+            out.set_resume_key(key);
+            out.set_lease_seconds(crate::shell_capnp::GRAIN_LEASE_SECONDS);
+        }
         out.set_session(capnp_rpc::new_client(lease));
         let primary_origin = self
             .standalone
@@ -560,7 +601,7 @@ pub(crate) async fn check_disconnect_during_open(
     let shell = Rc::new(SharedShell::new(repo, None, None, origin.to_owned()).unwrap());
     shell.phase.set(Phase::Opening);
     let (opened, ()) = tokio::join!(biased;
-        shell.clone().finish_open(webkey.to_owned(), false),
+        shell.clone().finish_open(webkey.to_owned(), false, None),
         shell.close(),
     );
     assert!(opened.is_err());

@@ -2,7 +2,7 @@ import { Conn } from 'capnp-es';
 import { Observer, Shell, type Shell$Client, type Installer$Client, type Account$Client, type Subscription$Client, type Snapshot } from '../generated/shell';
 import type { ConnectionStatus } from './model';
 import { runOperation, type OperationOptions } from './operations';
-import { WebSocketTransport } from './transport';
+import { pipelined, WebSocketTransport } from './transport';
 
 interface SessionInfo { hasMainShell?: boolean; fixture: boolean; account: { name: string; key: string; pictureUrl?: string } | null }
 interface ConnectionEvents {
@@ -113,7 +113,7 @@ export class ShellConnection {
         this.startupTimer = setTimeout(() => fail(new Error('Live updates did not start. Retrying…')), 10000);
         const conn = this.conn = new Conn(new WebSocketTransport(socket, () => fail(new Error('Connection interrupted. Reconnecting…'))));
         conn.onError = () => fail(new Error('Connection interrupted. Reconnecting…'));
-        const shell = this.client = conn.bootstrap(Shell);
+        const shell = this.client = pipelined(conn.bootstrap(Shell));
         this.events.connected();
         const observer = new Observer.Server({ replace: async params => {
           if (generation !== this.generation) return;

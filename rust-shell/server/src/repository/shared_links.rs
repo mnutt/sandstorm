@@ -793,7 +793,7 @@ impl Repository {
             "grainId":&link.grain_id, "hashedToken":hash, "rustShellLeaseExpires":{"$gt":millis},
             "denied":{"$exists":false},
         };
-        let mut expires = millis + 45000;
+        let mut expires = millis + super::grain_sessions::LEASE_MS;
         let visitor = if let Some(key) = login_key {
             let account = self.authorize_key(key).await?;
             expires = expires.min(account.expires);
@@ -868,6 +868,7 @@ impl Repository {
         }
     }
 
+    #[cfg(test)]
     pub async fn issue_shared_session(
         &self,
         webkey: &str,
@@ -875,9 +876,20 @@ impl Repository {
         mount: SharedMount<'_>,
         login_key: Option<&str>,
     ) -> Result<Option<crate::grain::View>, Error> {
-        let hash = link_hash(webkey)?;
+        self.open_shared_session(webkey, scope, mount, login_key, None)
+            .await
+    }
+
+    pub async fn open_shared_session(
+        &self,
+        webkey: &str,
+        scope: &str,
+        mount: SharedMount<'_>,
+        login_key: Option<&str>,
+        resume: Option<&super::Resume>,
+    ) -> Result<Option<crate::grain::View>, Error> {
         super::writes::retry_aborted(|| {
-            Box::pin(self.try_issue_shared_session(webkey, &hash, scope, mount, login_key))
+            Box::pin(self.try_issue_shared_session(webkey, scope, mount, login_key, resume))
         })
         .await
     }
@@ -885,16 +897,16 @@ impl Repository {
     async fn try_issue_shared_session(
         &self,
         webkey: &str,
-        hash: &str,
         scope: &str,
         mount: SharedMount<'_>,
         login_key: Option<&str>,
+        resume: Option<&super::Resume>,
     ) -> Result<Option<crate::grain::View>, Error> {
         if let Some(key) = login_key {
             let mut write = self.begin_write_with_key(key).await?;
             let (tx, account) = write.parts();
             let result = self
-                .insert_shared_session(tx, webkey, hash, scope, mount, Some((account, key)))
+                .insert_shared_session(tx, webkey, scope, mount, Some((account, key)), resume)
                 .await;
             return if matches!(result, Ok(None)) {
                 write.abort(result).await
@@ -913,7 +925,7 @@ impl Repository {
             .await
             .map_err(storage_error("shared_links.begin"))?;
         let view = self
-            .insert_shared_session(&mut tx, webkey, hash, scope, mount, None)
+            .insert_shared_session(&mut tx, webkey, scope, mount, None, resume)
             .await?;
         if view.is_some() {
             super::writes::commit_once_more_if_unknown(&mut tx).await?;
@@ -925,11 +937,12 @@ impl Repository {
         &self,
         tx: &mut mongodb::ClientSession,
         webkey: &str,
-        hash: &str,
         scope: &str,
         mount: SharedMount<'_>,
         visitor: Option<(&Account, &str)>,
+        resume: Option<&super::Resume>,
     ) -> Result<Option<crate::grain::View>, Error> {
+        let hash = &link_hash(webkey)?;
         let Some(link) = self.shared_link(tx, hash).await? else {
             return Ok(None);
         };
@@ -958,6 +971,9 @@ impl Repository {
             if external { "standalone-" } else { "" },
             super::login::secret()?
         );
+        let id = resume
+            .filter(|r| !r.lease.is_empty())
+            .map_or(id, |r| r.lease.clone());
         let host = super::hash(&id);
         let tab = super::hash(&format!("tab:{id}"));
         let now = DateTime::now().timestamp_millis();
@@ -969,7 +985,9 @@ impl Repository {
         let icon_src = self
             .grain_session_icon(tx, &link.app_id, &link.package_id)
             .await?;
-        let expires = visitor.map_or(now + 45000, |(account, _)| account.expires.min(now + 45000));
+        let expires = visitor.map_or(now + super::grain_sessions::LEASE_MS, |(account, _)| {
+            account.expires.min(now + super::grain_sessions::LEASE_MS)
+        });
         let mut row = doc! {
             "_id":&id,"grainId":&link.grain_id,"hashedToken":hash,"sharersTitle":&link.title,
             "hostId":&host[..32],"tabId":&tab[..32],"timestamp":now,"hasLoaded":false,"parentOrigin":mount.origin,
@@ -1010,13 +1028,8 @@ impl Repository {
             }
             row.insert("rustSharedLogin", login);
         }
-        self.db
-            .collection::<Document>("sessions")
-            .insert_one(row)
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("shared_links.issue"))?;
-        if self.billing_enabled {
+        self.save_view(tx, row, resume).await?;
+        if self.billing_enabled && resume.is_none_or(|r| r.lease.is_empty()) {
             if let Some(sharer) = &link.sharer {
                 self.credit_sharing_referral(tx, sharer).await?;
             }

@@ -20,7 +20,12 @@ impl Repository {
         let rows: Vec<Document> = self
             .db
             .collection::<Document>("sessions")
-            .find(doc! {"rustNativeExpiresAt":{"$exists":true}})
+            // A loaded browser may reconnect after restart. Its existing TTL still
+            // bounds recovery. Always retire providers and unfinished opens.
+            .find(doc! {"rustNativeExpiresAt":{"$exists":true}, "$or":[
+                {"rustResume":{"$exists":false}}, {"rustEverLoaded":{"$ne":true}},
+                {"rustNativeExpiresAt":{"$lte":DateTime::now()}}, {"powerboxRequest":{"$exists":true}}
+            ]})
             .projection(doc! {"_id":1})
             .limit(BATCH)
             .session(&mut tx)

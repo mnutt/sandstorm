@@ -71,6 +71,12 @@ interface Subscription {
   # Rejects on delivery/transport failure. Reconnect for a fresh authorized snapshot.
 }
 
+# Presence opts into short-lived recovery. Empty fields request a new lease.
+# Keep the key only in the shell document. Increment generation before each
+# attempt, even if the preceding response never arrived.
+struct Resume { lease @0 :Text; key @1 :Text; generation @2 :UInt32; }
+const grainLeaseSeconds :UInt32 = 45;
+
 struct GrainView {
   grainId @0 :Text;
   origin @1 :Text;
@@ -172,7 +178,7 @@ interface SharedSession {
 }
 interface SharedShell {
   inspect @0 (webkey :Text) -> (result :Result(SharedInfo));
-  open @1 (webkey :Text, revealIdentity :Bool) -> (result :Result(OpenedSharedGrain));
+  open @1 (webkey :Text, revealIdentity :Bool, resume :Resume) -> (result :Result(OpenedSharedGrain));
 }
 
 # Expected application failures are values. Transport/internal failures remain
@@ -808,10 +814,11 @@ struct GrainTitle { title @0 :Text; ownerTitle @1 :Text; }
 struct OpenedGrain {
   view @0 :GrainView;
   session @1 :GrainSession;
+  resumeKey @2 :Text;
 }
 
 struct AppPage { actions @0 :List(AppAction); limited @1 :Bool; mostUsed @2 :List(AppAction); total @3 :UInt32; }
-struct OpenedSharedGrain { view @0 :GrainView; session @1 :SharedSession; }
+struct OpenedSharedGrain { view @0 :GrainView; session @1 :SharedSession; resumeKey @2 :Text; leaseSeconds @3 :UInt32; }
 
 # Metadata lists carry no capabilities or live session credentials. These
 # selectors are account-bound; each operation revalidates Meteor authority.
@@ -820,9 +827,9 @@ interface AppActionHandle {
   # Durable creation is separate from opening a UI session. Never replay.
 }
 interface ViewReference {
-  open @0 () -> (result :Result(OpenedGrain));
+  open @0 (resume :Resume) -> (result :Result(OpenedGrain));
   # A reference is independent of a particular iframe lease and route ID.
-  # Each open creates a separately owned session. Closing it keeps this
+  # A fresh open creates a separately owned session. Closing it keeps this
   # reference usable, subject to current authorization. The grainView factory
   # currently resolves root views; future view sources can implement this API.
 }
