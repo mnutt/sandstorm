@@ -674,9 +674,14 @@ assert_valid_bundle_file() {
   # Validate bundle file, if provided
 
   if [ -n "${BUNDLE_FILE:-}" ]; then
-    # Read the first filename out of the bundle, which should be the root directory name.
-    # We use "|| true" here because tar is going to SIGPIPE when `head` exits.
-    BUNDLE_DIR=$( (tar Jtf "$BUNDLE_FILE" || true) | head -n 1)
+    # Our bundles start with a directory header. Limit the input to tar, since
+    # tar can drain the entire xz stream even after head closes its output.
+    # SIGPIPE from xz is expected. Extraction below still reads the full archive.
+    BUNDLE_DIR=$( (xz -dc -- "$BUNDLE_FILE" | head -c 512 | tar tf -) 2>/dev/null || true)
+    if [ -z "$BUNDLE_DIR" ]; then
+      # Extended headers can require more than one block.
+      BUNDLE_DIR=$( (tar Jtf "$BUNDLE_FILE" || true) | head -n 1)
+    fi
     if [[ ! "$BUNDLE_DIR" =~ sandstorm-([0-9]+)/ ]]; then
       fail "E_INVALID_BUNDLE" "$BUNDLE_FILE: Not a valid Sandstorm bundle"
     fi
