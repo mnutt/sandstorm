@@ -4143,12 +4143,9 @@ async function verifyGrainDebugLog(directory, page, grainId) {
   }
   assert.equal((await page.request.head(url, {timeout:5000, maxRedirects:0})).status(),
     405, 'HEAD must not open a grain log watcher');
-  const link = page.getByRole('link', {name:'Open debug log'});
-  await expect(link).toHaveAttribute('href', '/grainlog/' + grainId);
-  const [viewer] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
+  await page.getByRole('button', {name:'Open debug log'}).click();
   try {
-    await expect(viewer).toHaveURL(origin + '/grainlog/' + grainId);
-    const pane = viewer.getByRole('region', {name:'Grain debug log'});
+    const pane = page.getByRole('region', {name:'Grain debug log'});
     await expect.poll(() => pane.evaluate((el, text) => el.textContent.includes(text), marker))
       .toBe(true);
     const next = 'live-' + randomBytes(16).toString('hex');
@@ -4156,7 +4153,7 @@ async function verifyGrainDebugLog(directory, page, grainId) {
     await expect.poll(() => pane.evaluate((el, text) => el.textContent.includes(text), next))
       .toBe(true);
   } finally {
-    await viewer.close();
+    await page.getByRole('button', {name:'Close debug log'}).click();
   }
 
   // Use an independent owner login and a page without the shell's reconnect

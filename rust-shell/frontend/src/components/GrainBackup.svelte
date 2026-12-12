@@ -1,57 +1,56 @@
 <script lang="ts">
-  import Modal from './ui/Modal.svelte';
+  import ToolbarHeading from './ui/ToolbarHeading.svelte';
+  import { onMount } from 'svelte';
   import Button from './ui/Button.svelte';
-  import ShellIcon from './ui/ShellIcon.svelte';
   import LoadingStatus from './ui/LoadingStatus.svelte';
   import { applicationErrorMessage } from '../lib/results';
 
-  let { title, warning, prepare }: {title: string; warning: string; prepare: () => Promise<string>} = $props();
-  let open = $state(false);
+  let { onclose, warning, prepare }: {onclose: () => void; warning: string; prepare: () => Promise<string>} = $props();
   let preparing = $state(false);
   let url = $state('');
   let error = $state('');
-  let generation = 0;
-
-  function setOpen(value: boolean) {
-    if (open === value) return;
-    open = value;
-    generation++;
-    preparing = false;
-    url = '';
-    error = '';
-    if (open && !warning) void createBackup();
-  }
+  onMount(() => {
+    if (!warning) void createBackup();
+  });
 
   async function createBackup() {
     if (preparing) return;
-    const current = generation;
     preparing = true;
     error = '';
     try {
-      const prepared = await prepare();
-      if (current === generation) url = prepared;
+      url = await prepare();
     } catch (cause) {
-      if (current === generation) error = applicationErrorMessage(cause, 'Could not prepare the backup. Please try again.');
+      error = applicationErrorMessage(cause, 'Could not prepare the backup. Please try again.');
     } finally {
-      if (current === generation) preparing = false;
+      preparing = false;
     }
   }
 </script>
 
-<Modal bind:open={() => open, setOpen} title="Download backup" description={title} triggerLabel="Download backup" triggerVariant="chrome">
-  {#snippet triggerContent()}<ShellIcon name="download" toolbar />{/snippet}
+<ToolbarHeading icon="download" label="Download backup" {onclose} />
+<div class="backup">
   {#if warning}<p>{warning}</p>{/if}
   {#if preparing}<LoadingStatus label="Preparing backup…" />
   {:else if url}
-    <a href={url} target="_blank" rel="noreferrer" download onclick={() => setOpen(false)}>Download ZIP</a>
+    <a href={url} target="_blank" rel="noreferrer" download onclick={onclose}>Download ZIP</a>
   {:else}
     {#if error}<p role="alert">{error}</p>{/if}
     <Button onclick={createBackup}>{error ? 'Try again' : 'Prepare backup'}</Button>
   {/if}
-  <Button variant="secondary" onclick={() => setOpen(false)}>Close</Button>
-</Modal>
+</div>
 
 <style>
-  a { display: inline-block; margin-right: var(--ss-space-3); color: var(--ss-brand); font-weight: 600; }
-  p { color: var(--ss-muted); }
+  .backup { overflow: auto; padding: 1rem; }
+  a {
+    display: inline-block;
+    padding: .5rem 1rem;
+    background: var(--ss-brand);
+    border-radius: var(--ss-radius-control);
+    color: white;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  a:hover { background: var(--ss-brand-hover); }
+  p { margin: 0 0 1rem; color: var(--ss-muted); overflow-wrap: anywhere; }
+  p[role=alert] { color: #ffbdb7; }
 </style>

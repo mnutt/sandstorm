@@ -3,18 +3,16 @@
   import Avatar from './components/ui/Avatar.svelte';
   import { onMount, untrack } from 'svelte';
   import { Tabs } from 'bits-ui';
-  import Modal from './components/ui/Modal.svelte';
+  import ToolbarHeading from './components/ui/ToolbarHeading.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
   import NativeSelect from './components/ui/NativeSelect.svelte';
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
   import { sharingUrl, type SharingActions, type SharingRequest, type SharingState, type ShareGrant } from './lib/sharing';
-  let { request, actions, title, onclose }: { request: SharingRequest; actions: SharingActions; title: string; onclose: () => void } = $props();
-  let open = $state(true);
+  let { request, actions, busy = $bindable(false), onclose }: { request: SharingRequest; actions: SharingActions; busy?: boolean; onclose: () => void } = $props();
   let snapshot = $state<SharingState>();
   let tab = $state(untrack(() => request.mode));
   let loading = $state(true);
-  let busy = $state(false);
   let error = $state('');
   let label = $state('');
   let role = $state('none');
@@ -25,8 +23,6 @@
   let editRole = $state('none');
   let revoking = $state<ShareGrant>();
   let alive = true;
-  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-  $effect(() => { if (!open) onclose(); });
   onMount(() => {
     void refresh(true);
     return () => { alive = false; link = ''; };
@@ -79,8 +75,9 @@
   }
 </script>
 
-<Modal bind:open title="Sharing" description={title} {busy} {returnFocus} wide>
-  <div class="sharing">
+<ToolbarHeading icon={tab === 'share' ? 'share' : 'users'}
+  label={tab === 'share' ? 'Share' : 'Who has access'} {onclose} {busy} closeLabel="Done" />
+<div class="sharing">
   <Tabs.Root bind:value={tab}>
     <div class="tabs">
       <Tabs.List aria-label="Sharing views">
@@ -92,7 +89,12 @@
     {#if snapshot}
       {#if !snapshot.private}<p>This grain uses legacy public access. Revoking a link does not make it private.</p>{/if}
       <Tabs.Content value="share">
-        <form onsubmit={create}>
+        {#if link}<div class="new-link" role="status">
+          <label>New sharing link<TextInput value={link} readonly onclick={event => event.currentTarget.select()} /></label>
+          <Button variant="secondary" onclick={copy}>{copied ? 'Copied' : 'Copy link'}</Button>
+          <p class="hint">Copy this link now. Manage its label and permissions in Who has access.</p>
+        </div>{/if}
+        <form class="create" onsubmit={create}>
           <label>Link label<TextInput bind:value={label} placeholder="For example: Project team" disabled={busy || loading} /></label>
           <label>Permissions<NativeSelect aria-label="Permissions" bind:value={role} disabled={busy || loading}>
             <option value="none">App default</option>
@@ -103,11 +105,6 @@
           <p class="hint">Anyone with this link can use and share it, with at most the permissions you have.</p>
           <div><Button type="submit" disabled={busy || loading}>{busy ? 'Working…' : 'Create link'}</Button></div>
         </form>
-        {#if link}<div class="new-link" role="status">
-          <label>New sharing link<TextInput value={link} readonly onclick={event => event.currentTarget.select()} /></label>
-          <Button variant="secondary" onclick={copy}>{copied ? 'Copied' : 'Copy link'}</Button>
-          <p class="hint">Copy this link now. Manage its label and permissions in Who has access.</p>
-        </div>{/if}
       </Tabs.Content>
       <Tabs.Content value="access">
         <div class="access-heading">
@@ -162,27 +159,38 @@
     {/if}
   </Tabs.Root>
   {#if error}<p role="alert">{error}</p>{#if !snapshot}<Button variant="secondary" disabled={loading} onclick={() => refresh(true)}>Retry</Button>{/if}{/if}
-  <div class="footer"><Button variant="secondary" disabled={busy} onclick={() => { open = false; }}>Done</Button></div>
-  </div>
-</Modal>
+</div>
 
 <style>
   .recipient { display:flex; align-items:center; gap:.5rem; min-width:0; }
-  .sharing { --ss-control-height: 2.125rem; }
+  .sharing { overflow: auto; scrollbar-width: thin; padding: .5rem 1rem 1rem; }
   .tabs { margin-bottom: var(--ss-space-4); border-bottom: 1px solid var(--ss-border); }
   .tabs :global([role=tablist]) { display: flex; gap: var(--ss-space-5); }
   .tabs :global([role=tab]) { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: var(--ss-space-2) 0; background: transparent; color: var(--ss-muted); font: 600 var(--ss-text-small)/1.5 var(--ss-font); cursor: pointer; }
-  .tabs :global([role=tab][data-state=active]) { border-bottom-color: var(--ss-brand); color: var(--ss-brand); }
+  .tabs :global([role=tab][data-state=active]) { border-bottom-color: var(--ss-focus); color: var(--ss-focus); }
   .tabs :global([role=tab]:focus-visible) { outline: 2px solid var(--ss-focus); outline-offset: 3px; }
   form { display: grid; gap: var(--ss-space-2); }
+  .create { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .create > :not(label) { grid-column: 1 / -1; }
   label { display: grid; gap: var(--ss-space-1); font-size: var(--ss-text-small); font-weight: 600; min-width: 0; }
   p { margin: 0; }
   .hint, .detail { color: var(--ss-muted); font-size: var(--ss-text-small); }
-  .new-link { display: grid; gap: var(--ss-space-2); margin-top: var(--ss-space-4); padding: var(--ss-space-3); background: var(--ss-canvas); border: 1px solid var(--ss-border); }
-  .actions, .row-actions, .footer, .access-heading { display: flex; align-items: center; gap: var(--ss-space-2); }
+  .new-link {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--ss-space-2);
+    margin-bottom: var(--ss-space-4);
+    padding: var(--ss-space-3);
+    background: var(--ss-canvas);
+    border: 1px solid var(--ss-border);
+    border-radius: var(--ss-radius-control);
+  }
+  .new-link p { grid-column: 1 / -1; }
+  .actions, .row-actions, .access-heading { display: flex; align-items: center; gap: var(--ss-space-2); }
   .access-heading { justify-content: space-between; margin-bottom: var(--ss-space-3); }
   .access-heading > :global(.scope) { flex: none; }
-  .table-scroll { overflow: auto; max-height: 48dvh; }
+  .table-scroll { overflow: auto; max-height: 35dvh; }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--ss-text-small); }
   th { position: sticky; top: 0; background: var(--ss-canvas); color: var(--ss-muted); text-align: left; font-weight: 600; }
   th, td { padding: var(--ss-space-2) var(--ss-space-3); border-bottom: 1px solid var(--ss-border); vertical-align: middle; }
@@ -196,11 +204,14 @@
   .expanded p { margin-top: 0; }
   .edit-fields { display: grid; grid-template-columns: 1fr 1fr; gap: var(--ss-space-3); }
   .empty { text-align: center; padding: var(--ss-space-5); color: var(--ss-muted); }
-  .footer { justify-content: flex-end; margin-top: var(--ss-space-4); }
-  [role=alert] { color: var(--ss-danger); overflow-wrap: anywhere; }
+  [role=alert] { color: #ffbdb7; margin-top: .75rem; overflow-wrap: anywhere; }
   @media (max-width: 540px) {
-    table { min-width: 30rem; }
-    .edit-fields { grid-template-columns: 1fr; }
-    .access-heading { align-items: flex-start; }
+    .create, .edit-fields { grid-template-columns: minmax(0, 1fr); }
+    .access-heading { flex-wrap: wrap; }
+    thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    tbody tr { display: grid; gap: .375rem; padding-block: .75rem; border-top: 1px solid var(--ss-border); }
+    td { padding: 0; min-width: 0; border: 0; }
+    .row-actions { justify-content: flex-start; }
+    .actions { flex-wrap: wrap; }
   }
 </style>

@@ -232,15 +232,17 @@ browser uses the signed-in shell session. Each privileged operation checks the
 current administrator role on the server. Certificate keys and saved login,
 mail and DNS credentials stay on the server.
 
-Grain owners can choose **Open debug log** in the grain toolbar to open
-`/grainlog/:grainId` in a separate tab. The viewer shows the supervisor's
-last 8 KiB and follows new output. While the viewer is open, the shell sends
-a keep-alive every minute so a quiet grain stays running. Scrolling up pauses
-automatic scrolling. Reloading `/grainlog/:grainId` reopens the same log. The
+Grain owners can choose **Open debug log** in the grain toolbar to view the
+log below the toolbar. The viewer shows the supervisor's last 8 KiB and follows
+new output. While the viewer is open, the shell sends a keep-alive every
+minute so a quiet grain stays running. Scrolling up pauses automatic
+scrolling. Press Escape, click outside the panel, or choose **Close debug log**
+to release the watcher. Choose **Pop out debug log** to move the viewer to
+a separate window. Reloading `/grainlog/:grainId` reopens the same log. The
 owner-authorized response includes the percent-encoded title in
 `Sandstorm-Grain-Title` for grains outside the initial list. Reconnecting the
-shell preserves a healthy log stream and its scroll position. Closing the
-window, losing ownership or signing out ends the stream.
+shell preserves a healthy log stream and its scroll position. Losing ownership
+or signing out ends the stream.
 
 Administrators can suspend an account immediately or schedule deletion after
 seven days. Reactivating the account cancels a pending deletion until the
@@ -730,14 +732,15 @@ source window. The first slice supports display-only `setTitle`, local `setPath`
 and `getGrainTitle` replies with optional `subscribe: true` updates. The app
 receives the owner title, never the recipient’s personal alias; title
 subscriptions live with the frame. Live updates currently cover grains in the
-loaded menu. Sharing requests open a native shell dialog;
+loaded menu. Sharing requests open a panel in the shell toolbar.
 `renderTemplate` uses an isolated shell-origin display (below). Powerbox requests
 use the native chooser described below.
 This is not full postMessage API parity,
 an incognito/sharing-link flow, or live-session restoration across reconnects.
 
-The grain toolbar's **Share** and **Who has access** buttons open a native Bits UI
-modal. App `startSharing` and `showConnectionGraph` requests open the same modal
+The grain toolbar's **Share** and **Who has access** buttons open the sharing
+panel below the selected icon, with the corresponding tab selected.
+App `startSharing` and `showConnectionGraph` requests open the same panel
 only for the active, account-owned UI session after exact origin/source checks.
 Paths and fragments are validated independently of the shell origin. Creating a
 link requires an explicit user action; the new webkey is shown only in the trusted
@@ -1237,7 +1240,9 @@ passed 100 assertions, and the packaged authentication suite passed 18 account/p
 
 ## Grain management
 
-Owned grains can prepare and download ZIP backups from the native toolbar.
+Owners can prepare and download ZIP backups from the **Download backup**
+panel in the grain toolbar. Reopening the panel during preparation reuses the
+pending request. Once it finishes, reopening prepares a fresh archive.
 `GrainHandle.prepareBackup()` snapshots canonical `GrainInfo` metadata in Mongo
 and calls the private C++ backend directly. It preserves owner identity, historical
 users, current recipients' login credentials/profiles, and localized display names.
@@ -1600,7 +1605,7 @@ account-scoped creation outcomes. `navigation.ts` owns route intent, separately
 from connection recovery. `protocol.ts` validates untrusted message payloads;
 frame/popup owners still enforce exact origin, source window, and popup nonce.
 `sharing.ts` defines sharing DTOs and validates app-requested link paths;
-`SharingDialog.svelte` owns modal state and temporary bearer URLs.
+`SharingDialog.svelte` owns the sharing panel state and temporary bearer URLs.
 
 Ordinary RPCs have a ten-second browser deadline and are aborted locally when
 the connection changes. An ordinary operation timeout leaves the connection and

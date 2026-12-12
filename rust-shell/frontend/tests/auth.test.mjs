@@ -54,6 +54,7 @@ async function runWorkflow(name) {
   const liveGrains = new Set();
   const grainStates=new Map(), grainSessions=new Map();
   let restarts=0, backups=0;
+  const firstBackup = Promise.withResolvers();
   let holdIdentity = false, releaseIdentity;
   const backupFiles = new Map();
   let managementFailure=false;
@@ -300,7 +301,14 @@ async function runWorkflow(name) {
       await beforeWrite();
       if(managementFailure && id==='alice-extra') throw Object.assign(new Error('You cannot change this grain.'),{status:403});
       assert.ok(id.startsWith(account+'-'));
-      if(operation==='backup') { assert.ok(!id.endsWith('-extra')); const key='backup-'+(++backups); backupFiles.set(key,account); await writeFile(join(directory,key),'PK-test-backup'); return {id:key}; }
+      if (operation === 'backup') {
+        assert.ok(!id.endsWith('-extra'));
+        const key = 'backup-' + (++backups);
+        if (backups === 1) await firstBackup.promise;
+        backupFiles.set(key, account);
+        await writeFile(join(directory,key),'PK-test-backup');
+        return {id:key};
+      }
       if(operation==='restart') { assert.ok(!id.endsWith('-extra')); restarts++; return {}; }
       if(operation==='remove') assert.equal(state,'trashed');
       grainStates.set(id,operation==='trash'?'trashed':operation==='restore'?'active':'unavailable');
@@ -1053,20 +1061,6 @@ async function runWorkflow(name) {
     await expect(size).toHaveText('—');
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
-    await management.getByRole('button',{name:'Rename grain',exact:true}).click();
-    const renameDialog = management.getByRole('dialog',{name:'Rename grain',exact:true});
-    await expect(renameDialog).toBeVisible();
-    // Press on the backdrop above the cross-origin grain. The shell must
-    // receive the release, even when the mouse button is held down.
-    const frameBox = await management.locator('iframe').boundingBox();
-    await management.mouse.move(frameBox.x + 12, frameBox.y + 12);
-    await management.mouse.down();
-    await management.clock.runFor(100);
-    await expect(renameDialog).toBeVisible({timeout:500});
-    await management.mouse.up();
-    await expect(renameDialog).toHaveCount(0);
-    await management.mouse.move(50, 20, {steps:12});
-    assert.equal(await management.evaluate(() => getSelection().toString()), '');
     const tasksButton = management.getByRole('button',{name:'Scheduled tasks',exact:true});
     await expect(tasksButton).not.toHaveAttribute('title');
     await tasksButton.hover();
@@ -1081,16 +1075,125 @@ async function runWorkflow(name) {
     await expect(tip).toHaveCount(0);
     await expect(tasksButton).toHaveText('');
     await expect(tasksButton.locator('svg')).toBeVisible();
-    const debugLog = management.getByRole('link',{name:'Open debug log'});
-    await expect(debugLog).toHaveAttribute('href','/grainlog/alice-grain');
-    await expect(debugLog).toHaveAttribute('target','_blank');
-    await management.getByRole('button',{name:'Download backup',exact:true}).click();
+    const tasksDialog = management.getByRole('dialog',{name:'Scheduled tasks'});
+    await tasksButton.click();
+    await expect(tasksDialog).toBeVisible();
+    await expect(management.locator('[data-dialog-overlay]')).toHaveCount(0);
+    await expect(tasksDialog.locator('[data-arrow]')).toBeVisible();
+    await expect.poll(async () => (await tasksDialog.boundingBox()).y).toBeGreaterThan(taskBox.y + taskBox.height);
+    await management.frameLocator('iframe').locator('body').click({position:{x:5,y:5}});
+    await expect(tasksDialog).toHaveCount(0);
+    await management.getByRole('button',{name:'Rename grain',exact:true}).click();
+    const renameDialog = management.getByRole('dialog',{name:'Rename grain',exact:true});
+    await expect(renameDialog).toBeVisible();
+    // Press on the backdrop above the cross-origin grain. The shell must
+    // receive the release, even when the mouse button is held down.
+    const frameBox = await management.locator('iframe').boundingBox();
+    await management.mouse.move(frameBox.x + 12, frameBox.y + 12);
+    await management.mouse.down();
+    await management.clock.runFor(100);
+    await expect(renameDialog).toBeVisible({timeout:500});
+    await management.mouse.up();
+    await expect(renameDialog).toHaveCount(0);
+    await management.mouse.move(50, 20, {steps:12});
+    assert.equal(await management.evaluate(() => getSelection().toString()), '');
+    await tasksButton.click();
+    await tasksDialog.getByRole('button',{name:'Close',exact:true}).click();
+    await expect(tasksDialog).toHaveCount(0);
+    await tasksButton.click();
+    await expect(tasksDialog).toBeVisible();
+    await management.keyboard.press('Escape');
+    await expect(tasksDialog).toHaveCount(0);
+    await context.route('**/api/grains/alice-grain/log', route =>
+      route.fulfill({contentType:'text/plain',body:'Sample grain output'}));
+    const grainUrl = management.url();
+    const debugLog = management.getByRole('button',{name:'Open debug log'});
+    await debugLog.hover();
+    await expect(tip).toHaveText('Open debug log');
+    await debugLog.click();
+    const logPanel = management.getByRole('dialog',{name:'Grain debug log'});
+    await expect(logPanel.getByRole('region')).toHaveText('Sample grain output');
+    await expect(tip).toHaveCount(0);
+    await expect(management).toHaveURL(grainUrl);
+    await management.keyboard.press('Escape');
+    await expect(logPanel).toHaveCount(0);
+    await expect(debugLog).toBeFocused();
+    await debugLog.click();
+    await expect(logPanel.getByText('Alice grain')).toHaveCount(0);
+    const [popup] = await Promise.all([
+      management.waitForEvent('popup'),
+      logPanel.getByRole('button',{name:'Pop out debug log'}).click(),
+    ]);
+    await expect(logPanel).toHaveCount(0);
+    await expect(popup).toHaveURL(proxy.origin + '/grainlog/alice-grain');
+    for (const reload of [false,true]) {
+      if (reload) await popup.reload();
+      await expect(popup.getByRole('region',{name:'Grain debug log'})).toHaveText('Sample grain output');
+      await expect(popup.getByRole('heading',{name:'Debug log for Alice grain'})).toBeVisible();
+      await expect(popup.getByRole('button',{name:'Pop out debug log'})).toHaveCount(0);
+      await expect(popup.locator('header,aside,nav,iframe')).toHaveCount(0);
+    }
+    await popup.close();
+    await expect(management).toHaveURL(grainUrl);
+    await management.setViewportSize({width:375,height:600});
+    await debugLog.click();
+    await expect(logPanel.getByRole('region')).toHaveText('Sample grain output');
+    await expect.poll(async () => {
+      const box = await logPanel.boundingBox();
+      return box.x >= 0 && box.x + box.width <= 375 && box.y + box.height <= 600;
+    }).toBe(true);
+    await logPanel.getByRole('button',{name:'Close debug log'}).click();
+    await expect(logPanel).toHaveCount(0);
+    await management.setViewportSize(viewport);
+    await debugLog.click();
+    await expect(logPanel).toBeVisible();
+    await management.frameLocator('iframe').locator('body').click({position:{x:5,y:5}});
+    await expect(logPanel).toHaveCount(0);
+    const panels = management.getByRole('dialog');
+    for (const name of ['Share', 'Who has access', 'Open debug log', 'Scheduled tasks']) {
+      const trigger = management.getByRole('button',{name,exact:true});
+      await trigger.click();
+      await expect(trigger).toHaveAttribute('aria-expanded','true');
+      await expect(panels).toHaveCount(1);
+    }
+    await expect(tasksDialog).toBeVisible();
+    await management.getByRole('button',{name:'Download backup',exact:true}).hover();
+    await expect(tip).toHaveText('Download backup');
+    // Check the actual stacking order where the tooltip overlaps the open panel.
+    await expect.poll(() => tip.evaluate(el => {
+      const {x, y, width, height} = el.getBoundingClientRect();
+      return document.elementsFromPoint(x + width / 2, y + height / 2)
+        .filter(node => node.matches('[role="tooltip"], [role="dialog"]'))
+        .map(node => node.getAttribute('role'));
+    })).toEqual(['tooltip', 'dialog']);
+    await management.mouse.down();
+    await management.clock.runFor(100); // Hold through the outside-pointer dismissal delay.
+    await expect(tasksDialog).toBeVisible();
+    await management.mouse.up();
     const backupDialog = management.getByRole('dialog',{name:'Download backup',exact:true});
+    await expect(backupDialog).toHaveCSS('animation-name','none');
+    await expect.poll(() => backups).toBe(1);
+    await tasksButton.click();
+    await expect(tasksDialog).toBeVisible();
+    await management.getByRole('button',{name:'Download backup',exact:true}).click();
+    await expect(backupDialog.getByText('Preparing backup…')).toBeVisible();
+    firstBackup.resolve();
     const backupLink = backupDialog.getByRole('link',{name:'Download ZIP',exact:true});
     await backupLink.waitFor();
+    await expect(tasksDialog).toHaveCount(0);
+    await expect(tasksButton).toHaveAttribute('aria-expanded','false');
+    await expect(panels).toHaveCount(1);
+    await expect(backupDialog.locator('[data-arrow]')).toBeVisible();
+    await expect(management.locator('[data-dialog-overlay]')).toHaveCount(0);
+    assert.equal(backups, 1, 'reopening the pending backup must reuse its request');
     const abandonedPath = await backupLink.getAttribute('href');
     await management.keyboard.press('Escape');
     await expect(backupDialog).toHaveCount(0);
+    await expect(panels).toHaveCount(0);
+    await tasksButton.click();
+    await expect(tasksDialog).toBeVisible();
+    await tasksButton.click();
+    await expect(panels).toHaveCount(0);
     const expiredId = abandonedPath.split('/').pop();
     assert.ok(backupFiles.delete(expiredId));
     await rm(join(directory,expiredId));
@@ -1243,7 +1346,7 @@ async function runWorkflow(name) {
     await workspacePage.reload();
     await expect(workspacePage.locator('iframe')).toHaveCount(2);
     await expect(workspacePage.locator('iframe:visible')).toHaveAttribute('title','Zebra shared');
-    await expect(workspacePage.getByRole('link',{name:'Open debug log'})).toHaveCount(0);
+    await expect(workspacePage.getByRole('button',{name:'Open debug log'})).toHaveCount(0);
     await expect(workspacePage.getByRole('link',{name:'Switch to Alice grain'})).toHaveAttribute('href','/grain/alice-grain/saved?edit=1#part');
     const restoredFrames=await workspacePage.locator('iframe').evaluateAll(frames=>frames.map(frame=>frame.src));
     assert.ok(restoredFrames.every(url=>!oldFrames.includes(url)),'reload establishes fresh sessions');
@@ -1595,9 +1698,11 @@ async function runWorkflow(name) {
     assert.equal(JSON.stringify(await app.evaluate(() => window.sharingMessages)).includes('native-share-1'), false, 'bearer token stays out of app messages');
     assert.equal(await page.evaluate(() => JSON.stringify({...sessionStorage,...localStorage}).includes('native-share-1')), false);
     await expect(sharingDialog.getByRole('table')).toHaveCount(0);
+    await expect(sharingDialog.locator('.heading')).toHaveText('Share');
     await sharingDialog.getByRole('tab', {name:'Create link',exact:true}).focus();
     await page.keyboard.press('ArrowRight');
     await expect(sharingDialog.getByRole('tab', {name:'Who has access',exact:true})).toHaveAttribute('aria-selected','true');
+    await expect(sharingDialog.locator('.heading')).toHaveText('Who has access');
     await expect(sharingDialog.getByRole('table', {name:'Current access'})).toBeVisible();
     await expect(sharingDialog.locator('.recipient .avatar img')).toHaveAttribute('src',fixtureAvatar);
     await sharingDialog.getByText('Bob',{exact:true}).waitFor();
@@ -1650,7 +1755,13 @@ async function runWorkflow(name) {
     await expect(sharingDialog).toHaveCount(0);
     await app.evaluate(() => parent.postMessage({startSharing:{pathname:'/%2e%2e/escape'}}, '*'));
     await expect(sharingDialog).toHaveCount(0);
+    await page.getByRole('button', {name:'Share',exact:true}).click();
+    await expect(sharingDialog.locator('[data-arrow]')).toBeVisible();
+    await expect(page.locator('[data-dialog-overlay]')).toHaveCount(0);
+    await expect(sharingDialog.getByLabel('Link label', {exact:true})).toHaveValue('');
     await page.getByRole('button', {name:'Who has access',exact:true}).click();
+    await expect(sharingDialog.getByRole('tab',{name:'Who has access'})).toHaveAttribute('aria-selected','true');
+    await expect(sharingDialog.locator('[data-arrow]')).toBeVisible();
     await sharingDialog.getByText('Bob',{exact:true}).waitFor();
     await expect(sharingDialog.getByRole('button',{name:'Revoke',exact:true})).toHaveCount(0);
     await sharingDialog.getByRole('button', {name:'Done',exact:true}).click();

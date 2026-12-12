@@ -1,6 +1,7 @@
 <script lang="ts">
+  import GrainToolbar from './GrainToolbar.svelte';
+  import type { SharingActions } from './lib/sharing';
   import { applicationErrorMessage } from './lib/results';
-  import GrainBackup from './components/GrainBackup.svelte';
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
   import { portal } from './lib/portal';
   import GrainIcon from './components/ui/GrainIcon.svelte';
@@ -8,8 +9,7 @@
   import Modal from './components/ui/Modal.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
-  import { appPath, grainLogRoute } from './lib/router';
-  import ScheduledTasks from './ScheduledTasks.svelte';
+  import { appPath } from './lib/router';
   import type { listScheduledTasks } from './lib/grain-management';
   import type { ViewOffers } from './lib/view-offers';
   import { onMount, untrack } from 'svelte';
@@ -17,8 +17,6 @@
   import PowerboxDialog from './PowerboxDialog.svelte';
   import type { PowerboxActions } from './lib/powerbox-native';
   import { powerboxRequest, rpcId, type PowerboxRequest } from './lib/protocol';
-  import SharingDialog from './SharingDialog.svelte';
-  import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
   let { grain, active, unread, suspended = false, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; suspended?:boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
@@ -97,11 +95,13 @@
     return () => clearTimeout(timer);
   });
   let path = $state(untrack(() => grain.path));
-  let sharing = $state<SharingRequest>();
-  function showSharing(mode: 'share' | 'access', value: unknown = {}) {
-    if (active && canManage && sharingActions && !sharing) sharing = sharingRequest(mode, value);
+  let toolbar = $state<ReturnType<typeof GrainToolbar>>();
+  // The RPC outlives the pop-down. Share only in-flight work, never a consumed download URL.
+  let pendingBackup: Promise<string> | undefined;
+  function prepareOnce() {
+    return pendingBackup ??= prepareBackup!().finally(() => { pendingBackup = undefined; });
   }
-  $effect(() => { if (!active || suspended) sharing = undefined; });
+
   const titles = new GrainTitleSubscriptions(untrack(() => grain.ownerTitle),
     result => frame?.contentWindow?.postMessage(result, grain.origin));
   $effect(() => titles.update(grain.ownerTitle));
@@ -200,8 +200,8 @@
       };
       renderTemplate(template, lifetime).then(uri => reply({uri}), error => reply({error: String(error)}));
     }
-    if (data.startSharing && canManage) showSharing('share', data.startSharing);
-    if (data.showConnectionGraph && canManage) showSharing('access');
+    if (data.startSharing) toolbar?.showSharing('share', data.startSharing);
+    if (data.showConnectionGraph) toolbar?.showSharing('access');
   }
 </script>
 
@@ -231,22 +231,12 @@
   </Modal>
       </div>{/if}
     </div>
-    {#if canManage && !suspended}<div class="grain-actions">
-      {#if grain.owned}
-        <a class="debug-log" href={grainLogRoute(grain.grainId)} target="_blank" rel="noopener noreferrer"
-          aria-label="Open debug log" title="Open debug log in a new tab"><ShellIcon name="terminal" toolbar /></a>
-      {/if}
-      {#if active && grain.owned && scheduledTasks}<ScheduledTasks load={scheduledTasks} title={grain.title} />{/if}
-      {#if grain.owned && prepareBackup}<GrainBackup title={grain.title} warning={grain.backupWarning} prepare={prepareBackup} />{/if}
-      {#if grain.owned && restart}
-        <Button variant="chrome" aria-label="Restart app" title={restarting ? 'Restarting…' : 'Restart app'}
-          disabled={restarting || reloadState === 'loading'} onclick={restartApp}><ShellIcon name="restart" toolbar /></Button>
-      {/if}
-      <Button variant="chrome" aria-label="Share" title="Share" onclick={() => { showSharing('share'); }}><ShellIcon name="share" toolbar /></Button>
-      <Button variant="chrome" aria-label="Who has access" title="Who has access" onclick={() => { showSharing('access'); }}><ShellIcon name="users" toolbar /></Button>
-    </div>{/if}
+    {#if active && canManage && !suspended}
+      <GrainToolbar bind:this={toolbar} {grain} {scheduledTasks} {sharingActions}
+        prepareBackup={prepareBackup && prepareOnce}
+        restart={restart && restartApp} restartDisabled={restarting || reloadState === 'loading'} />
+    {/if}
   </div>
-  {#if sharing && sharingActions}<SharingDialog request={sharing} actions={sharingActions} title={grain.title} onclose={() => { sharing = undefined; }} />{/if}
   {#if pending && !choosing && powerboxActions}
     {@const owner = pending}
     <PowerboxDialog request={owner.request} actions={powerboxActions} title={grain.title}
@@ -320,13 +310,6 @@
     font-size: .75rem;
   }
 
-  .grain-actions {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: var(--ss-space-1);
-  }
-
   h2 {
     margin: 0;
     font-size: .875rem;
@@ -354,10 +337,6 @@
   .title-text { min-width: 0; }
   .rename-action { flex: none; opacity: 0; }
   .grain-title:hover .rename-action, .grain-title:focus-within .rename-action { opacity: 1; }
-  .debug-log { display: inline-grid; place-items: center; width: 2.125rem; height: 2.125rem;
-    color: var(--ss-chrome-text); border-radius: var(--ss-radius-control); }
-  .debug-log:hover { background: var(--ss-chrome-hover); }
-  .grain-actions { margin-left: auto; flex: none; }
   @media (hover: none) { .rename-action { opacity: 1; } }
 
   .dialog-actions {
