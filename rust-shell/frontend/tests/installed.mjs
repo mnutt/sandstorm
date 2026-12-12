@@ -5,7 +5,7 @@ import {test, before, after} from 'node:test';
 import {chromium, expect} from '@playwright/test';
 import recoveryCases from './recovery-cases.cjs';
 import {assertTestInstallation, seedTestPackage} from './installed-fixture.mjs';
-import {mongoValue, prepareRecovery, runRecovery} from './recovery.mjs';
+import {closeMongo, mongoValue, prepareRecovery, runRecovery} from './recovery.mjs';
 import {verifyGrainSessions} from './installed-grain.mjs';
 
 const directory = process.env.SANDSTORM_DIR;
@@ -19,7 +19,7 @@ before(async () => {
     args: ['--host-resolver-rules=MAP local.sandstorm.io 127.0.0.1,MAP *.local.sandstorm.io 127.0.0.1'],
   });
 });
-after(async () => { await browser?.close(); });
+after(async () => { await Promise.all([browser?.close(), closeMongo()]); });
 
 async function withPage(account, run) {
   const context = await browser.newContext();

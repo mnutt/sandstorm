@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import recoveryCases from './recovery-cases.cjs';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
+import {createInterface} from 'node:readline';
 import {Readable} from 'node:stream';
 import {createRequire} from 'node:module';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, unlink, writeFile} from 'node:fs/promises';
@@ -67,16 +68,64 @@ async function isolatedProcess(directory, kind = 'meteor', grainId, expected = 1
   return matches[0];
 }
 
+// Keep the installed CLI's authentication and mongosh semantics, but pay for
+// one shell per server lifetime instead of one per assertion or poll.
+let shell;
+let pending = Promise.resolve();
+
+export async function closeMongo() {
+  await pending;
+  if (!shell) return;
+  const {child, closed} = shell;
+  shell = undefined;
+  child.stdin.end();
+  await closed;
+}
+
+function openMongo(directory) {
+  const child = spawn(join(directory, 'sandstorm'), ['mongo']);
+  const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+  child.on('error', error => { errors += error.message; });
+  child.stdin.on('error', error => { errors += error.message; });
+  const closed = new Promise(resolve => child.once('close', resolve));
+
+  async function run(script) {
+    // A separate line terminates the response even on a syntax error. Use a
+    // fresh block for each command so declarations don't leak across calls.
+    const id = randomBytes(16).toString('hex');
+    child.stdin.write(`try { ${script}; print("ok:${id}"); } catch (error) { print(error); }\nprint("end:${id}")\n`);
+    const output = [];
+    for (;;) {
+      const {value, done} = await lines.next();
+      if (done) throw new Error('Isolated Mongo exited: ' + errors);
+      if (value.endsWith('end:' + id)) break;
+      output.push(value);
+    }
+    if (!output.some(line => line.endsWith('ok:' + id))) {
+      throw new Error('Isolated Mongo command failed: ' + output.join('\n'));
+    }
+    return output.join('\n');
+  }
+  return {directory, child, closed, run};
+}
+
 function mongo(directory, script) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(join(directory, 'sandstorm'), ['mongo'], {stdio:['pipe','pipe','pipe']});
-    let error = '', output = '';
-    child.stdout.on('data', chunk => { output += chunk; });
-    child.stderr.on('data', chunk => { error += chunk; });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(output) : reject(new Error(`Isolated Mongo command failed: ${error || output}`)));
-    child.stdin.end(`try { ${script}; quit(0); } catch (error) { print(error); quit(1); }\n`);
+  // Serialize concurrent callers. A failed assertion may be retried by a poll.
+  const result = pending.then(async () => {
+    shell ??= openMongo(directory);
+    assert.equal(shell.directory, directory);
+    // An incomplete REPL input must fail the test instead of hanging CI.
+    const timeout = setTimeout(() => shell.child.kill(), 60000);
+    try {
+      return await shell.run(script);
+    } finally {
+      clearTimeout(timeout);
+    }
   });
+  pending = result.then(() => {}, () => {});
+  return result;
 }
 
 function certificate(port) {
@@ -4231,7 +4280,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   if (recoveryCases.needsTestGrain(process.env.RUST_RECOVERY_CASE)) assert.ok(grainId);
   // Keep this disposable suite offline except for its explicitly hosted index fixture.
   await mongo(directory, `db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});`);
-  const control = (...args) => exec(join(directory,'sandstorm'),args,{timeout:120000});
+  const control = async (...args) => {
+    if (['restart', 'update'].includes(args[0])) await closeMongo();
+    return exec(join(directory,'sandstorm'),args,{timeout:120000});
+  };
   await appendFile(join(directory,'sandstorm.conf'),`\nHTTPS_PORT=9443\nBASE_URL=${mainOrigin}\nWILDCARD_HOST=*.local.sandstorm.io:9443\nRUST_SHELL_PORT=9444\nRUST_SHELL_BIND_IP=127.0.0.1\n`);
   const testReferral = process.env.RUST_RECOVERY_CASE === 'guest-referral';
   if (testReferral || process.env.RUST_RECOVERY_CASE === 'powerbox') await appendFile(join(directory,'sandstorm.conf'), 'STRIPE_PUBLIC_KEY=pk_test_enabled\n');
