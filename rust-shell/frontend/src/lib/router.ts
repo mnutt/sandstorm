@@ -72,8 +72,8 @@ export function rememberRoute() {
 export function initialRoute() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(returnKey) || 'null');
-    if (location.pathname === '/' || saved?.expires <= Date.now()) sessionStorage.removeItem(returnKey);
-    if (location.pathname === '/' && saved?.expires > Date.now() && typeof saved.path === 'string' && saved.path.startsWith('/') && !saved.path.startsWith('//')) {
+    if (location.pathname === '/grains' || saved?.expires <= Date.now()) sessionStorage.removeItem(returnKey);
+    if (location.pathname === '/grains' && saved?.expires > Date.now() && typeof saved.path === 'string' && saved.path.startsWith('/') && !saved.path.startsWith('//')) {
       const url = new URL(saved.path, location.origin);
       if (url.origin === location.origin && readRoute(url).page !== 'missing') history.replaceState(null, '', saved.path);
     }

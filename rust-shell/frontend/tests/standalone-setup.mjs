@@ -158,7 +158,7 @@ try {
         await expect(page.getByRole('button',{name:'Suspend account',exact:true})).toBeVisible();
         await guest.goto(origin+'/login');
         await signIn(guest,smtp,address);
-        await guest.waitForURL(origin+'/');
+        await guest.waitForURL(origin+'/grains');
         console.log('Verified directory access, account search, promotion and demotion on a signed-in account.');
       }
       await guest.close();
@@ -167,7 +167,7 @@ try {
     try {
       await otherBrowser.goto(origin + '/login');
       await signIn(otherBrowser, smtp, 'operator@example.test');
-      await expect(otherBrowser).toHaveURL(origin + '/');
+      await expect(otherBrowser).toHaveURL(origin + '/grains');
       const sessionStatus = view => view.evaluate(async () => (await fetch('/auth/session', {cache:'no-store'})).status);
       assert.equal(await sessionStatus(otherBrowser), 200);
       await page.goto(origin + '/account');

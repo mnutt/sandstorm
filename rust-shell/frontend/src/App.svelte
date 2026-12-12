@@ -113,8 +113,13 @@
   });
   let route = $state(navigation.route);
   const connecting = $derived(!model.activeGrain && !(route.page === 'grain' && model.rpcReady) && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
+  // Guests can use the grain sidebar to return to shared tabs.
+  const landingPage = $derived((route.page === 'grains' && !sharedTabs.length) ||
+    (route.page === 'notifications' && location.pathname === '/'));
+  const loginPage = $derived(route.page === 'login' || (landingPage && model.status === 'signed-out'));
+  const hideNavigation = $derived(loginPage || (landingPage && connecting && !model.account));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
-  const pageTitle = $derived(model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
+  const pageTitle = $derived(loginPage ? 'Sign in' : model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
   $effect(() => {
     const current = route;
     if (held) return;
@@ -155,18 +160,21 @@
   <div class="brand-group">
     <a class="brand" href="/grains" onclick={event => navigation.link(event, '/grains')}><img src="/sandstorm-logo.svg" width="28" height="30" alt="" /><span>{homeLabel}</span></a>
   </div>
-  <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || route.page === 'grains' || route.page === 'trash' || route.page === 'install' || route.page === 'admin'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
+  <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || (route.page === 'grains' && !hideNavigation) || route.page === 'trash' || route.page === 'install' || route.page === 'admin'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
   <MaintenanceBanner appName={bannerApp} />
   <div class="topbar-actions">
+    {#if !hideNavigation}
     <a class="notifications" href="/notifications" aria-label="Notifications" title="Notifications" aria-current={view === 'notifications' ? 'page' : undefined}
       onclick={event => navigation.link(event, '/notifications')}>
       <ShellIcon name="bell" toolbar />
       {#if (model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread)}<span class="unread" aria-label="Unread notifications"></span>{/if}
     </a>
+    {/if}
     <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} disconnect={() => service.logout()} />
   </div>
 </header>
-<main inert={!!held} class="shell-layout" class:collapsed={sidebarCollapsed}>
+<main inert={!!held} class="shell-layout" class:login-page={hideNavigation} class:collapsed={sidebarCollapsed}>
+  {#if !hideNavigation}
   <aside id="shell-sidebar" aria-label="Shell navigation">
     <nav aria-label="Shell pages">
       <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => navigation.link(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
@@ -199,6 +207,7 @@
     <div class="shell-links">{#if model.hasMainShell}<a href="/main-shell" aria-label="Main shell" title="Main shell"><ShellIcon name="external" /><span>Main shell</span></a>{/if}<div class="sidebar-toggle"><Button variant="chrome" onclick={toggleSidebar} aria-controls="shell-sidebar" aria-expanded={!sidebarCollapsed}
       aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}><ShellIcon name="sidebar" /></Button></div></div>
   </aside>
+  {/if}
   <div class="route-content" class:connecting class:workspace={!!model.activeGrain || route.page === 'shared'} bind:this={content} tabindex="-1">
   <p class="sr-only" aria-live="polite" aria-atomic="true">{pageTitle}</p>
   {#if model.connectionError && !held}<p class="error" role="alert">{model.connectionError}</p>{/if}
@@ -239,7 +248,7 @@
     <Panel><h2>Page not found</h2><Button onclick={() => navigate('/grains')}>Go to grains</Button></Panel>
   {:else if route.page === 'oauth-complete'}
     <OAuthComplete />
-  {:else if route.page === 'login' || (model.status === 'signed-out' && route.page==='notifications' && location.pathname==='/' && $presentation.splashUrl)}
+  {:else if loginPage}
     <SignIn />
   {:else if route.page === 'admin'}
     {@const section = route.section}
@@ -544,6 +553,8 @@
     padding: var(--ss-space-3);
   }
 
+  .shell-layout.login-page { display: flex; }
+  .login-page .route-content { flex: 1; display: flex; flex-direction: column; padding: 0; }
   .route-content.connecting { display: flex; flex-direction: column; }
   .connection-loading { flex: 1; display: grid; place-items: center; min-width: 0; }
   .route-page { display: contents; }

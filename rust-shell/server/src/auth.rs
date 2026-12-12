@@ -650,7 +650,7 @@ fn handoff_destination(headers: &HeaderMap, state: &str) -> Option<String> {
         return None;
     }
     match target {
-        "" => Some("/".to_owned()),
+        "" => Some("/grains".to_owned()),
         "setup" => Some("/setup".to_owned()),
         id if valid(id) => Some(format!("/_sandstorm/standalone/authorize?id={id}")),
         _ => None,

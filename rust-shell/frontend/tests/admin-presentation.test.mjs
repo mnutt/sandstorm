@@ -55,6 +55,30 @@ test('public settings reach login, home, invitations, the banner and account men
   await expect(page.getByRole('link',{name:'Scheduled downtime'})).toHaveCount(0);
   await page.goto('https://local.test/');
   await expect(page.getByRole('heading',{name:'Sign in to Engineering Lab'})).toBeVisible();
+  // Hold a login request open to check the transition independently of network speed.
+  const {promise, resolve} = Promise.withResolvers();
+  await page.route('**/auth/native', async route => {
+    await promise;
+    await route.fulfill({status:401,json:{error:'Invalid credentials'}});
+  });
+  await page.getByLabel('Username').fill('test');
+  await page.getByLabel('Password').fill('example');
+  const card = page.locator('.login section');
+  const before = await card.boundingBox();
+  await card.locator('form button').click();
+  const spinner = card.locator('.spinner');
+  await expect(spinner).toBeVisible();
+  await expect(card.getByRole('status')).toHaveText('Signing in…');
+  await expect(page.getByLabel('Username')).toBeHidden();
+  assert.deepEqual(await card.boundingBox(), before);
+  const box = await spinner.boundingBox();
+  assert.ok(Math.abs(box.x + box.width/2 - before.x - before.width/2) < 1);
+  assert.ok(Math.abs(box.y + box.height/2 - before.y - before.height/2) < 1);
+  resolve();
+  await expect(card.getByRole('alert')).toContainText('Invalid credentials');
+  await expect(spinner).toHaveCount(0);
+  await expect(page.getByLabel('Username')).toBeVisible();
+
   await page.goto('https://local.test/signup/local-key');
   await expect(page.getByText('Join the Engineering Lab')).toBeVisible();
   assert.deepEqual(errors,[]);

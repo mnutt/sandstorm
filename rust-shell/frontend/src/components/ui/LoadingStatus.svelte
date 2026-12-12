@@ -1,9 +1,9 @@
 <script lang="ts">
-  let { label = 'Loading…', detail = '' }: { label?: string; detail?: string } = $props();
+  let { label = 'Loading…', detail = '', spinnerOnly = false }: { label?: string; detail?: string; spinnerOnly?: boolean } = $props();
 </script>
 <div class="loading-status" role="status" aria-live="polite" aria-atomic="true">
   <span class="spinner" aria-hidden="true"></span>
-  <div><p class="label">{label}</p>{#if detail}<p class="detail">{detail}</p>{/if}</div>
+  <div class:sr-only={spinnerOnly}><p class="label">{label}</p>{#if detail}<p class="detail">{detail}</p>{/if}</div>
 </div>
 <style>
   .loading-status { display: flex; align-items: center; gap: var(--ss-space-3); padding: var(--ss-space-4) 0; color: var(--ss-text); }

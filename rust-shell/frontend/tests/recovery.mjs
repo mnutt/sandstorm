@@ -496,7 +496,7 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
         assert.equal(new URL(login.url()).hash,'');
         assert.equal((await anonymous.request.get(origin+'/auth/session')).status(),401,'Email link must not sign in automatically');
         await login.getByRole('button',{name:'Sign in',exact:true}).click();
-        await expect.poll(async()=>new URL(login.url()).pathname).toBe('/');
+        await expect.poll(async()=>new URL(login.url()).pathname).toBe('/grains');
         const status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
         const account=(await status.json()).account;
         if(existing)assert.equal(account.key,original,'Email reopens original account');
@@ -1119,7 +1119,7 @@ async function nativeDevLogin(directory, context, grainId) {
     await mongo(directory,'db.settings.deleteOne({_id:"devAccounts"});');
     const page=await anonymous.newPage();await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
-    await expect.poll(async()=>new URL(page.url()).pathname).toBe('/');
+    await expect.poll(async()=>new URL(page.url()).pathname).toBe('/grains');
     let status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
     assert.equal((await status.json()).account.key,original,'Dev Alice must reopen the existing account');
     await page.goto(origin+'/grains');

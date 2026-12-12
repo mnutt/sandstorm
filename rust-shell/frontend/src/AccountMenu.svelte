@@ -20,7 +20,7 @@
 <Popover.Root bind:open>
   <Popover.Trigger disabled={checking} aria-label={`Account: ${label}`}>
     {#snippet child({ props })}
-      <button {...props} class="trigger"><Avatar name={model.account || ''} src={model.accountPictureUrl} /><span class="account-name">{label}</span><span aria-hidden="true">▾</span></button>
+      <button {...props} class="trigger" class:anonymous={!model.account}><Avatar name={model.account || ''} src={model.accountPictureUrl} /><span class="account-name">{label}</span><span aria-hidden="true">▾</span></button>
     {/snippet}
   </Popover.Trigger>
   <Popover.Portal>
@@ -128,6 +128,7 @@
   }
 
   @media (max-width: 600px) {
+    .trigger.anonymous { padding-inline: var(--ss-space-1); }
     .trigger {
       max-width: 7rem;
     }

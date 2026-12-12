@@ -445,10 +445,11 @@ async function runWorkflow(name) {
     if (name !== 'Sign-in, account and apps') {
       await page.goto(proxy.origin + '/login');
       await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
-      await page.getByRole('heading', {name:/Alice notification/}).waitFor();
-      if (name !== viteSmoke && name !== notices && name !== installWatch) {
-        await page.getByRole('link', {name:'Grains', exact:true}).click();
-        await page.getByRole('link', {name:'Alice grain', exact:true}).waitFor();
+      await expect(page).toHaveURL(proxy.origin + '/grains');
+      await page.getByRole('link', {name:'Alice grain', exact:true}).waitFor();
+      if (name === viteSmoke || name === notices || name === installWatch) {
+        await page.getByRole('link', {name:'Notifications', exact:true}).click();
+        await page.getByRole('heading', {name:/Alice notification/}).waitFor();
       }
     }
     const workflows = {
@@ -581,8 +582,14 @@ async function runWorkflow(name) {
   async function signInAccountAndApps() {
     progress('Sign-in and provider handoffs');
     await page.goto(proxy.origin);
-    await page.getByRole('link', { name: 'Sign in with Sandstorm' }).waitFor();
-
+    await expect(page.getByRole('heading', {name:'Sign in to Sandstorm'})).toBeVisible();
+    await expect(page.locator('header .brand')).toBeVisible();
+    await expect(page.locator('#shell-sidebar')).toHaveCount(0);
+    await expect(page.getByRole('button', {name:'Alice (admin)'})).toBeVisible();
+    const card = await page.locator('.login section').boundingBox();
+    assert.ok(Math.abs(card.x + card.width / 2 - page.viewportSize().width / 2) < 1);
+    const buttons = await page.locator('.login button').evaluateAll(items => items.map(item => item.getBoundingClientRect()));
+    assert.ok(buttons.length > 1 && buttons.slice(1).every((button,i) => button.top >= buttons[i].bottom));
 
     assert.equal(await page.getByRole('button', { name: 'Add test notification' }).count(), 0);
     const denied = await page.evaluate(() => new Promise((resolve) => {
@@ -604,7 +611,7 @@ async function runWorkflow(name) {
     const [loginPage] = await Promise.all([context.waitForEvent('page'),signIn.click()]);
     failProfileRead = true;
     await loginPage.getByRole('button',{name:'Alice (admin)',exact:true}).click();
-    await loginPage.getByRole('heading',{name:/Alice notification/}).waitFor();
+    await loginPage.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
     await verificationPage.bringToFront();
     await verificationPage.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await expect(verificationPage.getByLabel('Verification code for recovery@example.test')).toHaveValue('123456');
@@ -628,24 +635,26 @@ async function runWorkflow(name) {
     const samlPage=await context.newPage();
     await samlPage.goto(proxy.origin+'/login');
     await samlPage.getByRole('button',{name:'Sign in with SAML',exact:true}).click();
-    await samlPage.getByRole('heading',{name:/Alice notification/}).waitFor();
+    await samlPage.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
     await samlPage.evaluate(()=>fetch('/auth/logout',{method:'POST'}));
     await samlPage.close();
     const oidcPage=await context.newPage();
     await oidcPage.goto(proxy.origin+'/login');
     await oidcPage.getByRole('button',{name:'Sign in with OpenID Connect',exact:true}).click();
-    await oidcPage.getByRole('heading',{name:/Alice notification/}).waitFor();
+    await oidcPage.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
     await oidcPage.evaluate(()=>fetch('/auth/logout',{method:'POST'}));
     await oidcPage.close();
     const googlePage=await context.newPage();
     await googlePage.goto(proxy.origin+'/login');
     await context.clearCookies({name:'__Host-sandstorm-rust-flow'}); // An idle page outlived its flow cookie.
     await googlePage.getByRole('button',{name:'Sign in with Google',exact:true}).click();
-    await googlePage.getByRole('heading',{name:/Alice notification/}).waitFor();
+    await googlePage.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
     await googlePage.evaluate(()=>fetch('/auth/logout',{method:'POST'}));
     await googlePage.close();
-    await page.getByRole('link', { name: 'Sign in with Sandstorm' }).click();
     await page.getByRole('button',{name:'Sign in with GitHub',exact:true}).click();
+    await expect(page).toHaveURL(proxy.origin + '/grains');
+    await page.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
+    await page.getByRole('link',{name:'Notifications',exact:true}).click();
     await page.getByRole('heading', { name: /Alice notification/ }).waitFor();
     assert.equal(await page.getByRole('heading', { name: /Bob notification/ }).count(), 0);
     await page.getByText('From <script>window.senderInjected = true</script>', { exact: true }).waitFor();
@@ -1869,7 +1878,7 @@ async function runWorkflow(name) {
         assert.equal((await freshContext.request.get(proxy.origin+'/auth/session',{ignoreHTTPSErrors:true})).status(),401);
         await fresh.goto(proxy.origin+'/login');
         await fresh.getByRole('button',{name:'Alice (admin)',exact:true}).click();
-        await fresh.getByRole('heading',{name:/Alice notification/}).waitFor();
+        await fresh.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
       }
     }
     logoutMode='none';
