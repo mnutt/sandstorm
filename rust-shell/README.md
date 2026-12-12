@@ -847,7 +847,10 @@ not redeem the token into permanent account access. Rename, sharing management,
 Powerbox and API-template issuance are not exposed through this guest interface.
 Shared viewers have no connection-count quota. Unopened
 connections expire after 30 seconds for guests or 120 seconds after a validated
-sign-in; active sessions renew their 45-second lease every ten seconds.
+sign-in. Active sessions renew their 45-second lease every ten seconds.
+After successful renewals, account and shared tabs periodically ping the
+running supervisor so idle WebSockets can stay connected. These pings stop
+when the lease closes or loses access and never start a stopped grain.
 
 Sidebar navigation and opening/closing grains participate in browser history;
 Back/Forward selects an existing tab or opens a new authorized session. Background

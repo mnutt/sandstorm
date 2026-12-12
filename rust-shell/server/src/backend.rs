@@ -5,12 +5,65 @@ mod grain_log;
 mod packages;
 use crate::sandstorm_capnp::backend_capnp::backend;
 use capnp_rpc::{rpc_twoparty_capnp, twoparty, RpcSystem};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use tokio::net::UnixStream;
+use tokio::time::Instant;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 #[derive(Clone)]
 pub struct Backend(PathBuf);
+
+/// Owned by the browser lease's renewal loop. Only refresh after authorization
+/// succeeds, and never let a slow supervisor block the next lease renewal.
+#[derive(Default)]
+pub(crate) struct GrainKeepAlive {
+    next: Option<Instant>,
+}
+
+impl GrainKeepAlive {
+    pub(crate) async fn refresh(&mut self, backend: &Backend, grain: &str) {
+        self.refresh_at(backend, grain, Instant::now()).await;
+    }
+
+    async fn refresh_at(&mut self, backend: &Backend, grain: &str, now: Instant) {
+        if self.next.is_some_and(|next| now < next) {
+            return;
+        }
+
+        // BackendImpl::getGrain sends keepAlive to an existing supervisor.
+        // Unlike startGrain, it cannot wake a stopped grain. A missing process
+        // (e.g. during restart) must not invalidate a still-authorized lease.
+        let ping = async {
+            let mut connection = backend.connect().await?;
+            let mut request = connection.client.get_grain_request();
+            request.get().set_grain_id(grain);
+            connection
+                .run("keep grain alive", request.send().promise)
+                .await
+        };
+        let reason = match tokio::time::timeout(Duration::from_secs(2), ping).await {
+            Ok(Ok(_)) => {
+                // Leases renew every 10s. Leave room for jitter before the 60s target.
+                self.next = Some(now + Duration::from_secs(40));
+                return;
+            }
+            // getGrain reports a stopped supervisor as disconnected.
+            Ok(Err(Error::Uncertain {
+                source: Some(e), ..
+            })) if e.kind == capnp::ErrorKind::Disconnected => return,
+            Ok(Err(Error::Unavailable(_))) => "backend connection failed",
+            Ok(Err(_)) => "backend RPC failed",
+            Err(_) => "backend timed out",
+        };
+        // A backend outage affects every lease. Bound diagnostics across the whole process.
+        static NEXT_WARNING: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        let mut next = NEXT_WARNING.lock().unwrap();
+        if next.is_none_or(|deadline| now >= deadline) {
+            *next = Some(now + Duration::from_secs(60));
+            eprintln!("Rust shell: grain keepalive failed ({reason}), retrying on lease renewal");
+        }
+    }
+}
 
 pub enum Error {
     Unavailable(Option<std::io::Error>),
@@ -458,6 +511,20 @@ mod tests {
         disconnect: bool,
     }
     impl backend::Server for Service {
+        async fn get_grain(
+            self: Rc<Self>,
+            params: backend::GetGrainParams,
+            _: backend::GetGrainResults,
+        ) -> capnp::Result<()> {
+            assert_eq!(params.get()?.get_grain_id()?.to_str()?, "grain");
+            self.calls.set(self.calls.get() + 1);
+            if self.disconnect {
+                Err(capnp::Error::disconnected("grain stopped".into()))
+            } else {
+                Ok(())
+            }
+        }
+
         async fn get_user_storage_usage(
             self: Rc<Self>,
             params: backend::GetUserStorageUsageParams,
@@ -532,7 +599,11 @@ mod tests {
                         grain_id: "grain".into(),
                     };
                     let serve = async {
-                        let (socket, _) = listener.accept().await.unwrap();
+                        let (socket, _) =
+                            tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                                .await
+                                .unwrap()
+                                .unwrap();
                         let (read, write) = socket.into_split();
                         let network = twoparty::VatNetwork::new(
                             read.compat(),
@@ -563,6 +634,13 @@ mod tests {
 
     fn serve(service: Service) -> (UnixStream, tokio::task::JoinHandle<capnp::Result<()>>) {
         let (client, server) = UnixStream::pair().unwrap();
+        (client, serve_socket(server, service))
+    }
+
+    fn serve_socket(
+        server: UnixStream,
+        service: Service,
+    ) -> tokio::task::JoinHandle<capnp::Result<()>> {
         let service: backend::Client = capnp_rpc::new_client(service);
         let (read, write) = server.into_split();
         let network = twoparty::VatNetwork::new(
@@ -571,10 +649,52 @@ mod tests {
             rpc_twoparty_capnp::Side::Server,
             crate::transport::options(),
         );
-        (
-            client,
-            tokio::task::spawn_local(RpcSystem::new(Box::new(network), Some(service.client))),
-        )
+        tokio::task::spawn_local(RpcSystem::new(Box::new(network), Some(service.client)))
+    }
+
+    #[tokio::test]
+    async fn lease_refresh_only_pings_running_grains_and_retries_after_restart() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let directory = tempfile::tempdir().unwrap();
+                let backend = Backend::new(directory.path().join("backend"));
+                let listener = tokio::net::UnixListener::bind(&backend.0).unwrap();
+                let calls = Rc::new(Cell::new(0));
+                let mut heartbeat = GrainKeepAlive::default();
+
+                // A stopped supervisor can return after an app restart. Retry on
+                // the next lease renewal, then throttle successful pings.
+                let start = Instant::now();
+                for (seconds, disconnect) in [(0, true), (10, false), (50, false)] {
+                    let now = start + Duration::from_secs(seconds);
+                    let accept = async {
+                        let (socket, _) = listener.accept().await.unwrap();
+                        serve_socket(
+                            socket,
+                            Service {
+                                calls: calls.clone(),
+                                disconnect,
+                            },
+                        )
+                    };
+                    let (_, server) = tokio::time::timeout(Duration::from_secs(5), async {
+                        tokio::join!(heartbeat.refresh_at(&backend, "grain", now), accept)
+                    })
+                    .await
+                    .unwrap();
+                    server.abort();
+                    if !disconnect {
+                        // A throttled refresh must finish without any socket I/O.
+                        use futures::FutureExt;
+                        heartbeat
+                            .refresh_at(&backend, "grain", now + Duration::from_secs(39))
+                            .now_or_never()
+                            .expect("ping before deadline");
+                    }
+                }
+                assert_eq!(calls.get(), 3);
+            })
+            .await;
     }
 
     #[tokio::test(flavor = "current_thread")]

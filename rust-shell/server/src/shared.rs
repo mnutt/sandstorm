@@ -51,6 +51,7 @@ enum Phase {
 
 #[derive(Clone)]
 struct SharedRow {
+    grain: String,
     id: String,
     webkey: String,
     webkey_hash: String,
@@ -232,6 +233,7 @@ impl SharedShell {
         .await;
         if let Ok(view) = &opened {
             let _ = self.session_row.set(SharedRow {
+                grain: view.grain_id.clone(),
                 id: view.lease.clone(),
                 webkey_hash: crate::repository::token_hash(&webkey),
                 webkey,
@@ -252,7 +254,7 @@ impl SharedShell {
         Err(error.into())
     }
 
-    async fn renew(&self) -> Result<(), crate::application_error::Error> {
+    async fn renew(&self) -> Result<&str, crate::application_error::Error> {
         let row = self.session_row.get().ok_or(Error::GrainUnavailable)?;
         if self.standalone.is_some()
             && crate::repository::token_hash(&self.webkey("").await?) != row.webkey_hash
@@ -280,10 +282,11 @@ impl SharedShell {
             }
             SharedRenewal::Denied => return Err(Error::SharedLinkUnavailable.into()),
         }
-        Ok(())
+        Ok(&row.grain)
     }
 
-    pub async fn maintain(&self) {
+    pub async fn maintain(&self, backend: Option<&crate::backend::Backend>) {
+        let mut keep_alive = crate::backend::GrainKeepAlive::default();
         let started = std::time::Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -292,8 +295,16 @@ impl SharedShell {
             {
                 return;
             }
-            if self.phase.get() == Phase::Active && self.renew().await.is_err() {
-                return;
+            if self.phase.get() == Phase::Active {
+                let Ok(grain) = self.renew().await else {
+                    return;
+                };
+                if *self.ended.borrow() {
+                    return;
+                }
+                if let Some(backend) = backend {
+                    keep_alive.refresh(backend, grain).await;
+                }
             }
         }
     }

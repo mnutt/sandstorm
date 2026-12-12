@@ -93,6 +93,7 @@ type Connection = (
 );
 
 struct SharedConnection {
+    backend: Option<backend::Backend>,
     repo: std::sync::Arc<repository::Repository>,
     origin: String,
     standalone: Option<crate::shared::StandaloneBinding>,
@@ -114,7 +115,9 @@ fn proxy_host(origin: &str) -> Result<String, Box<dyn std::error::Error>> {
         || uri.path_and_query().is_some_and(|p| p.as_str() != "/")
         || origin.ends_with('/')
     {
-        return Err("RUST_SHELL_ORIGIN must be an HTTPS or local HTTP origin without a path".into());
+        return Err(
+            "RUST_SHELL_ORIGIN must be an HTTPS or local HTTP origin without a path".into(),
+        );
     }
     Ok(authority.to_string())
 }
@@ -197,6 +200,7 @@ async fn upgrade_shared(
                     socket,
                     account,
                     Some(SharedConnection {
+                        backend: state.auth.backend,
                         repo,
                         origin: state.origin,
                         standalone: None,

@@ -96,7 +96,7 @@ pub async fn serve_shared(
         socket,
         bootstrap.client,
         std::future::pending::<()>(),
-        service.maintain(),
+        service.maintain(shared.backend.as_ref()),
     )
     .await;
     service.close().await;

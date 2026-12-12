@@ -146,6 +146,7 @@ async fn upgrade(
                     socket,
                     None,
                     Some(crate::SharedConnection {
+                        backend: state.auth.backend,
                         repo,
                         origin: domain.origin,
                         standalone: Some(binding),

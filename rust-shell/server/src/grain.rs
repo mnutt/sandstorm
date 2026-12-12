@@ -178,6 +178,7 @@ impl GrainScope {
     async fn keep(
         &self,
         lease: &str,
+        keep_alive: &mut crate::backend::GrainKeepAlive,
         storage: Option<&Rc<crate::storage_usage::StorageUsage>>,
     ) -> bool {
         let native_grain = self.native_grain.borrow().clone();
@@ -191,6 +192,9 @@ impl GrainScope {
                     .await
             };
             let Ok(owner) = renewed else { return false };
+            if let Some(backend) = &self.session.backend {
+                keep_alive.refresh(backend, &grain).await;
+            }
             if let (Some(storage), Some(owner)) = (storage, owner) {
                 storage.refresh(owner);
             }
@@ -218,13 +222,14 @@ impl GrainScope {
             return;
         };
         let mut ended = self.ended.subscribe();
+        let mut keep_alive = crate::backend::GrainKeepAlive::default();
         tokio::select! {
             biased;
             _ = ended.wait_for(|closed| *closed) => return,
             _ = async {
                 loop {
                     tokio::time::sleep(interval).await;
-                    if !self.keep(&lease, storage).await { break; }
+                    if !self.keep(&lease, &mut keep_alive, storage).await { break; }
                 }
             } => {}
         }
