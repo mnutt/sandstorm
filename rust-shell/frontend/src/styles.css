@@ -14,7 +14,7 @@
   --ss-chrome-hover: #302b39;
   --ss-chrome-selected: #40384d;
   --ss-chrome-focus: #d4b5f2;
-  --ss-toolbar-popup: #efeff2;
+  --ss-toolbar-popup: #e2e2e5;
   --ss-header-height: 3rem;
   --ss-layer-chrome: 20;
   --ss-canvas: #f6f5f8;
@@ -33,8 +33,7 @@
   --ss-space-5: 1.5rem;
   --ss-space-6: 2rem;
   --ss-space-7: 3rem;
-  --ss-radius-small: .125rem;
-  --ss-radius-control: var(--ss-radius-small);
+  --ss-radius-control: .125rem;
   --ss-radius-panel: .1875rem;
   --ss-shadow-panel: 0 2px 8px #29233006;
   --ss-shadow-dialog: 0 16px 64px #29233033;

@@ -78,7 +78,7 @@
     background: var(--ss-toolbar-popup);
     color: #15151a;
     border-radius: .5rem;
-    box-shadow: 0 0 0 1px #14121c14, 0 4px 10px #14121c24, 0 18px 48px #14121c33;
+    box-shadow: 0 0 0 1px #14121c14, 0 0 28px 3px #14121c30, 0 14px 48px #14121c38;
     transform-origin: var(--bits-popover-content-transform-origin);
   }
   .panel.compact { width: min(26rem, 100vw - 1rem); }
@@ -96,7 +96,6 @@
     --ss-border: #ffffff1a;
     --ss-control-border: #ffffff38;
     --ss-control-height: 2.125rem;
-    --ss-radius-control: .375rem;
     --ss-text-small: .8125rem;
     --ss-brand: #794399;
     --ss-brand-hover: #9257b5;

@@ -350,7 +350,7 @@
   .preview h3 a, .preview .title-action { color: var(--ss-text); white-space: normal; overflow-wrap: anywhere; }
   .preview h3 a:hover, .preview .title-action:hover { color: var(--ss-chrome-focus); }
   .preview time { font-size: .7rem; }
-  .preview li :global(button.secondary) { --ss-radius-control: var(--ss-radius-small); min-height: 1.5rem; padding: .125rem .5rem; font-size: .75rem; }
+  .preview li :global(button.secondary) { min-height: 1.5rem; padding: .125rem .5rem; font-size: .75rem; }
   .all {
     flex: none;
     padding: .75rem;

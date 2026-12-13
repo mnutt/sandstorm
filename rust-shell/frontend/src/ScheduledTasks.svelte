@@ -64,7 +64,7 @@
   button {
     padding: .3rem .625rem;
     border: 1px solid #ffffff24;
-    border-radius: .375rem;
+    border-radius: var(--ss-radius-control);
     background: #ffffff08;
     font: 500 .75rem var(--ss-font);
     color: inherit;
