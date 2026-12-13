@@ -1,6 +1,6 @@
 // Use the packaged server's authenticated WebSocket independently of the UI's admin gate.
 import { Conn, Message } from 'capnp-es';
-import { AdminIdentity_Kind as Kind, FailureCode, Shell, type AdminIdentity$Client } from '../src/generated/shell';
+import { AdminIdentity, AdminIdentity_Kind as Kind, FailureCode, Shell, type AdminIdentity$Client } from '../src/generated/shell';
 import { WebSocketTransport } from '../src/lib/transport';
 
 async function withIdentity<T>(run: (identity: AdminIdentity$Client) => Promise<T>) {
@@ -16,7 +16,7 @@ async function withIdentity<T>(run: (identity: AdminIdentity$Client) => Promise<
     });
     conn = new Conn(new WebSocketTransport(socket, error => conn?.shutdown(error)));
     conn.onError = () => {};
-    return await run(conn.bootstrap(Shell).account().getAccount().adminIdentity().getService());
+    return await run(conn.bootstrap(Shell).account().getAccount().adminIdentity().getService(AdminIdentity));
   } finally {
     deadline.removeEventListener('abort', timeout);
     conn?.shutdown();

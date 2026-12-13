@@ -3,7 +3,7 @@
   import Button from '../components/ui/Button.svelte';
   import Panel from '../components/ui/Panel.svelte';
   import LoadingStatus from '../components/ui/LoadingStatus.svelte';
-  import { AdminIdentity_Kind as Kind, type AdminIdentity_Edit, type AdminIdentity_Saved, type AdminIdentity$Client } from '../generated/shell';
+  import { AdminIdentity, AdminIdentity_Kind as Kind, type AdminIdentity_Edit, type AdminIdentity_Saved, type AdminIdentity$Client } from '../generated/shell';
   import type { ShellConnection } from '../lib/connection';
   import { unwrap, applicationErrorMessage } from '../lib/results';
 
@@ -76,7 +76,7 @@
       draft=null; rows=[]; secret=''; recipient=''; loading=true; pending=false; notice=''; error='';
       void (async()=>{
         try {
-          client = service = conn.account.adminIdentity().getService();
+          client = service = conn.account.adminIdentity().getService(AdminIdentity);
           await read(client, conn, version, page==='email' ? Kind.SMTP : undefined);
         } catch(e) {
           if (generation===version) error=applicationErrorMessage(e,'Could not load identity configuration.');

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { AdminCertificates$Client, AdminCertificates_Status, Empty, Failure } from '../generated/shell';
+  import { AdminCertificates, type AdminCertificates$Client, type AdminCertificates_Status, type Empty, type Failure } from '../generated/shell';
   import type { ShellConnection } from '../lib/connection';
   import { applicationErrorMessage, unwrap } from '../lib/results';
   import Panel from '../components/ui/Panel.svelte';
@@ -62,7 +62,7 @@
 
   onMount(() => {
     active = true;
-    service = connection.account.adminCertificates().getService();
+    service = connection.account.adminCertificates().getService(AdminCertificates);
     void refresh();
     const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 15000);
     return () => { active = false; clearInterval(timer); ++revision; service.client.close(); };

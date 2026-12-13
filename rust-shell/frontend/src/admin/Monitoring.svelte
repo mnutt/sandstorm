@@ -3,7 +3,7 @@
   import {untrack} from 'svelte';
   import type {ShellConnection} from '../lib/connection';
   import {unwrap, applicationErrorMessage} from '../lib/results';
-  import {AdminMonitoring_Reporting as Reporting, type AdminMonitoring$Client, type AdminMonitoring_Usage, type AdminMonitoring_Status, type AdminMonitoring_Sample, type AdminMonitoring_App} from '../generated/shell';
+  import { AdminMonitoring, AdminMonitoring_Reporting as Reporting, type AdminMonitoring$Client, type AdminMonitoring_Usage, type AdminMonitoring_Status, type AdminMonitoring_Sample, type AdminMonitoring_App } from '../generated/shell';
 
   let {section,connection}:{section:string;connection:ShellConnection}=$props();
   const periods=['Daily','Weekly','Monthly','All time'];
@@ -55,7 +55,7 @@
     let checked='';
     untrack(()=>{
       usage=undefined;status=undefined;samples=[];selected='';apps=[];more=false;error='';notice='';wildcard='';pending=false;
-      try{service=conn.account.adminMonitoring().getService();client=service;}
+      try{service=conn.account.adminMonitoring().getService(AdminMonitoring);client=service;}
       catch{if(page==='stats')error='Sign in as an administrator to view usage.';return;}
       const api=service;
       if(page==='status'){

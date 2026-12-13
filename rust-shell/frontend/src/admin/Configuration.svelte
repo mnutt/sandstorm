@@ -1,6 +1,6 @@
 <script lang="ts">
   import sandstormLogo from '../sandstorm-logo.svg?no-inline';
-  import type { AdminConfiguration_State, AdminConfiguration$Client } from '../generated/shell';
+  import { AdminConfiguration, type AdminConfiguration_State, type AdminConfiguration$Client } from '../generated/shell';
   import { adminPages, isAdminSection } from '../lib/admin-pages';
   import type { ShellConnection } from '../lib/connection';
   import { applicationErrorMessage, unwrap } from '../lib/results';
@@ -50,7 +50,7 @@
     let handle:AdminConfiguration$Client | undefined;
     void (async () => {
       try {
-        handle=client=connection.account.adminConfiguration().getService();
+        handle=client=connection.account.adminConfiguration().getService(AdminConfiguration);
         const data=unwrap((await connection.run(handle.read().promise(),'Read configuration',{signal})).result);
         if (!signal.aborted) { draft=unpack(data); saved=snapshot(draft); }
       } catch(e) { if (generation===current) error=applicationErrorMessage(e,'Could not load the server configuration.'); }

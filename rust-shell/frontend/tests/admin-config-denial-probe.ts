@@ -1,5 +1,5 @@
 import { Conn } from 'capnp-es';
-import { FailureCode, Shell } from '../src/generated/shell';
+import { AdminConfiguration, FailureCode, Shell } from '../src/generated/shell';
 import { WebSocketTransport } from '../src/lib/transport';
 
 export async function verifyDenied() {
@@ -13,7 +13,7 @@ export async function verifyDenied() {
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const account = conn.bootstrap(Shell).account().getAccount();
-  const config = account.adminConfiguration().getService();
+  const config = account.adminConfiguration().getService(AdminConfiguration);
   try {
     const read = (await config.read().promise()).result;
     if (!read._isFailure || read.failure.code !== FailureCode.PERMISSION_DENIED) {

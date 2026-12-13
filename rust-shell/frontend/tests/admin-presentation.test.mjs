@@ -8,6 +8,16 @@ import { chromium, expect } from '@playwright/test';
 // Every browser request is intercepted, including iframe navigation.
 test('public settings reach login, home, invitations, the banner and account menu', { timeout:120000 }, async t=>{
   const bundle=await build({root:fileURLToPath(new URL('..',import.meta.url)),logLevel:'silent',build:{write:false}});
+  await t.test('admin RPC bindings load with their respective screens', () => {
+    // RPC descriptors retain their schema names even after minification.
+    for (const screen of ['Configuration', 'Identity', 'Certificates', 'Monitoring', 'Resources']) {
+      const chunks = bundle.output.filter(item => item.type === 'chunk' &&
+        item.code.includes(`shell.capnp:Admin${screen}`));
+      assert.equal(chunks.length, 1, screen);
+      assert.ok(chunks[0].isDynamicEntry && chunks[0].facadeModuleId?.endsWith(`/admin/${screen}.svelte`),
+        `Admin${screen} loaded in ${chunks[0].fileName}`);
+    }
+  });
   const files=new Map(bundle.output.map(item=>['/'+item.fileName,item]));
   let config={serverTitle:'Engineering Lab',whitelabelUseServerTitleForHomeText:true,
     adminAlert:'Scheduled downtime', adminAlertUrl:'https://local.test/status',

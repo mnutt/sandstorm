@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { FailureCode, AdminResources_Kind as Kind, type AdminResources$Client, type AdminResources_App as App, type AdminResources_Grant as Grant } from '../generated/shell';
+  import { AdminResources, FailureCode, AdminResources_Kind as Kind, type AdminResources$Client, type AdminResources_App as App, type AdminResources_Grant as Grant } from '../generated/shell';
   import { ApplicationError, applicationErrorMessage, unwrap } from '../lib/results';
   import type { ShellConnection } from '../lib/connection';
   import Avatar from '../components/ui/Avatar.svelte';
@@ -32,7 +32,7 @@
   let sequence = 0;
   let timer: ReturnType<typeof setTimeout>;
   let client: AdminResources$Client | undefined;
-  const service = () => client ??= connection.account.adminResources().getService();
+  const service = () => client ??= connection.account.adminResources().getService(AdminResources);
 
   function clearData() {
     apps = []; grants = []; next = ''; edits = Object.create(null); webkey = ''; downloads = []; authorized = false;

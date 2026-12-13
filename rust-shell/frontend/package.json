@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "generate": "capnpc-ts --browser -ots:src/generated -I../schema --src-prefix=../schema ../schema/shell.capnp ../schema/fixture.capnp",
+    "generate": "capnpc-ts --browser --lazy-interface=shell.ts#AdminConfiguration --lazy-interface=shell.ts#AdminIdentity --lazy-interface=shell.ts#AdminCertificates --lazy-interface=shell.ts#AdminMonitoring --lazy-interface=shell.ts#AdminResources -ots:src/generated -I../schema --src-prefix=../schema ../schema/shell.capnp ../schema/fixture.capnp",
     "check": "npm run generate && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.public.json",
     "build": "npm run generate && vite build && vite build --mode standalone",
     "test": "node --test tests/*.test.mjs",
@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "bits-ui": "2.21.0",
-    "capnp-es": "npm:@mnutt/capnp-es@0.7.0",
+    "capnp-es": "npm:@mnutt/capnp-es@0.8.0",
     "svelte": "5.58.0"
   },
   "devDependencies": {
