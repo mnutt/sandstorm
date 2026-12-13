@@ -682,7 +682,37 @@ async function runWorkflow(name) {
     await expect(page.getByRole('button', {name:'Account: Alice', exact:true})).toBeVisible();
   }
 
+  async function verifyAssetDelivery() {
+    const get = (path, encoding = 'identity') => context.request.get(proxy.origin + path, {
+      ignoreHTTPSErrors: true, headers: { 'Accept-Encoding': encoding },
+    });
+    const index = await get('/grains');
+    assert.equal(index.headers()['cache-control'], 'no-store');
+    const files = [...(await index.text()).matchAll(/(?:href|src)="(\/_sandstorm\/viewer\/assets\/[^"]+\.(?:js|css))"/g)];
+    assert.ok(files.length > 0);
+    for (const [, path] of files) {
+      const original = await get(path);
+      assert.equal(original.status(), 200);
+      assert.equal(original.headers()['content-encoding'], undefined);
+      assert.match(original.headers()['cache-control'], /immutable/);
+      for (const [accept, encoding] of [['gzip, br', 'br'], ['gzip', 'gzip']]) {
+        const encoded = await get(path, accept);
+        assert.equal(encoded.headers()['content-encoding'], encoding);
+        assert.match(encoded.headers().vary, /accept-encoding/i);
+        assert.match(encoded.headers()['cache-control'], /immutable/);
+        // Playwright decodes the response body but preserves the transfer headers.
+        assert.ok((await encoded.body()).equals(await original.body()));
+      }
+    }
+    const missing = await get('/_sandstorm/viewer/assets/missing-12345678.js');
+    assert.equal(missing.status(), 404);
+    for (const response of [missing, await get('/auth/session'), await get('/sandstorm-logo.svg')]) {
+      assert.equal(response.headers()['cache-control'], 'no-store');
+    }
+  }
+
   async function signInAccountAndApps() {
+    await verifyAssetDelivery();
     progress('Sign-in and provider handoffs');
     await page.goto(proxy.origin);
     await expect(page.getByRole('heading', {name:'Sign in to Sandstorm'})).toBeVisible();

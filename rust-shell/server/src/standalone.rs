@@ -12,7 +12,7 @@ use axum::{
 };
 use std::{path::Path, sync::Arc};
 use tower::ServiceExt;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeFile;
 
 #[derive(Clone)]
 pub(crate) struct Viewer {
@@ -28,10 +28,7 @@ pub(crate) fn viewer(state: &AppState, assets: &Path) -> Option<Viewer> {
         .route("/_sandstorm/viewer/login", get(start))
         .route("/_sandstorm/viewer/complete", get(complete))
         .route("/_sandstorm/viewer/logout", axum::routing::post(logout))
-        .nest_service(
-            "/_sandstorm/viewer/assets",
-            ServeDir::new(assets.join("_sandstorm/viewer/assets")),
-        )
+        .nest_service(crate::VIEWER_ASSETS, crate::viewer_assets(assets))
         .fallback_service(ServeFile::new(assets.join("standalone.html")))
         .with_state(state.clone());
     Some(Viewer {
@@ -99,7 +96,9 @@ pub(crate) async fn dispatch(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
 }
 

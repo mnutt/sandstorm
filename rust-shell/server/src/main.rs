@@ -210,6 +210,43 @@ async fn upgrade_shared(
         })
 }
 
+const VIEWER_ASSETS: &str = "/_sandstorm/viewer/assets";
+
+fn viewer_assets(assets: &std::path::Path) -> Router {
+    let files = ServeDir::new(assets.join(&VIEWER_ASSETS[1..]))
+        .precompressed_br()
+        .precompressed_gzip();
+    Router::new()
+        .fallback_service(files)
+        .layer(axum::middleware::map_response(
+            |uri: Uri, mut response: Response| async move {
+                // Vite names bundles <name>-<eight-character hash>.<extension>.
+                let fingerprinted = uri.path().rsplit_once('.').is_some_and(|(stem, ext)| {
+                    matches!(ext, "js" | "css")
+                        && stem.as_bytes().last_chunk::<9>().is_some_and(|suffix| {
+                            suffix[0] == b'-'
+                                && suffix[1..]
+                                    .iter()
+                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                        })
+                });
+                if fingerprinted
+                    && (response.status().is_success()
+                        || response.status() == StatusCode::NOT_MODIFIED)
+                {
+                    response.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    );
+                    response
+                        .headers_mut()
+                        .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+                }
+                response
+            },
+        ))
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -434,6 +471,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route_service("/shared/{token}", index.clone())
             .route_service("/shared/{token}/", index.clone())
             .route_service("/shared/{token}/{*path}", index)
+            .nest_service(VIEWER_ASSETS, viewer_assets(&assets))
             .fallback_service(ServeDir::new(assets.clone()))
     };
     let static_repository = state.auth.repository.clone();

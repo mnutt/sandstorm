@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -25,6 +26,15 @@ export default defineConfig(({ mode }) => ({
     generateBundle: {
       order: 'post',
       handler(_, bundle) {
+        // Both builds emit fingerprinted assets. Keep originals for identity requests.
+        for (const [name, output] of Object.entries(bundle)) {
+          if (!/\.(js|css)$/.test(name)) continue;
+          const data = output.type === 'chunk' ? output.code : output.source;
+          const br = brotliCompressSync(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } });
+          this.emitFile({ type: 'asset', fileName: name + '.br', source: br });
+          this.emitFile({ type: 'asset', fileName: name + '.gz', source: gzipSync(data) });
+        }
+
         const index = bundle['index.html'];
         if (index?.type !== 'asset' || typeof index.source !== 'string') return;
         // Vite's production HTML references content-hashed JS and stylesheet entries.
