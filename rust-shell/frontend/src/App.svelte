@@ -189,7 +189,7 @@
       {#if live.updateAvailable}<Button variant="secondary" onclick={() => location.reload()}>Reload page</Button>{/if}</div>
   {/if}
 <header inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
-  <div class="brand-group" class:compact={sidebarCollapsed && !hideNavigation}>
+  <div class="brand-group" class:compact={sidebarCollapsed && !loginPage}>
     <a class="brand" href="/grains" aria-label={homeLabel} onclick={event => navigation.link(event, '/grains')}>
       <img class="brand-logo" src="/sandstorm-logo.svg" width="28" height="30" alt="" />
       <span class="wordmark-clip"><span class="wordmark">{homeLabel}</span></span>
@@ -213,10 +213,12 @@
       </ToolbarPopover>
     {/key}
     {/if}
-    <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} {signOut} />
+    {#if !hideNavigation || loginPage}
+      <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} {signOut} />
+    {/if}
   </div>
 </header>
-<main inert={!!held} class="shell-layout" class:login-page={hideNavigation} class:collapsed={sidebarCollapsed}>
+<main inert={!!held} class="shell-layout" class:login-page={loginPage} class:collapsed={sidebarCollapsed}>
   {#if !hideNavigation}
   <aside id="shell-sidebar" aria-label="Shell navigation">
     <nav aria-label="Shell pages">

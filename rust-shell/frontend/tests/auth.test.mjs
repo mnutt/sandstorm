@@ -1153,11 +1153,21 @@ async function runWorkflow(name) {
       const chunk = new URL(request.url()).pathname.match(/\/(GrainFrame|SharedGrain|PowerboxDialog|SharingDialog)-[^/]+\.js$/);
       if (chunk) grainChunks.push(chunk[1]);
     });
+    // Make the pre-session layout visible even on a fast local connection.
+    const {promise: session, resolve: holdSession} = Promise.withResolvers();
+    await management.route('**/auth/session', holdSession, { times: 1 });
     await management.goto(proxy.origin+'/grains');
+    await expect(management.locator('.connection-loading')).toBeVisible();
+    const content = management.locator('.route-content');
+    const loading = await content.boundingBox();
+    await (await session).continue();
     const move = management.getByRole('button',{name:'Move to Trash',exact:true});
     const restoreBackup = management.getByRole('button',{name:'Restore backup',exact:true});
     const trashLink = management.getByRole('link',{name:'Trash',exact:true});
     await expect(restoreBackup).toBeVisible();
+    const loaded = await content.boundingBox();
+    assert.equal(loaded.x, loading.x, 'loading content reserves the sidebar width');
+    assert.equal(loaded.y, loading.y, 'the top bar stays the same height');
     await expect(management.getByRole('columnheader',{name:'Size'})).toBeVisible();
     const size = management.locator('.grain-item').filter({hasText:'Alice grain'}).locator('.size');
     await expect(size).toHaveText('5 GB');
