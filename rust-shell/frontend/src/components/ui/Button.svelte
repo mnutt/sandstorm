@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Button as BitsButton } from 'bits-ui';
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
   let { variant = 'primary', children, class: className = '', type = 'button', ...rest }:
@@ -7,7 +6,7 @@
 </script>
 
 <span class="scope">
-  <BitsButton.Root {...rest} {type} class={['button', variant, className]}>{@render children?.()}</BitsButton.Root>
+  <button {...rest} {type} class={['button', variant, className]}>{@render children?.()}</button>
 </span>
 
 <style>
