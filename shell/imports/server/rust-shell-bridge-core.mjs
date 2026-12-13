@@ -303,6 +303,7 @@ export function createRustShellBridge({ authorize, nativeAuth, confirmOAuth, log
       const pages = input.pages ?? {};
       if ((action === "snapshot" || action === "watch") &&
           (typeof pages !== "object" || Array.isArray(pages) || Object.keys(pages).some(key =>
+            key === "unreadOnly" ? typeof pages[key] !== "boolean" :
             !["grains", "notifications"].includes(key) || !Number.isSafeInteger(pages[key]) || pages[key] < 0))) {
         throw Object.assign(new Error("Invalid list page."), {status:400});
       }

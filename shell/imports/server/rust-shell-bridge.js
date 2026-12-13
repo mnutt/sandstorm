@@ -127,7 +127,7 @@ export const rustShellBridge = createRustShellBridge({
   },
   authorize: authorizeRustShellAccount,
   async snapshot(accountId, pages = {}, grainQuery) {
-    const query = { userId: accountId };
+    const query = { userId: accountId, ...(pages.unreadOnly && { isUnread: true }) };
     const rows = await globalDb.collections.notifications.find(query,
         { sort: { timestamp: -1, _id: 1 }, skip: (pages.notifications || 0) * 100, limit: 100 }).fetchAsync();
     const entries = await Promise.all(rows.map(async (row) => {
@@ -214,7 +214,8 @@ export const rustShellBridge = createRustShellBridge({
       }
       // Notification observation is already active. A new referenced sender
       // changes the snapshot, causing the next watch to attach its profile observer.
-      const notifications = await globalDb.collections.notifications.find({ userId: accountId },
+      const notifications = await globalDb.collections.notifications.find(
+          { userId: accountId, ...(pages.unreadOnly && { isUnread: true }) },
           { sort: { timestamp: -1, _id: 1 }, skip: (pages.notifications || 0) * 100, limit: 100, fields: { initiatingAccount: 1 } }).fetchAsync();
       const senders = [...new Set(notifications.map((row) => row.initiatingAccount).filter(Boolean))];
       if (senders.length) {

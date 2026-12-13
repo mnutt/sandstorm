@@ -181,6 +181,12 @@ pub struct GrainQuery {
 pub struct Pages {
     pub grains: u32,
     pub notifications: u32,
+    #[serde(
+        default,
+        rename = "unreadOnly",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub unread_only: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

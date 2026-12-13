@@ -269,6 +269,7 @@ impl shell::Server for Shell {
     ) -> capnp::Result<()> {
         let input = params.get()?;
         let page = input.get_page();
+        let unread_only = input.get_unread_only();
         let observer = input.get_observer()?;
         let session = self
             .session
@@ -280,7 +281,7 @@ impl shell::Server for Shell {
                 let mut previous = None;
                 let mut revision = 0;
                 loop {
-                    let signature = match watch.notifications(page).await {
+                    let signature = match watch.notifications(page, unread_only).await {
                         Ok(value) => value,
                         Err(error) => {
                             let mut request = observer.update_request();

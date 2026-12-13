@@ -1510,7 +1510,7 @@ async fn exercise_native_repository() {
     assert_eq!(shared.owner_title, "New owner title");
     let (entries, total) = session
         .notification_list_watch()
-        .notifications(0)
+        .notifications(0, false)
         .await
         .unwrap();
     assert_eq!(total, 1);
@@ -3199,12 +3199,12 @@ async fn exercise_notifications(repo: &Repository, session: &crate::session::Ses
         .get_bool("isUnread")
         .unwrap());
     let mut page = session.notification_list_watch();
-    let (before, _) = page.notifications(0).await.unwrap();
+    let (before, _) = page.notifications(0, false).await.unwrap();
     assert!(before.iter().any(|n| n.key == "native-read" && n.unread));
     session.mark_notification_read("native-read").await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let (rows, _) = page.notifications(0).await.unwrap();
+            let (rows, _) = page.notifications(0, false).await.unwrap();
             if rows.iter().any(|n| n.key == "native-read" && !n.unread) {
                 break;
             }

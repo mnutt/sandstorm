@@ -92,19 +92,24 @@ impl ShellWatch<'_> {
         }
     }
 
-    pub(crate) async fn notifications(&mut self, page: u32) -> Result<(Vec<Entry>, u32), Error> {
+    pub(crate) async fn notifications(
+        &mut self,
+        page: u32,
+        unread_only: bool,
+    ) -> Result<(Vec<Entry>, u32), Error> {
         match self {
             Self::Mongo {
                 repo,
                 token,
                 cursor,
-            } => Ok(cursor.notifications(repo, token, page).await?),
+            } => Ok(cursor.notifications(repo, token, page, unread_only).await?),
             Self::Bridge { session, version } => {
                 let snapshot = session
                     .bridge_watch(
                         version,
                         Pages {
                             notifications: page,
+                            unread_only,
                             ..Default::default()
                         },
                         None,

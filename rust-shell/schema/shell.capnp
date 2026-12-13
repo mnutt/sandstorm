@@ -141,7 +141,7 @@ struct AccountProfile {
 
 interface Shell {
   watchGrains @0 (query :GrainQuery, observer :GrainObserver) -> (subscription :Subscription);
-  watchNotifications @1 (page :UInt32, observer :NotificationObserver) -> (subscription :Subscription);
+  watchNotifications @1 (page :UInt32, observer :NotificationObserver, unreadOnly :Bool) -> (subscription :Subscription);
 
   installer @2 () -> (installer :Installer);
   account @3 () -> (account :Account);

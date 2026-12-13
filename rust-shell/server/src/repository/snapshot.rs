@@ -94,10 +94,11 @@ impl ProjectionWatch {
         repo: &Repository,
         token: &str,
         page: u32,
+        unread_only: bool,
     ) -> Result<(Vec<Entry>, u32), Error> {
         self.read(repo, token, async |repo, account, _| {
             let mut session = repo.notification_snapshot().await?;
-            repo.notification_page(&account.account_id, page, &mut session)
+            repo.notification_page(&account.account_id, page, unread_only, &mut session)
                 .await
         })
         .await
@@ -259,14 +260,19 @@ impl Repository {
         &self,
         account_id: &str,
         notification_page: u32,
+        unread_only: bool,
         session: &mut mongodb::ClientSession,
     ) -> Result<(Vec<Entry>, u32), Error> {
         let notes = self.db.collection::<Document>("notifications");
+        let mut notification_filter = doc! {"userId":account_id};
+        if unread_only {
+            notification_filter.insert("isUnread", true);
+        }
         let rows = self
             .notification_documents(
                 "notifications",
                 vec![
-                    doc! {"$match":{"userId":account_id}},
+                    doc! {"$match": &notification_filter},
                     doc! {"$sort":{"timestamp":-1,"_id":1}},
                     doc! {"$skip":i64::from(notification_page)*100},
                     doc! {"$limit":100},
@@ -344,7 +350,6 @@ impl Repository {
             .iter()
             .map(|row| self.notification(row, &users, &titles))
             .collect::<Result<Vec<_>, _>>()?;
-        let notification_filter = doc! {"userId":account_id};
         let total = notes
             .count_documents(notification_filter)
             .session(session)
