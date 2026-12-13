@@ -1,10 +1,10 @@
 import { Conn } from 'capnp-es';
 import { Shell, FailureCode } from '../src/generated/shell';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 export async function checkAuthority() {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => {socket.onopen=()=>resolve();socket.onerror=()=>reject(new Error('connect'));});
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const shell = conn.bootstrap(Shell);
@@ -32,11 +32,7 @@ export async function checkAuthority() {
 }
 
 export async function dismiss(key:string) {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve();
-    socket.onerror = () => reject(new Error('Could not connect to dismiss notification'));
-  });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const notice = conn.bootstrap(Shell).notification(p => { p.key = key; }).getNotice();

@@ -21,7 +21,7 @@ import {checkPublishedFiles} from './published-files.mjs';
 import {collectionsClick} from './collections-click.mjs';
 import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
-import {serveProbe, viewAllNotifications } from './harness.mjs';
+import {rpcSession, serveProbe, viewAllNotifications } from './harness.mjs';
 import {signedSmtpFixture,smtpFixture,textBody} from './smtp-harness.mjs';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
@@ -376,9 +376,7 @@ async function nativeMaintenance(directory,page,context,grainId) {
       metadata: await mongoValue(directory, `db.packages.countDocuments({_id:${JSON.stringify(garbage)}})
         + db.staticAssets.countDocuments({_id:'native-maintenance-icon'})`),
     }), {timeout:30000}).toEqual({files:false, metadata:0});
-    await expect.poll(async ()=>{
-      try{return (await context.request.get(origin+'/auth/session')).status();}catch{return 0;}
-    },{timeout:30000}).toBe(200);
+    await expect.poll(() => rpcSession(context, origin).then(s => !!s.account, () => false), {timeout:30000}).toBe(true);
     console.log('Verified Meteor stopped: automatic app-index download, update notification/dismissal, deduplication, and durable package/asset cleanup');
   } finally {
     await mongo(directory,`db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}});db.userActions.deleteOne({_id:'native-maintenance-action'});db.settings.deleteMany({_id:{$in:['appUpdatesEnabled','appIndexUrl','ipBlacklist']}});db.rustShellMaintenanceTestSettings.find().forEach(row=>db.settings.insertOne(row));db.rustShellMaintenanceTestSettings.drop();`);
@@ -439,9 +437,7 @@ async function nativeInstaller(directory,page,context) {
     await request(id,base+'/resume');
     await expect.poll(()=>resumeRequests).toBe(1);
     process.kill(await isolatedProcess(directory,'rust'),'SIGKILL');
-    await expect.poll(async ()=> {
-      try {return (await context.request.get(origin+'/auth/session')).status();} catch {return 0;}
-    },{timeout:30000,intervals:[250,500]}).toBe(200);
+    await expect.poll(() => rpcSession(context, origin).then(s => !!s.account, () => false), {timeout:30000,intervals:[250,500]}).toBe(true);
     await waitStage(id,6);
     assert.ok(resumeRequests>=2,'Pending package download must resume after Rust restarts');
     // A ready package can be requested again without starting another download.
@@ -516,7 +512,7 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
       if(!account.loginCredentials.some(c=>c.id===credential._id)||credential.services.email.tokens.length)throw new Error('Native mail link was not verified');`);
     console.log('Verified Meteor stopped: SMTP delivery, STARTTLS/authentication, failure cleanup, native email link confirmation and wrong-account rejection');
     smtp.reject=false;
-    const original=(await (await context.request.get(origin+'/auth/session')).json()).account.key;
+    const original=(await rpcSession(context, origin)).account.key;
     for (const [address,existing] of [[email,true],['native-new-login@example.test',false]]) {
       const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
       try {
@@ -543,11 +539,10 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
         const login=await anonymous.newPage();await login.goto(link.href);
         await expect(login.locator('#sign-in-code')).toHaveValue(code);
         assert.equal(new URL(login.url()).hash,'');
-        assert.equal((await anonymous.request.get(origin+'/auth/session')).status(),401,'Email link must not sign in automatically');
+        assert.equal((await rpcSession(anonymous, origin)).account, null,'Email link must not sign in automatically');
         await login.getByRole('button',{name:'Sign in',exact:true}).click();
         await expect.poll(async()=>new URL(login.url()).pathname).toBe('/grains');
-        const status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
-        const account=(await status.json()).account;
+        const account=(await rpcSession(anonymous, origin)).account;
         if(existing)assert.equal(account.key,original,'Email reopens original account');
         else assert.notEqual(account.key,original,'Unlinked email creates its own account');
         await anonymous.request.get(origin+'/auth/options');
@@ -634,12 +629,11 @@ async function nativeLoginHandoff(directory, context, meteorToken) {
       assert.deepEqual(results.map(r=>r.status()).sort(),[303,401]);
       assert.equal(results.find(r=>r.status()===303).headers().location,'/_sandstorm/standalone/authorize?id='+approval);
       assert.equal((await client.cookies()).find(c=>c.name==='__Host-sandstorm-rust-flow').value,nativeFlow);
-      const status = await client.request.get(origin+'/auth/session');
-      assert.equal((await status.json()).account.key,createHash('sha256').update(accountId).digest('hex'));
-      assert.equal((await client.request.get(origin+'/auth/session',{headers:{Cookie:'__Host-sandstorm-rust-session='+oldToken}})).status(),401);
+      assert.equal((await rpcSession(client, origin)).account.key,createHash('sha256').update(accountId).digest('hex'));
+      assert.equal((await rpcSession(client, origin, oldToken)).account, null);
       await removeSource();
       assert.equal((await post(revoked)).status(),401);
-      assert.equal((await client.request.get(origin+'/auth/session')).status(),401);
+      assert.equal((await rpcSession(client, origin)).account, null);
       console.log('Verified native main-shell handoff with Meteor paused, single redemption, account switching and source revocation');
     } finally { process.kill(pid,'SIGCONT'); }
   } finally {
@@ -805,7 +799,7 @@ async function nativeOidcLogin(directory, context, page) {
     const start=await post('oauthStart');assert.equal(start.status(),200);const attempt=await start.json();prepare(attempt);
     assert.equal((await confirmed(attempt.request,anonymous)).status(),303);
     const finish=await post('oauthFinish',attempt.request);assert.equal(finish.status(),200);assert.deepEqual(await finish.json(),{signedIn:true});
-    const account=(await (await anonymous.request.get(origin+'/auth/session')).json()).account;
+    const account=(await rpcSession(anonymous, origin)).account;
     assert.equal(account.name,'Native OIDC Person');
     assert.equal((await callback(attempt.request)).status(),410);assert.equal(exchanges,1);
     await serveProbe(page,'./account-probe.ts','oidc-probe.js');
@@ -816,12 +810,12 @@ async function nativeOidcLogin(directory, context, page) {
     const link=await accountAttempt('start');assert.equal(link.ok,true);prepare(link);
     assert.equal((await confirmed(link.request,context)).status(),303);
     assert.equal((await accountAttempt('finish',link.request)).ok,true);
-    assert.equal((await anonymous.request.get(origin+'/auth/session')).status(),401,'Linking retires the unused new account and revokes its session');
+    assert.equal((await rpcSession(anonymous, origin)).account, null,'Linking retires the unused new account and revokes its session');
     await anonymous.request.get(origin+'/auth/options');
     const reopen=await (await post('oauthStart')).json();prepare(reopen);assert.equal((await confirmed(reopen.request,anonymous)).status(),303);
     assert.equal((await post('oauthFinish',reopen.request)).status(),200);
-    const owner=(await (await context.request.get(origin+'/auth/session')).json()).account;
-    assert.equal((await (await anonymous.request.get(origin+'/auth/session')).json()).account.key,owner.key,'OIDC must reopen the linked existing account');
+    const owner=(await rpcSession(context, origin)).account;
+    assert.equal((await rpcSession(anonymous, origin)).account.key,owner.key,'OIDC must reopen the linked existing account');
     await anonymous.request.get(origin+'/auth/options');
     const disabled=await (await post('oauthStart')).json();
     await mongo(directory,"db.settings.updateOne({_id:'oidc'},{$set:{value:false}});");
@@ -925,7 +919,7 @@ async function signedSamlLogin(directory, context) {
       const response = await signedCallback(url,signedElement,email,{browserPost:true});
       assert.equal(response.status(),303);
       assert.deepEqual(await (await call('samlFinish',{request})).json(),{signedIn:true});
-      const session = await (await browser.request.get(origin+'/auth/session')).json();
+      const session = await rpcSession(browser, origin);
       if (first) assert.equal(session.account.key,first);
       first=session.account.key;
       await browser.request.get(origin+'/auth/options');
@@ -952,7 +946,7 @@ async function signedSamlLogin(directory, context) {
     const deadline = new Date(Date.now()+240000);
     assert.equal((await signedCallback(otherLogin.url,'Response',email,{index:'idp-session',client:otherSession,deadline:deadline.toISOString()})).status(),303);
     assert.deepEqual(await (await call('samlFinish',{request:otherLogin.request},otherSession)).json(),{signedIn:true});
-    assert.equal((await (await otherSession.request.get(origin+'/auth/session')).json()).account.key,first);
+    assert.equal((await rpcSession(otherSession, origin)).account.key,first);
     assert.equal(await mongoValue(directory,`db.rustShellLinkedSessions.findOne({"saml.sessionIndexes":"idp-session"}).expires.toNumber()`),deadline.getTime());
     const foreign = await otherSession.newPage();
     await foreign.goto(origin+'/account');
@@ -971,7 +965,7 @@ async function signedSamlLogin(directory, context) {
     const reopen = await (await call('samlStart')).json();
     assert.equal((await signedCallback(reopen.url,'Response',linkedEmail,{index:'linked-index'})).status(),303);
     assert.deepEqual(await (await call('samlFinish',{request:reopen.request})).json(),{signedIn:true});
-    assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first);
+    assert.equal((await rpcSession(browser, origin)).account.key,first);
     const endpoint = origin+'/auth/saml/logout';
     const logoutRequest = (id,{index, key=privateKey, age=0, destination=endpoint}={}) => {
       const xml = `<p:LogoutRequest xmlns:p="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:a="urn:oasis:names:tc:SAML:2.0:assertion" ID="${id}" Version="2.0" IssueInstant="${new Date(Date.now()-age).toISOString()}" Destination="${destination}"><a:Issuer>test-idp</a:Issuer><a:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${email}</a:NameID>${index ? '<p:SessionIndex>'+index+'</p:SessionIndex>' : ''}</p:LogoutRequest>`;
@@ -981,12 +975,12 @@ async function signedSamlLogin(directory, context) {
     };
     // Deliver through an unrelated signed-in browser. Authority comes from the IdP.
     const deliver = url => browser.request.get(url,{maxRedirects:0});
-    const active = client => client.request.get(origin+'/auth/session').then(r=>r.status());
+    const active = async client => !!(await rpcSession(client, origin)).account;
     for (const options of [{key:otherKey},{age:600000},{destination:origin+'/wrong'}]) {
       assert.equal((await deliver(logoutRequest('_invalid',options))).status(),400);
     }
     assert.equal((await deliver(logoutRequest('_other',{index:'other-index'}))).status(),303);
-    assert.equal(await active(otherSession),200);
+    assert.equal(await active(otherSession), true);
     const signedLogout = logoutRequest('_valid',{index:'idp-session'});
     const ack = await deliver(signedLogout);
     assert.equal(ack.status(),303);
@@ -1003,8 +997,8 @@ async function signedSamlLogin(directory, context) {
     assert.equal(answer.searchParams.get('RelayState'),'next + /');
     const reply = inflateRawSync(Buffer.from(answer.searchParams.get('SAMLResponse'),'base64')).toString();
     assert.ok(reply.includes('InResponseTo="_valid"') && reply.includes('urn:oasis:names:tc:SAML:2.0:status:Success'));
-    assert.equal(await active(otherSession),401);
-    assert.equal(await active(browser),200);
+    assert.equal(await active(otherSession), false);
+    assert.equal(await active(browser), true);
     await otherSession.request.get(origin+'/auth/options');
     const delayed = await (await call('samlStart',{},otherSession)).json();
     assert.equal((await signedCallback(delayed.url,'Response',email,{index:'idp-session',client:otherSession})).status(),303);
@@ -1013,10 +1007,10 @@ async function signedSamlLogin(directory, context) {
     assert.equal((await signedCallback(fresh.url,'Response',email,{index:'new-idp-session',client:otherSession})).status(),303);
     assert.deepEqual(await (await call('samlFinish',{request:fresh.request},otherSession)).json(),{signedIn:true});
     assert.equal((await deliver(signedLogout)).status(),303);
-    assert.equal(await active(otherSession),200);
+    assert.equal(await active(otherSession), true);
     assert.equal((await deliver(logoutRequest('_all'))).status(),303);
-    assert.equal(await active(otherSession),401);
-    assert.equal(await active(browser),200);
+    assert.equal(await active(otherSession), false);
+    assert.equal(await active(browser), true);
     const signedOut = await browser.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
     const outgoing = new URL((await signedOut.json()).redirectUrl);
     verifyRedirect(outgoing);
@@ -1043,7 +1037,7 @@ async function signedSamlLogin(directory, context) {
     }
     for (const options of [{issuer:'other-issuer'}, {qualifier:'other-scope'}]) {
       assert.equal((await loginSubject(email,options)).status(),200);
-      assert.notEqual((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first);
+      assert.notEqual((await rpcSession(browser, origin)).account.key,first);
     }
     const finalLogout = await browser.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
     const finalUrl = new URL((await finalLogout.json()).redirectUrl);
@@ -1060,7 +1054,7 @@ async function signedSamlLogin(directory, context) {
     assert.equal((await signedCallback(migration.url,'Assertion','legacy@example.test')).status(),303);
     assert.ok((await attempt(page,'finish',migration.request)).ok);
     assert.equal((await loginSubject('legacy@example.test',{})).status(),200);
-    assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first);
+    assert.equal((await rpcSession(browser, origin)).account.key,first);
     await browser.request.get(origin+'/auth/options');
     const pending = await (await call('samlStart')).json();
     const shortDeadline = Date.now()+2500;
@@ -1113,10 +1107,10 @@ async function nativeDirectoryLogin(directory, context) {
     await mongo(directory,"db.settings.updateOne({_id:'ldapSearchBindPassword'},{$set:{value:'reader-password'}});");
     assert.equal((await login('incorrect')).status(),401);
     assert.deepEqual(fixture.binds,['cn=reader','cn=reader','uid=alice,dc=test']);
-    assert.equal((await browser.request.get(origin+'/auth/session')).status(),401);
+    assert.equal((await rpcSession(browser, origin)).account, null);
     assert.equal(await mongoValue(directory,"db.users.countDocuments({'services.ldap.dn':'uid=alice,dc=test'})"),0);
     assert.equal((await login('directory-password')).status(),200);
-    const first=(await (await browser.request.get(origin+'/auth/session')).json()).account;
+    const first=(await rpcSession(browser, origin)).account;
     assert.equal(first.name,'Directory Alice');
     const record=()=>mongoValue(directory,`(()=>{const c=db.users.findOne({'services.ldap.dn':'uid=alice,dc=test'});const a=db.users.findOne({'loginCredentials.id':c._id});return {quota:a.cachedStorageQuota,attrs:c.services.ldap.rawAttrs,admin:!!a.isAdmin,invited:!!a.signupKey};})()`);
     assert.equal((await record()).quota,12345);
@@ -1125,12 +1119,12 @@ async function nativeDirectoryLogin(directory, context) {
     assert.ok(!Object.hasOwn((await record()).attrs,'userPassword'));
     fixture.directory.storage='invalid';
     assert.equal((await login('directory-password')).status(),200);
-    assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,first.key);
+    assert.equal((await rpcSession(browser, origin)).account.key,first.key);
     assert.equal((await record()).quota,12345);
     assert.ok(fixture.binds.includes('cn=reader') && fixture.binds.includes('uid=alice,dc=test'));
     assert.ok(fixture.searches.some(filter=>filter.includes('alice@directory.test')));
     await mongo(directory,"db.settings.updateOne({_id:'ldapNamespace'},{$set:{value:'link-directory-fixture'}});");
-    const account = (await (await context.request.get(origin+'/auth/session')).json()).account;
+    const account = (await rpcSession(context, origin)).account;
     const page = await context.newPage();
     try {
       await page.goto(origin+'/account');
@@ -1142,7 +1136,7 @@ async function nativeDirectoryLogin(directory, context) {
       await expect(credential.getByRole('checkbox')).toBeChecked();
       await expect(page.getByLabel('Directory password')).toHaveValue('');
       assert.equal((await login('directory-password')).status(),200);
-      assert.equal((await (await browser.request.get(origin+'/auth/session')).json()).account.key,account.key);
+      assert.equal((await rpcSession(browser, origin)).account.key,account.key);
       await credential.getByRole('button',{name:'Remove',exact:true}).click();
       await credential.getByRole('button',{name:'Confirm removal'}).click();
       await expect(credential).toHaveCount(0);
@@ -1161,7 +1155,7 @@ async function nativeDirectoryLogin(directory, context) {
 async function nativeDevLogin(directory, context, grainId) {
   const saved=await mongoValue(directory,'db.settings.findOne({_id:"devAccounts"})');
   const anonymous=await context.browser().newContext({ignoreHTTPSErrors:true});
-  const original=(await (await context.request.get(origin+'/auth/session')).json()).account.key;
+  const original=(await rpcSession(context, origin)).account.key;
   const post=data=>anonymous.request.post(origin+'/auth/native',{headers:{Origin:origin},data:{operation:'dev',data}});
   try {
     assert.equal((await post({name:'Alice'})).status(),403,'Dev sign-in requires a flow cookie');
@@ -1169,8 +1163,7 @@ async function nativeDevLogin(directory, context, grainId) {
     const page=await anonymous.newPage();await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect.poll(async()=>new URL(page.url()).pathname).toBe('/grains');
-    let status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
-    assert.equal((await status.json()).account.key,original,'Dev Alice must reopen the existing account');
+    assert.equal((await rpcSession(anonymous, origin)).account.key,original,'Dev Alice must reopen the existing account');
     await page.goto(origin+'/grains');
     await expect(page.locator(`a[href="/grain/${grainId}"]`).first()).toBeVisible();
     const aliceCookie=(await anonymous.cookies()).find(cookie=>cookie.name==='__Host-sandstorm-rust-session').value;
@@ -1184,18 +1177,17 @@ async function nativeDevLogin(directory, context, grainId) {
     for(const name of ['Bob','Carol','Dave']) {
       await anonymous.request.get(origin+'/auth/options');
       const response=await post({name});assert.equal(response.status(),200);assert.deepEqual(await response.json(),{signedIn:true});
-      status=await anonymous.request.get(origin+'/auth/session');assert.equal(status.status(),200);
-      assert.notEqual((await status.json()).account.key,original);
+      assert.notEqual((await rpcSession(anonymous, origin)).account.key,original);
       await mongo(directory,`const credential=db.users.findOne({'services.dev.name':${JSON.stringify(name+' Dev User')}});
         const account=db.users.findOne({'loginCredentials.id':credential._id});
         if(account.isAdmin||account.signupKey!=='devAccounts')throw new Error('Incorrect dev account privileges');`);
     }
-    assert.equal((await anonymous.request.get(origin+'/auth/session',{headers:{Cookie:'__Host-sandstorm-rust-session='+aliceCookie}})).status(),401,'Previous Rust session is revoked');
+    assert.equal((await rpcSession(anonymous, origin, aliceCookie)).account, null,'Previous Rust session is revoked');
     await anonymous.request.get(origin+'/auth/options');
     const alice = await post({name:'Alice'});
     assert.equal(alice.status(), 200);
     assert.deepEqual(await alice.json(), {signedIn:true}, 'Sign-in must keep session credentials private');
-    assert.equal((await (await anonymous.request.get(origin+'/auth/session')).json()).account.key,original);
+    assert.equal((await rpcSession(anonymous, origin)).account.key,original);
     console.log('Verified Meteor stopped: native dev sign-in, existing Alice grains, all named dev accounts, server-owned privileges, enablement overrides and previous-session revocation');
   } finally {
     await anonymous.close();
@@ -1341,7 +1333,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await nativeImages(directory, page, context, grainId);
     await page.reload();
     await page.locator('.grain-name').first().waitFor({timeout:30000});
-    assert.equal((await context.request.get(origin + '/auth/session')).status(), 200);
+    assert.ok((await rpcSession(context, origin)).account);
     await mongo(directory, `db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$set:{title:'Written while Meteor stopped'}})`);
     await expect(page.locator('.grain-name').filter({hasText:'Written while Meteor stopped'})).toBeVisible();
     await page.getByRole('link', {name:'Apps', exact:true}).click();
@@ -1507,7 +1499,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     console.log('Verified Meteor stopped: native profile edits, external-change banner, cropped avatar upload/serving, upload admission');
     // Invalidate an already-open root RPC, not just the next HTTP request.
     await mongo(directory, `db.users.updateOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{$set:{suspended:{reason:'isolated test'}}})`);
-    await expect.poll(async () => (await context.request.get(origin + '/auth/session')).status()).toBe(401);
+    await expect.poll(async () => (await rpcSession(context, origin)).account).toBeNull();
     assert.equal((await context.request.post(uploadUrl,{headers:{Origin:origin},data:image})).status(),401);
     await expect(page.getByRole('link', {name:'Sign in with Sandstorm', exact:true})).toBeVisible({timeout:15000});
     await mongo(directory, `db.users.updateOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{$unset:{suspended:''}})`);
@@ -1533,9 +1525,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await expect.poll(async () => {
       try { await stat(grainDirectory); return false; } catch(error) { if(error.code==='ENOENT') return true; throw error; }
     },{timeout:30000}).toBe(true);
-    await expect.poll(async () => {
-      try { return (await context.request.get(origin+'/auth/session',{timeout:2000})).status(); } catch { return 0; }
-    },{timeout:30000}).toBe(200);
+    await expect.poll(() => rpcSession(context, origin).then(s => !!s.account, () => false), {timeout:30000}).toBe(true);
     await mongo(directory, `if(db.rustShellPendingGrainDeletes.findOne({_id:${JSON.stringify(grainId)}})) throw new Error('Acknowledged deletion was not retired');`);
     await page.reload();
     await expect(page.locator('.account-name')).toHaveText(/Alice/);
@@ -1551,10 +1541,9 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     const logout = await context.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
     assert.equal(logout.status(),200);
     assert.equal((await logout.json()).redirectUrl,undefined, 'a development-account session signs out locally');
-    assert.equal((await context.request.get(origin + '/auth/session')).status(),401);
+    assert.equal((await rpcSession(context, origin)).account, null);
     // Replaying the old cookie must fail too: logout revoked durable authority.
-    const replay = await context.request.get(origin + '/auth/session', {headers:{Cookie:`__Host-sandstorm-rust-session=${login}`}});
-    assert.equal(replay.status(),401);
+    assert.equal((await rpcSession(context, origin, login)).account, null);
     console.log('Verified Meteor stopped: authenticated reload, live grain/app reads, live suspension, native logout');
   } finally { process.kill(pid, 'SIGCONT'); }
 }

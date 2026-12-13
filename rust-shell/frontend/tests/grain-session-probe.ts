@@ -1,12 +1,12 @@
 import { Conn } from 'capnp-es';
 import { Shell, type GrainSession$Client } from '../src/generated/shell';
 import { unwrap } from '../src/lib/results';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 let conn: Conn | undefined;
 let session: GrainSession$Client | undefined;
 export async function open() {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const connection = new Conn(new WebSocketTransport(socket, (error) => connection.shutdown(error)));
   connection.onError = () => {};
   conn = connection;

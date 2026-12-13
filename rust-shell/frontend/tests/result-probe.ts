@@ -1,10 +1,10 @@
 import { Conn } from 'capnp-es';
 import { Shell, GrainObserver, NotificationObserver, FailureCode } from '../src/generated/shell';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 export async function checkResults() {
-  const ws=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
-  await new Promise<void>((resolve,reject)=>{ws.onopen=()=>resolve();ws.onerror=()=>reject(new Error('connect'));});
+  const ws = await openRpcSocket();
   const conn=new Conn(new WebSocketTransport(ws,()=>{}));
   conn.onError=()=>{};
   const shell=conn.bootstrap(Shell);

@@ -1,6 +1,7 @@
 import { Conn } from 'capnp-es';
 import { Shell, type Shell$Client } from '../src/generated/shell';
 import { ByteSink, CounterObserver, type Counter$Client, type Fixture$Client } from '../src/generated/fixture';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -10,8 +11,7 @@ async function until(predicate: () => Promise<boolean> | boolean, label: string)
   throw new Error(`Timed out: ${label}`);
 }
 async function connect() {
-  const socket = new WebSocket(location.origin.replace('http', 'ws') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, (error) => conn.shutdown(error)));
   conn.onError = () => {};
   return { conn, shell: conn.bootstrap(Shell) };

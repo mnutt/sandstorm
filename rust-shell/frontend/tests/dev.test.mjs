@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium, expect } from '@playwright/test';
 import { httpsProxy } from './https-harness.mjs';
-import { shellBinary, start, stop, availablePort } from './harness.mjs';
+import { rpcSession, shellBinary, start, stop, availablePort } from './harness.mjs';
 
 test('HTTPS dev proxy preserves RPC, strips credentials, and hot-reloads Svelte without losing state', {timeout:60000}, async () => {
   const directory = await mkdtemp(join(tmpdir(),'rust-shell-dev-'));
@@ -53,7 +53,7 @@ test('HTTPS dev proxy preserves RPC, strips credentials, and hot-reloads Svelte 
     assert.equal(headersResponse.status(),200);
     assert.equal(receivedHeaders.cookie,undefined); assert.equal(receivedHeaders.authorization,undefined);
     assert.equal(receivedHeaders.host,`127.0.0.1:${port}`);
-    assert.deepEqual(await (await page.request.get(proxy.origin+'/auth/session')).json(),{fixture:true,account:null});
+    assert.equal((await rpcSession(page.context(), proxy.origin)).fixture, true);
     assert.equal((await page.request.get(proxy.origin+'/__open-in-editor?file=/etc/passwd')).status(),404);
     assert.equal((await page.request.post(proxy.origin+'/src/proxy-headers')).status(),405);
     // Use raw HTTP paths: browser URL parsing would remove these dot segments first.
@@ -92,7 +92,7 @@ test('HTTPS dev proxy preserves RPC, strips credentials, and hot-reloads Svelte 
     assert.deepEqual(errors,[]);
     await vite.close();vite=null;
     assert.equal((await page.request.get(proxy.origin+'/apps')).status(),503);
-    assert.equal((await page.request.get(proxy.origin+'/auth/session')).status(),200);
+    assert.equal((await rpcSession(page.context(), proxy.origin)).fixture, true);
     const recovered = page.waitForEvent('framenavigated',frame=>frame===page.mainFrame());
     vite=await createServer({root,cacheDir:join(directory,'vite'),configFile:join(root,'vite.config.ts'),logLevel:'silent',server:{host:'127.0.0.1',port,fs:{allow:[root,join(directory,'vite')]}}});
     await vite.listen();

@@ -1,12 +1,12 @@
 import { Conn } from 'capnp-es';
 import { Shell, FailureCode, type GrainSession$Client } from '../src/generated/shell';
 import { unwrap } from '../src/lib/results';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 // Factories are pipelined selectors, not session allocation or permission grants.
 export async function resources() {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const shell = conn.bootstrap(Shell);

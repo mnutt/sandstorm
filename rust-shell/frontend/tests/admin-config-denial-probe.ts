@@ -1,15 +1,10 @@
 import { Conn } from 'capnp-es';
 import { AdminConfiguration, FailureCode, Shell } from '../src/generated/shell';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 export async function verifyDenied() {
-  const url = new URL('/rpc', location.origin);
-  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const socket = new WebSocket(url);
-  await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve();
-    socket.onerror = () => reject(new Error('Could not open the signed-in RPC session.'));
-  });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const account = conn.bootstrap(Shell).account().getAccount();

@@ -30,11 +30,14 @@ test('public settings reach login, home, invitations, the banner and account men
   const page=await browser.newPage();
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
+  await page.routeWebSocket(url => url.pathname === '/rpc', socket => {
+    socket.send(JSON.stringify({fixture:false,account:null}));
+    socket.close();
+  });
   await page.route('**/*',route=>{
     const url=new URL(route.request().url());
     if(url.hostname==='welcome.local.test') return route.fulfill({contentType:'text/html',body:'Welcome'});
     if(url.pathname==='/api/shell-configuration') return route.fulfill({json:config});
-    if(url.pathname==='/auth/session') return route.fulfill({status:401,json:{}});
     if(url.pathname==='/auth/options') return route.fulfill({json:{ldap:true,saml:true}});
     if(url.pathname==='/image-assets/lab')
       return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg"/>'});

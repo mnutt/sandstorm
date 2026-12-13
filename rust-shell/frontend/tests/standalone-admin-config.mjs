@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {expect} from '@playwright/test';
 import {verifyGrainCreation} from './standalone-grain.mjs';
-import {serveProbe} from './harness.mjs';
+import {rpcSession, serveProbe} from './harness.mjs';
 
 async function save(page, section) {
   const button = page.getByRole('button', {name:section === 'maintenance' ? 'Set message' : 'Save', exact:true});
@@ -58,19 +58,9 @@ async function roundTrip(page, origin, section, name, change, whileSaved) {
 }
 
 async function signedOutRpcDenied(page) {
-  const {session, denied} = await page.evaluate(async () => {
-    const session = (await fetch('/auth/session', {cache:'no-store'})).status;
-    const url = new URL('/rpc', location.origin);
-    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const denied = await new Promise(resolve => {
-      const socket = new WebSocket(url);
-      socket.onopen = () => { socket.close(); resolve(false); };
-      socket.onerror = () => resolve(true);
-    });
-    return {session, denied};
-  });
-  assert.equal(session, 401);
-  assert.equal(denied, true, 'Signed-out RPC connection must be rejected');
+  const session = await rpcSession(page.context(), new URL(page.url()).origin);
+  assert.equal(session.account, null);
+  assert.equal(session.fixture, false);
 }
 
 export async function verifyConfiguration(page, origin) {

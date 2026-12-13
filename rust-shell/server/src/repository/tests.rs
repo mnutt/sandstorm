@@ -45,7 +45,7 @@ impl Drop for Mongo {
     }
 }
 
-// Exercise the same HTTP and WebSocket admission paths as a packaged shell,
+// Exercise the same WebSocket admission paths as a packaged shell,
 // with a real repository and no configured Meteor socket.
 pub(super) async fn session_without_bridge(
     repo: Arc<Repository>,
@@ -53,7 +53,8 @@ pub(super) async fn session_without_bridge(
     name: &str,
 ) -> crate::session::Session {
     use axum::{http::header, routing::get, Router};
-    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError};
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = listener.local_addr().unwrap().to_string();
@@ -76,37 +77,18 @@ pub(super) async fn session_without_bridge(
         },
         origin: origin.clone(),
         host: host.clone(),
+        ui_build: None,
         sockets,
         backup_dir: None,
         package_uploads: tokio::sync::mpsc::channel(crate::package_install::UPLOAD_QUEUE).0,
     };
     let router = Router::new()
-        .route("/auth/session", get(crate::auth::status))
         .route("/rpc", get(crate::upgrade))
         .with_state(state);
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let cookie = format!("__Host-sandstorm-rust-session={token}");
-    let status = client.get(format!("http://{host}/auth/session"));
-    assert_eq!(
-        status.try_clone().unwrap().send().await.unwrap().status(),
-        401
-    );
-    let value: serde_json::Value = status
-        .header(header::COOKIE, &cookie)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(value["fixture"], false);
-    assert_eq!(value["account"]["name"], name);
-
     let request = |cookie: Option<&str>| {
         let mut req = format!("ws://{host}/rpc").into_client_request().unwrap();
         req.headers_mut()
@@ -118,14 +100,23 @@ pub(super) async fn session_without_bridge(
         req
     };
     for invalid in [None, Some("__Host-sandstorm-rust-session=invalid")] {
-        assert!(
-            matches!(tokio_tungstenite::connect_async(request(invalid)).await,
-            Err(WsError::Http(response)) if response.status() == 401)
-        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request(invalid))
+            .await
+            .unwrap();
+        let hello = socket.next().await.unwrap().unwrap();
+        let value: serde_json::Value = serde_json::from_str(hello.to_text().unwrap()).unwrap();
+        assert_eq!(value["account"], serde_json::Value::Null);
+        assert_eq!(value["fixture"], false);
+        assert!(socket.next().await.unwrap().unwrap().is_close());
+        assert!(connections.try_recv().is_err());
     }
-    let (_socket, _) = tokio_tungstenite::connect_async(request(Some(&cookie)))
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(Some(&cookie)))
         .await
         .unwrap();
+    let hello = socket.next().await.unwrap().unwrap();
+    let value: serde_json::Value = serde_json::from_str(hello.to_text().unwrap()).unwrap();
+    assert_eq!(value["fixture"], false);
+    assert_eq!(value["account"]["name"], name);
     let (_, session, _) = connections.recv().await.unwrap();
     server.abort();
     session.expect("authenticated RPC bootstrap")

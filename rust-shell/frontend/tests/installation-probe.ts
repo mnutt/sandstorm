@@ -1,6 +1,7 @@
 import { Conn } from 'capnp-es';
 import { Shell, InstallationObserver, PackageStage } from '../src/generated/shell';
 import { unwrap } from '../src/lib/results';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 let active: { close(): void } | undefined;
@@ -8,8 +9,7 @@ let latest: { stage: number; progress: number; title: string } | undefined;
 export async function begin(id: string) {
   close();
   latest = undefined;
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const installer = conn.bootstrap(Shell).installer().getInstaller();
@@ -32,8 +32,7 @@ export function close() { active?.close(); active = undefined; }
 export const confirm = (id: string) => mutate(id, 'confirm');
 export const upgrade = (id: string) => mutate(id, 'upgrade');
 async function mutate(id: string, operation: 'confirm' | 'upgrade') {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const installer = conn.bootstrap(Shell).installer().getInstaller();
@@ -55,8 +54,7 @@ export async function read(id: string) {
   });
 }
 async function withInstallation<T>(id:string,url:string,action:(handle:import('../src/generated/shell').Installation$Client)=>Promise<T>):Promise<T> {
-  const socket=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
-  await new Promise<void>((resolve,reject)=>{socket.onopen=()=>resolve();socket.onerror=reject;});
+  const socket = await openRpcSocket();
   const conn=new Conn(new WebSocketTransport(socket,error=>conn.shutdown(error)));
   conn.onError=()=>{};
   const installer=conn.bootstrap(Shell).installer().getInstaller();

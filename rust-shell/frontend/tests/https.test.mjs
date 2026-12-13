@@ -95,8 +95,7 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     assert.equal(redirect.headers().location, 'https://main.example.test');
     const build = await page.locator('meta[name="sandstorm-ui-build"]').getAttribute('content');
     assert.match(build, /^[a-f0-9]{64}$/);
-    const session = await page.request.get(origin+'/auth/session',{ignoreHTTPSErrors:true});
-    assert.equal(session.headers()['sandstorm-ui-build'], build);
+    assert.equal(await page.evaluate(() => performance.getEntriesByName(location.origin + '/auth/session').length), 0);
     const reload = page.getByRole('button', {name:'Reload page',exact:true});
     const restart = async (assets, whileOffline) => {
       await stop(rust);
@@ -126,6 +125,8 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     await writeFile(join(assets,'shell-build-id.txt'), next);
     blockRpc = true;
     await restart(assets);
+    await page.getByRole('status').filter({hasText:'Reconnecting to Sandstorm…'}).waitFor();
+    blockRpc = false;
     await reload.waitFor();
     const notice = page.locator('.update-notice');
     const geometry = await notice.evaluate(el => {
@@ -145,7 +146,6 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.equal(await notice.evaluate(el => getComputedStyle(el).animationName), 'none');
     assert.equal(await page.evaluate(() => window.originalShellDocument), true);
-    blockRpc = false;
     await Promise.all([page.waitForEvent('domcontentloaded'), reload.click()]);
     await page.getByRole('status').filter({hasText:/^ready$/}).waitFor();
     assert.equal(await page.locator('meta[name="sandstorm-ui-build"]').getAttribute('content'), next);

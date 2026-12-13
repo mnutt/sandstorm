@@ -1,19 +1,16 @@
 // Use the packaged server's authenticated WebSocket independently of the UI's admin gate.
 import { Conn, Message } from 'capnp-es';
 import { AdminIdentity, AdminIdentity_Kind as Kind, FailureCode, Shell, type AdminIdentity$Client } from '../src/generated/shell';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 async function withIdentity<T>(run: (identity: AdminIdentity$Client) => Promise<T>) {
-  const socket = new WebSocket(new URL('/rpc', location.origin.replace('https:', 'wss:')));
+  const socket = await openRpcSocket();
   let conn: Conn | undefined;
   const deadline = AbortSignal.timeout(15000);
   const timeout = () => { conn?.shutdown(new Error('Identity RPC timed out')); socket.close(); };
   deadline.addEventListener('abort', timeout);
   try {
-    await new Promise<void>((resolve, reject) => {
-      socket.onopen = () => resolve();
-      socket.onerror = socket.onclose = () => reject(new Error('Identity RPC connection failed'));
-    });
     conn = new Conn(new WebSocketTransport(socket, error => conn?.shutdown(error)));
     conn.onError = () => {};
     return await run(conn.bootstrap(Shell).account().getAccount().adminIdentity().getService(AdminIdentity));

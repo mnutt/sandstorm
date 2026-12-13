@@ -9,6 +9,16 @@ import {Conn, DeferredTransport, Message} from 'capnp-es';
 import {createServer} from 'vite';
 import {availablePort} from './harness.mjs';
 
+function signedOut(socket) {
+  socket.send(JSON.stringify({fixture:false, account:null}));
+  socket.close();
+}
+
+function shellConnection(socket) {
+  socket.send(JSON.stringify({fixture:true,account:{key:'alice',name:'Alice'}}));
+  return rpcConnection(socket);
+}
+
 function rpcConnection(socket) {
   const transport = new DeferredTransport();
   transport.sendMessage = rpc => {
@@ -82,7 +92,7 @@ test('shared workspace restores on selection and follows explicit paths without 
   const inspections = [], opens = [], loads = [];
   let finishInspection;
   const secondInspection = new Promise(resolve => { finishInspection = resolve; });
-  await page.route(origin+'/auth/session', route => route.fulfill({status:401,body:''}));
+  await page.routeWebSocket(url => url.pathname === '/rpc', signedOut);
   await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
   await page.route(app+'/**', route => {
     loads.push(new URL(route.request().url()).searchParams.get('path'));
@@ -201,7 +211,6 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   const lifetime = () => new Promise(()=>{});
   await page.addInitScript(() => sessionStorage.setItem('sandstorm.workspace.grains.alice',
     JSON.stringify([{id:'background',path:'/saved'},{id:'foreground',path:'/old'}])));
-  await page.route(origin+'/auth/session', route => route.fulfill({json:{fixture:true,account:{key:'alice',name:'Alice'}}}));
   await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
   await page.route(app+'/**', route => {
     const url = new URL(route.request().url());
@@ -213,7 +222,7 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   const resumed = [];
   await page.routeWebSocket(url => url.pathname === '/rpc', socket => {
     shellSocket = socket;
-    rpcConnection(socket).initMain(Shell,{
+    shellConnection(socket).initMain(Shell,{
     async watch({observer},results) {
       results.subscription = new Subscription.Server({whenClosed:lifetime,async cancel(){}}).client();
       await snapshot.promise;
@@ -331,10 +340,9 @@ test('account chooser pages matches, corrects rejected selections and reports in
     const list = view._initCandidates(cards.length);
     cards.forEach((card,i)=>Object.assign(list.get(i),card));
   };
-  await page.route(origin+'/auth/session', route => route.fulfill({json:{fixture:true,account:{key:'alice',name:'Alice'}}}));
   await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
   await page.route(app+'/**', route => route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'}));
-  await page.routeWebSocket(url => url.pathname === '/rpc', socket => rpcConnection(socket).initMain(Shell,{
+  await page.routeWebSocket(url => url.pathname === '/rpc', socket => shellConnection(socket).initMain(Shell,{
     async watch({observer},out) {
       out.subscription = new Subscription.Server({whenClosed:forever,async cancel(){}}).client();
       await observer.replace(p=>{

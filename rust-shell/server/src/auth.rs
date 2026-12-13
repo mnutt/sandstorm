@@ -120,24 +120,6 @@ pub(crate) async fn expire_resume_tokens(repo: std::sync::Arc<crate::repository:
     }
 }
 
-pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if state.auth.is_fixture() {
-        return Json(json!({ "fixture": true, "account": null })).into_response();
-    }
-    let Some(session) = session(&state.auth, &headers) else {
-        return error((StatusCode::UNAUTHORIZED, "Sign in with Sandstorm.".into()));
-    };
-    match session.info().await {
-        Ok(info) => {
-            let mut value = json!(info);
-            value["fixture"] = json!(false);
-            value["hasMainShell"] = json!(state.origin != state.auth.main_origin);
-            Json(value).into_response()
-        }
-        Err(err) => error(err),
-    }
-}
-
 pub async fn options(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let flow = match cookie(&headers, FLOW).map(Ok).unwrap_or_else(secret) {
         Ok(value) => value,

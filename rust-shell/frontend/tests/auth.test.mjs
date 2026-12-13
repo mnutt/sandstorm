@@ -11,7 +11,7 @@ import { createServer as httpServer } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { once, EventEmitter } from 'node:events';
 import { chromium, expect } from '@playwright/test';
-import { shellBinary, start, stop, serveProbe, availablePort, viewAllNotifications } from './harness.mjs';
+import { rpcSession, shellBinary, start, stop, serveProbe, availablePort, viewAllNotifications } from './harness.mjs';
 import { httpsProxy } from './https-harness.mjs';
 import { memorySessionStore } from '../../../shell/imports/server/rust-shell-session-store.mjs';
 import { createRustShellBridge, bridgeHandler } from '../../../shell/imports/server/rust-shell-bridge-core.mjs';
@@ -124,6 +124,7 @@ async function runWorkflow(name) {
   let paginatedTotal = 101;
   let heldRead;
   let paginated = false, laterTitle = 'Older notification';
+  let sessionGate;
   const bridgeOptions = {
     logoutDestination: async () => {
       if(logoutMode==='failure') throw new Error('private provider configuration detail');
@@ -317,6 +318,7 @@ async function runWorkflow(name) {
       changed();return {};
     },
     authorize: async (id, hash) => {
+      if (sessionGate) await sessionGate.promise;
       if (bridgeOffline) throw Object.assign(new Error('Main shell starting'), { status: 503 });
       return users[id]?.hash === hash ? users[id] : null;
     },
@@ -706,7 +708,8 @@ async function runWorkflow(name) {
     }
     const missing = await get('/_sandstorm/viewer/assets/missing-12345678.js');
     assert.equal(missing.status(), 404);
-    for (const response of [missing, await get('/auth/session'), await get('/offer-template.js')]) {
+    assert.equal((await get('/auth/session')).status(), 404);
+    for (const response of [missing, await get('/offer-template.js')]) {
       assert.equal(response.headers()['cache-control'], 'no-store');
     }
   }
@@ -725,11 +728,7 @@ async function runWorkflow(name) {
     assert.ok(buttons.length > 1 && buttons.slice(1).every((button,i) => button.top >= buttons[i].bottom));
 
     assert.equal(await page.getByRole('button', { name: 'Add test notification' }).count(), 0);
-    const denied = await page.evaluate(() => new Promise((resolve) => {
-      const ws = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-      ws.onopen = () => { ws.close(); resolve(false); }; ws.onerror = () => resolve(true);
-    }));
-    assert.equal(denied, true);
+    assert.equal((await rpcSession(context, proxy.origin)).account, null);
     const bad = await page.evaluate(async () => (await fetch('/auth/login', { method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `code=${'a'.repeat(64)}&state=${'b'.repeat(64)}` })).status);
     assert.equal(bad, 403);
@@ -965,11 +964,7 @@ async function runWorkflow(name) {
     await page.getByRole('button', {name:'Save profile',exact:true}).click();
     await page.getByText('Profile saved.', {exact:true}).waitFor();
     await page.getByRole('button', {name:'Account: Alice renamed',exact:true}).waitFor();
-    assert.equal(await page.evaluate(() => new Promise(resolve => {
-      const socket = new WebSocket('wss://' + location.host + '/rpc?account=different-viewer');
-      socket.onopen = () => { socket.close(); resolve(false); };
-      socket.onerror = () => resolve(true);
-    })), true, 'a changed principal cannot complete the checked workspace handshake');
+    assert.equal((await rpcSession(context, proxy.origin)).account.key, accountKey);
     assert.equal(profiles.bob.name,'Bob');
     assert.equal(profiles.alice.pronoun,'female', 'typed pronouns map to the canonical profile option');
     await page.reload();
@@ -1086,16 +1081,14 @@ async function runWorkflow(name) {
     await expect(page.getByRole('button', {name:'Create grain',exact:true})).toHaveCount(0);
     await page.getByRole('link', { name: 'Grains', exact: true }).click();
     await page.getByRole('link', { name: 'Alice grain', exact: true }).waitFor();
-    let releaseList;
-    const listGate = new Promise(resolve => { releaseList = resolve; });
-    await page.route('**/auth/session', async route => { await listGate; await route.continue(); });
+    sessionGate = Promise.withResolvers();
     await page.reload({waitUntil:'domcontentloaded'});
     await page.getByRole('status').filter({hasText:'Connecting to Sandstorm…'}).waitFor();
     await expect(page.getByText('You have no grains to show.', {exact:true})).toHaveCount(0);
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-grains-loading.png'});
-    releaseList();
+    sessionGate.resolve();
+    sessionGate = undefined;
     await page.getByRole('link', { name: 'Alice grain', exact: true }).waitFor();
-    await page.unroute('**/auth/session');
     await expect(page.locator('.grain-skeleton')).toHaveCount(0);
     assert.equal(new URL(page.url()).pathname, '/grains');
     assert.equal(await page.getByRole('link', { name: 'Alice grain', exact: true }).getAttribute('href'), '/grain/alice-grain');
@@ -1154,13 +1147,13 @@ async function runWorkflow(name) {
       if (chunk) grainChunks.push(chunk[1]);
     });
     // Make the pre-session layout visible even on a fast local connection.
-    const {promise: session, resolve: holdSession} = Promise.withResolvers();
-    await management.route('**/auth/session', holdSession, { times: 1 });
+    sessionGate = Promise.withResolvers();
     await management.goto(proxy.origin+'/grains');
     await expect(management.locator('.connection-loading')).toBeVisible();
     const content = management.locator('.route-content');
     const loading = await content.boundingBox();
-    await (await session).continue();
+    sessionGate.resolve();
+    sessionGate = undefined;
     const move = management.getByRole('button',{name:'Move to Trash',exact:true});
     const restoreBackup = management.getByRole('button',{name:'Restore backup',exact:true});
     const trashLink = management.getByRole('link',{name:'Trash',exact:true});
@@ -2261,6 +2254,7 @@ async function runWorkflow(name) {
     await page.getByRole('heading', { name: /Alice notification/ }).waitFor();
     await expect.poll(() => liveGrains.size).toBe(1);
     const cookie = (await context.cookies()).find((cookie) => cookie.name === '__Host-sandstorm-rust-session');
+    assert.equal((await rpcSession(context, proxy.origin, cookie.value)).account.name, 'Alice');
     assert.ok(Math.abs(cookie.expires - Date.now() / 1000 - 90 * 86400) < 300, 'login cookie lasts 90 days');
     assert.equal(cookie.httpOnly, true); assert.equal(cookie.secure, true); assert.equal(cookie.sameSite, 'Lax');
     assert.equal(await page.evaluate(() => document.cookie.includes('__Host-sandstorm-rust-session')), false);
@@ -2371,10 +2365,10 @@ async function runWorkflow(name) {
       if(mode==='redirect') {
         await fresh.waitForURL('https://idp.example/logout?SAMLRequest=fixture');
         assert.equal((await freshContext.cookies(proxy.origin)).some(cookie=>cookie.name==='__Host-sandstorm-rust-session'),false);
-        assert.equal((await freshContext.request.get(proxy.origin+'/auth/session',{ignoreHTTPSErrors:true})).status(),401);
+        assert.equal((await rpcSession(freshContext, proxy.origin)).account, null);
       } else {
         await expect(fresh.getByRole('alert')).toContainText('Signed out of Sandstorm, but identity-provider logout could not start.');
-        assert.equal((await freshContext.request.get(proxy.origin+'/auth/session',{ignoreHTTPSErrors:true})).status(),401);
+        assert.equal((await rpcSession(freshContext, proxy.origin)).account, null);
         await expect(fresh).toHaveURL(proxy.origin + '/login');
         await fresh.getByRole('button',{name:'Alice (admin)',exact:true}).click();
         await fresh.getByRole('link',{name:'Alice grain',exact:true}).waitFor();

@@ -71,3 +71,36 @@ export async function viewAllNotifications(page) {
   await page.getByRole('button', {name:'Notifications', exact:true}).click();
   await page.getByRole('link', {name:'View all notifications'}).click();
 }
+
+// Probe a fresh handshake without starting another copy of the UI. A revoked
+// cookie can be replayed in an isolated context without changing the active one.
+export async function rpcSession(context, origin, token) {
+  const page = await context.browser().newPage({ignoreHTTPSErrors:true});
+  try {
+    await page.context().addCookies(token === undefined ? await context.cookies(origin) : [{
+      name:'__Host-sandstorm-rust-session', value:token, url:origin+'/', secure:true, httpOnly:true,
+    }]);
+    await page.goto(origin + '/healthz');
+    return await page.evaluate(() => new Promise((resolve, reject) => {
+      const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/rpc');
+      const timer = setTimeout(() => reject(new Error('RPC handshake timed out')), 5000);
+      let session;
+      socket.onmessage = ({data}) => {
+        if (session) return reject(new Error('Signed-out socket received RPC traffic'));
+        session = JSON.parse(data);
+        if (session.fixture || session.account) {
+          clearTimeout(timer);
+          socket.close();
+          resolve(session);
+        }
+      };
+      socket.onclose = () => {
+        clearTimeout(timer);
+        if (session?.account === null && session.fixture === false) resolve(session);
+        else reject(new Error('Missing RPC session'));
+      };
+    }));
+  } finally {
+    await page.close();
+  }
+}

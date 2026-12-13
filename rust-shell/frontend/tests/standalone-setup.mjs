@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash, X509Certificate} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {chromium, expect} from '@playwright/test';
+import {rpcSession} from './harness.mjs';
 import {verifyAdmin} from './standalone-admin.mjs';
 import {verifyConfigurationDenied} from './standalone-admin-config.mjs';
 import {signedSmtpFixture, textBody} from './smtp-harness.mjs';
@@ -168,13 +169,12 @@ try {
       await otherBrowser.goto(origin + '/login');
       await signIn(otherBrowser, smtp, 'operator@example.test');
       await expect(otherBrowser).toHaveURL(origin + '/grains');
-      const sessionStatus = view => view.evaluate(async () => (await fetch('/auth/session', {cache:'no-store'})).status);
-      assert.equal(await sessionStatus(otherBrowser), 200);
+      assert.equal(!!(await rpcSession(otherBrowser.context(), origin)).account, true);
       await page.goto(origin + '/account');
       await page.getByRole('button', {name:'Log out all other sessions', exact:true}).click();
       await expect(page.getByRole('status').filter({hasText:'Logged out all other sessions.'})).toBeVisible();
-      assert.equal(await sessionStatus(otherBrowser), 401);
-      assert.equal(await sessionStatus(page), 200);
+      assert.equal(!!(await rpcSession(otherBrowser.context(), origin)).account, false);
+      assert.equal(!!(await rpcSession(page.context(), origin)).account, true);
       console.log('Verified that signing out other sessions preserves the initiating browser.');
     } finally {
       await otherBrowser.close();

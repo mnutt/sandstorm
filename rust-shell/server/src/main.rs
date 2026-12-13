@@ -134,17 +134,12 @@ struct AppState {
     auth: auth::Auth,
     origin: String,
     host: String,
+    ui_build: Option<String>,
     sockets: mpsc::Sender<Connection>,
     package_uploads: mpsc::Sender<package_install::Upload>,
 }
 
-#[derive(serde::Deserialize)]
-struct SocketViewer {
-    account: Option<String>,
-}
-
 async fn upgrade(
-    axum::extract::Query(viewer): axum::extract::Query<SocketViewer>,
     State(state): State<AppState>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
@@ -155,24 +150,37 @@ async fn upgrade(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let session = if !state.auth.is_fixture() {
-        let Some(session) = auth::session(&state.auth, &headers) else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        match session.info().await {
-            Ok(info) if viewer.account.is_some_and(|key| key != info.account.key) => {
-                return StatusCode::CONFLICT.into_response();
-            }
+    let fixture = state.auth.is_fixture();
+    let session = auth::session(&state.auth, &headers);
+    let account = match &session {
+        Some(session) => match session.info().await {
+            Ok(info) => Some(info.account),
+            Err((StatusCode::UNAUTHORIZED, _)) => None,
             Err(error) => return auth::error(error),
-            Ok(_) => (),
-        }
-        Some(session)
-    } else {
-        None
+        },
+        None => None,
     };
+    let admitted = fixture || account.is_some();
+    let hello = serde_json::json!({
+        "fixture": fixture,
+        "account": account,
+        "hasMainShell": state.origin != state.auth.main_origin,
+        "build": state.ui_build,
+    })
+    .to_string();
     ws.max_message_size(transport::MAX_MESSAGE)
         .max_frame_size(transport::MAX_MESSAGE)
-        .on_upgrade(move |socket| async move {
+        .on_upgrade(move |mut socket| async move {
+            use axum::extract::ws::Message;
+            if socket.send(Message::Text(hello.into())).await.is_err() {
+                return;
+            }
+            // Browsers can't read a rejected upgrade's HTTP status. Report sign-out
+            // explicitly, but never hand an unauthenticated socket to RPC.
+            if !admitted {
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
             let _ = state.sockets.send((socket, session, None)).await;
         })
 }
@@ -380,7 +388,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (log_requests, mut log_watches) = mpsc::channel::<grain_log::Watch>(16);
     let (package_uploads, package_requests) = mpsc::channel(package_install::UPLOAD_QUEUE);
     let package_worker = repository.clone().zip(backend.clone());
+    let dev_port = std::env::var("RUST_SHELL_DEV_PORT")
+        .ok()
+        .map(|value| value.parse::<std::num::NonZeroU16>())
+        .transpose()?;
+    let ui_build = match std::fs::read_to_string(assets.join("shell-build-id.txt")) {
+        Ok(id) if dev_port.is_none() => Some(id.trim().to_owned()),
+        Ok(_) => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
     let state = AppState {
+        ui_build,
         package_uploads,
         backup_dir: std::env::var_os("RUST_SHELL_BACKUP_DIR").map(PathBuf::from),
         auth: auth::Auth {
@@ -430,10 +449,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "default-src 'self'; img-src 'self' data: https:{local_sources}; connect-src 'self' {} {}; style-src 'self' 'unsafe-inline'; frame-src https:{local_sources}; frame-ancestors 'none'",
         static_origin, wildcard_origin("selftest-monitor")?
     ))?;
-    let dev_port = std::env::var("RUST_SHELL_DEV_PORT")
-        .ok()
-        .map(|value| value.parse::<std::num::NonZeroU16>())
-        .transpose()?;
     let index = ServeFile::new(assets.join("index.html"));
     let setup_page = ServeFile::new(assets.join("setup.html"));
     let frontend: Router<AppState> = if let Some(port) = dev_port {
@@ -488,17 +503,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .repository
         .clone()
         .zip(state.auth.backend.clone());
-    let ui_build = match std::fs::read_to_string(assets.join("shell-build-id.txt")) {
-        Ok(id) if dev_port.is_none() => Some(HeaderValue::from_str(id.trim())?),
-        Ok(_) => None,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(err.into()),
-    };
-    let session_status =
-        get(auth::status).layer::<_, std::convert::Infallible>(SetResponseHeaderLayer::overriding(
-            header::HeaderName::from_static("sandstorm-ui-build"),
-            ui_build,
-        ));
     let app = frontend
         // Keep the isolated offer-template document out of Vite's HTML transforms.
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))
@@ -508,7 +512,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(admin_monitor::routes(&state))
         .merge(grain_log::routes(&state.auth, log_requests))
         .route("/api/shell-configuration", get(admin_config::public_configuration))
-        .route("/auth/session", session_status)
         .route("/auth/options", get(auth::options))
         .route("/_sandstorm/standalone/authorize", get(standalone::confirm).post(standalone::approve))
         .route("/auth/native", post(auth::native_login))

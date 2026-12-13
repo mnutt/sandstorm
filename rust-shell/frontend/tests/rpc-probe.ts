@@ -1,11 +1,11 @@
 import { Conn } from 'capnp-es';
 import { Observer, Shell } from '../src/generated/shell';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 import { ShellService } from '../src/lib/shell';
 
 export async function probe() {
-  const socket = new WebSocket(location.origin.replace('http', 'ws') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, (error) => conn.shutdown(error)));
   conn.onError = () => {};
   const shell = conn.bootstrap(Shell);
@@ -104,8 +104,7 @@ export async function probe() {
 // Cross the former call/capability quotas using real generated clients and callbacks.
 // No pacing: the transport must not impose a throughput quota.
 export async function churn() {
-  const socket = new WebSocket(location.origin.replace('http', 'ws') + '/rpc');
-  await new Promise<void>((resolve, reject) => {socket.onopen = () => resolve(); socket.onerror = reject;});
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const shell = conn.bootstrap(Shell);

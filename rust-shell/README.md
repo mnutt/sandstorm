@@ -15,8 +15,12 @@ Mongo documents stay on opposite sides of this boundary. `session.rs` coordinate
 authenticated reads/writes and the remaining Meteor commands. `repository/` owns BSON
 queries, existing login-token validation, list projections, and one shared database
 change stream. Database failures fail closed without deleting the login cookie or
-falling back to Meteor. With Mongo configured, the session endpoint and account RPC
-require an authenticated session even when the Meteor bridge socket is omitted.
+falling back to Meteor. The shell opens `/rpc` directly. After checking the host,
+origin and session cookie, Rust sends a JSON text frame with the account,
+fixture flag, main shell availability and build ID. A signed-out browser
+receives a null account and a close frame. Only authenticated sessions and
+explicit fixture runs continue with binary Cap'n Proto RPC. The shared viewer
+uses its own protocol.
 Native operations work in that configuration. Opening a grain still needs the
 bridge. The bridge read adapter is retained for isolated fixtures.
 
@@ -662,7 +666,7 @@ Creation outcomes are retained in the account-scoped service when leaving and
 returning to Apps, including pending, created, rejected, and unknown results. A successful
 result offers reopening that grain or explicitly starting another; an unknown
 result requires acknowledging that the grain list was checked. A stable opaque
-account key from the session endpoint separates accounts with identical names.
+account key from the WebSocket handshake separates accounts with identical names.
 This is in-memory state: a full browser reload loses it. It is not durable
 idempotency or recovery of a creation result across restart.
 

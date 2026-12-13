@@ -4,7 +4,7 @@ import type { ConnectionStatus } from './model';
 import { runOperation, type OperationOptions } from './operations';
 import { pipelined, WebSocketTransport } from './transport';
 
-interface SessionInfo { hasMainShell?: boolean; fixture: boolean; account: { name: string; key: string; pictureUrl?: string } | null }
+interface SessionInfo { build?: string | null; hasMainShell?: boolean; fixture: boolean; account: { name: string; key: string; pictureUrl?: string } | null }
 interface ConnectionEvents {
   updateAvailable: (available: boolean) => void;
   reset: () => void;
@@ -47,7 +47,7 @@ export class ShellConnection {
   start() {
     if (!this.stopped) return;
     this.stopped = false;
-    void this.connect();
+    this.connect();
   }
   private clear() {
     this.lifetime.abort();
@@ -61,12 +61,12 @@ export class ShellConnection {
     this.conn?.shutdown();
     this.conn = undefined;
     if (this.socket) {
-      this.socket.onopen = this.socket.onclose = this.socket.onerror = null;
+      this.socket.onmessage = this.socket.onopen = this.socket.onclose = this.socket.onerror = null;
       this.socket.close();
       this.socket = undefined;
     }
   }
-  private async connect() {
+  private connect() {
     if (this.stopped) return;
     const generation = ++this.generation;
     this.clear();
@@ -76,41 +76,34 @@ export class ShellConnection {
       this.clear();
       this.events.status(error instanceof MainShellUnavailable ? 'waiting' : 'reconnecting',
         error instanceof MainShellUnavailable ? '' : error.message);
-      this.retryTimer = setTimeout(() => void this.connect(), this.retry);
+      this.retryTimer = setTimeout(() => this.connect(), this.retry);
       this.retry = Math.min(this.retry * 2, 5000);
     };
-    let session: SessionInfo;
-    try {
-      const signal = AbortSignal.any([this.signal, AbortSignal.timeout(10000)]);
-      const response = await fetch('/auth/session', { cache: 'no-store', signal });
-      if (generation !== this.generation || this.stopped) return;
-      const servedBuild = response.headers.get('sandstorm-ui-build');
-      const loadedBuild = document.querySelector<HTMLMetaElement>('meta[name="sandstorm-ui-build"]')?.content;
-      if (servedBuild && loadedBuild) this.events.updateAvailable(servedBuild !== loadedBuild);
-      if (response.status === 401) {
-        this.events.session({ fixture: false, account: null });
-        this.events.status('signed-out', '');
-        return;
-      }
-      if (response.status === 502 || response.status === 503) throw new MainShellUnavailable();
-      const body = await response.json();
-      if (generation !== this.generation || this.stopped) return;
-      if (!response.ok) throw new Error(body.error || 'Unable to check your session');
-      session = body;
-    } catch (error) { fail(error instanceof Error ? error : new Error(String(error))); return; }
-    this.events.session(session);
     const url = new URL('/rpc', location.href);
-    if (session.account) url.searchParams.set('account', session.account.key);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = this.socket = new WebSocket(url);
-    socket.onerror = () => fail(new Error('Unable to connect to the Rust shell'));
+    socket.onerror = () => fail(new MainShellUnavailable());
     socket.onclose = () => fail(new Error('Connection closed'));
-    socket.onopen = async () => {
+    socket.onopen = () => {
+      // The browser owns the opening handshake. Bound the session frame and
+      // initial subscription once the connection is open.
+      this.startupTimer = setTimeout(() => fail(new Error('Live updates did not start. Retrying…')), 10000);
+    };
+    socket.onmessage = async event => {
       if (generation !== this.generation) return;
       try {
-        // The browser owns the opening handshake and reports transport failure.
-        // Give the subscription its full deadline once RPC can actually send.
-        this.startupTimer = setTimeout(() => fail(new Error('Live updates did not start. Retrying…')), 10000);
+        // The first frame identifies the session bound to this exact socket.
+        // WebSocketTransport takes over for all subsequent (binary) messages.
+        const session: SessionInfo = JSON.parse(event.data);
+        const loadedBuild = document.querySelector<HTMLMetaElement>('meta[name="sandstorm-ui-build"]')?.content;
+        if (session.build && loadedBuild) this.events.updateAvailable(session.build !== loadedBuild);
+        if (!session.fixture && !session.account) {
+          this.clear();
+          this.events.session(session);
+          this.events.status('signed-out', '');
+          return;
+        }
+        this.events.session(session);
         const conn = this.conn = new Conn(new WebSocketTransport(socket, () => fail(new Error('Connection interrupted. Reconnecting…'))));
         conn.onError = () => fail(new Error('Connection interrupted. Reconnecting…'));
         const shell = this.client = pipelined(conn.bootstrap(Shell));
@@ -136,7 +129,7 @@ export class ShellConnection {
     clearTimeout(this.retryTimer);
     ++this.generation;
     this.events.status('connecting', '');
-    void this.connect();
+    this.connect();
   }
   async logout() {
     // Ignore transport closure caused by revocation while awaiting the logout

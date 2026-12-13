@@ -1,13 +1,10 @@
 import { Conn } from 'capnp-es';
 import { Shell, OAuthProvider } from '../src/generated/shell';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 export async function checkSettings(email: string) {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve();
-    socket.onerror = () => reject(new Error('connect'));
-  });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const account = conn.bootstrap(Shell).account().getAccount();
@@ -42,8 +39,7 @@ export async function checkSettings(email: string) {
 }
 
 export async function linkEmail(email:string, code:string) {
-  const socket=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
-  await new Promise<void>((resolve,reject)=>{socket.onopen=()=>resolve();socket.onerror=()=>reject(new Error('connect'));});
+  const socket = await openRpcSocket();
   const conn=new Conn(new WebSocketTransport(socket,error=>conn.shutdown(error)));
   conn.onError=()=>{};
   const account=conn.bootstrap(Shell).account().getAccount();
@@ -60,8 +56,7 @@ export async function linkEmail(email:string, code:string) {
 }
 
 export async function sendEmail(email:string) {
-  const socket=new WebSocket(location.origin.replace('https:','wss:')+'/rpc');
-  await new Promise<void>((resolve,reject)=>{socket.onopen=()=>resolve();socket.onerror=()=>reject(new Error('connect'));});
+  const socket = await openRpcSocket();
   const conn=new Conn(new WebSocketTransport(socket,error=>conn.shutdown(error)));conn.onError=()=>{};
   const account=conn.bootstrap(Shell).account().getAccount();
   try {
@@ -73,10 +68,7 @@ export async function sendEmail(email:string) {
 }
 
 export async function oauthAttempt(operation: 'start' | 'finish' | 'cancel', request = '', provider: 'github' | 'google' | 'oidc' | 'saml' = 'github') {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve(); socket.onerror = () => reject(new Error('connect'));
-  });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const account = conn.bootstrap(Shell).account().getAccount();
@@ -95,11 +87,7 @@ export async function oauthAttempt(operation: 'start' | 'finish' | 'cancel', req
 }
 
 export async function verifyNonloginEmail(email: string, code: string) {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve();
-    socket.onerror = () => reject(new Error('account RPC connection failed'));
-  });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   const account = conn.bootstrap(Shell).account().getAccount();
   try {

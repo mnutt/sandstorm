@@ -1,11 +1,11 @@
 import { Conn } from 'capnp-es';
 import { Shell, GrainDisposition } from '../src/generated/shell';
 import { unwrap } from '../src/lib/results';
+import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
 export async function states(ids: string[]) {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const shell = conn.bootstrap(Shell);
@@ -24,8 +24,7 @@ export async function states(ids: string[]) {
 }
 
 async function change(id: string, operation: 'restart' | 'trash' | 'restore' | 'remove') {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const handle = conn.bootstrap(Shell).grain(p => { p.grainId = id; }).getHandle();
@@ -39,8 +38,7 @@ export const restore = (id: string) => change(id, 'restore');
 export const remove = (id: string) => change(id, 'remove');
 
 export async function prepareBackup(id: string) {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   const handle = conn.bootstrap(Shell).grain(p => { p.grainId = id; }).getHandle();
@@ -50,8 +48,7 @@ export async function prepareBackup(id: string) {
 
 const backupRestores = new Map<string, {conn:Conn; handle:import('../src/generated/shell').BackupRestore$Client}>();
 export async function beginRestore() {
-  const socket = new WebSocket(location.origin.replace('https:', 'wss:') + '/rpc');
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const socket = await openRpcSocket();
   const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
   conn.onError = () => {};
   try {
