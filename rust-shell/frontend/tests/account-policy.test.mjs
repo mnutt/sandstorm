@@ -8,7 +8,7 @@ import {chromium,expect} from '@playwright/test';
 import {createServer} from 'vite';
 import {availablePort} from './harness.mjs';
 
-test('policy agreement can be the only profile change, and a missing presentation endpoint permits profile edits', {timeout:90000}, async t=>{
+test('policy agreement can be the only profile change, and default settings permit profile edits', {timeout:90000}, async t=>{
   const root=fileURLToPath(new URL('..',import.meta.url));
   const cacheDir=await mkdtemp(join(tmpdir(),'sandstorm-profile-policy-'));
   t.after(()=>rm(cacheDir,{recursive:true,force:true}));
@@ -23,17 +23,16 @@ test('policy agreement can be the only profile change, and a missing presentatio
   const original={name:'Alice',handle:'alice',pronoun:'neutral'};
   let profile={...original};
   let policy={termsUrl:'/terms',needsPolicyAgreement:true};
-  let unavailable=false;
   const writes=[];
   const origin='http://127.0.0.1:'+port;
   await page.route(origin+'/fixture/account', route=>route.fulfill({contentType:'text/html',
-    body:'<!doctype html><body><script type="module" src="/tests/account-policy-fixture.js"></script></body>'}));
-  await page.route(origin+'/api/shell-configuration', route=>unavailable ? route.fulfill({status:503,body:''}) : route.fulfill({json:policy}));
+    body:`<!doctype html><body><script>window.initialPolicy=${JSON.stringify(policy)}</script><script type="module" src="/tests/account-policy-fixture.js"></script></body>`}));
   await page.route(origin+'/fixture/profile', async route=>{
     if(route.request().method()==='POST'){
       profile=JSON.parse(route.request().postData());
       writes.push(profile);
       policy={...policy,needsPolicyAgreement:false};
+      return route.fulfill({json:policy});
     }
     await route.fulfill({json:profile});
   });
@@ -46,7 +45,7 @@ test('policy agreement can be the only profile change, and a missing presentatio
   await expect(save).toBeEnabled();
   // Previously checked terms do not authorize a changed policy.
   policy={...policy,termsUrl:'/new-terms'};
-  await page.evaluate(()=>window.dispatchEvent(new Event('sandstorm-configuration-changed')));
+  await page.evaluate(settings=>window.setPresentation(settings),policy);
   await expect(agreement).not.toBeChecked();
   await expect(save).toBeDisabled();
   await agreement.check();
@@ -55,7 +54,7 @@ test('policy agreement can be the only profile change, and a missing presentatio
   await expect(save).toBeDisabled();
   assert.deepEqual(writes,[original]);
 
-  unavailable=true;
+  policy={};
   await page.reload();
   await page.getByLabel('Display name',{exact:true}).fill('Alice updated');
   await expect(save).toBeEnabled();

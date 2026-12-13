@@ -53,7 +53,7 @@ pub(super) async fn session_without_bridge(
     name: &str,
 ) -> crate::session::Session {
     use axum::{http::header, routing::get, Router};
-    use futures::StreamExt;
+    use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -107,7 +107,27 @@ pub(super) async fn session_without_bridge(
         let value: serde_json::Value = serde_json::from_str(hello.to_text().unwrap()).unwrap();
         assert_eq!(value["account"], serde_json::Value::Null);
         assert_eq!(value["fixture"], false);
-        assert!(socket.next().await.unwrap().unwrap().is_close());
+        // Only public settings can flow to a signed-out socket. Sending an RPC
+        // frame must close it without reaching the capability server.
+        assert!(value.get("configuration").is_some());
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Binary(
+                vec![0; 8].into(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let message = socket.next().await.unwrap().unwrap();
+                if message.is_close() {
+                    break;
+                }
+                assert!(message.is_text());
+            }
+        })
+        .await
+        .unwrap();
+
         assert!(connections.try_recv().is_err());
     }
     let (mut socket, _) = tokio_tungstenite::connect_async(request(Some(&cookie)))
@@ -6804,6 +6824,8 @@ async fn exercise_credential_linking(repo: &Repository, session: &crate::session
         grain_list_changes: repo.grain_list_changes.clone(),
         notification_list_changes: repo.notification_list_changes.clone(),
         changes: repo.changes.clone(),
+        configuration_dirty: repo.configuration_dirty.clone(),
+        configuration: repo.configuration.clone(),
         tls_changes: repo.tls_changes.clone(),
         installation_changes: repo.installation_changes.clone(),
         installation_events: repo.installation_events.clone(),

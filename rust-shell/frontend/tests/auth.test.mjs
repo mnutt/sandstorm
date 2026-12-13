@@ -709,6 +709,7 @@ async function runWorkflow(name) {
     const missing = await get('/_sandstorm/viewer/assets/missing-12345678.js');
     assert.equal(missing.status(), 404);
     assert.equal((await get('/auth/session')).status(), 404);
+    assert.equal((await get('/api/shell-configuration')).status(), 404);
     for (const response of [missing, await get('/offer-template.js')]) {
       assert.equal(response.headers()['cache-control'], 'no-store');
     }

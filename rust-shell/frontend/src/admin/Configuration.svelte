@@ -94,7 +94,6 @@
       const latest=unwrap((await connection.run(api.read().promise(),'Read saved configuration')).result);
       if (current!==generation) return;
       draft=unpack(latest); saved=snapshot(draft); notice='Saved changes.';
-      window.dispatchEvent(new Event('sandstorm-configuration-changed'));
     } catch(e) {
       if (current===generation) error=applicationErrorMessage(e,'Could not confirm the change. Reload to check the saved settings.');
     } finally { if (current===generation) busy=false; }
@@ -111,7 +110,6 @@
       if (generation!==current) return;
       const request=bytes ? api.uploadLogo(p=>p._initContent(bytes.byteLength).copyBuffer(bytes)) : api.resetLogo();
       unwrap((await connection.run(request.promise(),'Change sign-in logo')).result);
-      window.dispatchEvent(new Event('sandstorm-configuration-changed'));
       const data=unwrap((await connection.run(api.read().promise(),'Read sign-in logo')).result);
       if (generation===current) { draft.logoUrl=data.logoUrl; notice=file?'Uploaded logo.':'Restored default logo.'; }
     } catch(e) {

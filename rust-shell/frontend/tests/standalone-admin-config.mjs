@@ -125,13 +125,9 @@ export async function verifyConfiguration(page, origin) {
         }
       });
     });
-    await viewer.goto(origin + '/login');
+    // The existing signed-out tab receives the restored settings without reloading.
     await expect(visibleLogo).toHaveAttribute('src', defaultLogo);
-    // Wait for the anonymous read before asserting that fixture text has gone.
-    const restored = await viewer.evaluate(async () => (await fetch('/api/shell-configuration', {cache:'no-store'})).json());
-    assert.notEqual(restored.adminAlert, message);
-    assert.notEqual(restored.serverTitle, title);
-    assert.equal(restored.logoUrl, '');
+    await expect(viewer.getByRole('heading', {name:'Sign in to ' + title})).toHaveCount(0);
     await expect(banner.filter({hasText:message})).toHaveCount(0);
   } finally {
     await viewer.close();

@@ -127,7 +127,7 @@ impl RootWatch {
     ) -> Result<Snapshot, Error> {
         loop {
             let cached = &self.cached;
-            let (menu, unread) = self
+            let (menu, unread, configuration) = self
                 .cursor
                 .read(repo, token, async |repo, account, observed| {
                     let current = cached.as_ref().is_some_and(|menu| {
@@ -146,7 +146,7 @@ impl RootWatch {
                             snapshot: repo.menu_snapshot(account).await?,
                         })
                     };
-                    Ok((menu, unread))
+                    Ok((menu, unread, repo.viewer_configuration(&account.user)))
                 })
                 .await?;
             if let Some(menu) = menu {
@@ -159,7 +159,11 @@ impl RootWatch {
                 continue;
             }
             let snapshot = &mut self.cached.as_mut().expect("menu initialized").snapshot;
-            if snapshot.version.is_empty() || snapshot.has_unread != unread {
+            if snapshot.version.is_empty()
+                || snapshot.has_unread != unread
+                || snapshot.configuration != configuration
+            {
+                snapshot.configuration = configuration;
                 snapshot.has_unread = unread;
                 version_snapshot(snapshot)?;
             }
@@ -215,6 +219,7 @@ impl Repository {
         let apps = self.apps(&account.account_id, None, "").await?;
         Ok(Snapshot {
             is_admin: account.user.get_bool("isAdmin").unwrap_or(false),
+            configuration: String::new(),
             account_picture_url: account.picture.clone(),
             profile_version: self.profile_projection(&account.user).version,
             apps_version: hash(&serde_json::to_string(&apps).map_err(|_| unavailable())?),

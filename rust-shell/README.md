@@ -17,10 +17,16 @@ queries, existing login-token validation, list projections, and one shared datab
 change stream. Database failures fail closed without deleting the login cookie or
 falling back to Meteor. The shell opens `/rpc` directly. After checking the host,
 origin and session cookie, Rust sends a JSON text frame with the account,
-fixture flag, main shell availability and build ID. A signed-out browser
-receives a null account and a close frame. Only authenticated sessions and
-explicit fixture runs continue with binary Cap'n Proto RPC. The shared viewer
-uses its own protocol.
+fixture flag, main shell availability and build ID. Signed-out browsers receive
+a null account and public settings, then listen for settings changes on the
+same socket. Sending an application message closes that socket. Only authenticated
+sessions and explicit fixture runs continue with binary Cap'n Proto RPC. Their
+first shell snapshot includes presentation settings and later snapshots send
+replacements when settings change. The shared viewer uses its own protocol.
+
+Mongo change events refresh one server-wide copy of public settings. The shell
+adds policy and expiry information from the authorized account to its own
+snapshot. These fields never enter the public cache.
 Native operations work in that configuration. Opening a grain still needs the
 bridge. The bridge read adapter is retained for isolated fixtures.
 

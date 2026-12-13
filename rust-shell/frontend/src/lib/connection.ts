@@ -1,10 +1,17 @@
+import { setPresentation, type ShellPresentation } from './shell-configuration';
 import { Conn } from 'capnp-es';
 import { Observer, Shell, type Shell$Client, type Installer$Client, type Account$Client, type Subscription$Client, type Snapshot } from '../generated/shell';
 import type { ConnectionStatus } from './model';
 import { runOperation, type OperationOptions } from './operations';
 import { pipelined, WebSocketTransport } from './transport';
 
-interface SessionInfo { build?: string | null; hasMainShell?: boolean; fixture: boolean; account: { name: string; key: string; pictureUrl?: string } | null }
+interface SessionInfo {
+  configuration?: Partial<ShellPresentation> | null;
+  build?: string | null;
+  hasMainShell?: boolean;
+  fixture: boolean;
+  account: { name: string; key: string; pictureUrl?: string } | null;
+}
 interface ConnectionEvents {
   updateAvailable: (available: boolean) => void;
   reset: () => void;
@@ -66,7 +73,7 @@ export class ShellConnection {
       this.socket = undefined;
     }
   }
-  private connect() {
+  private connect(logoutWarning = '') {
     if (this.stopped) return;
     const generation = ++this.generation;
     this.clear();
@@ -93,14 +100,21 @@ export class ShellConnection {
       if (generation !== this.generation) return;
       try {
         // The first frame identifies the session bound to this exact socket.
-        // WebSocketTransport takes over for all subsequent (binary) messages.
+        // Only an admitted session switches to binary RPC.
         const session: SessionInfo = JSON.parse(event.data);
         const loadedBuild = document.querySelector<HTMLMetaElement>('meta[name="sandstorm-ui-build"]')?.content;
         if (session.build && loadedBuild) this.events.updateAvailable(session.build !== loadedBuild);
         if (!session.fixture && !session.account) {
-          this.clear();
+          clearTimeout(this.startupTimer);
+          this.retry = 500;
+          setPresentation(session.configuration ?? null);
           this.events.session(session);
-          this.events.status('signed-out', '');
+          this.events.status('signed-out', logoutWarning);
+          socket.onmessage = ({data}) => {
+            if (generation !== this.generation) return;
+            try { setPresentation(JSON.parse(data).configuration); }
+            catch { fail(new Error('Invalid shell configuration')); }
+          };
           return;
         }
         this.events.session(session);
@@ -112,7 +126,9 @@ export class ShellConnection {
           if (generation !== this.generation) return;
           clearTimeout(this.startupTimer);
           this.retry = 500;
-          this.events.snapshot(params.snapshot);
+          const snapshot = params.snapshot;
+          if (snapshot.configurationJson) setPresentation(JSON.parse(snapshot.configurationJson));
+          this.events.snapshot(snapshot);
         } }).client();
         const result = await this.run(shell.watch(params => { params.observer = observer; }).promise(), 'Subscribe');
         if (generation !== this.generation) return;
@@ -144,12 +160,15 @@ export class ShellConnection {
       const result = await response.json();
       if (generation !== this.generation) return;
       this.clear();
+      const warning = typeof result.warning === 'string' ? result.warning : '';
+      setPresentation(null);
       this.events.session({ fixture: false, account: null });
-      this.events.status('signed-out', typeof result.warning === 'string' ? result.warning : '');
+      this.events.status('signed-out', warning);
       if (result.redirectUrl) {
         location.assign(result.redirectUrl);
         return;
       }
+      this.connect(warning);
       return true;
     } catch (error) {
       if (generation === this.generation) this.reconnect();

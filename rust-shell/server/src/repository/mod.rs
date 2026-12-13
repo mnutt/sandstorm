@@ -151,6 +151,8 @@ pub struct Repository {
     grain_list_changes: watch::Sender<Observation>,
     notification_list_changes: watch::Sender<Observation>,
     changes: watch::Sender<Observation>,
+    configuration_dirty: watch::Sender<()>,
+    configuration: watch::Sender<serde_json::Value>,
     tls_changes: watch::Sender<Observation>,
     installation_changes: watch::Sender<Observation>,
     installation_events: tokio::sync::broadcast::Sender<installations::InstallChange>,
@@ -352,6 +354,8 @@ impl Repository {
             grain_list_changes: watch::channel(Observation::default()).0,
             notification_list_changes: watch::channel(Observation::default()).0,
             changes,
+            configuration_dirty: watch::channel(()).0,
+            configuration: watch::channel(serde_json::Value::Null).0,
             tls_changes,
             installation_changes,
             installation_events: tokio::sync::broadcast::channel(128).0,
@@ -375,12 +379,14 @@ impl Repository {
             )
             .await
             .map_err(storage_error("sessions.backfill_expiry"))?;
+        let dirty = repo.configuration_dirty.subscribe();
         let observer = Arc::downgrade(&repo);
         let mut lifetime = repo.observation_owner.subscribe();
         let db = repo.db.clone();
         tokio::spawn(async move {
             tokio::select! {
                 _ = lifetime.changed() => {},
+                _ = Self::refresh_configuration(observer.clone(), dirty) => {},
                 _ = Self::observe(observer, db) => {},
             }
         });

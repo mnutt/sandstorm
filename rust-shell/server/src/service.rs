@@ -22,6 +22,7 @@ struct Projection {
     apps_version: String,
     has_unread: bool,
     is_admin: bool,
+    configuration: String,
     account_picture_url: String,
 }
 
@@ -74,6 +75,10 @@ impl Shell {
             profile_version: initial
                 .as_ref()
                 .map(|s| s.profile_version.clone())
+                .unwrap_or_default(),
+            configuration: initial
+                .as_ref()
+                .map(|s| s.configuration.clone())
                 .unwrap_or_default(),
             account_picture_url: initial
                 .as_ref()
@@ -128,6 +133,7 @@ impl Shell {
                     .collect();
                 if state.is_admin == snapshot.is_admin
                     && state.has_unread == snapshot.has_unread
+                    && state.configuration == snapshot.configuration
                     && state.account_picture_url == snapshot.account_picture_url
                     && state.apps_version == snapshot.apps_version
                     && state.profile_version == snapshot.profile_version
@@ -140,6 +146,7 @@ impl Shell {
                 }
                 state.is_admin = snapshot.is_admin;
                 state.has_unread = snapshot.has_unread;
+                state.configuration = snapshot.configuration;
                 state.account_picture_url = snapshot.account_picture_url;
                 state.profile_version = snapshot.profile_version;
                 state.apps_version = snapshot.apps_version;
@@ -535,6 +542,16 @@ impl shell::Server for Shell {
                     let mut request = observer.replace_request();
                     {
                         let mut out = request.get().init_snapshot();
+                        if previous
+                            .as_ref()
+                            .is_none_or(|p| p.configuration != snapshot.configuration)
+                        {
+                            out.set_configuration_json(if snapshot.configuration.is_empty() {
+                                "{}"
+                            } else {
+                                snapshot.configuration.as_str()
+                            });
+                        }
                         out.set_account_picture_url(&snapshot.account_picture_url);
                         out.set_profile_version(&snapshot.profile_version);
                         out.set_apps_version(&snapshot.apps_version);

@@ -9,7 +9,7 @@ use crate::shell_capnp::admin_configuration as api;
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde_json::{json, Value};
 
-const PUBLIC: &[&str] = &[
+pub(super) const PUBLIC: &[&str] = &[
     "adminAlert",
     "adminAlertTime",
     "adminAlertUrl",
@@ -79,35 +79,62 @@ impl Repository {
         }
         Ok(values)
     }
-    pub(crate) async fn public_shell_configuration(
-        &self,
-        token: Option<&str>,
-    ) -> Result<Value, Error> {
-        let values = self.configuration_values(PUBLIC.to_vec()).await?;
-        let mut result = public_configuration(&values, &self.main_url, &self.wildcard);
-        let expiry_banner = text(&values, "adminAlert", "").contains("$ACCOUNT_EXPIRES");
-        let has_policy = ["termsUrl", "privacyUrl"]
-            .iter()
-            .any(|key| result[*key].as_str().is_some_and(|url| !url.is_empty()));
-        if expiry_banner || has_policy {
-            if let Some(token) = token {
-                match self.authorize(token).await {
-                    Ok(account) => {
-                        if expiry_banner {
-                            result["accountExpires"] = json!(date(account.user.get("expires")));
+    // One read per settings change for the whole server, independent of login.
+    // Reopening the Mongo change stream also invalidates the cached projection.
+    pub(super) async fn refresh_configuration(
+        owner: std::sync::Weak<Self>,
+        mut dirty: tokio::sync::watch::Receiver<()>,
+    ) {
+        while dirty.changed().await.is_ok() {
+            loop {
+                let Some(repo) = owner.upgrade() else { return };
+                match repo.configuration_values(PUBLIC.to_vec()).await {
+                    Ok(values) => {
+                        let next = public_configuration(&values, &repo.main_url, &repo.wildcard);
+                        if repo.configuration.send_if_modified(|current| {
+                            if *current == next {
+                                return false;
+                            }
+                            *current = next;
+                            true
+                        }) {
+                            // Wake the root without invalidating grain and app menus.
+                            repo.changes.send_modify(|_| {});
                         }
-                        result["needsPolicyAgreement"] = json!(
-                            has_policy
-                                && !account.user.get_bool("hasCompletedSignup").unwrap_or(false)
-                        );
+                        break;
                     }
-                    Err(Error::Unauthorized) => (),
-                    Err(error) => return Err(error),
+                    Err(_) => {
+                        drop(repo);
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    }
                 }
             }
         }
-        Ok(result)
     }
+
+    pub(crate) fn public_configuration(&self) -> tokio::sync::watch::Receiver<Value> {
+        self.configuration.subscribe()
+    }
+
+    pub(super) fn viewer_configuration(&self, user: &Document) -> String {
+        // Never put viewer data in the public watch channel.
+        let mut result = self.configuration.borrow().clone();
+        if result["adminAlert"]
+            .as_str()
+            .is_some_and(|s| s.contains("$ACCOUNT_EXPIRES"))
+        {
+            result["accountExpires"] = json!(date(user.get("expires")));
+        }
+        if ["termsUrl", "privacyUrl"]
+            .iter()
+            .any(|key| result[*key].as_str().is_some_and(|url| !url.is_empty()))
+        {
+            result["needsPolicyAgreement"] =
+                json!(!user.get_bool("hasCompletedSignup").unwrap_or(false));
+        }
+        result.to_string()
+    }
+
     pub(crate) async fn admin_configuration(
         &self,
         token: &str,
@@ -515,6 +542,70 @@ mod tests {
         let (last, end) = repo.resource_grants_page(&admin, &after).await.unwrap();
         assert_eq!((first.len(), last.len()), (100, 3));
         assert!(first.last().unwrap().id < last[0].id && end.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn configuration_pushes_public_and_viewer_changes() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let (_dir, _process, repo) = super::super::test_replica::fixture().await;
+        let token = repo
+            .login_with_dev_account("Alice", true, None)
+            .await
+            .unwrap()
+            .token;
+        let users = repo.db.collection::<Document>("users");
+        let id = repo.authorize(&token).await.unwrap().account_id;
+        users
+            .update_one(
+                doc! {"_id": &id},
+                doc! {"$set": {"hasCompletedSignup":false}},
+            )
+            .await
+            .unwrap();
+        let mut public = repo.public_configuration();
+        let mut viewer = repo.root_watch();
+        timeout(Duration::from_secs(10), async {
+            public.wait_for(|v| v.is_object()).await.unwrap();
+            let before = viewer.root_snapshot(&repo, &token, None).await.unwrap();
+            repo.db
+                .collection::<Document>("settings")
+                .insert_one(doc! {"_id":"termsUrl", "value":"https://example.org/terms"})
+                .await
+                .unwrap();
+            {
+                let settings = public
+                    .wait_for(|v| v["termsUrl"] == "https://example.org/terms")
+                    .await
+                    .unwrap();
+                assert!(settings.get("needsPolicyAgreement").is_none());
+                assert!(settings.get("accountExpires").is_none());
+            }
+            let changed = viewer
+                .root_snapshot(&repo, &token, Some(&before.version))
+                .await
+                .unwrap();
+            let settings: Value = serde_json::from_str(&changed.configuration).unwrap();
+            assert_eq!(settings["needsPolicyAgreement"], true);
+            users
+                .update_one(
+                    doc! {"_id": &id},
+                    doc! {"$set": {"hasCompletedSignup":true}},
+                )
+                .await
+                .unwrap();
+            let agreed = viewer
+                .root_snapshot(&repo, &token, Some(&changed.version))
+                .await
+                .unwrap();
+            let settings: Value = serde_json::from_str(&agreed.configuration).unwrap();
+            assert_eq!(settings["needsPolicyAgreement"], false);
+            assert!(!public.has_changed().unwrap());
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

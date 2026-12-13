@@ -48,14 +48,6 @@
   let toolbarTarget = $state<HTMLDivElement>();
   let headerHeight = $state(44);
   let focusVersion = 0;
-  let presentationAccount: string | null | undefined;
-  $effect(() => {
-    const account = model.accountKey;
-    if (presentationAccount !== undefined && presentationAccount !== account) {
-      window.dispatchEvent(new Event('sandstorm-presentation-viewer-changed'));
-    }
-    presentationAccount = account;
-  });
   let sharedAccount = $state<string>();
   let sharedTabs = $state<{webkey:string;path:string;title:string;iconSrc:string;opened:boolean}[]>([]);
   $effect(() => {

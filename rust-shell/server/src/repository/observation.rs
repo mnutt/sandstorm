@@ -380,6 +380,9 @@ impl Repository {
         let _ = self
             .installation_events
             .send(super::installations::InstallChange::All);
+        if ready {
+            self.configuration_dirty.send_replace(());
+        }
         self.upload_changes.notify_all();
         self.file_changes.notify(None, ready);
     }
@@ -491,6 +494,12 @@ impl Repository {
                                 repo.upload_changes.notify_all();
                             }
                         }
+                    }
+                    if collection.is_none()
+                        || (collection == Some("settings")
+                            && id.is_none_or(|key| super::admin_config::PUBLIC.contains(&key)))
+                    {
+                        repo.configuration_dirty.send_replace(());
                     }
                     if authority_collection(collection) {
                         if collection == Some("sessions") {

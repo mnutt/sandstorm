@@ -30,14 +30,14 @@ test('public settings reach login, home, invitations, the banner and account men
   const page=await browser.newPage();
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
+  let publicSocket;
   await page.routeWebSocket(url => url.pathname === '/rpc', socket => {
-    socket.send(JSON.stringify({fixture:false,account:null}));
-    socket.close();
+    publicSocket = socket;
+    socket.send(JSON.stringify({fixture:false,account:null,configuration:config}));
   });
   await page.route('**/*',route=>{
     const url=new URL(route.request().url());
     if(url.hostname==='welcome.local.test') return route.fulfill({contentType:'text/html',body:'Welcome'});
-    if(url.pathname==='/api/shell-configuration') return route.fulfill({json:config});
     if(url.pathname==='/auth/options') return route.fulfill({json:{ldap:true,saml:true}});
     if(url.pathname==='/image-assets/lab')
       return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg"/>'});
@@ -60,7 +60,7 @@ test('public settings reach login, home, invitations, the banner and account men
   await expect(page.locator('.account-menu')).toBeVisible();
   await expect(page.getByRole('link',{name:'Send feedback'})).toHaveCount(0);
   config={...config,whiteLabelHideAbout:false,whitelabelHideSendFeedback:false,whitelabelHideTroubleshooting:false,adminAlert:''};
-  await page.evaluate(()=>window.dispatchEvent(new Event('sandstorm-configuration-changed')));
+  publicSocket.send(JSON.stringify({configuration:config}));
   await expect(page.getByRole('link',{name:'Send feedback'})).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('link',{name:'Troubleshooting'})).toBeVisible();

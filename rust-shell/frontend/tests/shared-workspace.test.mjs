@@ -10,8 +10,7 @@ import {createServer} from 'vite';
 import {availablePort} from './harness.mjs';
 
 function signedOut(socket) {
-  socket.send(JSON.stringify({fixture:false, account:null}));
-  socket.close();
+  socket.send(JSON.stringify({fixture:false, account:null, configuration:{}}));
 }
 
 function shellConnection(socket) {
@@ -93,7 +92,6 @@ test('shared workspace restores on selection and follows explicit paths without 
   let finishInspection;
   const secondInspection = new Promise(resolve => { finishInspection = resolve; });
   await page.routeWebSocket(url => url.pathname === '/rpc', signedOut);
-  await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
   await page.route(app+'/**', route => {
     loads.push(new URL(route.request().url()).searchParams.get('path'));
     return route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'});
@@ -211,7 +209,6 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   const lifetime = () => new Promise(()=>{});
   await page.addInitScript(() => sessionStorage.setItem('sandstorm.workspace.grains.alice',
     JSON.stringify([{id:'background',path:'/saved'},{id:'foreground',path:'/old'}])));
-  await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
   await page.route(app+'/**', route => {
     const url = new URL(route.request().url());
     loads.push([url.searchParams.get('sessionid'),url.searchParams.get('path')]);
@@ -229,6 +226,7 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
       await observer.replace(params => {
         const value = params._initSnapshot();
         value.revision = 1;
+        value.configurationJson = JSON.stringify({serverTitle:'Private Lab'});
         for (const page of [value._initGrains(),value._initEntries()]) {
           Object.assign(page._initDelta(),{revision:1n,reset:true});
         }
@@ -272,6 +270,7 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   assert.deepEqual(loads,[['foreground1','/chapter?draft=1#section']]);
   assert.deepEqual(opened,['foreground']);
   snapshot.resolve();
+  await expect(page).toHaveTitle(/Private Lab/);
   await expect(page.getByRole('link',{name:'Reopen background'})).toHaveAttribute('href','/grain/background/saved');
   firstReadiness.resolve();
   await expect(page.getByRole('alert')).toContainText('The app could not start.');
@@ -340,7 +339,6 @@ test('account chooser pages matches, corrects rejected selections and reports in
     const list = view._initCandidates(cards.length);
     cards.forEach((card,i)=>Object.assign(list.get(i),card));
   };
-  await page.route(origin+'/api/shell-configuration', route => route.fulfill({json:{}}));
   await page.route(app+'/**', route => route.fulfill({contentType:'text/html',body:'<input aria-label="Document">'}));
   await page.routeWebSocket(url => url.pathname === '/rpc', socket => shellConnection(socket).initMain(Shell,{
     async watch({observer},out) {

@@ -96,6 +96,7 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     const build = await page.locator('meta[name="sandstorm-ui-build"]').getAttribute('content');
     assert.match(build, /^[a-f0-9]{64}$/);
     assert.equal(await page.evaluate(() => performance.getEntriesByName(location.origin + '/auth/session').length), 0);
+    assert.equal(await page.evaluate(() => performance.getEntriesByName(location.origin + '/api/shell-configuration').length), 0);
     const reload = page.getByRole('button', {name:'Reload page',exact:true});
     const restart = async (assets, whileOffline) => {
       await stop(rust);

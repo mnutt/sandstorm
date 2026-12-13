@@ -84,20 +84,14 @@ export async function rpcSession(context, origin, token) {
     return await page.evaluate(() => new Promise((resolve, reject) => {
       const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/rpc');
       const timer = setTimeout(() => reject(new Error('RPC handshake timed out')), 5000);
-      let session;
       socket.onmessage = ({data}) => {
-        if (session) return reject(new Error('Signed-out socket received RPC traffic'));
-        session = JSON.parse(data);
-        if (session.fixture || session.account) {
-          clearTimeout(timer);
-          socket.close();
-          resolve(session);
-        }
+        clearTimeout(timer);
+        socket.close();
+        resolve(JSON.parse(data));
       };
       socket.onclose = () => {
         clearTimeout(timer);
-        if (session?.account === null && session.fixture === false) resolve(session);
-        else reject(new Error('Missing RPC session'));
+        reject(new Error('Missing RPC session'));
       };
     }));
   } finally {

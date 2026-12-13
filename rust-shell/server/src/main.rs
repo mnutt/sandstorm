@@ -161,23 +161,52 @@ async fn upgrade(
         None => None,
     };
     let admitted = fixture || account.is_some();
-    let hello = serde_json::json!({
+    let mut hello = serde_json::json!({
         "fixture": fixture,
         "account": account,
         "hasMainShell": state.origin != state.auth.main_origin,
         "build": state.ui_build,
-    })
-    .to_string();
-    ws.max_message_size(transport::MAX_MESSAGE)
-        .max_frame_size(transport::MAX_MESSAGE)
+    });
+    let public = (!admitted).then(|| {
+        let mut settings = state
+            .auth
+            .repository
+            .as_ref()
+            .map(|repo| repo.public_configuration())
+            .unwrap_or_else(|| tokio::sync::watch::channel(serde_json::json!({})).1);
+        hello["configuration"] = settings.borrow_and_update().clone();
+        settings
+    });
+    // Signed-out clients only need WebSocket control frames.
+    let limit = if admitted {
+        transport::MAX_MESSAGE
+    } else {
+        125
+    };
+    ws.max_message_size(limit)
+        .max_frame_size(limit)
         .on_upgrade(move |mut socket| async move {
             use axum::extract::ws::Message;
-            if socket.send(Message::Text(hello.into())).await.is_err() {
+            if socket.send(Message::Text(hello.to_string().into())).await.is_err() {
                 return;
             }
             // Browsers can't read a rejected upgrade's HTTP status. Report sign-out
             // explicitly, but never hand an unauthenticated socket to RPC.
-            if !admitted {
+            if let Some(mut settings) = public {
+                loop {
+                    tokio::select! {
+                        message = socket.recv() => match message {
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                            _ => break,
+                        },
+                        Ok(()) = settings.changed() => {
+                            let update = serde_json::json!({"configuration": &*settings.borrow_and_update()});
+                            if socket.send(Message::Text(update.to_string().into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
                 let _ = socket.send(Message::Close(None)).await;
                 return;
             }
@@ -511,7 +540,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(setup::routes(&state))
         .merge(admin_monitor::routes(&state))
         .merge(grain_log::routes(&state.auth, log_requests))
-        .route("/api/shell-configuration", get(admin_config::public_configuration))
         .route("/auth/options", get(auth::options))
         .route("/_sandstorm/standalone/authorize", get(standalone::confirm).post(standalone::approve))
         .route("/auth/native", post(auth::native_login))

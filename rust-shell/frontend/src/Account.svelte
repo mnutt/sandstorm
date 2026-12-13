@@ -63,7 +63,6 @@
       dirty = false;
       if ($presentation.needsPolicyAgreement) {
         acceptedPolicy = undefined;
-        window.dispatchEvent(new Event('sandstorm-configuration-changed'));
       }
     }
   }

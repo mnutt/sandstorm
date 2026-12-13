@@ -143,13 +143,27 @@ async fn scoped_list_watches_only_read_their_projection() {
     );
     let grain_reads = count("command.aggregate", "grains").await;
     let catalog_reads = count("command.aggregate", "userActions").await;
+    // Changing the shell title should reuse both cached lists.
+    db.collection::<Document>("settings")
+        .insert_one(doc! {"_id":"serverTitle","value":"Research Lab"})
+        .await
+        .unwrap();
+    let configured = timeout(
+        Duration::from_secs(5),
+        browser.root_snapshot(&repo, &token, Some(&initial.version)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&configured.configuration).unwrap();
+    assert_eq!(settings["serverTitle"], "Research Lab");
     notes
         .insert_one(doc! {"_id":"badge","userId":"owner","isUnread":true})
         .await
         .unwrap();
     let (badge, page) = timeout(Duration::from_secs(5), async {
         tokio::join!(
-            browser.root_snapshot(&repo, &token, Some(&initial.version)),
+            browser.root_snapshot(&repo, &token, Some(&configured.version)),
             notices.notifications(&repo, &token, 0, false),
         )
     })

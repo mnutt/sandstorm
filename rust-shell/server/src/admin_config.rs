@@ -1,28 +1,8 @@
 use crate::{session::Session, shell_capnp::admin_configuration as api, workflow::failure};
-use axum::{
-    extract::State,
-    http::{header, HeaderMap},
-    response::{IntoResponse, Response},
-    Json,
-};
 use mongodb::bson::doc;
 use std::rc::Rc;
 
 pub(crate) struct Service(pub Session);
-
-pub(crate) async fn public_configuration(
-    State(state): State<crate::AppState>,
-    headers: HeaderMap,
-) -> Response {
-    let Some(repo) = &state.auth.repository else {
-        return Json(serde_json::json!({})).into_response();
-    };
-    let token = crate::auth::cookie(&headers, crate::auth::SESSION);
-    match repo.public_shell_configuration(token.as_deref()).await {
-        Ok(value) => ([(header::CACHE_CONTROL, "private, no-store")], Json(value)).into_response(),
-        Err(e) => crate::auth::error(e.into()),
-    }
-}
 
 impl Service {
     fn repo(&self) -> capnp::Result<&crate::repository::Repository> {

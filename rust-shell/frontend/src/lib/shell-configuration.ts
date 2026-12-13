@@ -1,7 +1,7 @@
-import { readable } from 'svelte/store';
+import { writable } from 'svelte/store';
 
 const defaults = {
-  status:'loading' as 'loading' | 'ready' | 'unavailable', needsPolicyAgreement:false,
+  status:'loading' as 'loading' | 'ready', needsPolicyAgreement:false,
   serverTitle:'', logoUrl:'', splashUrl:'', termsUrl:'', privacyUrl:'', billingPromptUrl:'',
   signupDialog:"You've been invited to join this Sandstorm server!",
   adminAlert:'', adminAlertUrl:'', adminAlertTime:'', accountExpires:'',
@@ -11,39 +11,11 @@ const defaults = {
 
 export type ShellPresentation = typeof defaults;
 
-export const presentation = readable(defaults, (set,update) => {
-  let request:AbortController | undefined;
-  async function refresh() {
-    request?.abort();
-    const controller=request=new AbortController();
-    try {
-      const response=await fetch('/api/shell-configuration', {signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]),cache:'no-store'});
-      if (!response.ok) throw new Error('Presentation unavailable');
-      const value=await response.json();
-      if (!controller.signal.aborted) set({...defaults,...value,status:'ready'});
-    } catch {
-      // Keep a known policy during a failed refresh. Bridge-only shells can edit
-      // profiles even when their first presentation request fails.
-      if (!controller.signal.aborted) update(value => value.status==='loading' ? {...value,status:'unavailable'} : value);
-    }
-  }
-  function viewerChanged() {
-    set(defaults);
-    void refresh();
-  }
-  viewerChanged();
-  window.addEventListener('sandstorm-presentation-viewer-changed',viewerChanged);
-  const timer=window.setInterval(refresh,30000);
-  window.addEventListener('focus',refresh);
-  window.addEventListener('sandstorm-configuration-changed',refresh);
-  return () => {
-    request?.abort();
-    clearInterval(timer);
-    window.removeEventListener('sandstorm-presentation-viewer-changed',viewerChanged);
-    window.removeEventListener('focus',refresh);
-    window.removeEventListener('sandstorm-configuration-changed',refresh);
-  };
-});
+export const presentation = writable<ShellPresentation>(defaults);
+
+export function setPresentation(settings: Partial<ShellPresentation> | null) {
+  presentation.set(settings ? {...defaults, ...settings, status:'ready'} : defaults);
+}
 
 function countdown(date:Date, now:number) {
   const delta=date.getTime()-now;

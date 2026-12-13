@@ -1,3 +1,4 @@
+import { setPresentation } from './shell-configuration';
 import { restoreBackup, type RestorePhase } from './backup-restore';
 import { changeGrain, prepareBackup, type GrainOperation } from './grain-management';
 import { ListCache } from './list-delta';
@@ -51,6 +52,7 @@ export class ShellService {
       session: session => {
         const key = session.account?.key ?? null;
         if (key !== this.accountKey) {
+          if (key) setPresentation(null);
           this.accountKey = key;
           this.profile.reset(true);
           this.accountSettings.reset();
