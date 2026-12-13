@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const cacheDir = fileURLToPath(new URL('../target/vite', import.meta.url));
+const assetsDir = '_sandstorm/viewer/assets';
 
 export default defineConfig(({ mode }) => ({
   // npm ci replaces node_modules. Keep the live dev server's optimized modules
@@ -49,11 +50,15 @@ export default defineConfig(({ mode }) => ({
   // Build the viewer in a separate module graph so it can drop the main Shell RPC bindings.
   // Only the first pass cleans dist and copies public files.
   build: {
-    assetsDir: '_sandstorm/viewer/assets',
+    assetsDir,
     emptyOutDir: mode !== 'standalone',
     copyPublicDir: mode !== 'standalone',
     rollupOptions: {
       input: mode === 'standalone' ? 'standalone.html' : { shell: 'index.html', setup: 'setup.html' },
+      output: {
+        // Rollup names the shared Svelte runtime after the shared stylesheet.
+        chunkFileNames: chunk => `${assetsDir}/${chunk.name === 'styles' ? 'runtime' : '[name]'}-[hash].js`,
+      },
     },
   },
   server: {
