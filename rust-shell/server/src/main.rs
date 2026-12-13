@@ -222,7 +222,7 @@ fn viewer_assets(assets: &std::path::Path) -> Router {
             |uri: Uri, mut response: Response| async move {
                 // Vite names bundles <name>-<eight-character hash>.<extension>.
                 let fingerprinted = uri.path().rsplit_once('.').is_some_and(|(stem, ext)| {
-                    matches!(ext, "js" | "css")
+                    matches!(ext, "js" | "css" | "svg")
                         && stem.as_bytes().last_chunk::<9>().is_some_and(|suffix| {
                             suffix[0] == b'-'
                                 && suffix[1..]

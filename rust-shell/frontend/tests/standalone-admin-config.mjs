@@ -102,7 +102,7 @@ export async function verifyConfiguration(page, origin) {
   const logo = page.getByRole('img', {name:'Current sign-in logo'});
   const visibleLogo = viewer.locator('img.login-logo');
   const banner = viewer.getByRole('region', {name:'Maintenance message'});
-  const defaultLogo = '/sandstorm-logo.svg';
+  const defaultLogo = await page.locator('.brand-logo').getAttribute('src');
   try {
     await roundTrip(page, origin, 'maintenance', 'adminAlert', () => message, async () => {
       await roundTrip(page, origin, 'personalization', 'serverTitle', () => title, async () => {

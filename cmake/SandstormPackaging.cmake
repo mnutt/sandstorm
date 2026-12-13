@@ -198,6 +198,7 @@ function(sandstorm_add_packaging_targets)
       COMMENT "Installing Rust shell frontend dependencies" VERBATIM)
     file(GLOB_RECURSE _rust_ui_sources CONFIGURE_DEPENDS
       "${_rust_shell_dir}/frontend/src/*.ts" "${_rust_shell_dir}/frontend/src/*.svelte"
+      "${_rust_shell_dir}/frontend/src/*.svg"
       "${_rust_shell_dir}/frontend/src/*.css" "${_rust_shell_dir}/frontend/public/*")
     list(FILTER _rust_ui_sources EXCLUDE REGEX "/generated/")
     file(GLOB _rust_shell_schemas CONFIGURE_DEPENDS "${_rust_shell_dir}/schema/*.capnp")

@@ -28,7 +28,7 @@ export default defineConfig(({ mode }) => ({
       handler(_, bundle) {
         // Both builds emit fingerprinted assets. Keep originals for identity requests.
         for (const [name, output] of Object.entries(bundle)) {
-          if (!/\.(js|css)$/.test(name)) continue;
+          if (!/\.(js|css|svg)$/.test(name)) continue;
           const data = output.type === 'chunk' ? output.code : output.source;
           const br = brotliCompressSync(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } });
           this.emitFile({ type: 'asset', fileName: name + '.br', source: br });

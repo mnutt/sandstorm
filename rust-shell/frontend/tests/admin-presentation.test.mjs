@@ -26,11 +26,11 @@ test('public settings reach login, home, invitations, the banner and account men
     if(url.pathname==='/api/shell-configuration') return route.fulfill({json:config});
     if(url.pathname==='/auth/session') return route.fulfill({status:401,json:{}});
     if(url.pathname==='/auth/options') return route.fulfill({json:{ldap:true,saml:true}});
-    if(url.pathname==='/image-assets/lab' || url.pathname==='/sandstorm-logo.svg')
+    if(url.pathname==='/image-assets/lab')
       return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg"/>'});
     const file=files.get(url.pathname) ?? (route.request().isNavigationRequest() && files.get('/index.html'));
     if (!file) return route.fulfill({status:404,body:''});
-    const contentType=file.fileName.endsWith('.html') ? 'text/html' : file.fileName.endsWith('.css') ? 'text/css' : 'text/javascript';
+    const contentType=file.fileName.endsWith('.svg') ? 'image/svg+xml' : file.fileName.endsWith('.html') ? 'text/html' : file.fileName.endsWith('.css') ? 'text/css' : 'text/javascript';
     return route.fulfill({contentType,body:file.type==='chunk'?file.code:file.source});
   });
   await page.goto('https://local.test/login');

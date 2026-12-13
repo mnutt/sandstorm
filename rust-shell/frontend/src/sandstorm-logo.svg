@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 133.4 142.3">
+  <linearGradient id="shade" gradientUnits="userSpaceOnUse" x1="137.5244" y1="-1.2847" x2="-2.7887" y2="139.0284">
+    <stop offset="0" stop-color="#fff"/>
+    <stop offset=".03298366" stop-color="#f1f1f1"/>
+    <stop offset=".1675" stop-color="#bfbfbf"/>
+    <stop offset=".3046" stop-color="#939393"/>
+    <stop offset=".442" stop-color="#6f6f6f"/>
+    <stop offset=".5799" stop-color="#535353"/>
+    <stop offset=".7183" stop-color="#404040"/>
+    <stop offset=".8578" stop-color="#343434"/>
+    <stop offset="1" stop-color="#303030"/>
+  </linearGradient>
+  <clipPath id="bounds"><path d="M6.5 6.5h124.6v128.4H6.5Z"/></clipPath>
+  <g fill="url(#shade)" clip-path="url(#bounds)">
+    <path d="M131.1 25.6h-5.3v2.1h-.5v5.2h5.2v-2h.6v-5.3"/>
+    <path d="M40.5 49.4h-10v19.5H50v-10h-4.7v-4.8h-4.8v-4.7"/>
+    <path d="M72.6 20.1h-5.2v5.3h5.2v-5.3"/>
+    <path d="M46.7 46.8h-5.2V52h5.2v5.3h5.2V52h-5.2v-5.2"/>
+    <path d="M61.1 43h-5.2v19.5h19.5v-5.2h-4.7v-4.8h-4.8v-4.7h-4.8V43"/>
+    <path d="M68.2 38.6H63v5.2h5.2v-5.2"/>
+    <path d="M94.9 10.2h-5.2v5.2h5.2v-5.2"/>
+    <path d="M73.8 44.3h-5.2v5.3h5.2v-5.3"/>
+    <path d="M114.1 6.5h-5.3v5.2h2.9v3.8h5.2v-5.3h-2.8V6.5"/>
+    <path d="M104.8 21.1h-5.2v5.2h5.2v-5.2"/>
+    <path d="M79.3 49.8H74v5.3h5.3v-5.3"/>
+    <path d="M60.8 69.7h-10v19.5h19.5v-10h-4.7v-4.8h-4.8v-4.7"/>
+    <path d="M67.3 67.5h-5.2v5.2h5.2v5.2h5.3v-5.2h-5.3v-5.2"/>
+    <path d="M108.4 34.3h-5.2v5.3h5.2v-5.3"/>
+    <path d="M87.8 37.9h-5.2v19.6h5.2l4.3-.1v.1l5.2-.1h4.8v-5.2h-4.8v-4.7h-1.1v-3.4h-3.7v-1.4h-4.7v-4.8"/>
+    <path d="M90.4 60.7h-5.3V66h5.3v-5.3"/>
+    <path d="M120.8 34.4h-5.3v5.2h5.3v-5.2"/>
+    <path d="M95.7 66.2h-5.3v5.2h5.3v-5.2"/>
+    <path d="M123.4 45.8h-5.2V51h5.2v-5.2"/>
+    <path d="M101.5 71.8h-5.2v5.3l5.2-.1v-5.2"/>
+    <path d="M82.7 64.6h-5.2v19.5H97v-5.2h-4.8v-4.8h-4.7v-4.8h-4.8v-4.7"/>
+    <path d="M88 88.1h-5.2v5.2H88v-5.2"/>
+    <path d="M120.4 67.7h-5.2v5.2h5.2v-5.2"/>
+    <path d="M93.2 93.3H88v5.3h5.2v-5.3"/>
+    <path d="M81.1 90h-10v19.5h19.5v-10h-4.7v-4.8h-4.8V90"/>
+    <path d="M27.4 56.9H6.5v78h79.8V114H65.5V95h-19V75.9H27.4v-19"/>
+  </g>
+</svg>

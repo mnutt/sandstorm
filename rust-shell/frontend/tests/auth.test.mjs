@@ -337,7 +337,7 @@ async function runWorkflow(name) {
       if (paginated) return {entries:(pages.notifications || 0)*100 >= paginatedTotal ? [] : [{key:'paged-'+(pages.notifications || 0),title:pages.notifications ? laterTitle : 'First page',body:'',href:'',unread:false,ongoing:false,timestamp:''}],total:paginatedTotal,notificationPage:pages.notifications || 0,grainPage:pages.grains || 0,hasUnread:true};
       const entries = [...rows.values()].filter(row => row.user === id && (!pages.unreadOnly || row.unread)).map(({ user, ...entry }) => entry);
       const snapshot = { hasUnread:entries.some(entry=>entry.unread), accountPictureUrl:profiles[id].pictureUrl || '', profileVersion:profileVersion(id), entries, total: entries.length, grains: [{ key: `${id}-grain`, title: grainTitles[id] || `${users[id].name} grain`, ownerTitle: grainTitles[id] || (id === 'alice' ? 'Alice grain' : 'Owner title'),
-        href: `${mainOrigin}/grain/${id}-grain`, appTitle: 'Text Editor', appId: 'test-app', owned: id === 'alice', size: grainSize, lastUsed: new Date(0).toISOString() },
+        href: `${mainOrigin}/grain/${id}-grain`, appTitle: 'Text Editor', appId: 'test-app', iconSrc: '/devmode.png', owned: id === 'alice', size: grainSize, lastUsed: new Date(0).toISOString() },
         ...(id === 'alice' ? [{ key: 'alice-extra', title: 'Zebra shared', href: `${mainOrigin}/grain/alice-extra`,
           owned: false, size: 123, appTitle: 'Spreadsheet', lastUsed: new Date(1000).toISOString() }] : [])], grainsLimited: false };
       snapshot.grains=snapshot.grains.filter(grain=>(grainStates.get(grain.key)||'active')===(query?.trash?'trashed':'active'));
@@ -688,8 +688,8 @@ async function runWorkflow(name) {
     });
     const index = await get('/grains');
     assert.equal(index.headers()['cache-control'], 'no-store');
-    const files = [...(await index.text()).matchAll(/(?:href|src)="(\/_sandstorm\/viewer\/assets\/[^"]+\.(?:js|css))"/g)];
-    assert.ok(files.length > 0);
+    const files = [...(await index.text()).matchAll(/(?:href|src)="(\/_sandstorm\/viewer\/assets\/[^"]+\.(?:js|css|svg))"/g)];
+    assert.ok(files.some(([, path]) => path.endsWith('.svg')));
     for (const [, path] of files) {
       const original = await get(path);
       assert.equal(original.status(), 200);
@@ -706,7 +706,7 @@ async function runWorkflow(name) {
     }
     const missing = await get('/_sandstorm/viewer/assets/missing-12345678.js');
     assert.equal(missing.status(), 404);
-    for (const response of [missing, await get('/auth/session'), await get('/sandstorm-logo.svg')]) {
+    for (const response of [missing, await get('/auth/session'), await get('/offer-template.js')]) {
       assert.equal(response.headers()['cache-control'], 'no-store');
     }
   }
@@ -1165,6 +1165,10 @@ async function runWorkflow(name) {
     const restoreBackup = management.getByRole('button',{name:'Restore backup',exact:true});
     const trashLink = management.getByRole('link',{name:'Trash',exact:true});
     await expect(restoreBackup).toBeVisible();
+    const logoUrl = await management.locator('.brand-logo').getAttribute('src');
+    await expect(management.locator('link[rel="icon"]')).toHaveAttribute('href', logoUrl);
+    await expect.poll(() => management.locator('.brand-logo').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+    await expect(management.locator('.grain-item .grain-name img').first()).toHaveAttribute('loading', 'lazy');
     const loaded = await content.boundingBox();
     assert.equal(loaded.x, loading.x, 'loading content reserves the sidebar width');
     assert.equal(loaded.y, loading.y, 'the top bar stays the same height');

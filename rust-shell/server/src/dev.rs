@@ -62,7 +62,6 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
             | "/login"
             | "/oauth-complete"
             | "/install"
-            | "/sandstorm-logo.svg"
             | "/favicon.ico"
     ) || [
         "/apps/",

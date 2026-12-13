@@ -1,4 +1,5 @@
 <script lang="ts">
+  import sandstormLogo from '../sandstorm-logo.svg?no-inline';
   import type { AdminConfiguration_State, AdminConfiguration$Client } from '../generated/shell';
   import { adminPages, isAdminSection } from '../lib/admin-pages';
   import type { ShellConnection } from '../lib/connection';
@@ -155,7 +156,7 @@
           <label class="check"><input name="whiteLabelHideAbout" type="checkbox" bind:checked={draft.personalization.whiteLabelHideAbout} /> Hide About Sandstorm links</label>
           <label class="check"><input name="whitelabelUseServerTitleForHomeText" type="checkbox" bind:checked={draft.personalization.whitelabelUseServerTitleForHomeText} /> Use server title for the home link</label>
           <h3>Sign-in logo</h3>
-          <img class="logo" src={draft.logoUrl || '/sandstorm-logo.svg'} alt="Current sign-in logo" />
+          <img class="logo" src={draft.logoUrl || sandstormLogo} alt="Current sign-in logo" />
           <label>Upload a PNG or JPEG (up to 64 KiB)
             <input type="file" accept="image/png,image/jpeg" onchange={e=>{const file=e.currentTarget.files?.[0]; e.currentTarget.value=''; if (file) void changeLogo(file);}} />
           </label>

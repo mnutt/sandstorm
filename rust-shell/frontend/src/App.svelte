@@ -1,4 +1,5 @@
 <script lang="ts">
+  import sandstormLogo from './sandstorm-logo.svg?no-inline';
   import { presentation } from './lib/shell-configuration';
   import { readTabs, saveTabs } from './lib/workspace-storage';
   import MaintenanceBanner from './components/configuration/MaintenanceBanner.svelte';
@@ -191,7 +192,7 @@
 <header inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
   <div class="brand-group" class:compact={sidebarCollapsed && !loginPage}>
     <a class="brand" href="/grains" aria-label={homeLabel} onclick={event => navigation.link(event, '/grains')}>
-      <img class="brand-logo" src="/sandstorm-logo.svg" width="28" height="30" alt="" />
+      <img class="brand-logo" src={sandstormLogo} width="28" height="30" alt="" />
       <span class="wordmark-clip"><span class="wordmark">{homeLabel}</span></span>
     </a>
   </div>

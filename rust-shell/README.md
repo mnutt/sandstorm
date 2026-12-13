@@ -1178,8 +1178,8 @@ Clients and servers register their interfaces on construction. Both the main
 shell and standalone viewer use the same generated files. `npm run build` builds
 the viewer in a separate Vite pass so it only bundles the RPC bindings it uses.
 Both passes write to `frontend/dist` and emit Brotli and gzip copies of the
-JavaScript and CSS alongside the original files. The production server chooses
-an encoding using `Accept-Encoding`. Fingerprinted JS and CSS under
+JavaScript, CSS, and SVG assets alongside the original files. The production server chooses
+an encoding using `Accept-Encoding`. Fingerprinted JS, CSS, and SVG files under
 `/_sandstorm/viewer/assets/` are immutable for one year. Keep the content hash
 in these filenames so updated pages always reference the new assets.
 

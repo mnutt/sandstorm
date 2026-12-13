@@ -1,4 +1,5 @@
 <script lang="ts">
+  import sandstormLogo from './sandstorm-logo.svg?no-inline';
   import { presentation } from './lib/shell-configuration';
   import { authorizePopup, providerRequest, signInProviders, type SignInProviderName } from './lib/oauth';
   import { refreshLoginFlow, nativeLogin, type LoginOptions } from './lib/native-auth';
@@ -92,7 +93,7 @@
   <div class="dialog">
 <Panel aria-labelledby="sign-in-title">
   <div inert={pending} class:pending>
-  <img class="login-logo" src={$presentation.logoUrl || '/sandstorm-logo.svg'} alt={$presentation.logoUrl ? $presentation.serverTitle || 'Server logo' : ''} />
+  <img class="login-logo" src={$presentation.logoUrl || sandstormLogo} alt={$presentation.logoUrl ? $presentation.serverTitle || 'Server logo' : ''} />
   <h2 id="sign-in-title">Sign in to {$presentation.serverTitle || 'Sandstorm'}</h2>
   {#if !options && !error}<LoadingStatus label="Loading sign-in methods…" />{/if}
   <div class="methods">
