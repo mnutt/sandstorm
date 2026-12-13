@@ -3,7 +3,7 @@
   import { readTabs, saveTabs } from './lib/workspace-storage';
   import MaintenanceBanner from './components/configuration/MaintenanceBanner.svelte';
   import { Tooltip } from 'bits-ui';
-  import ToolbarTip from './components/ui/ToolbarTip.svelte';
+  import ToolbarPopover from './components/ui/ToolbarPopover.svelte';
   import LazyPage from './components/LazyPage.svelte';
   import {adminPages} from './lib/admin-pages';
   import SignIn from './SignIn.svelte';
@@ -196,18 +196,23 @@
       <span class="wordmark-clip"><span class="wordmark">{homeLabel}</span></span>
     </a>
   </div>
-  <div class="grain-toolbar" bind:this={toolbarTarget}>{#if route.page === 'apps' || (route.page === 'grains' && !hideNavigation) || route.page === 'trash' || route.page === 'install' || route.page === 'admin'}<h1 class="page-title">{pageTitle}</h1>{/if}</div>
+  <div class="grain-toolbar" bind:this={toolbarTarget}>
+    {#if route.page === 'apps' || ((route.page === 'grains' || route.page === 'notifications') && !hideNavigation) || route.page === 'trash' || route.page === 'install' || route.page === 'admin'}
+      <h1 class="page-title">{pageTitle}</h1>
+    {/if}
+  </div>
   <MaintenanceBanner appName={bannerApp} />
   <div class="topbar-actions">
     {#if !hideNavigation}
-    <ToolbarTip label="Notifications" onclick={event => navigation.link(event, '/notifications')}>
-      {#snippet child({ props })}
-        <a {...props} class="notifications" href="/notifications" aria-current={view === 'notifications' ? 'page' : undefined}>
-          <ShellIcon name="bell" toolbar />
-          {#if (model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread)}<span class="unread" aria-label="Unread notifications"></span>{/if}
-        </a>
-      {/snippet}
-    </ToolbarTip>
+    <!-- The portal lives outside the inert header. Close it when its connection goes away. -->
+    {#key held ?? model.accountKey}
+      <ToolbarPopover label="Notifications" icon="bell" compact
+        unread={model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread}>
+        {#snippet children(onclose)}
+          <Notifications {model} {service} {navigate} {onclose} />
+        {/snippet}
+      </ToolbarPopover>
+    {/key}
     {/if}
     <AccountMenu {model} navigate={(event, path) => navigation.link(event, path)} {signOut} />
   </div>
@@ -450,34 +455,6 @@
     min-width: 0;
   }
 
-  .notifications {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2.125rem;
-    min-height: 2.125rem;
-    padding: var(--ss-space-1);
-    border: 1px solid transparent;
-    border-radius: var(--ss-radius-control);
-    color: inherit;
-    text-decoration: none;
-  }
-
-  .notifications:hover, .notifications[aria-current=page] {
-    background: var(--ss-chrome-hover);
-  }
-
-  .unread {
-    position: absolute;
-    top: .2rem;
-    right: .2rem;
-    width: .5rem;
-    height: .5rem;
-    border-radius: 50%;
-    background: white;
-  }
-
   .shell-layout {
     display: grid;
     grid-template-columns: 12rem minmax(0, 1fr);
@@ -680,6 +657,14 @@
     }
     @media (max-width: 600px) {
       aside { transition: width var(--sidebar-transition); }
+    }
+  }
+  @media (max-width: 420px) {
+    header:has(.brand-group:not(.compact)):has(.page-title) { flex-wrap: wrap; }
+    .brand-group:not(.compact) + .grain-toolbar:has(.page-title) {
+      order: 3;
+      flex-basis: 100%;
+      padding: 0 0 var(--ss-space-2);
     }
   }
   @media (max-width: 600px) {

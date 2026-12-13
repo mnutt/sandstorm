@@ -351,7 +351,7 @@ test('template credentials are isolated between grains and cleared at shell/sess
 });
 
 test('notification navigation only accepts supported canonical local destinations', () => {
-  assert.deepEqual(notificationDestination('/grain/grain-1/folder?x=1#comment'),{path:'/grain/grain-1/folder?x=1#comment',label:'Open grain'});
+  assert.deepEqual(notificationDestination('/grain/grain-1/folder?x=1#comment'),{path:'/grain/grain-1/folder?x=1#comment',label:'Open grain',grainPath:'/grain/grain-1'});
   assert.deepEqual(notificationDestination('/install'),{path:'/install',label:'Review updates'});
   assert.deepEqual(notificationDestination('/admin'), {path:'/admin', label:'Open administration'});
   assert.deepEqual(notificationDestination('/admin/certificates'), {path:'/admin/certificates', label:'TLS certificates'});
@@ -471,23 +471,55 @@ test('notification writes release scoped handles and separate policy failures fr
   const response = {result:{_isValue:false,_isFailure:true,failure:{code:FailureCode.PERMISSION_DENIED,message:'This notification belongs to another account.'}}};
   const notice = {client:{close:()=>{++releases;}},dismiss:()=>({promise:async()=>{++calls;return pending ? new Promise(()=>{}) : response;}})};
   service.connection = {
+    signal:new AbortController().signal,
     shell:{notification:fill=>{const params={};fill(params);assert.equal(params.key,'notice');return {getNotice:()=>notice};}},
     run:promise=>promise,
   };
   service.update({status:'ready',fixture:false});
-  await service.dismiss('notice');
+  await service.updateNotifications('dismiss', ['notice', 'untouched']);
   assert.equal(state.notificationError,'This notification belongs to another account.');
   assert.equal(releases,1);
   assert.equal(state.pending,false);
   pending = true;
   service.connection.run=()=>Promise.reject(new Error('CAPNP internal details'));
-  await service.dismiss('notice');
+  await service.updateNotifications('dismiss', ['notice', 'untouched']);
   assert.match(state.notificationError,/outcome may be unknown/);
   assert.doesNotMatch(state.notificationError,/CAPNP/);
   assert.equal(releases,2,'timed-out operations release the handle without waiting for RPC completion');
   assert.equal(calls,2,'neither failure is replayed');
 });
 
+
+test('bulk reads continue past a missing notice and stop on connection replacement', async t => {
+  browserGlobals(t);
+  const lifetime = new AbortController();
+  const calls = [];
+  let state;
+  const service = new ShellService(value => { state = value; });
+  service.connection = {
+    signal: lifetime.signal,
+    run: promise => promise,
+    shell: {notification(fill) {
+      const params = {};
+      fill(params);
+      return {getNotice: () => ({
+        client: {close() {}},
+        markRead: () => ({promise: async () => {
+          calls.push(params.key);
+          if (params.key === 'missing') return {result: {_isFailure:true, failure:{code:FailureCode.NOT_FOUND, message:'Gone.'}}};
+          if (params.key === 'disconnect') lifetime.abort();
+          return valueResult({});
+        }}),
+      })};
+    }},
+  };
+  service.update({status:'ready', fixture:false});
+  await service.updateNotifications('markRead', ['first', 'missing', 'last']);
+  assert.equal(state.notificationError, 'Marked 2 of 3 notifications as read. Gone.');
+  await service.updateNotifications('markRead', ['disconnect', 'untouched']);
+  assert.deepEqual(calls, ['first', 'missing', 'last', 'disconnect']);
+  assert.equal(state.pending, false);
+});
 
 test('creation distinguishes policy rejection from unknown outcomes without replay', async () => {
   let calls = 0, reject = true;

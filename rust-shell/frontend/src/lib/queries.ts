@@ -45,9 +45,14 @@ export function watchGrains(
   }, error => failed(new Error(applicationErrorMessage(error, 'Could not update the grain list.'))));
 }
 
+export interface NotificationQuery {
+  page: number;
+  unreadOnly: boolean;
+}
+
 export function watchNotifications(
   connection: ShellConnection,
-  page: number,
+  { page, unreadOnly }: NotificationQuery,
   changed: (entries: Notification[], total: number) => void,
   failed: (error: unknown) => void,
 ) {
@@ -63,6 +68,7 @@ export function watchNotifications(
     }}).client();
     return {releaseObserver: () => observer.client.close(), request: () => connection.shell.watchNotifications(params => {
       params.page = page;
+      params.unreadOnly = unreadOnly;
       params.observer = observer;
     }).promise()};
   }, error => failed(new Error(applicationErrorMessage(error, 'Could not update notifications.'))));

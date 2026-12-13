@@ -11,7 +11,7 @@ import { createServer as httpServer } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { once, EventEmitter } from 'node:events';
 import { chromium, expect } from '@playwright/test';
-import { shellBinary, start, stop, serveProbe, availablePort } from './harness.mjs';
+import { shellBinary, start, stop, serveProbe, availablePort, viewAllNotifications } from './harness.mjs';
 import { httpsProxy } from './https-harness.mjs';
 import { memorySessionStore } from '../../../shell/imports/server/rust-shell-session-store.mjs';
 import { createRustShellBridge, bridgeHandler } from '../../../shell/imports/server/rust-shell-bridge-core.mjs';
@@ -335,7 +335,7 @@ async function runWorkflow(name) {
     snapshot: async (id, pages = {}, query) => {
       if (query?.search === 'denied-test' || pages.notifications===99) throw Object.assign(new Error('List access denied.'),{status:403});
       if (paginated) return {entries:(pages.notifications || 0)*100 >= paginatedTotal ? [] : [{key:'paged-'+(pages.notifications || 0),title:pages.notifications ? laterTitle : 'First page',body:'',href:'',unread:false,ongoing:false,timestamp:''}],total:paginatedTotal,notificationPage:pages.notifications || 0,grainPage:pages.grains || 0,hasUnread:true};
-      const entries = [...rows.values()].filter((row) => row.user === id).map(({ user, ...entry }) => entry);
+      const entries = [...rows.values()].filter(row => row.user === id && (!pages.unreadOnly || row.unread)).map(({ user, ...entry }) => entry);
       const snapshot = { hasUnread:entries.some(entry=>entry.unread), accountPictureUrl:profiles[id].pictureUrl || '', profileVersion:profileVersion(id), entries, total: entries.length, grains: [{ key: `${id}-grain`, title: grainTitles[id] || `${users[id].name} grain`, ownerTitle: grainTitles[id] || (id === 'alice' ? 'Alice grain' : 'Owner title'),
         href: `${mainOrigin}/grain/${id}-grain`, appTitle: 'Text Editor', appId: 'test-app', owned: id === 'alice', size: grainSize, lastUsed: new Date(0).toISOString() },
         ...(id === 'alice' ? [{ key: 'alice-extra', title: 'Zebra shared', href: `${mainOrigin}/grain/alice-extra`,
@@ -356,6 +356,7 @@ async function runWorkflow(name) {
       return snapshot;
     },
     dismiss: async (id, key) => {
+      if (key === 'concurrent-dismissal') rows.delete(key);
       if (!rows.has(key)) throw Object.assign(new Error('Notification not found.'), {status:404});
       if (rows.get(key)?.user !== id) throw Object.assign(new Error('Not your notification'), { status: 403 });
       rows.delete(key); changed();
@@ -458,7 +459,7 @@ async function runWorkflow(name) {
       await expect(page).toHaveURL(proxy.origin + '/grains');
       await page.getByRole('link', {name:'Alice grain', exact:true}).waitFor();
       if (name === viteSmoke || name === notices || name === installWatch) {
-        await page.getByRole('link', {name:'Notifications', exact:true}).click();
+        await viewAllNotifications(page);
         await page.getByRole('heading', {name:/Alice notification/}).waitFor();
       }
     }
@@ -489,6 +490,99 @@ async function runWorkflow(name) {
   }
 
   async function verifyNotifications() {
+    const bell = page.getByRole('button', {name:'Notifications', exact:true});
+    const dot = bell.getByLabel('Unread notifications');
+    const preview = page.getByRole('dialog', {name:'Notifications', exact:true});
+    await expect(dot).toBeVisible();
+    await bell.click();
+    await expect(preview.getByText('Alice notification', {exact:true})).toBeVisible();
+    await expect.poll(() => [...observers.values()].some(o => o.pages.unreadOnly)).toBe(true);
+    assert.equal(rows.get('alice-real-id').unread, true);
+    bridgeOffline = true;
+    changed();
+    await expect(preview).toBeHidden();
+    bridgeOffline = false;
+    await expect(page.locator('header')).toHaveJSProperty('inert', false);
+    await bell.click();
+    await expect(preview.getByText('Alice notification', {exact:true})).toBeVisible();
+    rows.get('alice-real-id').unread = false;
+    changed();
+    await expect(preview.getByText('No unread notifications.')).toBeVisible();
+    await expect(dot).toHaveCount(0);
+    add('focus-detail', 'alice', 'Account change');
+    rows.get('focus-detail').nativeAction = 'identity';
+    add('focus-dismiss', 'alice', 'Temporary notice');
+    rows.get('focus-dismiss').nativePath = '/grain/alice-grain';
+    changed();
+    await preview.getByRole('button', {name:'Account change',exact:true}).press('Enter');
+    await page.getByRole('dialog',{name:'Account change'}).getByRole('button',{name:'Close',exact:true}).click();
+    await expect(preview.getByRole('link',{name:'Shared notification'})).toBeFocused();
+    await preview.getByRole('button',{name:/Dismiss Shared notification/}).press('Enter');
+    await expect(preview.getByRole('link',{name:'View all notifications'})).toBeFocused();
+    await expect(preview.getByText('No unread notifications.')).toBeVisible();
+    rows.delete('focus-detail');
+    add('new-notice', 'alice', 'New notice');
+    await expect(dot).toBeVisible();
+    await expect(preview.locator('.notification-item')).toHaveCount(1);
+    await expect(preview.getByText('New notice', {exact:true})).toBeVisible();
+    await preview.getByRole('link', {name:'View all notifications'}).click();
+    await expect(preview).toBeHidden();
+    await expect(page.getByRole('heading', {name:'Alice notification'})).toBeVisible();
+    const mark = page.getByRole('button',{name:'Mark as read',exact:true});
+    const dismiss = page.getByRole('button',{name:'Dismiss',exact:true});
+    const all = page.getByRole('checkbox',{name:'Select all shown notifications'});
+    const noticeTitle = page.getByRole('heading', {name:/New notice/});
+    await expect(noticeTitle).toHaveCSS('font-weight', '700');
+    await expect(page.getByText('0 / 2 selected')).toBeVisible();
+    await expect(dismiss).toBeDisabled();
+    await expect(mark).toHaveCount(0);
+    await page.getByRole('checkbox',{name:'Select Alice notification'}).check();
+    await expect(mark).toHaveCount(0);
+    await expect(all).toHaveJSProperty('indeterminate',true);
+    add('second-notice', 'alice', 'Another unread notice');
+    await expect(page.getByText('1 / 3 selected')).toBeVisible();
+    await all.check();
+    await expect(page.getByText('3 / 3 selected')).toBeVisible();
+    add('arrival', 'alice', 'Later arrival');
+    await expect(page.getByText('3 / 4 selected')).toBeVisible();
+    await mark.click();
+    await expect(mark).toHaveCount(0);
+    await expect(noticeTitle).toHaveCSS('font-weight', '400');
+    assert.equal(rows.get('new-notice').unread,false);
+    assert.equal(rows.get('second-notice').unread,false);
+    assert.equal(rows.get('arrival').unread,true);
+    await dismiss.click();
+    await expect(page.getByText('0 / 1 selected')).toBeVisible();
+    assert.ok(!rows.has('alice-real-id') && !rows.has('new-notice') && rows.has('arrival'));
+    await expect(dismiss).toBeDisabled();
+    add('activity', 'alice', 'Alice grain');
+    Object.assign(rows.get('activity'), {ongoing:true, nativePath:'/grain/alice-grain', body:'Background job'});
+    changed();
+    await page.getByRole('checkbox', {name:'Select Later arrival'}).check();
+    const cancel = page.getByRole('button', {name:'Cancel activity for Background job — Alice grain',exact:true});
+    await expect(page.getByRole('checkbox',{name:'Select Background job — Alice grain'})).toBeVisible();
+    const prompt = page.waitForEvent('dialog').then(async dialog => {
+      await dialog.dismiss();
+      assert.match(dialog.message(), /Background job — Alice grain/);
+    });
+    await cancel.click();
+    await prompt;
+    assert.ok(rows.has('activity'));
+    page.once('dialog', dialog => dialog.accept());
+    await cancel.click();
+    await expect(cancel).toHaveCount(0);
+    assert.ok(!rows.has('activity') && rows.has('arrival'));
+    await page.getByRole('button', {name:'Dismiss Later arrival'}).click();
+    await expect(page.getByText('You have no notifications.')).toBeVisible();
+    add('concurrent-dismissal','alice','Already dismissed elsewhere');
+    add('remaining-notice','alice','Still to dismiss');
+    await expect(page.getByText('0 / 2 selected')).toBeVisible();
+    await all.check();
+    await dismiss.click();
+    await expect(page.getByRole('alert')).toContainText('Dismissed 1 of 2 notifications');
+    await expect(page.getByText('You have no notifications.')).toBeVisible();
+    await page.getByRole('button',{name:'Dismiss message'}).click();
+    add('alice-real-id','alice','Alice notification');
     paginated = true; changed();
     const pager = page.getByRole('navigation',{name:'Notifications pages'});
     await pager.getByRole('button',{name:'Next'}).click();
@@ -521,7 +615,7 @@ async function runWorkflow(name) {
     await page.getByRole('link',{name:'Grains',exact:true}).click();
     finish();
     await expect(page.getByRole('link',{name:'Alice grain',exact:true})).toBeVisible();
-    await page.getByRole('link',{name:'Notifications',exact:true}).click();
+    await viewAllNotifications(page);
     finish = await startRead();
     const switcher = await context.newPage();
     await switcher.goto(proxy.origin);
@@ -663,7 +757,7 @@ async function runWorkflow(name) {
     await page.getByRole('button',{name:'Sign in with GitHub',exact:true}).click();
     await expect(page).toHaveURL(proxy.origin + '/grains');
     await page.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
-    await page.getByRole('link',{name:'Notifications',exact:true}).click();
+    await viewAllNotifications(page);
     await page.getByRole('heading', { name: /Alice notification/ }).waitFor();
     assert.equal(await page.getByRole('heading', { name: /Bob notification/ }).count(), 0);
     await page.getByText('From <script>window.senderInjected = true</script>', { exact: true }).waitFor();
@@ -721,13 +815,30 @@ async function runWorkflow(name) {
     assert.equal(await page.getByRole('button',{name:'Reconnect',exact:true}).count(),0);
     rows.delete('referrals'); rows.delete('identity'); changed();
     rows.get('alice-admin').ongoing = true; changed();
-    await page.getByRole('button',{name:'Cancel activity for Administration'}).waitFor();
+    const ongoing = page.getByRole('row').filter({hasText:'Ongoing'});
+    await ongoing.getByRole('checkbox',{name:'Select Administration',exact:true}).check();
+    const confirmation = page.waitForEvent('dialog').then(async dialog => {
+      await dialog.dismiss();
+      assert.match(dialog.message(), /Administration/);
+    });
+    await page.getByRole('button',{name:'Dismiss',exact:true}).click();
+    await confirmation;
+    await ongoing.getByRole('checkbox').uncheck();
     const datePositions = await page.locator('.notification-item time').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().x));
     assert.ok(datePositions.every(x => Math.abs(x-datePositions[0]) < 1),'Dates align even when action buttons have different labels');
     const notificationCount = context.pages().length;
-    await expect(page.getByRole('link',{name:'Open grain',exact:true})).toHaveAttribute('href','/grain/alice-grain/folder?mode=read#comment');
+    const activityRow = page.getByRole('row').filter({hasText:'Alice notification'});
+    await expect(activityRow.locator('.message p').getByRole('link',{name:'Alice notification',exact:true})).toHaveAttribute('href','/grain/alice-grain');
+    await expect(page.getByRole('row').filter({hasText:'App updates available'}).locator('.message p a')).toHaveCount(0);
+    await expect(activityRow.getByRole('link',{name:'Shared notification',exact:true})).toHaveAttribute('href','/grain/alice-grain/folder?mode=read#comment');
     await expect(page.getByRole('link',{name:'Open in main shell ↗',exact:true})).toHaveAttribute('href',mainOrigin+'/admin');
-    await page.getByRole('link',{name:'Open grain',exact:true}).click();
+    await page.getByRole('button',{name:'Notifications',exact:true}).click();
+    const popdown = page.getByRole('dialog',{name:'Notifications',exact:true});
+    const activity = popdown.getByRole('heading').getByRole('link',{name:'Shared notification',exact:true});
+    await expect(activity).toHaveAttribute('href','/grain/alice-grain/folder?mode=read#comment');
+    await expect(popdown.locator('p').getByRole('link',{name:'Alice notification',exact:true})).toHaveAttribute('href','/grain/alice-grain');
+    await activity.click();
+    await expect(popdown).toBeHidden();
     await page.waitForURL('**/grain/alice-grain/folder?mode=read#comment');
     await expect.poll(() => rows.get('alice-real-id').unread).toBe(false);
     assert.equal(rows.get('alice-update').unread,true);
@@ -735,13 +846,13 @@ async function runWorkflow(name) {
     assert.equal(await prefersDark(page.locator('iframe')), false);
     assert.equal(new URL(await page.locator('iframe').getAttribute('src')).searchParams.get('path'),'/folder?mode=read#comment');
     await page.locator('.open-grains li.current button').click();
-    await page.getByRole('link',{name:'Notifications',exact:true}).click();
+    await viewAllNotifications(page);
     await page.getByRole('link',{name:'Review updates',exact:true}).click();
     await page.waitForURL('**/install');
     await page.getByRole('heading',{name:'Available updates',exact:true}).waitFor();
     assert.equal(context.pages().length,notificationCount,'native notification navigation must not open legacy windows');
     rows.delete('alice-update'); rows.delete('alice-admin'); delete rows.get('alice-real-id').nativePath; changed();
-    await page.getByRole('link',{name:'Notifications',exact:true}).click();
+    await viewAllNotifications(page);
 
     await page.getByRole('button', {name:'Account: Alice',exact:true}).click();
     await page.getByRole('link', {name:'Account',exact:true}).click();
@@ -1084,6 +1195,13 @@ async function runWorkflow(name) {
     await tasksButton.click();
     await expect(tasksDialog).toBeVisible();
     await expect(accountMenu).toBeHidden();
+    await management.getByRole('button',{name:'Notifications',exact:true}).click();
+    const preview = management.getByRole('dialog',{name:'Notifications',exact:true});
+    await expect(preview).toBeVisible();
+    await expect(tasksDialog).toBeHidden();
+    await tasksButton.click();
+    await expect(preview).toBeHidden();
+    await expect(tasksDialog).toBeVisible();
     await expect(management.locator('[data-dialog-overlay]')).toHaveCount(0);
     await expect(tasksDialog.locator('[data-arrow]')).toBeVisible();
     await expect.poll(async () => (await tasksDialog.boundingBox()).y).toBeGreaterThan(taskBox.y + taskBox.height);
@@ -1394,7 +1512,7 @@ async function runWorkflow(name) {
     await closeAlice.click();
     await expect(workspacePage.locator('iframe:visible')).toHaveAttribute('title','Zebra shared');
     await workspacePage.getByRole('button',{name:'Expand sidebar'}).click();
-    await workspacePage.getByRole('link',{name:'Notifications',exact:true}).click();
+    await viewAllNotifications(workspacePage);
     await workspacePage.reload();
     await expect(workspacePage.locator('iframe')).toHaveCount(1);
     assert.equal(new URL(workspacePage.url()).pathname,'/notifications');
@@ -1546,7 +1664,7 @@ async function runWorkflow(name) {
     await expect(page.locator('iframe')).toHaveCount(1);
     await page.getByRole('link',{name:'Switch to Alice grain'}).click();
     assert.equal(await app.evaluate(() => window.renameFrameMarker),'still here');
-    await page.getByRole('link',{name:'Notifications',exact:true}).hover();
+    await page.getByRole('button',{name:'Notifications',exact:true}).hover();
     await expect(page.locator('.grain-title:visible .rename-action')).toHaveCSS('opacity','0');
     await page.locator('.grain-title:visible').hover();
     await expect(page.locator('.grain-title:visible .rename-action')).toHaveCSS('opacity','1');
@@ -2027,7 +2145,7 @@ async function runWorkflow(name) {
     assert.equal((await context.cookies()).find(c => c.name === '__Host-sandstorm-rust-session').value, loginBeforeRestart);
     await page.reload();
     await page.frameLocator('iframe').getByRole('heading', {name:'Embedded test grain'}).waitFor();
-    await page.getByRole('link', { name: 'Notifications', exact: true }).click();
+    await viewAllNotifications(page);
     await page.getByRole('heading', { name: /Alice notification/ }).waitFor();
     await expect.poll(() => liveGrains.size).toBe(1);
     const cookie = (await context.cookies()).find((cookie) => cookie.name === '__Host-sandstorm-rust-session');
@@ -2052,10 +2170,12 @@ async function runWorkflow(name) {
     assert.equal(observationStarts, starts, 'idle watch must survive the ordinary five-second HTTP timeout');
     add('from-legacy', 'alice', 'Written by main shell');
     await page.getByRole('heading', { name: /Written by main shell/ }).waitFor();
-    await page.getByRole('button', { name: 'Dismiss Written by main shell', exact: true }).click();
+    await page.getByRole('checkbox', {name:'Select Written by main shell'}).check();
+    await page.getByRole('button', {name:'Dismiss', exact:true}).click();
     await page.getByRole('heading', { name: /Written by main shell/ }).waitFor({ state: 'detached' });
     assert.equal(rows.has('from-legacy'), false);
-    await page.getByRole('button', { name: 'Mark all as read' }).click();
+    await page.getByRole('checkbox', {name:'Select Alice notification'}).check();
+    await page.getByRole('button', { name: 'Mark as read' }).click();
     await expect.poll(() => rows.get('alice-real-id').unread).toBe(false);
     assert.equal(rows.get('bob-real-id').unread, true);
     const deep = await context.newPage();
@@ -2074,7 +2194,7 @@ async function runWorkflow(name) {
     holdOpen = true;
     await racing.getByRole('link', { name: 'Alice grain', exact: true }).click();
     await expect.poll(() => !!releaseOpen).toBe(true);
-    await racing.getByRole('link', {name:'Notifications', exact:true}).click();
+    await viewAllNotifications(racing);
     holdOpen = false; releaseOpen();
     await racing.waitForURL('**/notifications');
     await racing.getByRole('heading', {name:/Alice notification/}).waitFor();
@@ -2095,7 +2215,7 @@ async function runWorkflow(name) {
     await page.goto(proxy.origin + '/login');
     await page.getByRole('link',{name:'Use main shell sign-in'}).click();
     await page.getByRole('button', { name: 'Connect Bob' }).click();
-    await page.getByRole('link', {name:'Notifications', exact:true}).click();
+    await viewAllNotifications(page);
     await page.getByRole('heading', { name: /Bob notification/ }).waitFor();
     await other.getByRole('heading', { name: /Bob notification/ }).waitFor();
     assert.equal(await other.getByRole('heading', { name: /Alice notification/ }).count(), 0);
@@ -2116,7 +2236,7 @@ async function runWorkflow(name) {
     await expect(page).toHaveURL(proxy.origin + '/login');
     await page.getByRole('link',{name:'Use main shell sign-in'}).click();
     await page.getByRole('button', { name: 'Connect Bob' }).click();
-    await page.getByRole('link', {name:'Notifications', exact:true}).click();
+    await viewAllNotifications(page);
     await page.getByRole('heading', { name: /Bob notification/ }).waitFor();
     users.bob.hash = 'revoked-by-main-shell';
     await page.getByRole('link', { name: 'Sign in with Sandstorm' }).waitFor();

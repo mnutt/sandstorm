@@ -66,3 +66,8 @@ export async function availablePort() {
   await new Promise(resolve => server.close(resolve));
   return port;
 }
+
+export async function viewAllNotifications(page) {
+  await page.getByRole('button', {name:'Notifications', exact:true}).click();
+  await page.getByRole('link', {name:'View all notifications'}).click();
+}

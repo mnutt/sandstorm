@@ -1,19 +1,19 @@
 import { restoreBackup, type RestorePhase } from './backup-restore';
 import { changeGrain, prepareBackup, type GrainOperation } from './grain-management';
 import { ListCache } from './list-delta';
-import { grainRow, notificationRow, watchGrains, watchNotifications, type GrainQuery } from './queries';
+import { grainRow, notificationRow, watchGrains, watchNotifications, type GrainQuery, type NotificationQuery } from './queries';
 import { AccountService } from './account';
 import { NotificationView } from './notification-details';
 import { InstallService } from './install';
 import { clearStoredTemplateOffers } from './template';
 import { ProfileService, type Profile } from './profile';
-import type { Shell$Client, Snapshot, NotificationHandle$Client } from '../generated/shell';
+import { FailureCode, type Shell$Client, type Snapshot, type NotificationHandle$Client } from '../generated/shell';
 import { ShellConnection } from './connection';
 import { GrainWorkspace } from './workspace';
 import { AppService } from './apps';
 import { initialShellState, type ShellState, type Grain, type Notification, type ActiveGrain } from './model';
 import { errorMessage } from './operations';
-import { unwrap, applicationErrorMessage } from './results';
+import { ApplicationError, unwrap, applicationErrorMessage } from './results';
 export { initialShellState } from './model';
 export type { ShellState, Grain, Notification, AppAction, ActiveGrain } from './model';
 
@@ -61,7 +61,7 @@ export class ShellService {
         this.update({ hasMainShell: session.hasMainShell === true, fixture: session.fixture, account: session.account?.name ?? null, accountKey:key, accountPictureUrl:session.account?.pictureUrl || '' });
       },
       status: (status, connectionError) => this.update({
-        status, connectionError, entries: [], grains: [], grainsLimited: false, total: 0,
+        status, connectionError, hasUnread: false, entries: [], grains: [], grainsLimited: false, total: 0,
       }),
       snapshot: snapshot => this.snapshot(snapshot),
     });
@@ -90,7 +90,7 @@ export class ShellService {
     this.grains.resume(grains);
   }
   watchGrains(query:GrainQuery,changed:(grains:Grain[],more:boolean)=>void,failed:(error:unknown)=>void) {return watchGrains(this.connection,query,changed,failed);}
-  watchNotifications(page:number,changed:(entries:Notification[],total:number)=>void,failed:(error:unknown)=>void) {return watchNotifications(this.connection,page,changed,failed);}
+  watchNotifications(query:NotificationQuery,changed:(entries:Notification[],total:number)=>void,failed:(error:unknown)=>void) {return watchNotifications(this.connection,query,changed,failed);}
   start() { this.connection.start(); }
   stop() { this.connection.stop(); }
   reconnect() { this.connection.reconnect(); }
@@ -137,10 +137,41 @@ export class ShellService {
     try { return await this.connection.run(operation(notice), 'Update notification'); }
     finally { notice.client.close(); }
   }
-  dismiss(id: string) {
-    return this.mutate(shell => this.state.fixture
-      ? this.connection.run(shell.dismiss(params => { params.id = Number(id); }).promise(), 'Dismiss notification')
-      : this.withNotice(shell, id, async notice => unwrap((await notice.dismiss().promise()).result)));
+  updateNotifications(action: 'markRead' | 'dismiss', ids: string[]) {
+    if (!ids.length || (this.state.fixture && action === 'markRead')) return;
+    return this.mutate(async shell => {
+      const signal = this.connection.signal;
+      let completed = 0;
+      let failure: ApplicationError | undefined;
+      // Native transactions write the same session and account. Keep them serial.
+      for (const id of ids) {
+        signal.throwIfAborted();
+        try {
+          if (this.state.fixture) {
+            await this.connection.run(shell.dismiss(params => { params.id = Number(id); }).promise(), 'Dismiss notification');
+          } else {
+            await this.withNotice(shell, id, async notice => unwrap((await notice[action]().promise()).result));
+          }
+          completed++;
+        } catch (error) {
+          // A transport failure leaves the outcome uncertain. Never replay a write.
+          if (!(error instanceof ApplicationError) || ids.length === 1) throw error;
+          // A missing or changed notice is local to this row. Stop on policy or service failures.
+          if (error.code === FailureCode.NOT_FOUND || error.code === FailureCode.CONFLICT) {
+            failure ??= error;
+            continue;
+          }
+          if (!completed) throw error;
+          failure = error;
+          break;
+        }
+      }
+      if (failure) {
+        const count = `${completed} of ${ids.length} notifications`;
+        const summary = action === 'dismiss' ? `Dismissed ${count}` : `Marked ${count} as read`;
+        throw new ApplicationError(failure.code, `${summary}. ${failure.message}`);
+      }
+    });
   }
   addFixture() { return this.mutate(shell => this.connection.run(shell.addFixture().promise(), 'Add notification')); }
   openNotification(key: string) { return new NotificationView(this.connection, key); }
@@ -157,7 +188,6 @@ export class ShellService {
         'Could not confirm that the notification was marked as read. The action was not retried.') });
     }
   }
-  markRead() { return this.mutate(async shell => unwrap((await this.connection.run(shell.markAllRead().promise(), 'Mark all notifications as read')).result)); }
   private async mutate(operation: (shell: Shell$Client) => PromiseLike<unknown>) {
     if (this.state.status !== 'ready' || this.state.pending) return;
     const id = ++this.notificationOperation;

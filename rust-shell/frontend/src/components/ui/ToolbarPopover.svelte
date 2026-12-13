@@ -5,11 +5,12 @@
   import { onFrameFocus } from './frame-focus';
   import ToolbarTip from './ToolbarTip.svelte';
 
-  let { label, dialogLabel = label, icon, children, switching, compact = false, open = $bindable() }: {
+  let { label, dialogLabel = label, icon, children, switching, compact = false, unread = false, open = $bindable(false) }: {
     label: string;
     compact?: boolean;
-    switching: boolean;
-    open: boolean;
+    switching?: boolean;
+    unread?: boolean;
+    open?: boolean;
     dialogLabel?: string;
     icon: ComponentProps<typeof ShellIcon>['name'];
     children: Snippet<[() => void]>;
@@ -18,7 +19,7 @@
 
   function handleOutside(event: PointerEvent) {
     // Keep the current panel through pointerdown. The next trigger swaps panels on click.
-    if (event.target instanceof Element && event.target.closest('[data-toolbar-panel-trigger]')) {
+    if (switching !== undefined && event.target instanceof Element && event.target.closest('[data-toolbar-panel-trigger]')) {
       event.preventDefault();
     }
   }
@@ -35,9 +36,12 @@
 </script>
 
 <Popover.Root bind:open>
-  <Popover.Trigger data-toolbar-panel-trigger="">
+  <Popover.Trigger data-toolbar-panel-trigger={switching === undefined ? undefined : ''}>
     {#snippet child({ props })}
-      <ToolbarTip {...props} expanded={open} {label}><ShellIcon name={icon} toolbar /></ToolbarTip>
+      <ToolbarTip {...props} expanded={open} {label}>
+        <ShellIcon name={icon} toolbar />
+        {#if unread}<span class="unread" role="img" aria-label="Unread notifications"></span>{/if}
+      </ToolbarTip>
     {/snippet}
   </Popover.Trigger>
   <Popover.Portal>
@@ -56,6 +60,17 @@
 </Popover.Root>
 
 <style>
+  :global(button.chrome):has(> .unread) { position: relative; }
+  .unread {
+    position: absolute;
+    top: .2rem;
+    right: .2rem;
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    background: #d6a5ff;
+    box-shadow: 0 0 0 2px var(--ss-chrome-header);
+  }
   .panel {
     z-index: var(--ss-layer-dialog);
     width: min(44rem, 100vw - 1rem);

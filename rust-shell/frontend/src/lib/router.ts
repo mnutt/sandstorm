@@ -82,10 +82,10 @@ export function initialRoute() {
 }
 
 // Only destinations implemented for notifications can bypass the legacy shell.
-export function notificationDestination(path: string): {path:string;label:string} | null {
+export function notificationDestination(path: string): {path:string;label:string;grainPath?:string} | null {
   if (!path || appPath(path) !== path) return null;
   const route = readRoute(new URL(path, 'https://shell.invalid'));
-  if (route.page === 'grain') return {path,label:'Open grain'};
+  if (route.page === 'grain') return {path, label:'Open grain', grainPath:grainRoute(route.grainId)};
   if (route.page === 'admin') return {path, label:route.section ? adminPages[route.section][0] : 'Open administration'};
   if (route.page === 'users') return {path, label:'Manage users'};
   if (route.page === 'invite-users') return {path,label:'Manage invitations'};

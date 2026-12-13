@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium, expect } from '@playwright/test';
-import { shellBinary, start, stop } from './harness.mjs';
+import { shellBinary, start, stop, viewAllNotifications } from './harness.mjs';
 
 test('sidebar preference survives reloads; navigation stays pinned while content scrolls', { timeout: 60000 }, async () => {
   let browser, server;
@@ -74,7 +74,7 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     await page.reload();
     await expect(page.getByRole('button', {name:'Collapse sidebar',exact:true})).toBeVisible();
     assert.equal((await sidebar.boundingBox()).width, expandedWidth);
-    await page.getByRole('link',{name:'Notifications',exact:true}).click();
+    await viewAllNotifications(page);
     await ready();
     for (let i=0;i<12;++i) {
       await page.getByRole('button',{name:'Add test notification'}).click();

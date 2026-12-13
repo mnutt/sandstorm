@@ -68,7 +68,7 @@ test('scoped list failure clears stale rows and retries only the current query',
     await page.waitForFunction(() => window.watches.length === 3);
     const query = await page.evaluate(() => window.watches[2].query);
     if (grains) assert.equal(query.search,'row');
-    else assert.equal(query,1);
+    else assert.deepEqual(query, {page:1, unreadOnly:false});
     await page.evaluate(({row, grains}) => {
       window.watches[1].changed([row], 101); // A queued callback from the old query.
       window.watches[2].establish();

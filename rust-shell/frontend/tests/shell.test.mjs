@@ -18,7 +18,11 @@ test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { 
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(origin);
     await page.getByRole('status').filter({ hasText: /^ready$/ }).waitFor();
-    assert.equal(await page.locator('.notification-item').count(), 1);
+    await expect(page.locator('header').getByRole('heading', {name:'Notifications',exact:true})).toBeVisible();
+    await expect(page.locator('main').getByRole('heading', {name:'Notifications',exact:true})).toHaveCount(0);
+    const table = page.getByRole('table', {name:'Notifications'});
+    await expect(table.getByRole('columnheader')).toHaveText(['','Notification','Received','']);
+    await expect(table.locator('tbody tr')).toHaveCount(1);
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-desktop.png',fullPage:true});
     const unstyled = await page.evaluate(() => {
       const section = document.createElement('section');
@@ -31,9 +35,15 @@ test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { 
     assert.ok(unstyled.buttonHeight < 44, 'Shared button styles must not reach unrelated native buttons');
     await page.getByRole('button', { name: 'Add test notification' }).click();
     await page.getByRole('heading', { name: 'Test notification 2' }).waitFor();
-    await page.getByRole('button', { name: 'Dismiss Test notification 2' }).click();
+    const dismiss = page.getByRole('button', {name:'Dismiss', exact:true});
+    await expect(dismiss).toBeDisabled();
+    await table.getByRole('checkbox', {name:'Select Test notification 2'}).check();
+    await expect(page.getByText('1 / 2 selected')).toBeVisible();
+    await dismiss.click();
     await page.getByRole('heading', { name: 'Test notification 2' }).waitFor({ state: 'detached' });
-    await page.getByRole('button', { name: 'Dismiss Welcome to the Rust shell' }).click();
+    await expect(page.getByText('0 / 1 selected')).toBeVisible();
+    await table.getByRole('checkbox', {name:'Select all shown notifications'}).check();
+    await dismiss.click();
     await page.getByText('You have no notifications.').waitFor();
     const second = await browser.newPage();
     await second.goto(origin);
@@ -68,9 +78,10 @@ test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { 
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
+    await expect(page.locator('#shell-sidebar')).toHaveCSS('width','44px');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-mobile.png',fullPage:true});
-    assert.ok((await page.locator('#notifications-title').boundingBox()).y < 200, 'Mobile content starts below the compact navigation');
+    assert.ok((await table.boundingBox()).y < 200, 'Mobile content starts below the compact navigation');
     const account = page.getByRole('button', {name:'Account: Fixture mode',exact:true});
     await account.click();
     await expect(page.getByRole('link', {name:'Account',exact:true})).toBeFocused();
