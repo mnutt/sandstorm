@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -34,6 +34,46 @@ async function browserFixture(t) {
   const origin = 'http://127.0.0.1:'+port;
   return {vite,page,origin};
 }
+
+test('production standalone viewer opens a grain without loading the main Shell bindings', async t => {
+  const {vite,page,origin} = await browserFixture(t);
+  const {SharedShell,SharedSession} = await vite.ssrLoadModule('/src/generated/shell.ts');
+  const dist = fileURLToPath(new URL('../dist/', import.meta.url));
+  const app = 'https://app.example.test';
+  const scripts = [];
+  await page.route(origin+'/document', route => route.fulfill({path:join(dist,'standalone.html')}));
+  await page.route(origin+'/_sandstorm/viewer/assets/*', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const file = join(dist, path);
+    if (path.endsWith('.js')) scripts.push(await readFile(file, 'utf8'));
+    await route.fulfill({path:file});
+  });
+  await page.route(app+'/**', route => route.fulfill({
+    contentType:'text/html', body:'<input aria-label="Document">',
+  }));
+  await page.routeWebSocket('**/_sandstorm/viewer/rpc', socket => {
+    rpcConnection(socket).initMain(SharedShell, {
+      async inspect(_, results) {
+        results._initResult()._initValue().guestsAllowed = true;
+      },
+      async open(_, results) {
+        const opened = results._initResult()._initValue();
+        opened.session = new SharedSession.Server({
+          async close() {},
+          async whenReady(_, reply) { reply._initResult()._initValue(); },
+          async waitForViewOffer() { await new Promise(() => {}); },
+        }).client();
+        Object.assign(opened._initView(), {grainId:'grain', title:'Document', origin:app,
+          url:app+'/_sandstorm-init?sessionid=fixture', mainHref:origin});
+      },
+    });
+  });
+  await page.goto(origin+'/document');
+  await expect(page.frameLocator('iframe').getByRole('textbox',{name:'Document'})).toBeVisible();
+  // RPC method descriptors retain interface names even in minified assets.
+  assert.ok(scripts.some(code => code.includes('shell.capnp:SharedShell')));
+  assert.ok(!scripts.some(code => code.includes('shell.capnp:Shell')));
+});
 
 test('shared workspace restores on selection and follows explicit paths without replacing the lease', {timeout:60000}, async t => {
   const {vite,page,origin} = await browserFixture(t);

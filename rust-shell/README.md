@@ -1174,7 +1174,10 @@ The lockfile records the scoped tarball URL and integrity. Generated bindings
 are built from `schema/shell.capnp` and `schema/fixture.capnp`, not checked in.
 The fixture schema is compiled by Rust, TypeScript, and C++ toolchains.
 The frontend uses `capnpc-ts --browser` so the bundler can remove unused bindings.
-Clients and servers register their interfaces on construction.
+Clients and servers register their interfaces on construction. Both the main
+shell and standalone viewer use the same generated files. `npm run build` builds
+the viewer in a separate Vite pass so it only bundles the RPC bindings it uses.
+Both passes write to `frontend/dist` and use content-hashed asset names.
 The generator specializes branded generic results. For example, `Result(InstallationState)`
 exposes an `InstallationState` value, verified by `frontend/tests/schema-types.ts`.
 

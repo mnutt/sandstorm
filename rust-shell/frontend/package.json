@@ -6,7 +6,7 @@
   "scripts": {
     "generate": "capnpc-ts --browser -ots:src/generated -I../schema --src-prefix=../schema ../schema/shell.capnp ../schema/fixture.capnp",
     "check": "npm run generate && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.public.json",
-    "build": "npm run generate && vite build",
+    "build": "npm run generate && vite build && vite build --mode standalone",
     "test": "node --test tests/*.test.mjs",
     "dev": "npm run generate && vite"
   },

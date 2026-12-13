@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const cacheDir = fileURLToPath(new URL('../target/vite', import.meta.url));
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   // npm ci replaces node_modules. Keep the live dev server's optimized modules
   // outside that tree so packaging/test installs cannot invalidate its URLs.
   cacheDir,
@@ -36,7 +36,16 @@ export default defineConfig({
       },
     },
   }],
-  build: { assetsDir: '_sandstorm/viewer/assets', rollupOptions: { input: { shell: 'index.html', setup: 'setup.html', standalone: 'standalone.html' } } },
+  // Build the viewer in a separate module graph so it can drop the main Shell RPC bindings.
+  // Only the first pass cleans dist and copies public files.
+  build: {
+    assetsDir: '_sandstorm/viewer/assets',
+    emptyOutDir: mode !== 'standalone',
+    copyPublicDir: mode !== 'standalone',
+    rollupOptions: {
+      input: mode === 'standalone' ? 'standalone.html' : { shell: 'index.html', setup: 'setup.html' },
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: Number(process.env.RUST_SHELL_DEV_PORT || 5173),
@@ -44,4 +53,4 @@ export default defineConfig({
     hmr: { path: '/__vite_hmr' },
     fs: { strict: true, allow: [fileURLToPath(new URL('.', import.meta.url)), cacheDir] },
   },
-});
+}));
