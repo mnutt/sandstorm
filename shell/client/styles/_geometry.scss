@@ -9,11 +9,11 @@
 //
 //
 // NOTE: If you change the definition of $mobile or $desktop, run: `git grep -F '$mobile'`
-// in order to find places in the Javascript code that hard-code this 900px breakpoint.
+// in order to find places in the Javascript code that hard-code this mobile breakpoint.
 $mobile-only: "(max-width: 600px)";
 $not-mobile-only: "(min-width: 601px)";
-$mobile: "(max-width: 900px)";
-$desktop: "(min-width: 901px)";
+$mobile: "(max-width: 600px)";
+$desktop: "(min-width: 601px)";
 
 $topbar-height-desktop: 32px;
 $topbar-height-mobile: 48px;

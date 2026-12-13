@@ -564,7 +564,7 @@ Template.grainShareButton.onRendered(() => {
   }
 
   // Don't show hint on $mobile because the top bar isn't really a top bar in that case.
-  if (window.innerWidth <= 900) {
+  if (window.innerWidth <= 600) {
     return;
   }
 

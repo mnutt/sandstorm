@@ -42,6 +42,33 @@ globalThis.globalGrains = globalGrains;
 // If Meteor._localStorage disappears, we'll have to write our own localStorage wrapper, I guess.
 // Using window.localStorage is dangerous because it throws an exception if cookies are disabled.
 Session.set("shrink-navbar", Meteor._localStorage.getItem("shrink-navbar") === "true");
+
+// In the narrow desktop range, default to the compact sidebar so that the content still has room.
+const mobileBreakpoint = 600;
+const compactBreakpoint = 900;
+const isCompactWidth = () => {
+  const width = window.innerWidth;
+  return width > mobileBreakpoint && width <= compactBreakpoint;
+};
+
+let wasCompactWidth = false;
+let autoShrunkNavbar = false;
+const updateNavbarForViewport = () => {
+  const compactWidth = isCompactWidth();
+  if (compactWidth && !wasCompactWidth && !Session.get("shrink-navbar")) {
+    Session.set("shrink-navbar", true);
+    autoShrunkNavbar = true;
+  } else if (!compactWidth && wasCompactWidth && autoShrunkNavbar) {
+    Session.set("shrink-navbar", Meteor._localStorage.getItem("shrink-navbar") === "true");
+    autoShrunkNavbar = false;
+  }
+
+  wasCompactWidth = compactWidth;
+};
+
+updateNavbarForViewport();
+window.addEventListener("resize", updateNavbarForViewport);
+
 const globalTopbar = new SandstormTopbar(globalDb,
   {
     get() {
