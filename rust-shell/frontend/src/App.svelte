@@ -18,7 +18,6 @@
   import { grainRoute, sharedRoute, rememberRoute } from './lib/router';
   import { NavigationController } from './lib/navigation';
   import { ShellService, initialShellState, type ShellState } from './lib/shell';
-  import SharedGrain from './SharedGrain.svelte';
   import GrainFrame from './GrainFrame.svelte';
   import Apps from './Apps.svelte';
   import AccountMenu from './AccountMenu.svelte';
@@ -261,13 +260,20 @@
   {/if}
   {#if toolbarTarget}
     {#each sharedTabs.filter(tab => tab.opened) as tab (tab.webkey)}
-      <SharedGrain unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} active={route.page==='shared' && route.webkey===tab.webkey}
-        openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
-        {toolbarTarget} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
-        metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
+      {@const toolbar = toolbarTarget}
+      {@const active = route.page==='shared' && route.webkey===tab.webkey}
+      <LazyPage module={import('./SharedGrain.svelte')} {active}>
+        {#snippet children(SharedGrain)}
+          <SharedGrain unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} {active}
+            openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
+            toolbarTarget={toolbar} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
+            metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
+        {/snippet}
+      </LazyPage>
     {/each}
     {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
-      <GrainFrame {toolbarTarget} active={route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
+      {@const active = route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
+      <GrainFrame {toolbarTarget} {active}
         suspended={!!held || grain.suspended} activityReady={!held && !grain.suspended && model.status === 'ready'} unread={menuById.get(grain.grainId)?.unread}
         acknowledgeActivity={() => service.acknowledgeActivity(grain)}
         onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}

@@ -1118,6 +1118,11 @@ async function runWorkflow(name) {
     // Bulk management, explicit permanent deletion, partial failure, and a
     // legacy-side change arriving through the existing list subscription.
     const management=await context.newPage();
+    const grainChunks = [];
+    management.on('request', request => {
+      const chunk = new URL(request.url()).pathname.match(/\/(GrainFrame|SharedGrain|PowerboxDialog|SharingDialog)-[^/]+\.js$/);
+      if (chunk) grainChunks.push(chunk[1]);
+    });
     await management.goto(proxy.origin+'/grains');
     const move = management.getByRole('button',{name:'Move to Trash',exact:true});
     const restoreBackup = management.getByRole('button',{name:'Restore backup',exact:true});
@@ -1170,8 +1175,18 @@ async function runWorkflow(name) {
     await expect(size).toHaveText('0 B');
     grainSize = undefined; changed();
     await expect(size).toHaveText('—');
+    assert.deepEqual(grainChunks, []);
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    assert.deepEqual(grainChunks, []);
+
+    // A failed lazy import must answer the app instead of leaving its RPC pending.
+    await management.route('**/PowerboxDialog-*.js', route => route.abort());
+    const appBody = management.frameLocator('iframe').locator('body');
+    await appBody.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'load-failure',query:[]}}, '*'));
+    await expect.poll(() => appBody.evaluate(() => window.reply)).toEqual({
+      rpcId: 'load-failure', error: 'Could not load the Powerbox dialog.',
+    });
     const tasksButton = management.getByRole('button',{name:'Scheduled tasks',exact:true});
     const grainHeader = management.locator('header.has-grain');
     const grainMenu = management.getByRole('button',{name:'Grain actions',exact:true});
@@ -1214,6 +1229,7 @@ async function runWorkflow(name) {
     await expect(actionPanel).toBeHidden();
     const mobileSharing = management.getByRole('dialog',{name:'Sharing'});
     await mobileSharing.getByLabel('Link label').fill('Preserve this draft');
+    assert.deepEqual(grainChunks, ['PowerboxDialog', 'SharingDialog']);
     await management.setViewportSize(viewport);
     await expect(mobileSharing.getByLabel('Link label')).toHaveValue('Preserve this draft');
     await management.keyboard.press('Escape');

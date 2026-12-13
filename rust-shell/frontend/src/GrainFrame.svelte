@@ -14,7 +14,6 @@
   import type { ViewOffers } from './lib/view-offers';
   import { onMount, untrack } from 'svelte';
   import { PowerboxChooser } from './lib/powerbox';
-  import PowerboxDialog from './PowerboxDialog.svelte';
   import type { PowerboxActions } from './lib/powerbox-native';
   import { powerboxRequest, rpcId, type PowerboxRequest } from './lib/protocol';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
@@ -134,6 +133,13 @@
     choosing = false;
     owner.source.postMessage(result, owner.origin);
   }
+  async function loadPowerbox(owner: PendingRequest) {
+    try {
+      return (await import('./PowerboxDialog.svelte')).default;
+    } catch {
+      finishPowerbox(owner, { rpcId: owner.request.rpcId, error: 'Could not load the Powerbox dialog.' });
+    }
+  }
   function cancelPowerbox(documentChanged = false) {
     const owner = pending;
     if (!owner) return;
@@ -242,10 +248,16 @@
   </div>
   {#if pending && !choosing && powerboxActions}
     {@const owner = pending}
-    <PowerboxDialog request={owner.request} actions={powerboxActions} title={grain.title}
-      finish={result => finishPowerbox(owner, result)}
-      onCommitPending={value => { owner.commitPending = value; }}
-      legacy={() => startLegacy(owner, true)} />
+    {#await loadPowerbox(owner)}
+      <LoadingStatus label="Loading Powerbox…" />
+    {:then PowerboxDialog}
+      {#if PowerboxDialog}
+        <PowerboxDialog request={owner.request} actions={powerboxActions} title={grain.title}
+          finish={result => finishPowerbox(owner, result)}
+          onCommitPending={value => { owner.commitPending = value; }}
+          legacy={() => startLegacy(owner, true)} />
+      {/if}
+    {/await}
   {/if}
   {#if choosing}<div role="status"><p>This app wants you to choose a capability.</p>
     <Button onclick={() => pending?.chooser?.open()}>Choose in Sandstorm</Button>

@@ -6,7 +6,6 @@
   import ShellIcon from './components/ui/ShellIcon.svelte';
   import ScheduledTasks from './ScheduledTasks.svelte';
   import type { listScheduledTasks } from './lib/grain-management';
-  import SharingDialog from './SharingDialog.svelte';
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import type { ActiveGrain } from './lib/shell';
 
@@ -97,7 +96,13 @@
               {:else if mode === 'backup' && prepareBackup}
                 <GrainBackup warning={grain.backupWarning} prepare={prepareBackup} {onclose} />
               {:else if sharingActions && (panel?.mode === 'share' || panel?.mode === 'access') && panel.mode === mode}
-                <SharingDialog request={panel} actions={sharingActions} bind:busy={panel.busy} {onclose} />
+                {@const request = panel}
+                {@const actions = sharingActions}
+                <LazyPage module={import('./SharingDialog.svelte')}>
+                  {#snippet children(SharingDialog)}
+                    <SharingDialog {request} {actions} bind:busy={request.busy} {onclose} />
+                  {/snippet}
+                </LazyPage>
               {/if}
             {/snippet}
           </ToolbarPopover>
