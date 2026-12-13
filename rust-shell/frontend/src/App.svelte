@@ -431,9 +431,11 @@
     white-space: nowrap;
   }
   .compact .wordmark { transform: translateX(-100%); visibility: hidden; }
-  .brand-logo { flex-shrink: 0; filter: brightness(0) invert(1); }
-  @media (width > 600px) {
-    .brand-logo { margin-right: -6px; margin-top: -4px; }
+  .brand-logo {
+    flex-shrink: 0;
+    margin-right: -6px;
+    margin-top: -4px;
+    filter: brightness(0) invert(1);
   }
 
   .brand {
@@ -673,10 +675,10 @@
     .shell-layout, .shell-layout.collapsed { grid-template-columns: var(--collapsed-width) minmax(0, 1fr); }
     aside { position: fixed; width: 13rem; bottom: 0; z-index: var(--ss-layer-chrome); }
     .collapsed aside { width: var(--collapsed-width); }
-    header { padding: 0 var(--ss-space-2); }
-    .brand-group { flex: 0 1 auto; max-width:40vw; }
-    .wordmark { max-width: calc(40vw - 28px - var(--ss-space-2)); }
-    .brand { font-size: 1rem; }
+    header { padding-right: var(--ss-space-2); }
+    header:not(.has-grain) .brand-group:not(.compact) { flex: 0 1 auto; max-width:40vw; }
+    header:not(.has-grain) .wordmark { max-width: calc(40vw - 28px - var(--ss-space-2)); }
+    header:not(.has-grain) .brand { font-size: 1rem; }
     .route-content:not(.workspace) { padding: var(--ss-space-2); }
   }
 </style>

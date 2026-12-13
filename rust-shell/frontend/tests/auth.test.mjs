@@ -1192,6 +1192,14 @@ async function runWorkflow(name) {
     }
     await checkToolbar(768, false);
     await checkToolbar(640, true);
+    const logo = grainHeader.locator('.brand-logo');
+    const grainIcon = grainHeader.locator('.grain-icon');
+    const logoBox = await logo.boundingBox();
+    for (const width of [601, 600, 599]) {
+      await checkToolbar(width, true);
+      assert.deepEqual(await logo.boundingBox(), logoBox);
+      await expect(grainIcon).toBeVisible({visible: width >= 600});
+    }
     await management.getByRole('button',{name:'Collapse sidebar'}).click();
     await checkToolbar(640, false);
     await checkToolbar(320, true);
@@ -1682,7 +1690,7 @@ async function runWorkflow(name) {
     const logo = await page.locator('.brand img').boundingBox();
     for (const icon of await page.locator('#shell-sidebar a > :is(svg,img)').all()) {
       const box = await icon.boundingBox();
-      assert.equal(box.x + box.width / 2, logo.x + logo.width / 2);
+      assert.equal(box.x, logo.x, "Align with the square portion of the Sandstorm logo");
     }
     assert.equal(mobileFrame.y,(await page.locator('header').boundingBox()).height + (await offerAlert.boundingBox()).height);
     assert.equal(mobileFrame.y+mobileFrame.height,844);

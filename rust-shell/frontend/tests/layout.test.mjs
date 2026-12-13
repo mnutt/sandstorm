@@ -19,12 +19,11 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     await ready();
     const sidebar = page.getByRole('complementary', {name:'Shell navigation'});
     async function checkIconAlignment() {
-      const desktop = page.viewportSize().width > 600;
       const logo = page.locator('.brand-logo');
-      await expect(logo).toHaveCSS('margin-right', desktop ? '-6px' : '0px');
-      await expect(logo).toHaveCSS('margin-top', desktop ? '-4px' : '0px');
+      await expect(logo).toHaveCSS('margin-right', '-6px');
+      await expect(logo).toHaveCSS('margin-top', '-4px');
       const box = await logo.boundingBox();
-      assert.equal(box.x, desktop ? 12 : 8);
+      assert.equal(box.x, 12);
       for (const name of ['Apps','Grains']) {
         const icon = await sidebar.getByRole('link',{name,exact:true}).locator('svg').boundingBox();
         assert.equal(icon.x + icon.width / 2, 22, name);

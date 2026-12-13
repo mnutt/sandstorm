@@ -213,7 +213,7 @@
 <section class="grain-view" aria-label="Open grain" inert={suspended} hidden={!active}>
   <div class="toolbar" use:portal={toolbarTarget} hidden={!active}>
     <div class="grain-title">
-      <GrainIcon src={grain.iconSrc} />
+      <span class="grain-icon"><GrainIcon src={grain.iconSrc} /></span>
       <div class="title-text"><h2 title={frameTitle || grain.title}>{frameTitle || grain.title}</h2>
         {#if frameTitle}<p>{grain.title}</p>{/if}
       </div>
@@ -304,6 +304,11 @@
     align-items: center;
     gap: var(--ss-space-2);
     min-width: 0;
+  }
+
+  .grain-icon { display: flex; flex: none; }
+  @media (width < 600px) {
+    .grain-icon { display: none; }
   }
 
   .grain-title p {
