@@ -71,6 +71,7 @@
     align-items: center;
     gap: var(--ss-space-2);
     min-height: var(--ss-control-height);
+    min-width: 0;
     max-width: 13rem;
     padding: var(--ss-space-1) var(--ss-space-3);
     border: 0;
@@ -142,6 +143,11 @@
 
   @media (pointer: coarse) {
     .account-menu :is(a, button) { min-height: var(--ss-control-height); }
+  }
+
+  @media (max-width: 32rem) {
+    :global(header.has-grain) .trigger { padding-inline: var(--ss-space-1); gap: var(--ss-space-1); }
+    :global(header.has-grain) .account-name { display: none; }
   }
 
   @media (max-width: 600px) {

@@ -19,7 +19,22 @@
     sharingActions?: SharingActions;
   } = $props();
 
-  type Tool = SharingRequest | { mode: 'log' | 'tasks' | 'backup' };
+  type Tool = SharingRequest | { mode: 'log' | 'tasks' | 'backup' | 'menu' };
+  const available = $derived(([
+    {mode: 'log', label: 'Open debug log', icon: 'terminal', enabled: grain.owned},
+    {mode: 'tasks', label: 'Scheduled tasks', icon: 'calendar-clock', enabled: grain.owned && scheduledTasks},
+    {mode: 'backup', label: 'Download backup', icon: 'download', enabled: grain.owned && prepareBackup},
+    {mode: 'restart', label: 'Restart app', icon: 'restart', enabled: grain.owned && restart},
+    {mode: 'share', label: 'Share', icon: 'share', enabled: sharingActions},
+    {mode: 'access', label: 'Who has access', icon: 'users', enabled: sharingActions},
+  ] as const).filter(action => action.enabled));
+  let menu = $state<HTMLDivElement>();
+  let menuWidth = $state(0);
+  // Keep open tools mounted when the toolbar changes size, including unsaved sharing links.
+  const anchor = $derived(menuWidth ? menu : undefined);
+  $effect(() => {
+    if (!menuWidth && panel?.mode === 'menu') panel = undefined;
+  });
   let panel = $state<Tool & { switching: boolean; busy: boolean }>();
 
   const switching = $derived(!!panel?.switching);
@@ -41,54 +56,79 @@
   }
 </script>
 
-<div class="grain-actions">
-  {#if grain.owned}
-    <ToolbarPopover {switching} label="Open debug log" dialogLabel="Grain debug log" icon="terminal"
-      bind:open={() => panel?.mode === 'log', open => togglePanel('log', open)}>
-      {#snippet children(onclose)}
-        <LazyPage module={import('./GrainLog.svelte')}>
-          {#snippet children(GrainLog)}<GrainLog grainId={grain.grainId} {onclose} />{/snippet}
-        </LazyPage>
-      {/snippet}
-    </ToolbarPopover>
-    {#if scheduledTasks}
-      <ToolbarPopover {switching} label="Scheduled tasks" icon="calendar-clock"
-        bind:open={() => panel?.mode === 'tasks', open => togglePanel('tasks', open)}>
-        {#snippet children(onclose)}<ScheduledTasks load={scheduledTasks} {onclose} />{/snippet}
-      </ToolbarPopover>
-    {/if}
-  {/if}
-  {#if grain.owned && prepareBackup}
-    <ToolbarPopover {switching} label="Download backup" icon="download" compact
-      bind:open={() => panel?.mode === 'backup', open => togglePanel('backup', open)}>
-      {#snippet children(onclose)}<GrainBackup warning={grain.backupWarning} prepare={prepareBackup} {onclose} />{/snippet}
-    </ToolbarPopover>
-  {/if}
-  {#if grain.owned && restart}
-    <ToolbarTip label="Restart app"
-      disabled={restartDisabled} onclick={restart}><ShellIcon name="restart" toolbar /></ToolbarTip>
-  {/if}
-  {#if sharingActions}
-    {#each (['share', 'access'] as const) as mode}
-      <ToolbarPopover {switching} label={mode === 'share' ? 'Share' : 'Who has access'} dialogLabel="Sharing"
-        icon={mode === 'share' ? 'share' : 'users'}
-        bind:open={() => panel?.mode === mode, open => togglePanel(mode, open)}>
+{#if available.length}
+  <div class="grain-actions">
+    <div class="menu-trigger" bind:this={menu} bind:clientWidth={menuWidth}>
+      <ToolbarPopover {switching} label="Grain actions" icon="menu"
+        bind:open={() => panel?.mode === 'menu', open => togglePanel('menu', open)}>
         {#snippet children(onclose)}
-          {#if panel?.mode === mode}
-            <SharingDialog request={panel} actions={sharingActions} bind:busy={panel.busy} {onclose} />
-          {/if}
+          <div class="options">
+            {#each available as {mode, label, icon} (mode)}
+              <button disabled={mode === 'restart' && restartDisabled} onclick={() => {
+                if (mode === 'restart') {
+                  onclose();
+                  restart?.();
+                } else {
+                  togglePanel(mode, true);
+                }
+              }}><ShellIcon name={icon} toolbar />{label}</button>
+            {/each}
+          </div>
         {/snippet}
       </ToolbarPopover>
-    {/each}
-  {/if}
-</div>
+    </div>
+    <div class="inline">
+      {#each available as {mode, label, icon} (mode)}
+        {#if mode === 'restart'}
+          <ToolbarTip {label} disabled={restartDisabled} onclick={restart}>
+            <ShellIcon name={icon} toolbar />
+          </ToolbarTip>
+        {:else}
+          <ToolbarPopover {switching} {anchor} {label} {icon} compact={mode === 'backup'}
+            dialogLabel={mode === 'log' ? 'Grain debug log' : mode === 'share' || mode === 'access' ? 'Sharing' : label}
+            bind:open={() => panel?.mode === mode, open => togglePanel(mode, open)}>
+            {#snippet children(onclose)}
+              {#if mode === 'log'}
+                <LazyPage module={import('./GrainLog.svelte')}>
+                  {#snippet children(GrainLog)}<GrainLog grainId={grain.grainId} {onclose} />{/snippet}
+                </LazyPage>
+              {:else if mode === 'tasks' && scheduledTasks}
+                <ScheduledTasks load={scheduledTasks} {onclose} />
+              {:else if mode === 'backup' && prepareBackup}
+                <GrainBackup warning={grain.backupWarning} prepare={prepareBackup} {onclose} />
+              {:else if sharingActions && (panel?.mode === 'share' || panel?.mode === 'access') && panel.mode === mode}
+                <SharingDialog request={panel} actions={sharingActions} bind:busy={panel.busy} {onclose} />
+              {/if}
+            {/snippet}
+          </ToolbarPopover>
+        {/if}
+      {/each}
+    </div>
+  </div>
+{/if}
 
 <style>
-  .grain-actions {
-    margin-left: auto;
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: var(--ss-space-1);
+  .grain-actions { margin-left: auto; flex: none; }
+  .inline { display: flex; align-items: center; gap: var(--ss-space-1); }
+  .menu-trigger { display: none; }
+  @container grain-bar (width < 24rem) {
+    .inline { display: none; }
+    .menu-trigger { display: flex; }
   }
+  .options { overflow: auto; }
+  .options button {
+    display: flex;
+    align-items: center;
+    gap: var(--ss-space-3);
+    width: 100%;
+    padding: .75rem 1rem;
+    border: 0;
+    background: transparent;
+    color: var(--ss-text);
+    font: inherit;
+    cursor: pointer;
+  }
+  .options button:is(:hover, :focus-visible) { background: var(--ss-brand-subtle); }
+  .options button:focus-visible { outline: 2px solid var(--ss-focus); outline-offset: -2px; }
+  .options button:disabled { opacity: .5; cursor: default; }
 </style>

@@ -1173,6 +1173,43 @@ async function runWorkflow(name) {
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
     const tasksButton = management.getByRole('button',{name:'Scheduled tasks',exact:true});
+    const grainHeader = management.locator('header.has-grain');
+    const grainMenu = management.getByRole('button',{name:'Grain actions',exact:true});
+    async function checkToolbar(width, collapsed) {
+      await management.setViewportSize({...viewport, width});
+      await expect.poll(() => grainHeader.evaluate(header => {
+        const box = selector => header.querySelector(selector).getBoundingClientRect();
+        const brand = box('.brand');
+        const title = box('.grain-title h2');
+        const tools = box('.grain-actions');
+        const account = box('.topbar-actions');
+        return {
+          singleRow: title.top < brand.bottom && tools.top < brand.bottom && tools.bottom > brand.top,
+          fits: title.width > 0 && title.right <= tools.left && tools.right <= account.left && header.scrollWidth <= innerWidth,
+          collapsed: box('.menu-trigger').width > 0,
+        };
+      })).toEqual({singleRow:true, fits:true, collapsed});
+    }
+    await checkToolbar(768, false);
+    await checkToolbar(640, true);
+    await management.getByRole('button',{name:'Collapse sidebar'}).click();
+    await checkToolbar(640, false);
+    await checkToolbar(320, true);
+    await management.getByRole('button',{name:'Expand sidebar'}).click();
+    await checkToolbar(375, true);
+    await grainMenu.click();
+    const actionPanel = management.getByRole('dialog',{name:'Grain actions'});
+    await expect(actionPanel.getByRole('button')).toHaveText([
+      'Open debug log', 'Scheduled tasks', 'Download backup', 'Restart app', 'Share', 'Who has access',
+    ]);
+    await actionPanel.getByRole('button',{name:'Share',exact:true}).click();
+    await expect(actionPanel).toBeHidden();
+    const mobileSharing = management.getByRole('dialog',{name:'Sharing'});
+    await mobileSharing.getByLabel('Link label').fill('Preserve this draft');
+    await management.setViewportSize(viewport);
+    await expect(mobileSharing.getByLabel('Link label')).toHaveValue('Preserve this draft');
+    await management.keyboard.press('Escape');
+    await expect(mobileSharing).toBeHidden();
     await expect(tasksButton).not.toHaveAttribute('title');
     await tasksButton.hover();
     const tip = management.getByRole('tooltip');
@@ -1260,7 +1297,8 @@ async function runWorkflow(name) {
     await popup.close();
     await expect(management).toHaveURL(grainUrl);
     await management.setViewportSize({width:375,height:600});
-    await debugLog.click();
+    await grainMenu.click();
+    await actionPanel.getByRole('button',{name:'Open debug log'}).click();
     await expect(logPanel.getByRole('region')).toHaveText('Sample grain output');
     await expect.poll(async () => {
       const box = await logPanel.boundingBox();
@@ -1268,6 +1306,7 @@ async function runWorkflow(name) {
     }).toBe(true);
     await logPanel.getByRole('button',{name:'Close debug log'}).click();
     await expect(logPanel).toHaveCount(0);
+    await expect(grainMenu).toBeFocused();
     await management.setViewportSize(viewport);
     await debugLog.click();
     await expect(logPanel).toBeVisible();
@@ -1649,6 +1688,11 @@ async function runWorkflow(name) {
     assert.equal(mobileFrame.y+mobileFrame.height,844);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-workspace-mobile.png'});
+    await page.getByRole('button',{name:'Grain actions',exact:true}).click();
+    const sharedActions = page.getByRole('dialog',{name:'Grain actions'});
+    await expect(sharedActions.getByRole('button')).toHaveText(['Share', 'Who has access']);
+    await page.keyboard.press('Escape');
+    await expect(sharedActions).toBeHidden();
     await page.setViewportSize({width:1280,height:720});
     await page.getByRole('button',{name:'Expand sidebar',exact:true}).click();
     // Losing one background lease must not discard another grain's iframe state.

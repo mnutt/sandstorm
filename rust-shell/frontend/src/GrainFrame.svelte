@@ -304,7 +304,6 @@
     align-items: center;
     gap: var(--ss-space-2);
     min-width: 0;
-    max-width: calc(100% - 6rem);
   }
 
   .grain-title p {
@@ -328,6 +327,7 @@
   }
 
   .toolbar {
+    container: grain-bar / inline-size;
     display: flex;
     align-items: center;
     gap: var(--ss-space-3);
@@ -338,6 +338,9 @@
   .toolbar[hidden], .grain-view[hidden] { display: none; }
   h2, .grain-title p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title-text { min-width: 0; }
+  @container grain-bar (width < 16rem) {
+    .grain-title { gap: var(--ss-space-1); }
+  }
   .rename-action { flex: none; opacity: 0; }
   .grain-title:hover .rename-action, .grain-title:focus-within .rename-action { opacity: 1; }
   @media (hover: none) { .rename-action { opacity: 1; } }

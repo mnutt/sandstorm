@@ -5,10 +5,11 @@
   import { onFrameFocus } from './frame-focus';
   import ToolbarTip from './ToolbarTip.svelte';
 
-  let { label, dialogLabel = label, icon, children, switching, compact = false, unread = false, open = $bindable(false) }: {
+  let { label, dialogLabel = label, icon, children, switching, anchor, compact = false, unread = false, open = $bindable(false) }: {
     label: string;
     compact?: boolean;
     switching?: boolean;
+    anchor?: HTMLElement;
     unread?: boolean;
     open?: boolean;
     dialogLabel?: string;
@@ -27,7 +28,12 @@
   function restoreFocus(event: Event) {
     // Switching tools or clicking into the grain already moved focus.
     const target = document.activeElement;
-    if (target && target !== document.body && !panel?.contains(target)) event.preventDefault();
+    if (target && target !== document.body && !panel?.contains(target)) {
+      event.preventDefault();
+    } else if (anchor) {
+      event.preventDefault();
+      anchor.querySelector('button')?.focus();
+    }
   }
 
   $effect(() => {
@@ -45,11 +51,11 @@
     {/snippet}
   </Popover.Trigger>
   <Popover.Portal>
-    <Popover.Content side="bottom" sideOffset={1} collisionPadding={8} arrowPadding={8} trapFocus={false}
+    <Popover.Content customAnchor={anchor} side="bottom" sideOffset={1} collisionPadding={8} arrowPadding={8} trapFocus={false}
       onInteractOutside={handleOutside} onCloseAutoFocus={restoreFocus}>
       {#snippet child({ props, wrapperProps })}
         <div {...wrapperProps}>
-          <div {...props} bind:this={panel} class="panel" class:compact class:switching hidden={!open} role="dialog" aria-label={dialogLabel}>
+          <div {...props} bind:this={panel} class="panel" class:compact class:switching class:menu={icon === 'menu'} hidden={!open} role="dialog" aria-label={dialogLabel}>
             <Popover.Arrow width={16} height={9} style="color: var(--ss-toolbar-popup); line-height: 0" />
             <div class="body">{@render children(() => open = false)}</div>
           </div>
@@ -82,12 +88,19 @@
     transform-origin: var(--bits-popover-content-transform-origin);
   }
   .panel.compact { width: min(26rem, 100vw - 1rem); }
+  .panel.menu {
+    width: min(14rem, 100vw - 1rem);
+    --ss-toolbar-popup: var(--ss-surface);
+  }
   .body {
     display: flex;
     flex-direction: column;
     max-height: var(--panel-height);
     overflow: hidden;
     border-radius: inherit;
+    font-size: .8125rem;
+  }
+  .panel:not(.menu) .body {
     color-scheme: dark;
     --ss-surface: #27272e;
     --ss-canvas: #222228;
@@ -103,7 +116,6 @@
     --ss-focus: var(--ss-chrome-focus);
     color: var(--ss-text);
     background: #19191d;
-    font-size: var(--ss-text-small);
   }
   .body :global(.button.secondary) { --ss-brand-hover: var(--ss-text); }
   @media (prefers-reduced-motion: no-preference) {

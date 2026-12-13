@@ -645,9 +645,11 @@
     pointer-events: auto;
   }
   .open-grains span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  @media (max-width: 1000px) {
-    header.has-grain { flex-wrap: wrap; }
-    .has-grain .grain-toolbar { order: 3; flex-basis: 100%; padding: var(--ss-space-2) 0; }
+  header.has-grain .grain-toolbar { min-width: min(13rem, 55vw); }
+  @media (max-width: 32rem) {
+    header.has-grain .brand-group { max-width: 28px; }
+    header.has-grain .wordmark-clip { display: none; }
+    header.has-grain .grain-toolbar { padding-inline: var(--ss-space-2); }
   }
   @media (prefers-reduced-motion: no-preference) {
     .brand-group { transition: max-width var(--sidebar-transition); }
