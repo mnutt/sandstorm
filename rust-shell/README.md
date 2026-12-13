@@ -1166,14 +1166,16 @@ been merged. That branch used a vendored shell archive from fork commit
 `6b427072da39beef24c8d391ba69d012706610af` and a separate `@mnutt` isolate runtime.
 
 Per the spike's explicit dependency choice, this frontend uses exactly
-**`@mnutt/capnp-es@0.5.0`**, installed through the npm alias
-`"capnp-es": "npm:@mnutt/capnp-es@0.5.0"`. The alias matches the import emitted by
+**`@mnutt/capnp-es@0.7.0`**, installed through the npm alias
+`"capnp-es": "npm:@mnutt/capnp-es@0.7.0"`. The alias matches the import emitted by
 that compiler. Compiler and runtime therefore come from the same fork/version;
 the public unscoped package and local personal checkouts are not dependencies.
 The lockfile records the scoped tarball URL and integrity. Generated bindings
 are built from `schema/shell.capnp` and `schema/fixture.capnp`, not checked in.
 The fixture schema is compiled by Rust, TypeScript, and C++ toolchains.
-The 0.5.0 generator specializes branded generic results: `Result(InstallationState)`
+The frontend uses `capnpc-ts --browser` so the bundler can remove unused bindings.
+Clients and servers register their interfaces on construction.
+The generator specializes branded generic results. For example, `Result(InstallationState)`
 exposes an `InstallationState` value, verified by `frontend/tests/schema-types.ts`.
 
 The native frontend uses typed `Installer`/`Installation`, `Account`, `Sharing`,
@@ -1223,7 +1225,7 @@ all remaining main-shell features.
 | Lifetimes | Late opens release capabilities; malformed grain projections/URLs clean up sessions. Client cancellation deadlines release handles even if the acknowledgment never arrives. Closed Powerbox state terminates instead of polling indefinitely. |
 | Mutations | Follow-up read or authorization failures after a completed write are uncertain outcomes, never apparent policy rejections. No automatic replay. Definite policy rejections remain distinct from unknown outcomes; account/generation guards protect state during navigation and account changes. |
 | Limits | No additional production RPC throughput, connection, question, capability, subscription, grain, or share quotas. Transport framing follows the existing Meteor default; canonical validation and page sizing remain with Meteor. |
-| Bindings | Compiler/runtime pinned together at `@mnutt/capnp-es` 0.5.0; schema-type tests check branded payloads, including capability-bearing opens and observer arguments. Frontend and server deploy together. |
+| Bindings | Compiler/runtime pinned together at `@mnutt/capnp-es` 0.7.0; schema-type tests check branded payloads, including capability-bearing opens and observer arguments. Frontend and server deploy together. |
 
 Intentional RPC exceptions remain for malformed protocol data, failed capability
 factories on the wrong bootstrap (such as real-account operations in fixture
