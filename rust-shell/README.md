@@ -81,6 +81,9 @@ make -C rust-shell build
 make -C rust-shell run
 ```
 
+Development and test builds keep file and line information for backtraces.
+For full debugger support, set `CARGO_PROFILE_DEV_DEBUG=2`.
+
 Open **http://127.0.0.1:6082**. Use that exact origin; WebSocket admission checks
 both Host and Origin. Port 6081 is already occupied on the development machine.
 The main shell keeps its existing port (the UI links to

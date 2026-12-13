@@ -1,3 +1,7 @@
 [workspace]
 members = ["server"]
 resolver = "2"
+
+# Keep file and line numbers in backtraces for development and tests.
+[profile.dev]
+debug = 1
