@@ -278,6 +278,10 @@ EKAM_DEPS = Makefile $(filter $(EKAM_BOOTSTRAP),$(EKAM)) \
     $(wildcard src/capnp/* src/capnp/*/* src/kj/* src/kj/*/* src/node-capnp/* src/node-capnp/testdata/*) \
     tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a
 
+# KJ's concurrent symbolizer helpers can deadlock on the interceptor's shared
+# reply pipe. Run the test without file interception. It needs no build inputs.
+tmp/.ekam-run continuous: private export EKAM_TEST_DISABLE_INTERCEPTOR += kj/exception-test
+
 tmp/.ekam-run: $(EKAM_DEPS) shell/.meteor/release src/sandstorm/* | deps/llvm-build
 	@$(call color,building sandstorm with ekam)
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
