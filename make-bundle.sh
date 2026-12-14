@@ -104,6 +104,11 @@ METEOR_DEV_BUNDLE=$(./find-meteor-dev-bundle.sh)
 cp -r shell-build/bundle bundle
 rm -f bundle/README
 cp meteor-bundle-main.js bundle/sandstorm-main.js
+cp recover-sandcats.sh sandcats-setup.sh bundle/
+mkdir -p bundle/sandcats-client
+for module in setup index config transport validation; do
+  cp "shell/imports/server/sandcats-v2/$module.js" bundle/sandcats-client/
+done
 
 # Meteor wants us to do `npm install` in the bundle to prepare it. Its generated server manifest
 # pins build helpers that have since received security fixes, so update those pins before install.

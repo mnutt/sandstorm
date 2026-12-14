@@ -10,7 +10,22 @@
 set -euo pipefail
 
 SANDSTORM_DIR="${1:-/opt/sandstorm}"
-SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-sandcats.io}"
+# Parse values as data, never source sandstorm.conf as shell code.
+read_setting() {
+  [ -f "$SANDSTORM_DIR/sandstorm.conf" ] || return 0
+  awk -F= -v key="$1" '$1 ~ "^[[:space:]]*" key "[[:space:]]*$" {
+    sub(/^[^=]*=/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit
+  }' "$SANDSTORM_DIR/sandstorm.conf"
+}
+SANDCATS_BACKEND="${SANDCATS_BACKEND:-$(read_setting SANDCATS_BACKEND)}"
+SANDCATS_BACKEND="${SANDCATS_BACKEND:-legacy}"
+SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-$(read_setting SANDCATS_BASE_DOMAIN)}"
+if [ "$SANDCATS_BACKEND" = sandhost ]; then
+  SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-sandcats.org}"
+else
+  SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-sandcats.io}"
+fi
+BIND_IP="${BIND_IP:-$(read_setting BIND_IP)}"
 SANDCATS_API_BASE="${SANDCATS_API_BASE:-https://sandcats.io}"
 CURL_USER_AGENT="${CURL_USER_AGENT:-sandstorm-recover-script}"
 
@@ -233,6 +248,45 @@ sandcats_recover_domain() {
   echo "  sudo sandstorm renew-certificate"
 }
 
+sandhost_recover_interactive() {
+  set +x
+  SANDHOST_BUNDLE=$(cd -- "$(dirname -- "$0")" && pwd)
+  [ -f "$SANDHOST_BUNDLE/sandcats-setup.sh" ] ||
+    fail E_HELPER 'Run recover-sandcats.sh from an installed bundle with Sandhost setup support.'
+  SANDHOST_DIR="$SANDSTORM_DIR/var/sandcats"
+  sandhost_client validate-webkey || fail E_WEBKEY 'A valid var/sandcats/api-webkey file is required.'
+  DESIRED_SANDCATS_NAME=$(prompt "Name to recover under $SANDCATS_BASE_DOMAIN (without dots):" '')
+  [[ "$DESIRED_SANDCATS_NAME" =~ ^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$ ]] ||
+    fail E_NAME 'Invalid Sandcats name.'
+  sandhost_client request-recovery ||
+    fail E_RECOVER 'Could not request recovery email.'
+  echo 'Recovery token from your email (input hidden):' >&3
+  local token token_file
+  IFS= read -r -s -u 3 token
+  echo >&3
+  token_file=$(mktemp "$SANDHOST_DIR/recovery-token.XXXXXXXX")
+  printf '%s' "$token" > "$token_file"
+  unset token
+  if ! sandhost_client confirm-recovery "$token_file"; then
+    rm -f "$token_file"
+    fail E_RECOVER 'Recovery failed. The active key is unchanged; id_rsa.recovery is retained for retry.'
+  fi
+  rm -f "$token_file"
+  echo "Recovered $DESIRED_SANDCATS_NAME.$SANDCATS_BASE_DOMAIN. Restart Sandstorm to load the new key and update DNS."
+}
+
+# Settings come from the installer or recovery script, never from a config file in the helper.
+sandhost_client() {
+  SANDHOST_DIR="$SANDHOST_DIR" \
+  SANDCATS_BASE_DOMAIN="$SANDCATS_BASE_DOMAIN" \
+  DESIRED_SANDCATS_NAME="${DESIRED_SANDCATS_NAME:-}" \
+  SANDCATS_REGISTRATION_EMAIL="${SANDCATS_REGISTRATION_EMAIL:-}" \
+  SANDCATS_ADDRESS_MODE="${SANDCATS_ADDRESS_MODE:-observed}" \
+  SANDCATS_IP_ADDRESS="${SANDCATS_IP_ADDRESS:-}" BIND_IP="${BIND_IP:-}" \
+    bash "$SANDHOST_BUNDLE/sandcats-setup.sh" "$@"
+}
+
+
 main() {
   if [ ! -t 1 ]; then
     fail "E_NO_TTY" "This script is interactive. Please run it on a terminal."
@@ -243,6 +297,13 @@ main() {
 
   if [ ! -d "$SANDSTORM_DIR" ]; then
     fail "E_NO_DIR" "Sandstorm directory not found: $SANDSTORM_DIR"
+  fi
+
+  if [ "$SANDCATS_BACKEND" = sandhost ]; then
+    sandhost_recover_interactive
+    return
+  elif [ "$SANDCATS_BACKEND" != legacy ]; then
+    fail E_BACKEND 'SANDCATS_BACKEND must be legacy or sandhost.'
   fi
 
   echo "Sandcats.io Domain Recovery"

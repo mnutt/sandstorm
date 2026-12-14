@@ -311,7 +311,14 @@ DEFAULT_DIR_FOR_NON_ROOT="${OVERRIDE_SANDSTORM_DEFAULT_DIR:-${HOME:-opt}/sandsto
 DEFAULT_SMTP_PORT="30025"
 DEFAULT_UPDATE_CHANNEL="dev"
 DEFAULT_SERVER_USER="${OVERRIDE_SANDSTORM_DEFAULT_SERVER_USER:-sandstorm}"
-SANDCATS_BASE_DOMAIN="${OVERRIDE_SANDCATS_BASE_DOMAIN:-sandcats.io}"
+SANDCATS_BACKEND="${SANDCATS_BACKEND:-legacy}"
+case "$SANDCATS_BACKEND" in
+  legacy) SANDCATS_BASE_DOMAIN="${OVERRIDE_SANDCATS_BASE_DOMAIN:-sandcats.io}" ;;
+  sandhost) SANDCATS_BASE_DOMAIN="${OVERRIDE_SANDCATS_BASE_DOMAIN:-sandcats.org}" ;;
+  *) fail "E_SANDCATS_BACKEND" "SANDCATS_BACKEND must be legacy or sandhost." ;;
+esac
+SANDCATS_ADDRESS_MODE="${SANDCATS_ADDRESS_MODE:-}"
+SANDCATS_IP_ADDRESS="${SANDCATS_IP_ADDRESS:-}"
 ALLOW_DEV_ACCOUNTS="false"
 
 # Define functions for each stage of the install process.
@@ -417,6 +424,12 @@ rerun_script_as_root() {
   # to 'bash -c' the command gets cut off at the newline. ($@ contains newlines
   # because at the call site we used escaped newlines for readability.)
   local ENVVARS=$(echo $@)
+  # Preserve the API URL across the sudo handoff.
+  local SUDO_WEBKEY_ARGS=()
+  if [ "${SANDCATS_API_WEBKEY+x}" = x ]; then
+    export SANDCATS_API_WEBKEY
+    SUDO_WEBKEY_ARGS=(--preserve-env=SANDCATS_API_WEBKEY)
+  fi
 
   # Add CURL_USER_AGENT to ENVVARS, since we always need to pass this
   # through.
@@ -426,14 +439,14 @@ rerun_script_as_root() {
     # Probably ran like "curl https://sandstorm.org/install.sh | bash"
     echo "Re-running script as root..."
 
-    exec sudo bash -euo pipefail -c "curl -fs -A $CURL_USER_AGENT https://install.sandstorm.org | $ENVVARS bash"
+    exec sudo "${SUDO_WEBKEY_ARGS[@]}" bash -euo pipefail -c "curl -fs -A $CURL_USER_AGENT https://install.sandstorm.org | $ENVVARS bash"
   elif [ "$(basename $SCRIPT_NAME)" == install.sh ] && [ -e "$0" ]; then
     # Probably ran like "bash install.sh" or "./install.sh".
     echo "Re-running script as root..."
     if [ ${#ORIGINAL_ARGS[@]} = 0 ]; then
-      exec sudo $ENVVARS bash "$SCRIPT_NAME"
+      exec sudo "${SUDO_WEBKEY_ARGS[@]}" $ENVVARS bash "$SCRIPT_NAME"
     else
-      exec sudo $ENVVARS bash "$SCRIPT_NAME" "${ORIGINAL_ARGS[@]}"
+      exec sudo "${SUDO_WEBKEY_ARGS[@]}" $ENVVARS bash "$SCRIPT_NAME" "${ORIGINAL_ARGS[@]}"
     fi
   fi
 
@@ -854,7 +867,7 @@ full_server_install() {
       MSG="$MSG If you need support for non-sandcats full-server unattended installs, please file a bug."
       fail "E_USE_DEFAULTS_NEEDS_DESIRED_SANDCATS_NAME" "$MSG"
     else
-      if [ -z "${SANDCATS_DOMAIN_RESERVATION_TOKEN:-}" ] ; then
+      if [ "$SANDCATS_BACKEND" = legacy ] && [ -z "${SANDCATS_DOMAIN_RESERVATION_TOKEN:-}" ] ; then
         local MSG="When operating in USE_DEFAULTS mode, if you want a sandcats.io domain,"
         MSG="$MSG you must pre-reserve it before running this script. Specify it via the"
         MSG="$MSG SANDCATS_DOMAIN_RESERVATION_TOKEN environment variable."
@@ -881,7 +894,7 @@ full_server_install() {
     echo ""
     echo "* Install Sandstorm in $DEFAULT_DIR_FOR_ROOT"
     echo "* Automatically keep Sandstorm up-to-date"
-    echo "* Configure auto-renewing HTTPS if you use a subdomain of sandcats.io"
+    echo "* Configure auto-renewing HTTPS if you use a subdomain of $SANDCATS_BASE_DOMAIN"
     echo "* Create a service user ($DEFAULT_SERVER_USER) that owns Sandstorm's files"
     if [ "unknown" == "$INIT_SYSTEM" ]; then
       echo "*** WARNING: Could not detect how to run Sandstorm at startup on your system. ***"
@@ -945,6 +958,10 @@ full_server_install() {
                              DESIRED_SANDCATS_NAME="${DESIRED_SANDCATS_NAME:-}" \
                              SANDCATS_REGISTRATION_EMAIL="${SANDCATS_REGISTRATION_EMAIL:-}" \
                              ACME_EMAIL="${ACME_EMAIL:-}" \
+                             ACME_DIRECTORY="${ACME_DIRECTORY:-}" \
+                             SANDCATS_BACKEND="$SANDCATS_BACKEND" \
+                             SANDCATS_ADDRESS_MODE="$SANDCATS_ADDRESS_MODE" \
+                             SANDCATS_IP_ADDRESS="$SANDCATS_IP_ADDRESS" \
                              OVERRIDE_SANDCATS_BASE_DOMAIN="${OVERRIDE_SANDCATS_BASE_DOMAIN:-}" \
                              OVERRIDE_SANDCATS_API_BASE="${OVERRIDE_SANDCATS_API_BASE:-}" \
                              OVERRIDE_NC_PATH="${OVERRIDE_NC_PATH:-}" \
@@ -964,7 +981,7 @@ full_server_install() {
 
   # Accepting this indicates a few things.
   if [ "yes" = "${ACCEPTED_FULL_SERVER_INSTALL}" ]; then
-    UPDATE_CHANNEL="$DEFAULT_UPDATE_CHANNEL"
+    UPDATE_CHANNEL="${UPDATE_CHANNEL:-$DEFAULT_UPDATE_CHANNEL}"
     DIR="$DEFAULT_DIR_FOR_ROOT"
     USE_EXTERNAL_INTERFACE="yes"
     USE_SANDCATS="yes"
@@ -978,7 +995,96 @@ full_server_install() {
   fi
 }
 
+sandhost_configure() {
+  SANDHOST_BUNDLE="$PWD/$BUILD_DIR"
+  [ -f "$SANDHOST_BUNDLE/sandcats-setup.sh" ] ||
+    fail "E_SANDCATS_HELPER" "This bundle lacks Sandhost setup support. Use a newer bundle."
+  SANDHOST_DIR="$PWD/var/sandcats"
+  [[ "$SANDCATS_BASE_DOMAIN" =~ ^[a-z0-9]+([.-][a-z0-9]+)*\.[a-z]{2,}$ ]] ||
+    fail "E_SANDCATS_DOMAIN" "Invalid SANDCATS_BASE_DOMAIN."
+  sandcats_generate_keys
+  if [ -n "${SANDCATS_API_WEBKEY:-}" ]; then
+    printf '%s\n' "$SANDCATS_API_WEBKEY" > "$SANDHOST_DIR/api-webkey"
+    unset SANDCATS_API_WEBKEY
+  elif [ ! -f "$SANDHOST_DIR/api-webkey" ]; then
+    if [ "$USE_DEFAULTS" = yes ]; then
+      fail "E_SANDCATS_WEBKEY" "Set SANDCATS_API_WEBKEY to the full exported API webkey URL."
+    fi
+    echo "Enter the Installation API webkey URL for $SANDCATS_BASE_DOMAIN:" >&3
+    local webkey
+    IFS= read -r -u 3 webkey
+    echo >&3
+    printf '%s\n' "$webkey" > "$SANDHOST_DIR/api-webkey"
+    unset webkey
+  fi
+  if [ "$CURRENTLY_UID_ZERO" = yes ]; then
+    chown "$SERVER_USER:$SERVER_USER" "$SANDHOST_DIR/api-webkey"
+  fi
+  sandhost_client validate-webkey || fail "E_SANDCATS_WEBKEY" "Expected a file containing https://API-HOST/#TOKEN."
+  SANDCATS_ADDRESS_MODE="${SANDCATS_ADDRESS_MODE:-$(prompt 'Address mode: observed (public IPv4) or explicit (Tailscale)?' observed)}"
+  if [ "$SANDCATS_ADDRESS_MODE" = explicit ] && [ -z "$SANDCATS_IP_ADDRESS" ]; then
+    SANDCATS_IP_ADDRESS=$(prompt 'Tailscale IPv4 address (100.64.0.0/10):' '')
+  fi
+  sandhost_client validate-address || fail "E_SANDCATS_ADDRESS" "Use observed with no address, or explicit with a Tailscale IPv4."
+  while true; do
+    DESIRED_SANDCATS_NAME="${DESIRED_SANDCATS_NAME:-$(prompt "Choose a name under $SANDCATS_BASE_DOMAIN (none to skip, recover for recovery):" '')}"
+    case "$DESIRED_SANDCATS_NAME" in
+      none) return ;;
+      recover)
+        DESIRED_SANDCATS_NAME=$(prompt 'Name to recover (without the base domain):' '')
+        [[ "$DESIRED_SANDCATS_NAME" =~ ^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$ ]] ||
+          fail "E_SANDCATS_NAME" "Invalid Sandcats name."
+        sandhost_client request-recovery ||
+          fail "E_SANDCATS_RECOVER" "Could not request recovery email."
+        set +x
+        echo 'Recovery token from your email (input hidden):' >&3
+        local token token_file
+        IFS= read -r -s -u 3 token
+        echo >&3
+        token_file=$(mktemp "$SANDHOST_DIR/recovery-token.XXXXXXXX")
+        printf '%s' "$token" > "$token_file"
+        unset token
+        if ! sandhost_client confirm-recovery "$token_file"; then
+          rm -f "$token_file"
+          fail "E_SANDCATS_RECOVER" "Recovery failed; the candidate key is retained in var/sandcats/id_rsa.recovery."
+        fi
+        rm -f "$token_file"
+        break ;;
+    esac
+    if [[ "$DESIRED_SANDCATS_NAME" =~ ^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$ ]]; then
+      SANDCATS_REGISTRATION_EMAIL="${SANDCATS_REGISTRATION_EMAIL:-$(prompt 'Recovery email address:' '')}"
+      if [ -n "$SANDCATS_REGISTRATION_EMAIL" ] && sandhost_client register; then break; fi
+    fi
+    if [ "$USE_DEFAULTS" = yes ]; then
+      fail "E_SANDCATS_REGISTER" "Registration failed. Check name, email, webkey and address settings."
+    fi
+    echo 'Registration failed. Check the API settings or try another name (none to skip).'
+    unset DESIRED_SANDCATS_NAME SANDCATS_REGISTRATION_EMAIL
+  done
+  SS_HOSTNAME="${DESIRED_SANDCATS_NAME}.${SANDCATS_BASE_DOMAIN}"
+  USE_EXTERNAL_INTERFACE=yes
+  USE_HTTPS=yes
+  SANDCATS_SUCCESSFUL=yes
+  echo "Sandcats accepted $SS_HOSTNAME. DNS publication may still be pending."
+}
+
+# Settings come from the installer or recovery script, never from a config file in the helper.
+sandhost_client() {
+  SANDHOST_DIR="$SANDHOST_DIR" \
+  SANDCATS_BASE_DOMAIN="$SANDCATS_BASE_DOMAIN" \
+  DESIRED_SANDCATS_NAME="${DESIRED_SANDCATS_NAME:-}" \
+  SANDCATS_REGISTRATION_EMAIL="${SANDCATS_REGISTRATION_EMAIL:-}" \
+  SANDCATS_ADDRESS_MODE="${SANDCATS_ADDRESS_MODE:-observed}" \
+  SANDCATS_IP_ADDRESS="${SANDCATS_IP_ADDRESS:-}" BIND_IP="${BIND_IP:-}" \
+    bash "$SANDHOST_BUNDLE/sandcats-setup.sh" "$@"
+}
+
+
 sandcats_configure() {
+  if [ "$SANDCATS_BACKEND" = sandhost ]; then
+    sandhost_configure
+    return
+  fi
   # We generate the public key before prompting for a desired hostname
   # so that when the user presses enter, we can try to register the
   # hostname, and if that succeeds, we are totally done. This avoids a
@@ -1358,6 +1464,9 @@ save_config() {
   writeConfig SERVER_USER PORT MONGO_PORT BIND_IP BASE_URL WILDCARD_HOST UPDATE_CHANNEL ALLOW_DEV_ACCOUNTS SMTP_LISTEN_PORT > sandstorm.conf
   if [ "yes" = "$SANDCATS_SUCCESSFUL" ] ; then
     writeConfig SANDCATS_BASE_DOMAIN >> sandstorm.conf
+    if [ "$SANDCATS_BACKEND" = sandhost ]; then
+      writeConfig SANDCATS_BACKEND SANDCATS_ADDRESS_MODE SANDCATS_IP_ADDRESS >> sandstorm.conf
+    fi
   fi
   if [ "yes" = "$USE_HTTPS" ] ; then
     writeConfig HTTPS_PORT >> sandstorm.conf
@@ -2189,7 +2298,11 @@ configure_https() {
     ACME_EMAIL="$(prompt "Your email address for Let's Encrypt:" "${SANDCATS_REGISTRATION_EMAIL:-}")"
   fi
 
-  $DIR/sandstorm create-acme-account "$ACME_EMAIL" --accept-terms ||
+  local ACME_DIRECTORY_ARGS=()
+  if [ -n "${ACME_DIRECTORY:-}" ]; then
+    ACME_DIRECTORY_ARGS=(--directory "$ACME_DIRECTORY")
+  fi
+  $DIR/sandstorm create-acme-account "$ACME_EMAIL" --accept-terms "${ACME_DIRECTORY_ARGS[@]}" ||
       fail "E_CREATE_ACME_ACCOUNT" "Failed to create Let's Encrypt account."
 
   echo "Your Let's Encrypt account has been created. Now we'll fetch a certificate!"
@@ -2218,10 +2331,11 @@ choose_server_user_if_needed
 create_server_user_if_needed
 configure_auto_updates
 configure_dev_accounts
-configure_hostnames
-save_config
+# Extract first so hostname registration can use the bundled client and runtime.
 download_latest_bundle_and_extract_if_needed
 extract_bundle_if_provided
+configure_hostnames
+save_config
 make_runtime_directories
 generate_admin_token
 set_permissions
