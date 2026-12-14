@@ -177,9 +177,16 @@
       "was": "oli: %s",
       "renamedFrom": "nimetty lähteestä: %s"
     },
+    "grainTitlePopup": {
+      "prompt": "Anna uusi otsikko:",
+      "promptNotOwner": "Anna uusi henkilökohtainen otsikko. Tämä ei muuta jyvän omistajan käyttämää otsikkoa."
+    },
     "grainDeleteButton": {
       "hint": "Siirrä roskikseen",
       "text": "Siirrä roskiikseen"
+    },
+    "grainDeletePopup": {
+      "confirmationMessage": "Haluatko varmasti siirtää tämän jyvän roskakoriin?"
     },
     "grainDebugLogButton": {
       "hint": "Näytä Debuggaus Loki",
@@ -211,6 +218,10 @@
       "hint": "Käynnistä ohjelma uudelleen",
       "text": "Käynnistä uudelleen"
     },
+    "grainSettingsButton": {
+      "hint": "Jyvän asetukset",
+      "text": "Asetukset"
+    },
     "grainApiTokenButton": {
       "hint": "Tee webavain",
       "text": "Tee&nbsp;Webavain"
@@ -234,6 +245,91 @@
     "grainShareButton": {
       "hint": "Jaa pääsy tähän jyvään",
       "text": "Jaa pääsy"
+    },
+    "capabilities": {
+      "received": "Jyvän käytettävissä olevat ulkoiset resurssit",
+      "offered": "Jyvän muille myöntämät käyttövaltuudet",
+      "loading": "Ladataan tallennettuja käyttövaltuuksia…",
+      "noneReceived": "Tällä jyvällä ei ole tallennettuja käyttövaltuuksia.",
+      "noneOffered": "Tämä jyvä ei tarjoa mitään käyttövaltuustyyppejä.",
+      "unnamed": "Nimetön käyttövaltuus (__id__)",
+      "label": "Nimi",
+      "type": "Tyyppi",
+      "source": "Lähde",
+      "openProvider": "Avaa jyvä",
+      "saved": "Tallennettu",
+      "actions": "Toiminnot",
+      "tags": "Käyttövaltuus",
+      "apiDetails": "Rajapinnan tiedot",
+      "status": "Tila",
+      "revoked": "Peruttu",
+      "expires": "Vanhenee __date__",
+      "expiresIfUnused": "Vanhenee __date__, ellei sitä käytetä",
+      "allAccess": "Täysi käyttöoikeus",
+      "assignedRole": "Myönnetty rooli: __role__",
+      "roleId": "Myönnetty rooli #__id__",
+      "adds": "Lisää: __names__",
+      "removes": "Poistaa: __names__",
+      "allServices": "Kaikki määritetyt kirjautumispalvelut",
+      "noServices": "Ei luotettuja kirjautumispalveluita",
+      "auth": {
+        "none": "Ei tunnistautumista",
+        "basic": "HTTP Basic -tunnistautuminen",
+        "bearer": "Bearer-tunnistautuminen",
+        "refresh": "OAuth-päivitystunnus"
+      },
+      "transport": {
+        "none": "Suora TCP-yhteys",
+        "tls": "Sandstormin tarjoama TLS-salaus"
+      },
+      "canonicalUrl": "Rajapinnan ensisijainen osoite:",
+      "authentication": "Tunnistautuminen",
+      "oauthScopes": "OAuth-käyttöoikeusalueet",
+      "noNamedScopes": "Ei ilmoitettu",
+      "unreadableTag": "Rajapinnan tietoja ei voitu lukea.",
+      "loadingOffered": "Ladataan tarjottuja käyttövaltuuksia…",
+      "matchQuality": "Vastaavuus",
+      "preferred": "Ensisijainen",
+      "acceptable": "Hyväksyttävä",
+      "kinds": {
+        "http": "HTTP-rajapinta",
+        "identity": "Henkilöllisyys",
+        "ipNetwork": "Lähtevät verkkoyhteydet",
+        "ipInterface": "Saapuvat verkkoyhteydet",
+        "emailVerifier": "Sähköpostiosoitteen vahvistaja",
+        "verifiedEmail": "Vahvistettu sähköpostiosoite",
+        "stripePaymentSource": "Maksutapa",
+        "grainObject": "Jyvän objekti",
+        "grainView": "Jyvän näkymä",
+        "system": "Sandstormin käyttövaltuus",
+        "linked": "Linkitetty käyttövaltuus",
+        "unknown": "Tuntematon"
+      },
+      "untagged": "Käyttövaltuus ilman tunnisteita",
+      "drop": "Poista",
+      "confirmDrop": "Poistetaanko käyttövaltuus ”__label__” ja käynnistetäänkö jyvä uudelleen? Tallennettu viite poistetaan ja jyvän aktiiviset yhteydet katkaistaan. Kaikkien jyvää käyttävien työskentely keskeytyy, ja tallentamattomat muutokset voivat hävitä.",
+      "restartFailedAfterDrop": "Tallennettu viite poistettiin, mutta uudelleenkäynnistys epäonnistui. Yritä uudelleen jyvän työkalurivin Käynnistä uudelleen -painikkeella.",
+      "dropFailed": "Käyttövaltuutta ei voitu poistaa. __message__"
+    },
+    "settings": {
+      "title": "Jyvän asetukset",
+      "returnToGrain": "Palaa jyvään",
+      "scheduledTasks": {
+        "title": "Ajoitetut tehtävät",
+        "headings": {
+          "description": "Kuvaus",
+          "period": "Toistoväli",
+          "next": "Seuraava suoritusaika",
+          "created": "Luotu"
+        },
+        "periodNames": {
+          "annually": "Vuosittain",
+          "monthly": "Kuukausittain",
+          "weekly": "Viikoittain",
+          "daily": "Päivittäin",
+          "hourly": "Tunneittain"
+        }
+      }
     },
     "whoHasAccessPopup": {
       "title": "Kenellä on pääsy",
@@ -317,6 +413,7 @@
         },
         "trashButton": "Näytä roskakori (%s)",
         "moveToTrash": "Siirrä roskakoriin",
+        "saveBackup": "Tallenna varmuuskopio",
         "trash": {
           "emptyButton": "Tyhjennä roskakori",
           "explanation": "(Solut poistetaan lopullisesti kun ne ovat olleet 30 päivää roskakorissa. Pitääksesi jyvän, palauta se päälistaan.)"
@@ -370,7 +467,8 @@
       "sandstormGrainTable": {
         "bulkAction": {
           "disabledHints": {
-            "mustSelectGrains": "Suorittaaksesi joukkotoimintoja, sinun täytyy ensin valita muutamia jyviä listalta."
+            "mustSelectGrains": "Suorittaaksesi joukkotoimintoja, sinun täytyy ensin valita muutamia jyviä listalta.",
+            "grainsOwnedByOthers": "Osa valitsemistasi jyvistä on muiden käyttäjien omistuksessa. Voit varmuuskopioida vain omia jyviäsi."
           }
         },
         "tableHeader": {
@@ -521,7 +619,7 @@
     }
   },
   "admin": {
-    "title": "Admin",
+    "title": "Ylläpito",
     "admin": {
       "newAdmin": {
         "title": "Hallintapaneeli",
@@ -576,9 +674,9 @@
         "title": "Google kirjautuminen asetukset",
         "formerBaseUrlWarning": "Tämä palvelin on siirtynyt lähteestä <code>__former__</code> kohteeseen <code>__current__</code>. Sinun tarvitsee vierailla <a target=\"_blank\" href=\"https://console.developers.google.com/\">https://console.developers.google.com/</a> ja päivittää \"Authorized Javascript Origins\" ja \"Authorized Redirect URI\" tälle Client ID:lle sisältämään allaolevat arvot.",
         "error": "Muutosten tallentaminen epäonnistui: %s",
-        "explanation": "Sitten, kopioi Client ID and Client secret tähän alle:",
-        "clientId": "Client ID:",
-        "clientSecret": "Client secret:",
+        "explanation": "Kopioi sitten asiakastunnus ja asiakassalaisuus alla oleviin kenttiin:",
+        "clientId": "Asiakastunnus:",
+        "clientSecret": "Asiakassalaisuus:",
         "saveButton": "Tallenna",
         "enableButton": "Ota käyttöön",
         "cancelButton": "Peruuta",
@@ -593,9 +691,9 @@
       "adminIdentityProviderConfigureGitHub": {
         "title": "GitHub kirjautuminen asetukset",
         "formerBaseUrlWarning": "Tämä palvelin on siirtynyt lähteestä <code>__former__</code> kohteeseen <code>__current__</code>. Sinun tarvitsee vierailla <a target=\"_blank\" href=\"https://github.com/settings/developers\">https://github.com/settings/developers</a> ja päivittää Homepage URL ja Authorization callback URL tälle ohjelmalle allaolevien arvojen mukaisesti.",
-        "explanation": "Sitten, kopioi Client ID ja Client secret tähän alle:",
-        "clientId": "Client ID:",
-        "clientSecret": "Client secret:",
+        "explanation": "Kopioi sitten asiakastunnus ja asiakassalaisuus alla oleviin kenttiin:",
+        "clientId": "Asiakastunnus:",
+        "clientSecret": "Asiakassalaisuus:",
         "saveButton": "Tallenna",
         "enableButton": "Ota käyttöön",
         "cancelButton": "Peruuta",
@@ -617,7 +715,7 @@
           "subtext": "Valinnainen, mutta tarvitaan määrittäessä bind DN yllä."
         },
         "base": {
-          "label": "Base DN",
+          "label": "Haun juuren DN",
           "subtext": "Juuri objekti jota etsitään käyttäjätili nodeissa, esim. <code>ou=users,dc=example,dc=com</code>"
         },
         "searchUsername": {
@@ -646,6 +744,26 @@
         "cancelButton": "Peruuta",
         "disableButton": "Poista käytöstä"
       },
+      "oidcLoginSetupInstructions": {
+        "explanation": "Hanki ensin OpenID Connect -asiakastunnus ja -salaisuus. Toimi näin:",
+        "step1": "Avaa tunnistuspalvelusi asetukset.",
+        "step2": "Aseta kotisivun osoitteeksi <span class=\"idp-config-url\">%s</span>",
+        "step3": "Aseta valtuutuksen paluuosoitteeksi <span class=\"idp-config-url\">%s_oauth/oidc</span>"
+      },
+      "adminIdentityProviderConfigureOidc": {
+        "title": "OpenID Connect -kirjautumisen asetukset",
+        "error": "Muutosten tallentaminen epäonnistui: %s",
+        "explanation": "Täytä tunnistuspalvelusi tiedot:",
+        "serverUrl": "Tunnistuspalvelimen osoite:",
+        "clientId": "Asiakastunnus:",
+        "clientSecret": "Asiakassalaisuus:",
+        "advanced-explanation": "Jotkin tunnistuspalvelut edellyttävät lisäasetusten määrittämistä:",
+        "clientAuthMethod": "Asiakkaan tunnistautumistapa:",
+        "saveButton": "Tallenna",
+        "enableButton": "Ota käyttöön",
+        "cancelButton": "Peruuta",
+        "disableButton": "Poista käytöstä"
+      },
       "adminIdentityProviderConfigureSaml": {
         "title": "SAML kirjautumis asetukset",
         "explanation": "Sinun SAML IDP tulisi olla määritetty palauttamaan samana säilyvä nameID. Lisäksi, jos ei käytä Active Directorya, sinun <strong>täytyy</strong> asettaa IDP:si tarjoamaan kaksi lisämäärettä, <code>email</code> ja <code>displayName</code>.",
@@ -663,15 +781,15 @@
         },
         "publicCert": {
           "label": "SAML sertifikaatti ylläolevalle tarjoajalle:",
-          "placeholder": "base64 encoded cert (e.g. MIID...8F==)"
+          "placeholder": "Base64-koodattu varmenne (esim. MIID...8F==)"
         },
         "entityId": {
-          "label": "Entity ID:"
+          "label": "Entiteettitunnus:"
         },
         "saveButton": "Tallenna",
         "enableButton": "Ota käyttöön",
         "cancelButton": "Peruuta",
-        "disableButton": "Poista käytöstäDisable"
+        "disableButton": "Poista käytöstä"
       },
       "adminIdentityProviderTable": {
         "title": "Kirjautumistavat",
@@ -706,7 +824,7 @@
             "subtext": "Huom: poistettu käytöstä koska sähköposti kirjautumisen asetuksia ei ole määritelty."
           },
           "emailDomain": {
-            "label": "Domain:",
+            "label": "Verkkotunnus:",
             "subtext": "Käyttäjät joiden sähköpostiosoitteena on tämä domain tulevat olemaan tämän palvelimen organisaation jäseniä."
           },
           "gappsToggle": {
@@ -714,12 +832,16 @@
             "subtext": "Huom: poistettu käytöstä koska Google kirjautuminen ei ole määriteltynä."
           },
           "gappsDomain": {
-            "label": "Domain:",
+            "label": "Verkkotunnus:",
             "subtext": "Käyttäjät joilla on Google Workspace tili tällä domainilla tulevat olemaan tämän palvelimen organisaation jäseniä."
           },
           "ldapToggle": {
             "label": "Käyttäjät tunnistautuvat LDAPin kautta",
             "subtext": "Huom: poistettu käytöstä koska LDAP kirjautumista ei ole määriteltynä."
+          },
+          "oidcToggle": {
+            "label": "OpenID Connectilla tunnistautuneet käyttäjät",
+            "subtext": "Asetus ei ole käytettävissä, koska OpenID Connect -kirjautumista ei ole määritetty."
           },
           "samlToggle": {
             "label": "Käyttäjät tunnistautuvat SAMLin kautta",
@@ -916,12 +1038,12 @@
     "userAccounts": {
       "newAdminUserTableRow": {
         "admin": {
-          "hint": "Admin",
-          "cap": "A"
+          "hint": "Ylläpitäjä",
+          "cap": "Y"
         },
         "user": {
           "hint": "Käyttäjä",
-          "cap": "U"
+          "cap": "K"
         },
         "visitor": {
           "hint": "Vierailija",
@@ -949,7 +1071,7 @@
         },
         "filter": {
           "explanation": "Näytä:",
-          "admin": "Admin",
+          "admin": "Ylläpitäjä",
           "user": "Käyttäjä",
           "visitor": "Vierailija"
         }
@@ -1015,7 +1137,7 @@
         "role": {
           "title": "Rooli",
           "admin": {
-            "label": "Admin",
+            "label": "Ylläpitäjä",
             "explanation": "Hallitsee kaikkia tilejä.  Voi asentaa ohjelmia, luoda jyviä, ja hallita palvelinta.",
             "isAdmin": "Nykyinen rooli",
             "isNotAdmin": "Ylennä adminiksi"
@@ -1501,7 +1623,7 @@
       "devLoginForm": {
         "label": "Dev tilillä",
         "hint": "vähennä",
-        "alice": "Alice (admin)",
+        "alice": "Alice (ylläpitäjä)",
         "bob": "Bob",
         "carol": "Carol",
         "dave": "Dave",
@@ -1681,7 +1803,7 @@
           "subtext": "Huom: poistettu käytöstä koska sähköpostikirjautumista ei ole määritelty."
         },
         "emailDomain": {
-          "label": "Domain:",
+          "label": "Verkkotunnus:",
           "subtext": "Käyttäjät joilla on tämän domainin sähköpostiosoite tulevat olemaan tämän palvelimen organisaation jäseniä."
         },
         "gappsToggle": {
@@ -1689,12 +1811,16 @@
           "subtext": "Huom: poistettu käytöstä koska Google kirjautumista ei ole määritelty."
         },
         "gappsDomain": {
-          "label": "Domain:",
+          "label": "Verkkotunnus:",
           "subtext": "Käyttäjät joilla on Google Workspace tili tällä domainilla tulevat olemaan tämän palvelimen organisaation jäseniä."
         },
         "ldapToggle": {
           "label": "LDAPin kautta kirjautuneet käyttäjät",
           "subtext": "Huom: poistettu käytöstä koska LDAP kirjautumista ei ole määritelty."
+        },
+        "oidcToggle": {
+          "label": "OpenID Connectilla tunnistautuneet käyttäjät",
+          "subtext": "Asetus ei ole käytettävissä, koska OpenID Connect -kirjautumista ei ole määritetty."
         },
         "samlToggle": {
           "label": "SAMLin kautta kirjautuneet käyttäjät",
