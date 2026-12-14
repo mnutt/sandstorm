@@ -23,7 +23,9 @@ CXXFLAGS=$(CFLAGS)
 BUILD=0
 PARALLEL=$(shell nproc)
 LIBS=
-EKAM=ekam
+# Older installed versions of Ekam lack -x. Fall back to the pinned bootstrap.
+EKAM_BOOTSTRAP = deps/ekam/bin/ekam-bootstrap
+EKAM := $(shell ekam -x probe -h >/dev/null 2>&1 && echo ekam || echo $(EKAM_BOOTSTRAP))
 
 # You generally should not modify this.
 # TODO(cleanup): -fPIC is unfortunate since most of our code is static binaries
@@ -190,7 +192,7 @@ DEPS=capnproto ekam libsodium node-capnp boringssl clang
 # We list remotes so that if projects move hosts, we can pull from their new
 # canonical location.
 REMOTE_capnproto=https://github.com/sandstorm-io/capnproto.git master
-REMOTE_ekam=https://github.com/sandstorm-io/ekam.git master
+REMOTE_ekam=https://github.com/sandstorm-org/ekam.git source-exclusions
 REMOTE_libseccomp=https://github.com/seccomp/libseccomp master
 REMOTE_libsodium=https://github.com/jedisct1/libsodium.git stable
 REMOTE_node-capnp=https://github.com/sandstorm-org/node-capnp.git node26
@@ -265,23 +267,26 @@ deps/libsodium/build/src/libsodium/.libs/libsodium.a: deps/libsodium/build/Makef
 # ====================================================================
 # Ekam bootstrap and C++ binaries
 
-tmp/ekam-bin: tmp/.deps
-	@mkdir -p tmp
-	@rm -f tmp/ekam-bin
-	@which ekam >/dev/null && ln -s "`which ekam`" tmp/ekam-bin || \
-	    (cd deps/ekam && $(MAKE) bin/ekam-bootstrap && \
-	     cd ../.. && ln -s ../deps/ekam/bin/ekam-bootstrap tmp/ekam-bin)
+$(EKAM_BOOTSTRAP): tmp/.deps FORCE
+	@$(MAKE) -C deps/ekam bin/ekam-bootstrap
 
-tmp/.ekam-run: shell/.meteor/release $(wildcard src/node-capnp/*) tmp/ekam-bin src/sandstorm/* tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+# The v1.6.1 release ships generated sources that differ from a fresh bootstrap.
+EKAM_FLAGS = -j$(PARALLEL) -x capnp/bootstrap-test.ekam-rule
+EKAM_DEPS = Makefile $(filter $(EKAM_BOOTSTRAP),$(EKAM)) \
+    $(wildcard src/capnp/* src/capnp/*/* src/kj/* src/kj/*/* src/node-capnp/* src/node-capnp/testdata/*) \
+    tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a
+
+tmp/.ekam-run: $(EKAM_DEPS) shell/.meteor/release src/sandstorm/* | deps/llvm-build
 	@$(call color,building sandstorm with ekam)
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
-	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) tmp/ekam-bin -j$(PARALLEL)
+	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) $(EKAM) $(EKAM_FLAGS)
 	@touch tmp/.ekam-run
 
-continuous: tmp/.deps deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+# Only the full Ekam binary provides the network dashboard.
+continuous: $(EKAM_DEPS) | deps/llvm-build
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
-	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) $(EKAM) -j$(PARALLEL) -c -n :41315 || \
-	    ($(call color,You probably need to install ekam and put it on your path; see github.com/sandstorm-io/ekam) && false)
+	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) $(EKAM) $(EKAM_FLAGS) -c \
+	    $(if $(filter-out $(EKAM_BOOTSTRAP),$(EKAM)),-n :41315)
 
 # ====================================================================
 # Front-end shell
