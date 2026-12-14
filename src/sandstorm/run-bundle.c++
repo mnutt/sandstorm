@@ -2659,6 +2659,8 @@ private:
 
       dropPrivs(config.uids, avoidUserns);
 
+      kj::Own<LocalRpc> localRpc;
+      if (config.useMultipartyRpc) localRpc = kj::heap<LocalRpc>();
       auto paf = kj::newPromiseAndFulfiller<Backend::Client>();
       TwoPartyServerWithClientBootstrap server(kj::mv(paf.promise));
 
@@ -2672,17 +2674,23 @@ private:
 
       paf.fulfiller->fulfill(kj::heap<BackendImpl>(
         *io.lowLevelProvider,
-        network,
+        network, localRpc.get(),
         server.getBootstrap().castAs<SandstormCoreFactory>(),
         kj::mv(grainsCgroup),
         sandboxUid,
         config.useExperimentalSeccompFilter,
         config.logSeccompViolations));
 
-      auto gatewayServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
+      capnp::Capability::Client router = kj::refcounted<CapRedirector>([&]() {
         return server.getBootstrap().castAs<SandstormCoreFactory>()
             .getGatewayRouterRequest().send().getRouter();
-      }));
+      });
+      auto serveGateway = [&]() {
+        if (localRpc.get() != nullptr) return localRpc->listen(*gatewayListener, router);
+        auto server = kj::heap<capnp::TwoPartyServer>(router);
+        auto serving = server->listen(*gatewayListener);
+        return serving.attach(kj::mv(server));
+      };
 
       // Listen for connections on the shell CLI socket and forward them to the shell. We do this
       // in the backend, rather than in the shell itself, mainly because node-capnp lacks support
@@ -2700,7 +2708,7 @@ private:
       outPipe = nullptr;
 
       server.listen(kj::mv(listener))
-          .exclusiveJoin(gatewayServer->listen(*gatewayListener))
+          .exclusiveJoin(serveGateway())
           .exclusiveJoin(shellCliServer->listen(*shellCliListener))
           // Rotate logs, keeping 1-2MB worth. We do this in the backend process mainly because
           // it is the only asynchronous process in run-bundle.c++.
@@ -2743,8 +2751,25 @@ private:
           FdBundle::GATEWAY_BACKEND, *io.lowLevelProvider);
       kj::CapabilityStreamNetworkAddress backendAddr(*io.provider, *backendCapStream);
       auto backendConn = backendAddr.connect().wait(io.waitScope);
-      capnp::TwoPartyClient backendClient(*backendConn);
-      auto router = backendClient.bootstrap().castAs<GatewayRouter>();
+      kj::Own<LocalRpc> localRpc;
+      auto connectBackend = [&]() -> LocalRpc::Client {
+        if (config.useMultipartyRpc) {
+          localRpc = kj::heap<LocalRpc>(io.provider->getTimer(), [&io](kj::StringPtr grainId) {
+            KJ_REQUIRE(grainId.size() >= 8 && !grainId.startsWith(".") &&
+                       grainId.findFirst('/') == kj::none && grainId.findFirst('\0') == kj::none);
+            return io.provider->getNetwork()
+                .parseAddress(kj::str("unix:/var/sandstorm/grains/", grainId, "/gateway"))
+                .then([](kj::Own<kj::NetworkAddress> address) { return address->connect(); });
+          });
+          return localRpc->dial(kj::mv(backendConn), nullptr);
+        }
+        auto client = kj::heap<capnp::TwoPartyClient>(*backendConn);
+        auto cap = client->bootstrap();
+        auto disconnect = client->onDisconnect();
+        return {kj::mv(cap), disconnect.attach(kj::mv(client))};
+      };
+      auto backendClient = connectBackend();
+      auto router = backendClient.cap.castAs<GatewayRouter>();
 
       auto shellHttpConn = fdBundle.consumeClient(FdBundle::SHELL_HTTP, *io.lowLevelProvider);
       kj::CapabilityStreamNetworkAddress shellHttpAddr(*io.provider, *shellHttpConn);
@@ -2776,7 +2801,7 @@ private:
 
       kj::Promise<void> promises = service.cleanupLoop()
           .exclusiveJoin(tlsManager.subscribeKeys(kj::mv(router)))
-          .exclusiveJoin(backendClient.onDisconnect().then([]() {
+          .exclusiveJoin(backendClient.disconnected.then([]() {
             // We aren't set up to reconnect when the backend process dies, so abort instead (the
             // server monitor will then restart the gateway).
             KJ_FAIL_REQUIRE("backend died; gateway aborting too");
