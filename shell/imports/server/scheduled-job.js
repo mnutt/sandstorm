@@ -41,18 +41,11 @@ export const scheduleOneShot = (db, grainId, name, callback, when, slack) => {
   })
 }
 
-export const schedulePeriodic = (db, grainId, name, callback, period) => {
-  callback.castAs(SystemPersistent).save({ frontend: null }).then((result) => {
-    db.addPeriodicScheduledJob(
-      grainId,
-      name,
-      result.sturdyRef.toString("utf8"),
-      period
-    ).catch((err) => {
-      console.error("Failed adding periodic scheduled job:", err);
-    });
-  });
-}
+export const schedulePeriodic = async (db, grainId, name, callback, period) => {
+  // After schedule() returns the grain may shut down immediately.
+  const result = await callback.castAs(SystemPersistent).save({ frontend: null });
+  await db.addPeriodicScheduledJob(grainId, name, result.sturdyRef.toString("utf8"), period);
+};
 
 const KEEP_ALIVE_INTERVAL_MILLIS = 60 * 1000;
 const MAX_DISCONNECTED_RETRIES = 5;
