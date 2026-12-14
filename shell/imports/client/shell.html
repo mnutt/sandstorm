@@ -242,7 +242,13 @@ limitations under the License.
 </template>
 
 <template name="install">
-  {{> sandstormAppInstallPage . }}
+  {{!-- Subscriptions can be ready while login is still resuming. The install page
+        needs its data in onCreated, before any of its helpers run. --}}
+  {{#if .}}
+    {{> sandstormAppInstallPage . }}
+  {{else}}
+    {{> loading}}
+  {{/if}}
 </template>
 
 <template name="account">
