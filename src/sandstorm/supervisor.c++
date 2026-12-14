@@ -15,6 +15,7 @@
 // limitations under the License.
 
 #include "supervisor.h"
+#include "local-rpc.h"
 
 #include <kj/main.h>
 #include <kj/debug.h>
@@ -600,6 +601,9 @@ kj::MainFunc SupervisorMain::getMain() {
                  "Dump libseccomp PFC output.")
       .addOption({'n', "new"}, [this]() { setIsNew(true); return true; },
                  "Initializes a new grain.  (Otherwise, runs an existing one.)")
+      .addOption({"multiparty-rpc"},
+                 [this]() { multipartyRpc = true; return true; },
+                 "Allow the backend to introduce gateway sessions directly.")
       .addOption({"use-experimental-seccomp-filter"},
                  [this]() { useExperimentalSeccompFilter = true; return true; },
                  "Use the new, experimental seccomp filter.")
@@ -2099,10 +2103,11 @@ public:
   inline SupervisorImpl(kj::UnixEventPort& eventPort, MainView<>::Client&& mainView,
                         SupervisorMembrane membrane,
                         WakelockSet& wakelockSet, kj::AutoCloseFd startAppEvent,
-                        kj::Own<CapRedirector> coreRedirector)
+                        kj::Own<CapRedirector> coreRedirector, bool supportsMultipartyRpc)
       : eventPort(eventPort), mainView(kj::mv(mainView)),
         membrane(kj::mv(membrane)), wakelockSet(wakelockSet),
-        coreRedirector(kj::mv(coreRedirector)), startAppEvent(kj::mv(startAppEvent)) {}
+        coreRedirector(kj::mv(coreRedirector)), startAppEvent(kj::mv(startAppEvent)),
+        supportsMultipartyRpc(supportsMultipartyRpc) {}
 
   kj::Promise<void> getMainView(GetMainViewContext context) override {
     ensureStarted();
@@ -2113,6 +2118,7 @@ public:
 
   kj::Promise<void> keepAlive(KeepAliveContext context) override {
     sandstorm::keepAlive = true;
+    context.getResults().setSupportsMultipartyRpc(supportsMultipartyRpc);
 
     auto params = context.getParams();
     if (params.hasCore()) {
@@ -2263,6 +2269,7 @@ private:
   WakelockSet& wakelockSet;
   kj::Own<CapRedirector> coreRedirector;
   kj::AutoCloseFd startAppEvent;
+  bool supportsMultipartyRpc;
 
   void ensureStarted() {
     // Ensure that the app has been started.
@@ -2380,6 +2387,32 @@ public:
   }
 };
 
+kj::Promise<void> SupervisorMain::DefaultSystemConnector::serveMultiparty(
+    kj::AsyncIoProvider& io, Supervisor::Client mainCap, kj::Own<CapRedirector> core) {
+  LocalRpc rpc(io.getTimer());
+  auto& network = io.getNetwork();
+  unlink("socket");
+  unlink("gateway");
+  auto backend = (co_await network.parseAddress("unix:socket"))->listen();
+  auto gateway = (co_await network.parseAddress("unix:gateway"))->listen();
+
+  // Direct connections can only accept provisions. They never receive Supervisor
+  // or replace the core. Advertise readiness only once both listeners are bound.
+  KJ_SYSCALL(write(STDOUT_FILENO, "Listening...\n", strlen("Listening...\n")));
+  auto serveBackend = [&]() -> kj::Promise<void> {
+    ErrorHandlerImpl errors;
+    kj::TaskSet connections(errors);
+    for (;;) {
+      auto link = rpc.dial(co_await backend->accept(), mainCap);
+      auto iteration = core->setTarget(kj::mv(link.cap));
+      connections.add(link.disconnected.then([&core, iteration]() {
+        core->setDisconnected(iteration);
+      }));
+    }
+  };
+  co_await serveBackend().exclusiveJoin(rpc.listen(*gateway, nullptr));
+}
+
 kj::Promise<void> SupervisorMain::DefaultSystemConnector::run(
     kj::AsyncIoContext& ioContext, Supervisor::Client mainCap,
     kj::Own<CapRedirector> coreRedirector) const {
@@ -2483,11 +2516,15 @@ void SupervisorMain::setupSeccomp() {
   // TODO(someday):  If there are multiple front-ends, or the front-ends restart a lot, we'll
   //   want to wrap the UiView and cache session objects.  Perhaps we could do this by making
   //   them persistable, though it's unclear how that would work with SessionContext.
+  bool direct = multipartyRpc && systemConnector == &DEFAULT_CONNECTOR_INSTANCE;
   Supervisor::Client mainCap = kj::heap<SupervisorImpl>(
       ioContext.unixEventPort, kj::mv(app), kj::mv(membrane),
-      wakelockSet, kj::mv(startEventFd), kj::addRef(*coreRedirector));
+      wakelockSet, kj::mv(startEventFd), kj::addRef(*coreRedirector), direct);
 
-  auto acceptTask = systemConnector->run(ioContext, kj::mv(mainCap), kj::mv(coreRedirector));
+  auto acceptTask = direct
+      ? DefaultSystemConnector::serveMultiparty(
+          *ioContext.provider, kj::mv(mainCap), kj::mv(coreRedirector))
+      : systemConnector->run(ioContext, kj::mv(mainCap), kj::mv(coreRedirector));
 
   // Wait for disconnect or accept loop failure or disk watch failure, then exit. Also rotate log
   // every 512k (thus having at most 1MB of logs at a time).

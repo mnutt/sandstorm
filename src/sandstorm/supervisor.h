@@ -109,6 +109,7 @@ private:
   bool keepStdio = false;
   bool devmode = false;
   bool seccompDumpPfc = false;
+  bool multipartyRpc = false;
   bool useExperimentalSeccompFilter = false;
   bool logSeccompViolations = false;
   kj::Maybe<uid_t> sandboxUid;  // nullptr = use userns
@@ -146,6 +147,9 @@ private:
                           kj::Own<CapRedirector> coreRedirector) const override;
     void checkIfAlreadyRunning() const override;
     kj::Maybe<int> getSaveFd() const override { return nullptr; }
+
+    static kj::Promise<void> serveMultiparty(
+        kj::AsyncIoProvider& io, Supervisor::Client mainCap, kj::Own<CapRedirector> core);
 
   private:
     class Listener;
