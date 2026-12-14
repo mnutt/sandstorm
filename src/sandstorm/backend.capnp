@@ -229,6 +229,9 @@ interface ShellCli {
 
   renewCertificateNow @2 ();
   # Renew HTTPs certs immediately.
+
+  installCertificate @3 (key :Text, certChain :Text);
+  # Install a PEM private key and leaf-first certificate chain without changing ACME settings.
 }
 
 interface SandstormCoreFactory {

@@ -97,6 +97,28 @@ export async function createAcmeAccount(directory, email, agreeToTerms) {
   }});
 }
 
+export async function installCertificate(key, certChain, { requireGateway = false } = {}) {
+  // The admin UI can store keys before startup completes. A deployment hook needs
+  // confirmation that the gateway has actually loaded them before reporting success.
+  const gateway = globalThis.currentTlsKeysCallback;
+  if (gateway) {
+    await gateway.setKeys(key, certChain);
+  } else if (requireGateway) {
+    throw new Error("TLS gateway is not ready. Retry install-certificate after startup.");
+  }
+
+  try {
+    await globalDb.collections.settings.upsertAsync({ _id: "tlsKeys" },
+        { $set: { value: { key, certChain } } });
+  } catch (err) {
+    if (!gateway) throw err;
+    throw new Error("The gateway loaded the certificate, but saving it could not be confirmed. " +
+        "Retry installation before restarting Sandstorm.", { cause: err });
+  }
+
+  console.log("TLS certificate was manually installed.");
+}
+
 let currentlyRenewing = false;
 
 export async function renewCertificateNow() {
