@@ -21,11 +21,25 @@
 #include "util.h"
 #include <kj/vector.h>
 #include <kj/async-io.h>
-#include <capnp/capability.h>
+#include <capnp/membrane.h>
 #include <sandstorm/supervisor.capnp.h>
 #include <kj/io.h>
 
 namespace sandstorm {
+
+// One root policy per grain, shared by the API, main view and restored objects.
+class SupervisorMembrane {
+public:
+  explicit SupervisorMembrane(SandstormCore::Client core);
+  SupervisorMembrane(SupervisorMembrane&&) = default;
+  ~SupervisorMembrane() noexcept(false);
+  kj::Own<capnp::MembranePolicy> rootPolicy();
+  capnp::Capability::Client wrapRestored(capnp::Capability::Client cap, capnp::Data::Reader parent);
+
+private:
+  SandstormCore::Client core;
+  kj::Own<class RequirementsMembranePolicy> root;
+};
 
 class SupervisorMain final: public AbstractMain {
   // Main class for the Sandstorm supervisor.  This program:

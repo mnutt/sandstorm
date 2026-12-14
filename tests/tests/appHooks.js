@@ -58,6 +58,7 @@ module.exports["Test saving and restoring capabilities via AppHooks"] = function
         .url(browser.launch_url + "/apps")
         .waitForElementVisible(".upload-button", medium_wait);
       callMeteor(browser, "shutdownGrain", [grainId]);
+      callMeteor(browser, "testRestoredCallbackRevocation", [grainId]);
       callMeteor(browser, "runDueJobsAt", [Date.now() + 2 * 60 * 60 * 1000]);
       browser.url(grainUrl)
         .waitForElementVisible("#openDebugLog", medium_wait)

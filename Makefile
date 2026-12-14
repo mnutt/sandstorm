@@ -191,7 +191,7 @@ DEPS=capnproto ekam libsodium node-capnp boringssl clang
 
 # We list remotes so that if projects move hosts, we can pull from their new
 # canonical location.
-REMOTE_capnproto=https://github.com/sandstorm-io/capnproto.git master
+REMOTE_capnproto=https://github.com/capnproto/capnproto.git v1.6.1
 REMOTE_ekam=https://github.com/sandstorm-org/ekam.git source-exclusions
 REMOTE_libseccomp=https://github.com/seccomp/libseccomp master
 REMOTE_libsodium=https://github.com/jedisct1/libsodium.git stable

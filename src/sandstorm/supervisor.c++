@@ -1655,10 +1655,6 @@ public:
         token(kj::heapArray<const byte>(token)),
         sandstormCore(kj::mv(sandstormCore)) {}
 
-  bool shouldResolveBeforeRedirecting() override {
-    return true;
-  }
-
   class SaveHandler final: public SystemPersistent::Server {
   public:
     SaveHandler(capnp::Capability::Client cap, kj::Own<ChildTokenMembranePolicy> membrane)
@@ -1679,7 +1675,7 @@ public:
     }
 
     kj::Promise<void> addRequirements(AddRequirementsContext context) override {
-      auto child = kj::heap<ChildTokenMembranePolicy>(
+      auto child = kj::refcounted<ChildTokenMembranePolicy>(
           membrane->policy->addRequirements(context.getParams()),
           membrane->token, membrane->sandstormCore);
       context.releaseParams();
@@ -1697,15 +1693,30 @@ public:
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
     if (interfaceId == capnp::typeId<capnp::Persistent<>>() ||
         interfaceId == capnp::typeId<SystemPersistent>()) {
+      // Only persistence calls must wait to see whether the target resolves back
+      // outside the membrane. Applying shouldResolveBeforeRedirecting() to every
+      // redirect would also block ordinary calls on MainView.restore()'s pipeline.
+      // Resolve through the cached wrapper so a reflected capability unwraps and
+      // an internal capability keeps its child-token handler.
+      auto wrapped = capnp::ClientHook::from(capnp::membrane(target, kj::addRef(*this)));
+      KJ_IF_MAYBE(next, wrapped->whenMoreResolved()) {
+        return capnp::Capability::Client(capnp::newLocalPromiseClient(
+            next->attach(kj::mv(wrapped))));
+      }
+
       return capnp::Persistent<capnp::Data, ApiTokenOwner>::Client(
           kj::heap<SaveHandler>(kj::mv(target), kj::addRef(*this)));
     }
 
-    return policy->inboundCall(interfaceId, methodId, kj::mv(target));
+    // Keep save() on the child handler. Forward other calls through the parent membrane
+    // so capabilities in parameters and results get the regular requirements policy.
+    return capnp::membrane(kj::mv(target), policy->addRef());
   }
   kj::Maybe<capnp::Capability::Client> outboundCall(
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
-    return policy->outboundCall(interfaceId, methodId, kj::mv(target));
+    // Wrap outbound parameters and results through the parent membrane too. Only a
+    // direct save() of the restored capability should inherit its token.
+    return capnp::reverseMembrane(kj::mv(target), policy->addRef());
   }
   kj::Own<MembranePolicy> addRef() override {
     return kj::addRef(*this);
@@ -1717,15 +1728,8 @@ public:
     return policy->rootPolicy();
   }
 
-  capnp::Capability::Client importExternal(capnp::Capability::Client external) override {
-    // Revert to regular policy.
-    return policy->importExternal(kj::mv(external));
-  }
-  capnp::Capability::Client exportInternal(capnp::Capability::Client internal) override {
-    // Revert to regular policy.
-    return policy->exportInternal(kj::mv(internal));
-  }
-
+  // Inherit importExternal() and exportInternal() so this policy owns the cached
+  // wrappers for the restored capability, including when a promise resolves.
   capnp::Capability::Client importInternal(capnp::Capability::Client internal,
       capnp::MembranePolicy& exportPolicy, capnp::MembranePolicy& importPolicy) override {
     // Only be called on root policy.
@@ -1743,6 +1747,21 @@ private:
   kj::Array<const byte> token;
   SandstormCore::Client sandstormCore;
 };
+
+SupervisorMembrane::SupervisorMembrane(SandstormCore::Client core)
+    : core(kj::mv(core)), root(kj::refcounted<RequirementsMembranePolicy>(this->core)) {}
+
+SupervisorMembrane::~SupervisorMembrane() noexcept(false) = default;
+
+kj::Own<capnp::MembranePolicy> SupervisorMembrane::rootPolicy() {
+  return kj::addRef(*root);
+}
+
+capnp::Capability::Client SupervisorMembrane::wrapRestored(
+    capnp::Capability::Client cap, capnp::Data::Reader parent) {
+  auto policy = kj::refcounted<ChildTokenMembranePolicy>(kj::addRef(*root), parent, core);
+  return capnp::membrane(kj::mv(cap), kj::mv(policy));
+}
 
 class IncomingSaveHandler final: public SystemPersistent::Server {
   // When a save() call is intercepted by the MembranePolicy, it is redirected to this wrapper.
@@ -2086,18 +2105,17 @@ private:
 class SupervisorMain::SupervisorImpl final: public Supervisor::Server {
 public:
   inline SupervisorImpl(kj::UnixEventPort& eventPort, MainView<>::Client&& mainView,
-                        kj::Own<RequirementsMembranePolicy> rootMembranePolicy,
+                        SupervisorMembrane membrane,
                         WakelockSet& wakelockSet, kj::AutoCloseFd startAppEvent,
-                        SandstormCore::Client sandstormCore, kj::Own<CapRedirector> coreRedirector)
+                        kj::Own<CapRedirector> coreRedirector)
       : eventPort(eventPort), mainView(kj::mv(mainView)),
-        rootMembranePolicy(kj::mv(rootMembranePolicy)),
-        wakelockSet(wakelockSet), sandstormCore(kj::mv(sandstormCore)),
+        membrane(kj::mv(membrane)), wakelockSet(wakelockSet),
         coreRedirector(kj::mv(coreRedirector)), startAppEvent(kj::mv(startAppEvent)) {}
 
   kj::Promise<void> getMainView(GetMainViewContext context) override {
     ensureStarted();
     context.getResults(capnp::MessageSize {4, 1})
-        .setView(capnp::membrane(mainView, kj::addRef(*rootMembranePolicy)));
+        .setView(capnp::membrane(mainView, membrane.rootPolicy()));
     return kj::READY_NOW;
   }
 
@@ -2178,12 +2196,8 @@ public:
       case SupervisorObjectId<>::APP_REF: {
         auto req = mainView.restoreRequest();
         req.setObjectId(objectId.getAppRef());
-        auto cap = req.send().getCap();
-
-        auto policy = kj::refcounted<ChildTokenMembranePolicy>(
-            kj::addRef(*rootMembranePolicy), params.getParentToken(), sandstormCore);
-
-        context.getResults().setCap(capnp::membrane(kj::mv(cap), kj::mv(policy)));
+        context.getResults().setCap(
+            membrane.wrapRestored(req.send().getCap(), params.getParentToken()));
         return kj::READY_NOW;
       }
       default:
@@ -2204,8 +2218,6 @@ public:
   }
 
   kj::Promise<void> getWwwFileHack(GetWwwFileHackContext context) override {
-    context.allowCancellation();
-
     auto params = context.getParams();
     auto path = params.getPath();
 
@@ -2254,10 +2266,9 @@ public:
 
 private:
   kj::UnixEventPort& eventPort;
-  MainView<>::Client mainView;  // INTERNAL TO rootMembranePolicy; use carefully
-  kj::Own<RequirementsMembranePolicy> rootMembranePolicy;
+  MainView<>::Client mainView;  // INTERNAL TO membrane; use carefully
+  SupervisorMembrane membrane;
   WakelockSet& wakelockSet;
-  SandstormCore::Client sandstormCore;
   kj::Own<CapRedirector> coreRedirector;
   kj::AutoCloseFd startAppEvent;
 
@@ -2462,8 +2473,8 @@ void SupervisorMain::setupSeccomp() {
   WakelockSet wakelockSet(grainId, coreCap);
 
   SandstormApi<>::Client api = kj::heap<SandstormApiImpl>(wakelockSet, grainId, coreCap);
-  auto rootMembranePolicy = kj::refcounted<RequirementsMembranePolicy>(coreCap);
-  api = capnp::reverseMembrane(kj::mv(api), rootMembranePolicy->addRef());
+  SupervisorMembrane membrane(coreCap);
+  api = capnp::reverseMembrane(kj::mv(api), membrane.rootPolicy());
   auto server = capnp::makeRpcServer(appNetwork, kj::mv(api));
 
   // Limit outstanding calls from the app to 1MiW (8MiB) in order to prevent an errant or malicious
@@ -2481,8 +2492,8 @@ void SupervisorMain::setupSeccomp() {
   //   want to wrap the UiView and cache session objects.  Perhaps we could do this by making
   //   them persistable, though it's unclear how that would work with SessionContext.
   Supervisor::Client mainCap = kj::heap<SupervisorImpl>(
-      ioContext.unixEventPort, kj::mv(app), kj::mv(rootMembranePolicy),
-      wakelockSet, kj::mv(startEventFd), coreCap, kj::addRef(*coreRedirector));
+      ioContext.unixEventPort, kj::mv(app), kj::mv(membrane),
+      wakelockSet, kj::mv(startEventFd), kj::addRef(*coreRedirector));
 
   auto acceptTask = systemConnector->run(ioContext, kj::mv(mainCap), kj::mv(coreRedirector));
 

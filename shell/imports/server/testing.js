@@ -47,6 +47,9 @@ import {
   waitForReplicaMigrations,
 } from "/imports/server/migration-coordination";
 import { runDueJobs } from "/imports/server/scheduled-job";
+import Capnp from "/imports/server/capnp";
+import { hashSturdyRef } from "/imports/server/persistent";
+import assert from "assert";
 import {
   Downloader,
   setTransferCreateGrainBackupForTests,
@@ -283,6 +286,37 @@ if(isTesting) {
   Meteor.methods({
     async runDueJobsAt(whenMillis) {
       await runDueJobs(new Date(whenMillis));
+    },
+
+    async testRestoredCallbackRevocation(grainId) {
+      assert.strictEqual(typeof grainId, "string");
+      const { grains, scheduledJobs, apiTokens } = globalDb.collections;
+      assert(this.userId && await grains.findOneAsync({ _id: grainId, userId: this.userId }));
+      const job = await scheduledJobs.findOneAsync({ grainId, "name.defaultText": "AppHooks test job" });
+      const parentId = hashSturdyRef(job.callback);
+      const owner = { frontend: null };
+      const restore = (token) => globalThis.restoreInternal(globalDb, token, owner, []);
+      const { SystemPersistent } = Capnp.importSystem("sandstorm/supervisor.capnp");
+      const { cap } = await restore(job.callback);
+      const persistent = cap.castAs(SystemPersistent);
+      let childId;
+      try {
+        const { sturdyRef } = await persistent.save(owner);
+        const child = sturdyRef.toString("utf8");
+        childId = hashSturdyRef(child);
+        // makeToken would produce a fresh object reference without a parent.
+        assert.strictEqual((await apiTokens.findOneAsync(childId)).parentToken, parentId);
+        (await restore(child)).cap.close();
+
+        await apiTokens.updateAsync(parentId, { $set: { revoked: true } });
+        await assert.rejects(restore(child), { error: 403, reason: "Token has been revoked" });
+      } finally {
+        persistent.close();
+        cap.close();
+        // Leave the original callback available for runDueJobsAt().
+        await apiTokens.updateAsync(parentId, { $unset: { revoked: 1 } });
+        if (childId) await globalDb.removeApiTokens({ _id: childId });
+      }
     },
 
     createMockGithubUser: async function () {
