@@ -18,7 +18,6 @@
 
 var crypto = require("crypto");
 var utils = require("../utils"),
-    very_short_wait = utils.very_short_wait,
     short_wait = utils.short_wait,
     medium_wait = utils.medium_wait,
     long_wait = utils.long_wait,
@@ -76,7 +75,8 @@ module.exports["Test grain trash"] = function (browser) {
             .click(".navitem-open-grain>a")
             .waitForElementVisible(grainCheckboxSelector, medium_wait)
             .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.move-to-trash")
+            .click(".bulk-action-buttons button.move-to-trash:enabled")
+            .waitForElementNotPresent(grainCheckboxSelector, short_wait)
             .click("button.show-trash")
             .waitForElementVisible(grainCheckboxSelector, short_wait)
             .click("button.show-main-list")
@@ -100,8 +100,8 @@ module.exports["Test grain trash"] = function (browser) {
             .click(".navitem-open-grain>a")
             .waitForElementVisible(grainCheckboxSelector, medium_wait)
             .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.move-to-trash")
-            .pause(very_short_wait)
+            .click(".bulk-action-buttons button.move-to-trash:enabled")
+            .waitForElementNotPresent(grainCheckboxSelector, short_wait)
             .click("button.show-trash")
             .waitForElementVisible(grainCheckboxSelector, short_wait)
             .click("button.show-main-list")
@@ -121,11 +121,13 @@ module.exports["Test grain trash"] = function (browser) {
             .click(".navitem-open-grain>a")
             .waitForElementVisible(grainCheckboxSelector, short_wait)
             .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.move-to-trash")
+            .click(".bulk-action-buttons button.move-to-trash:enabled")
+            .waitForElementNotPresent(grainCheckboxSelector, short_wait)
             .click("button.show-trash")
             .waitForElementVisible(grainCheckboxSelector, medium_wait)
             .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.remove-permanently")
+            .click(".bulk-action-buttons button.remove-permanently:enabled")
+            .waitForElementNotPresent(grainCheckboxSelector, short_wait)
             .click("button.show-main-list")
             .waitForElementVisible("button.show-trash", short_wait)
             .assert.not.elementPresent(grainCheckboxSelector)
@@ -141,7 +143,8 @@ module.exports["Test grain trash"] = function (browser) {
             .click("button.show-trash")
             .waitForElementVisible(grainCheckboxSelector, medium_wait)
             .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.remove-permanently")
+            .click(".bulk-action-buttons button.remove-permanently:enabled")
+            .waitForElementNotPresent(grainCheckboxSelector, short_wait)
             .click("button.show-main-list")
             .waitForElementVisible("button.show-trash", short_wait)
             .assert.not.elementPresent(grainCheckboxSelector)

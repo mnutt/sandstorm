@@ -36,6 +36,37 @@ module.exports = {
       .end();
   },
 
+  "Test install page receives its data after login resumes": function (browser) {
+    browser
+      .loginDevAccount()
+      .execute(function () {
+        // The route can render with null data while Meteor is resuming login.
+        // Deliver the handle in a separate flush so this doesn't depend on network timing.
+        var Blaze = Package.blaze.Blaze;
+        var Tracker = Package.tracker.Tracker;
+        var data = new Package["reactive-var"].ReactiveVar(null);
+        var host = document.createElement("div");
+        var view = Blaze.renderWithData(Package.templating.Template.install, function () {
+          return data.get();
+        }, host);
+        try {
+          Tracker.flush();
+          var loading = !!host.querySelector(".centered-box");
+          data.set(new SandstormAppInstall("pending", null, {
+            collections: { packages: Packages },
+            getServerTitle: function () { return "Test"; },
+          }));
+          Tracker.flush();
+          return loading && !!host.querySelector("#step-wait");
+        } finally {
+          Blaze.remove(view);
+        }
+      }, [], function (result) {
+        browser.assert.strictEqual(result.value, true, "install page rendered after login");
+      })
+      .end();
+  },
+
   "Test setup session clear invalidates token": function (browser) {
     browser
       .url(browser.launch_url + "/")
