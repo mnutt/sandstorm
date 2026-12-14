@@ -172,6 +172,8 @@ Sandcats.initializeSandcats = () => {
       rawHostname: SANDCATS_NAME,
       privateKey: options.key,
       localAddress: options.bindIp,
+      addressMode: process.env.SANDCATS_ADDRESS_MODE || "observed",
+      ipAddress: process.env.SANDCATS_IP_ADDRESS || "",
     });
     SandhostUpdater.startUpdater(updater, {
       // Do not log request objects or provider-supplied error text: they can contain credentials.

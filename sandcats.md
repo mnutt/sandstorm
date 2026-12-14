@@ -30,6 +30,7 @@ including `HTTPS_PORT` and set the following values for your domain.
 ```
 SANDCATS_BACKEND=sandhost
 SANDCATS_BASE_DOMAIN=sandcats.org
+SANDCATS_ADDRESS_MODE=observed
 BASE_URL=https://alice.sandcats.org
 WILDCARD_HOST=*.alice.sandcats.org
 ```
@@ -41,6 +42,12 @@ Restart Sandstorm after changing configuration or replacing the webkey.
 
 Sandstorm checks the server's public IPv4 address about once a minute and
 updates DNS when it changes. Failed requests back off to about 15 minutes.
+
+For Tailscale, choose `explicit` during installation or set
+`SANDCATS_ADDRESS_MODE=explicit` and `SANDCATS_IP_ADDRESS` to your Tailscale
+IPv4 address in `100.64.0.0/10`. DNS records remain public. In explicit mode
+Sandstorm skips public IP discovery. Update the address and restart Sandstorm
+if your tailnet address changes.
 
 ## Recover a name
 

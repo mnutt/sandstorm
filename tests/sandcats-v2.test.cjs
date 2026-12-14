@@ -123,11 +123,15 @@ test("webkey separates origin/token and rejects unsafe URLs without exposing inp
   assert.equal(client.localAddress("192.168.1.5"), "192.168.1.5");
 });
 
-test("setup helper signs HTTPS registration and handles API errors", async () => {
+test("setup helper signs HTTPS registration and validates addresses and API errors", async () => {
   const result = await setup("register");
   assert.equal(state.addressMode, "observed");
+  await setup("register", { SANDCATS_ADDRESS_MODE: "explicit", SANDCATS_IP_ADDRESS: "100.64.1.2" });
+  assert.equal(state.addressMode, "explicit");
+  assert.equal(state.ipAddress, "100.64.1.2");
   assert.equal(result.stdout + result.stderr, "");
   await assert.rejects(setup("register", { DESIRED_SANDCATS_NAME: "taken" }), /HTTP 409/);
+  await assert.rejects(setup("register", { SANDCATS_ADDRESS_MODE: "explicit", SANDCATS_IP_ADDRESS: "8.8.8.8" }), /Explicit Sandcats address/);
   await assert.rejects(setup("register", { SANDHOST_DIR: path.join(dir, "missing") }));
   const webkeyPath = path.join(dir, "api-webkey");
   fs.writeFileSync(webkeyPath, origin + "/#invalid-secret");
@@ -174,15 +178,18 @@ test("setup recovery preserves active key on rejection, commits on success and i
     { allowLocalHttp: true, apiToken: "test-webkey" });
 });
 
-function mockUpdater(remote, observed = "8.8.8.8") {
+function mockUpdater(addressMode, ipAddress, remote, observed = "8.8.8.8") {
   const paths = [];
   const updater = new Updater({ origin: "https://api.example", rawHostname: "alice", privateKey,
-    apiToken: "test-webkey", localAddress: "192.168.1.5",
+    apiToken: "test-webkey", addressMode, ipAddress, localAddress: "192.168.1.5",
     request: async (req, options) => {
       assert.equal(options.localAddress, "192.168.1.5");
       const p = new URL(req.url).pathname;
       paths.push(p);
       if (p === "/check-ip") return Response.json({ ipAddress: observed });
+      const fields = Object.fromEntries(new URLSearchParams(await req.text()));
+      if (p === "/set-address-mode") remote = { ...remote, addressMode: fields.addressMode };
+      if (p === "/update-address") remote = { ...remote, ipAddress: fields.ipAddress };
       if (p === "/update") remote = { ...remote, ipAddress: observed };
       return Response.json(remote);
     } });
@@ -190,15 +197,16 @@ function mockUpdater(remote, observed = "8.8.8.8") {
 }
 
 test("updater refreshes on startup, skips unchanged IP, updates changes and never discovers in explicit mode", async () => {
-  let { updater, paths } = mockUpdater({ addressMode: "observed", ipAddress: "8.8.8.8", publication: "synced" });
+  let { updater, paths } = mockUpdater("observed", "", { addressMode: "observed", ipAddress: "8.8.8.8", publication: "synced" });
   await updater.check(); await updater.check();
   assert.deepEqual(paths, ["/status", "/check-ip", "/check-ip"]);
-  ({ updater, paths } = mockUpdater({ addressMode: "observed", ipAddress: "1.1.1.1", publication: "synced" }));
+  ({ updater, paths } = mockUpdater("observed", "", { addressMode: "observed", ipAddress: "1.1.1.1", publication: "synced" }));
   await updater.check(); assert.deepEqual(paths, ["/status", "/check-ip", "/update"]);
-  ({ updater, paths } = mockUpdater({ addressMode: "explicit", publication: "synced" }));
-  await assert.rejects(updater.check(), /observed public IPv4/);
-  assert.deepEqual(paths, ["/status"]);
-  ({ updater, paths } = mockUpdater({ publication: "pending" }));
+  ({ updater, paths } = mockUpdater("explicit", "100.64.1.2", { addressMode: "explicit", ipAddress: "100.64.1.1", publication: "synced" }));
+  await updater.check(); await updater.check(); assert.deepEqual(paths, ["/status", "/update-address"]);
+  ({ updater, paths } = mockUpdater("explicit", "100.64.1.2", { addressMode: "observed", publication: "synced" }));
+  await updater.check(); await updater.check(); assert.deepEqual(paths, ["/status", "/set-address-mode", "/update-address"]);
+  ({ updater, paths } = mockUpdater("observed", "", { publication: "pending" }));
   await updater.check(); assert.deepEqual(paths, ["/status", "/status"]);
   const wrongDomain = new Updater({ origin: "https://api.example", rawHostname: "alice", privateKey,
     baseDomain: "sandcats.org", request: async () => Response.json({ hostname: "alice.sandhost.org" }) });
@@ -288,6 +296,8 @@ extract_bundle_if_provided
 SANDCATS_BACKEND=sandhost
 USE_DEFAULTS=yes
 CURRENTLY_UID_ZERO=no
+SANDCATS_ADDRESS_MODE="${"${SANDCATS_ADDRESS_MODE:-}"}"
+SANDCATS_IP_ADDRESS="${"${SANDCATS_IP_ADDRESS:-}"}"
 sandhost_configure
 SERVER_USER=sandstorm PORT=80 MONGO_PORT=6081 BIND_IP=0.0.0.0
 BASE_URL="https://$SS_HOSTNAME" WILDCARD_HOST="*.$SS_HOSTNAME"
@@ -302,13 +312,18 @@ save_config
   assert.ok(!result.stdout.includes("test-webkey"));
   const conf = fs.readFileSync(path.join(installation, "sandstorm.conf"), "utf8");
   assert.match(conf, /SANDCATS_BACKEND=sandhost/);
+  assert.match(conf, /SANDCATS_ADDRESS_MODE=observed/);
   assert.match(conf, /BASE_URL=https:\/\/alice.sandhost.org/);
   assert.ok(!conf.includes("test-webkey") && !conf.includes(origin));
-  const directEnv = { ...env, SANDCATS_API_WEBKEY: origin + "#test-webkey" };
+  const directEnv = { ...env, SANDCATS_API_WEBKEY: origin + "#test-webkey",
+    SANDCATS_ADDRESS_MODE: "explicit", SANDCATS_IP_ADDRESS: "100.64.1.2" };
   const direct = await run("bash", [harness], { cwd: installation, env: directEnv });
   assert.ok(!(direct.stdout + direct.stderr).includes("test-webkey"));
   assert.equal(fs.readFileSync(path.join(installation, "var/sandcats/api-webkey"), "utf8"), origin + "#test-webkey\n");
-  assert.ok(!fs.readFileSync(path.join(installation, "sandstorm.conf"), "utf8").includes("test-webkey"));
+  const explicitConf = fs.readFileSync(path.join(installation, "sandstorm.conf"), "utf8");
+  assert.ok(!explicitConf.includes("test-webkey"));
+  assert.match(explicitConf, /^SANDCATS_ADDRESS_MODE=explicit$/m);
+  assert.match(explicitConf, /^SANDCATS_IP_ADDRESS=100\.64\.1\.2$/m);
   for (const name of ["invalid.name", "taken"]) {
     await assert.rejects(run("bash", [harness], { cwd: installation, env: { ...env, DESIRED_SANDCATS_NAME: name } }), /E_SANDCATS_REGISTER/);
   }

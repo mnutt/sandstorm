@@ -2,12 +2,12 @@
 // Used by the Meteor server.
 "use strict";
 
-const { call, apiHeaders, transport, observedAddress, apiUrl } = require('./client');
+const { call, apiHeaders, transport, observedAddress, apiUrl, addressConfig } = require('./client');
 
 class Updater {
   constructor({ origin, rawHostname, privateKey, baseDomain,
     localAddress, apiToken, allowLocalHttp = false,
-    request = transport }) {
+    addressMode = 'observed', ipAddress = '', request = transport }) {
     this.origin = origin; this.rawHostname = rawHostname; this.privateKey = privateKey;
     this.expectedHostname = baseDomain && rawHostname + '.' + baseDomain;
     this.discoveryUrl = origin + '/check-ip';
@@ -15,6 +15,7 @@ class Updater {
     this.options = { localAddress, apiToken, allowLocalHttp, transport: request };
     this.request = request;
     this.state = null;
+    this.desiredAddress = addressConfig(addressMode, ipAddress);
     this.refreshedAt = 0;
   }
   async api(path, fields = {}) {
@@ -33,8 +34,15 @@ class Updater {
     // Re-read authoritative state once on process startup; never trust a stale disk cache.
     if (!this.state || Date.now() - this.refreshedAt > 300000) await this.refresh();
     if (this.state.publication === 'pending') return this.refresh();
-    if (this.state.addressMode !== 'observed') {
-      throw new Error('Sandcats requires an observed public IPv4 address');
+    if (this.state.addressMode !== this.desiredAddress.addressMode) {
+      this.state = await this.api('/set-address-mode', this.desiredAddress);
+      return this.state;
+    }
+    if (this.desiredAddress.addressMode === 'explicit') {
+      if (this.state.ipAddress !== this.desiredAddress.ipAddress) {
+        this.state = await this.api('/update-address', { ipAddress: this.desiredAddress.ipAddress });
+      }
+      return this.state;
     }
     const response = await this.request(new Request(this.discoveryUrl, {
       headers: { ...apiHeaders(this.options), 'Cache-Control': 'no-cache' },
@@ -42,8 +50,13 @@ class Updater {
     if (!response.ok) throw new Error(`IP discovery failed: ${response.status}`);
     const address = observedAddress((await response.json()).ipAddress);
     if (address === this.state.ipAddress) return this.state;
-    // The service independently observes this authenticated request.
-    this.state = await this.api('/update');
+    try {
+      // Discovery is a hint only. The service independently observes this authenticated request.
+      this.state = await this.api('/update');
+    } catch (error) {
+      if (error.code === 'explicit_mode_requires_update_address') return this.refresh();
+      throw error;
+    }
     return this.state;
   }
 }

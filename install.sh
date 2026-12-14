@@ -317,6 +317,8 @@ case "$SANDCATS_BACKEND" in
   sandhost) SANDCATS_BASE_DOMAIN="${OVERRIDE_SANDCATS_BASE_DOMAIN:-sandcats.org}" ;;
   *) fail "E_SANDCATS_BACKEND" "SANDCATS_BACKEND must be legacy or sandhost." ;;
 esac
+SANDCATS_ADDRESS_MODE="${SANDCATS_ADDRESS_MODE:-}"
+SANDCATS_IP_ADDRESS="${SANDCATS_IP_ADDRESS:-}"
 ALLOW_DEV_ACCOUNTS="false"
 
 # Define functions for each stage of the install process.
@@ -958,6 +960,8 @@ full_server_install() {
                              ACME_EMAIL="${ACME_EMAIL:-}" \
                              ACME_DIRECTORY="${ACME_DIRECTORY:-}" \
                              SANDCATS_BACKEND="$SANDCATS_BACKEND" \
+                             SANDCATS_ADDRESS_MODE="$SANDCATS_ADDRESS_MODE" \
+                             SANDCATS_IP_ADDRESS="$SANDCATS_IP_ADDRESS" \
                              OVERRIDE_SANDCATS_BASE_DOMAIN="${OVERRIDE_SANDCATS_BASE_DOMAIN:-}" \
                              OVERRIDE_SANDCATS_API_BASE="${OVERRIDE_SANDCATS_API_BASE:-}" \
                              OVERRIDE_NC_PATH="${OVERRIDE_NC_PATH:-}" \
@@ -1017,6 +1021,11 @@ sandhost_configure() {
     chown "$SERVER_USER:$SERVER_USER" "$SANDHOST_DIR/api-webkey"
   fi
   sandhost_client validate-webkey || fail "E_SANDCATS_WEBKEY" "Expected a file containing https://API-HOST/#TOKEN."
+  SANDCATS_ADDRESS_MODE="${SANDCATS_ADDRESS_MODE:-$(prompt 'Address mode: observed (public IPv4) or explicit (Tailscale)?' observed)}"
+  if [ "$SANDCATS_ADDRESS_MODE" = explicit ] && [ -z "$SANDCATS_IP_ADDRESS" ]; then
+    SANDCATS_IP_ADDRESS=$(prompt 'Tailscale IPv4 address (100.64.0.0/10):' '')
+  fi
+  sandhost_client validate-address || fail "E_SANDCATS_ADDRESS" "Use observed with no address, or explicit with a Tailscale IPv4."
   while true; do
     DESIRED_SANDCATS_NAME="${DESIRED_SANDCATS_NAME:-$(prompt "Choose a name under $SANDCATS_BASE_DOMAIN (none to skip, recover for recovery):" '')}"
     case "$DESIRED_SANDCATS_NAME" in
@@ -1050,7 +1059,8 @@ sandhost_client() {
   SANDCATS_BASE_DOMAIN="$SANDCATS_BASE_DOMAIN" \
   DESIRED_SANDCATS_NAME="${DESIRED_SANDCATS_NAME:-}" \
   SANDCATS_REGISTRATION_EMAIL="${SANDCATS_REGISTRATION_EMAIL:-}" \
-  BIND_IP="${BIND_IP:-}" \
+  SANDCATS_ADDRESS_MODE="${SANDCATS_ADDRESS_MODE:-observed}" \
+  SANDCATS_IP_ADDRESS="${SANDCATS_IP_ADDRESS:-}" BIND_IP="${BIND_IP:-}" \
     bash "$SANDHOST_BUNDLE/sandcats-setup.sh" "$@"
 }
 
@@ -1440,7 +1450,7 @@ save_config() {
   if [ "yes" = "$SANDCATS_SUCCESSFUL" ] ; then
     writeConfig SANDCATS_BASE_DOMAIN >> sandstorm.conf
     if [ "$SANDCATS_BACKEND" = sandhost ]; then
-      writeConfig SANDCATS_BACKEND >> sandstorm.conf
+      writeConfig SANDCATS_BACKEND SANDCATS_ADDRESS_MODE SANDCATS_IP_ADDRESS >> sandstorm.conf
     fi
   fi
   if [ "yes" = "$USE_HTTPS" ] ; then

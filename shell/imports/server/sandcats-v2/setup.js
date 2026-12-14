@@ -3,13 +3,15 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { generateKeyPairSync } = require("node:crypto");
-const { call, publicKey, apiHeaders, transport, readWebkey, localAddress } = require("./client");
+const { call, publicKey, apiHeaders, transport, readWebkey, addressConfig, localAddress } = require("./client");
 
 async function main(command, env = process.env) {
   const directory = env.SANDHOST_DIR;
   if (!directory) throw new Error("Missing Sandcats data directory");
   const { origin, apiToken } = readWebkey(path.join(directory, "api-webkey"));
   if (command === "validate-webkey") return;
+  const address = () => addressConfig(env.SANDCATS_ADDRESS_MODE || "observed", env.SANDCATS_IP_ADDRESS || "");
+  if (command === "validate-address") { address(); return; }
   const name = env.DESIRED_SANDCATS_NAME;
   const domain = env.SANDCATS_BASE_DOMAIN;
   if (!/^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$/.test(name || "") ||
@@ -30,7 +32,7 @@ async function main(command, env = process.env) {
       const key = fs.readFileSync(active);
       if (!env.SANDCATS_REGISTRATION_EMAIL) throw new Error("Missing recovery email");
       await signed("/register", key, { publicKey: publicKey(key),
-        email: env.SANDCATS_REGISTRATION_EMAIL, addressMode: "observed" });
+        email: env.SANDCATS_REGISTRATION_EMAIL, ...address() });
       break;
     }
     case "request-recovery": {

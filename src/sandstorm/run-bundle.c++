@@ -2895,6 +2895,8 @@ private:
                 "/meteor", authSuffix).cStr(),
         true));
     KJ_SYSCALL(setenv("BIND_IP", config.bindIp.cStr(), true));
+    KJ_SYSCALL(setenv("SANDCATS_ADDRESS_MODE", config.sandcatsAddressMode.cStr(), true));
+    KJ_SYSCALL(setenv("SANDCATS_IP_ADDRESS", config.sandcatsIpAddress.cStr(), true));
     if (config.mailUrl != nullptr) {
       KJ_SYSCALL(setenv("MAIL_URL", config.mailUrl.cStr(), true));
     }

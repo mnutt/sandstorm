@@ -3,6 +3,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const { isIP } = require("node:net");
 const https = require('node:https');
 const http = require('node:http');
 const { createPrivateKey, createPublicKey, createHash, randomBytes, sign } = require('node:crypto');
@@ -30,6 +31,20 @@ function readWebkey(path) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function explicitAddress(value) {
+  if (isIP(value) !== 4 || !value.startsWith("100.") ||
+      Number(value.split(".")[1]) < 64 || Number(value.split(".")[1]) > 127) {
+    throw new Error("Explicit Sandcats address must be a Tailscale IPv4 in 100.64.0.0/10");
+  }
+  return value;
+}
+
+function addressConfig(mode = "observed", ipAddress = "") {
+  if (mode === "explicit") return { addressMode: mode, ipAddress: explicitAddress(ipAddress) };
+  if (mode !== "observed" || ipAddress) throw new Error("Invalid Sandcats address mode/configuration");
+  return { addressMode: mode };
 }
 
 function localAddress(bindIp) {
@@ -133,6 +148,6 @@ async function call(origin, path, fields, privateKey, options = {}) {
 }
 
 module.exports = {
-  parseWebkey, readWebkey, localAddress, observedAddress, apiUrl,
+  parseWebkey, readWebkey, addressConfig, localAddress, observedAddress, apiUrl,
   transport, apiHeaders, signedRequest, publicKey, call,
 };
