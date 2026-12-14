@@ -271,7 +271,7 @@ kj::Promise<void> GatewayService::requestHelper(
 
               auto body = resource.getBody();
               auto stream = response.send(200, "OK", respHeaders, body.size());
-              auto promise = stream->write(body.begin(), body.size());
+              auto promise = stream->write(body.asBytes());
               return promise.attach(kj::mv(stream), kj::mv(result));
             } else {
               return send401Unauthorized(response);
@@ -302,7 +302,7 @@ kj::Promise<void> GatewayService::requestHelper(
         responseHeaders.set(tables.hAccessControlAllowOrigin, "*");
         kj::StringPtr content = "Self-test OK.";
         auto stream = response.send(200, "OK", responseHeaders, content.size());
-        auto promise = stream->write(content.begin(), content.size());
+        auto promise = stream->write(content.asBytes());
         return promise.attach(kj::mv(stream));
       } else {
         return response.sendError(400, "Bad Request", tables.headerTable);
@@ -384,8 +384,7 @@ kj::Promise<void> GatewayService::send401Unauthorized(Response& response) {
 
   auto stream = response.send(
       401, "Unauthorized", respHeaders, MISSING_AUTHORIZATION_MESSAGE.size());
-  auto promise = stream->write(MISSING_AUTHORIZATION_MESSAGE.begin(),
-                               MISSING_AUTHORIZATION_MESSAGE.size());
+  auto promise = stream->write(MISSING_AUTHORIZATION_MESSAGE.asBytes());
   return promise.attach(kj::mv(stream));
 }
 
@@ -394,7 +393,7 @@ kj::Promise<void> GatewayService::sendError(
   kj::HttpHeaders respHeaders(tables.headerTable);
   respHeaders.set(kj::HttpHeaderId::CONTENT_TYPE, "text/plain; charset=UTF-8");
   auto stream = response.send(403, "Unauthorized", respHeaders, message.size());
-  auto promise = stream->write(message.begin(), message.size());
+  auto promise = stream->write(message.asBytes());
   return promise.attach(kj::mv(stream));
 }
 
@@ -485,7 +484,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(kj::HttpHeaders&
     // TODO(perf): This forces excessive copying of RPC requests and responses. We should add a
     //   ClientHook-based library to Cap'n Proto implementing the CapRedirector pattern more
     //   efficiently.
-    capnp::Capability::Client sessionRedirector = kj::heap<CapRedirector>(
+    capnp::Capability::Client sessionRedirector = kj::refcounted<CapRedirector>(
         [this,router = this->router,KJ_MVCAP(ownParams),KJ_MVCAP(sessionId),KJ_MVCAP(basePath),
          loadingFulfiller = kj::mv(loadingPaf.fulfiller)]() mutable
         -> capnp::Capability::Client {
@@ -651,7 +650,7 @@ kj::Own<kj::HttpService> GatewayService::getApiBridge(
     // TODO(perf): This forces excessive copying of RPC requests and responses. We should add a
     //   ClientHook-based library to Cap'n Proto implementing the CapRedirector pattern more
     //   efficiently.
-    capnp::Capability::Client sessionRedirector = kj::heap<CapRedirector>(
+    capnp::Capability::Client sessionRedirector = kj::refcounted<CapRedirector>(
         [this,router = this->router,KJ_MVCAP(ownParams),KJ_MVCAP(ownKey),token]() mutable
         -> capnp::Capability::Client {
       auto req = router.openApiSessionRequest();
@@ -795,7 +794,7 @@ kj::Promise<void> GatewayService::getStaticPublished(
         headers.set(kj::HttpHeaderId::LOCATION, kj::mv(newPath));
         headers.set(tables.hCacheControl, "public, max-age=30");
         auto stream = response.send(303, "See Other", headers, uint64_t(0));
-        auto promise = stream->write(body.begin(), body.size());
+        auto promise = stream->write(body.asBytes());
         return promise.attach(kj::mv(body));
       }
       case Supervisor::WwwFileStatus::NOT_FOUND:
@@ -834,7 +833,7 @@ kj::Promise<void> GatewayService::handleForeignHostname(kj::StringPtr host,
         kj::HttpHeaders headers(tables.headerTable);
         headers.set(kj::HttpHeaderId::CONTENT_TYPE, "text/html; charset=UTF-8");
         auto stream = response.send(404, "Not Found", headers, message.size());
-        auto promise = stream->write(message.begin(), message.size());
+        auto promise = stream->write(message.asBytes());
         return promise.attach(kj::mv(stream), kj::mv(message));
       }
 

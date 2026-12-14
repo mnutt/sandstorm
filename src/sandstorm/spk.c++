@@ -365,7 +365,7 @@ private:
   void printAppId(kj::StringPtr appId) {
     kj::String msg = kj::str(appId, "\n");
     kj::FdOutputStream out(STDOUT_FILENO);
-    out.write(msg.begin(), msg.size());
+    out.write(msg.asBytes());
   }
 
   void printAppId(kj::ArrayPtr<const byte> publicKey) {
@@ -947,7 +947,7 @@ private:
         "  ]\n"
         ");\n");
 
-    out.write(content.begin(), content.size());
+    out.write(content.asBytes());
 
     context.exitInfo(kj::str("wrote: ", outputFile));
   }
@@ -1006,7 +1006,7 @@ private:
 
       // Write magic number uncompressed.
       auto magic = spk::MAGIC_NUMBER.get();
-      kj::FdOutputStream(finalFile.get()).write(magic.begin(), magic.size());
+      kj::FdOutputStream(finalFile.get()).write(magic.asBytes());
 
       // Pipe content through xz compressor.
       auto pipe = Pipe::make();
@@ -1020,7 +1020,7 @@ private:
       {
         kj::FdOutputStream out(kj::mv(pipe.writeEnd));
         capnp::writeMessage(out, signatureMessage);
-        out.write(tmpData.begin(), tmpData.size());
+        out.write(tmpData.asBytes());
       }
 
       // Wait until xz is done compressing.
@@ -1164,7 +1164,7 @@ private:
             buf = builder.initRegular(size);
           }
           kj::FdInputStream stream(kj::mv(fd));
-          stream.read(buf.begin(), size);
+          stream.read(buf.asBytes());
         }
 
       } else if (S_ISLNK(stats.st_mode)) {
@@ -1416,7 +1416,7 @@ private:
         KJ_SYSCALL(n = read(spkfd, buffer, sizeof(buffer)));
         if (n == 0) break;
         KJ_ASSERT(crypto_hash_sha256_update(&packageHashState, buffer, n) == 0);
-        out.write(buffer, n);
+        out.write(kj::asBytes(buffer, n));
       }
 
       KJ_ASSERT(crypto_hash_sha256_final(&packageHashState, packageHash));
@@ -1425,7 +1425,7 @@ private:
     // Check the magic number.
     auto expectedMagic = spk::MAGIC_NUMBER.get();
     byte magic[expectedMagic.size()];
-    kj::FdInputStream(spkPipe.readEnd.get()).read(magic, expectedMagic.size());
+    kj::FdInputStream(spkPipe.readEnd.get()).read(kj::arrayPtr(magic, expectedMagic.size()));
     for (uint i: kj::indices(expectedMagic)) {
       if (magic[i] != expectedMagic[i]) {
         return validationError("Does not appear to be an .spk (bad magic number).");
@@ -1482,12 +1482,12 @@ private:
     uint64_t totalRead = 0;
     for (;;) {
       byte buffer[8192];
-      size_t n = in.tryRead(buffer, 1, sizeof(buffer));
+      size_t n = in.tryRead(kj::asBytes(buffer), 1);
       if (n == 0) break;
       crypto_hash_sha512_update(&hashState, buffer, n);
       totalRead += n;
       KJ_REQUIRE(totalRead <= APP_SIZE_LIMIT, "App too big after decompress.");
-      tmpOut.write(buffer, n);
+      tmpOut.write(kj::asBytes(buffer, n));
     }
 
     child.waitForSuccess();
@@ -1604,13 +1604,13 @@ private:
     int keyfd;
     KJ_SYSCALL(keyfd = mkstemp(keyfile));
     KJ_DEFER(unlink(keyfile));
-    kj::FdOutputStream(kj::AutoCloseFd(keyfd)).write(key.begin(), key.size());
+    kj::FdOutputStream(kj::AutoCloseFd(keyfd)).write(key.asBytes());
 
     char sigfile[] = "/tmp/spk-pgp-sig.XXXXXX";
     int sigfd;
     KJ_SYSCALL(sigfd = mkstemp(sigfile));
     KJ_DEFER(unlink(sigfile));
-    kj::FdOutputStream(kj::AutoCloseFd(sigfd)).write(sig.begin(), sig.size());
+    kj::FdOutputStream(kj::AutoCloseFd(sigfd)).write(sig.asBytes());
 
     // GPG unfortunately DEMANDS to read from its "home directory", which is expected to contain
     // user configuration. We actively don't want this: we want it to run in a reproducible manner.
@@ -1619,7 +1619,7 @@ private:
     if (mkdtemp(gpghome) == nullptr) {
       KJ_FAIL_SYSCALL("mkdtemp(gpghome)", errno, gpghome);
     }
-    KJ_DEFER(recursivelyDelete(gpghome));
+    KJ_DEFER(KJ_DTOR_CALL(recursivelyDelete(gpghome)));
 
     auto outPipe = Pipe::make();       // stdout -> signed text
     auto messagePipe = Pipe::make();   // stderr -> human-readable messages
@@ -1655,7 +1655,7 @@ private:
         if (item.revents & POLLIN) {
           // Data to read!
           char buffer[1024];
-          size_t n = kj::FdInputStream(item.fd).read(buffer, 1, sizeof(buffer));
+          size_t n = kj::FdInputStream(item.fd).read(kj::asBytes(buffer), 1);
           if (item.fd == outPipe.readEnd.get()) {
             out.addAll(kj::arrayPtr(buffer, n));
           } else if (item.fd == messagePipe.readEnd.get()) {
@@ -1768,14 +1768,14 @@ private:
         case spk::Archive::File::REGULAR: {
           auto bytes = file.getRegular();
           kj::FdOutputStream(raiiOpen(path, O_WRONLY | O_CREAT | O_EXCL, 0666))
-              .write(bytes.begin(), bytes.size());
+              .write(bytes.asBytes());
           break;
         }
 
         case spk::Archive::File::EXECUTABLE: {
           auto bytes = file.getExecutable();
           kj::FdOutputStream(raiiOpen(path, O_WRONLY | O_CREAT | O_EXCL, 0777))
-              .write(bytes.begin(), bytes.size());
+              .write(bytes.asBytes());
           break;
         }
 
@@ -1865,8 +1865,8 @@ private:
       json.setPrettyPrint(true);
 
       auto text = json.encode(info);
-      kj::FdOutputStream(STDOUT_FILENO).write(text.begin(), text.size());
-      kj::FdOutputStream(STDOUT_FILENO).write("\n", 1);
+      kj::FdOutputStream(STDOUT_FILENO).write(text.asBytes());
+      kj::FdOutputStream(STDOUT_FILENO).write(kj::asBytes("\n", 1));
       context.exit();
     } else {
       kj::AutoCloseFd tmpfile = raiiOpen("/dev/null", O_WRONLY | O_CLOEXEC);;
@@ -2005,19 +2005,19 @@ private:
       // Write the app ID to the socket.
       {
         auto msg = kj::str(packageDef.getId(), "\n");
-        kj::FdOutputStream((int)clientEnd).write(msg.begin(), msg.size());
+        kj::FdOutputStream((int)clientEnd).write(msg.asBytes());
       }
 
       // Write the mountProc option to the socket.
       {
         auto msg = kj::str(mountProc ? "1" : "0", "\n");
-        kj::FdOutputStream((int)clientEnd).write(msg.begin(), msg.size());
+        kj::FdOutputStream((int)clientEnd).write(msg.asBytes());
       }
 
       // The server connection starts by sending us the FUSE FD.
       fuseFd = receiveFd(clientEnd, [](kj::ArrayPtr<const kj::byte> bytes) {
         // Got some data. Pipe it to stdout.
-        kj::FdOutputStream(STDOUT_FILENO).write(bytes.begin(), bytes.size());
+        kj::FdOutputStream(STDOUT_FILENO).write(bytes.asBytes());
       });
 
       // Switch connection to async I/O.
@@ -2152,7 +2152,7 @@ private:
           "# expect comments or ordering to be retained.\n",
           kj::StringTree(KJ_MAP(file, usedFiles) { return kj::strTree(file); }, "\n"),
           "\n");
-      kj::FdOutputStream(newFileList.getFd()).write(content.begin(), content.size());
+      kj::FdOutputStream(newFileList.getFd()).write(content.asBytes());
       newFileList.commit();
     } else {
       // If alwaysInclude contains "." then the user doesn't care about the used files list, so
@@ -2171,7 +2171,7 @@ private:
             "the package definition, I could write the list there.)\n\n");
         auto msg = kj::str(
             kj::StringTree(KJ_MAP(file, usedFiles) { return kj::strTree(file); }, "\n"), "\n");
-        kj::FdOutputStream(STDOUT_FILENO).write(msg.begin(), msg.size());
+        kj::FdOutputStream(STDOUT_FILENO).write(msg.asBytes());
       }
     }
 
@@ -2197,7 +2197,7 @@ private:
         return kj::READY_NOW;
       }
 
-      kj::FdOutputStream(STDOUT_FILENO).write(buffer, n);
+      kj::FdOutputStream(STDOUT_FILENO).write(kj::asBytes(buffer, n));
     }
   }
 
@@ -2325,7 +2325,7 @@ private:
         outPipe.writeEnd = nullptr;
 
         kj::FdOutputStream(inPipe.writeEnd.get())
-            .write(encodedRequest.begin(), encodedRequest.size());
+            .write(encodedRequest.asBytes());
         inPipe.writeEnd = nullptr;
         auto data = readAllBytes(outPipe.readEnd);
         if (curl.waitForExit() != 0) {
@@ -2401,7 +2401,7 @@ private:
           }
         } else {
           // Error message. :(
-          kj::FdOutputStream(STDERR_FILENO).write(data.begin(), data.size());
+          kj::FdOutputStream(STDERR_FILENO).write(data.asBytes());
           context.exitError("failed to connect to app index");
         }
       }

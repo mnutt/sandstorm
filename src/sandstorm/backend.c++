@@ -187,7 +187,7 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
 
   // Wait until supervisor prints something on stdout, indicating that it is ready.
   static byte dummy[256];
-  auto promise = stdoutPipe->read(dummy, 1, sizeof(dummy));
+  auto promise = stdoutPipe->read(kj::arrayPtr(dummy), 1);
 
   // Meanwhile parse the socket address.
   auto addressPromise =
@@ -294,7 +294,7 @@ kj::Promise<void> BackendImpl::getGrain(GetGrainContext context) {
     KJ_SWITCH_ONEOF(iter->second) {
       KJ_CASE_ONEOF(g, BackingUpGrain) {
         // Wait for the backup to complete, then try again
-        return g.promise.addBranch().then([this,context]() {
+        return g.promise.addBranch().then([this,context]() mutable {
             return getGrain(context);
         });
       }
@@ -334,7 +334,7 @@ kj::Promise<void> BackendImpl::deleteGrain(DeleteGrainContext context) {
   if (iter != supervisors.end()) {
     KJ_SWITCH_ONEOF(iter->second) {
       KJ_CASE_ONEOF(g, BackingUpGrain) {
-        return g.promise.addBranch().then([this, context]() {
+        return g.promise.addBranch().then([this, context]() mutable {
           return deleteGrain(context);
         });
       }
@@ -406,7 +406,7 @@ protected:
     auto forked = writeQueue.then([this,context]() mutable {
       auto data = context.getParams().getData();
       return KJ_REQUIRE_NONNULL(inputWriteEnd, "called write() after done()")
-          ->write(data.begin(), data.size());
+          ->write(data.asBytes());
     }).fork();
 
     writeQueue = forked.addBranch();
@@ -442,7 +442,7 @@ protected:
         // Write app ID file.
         kj::FdOutputStream(
             raiiOpen(kj::str(finalName, ".appid"), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC))
-            .write(text.begin(), text.size());
+            .write(text.asBytes());
 
         // Move directory into place.
         KJ_SYSCALL(rename(tmpdir.cStr(), finalName.cStr()));
@@ -672,7 +672,7 @@ public:
 protected:
   kj::Promise<void> write(WriteContext context) override {
     auto data = context.getParams().getData();
-    kj::FdOutputStream(fd.get()).write(data.begin(), data.size());
+    kj::FdOutputStream(fd.get()).write(data.asBytes());
     return kj::READY_NOW;
   }
 

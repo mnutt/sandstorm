@@ -242,8 +242,8 @@ bool BackupMain::run(kj::StringPtr grainDir) {
 
 void BackupMain::pump(kj::InputStream& in, kj::OutputStream& out) {
   byte buffer[4096];
-  while (size_t n = in.tryRead(buffer, 1, sizeof(buffer))) {
-    out.write(buffer, n);
+  while (size_t n = in.tryRead(kj::asBytes(buffer), 1)) {
+    out.write(kj::asBytes(buffer, n));
   }
 }
 

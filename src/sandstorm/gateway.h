@@ -117,9 +117,6 @@ private:
     uint generation;
     kj::TimePoint lastUsed;
     Supervisor::Client supervisor;
-
-    StaticPublisherEntry(const StaticPublisherEntry&) = delete;
-    StaticPublisherEntry(StaticPublisherEntry&&) = default;
   };
 
   std::map<kj::StringPtr, StaticPublisherEntry> staticPublishers;

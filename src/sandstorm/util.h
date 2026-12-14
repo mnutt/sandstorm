@@ -409,6 +409,7 @@ class SubprocessSet {
   // TODO(cleanup): This functionality should be merged into KJ's async I/O library.
 
 public:
+  // Call kj::UnixEventPort::captureSignal(SIGCHLD) before constructing the event port.
   explicit SubprocessSet(kj::UnixEventPort& eventPort);
   ~SubprocessSet() noexcept(false);
   KJ_DISALLOW_COPY(SubprocessSet);
