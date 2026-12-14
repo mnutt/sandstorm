@@ -32,7 +32,8 @@ interface Supervisor {
   getMainView @0 () -> (view :Grain.UiView);
   # Get the grain's main UiView.
 
-  keepAlive @1 (core :SandstormCore);
+  keepAlive @1 (core :SandstormCore) -> (supportsMultipartyRpc :Bool);
+  # True when the gateway listener is available. Older supervisors return false.
   # Must call periodically to prevent supervisor from killing itself off.  Call at least once
   # per minute.
   #
