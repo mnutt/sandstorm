@@ -235,6 +235,9 @@ Config readConfig(const char *path, bool parseUids) {
       } else {
         config.updateChannel = kj::mv(value);
       }
+    } else if (key == "SANDCATS_BACKEND") {
+      KJ_REQUIRE(value == "legacy" || value == "sandhost", "Invalid SANDCATS_BACKEND");
+      config.sandcatsBackend = kj::mv(value);
     } else if (key == "SANDCATS_BASE_DOMAIN") {
       config.sandcatsHostname = kj::mv(value);
     } else if (key == "ALLOW_DEMO_ACCOUNTS") {
@@ -289,6 +292,10 @@ Config readConfig(const char *path, bool parseUids) {
   KJ_IF_MAYBE(portValue, maybePortValue) {
     auto ports = parsePorts(config.httpsPort, *portValue);
     config.ports = kj::mv(ports);
+  }
+
+  if (config.sandcatsBackend == "sandhost" && config.sandcatsHostname.size() == 0) {
+    config.sandcatsHostname = kj::str("sandcats.org");
   }
 
   return config;

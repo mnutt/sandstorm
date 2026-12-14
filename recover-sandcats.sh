@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# This script recovers access to a sandcats.io subdomain by generating
+# This script recovers access to a Sandcats subdomain by generating
 # new keys and using the email-based recovery flow.
 #
 # Usage: ./recover-sandcats.sh [sandstorm-dir]
@@ -10,7 +10,22 @@
 set -euo pipefail
 
 SANDSTORM_DIR="${1:-/opt/sandstorm}"
-SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-sandcats.io}"
+# Parse values as data, never source sandstorm.conf as shell code.
+read_setting() {
+  [ -f "$SANDSTORM_DIR/sandstorm.conf" ] || return 0
+  awk -F= -v key="$1" '$1 ~ "^[[:space:]]*" key "[[:space:]]*$" {
+    sub(/^[^=]*=/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit
+  }' "$SANDSTORM_DIR/sandstorm.conf"
+}
+SANDCATS_BACKEND="${SANDCATS_BACKEND:-$(read_setting SANDCATS_BACKEND)}"
+SANDCATS_BACKEND="${SANDCATS_BACKEND:-legacy}"
+SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-$(read_setting SANDCATS_BASE_DOMAIN)}"
+if [ "$SANDCATS_BACKEND" = sandhost ]; then
+  SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-sandcats.org}"
+else
+  SANDCATS_BASE_DOMAIN="${SANDCATS_BASE_DOMAIN:-sandcats.io}"
+fi
+BIND_IP="${BIND_IP:-$(read_setting BIND_IP)}"
 SANDCATS_API_BASE="${SANDCATS_API_BASE:-https://sandcats.io}"
 CURL_USER_AGENT="${CURL_USER_AGENT:-sandstorm-recover-script}"
 
@@ -233,6 +248,19 @@ sandcats_recover_domain() {
   echo "  sudo sandstorm renew-certificate"
 }
 
+sandhost_recover_interactive() {
+  set +x
+  SANDHOST_BUNDLE=$(cd -- "$(dirname -- "$0")" && pwd)
+  [ -f "$SANDHOST_BUNDLE/sandcats-setup.sh" ] ||
+    fail E_HELPER 'Run recover-sandcats.sh from an installed bundle with Sandhost setup support.'
+  SANDHOST_DIR="$SANDSTORM_DIR/var/sandcats"
+  DESIRED_SANDCATS_NAME=$(prompt "Name to recover under $SANDCATS_BASE_DOMAIN (without dots):" '')
+  export SANDHOST_DIR SANDCATS_BASE_DOMAIN DESIRED_SANDCATS_NAME BIND_IP
+  bash "$SANDHOST_BUNDLE/sandcats-setup.sh" recover ||
+    fail E_RECOVER 'Recovery failed. Any candidate key is retained for retry.'
+  echo "Recovered $DESIRED_SANDCATS_NAME.$SANDCATS_BASE_DOMAIN. Restart Sandstorm to load the new key and update DNS."
+}
+
 main() {
   if [ ! -t 1 ]; then
     fail "E_NO_TTY" "This script is interactive. Please run it on a terminal."
@@ -245,10 +273,17 @@ main() {
     fail "E_NO_DIR" "Sandstorm directory not found: $SANDSTORM_DIR"
   fi
 
+  if [ "$SANDCATS_BACKEND" = sandhost ]; then
+    sandhost_recover_interactive
+    return
+  elif [ "$SANDCATS_BACKEND" != legacy ]; then
+    fail E_BACKEND 'SANDCATS_BACKEND must be legacy or sandhost.'
+  fi
+
   echo "Sandcats.io Domain Recovery"
   echo "============================"
   echo ""
-  echo "This script will help you recover access to a sandcats.io subdomain"
+  echo "This script will help you recover access to a Sandcats subdomain"
   echo "that you previously registered. You will need access to the email"
   echo "address you used when you registered the domain."
   echo ""
