@@ -52,13 +52,14 @@ static void tryRecursivelyDelete(kj::StringPtr path) {
 
 BackendImpl::BackendImpl(
   kj::LowLevelAsyncIoProvider& ioProvider,
-  kj::Network& network,
+  kj::Network& network, kj::Maybe<LocalRpc&> localRpc,
   SandstormCoreFactory::Client&& sandstormCoreFactory,
   kj::Maybe<Cgroup>&& cgroup,
   kj::Maybe<uid_t> sandboxUid,
   bool useExperimentalSeccompFilter,
   bool logSeccompViolations)
-    : ioProvider(ioProvider), network(network), coreFactory(kj::mv(sandstormCoreFactory)),
+    : ioProvider(ioProvider), network(network), localRpc(localRpc),
+      coreFactory(kj::mv(sandstormCoreFactory)),
       sandboxUid(sandboxUid),
       tasks(*this),
       cgroup(kj::mv(cgroup)),
@@ -143,6 +144,8 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
     }
   }
 
+  if (localRpc != kj::none) argv.add(kj::heapString("--multiparty-rpc"));
+
   if (useExperimentalSeccompFilter) {
     argv.add(kj::heapString("--use-experimental-seccomp-filter"));
   }
@@ -215,9 +218,17 @@ kj::Promise<Supervisor::Client> BackendImpl::bootGrain(
     auto coreRequest = coreFactory.getSandstormCoreRequest();
     coreRequest.setGrainId(grainId);
     auto core = coreRequest.send().getCore();
-    auto grain = kj::heap<RunningGrain>(*this, kj::mv(grainId), kj::mv(connection), kj::mv(core));
-    auto client = grain->getSupervisor();
-    tasks.add(grain->onDisconnect().attach(kj::mv(grain), kj::mv(process)));
+
+    auto grain = kj::heap<RunningGrain>(*this, kj::mv(grainId));
+    KJ_IF_SOME(network, localRpc) {
+      auto link = network.dial(kj::mv(connection), kj::mv(core), grain->getGrainId());
+      tasks.add(link.disconnected.attach(kj::mv(grain), kj::mv(process)));
+      return link.cap.castAs<Supervisor>();
+    }
+    auto rpc = kj::heap<capnp::TwoPartyClient>(*connection, kj::mv(core));
+    auto client = rpc->bootstrap().castAs<Supervisor>();
+    auto disconnect = rpc->onDisconnect();
+    tasks.add(disconnect.attach(kj::mv(rpc), kj::mv(connection), kj::mv(grain), kj::mv(process)));
     return client;
   }).fork();
 
@@ -261,10 +272,8 @@ kj::Promise<kj::String> BackendImpl::readAll(kj::AsyncInputStream& input, kj::Ve
 }
 
 BackendImpl::RunningGrain::RunningGrain(
-    BackendImpl& backend, kj::String grainId, kj::Own<kj::AsyncIoStream> stream,
-    SandstormCore::Client&& core)
-    : backend(backend), grainId(kj::mv(grainId)),
-      stream(kj::mv(stream)), client(*this->stream, kj::mv(core)) {}
+    BackendImpl& backend, kj::String grainId)
+    : backend(backend), grainId(kj::mv(grainId)) {}
 
 BackendImpl::RunningGrain::~RunningGrain() noexcept(false) {
   backend.supervisors.erase(grainId);

@@ -100,6 +100,7 @@ rm -rf "$SANDSTORM_DIR"
 ../install.sh -d -u "$BUNDLE_PATH"
 
 echo "IS_TESTING=true
+USE_MULTIPARTY_RPC=${USE_MULTIPARTY_RPC:-false}
 ALLOW_DEMO_ACCOUNTS=true
 BASE_URL=http://local.sandstorm.org:$PORT
 WILDCARD_HOST=*.local.sandstorm.org:$PORT

@@ -17,6 +17,7 @@
 #ifndef SANDSTORM_BACKEND_H_
 #define SANDSTORM_BACKEND_H_
 
+#include "local-rpc.h"
 #include <sandstorm/backend.capnp.h>
 #include <map>
 #include <kj/async-io.h>
@@ -34,7 +35,7 @@ namespace sandstorm {
 class BackendImpl final: public Backend::Server, private kj::TaskSet::ErrorHandler {
 public:
   BackendImpl(kj::LowLevelAsyncIoProvider& ioProvider,
-              kj::Network& network,
+              kj::Network& network, kj::Maybe<LocalRpc&> localRpc,
               SandstormCoreFactory::Client&& sandstormCoreFactory,
               kj::Maybe<Cgroup>&& cgroup,
               kj::Maybe<uid_t> sandboxUid,
@@ -61,6 +62,7 @@ protected:
 private:
   kj::LowLevelAsyncIoProvider& ioProvider;
   kj::Network& network;
+  kj::Maybe<LocalRpc&> localRpc;
   SandstormCoreFactory::Client coreFactory;
   kj::Maybe<uid_t> sandboxUid;   // if not using user namespaces
   kj::TaskSet tasks;
@@ -70,23 +72,14 @@ private:
 
   class RunningGrain {
   public:
-    RunningGrain(BackendImpl& backend, kj::String grainId, kj::Own<kj::AsyncIoStream> stream,
-                 SandstormCore::Client&& sandstormCoreFactory);
+    RunningGrain(BackendImpl& backend, kj::String grainId);
     ~RunningGrain() noexcept(false);
 
     inline kj::StringPtr getGrainId() { return grainId; }
-    inline kj::Promise<void> onDisconnect() { return client.onDisconnect(); }
-
-    inline Supervisor::Client getSupervisor() {
-      return client.bootstrap().castAs<Supervisor>();
-    }
 
   private:
     BackendImpl& backend;
     kj::String grainId;
-    kj::Own<kj::AsyncInputStream> stdout;
-    kj::Own<kj::AsyncIoStream> stream;
-    capnp::TwoPartyClient client;
   };
 
   struct StartingGrain {

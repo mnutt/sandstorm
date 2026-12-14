@@ -35,6 +35,7 @@ struct Config {
 
   bool allowLegacyRelaxedCSP = true;
 
+  bool useMultipartyRpc = false;
   bool useExperimentalSeccompFilter = false;
   bool logSeccompViolations = false;
 };
