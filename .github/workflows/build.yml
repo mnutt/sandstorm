@@ -133,6 +133,9 @@ jobs:
         with:
           name: sandstorm-0-fast.tar.xz
           path: sandstorm-0-fast.tar.xz
+      - name: Test TLS certificate installation and rotation
+        timeout-minutes: 5
+        run: tests/install-certificate.sh sandstorm-0-fast.tar.xz
       - name: typecheck-ts
         run: make typecheck-ts
       - name: lint
