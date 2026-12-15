@@ -4,6 +4,19 @@ on: [push, pull_request, workflow_dispatch]
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
+  METEOR_CACHE_PATHS: |
+    ~/.meteor/meteor
+    ~/.meteor/package-metadata
+    ~/.meteor/packages
+    shell/.meteor/local/bundler-cache
+    shell/.meteor/local/plugin-cache
+    shell/.meteor/local/isopacks
+    meteor-testapp/.meteor/local/bundler-cache
+    meteor-testapp/.meteor/local/plugin-cache
+    meteor-testapp/.meteor/local/isopacks
+  SODIUM_CACHE_PATHS: |
+    build/ci/_deps/libsodium/src/libsodium/.libs/libsodium.a
+    build/ci/_deps/libsodium/src/libsodium/include/sodium/version.h
 jobs:
   build_and_test:
     runs-on: ubuntu-24.04
@@ -11,26 +24,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: cache pinned Meteor toolchain
-        uses: actions/cache@v4
+      - name: restore Meteor packages and build caches
+        id: meteor
+        uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.meteor/meteor
-            ~/.meteor/package-metadata
-            ~/.meteor/packages/meteor-tool
-          key: meteor-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release') }}
-      - name: generate deps cache key
-        id: deps-cache-key
-        run: |
-          # Generate a hash based on all submodule SHAs
-          DEPS_HASH=$(git submodule status | sha256sum | cut -d' ' -f1)
-          echo "hash=$DEPS_HASH" >> $GITHUB_OUTPUT
-      - name: cache deps build artifacts
-        uses: actions/cache@v4
+          path: ${{ env.METEOR_CACHE_PATHS }}
+          key: meteor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions') }}
+      - name: restore npm downloads
+        id: npm
+        uses: actions/cache/restore@v4
         with:
-          path: |
-            build/ci/_deps/libsodium
-          key: cmake-deps-${{ runner.os }}-${{ steps.deps-cache-key.outputs.hash }}
+          path: ~/.npm/_cacache
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('icons/package-lock.json', 'shell/package-lock.json', 'meteor-testapp/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - name: install dependencies
         run: |
             export DEBIAN_FRONTEND=noninteractive
@@ -81,6 +87,17 @@ jobs:
             EOF
             sudo mv /tmp/sandstorm-ci-apparmor /etc/apparmor.d/sandstorm-ci
             sudo apparmor_parser -r /etc/apparmor.d/sandstorm-ci
+      - name: identify libsodium inputs
+        id: sodium-inputs
+        run: |
+          hash=$( { git rev-parse HEAD:deps/libsodium; clang --version; } | sha256sum | cut -d' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - name: restore libsodium
+        id: sodium
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SODIUM_CACHE_PATHS }}
+          key: libsodium-${{ runner.os }}-${{ runner.arch }}-${{ steps.sodium-inputs.outputs.hash }}-${{ hashFiles('cmake/SandstormDependencies.cmake') }}
       - name: install Meteor and pinned toolchain
         run: |
             set -o pipefail
@@ -113,10 +130,28 @@ jobs:
             #     export CCACHE_DEBUG=1
             export CCACHE_SLOPPINESS="time_macros"
 
-            cmake --preset ci
-            cmake --build --preset ci
+            cmake --preset ci -DSANDSTORM_USE_CACHED_SODIUM=${{ steps.sodium.outputs.cache-hit == 'true' }}
+            cmake --build --preset ci --target all package-fast test-app-spk meteor-testapp-spk
             ctest --preset ci
-            cmake --build --preset ci --target package-fast test-app-spk meteor-testapp-spk
+      # Save successful builds even if a later browser test fails.
+      - name: save libsodium
+        if: steps.sodium.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SODIUM_CACHE_PATHS }}
+          key: ${{ steps.sodium.outputs.cache-primary-key }}
+      - name: save npm downloads
+        if: steps.npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm/_cacache
+          key: ${{ steps.npm.outputs.cache-primary-key }}
+      - name: save Meteor packages and build caches
+        if: steps.meteor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.METEOR_CACHE_PATHS }}
+          key: ${{ steps.meteor.outputs.cache-primary-key }}
       - name: print ccache stats
         run: |
             ccache -s

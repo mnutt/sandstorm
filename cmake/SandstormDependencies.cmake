@@ -56,32 +56,35 @@ add_library(CapnProto::kj-tls ALIAS kj-tls)
 target_compile_definitions(kj-tls PRIVATE KJ_HAS_OPENSSL)
 target_link_libraries(kj-tls PUBLIC kj-async PRIVATE ssl crypto)
 
-find_program(SANDSTORM_MAKE_EXECUTABLE NAMES gmake make REQUIRED)
-set(SANDSTORM_SODIUM_BUILD_DIR "${CMAKE_BINARY_DIR}/_deps/libsodium")
-file(MAKE_DIRECTORY
-  "${SANDSTORM_SODIUM_BUILD_DIR}/src/libsodium/include")
-
-ExternalProject_Add(sandstorm_libsodium_external
-  SOURCE_DIR "${PROJECT_SOURCE_DIR}/deps/libsodium"
-  BINARY_DIR "${SANDSTORM_SODIUM_BUILD_DIR}"
-  CONFIGURE_COMMAND
-    "${PROJECT_SOURCE_DIR}/deps/libsodium/configure"
-      --disable-shared
-      --enable-static
-      --with-pic
-      "CC=${CMAKE_C_COMPILER}"
-  BUILD_COMMAND "${SANDSTORM_MAKE_EXECUTABLE}" -j2
-  INSTALL_COMMAND ""
-  BUILD_BYPRODUCTS
-    "${SANDSTORM_SODIUM_BUILD_DIR}/src/libsodium/.libs/libsodium.a")
+set(_sodium_build "${CMAKE_BINARY_DIR}/_deps/libsodium")
+set(_sodium_include "${_sodium_build}/src/libsodium/include")
+set(_sodium_library "${_sodium_build}/src/libsodium/.libs/libsodium.a")
+file(MAKE_DIRECTORY "${_sodium_include}")
 
 add_library(sodium STATIC IMPORTED GLOBAL)
 set_target_properties(sodium PROPERTIES
-  IMPORTED_LOCATION
-    "${SANDSTORM_SODIUM_BUILD_DIR}/src/libsodium/.libs/libsodium.a"
+  IMPORTED_LOCATION "${_sodium_library}"
   INTERFACE_INCLUDE_DIRECTORIES
-    "${PROJECT_SOURCE_DIR}/deps/libsodium/src/libsodium/include;${SANDSTORM_SODIUM_BUILD_DIR}/src/libsodium/include")
-add_dependencies(sodium sandstorm_libsodium_external)
+    "${PROJECT_SOURCE_DIR}/deps/libsodium/src/libsodium/include;${_sodium_include}")
+
+# CI restores only the finished library and generated header on an exact cache hit.
+if(NOT SANDSTORM_USE_CACHED_SODIUM OR NOT EXISTS "${_sodium_library}" OR
+    NOT EXISTS "${_sodium_include}/sodium/version.h")
+  find_program(SANDSTORM_MAKE_EXECUTABLE NAMES gmake make REQUIRED)
+  ExternalProject_Add(sandstorm_libsodium_external
+    SOURCE_DIR "${PROJECT_SOURCE_DIR}/deps/libsodium"
+    BINARY_DIR "${_sodium_build}"
+    CONFIGURE_COMMAND
+      "${PROJECT_SOURCE_DIR}/deps/libsodium/configure"
+        --disable-shared
+        --enable-static
+        --with-pic
+        "CC=${CMAKE_C_COMPILER}"
+    BUILD_COMMAND "${SANDSTORM_MAKE_EXECUTABLE}" -j2
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS "${_sodium_library}" "${_sodium_include}/sodium/version.h")
+  add_dependencies(sodium sandstorm_libsodium_external)
+endif()
 
 set(_sandstorm_seccomp_sources
   api.c
