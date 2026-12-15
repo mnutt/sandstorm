@@ -4512,6 +4512,28 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       } finally { process.kill(meteor, 'SIGCONT'); }
       return;
     }
+    if (recoveryCase === 'web-publishing') {
+      await page.goto(origin + '/grain/' + grainId);
+      const app = page.frameLocator('.frame-stage iframe');
+      const address = app.locator('#public-address');
+      await expect(address).toHaveText(/^https:\/\//, {timeout:30000});
+      const url = await address.innerText();
+      const id = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).publicId`);
+      assert.equal(url, mainOrigin.replace('local.sandstorm.io', id + '.local.sandstorm.io'));
+      // A fresh visitor for each read excludes both owner cookies and cached responses.
+      async function visit(expected) {
+        const visitor = await browser.newPage({ignoreHTTPSErrors:true});
+        try {
+          await visitor.goto(url);
+          await expect(visitor.locator('#result')).toHaveText(expected);
+        } finally { await visitor.close(); }
+      }
+      await visit('Success');
+      await app.locator('#shutdown').click();
+      await expect(app.locator('#shutdown')).toHaveCount(0);
+      await visit('Shutdown success');
+      return;
+    }
     if (recoveryCase === 'login-providers') {
       await nativeLoginHandoff(directory, context, meteorToken);
       const source = createHash('sha256').update(meteorToken).digest('base64');
