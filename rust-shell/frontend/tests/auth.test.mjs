@@ -1811,10 +1811,13 @@ async function runWorkflow(name) {
     await expect(page.locator('iframe:visible')).toHaveAttribute('title','Zebra shared');
     const secondSession = await page.locator('iframe:visible').getAttribute('src');
     await page.frameLocator('iframe:visible').getByLabel('App state').fill('second draft');
-    await app.evaluate(() => parent.postMessage({setPath:'/background-path'}, '*'));
+    await app.evaluate(() => parent.postMessage({setPath:'/background-path',setTitle:'Background draft'}, '*'));
     await expect(page.getByRole('link',{name:'Switch to Alice grain'})).toHaveAttribute('href','/grain/alice-grain/background-path');
     assert.equal(new URL(page.url()).pathname, '/grain/alice-extra');
+    await expect(page).toHaveTitle('Zebra shared · Sandstorm');
     await page.getByRole('link',{name:'Switch to Alice grain'}).click();
+    await expect(page).toHaveTitle('Background draft · Sandstorm');
+    await app.evaluate(() => parent.postMessage({setTitle:''}, '*'));
     await expect(page.locator('iframe:visible')).toHaveAttribute('src',firstSession);
     assert.equal(await app.getByLabel('App state').inputValue(),'background draft');
     await page.getByRole('link',{name:'Switch to Zebra shared'}).click();
@@ -1962,8 +1965,10 @@ async function runWorkflow(name) {
     await app.evaluate(() => parent.postMessage({ setTitle: 'App page title', setPath: '/document?x=1#section' }, '*'));
     await page.getByRole('heading', { name: 'App page title' }).waitFor();
     await expect(page).toHaveURL(proxy.origin + '/grain/alice-grain/document?x=1#section');
+    await expect(page).toHaveTitle('App page title · Sandstorm');
     // Clearing an app title restores the owner's title in the Rust toolbar.
     await app.evaluate(() => parent.postMessage({setTitle:''}, '*'));
+    await expect(page).toHaveTitle('· Sandstorm');
     await expect(page.locator('.title-text h2:visible')).toHaveText('Alice grain');
     await app.evaluate(() => parent.postMessage({ getGrainTitle: {}, rpcId: 'title' }, '*'));
     await expect.poll(() => app.evaluate(() => window.reply?.grainTitle)).toBe('Alice grain');

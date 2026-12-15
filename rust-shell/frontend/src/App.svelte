@@ -15,7 +15,7 @@
   import ShellIcon from './components/ui/ShellIcon.svelte';
   import Button from './components/ui/Button.svelte';
   import Panel from './components/ui/Panel.svelte';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, setContext, tick, untrack } from 'svelte';
   import { grainRoute, sharedRoute, rememberRoute } from './lib/router';
   import { NavigationController } from './lib/navigation';
   import { ShellService, initialShellState, type ShellState } from './lib/shell';
@@ -126,7 +126,14 @@
     }
   });
   const menuById = $derived(new Map(model.grains.map(grain => [grain.key,grain])));
-  const windowTitle = $derived(pageTitle + ' · ' + ($presentation.serverTitle || 'Sandstorm'));
+  let frameTitle = $state.raw<{title: string}>();
+  setContext('activeFrameTitle', (title: string) => {
+    const current = {title};
+    frameTitle = current;
+    // A previously active frame may clean up after its successor.
+    return () => { if (frameTitle === current) frameTitle = undefined; };
+  });
+  const windowTitle = $derived((frameTitle?.title ?? pageTitle) + ' · ' + ($presentation.serverTitle || 'Sandstorm'));
   const bannerApp = $derived(model.activeGrain && menuById.get(model.activeGrain.grainId)?.appTitle || '');
   const homeLabel = $derived($presentation.whitelabelUseServerTitleForHomeText && $presentation.serverTitle || 'Sandstorm');
   const navigate = (path: string) => navigation.navigate(path);

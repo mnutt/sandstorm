@@ -12,7 +12,7 @@
   import { appPath } from './lib/router';
   import type { listScheduledTasks } from './lib/grain-management';
   import type { ViewOffers } from './lib/view-offers';
-  import { onMount, untrack } from 'svelte';
+  import { getContext, onMount, untrack } from 'svelte';
   import { PowerboxChooser } from './lib/powerbox';
   import type { PowerboxActions } from './lib/powerbox-native';
   import { powerboxRequest, rpcId, type PowerboxRequest } from './lib/protocol';
@@ -64,7 +64,13 @@
     }
   }
 
-  let frameTitle = $state('');
+  // Only the foreground frame controls the browser title. Keep an explicit
+  // empty title distinct from a document that hasn't sent setTitle.
+  const activeFrameTitle = getContext<((title: string) => () => void) | undefined>('activeFrameTitle');
+  let frameTitle = $state<string>();
+  $effect(() => {
+    if (active && frameTitle !== undefined) return activeFrameTitle?.(frameTitle);
+  });
   const frameUrl = $derived(reloadDocument?.url ?? grain.url);
   let frameLoaded = $state(false);
   let focused = $state(document.hasFocus());
@@ -179,7 +185,7 @@
     documentLifetime.abort();
     documentLifetime = new AbortController();
     titles.clear();
-    frameTitle = '';
+    frameTitle = undefined;
   }
   onMount(() => () => { retireDocument(); cancelPowerbox(); });
   function message(event: MessageEvent) {
