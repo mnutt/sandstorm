@@ -32,8 +32,8 @@ test("Test system api", async ({ app }) => {
   await app.grainFrame();
   await expect(app.locator(selector)).toBeAttached({ timeout: medium_wait });
   await app.locator(selector).click();
-  await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: medium_wait });
-  await expect(log.locator(".grainlog-contents > pre").first()).toContainText("testSystemApi() passed.", {
+  await expect(log.locator(".grainlog-contents > pre")).toBeVisible({ timeout: medium_wait });
+  await expect(log.locator(".grainlog-contents > pre")).toContainText("testSystemApi() passed.", {
     useInnerText: true,
   });
   // Close the grain log, and switch back to to the main window, to avoid

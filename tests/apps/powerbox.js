@@ -112,8 +112,8 @@ test("Test Powerbox with failing requirements", async ({ app }) => {
   await app.grainFrame();
   await expect(app.locator("#request-result")).toBeVisible({ timeout: short_wait });
   await expect(app.locator("#request-result")).toContainText("request:", { useInnerText: true });
-  await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: short_wait });
-  await expect(log.locator(".grainlog-contents > pre").first()).toContainText(
+  await expect(log.locator(".grainlog-contents > pre")).toBeVisible({ timeout: short_wait });
+  await expect(log.locator(".grainlog-contents > pre")).toContainText(
     "Error: Capability revoked because a user involved in introducing it no longer has the necessary permissions",
     { useInnerText: true },
   );

@@ -61,7 +61,7 @@ test("Test saving and restoring capabilities via AppHooks", async ({ app }) => {
   await app.goto(grainUrl);
   await expect(app.locator("#openDebugLog")).toBeVisible({ timeout: medium_wait });
   const log = await app.openDebugLog();
-  await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: medium_wait });
+  await expect(log.locator(".grainlog-contents > pre")).toBeVisible({ timeout: medium_wait });
   const orderedEvents = new RegExp(
     "saving: " + objectId + ".*restoring: " + objectId + ".*Running callback: " + objectId,
     "s",

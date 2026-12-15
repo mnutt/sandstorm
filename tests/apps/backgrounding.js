@@ -42,7 +42,7 @@ sequence((step) => {
     await app.locator(".topbar .notifications>.show-popup").click();
     await expect(app.locator(".topbar .notifications .count")).not.toBeAttached({ timeout: short_wait });
     await app.locator(".notification-list .notification-item button").click();
-    await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: medium_wait });
+    await expect(log.locator(".grainlog-contents > pre")).toBeVisible({ timeout: medium_wait });
     await expect(log.locator(".grainlog-contents > pre")).toContainText("Grain has enabled backgrounding", {
       timeout: medium_wait,
     });
@@ -70,7 +70,7 @@ sequence((step) => {
     const log = await app.openDebugLog();
     await expect(app.locator(".topbar .notifications .count")).toBeVisible({ timeout: short_wait });
     await expect(app.locator(".topbar .notifications .count")).toContainText("1", { useInnerText: true });
-    await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: medium_wait });
+    await expect(log.locator(".grainlog-contents > pre")).toBeVisible({ timeout: medium_wait });
     await expect(log.locator(".grainlog-contents > pre")).toContainText("Grain has enabled backgrounding", {
       timeout: medium_wait,
     });

@@ -7,6 +7,8 @@ const { defineConfig } = require("@playwright/test");
 const serverFiles = [
   // runDueJobsAt processes jobs across all grains, including AppHooks fixtures.
   "**/apps/schedule.js",
+  // Updating Hacker CMS can clean up versions being uploaded by the grain tests.
+  "**/tests/autoupdate.js",
   /\/tests\/(account|account-suspension|admin|basic|notifications|organization|payments|scheduled-jobs|transfers)\.js$/,
 ];
 const includeCli = !process.env.SKIP_UNITTESTS || !!process.env.TESTCASE;

@@ -15,34 +15,29 @@
 // limitations under the License.
 
 "use strict";
-const { test } = require("@playwright/test");
-const execFile = require("child_process").execFile;
-const assert = require("chai").assert;
-const fs = require("fs");
-const SANDSTORM_DIR = process.env["SANDSTORM_DIR"] || "/opt/sandstorm";
-const SANDSTORM_BIN = SANDSTORM_DIR + "/sandstorm";
-async function execSandstorm(args) {
-  return new Promise(function (resolve, reject) {
-    execFile(SANDSTORM_BIN, args, { timeout: 60000 }, function (err, stdout, stderr) {
-      if (err) reject(err);
-      else resolve({ stdout: stdout, stderr: stderr });
-    });
-  });
+
+const { test, expect } = require("@playwright/test");
+const { promisify } = require("node:util");
+const { readFileSync } = require("node:fs");
+const execFile = promisify(require("node:child_process").execFile);
+
+const sandstormDir = process.env.SANDSTORM_DIR || "/opt/sandstorm";
+function execSandstorm(...args) {
+  return execFile(sandstormDir + "/sandstorm", args, { timeout: 60000 });
 }
 
 test("sandstorm help", async () => {
-  var result = await execSandstorm(["help"]);
-  assert.include(result.stdout, "Controls the Sandstorm server.", "`help` contains the expected output");
+  const { stdout } = await execSandstorm("help");
+  expect(stdout).toContain("Controls the Sandstorm server.");
 });
 
 test("sandstorm admin-token", async () => {
-  var result = await execSandstorm(["admin-token"]);
-  assert.include(result.stdout, "Generated new admin token.", "`admin-token` contains the expected output");
+  const { stdout } = await execSandstorm("admin-token");
+  expect(stdout).toContain("Generated new admin token.");
 });
 
 test("sandstorm admin-token -q", async () => {
-  var result = await execSandstorm(["admin-token", "-q"]);
-  // remove trailing newline from stdout
-  const expected = fs.readFileSync(SANDSTORM_DIR + "/var/sandstorm/adminToken").toString();
-  assert.equal(result.stdout.slice(0, -1), expected, "`admin-token -q` contains the expected output");
+  const { stdout } = await execSandstorm("admin-token", "-q");
+  const expected = readFileSync(sandstormDir + "/var/sandstorm/adminToken", "utf8");
+  expect(stdout).toBe(expected + "\n");
 });

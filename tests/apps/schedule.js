@@ -55,7 +55,7 @@ async function common({ app, refStr, firstWaitDuration, shouldRepeat }) {
   await expect(app.locator("#sched-response")).toContainText("Success: true", { useInnerText: true });
   app.parentFrame();
   await app.page.evaluate((time) => Meteor.call("runDueJobsAt", time), firstCheck);
-  await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: short_wait });
+  await expect(log.locator(".grainlog-contents > pre")).toBeVisible({ timeout: short_wait });
   await expect(log.locator(".grainlog-contents > pre")).toContainText("Running job " + refStr, {
     timeout: short_wait,
   });

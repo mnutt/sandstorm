@@ -30,7 +30,7 @@ async function setGrainTitle(app, collectionTitle) {
   await app.locator("button[title='add description']").click();
   await expect(app.locator("form.description-row>input[type=text]")).toBeVisible({ timeout: short_wait });
   await app.locator("form.description-row>input[type=text]").pressSequentially("This is " + collectionTitle);
-  await app.locator("form.description-row>button").click();
+  await app.locator("form.description-row>button.primary-button").click();
   app.shell();
 }
 function powerboxCardSelector(grainId) {
@@ -109,7 +109,7 @@ test("Test Collections", async ({ app }) => {
   await expect(app.locator("table.grain-list-table>tbody tr:nth-child(3).grain")).toBeVisible({
     timeout: short_wait,
   });
-  await app.locator("table.grain-list-table>tbody tr:nth-child(3).grain .click-to-go").click();
+  await app.locator("table.grain-list-table>tbody tr:nth-child(3).grain .td-app-icon.click-to-go").click();
   app.shell();
   await app.grainFrame(grainIdC);
   await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
@@ -142,7 +142,7 @@ test("Test Collections", async ({ app }) => {
     "Collection B",
     { useInnerText: true },
   );
-  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go").click();
+  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .td-app-icon.click-to-go").click();
   app.shell();
   await app.grainFrame(grainIdB);
   await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
@@ -171,7 +171,7 @@ test("Test Collections", async ({ app }) => {
   await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain")).toBeVisible({
     timeout: short_wait,
   });
-  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go").click();
+  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .td-app-icon.click-to-go").click();
   app.shell();
   await app.grainFrame(grainIdA);
   await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
@@ -184,7 +184,7 @@ test("Test Collections", async ({ app }) => {
     "Collection C",
     { useInnerText: true },
   );
-  await app.locator("table.grain-list-table>tbody tr:nth-child(3).grain .click-to-go").click();
+  await app.locator("table.grain-list-table>tbody tr:nth-child(3).grain .td-app-icon.click-to-go").click();
   app.shell();
   await app.grainFrame(grainIdC);
   await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
@@ -231,7 +231,7 @@ test("Test Collections", async ({ app }) => {
     "Collection A",
     { useInnerText: true },
   );
-  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go").click();
+  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .td-app-icon.click-to-go").click();
   await app.grainFrame(grainIdA);
   await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
   await expect(app.locator(".description-row p")).toContainText("This is Collection A", {
@@ -342,7 +342,7 @@ test("Test collections anonymous user", async ({ app }) => {
     "Collection B",
     { useInnerText: true },
   );
-  await app.locator("table.grain-list-table>tbody tr:nth-child(1).grain .click-to-go").click();
+  await app.locator("table.grain-list-table>tbody tr:nth-child(1).grain .td-app-icon.click-to-go").click();
   app.shell();
   await app.grainFrame(grainIdB);
   await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });

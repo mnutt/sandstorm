@@ -21,8 +21,7 @@ class Sandstorm {
   }
 
   locator(selector) {
-    // Several lists intentionally target the first matching row.
-    return this.frame.locator(selector).first();
+    return this.frame.locator(selector);
   }
 
   async goto(url) {
@@ -38,7 +37,7 @@ class Sandstorm {
 
   async grainFrame(id) {
     this.frame = this.page.mainFrame();
-    await this.locator("iframe.grain-frame").waitFor({ state: "attached", timeout: medium_wait });
+    await this.locator("iframe.grain-frame").first().waitFor({ state: "attached", timeout: medium_wait });
     const active = id || (await this.page.evaluate(() => window.globalGrains?.getActive()?.grainId()));
     await this.enterFrame(
       active ? "#grain-frame-" + active : ".grain-container.active-grain iframe.grain-frame",
@@ -119,9 +118,9 @@ class Sandstorm {
     }, path);
 
     const confirm = this.locator("#step-confirm");
-    await this.locator("#step-confirm:visible, .app-details:visible, " + actionSelector + ":visible").waitFor(
-      { timeout: long_wait },
-    );
+    await this.locator("#step-confirm:visible, .app-details:visible, " + actionSelector + ":visible")
+      .first()
+      .waitFor({ timeout: long_wait });
     if (await confirm.isVisible()) await this.locator("#confirmInstall").click();
     await this.finishInstall(appId, dontStartGrain);
   }

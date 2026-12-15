@@ -31,6 +31,25 @@ const assetsPath = path.resolve(__dirname, "../assets");
 const expectedHackerCMSButtonText = "Create new site";
 const expectedHackerCMSGrainTitle = "Untitled Hacker CMS site";
 const expectedGitWebGrainTitle = "Untitled GitWeb repository";
+
+async function createShareLink(app, expectedRole) {
+  await app.locator(".topbar .share > .show-popup").click();
+  const tab = app.locator("#shareable-link-tab-header");
+  await expect(tab).toBeVisible({ timeout: short_wait });
+  await tab.click();
+  const form = app.locator(".new-share-token");
+  await expect(form).toBeVisible({ timeout: short_wait });
+  if (expectedRole) {
+    const role = app.locator("#shareable-link-tab .share-token-role");
+    await expect(role).toBeVisible({ timeout: medium_wait });
+    await expect(role).toHaveValue(expectedRole);
+  }
+  await form.evaluate((form) => form.requestSubmit());
+  const link = app.locator("#share-token-text");
+  await expect(link).toBeVisible({ timeout: medium_wait });
+  return link.innerText();
+}
+
 for (const demo of run_xfail ? [true, false] : [false]) {
   const prefix = demo ? "Demo: " : "Dev Account- ";
   sequence((step) => {
@@ -121,8 +140,8 @@ for (const demo of run_xfail ? [true, false] : [false]) {
     });
     step(prefix + "Test grain debug", async (app) => {
       const log = await app.openDebugLog();
-      await expect(log.locator(".grainlog-title").first()).toBeVisible({ timeout: medium_wait });
-      await expect(log.locator(".grainlog-title").first()).toContainText(
+      await expect(log.locator(".grainlog-title")).toBeVisible({ timeout: medium_wait });
+      await expect(log.locator(".grainlog-title")).toContainText(
         "Debug log: " + expectedHackerCMSGrainTitle,
         { useInnerText: true },
       );
@@ -189,13 +208,7 @@ test("Sign in at grain URL", async ({ app }) => {
   await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
   app.shell();
   // Now try it with a /shared/ path.
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
-  const response = await app.locator("#share-token-text").innerText();
+  const response = await createShareLink(app);
   await app.logoutAndWait();
   const otherName = await app.loginDevAccount();
   // Generate a new user.
@@ -267,10 +280,7 @@ test("Logging out closes grain", async ({ app }) => {
     useInnerText: true,
   });
   // At one point, we erroneously displayed two copies of the message. Check that there's only one.
-  const response = await app.frame.evaluate(() => {
-    return document.querySelectorAll(".request-access").length;
-  });
-  expect(response).toEqual(1);
+  await expect(app.locator(".request-access")).toHaveCount(1);
 });
 
 test("Test grain anonymous user", async ({ app }) => {
@@ -283,14 +293,8 @@ test("Test grain anonymous user", async ({ app }) => {
   );
   await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
   await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  const response = await createShareLink(app);
   // Navigate to the url with an anonymous user
-  const response = await app.locator("#share-token-text").innerText();
   await app.logoutAndWait();
   await app.goto(response);
   await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
@@ -317,14 +321,8 @@ test("Test roleless sharing", async ({ app }) => {
   const firstUserName = await app.page.evaluate(() => Meteor.user().profile.name);
   await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
   await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  const response = await createShareLink(app);
   // Navigate to the url with 2nd user
-  const response = await app.locator("#share-token-text").innerText();
   await app.loginDevAccount();
   await app.disableGuidedTour();
   const secondUserName = await app.page.evaluate(() => Meteor.user().profile.name);
@@ -337,14 +335,8 @@ test("Test roleless sharing", async ({ app }) => {
   await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
   await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
   app.shell();
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  const resharedLink = await createShareLink(app);
   // Navigate to the re-shared url with 3rd user
-  const resharedLink = await app.locator("#share-token-text").innerText();
   await app.loginDevAccount();
   await app.disableGuidedTour();
   await app.goto(resharedLink);
@@ -356,12 +348,7 @@ test("Test roleless sharing", async ({ app }) => {
   await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
   await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
   app.shell();
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  await createShareLink(app);
   await app.loginDevAccount(firstUserName);
   await app.disableGuidedTour();
   await app.goto(resharedLink);
@@ -370,10 +357,9 @@ test("Test roleless sharing", async ({ app }) => {
   await app.locator(".topbar .share > .show-popup").click();
   await app.locator(".popup.share .who-has-access").click();
   await expect(app.locator(".popup.who-has-access")).toBeVisible({ timeout: medium_wait });
-  await expect(app.locator(".popup.who-has-access .people td")).toBeVisible({ timeout: medium_wait });
-  await expect(app.locator(".popup.who-has-access .people td")).toContainText(secondUserName, {
-    useInnerText: true,
-  });
+  const firstRecipient = app.locator(".popup.who-has-access .people td").first();
+  await expect(firstRecipient).toBeVisible({ timeout: medium_wait });
+  await expect(firstRecipient).toContainText(secondUserName, { useInnerText: true });
 });
 // Test sharing between multiple users. The users here are different from those in the
 // "Test roleless sharing" case to ensure that the incognito interstitial always appears.
@@ -388,17 +374,8 @@ test("Test role sharing", async ({ app }) => {
   );
   await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
   await expect(app.locator("#grainTitle")).toContainText(expectedGitWebGrainTitle, { useInnerText: true });
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator("#shareable-link-tab .share-token-role")).toBeVisible({ timeout: medium_wait });
-  await expect
-    .poll(() => app.locator("#shareable-link-tab .share-token-role").inputValue())
-    .toContain("can read and write");
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  const response = await createShareLink(app, /can read and write/);
   // Navigate to the url with 2nd user
-  const response = await app.locator("#share-token-text").innerText();
   await app.loginDevAccount();
   await app.disableGuidedTour();
   await app.goto(response);
@@ -410,17 +387,8 @@ test("Test role sharing", async ({ app }) => {
   await expect(app.locator("#offer-iframe")).toBeAttached({ timeout: medium_wait });
   // Wait for GitWeb's offer iframe.
   app.shell();
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator("#shareable-link-tab .share-token-role")).toBeVisible({ timeout: medium_wait });
-  await expect
-    .poll(() => app.locator("#shareable-link-tab .share-token-role").inputValue())
-    .toContain("can read and write");
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  const resharedLink = await createShareLink(app, /can read and write/);
   // Navigate to the re-shared url with 3rd user
-  const resharedLink = await app.locator("#share-token-text").innerText();
   await app.loginDevAccount();
   await app.disableGuidedTour();
   await app.goto(resharedLink);
@@ -432,15 +400,7 @@ test("Test role sharing", async ({ app }) => {
   await expect(app.locator("#offer-iframe")).toBeAttached({ timeout: medium_wait });
   // Wait for GitWeb's offer iframe.
   app.shell();
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator("#shareable-link-tab .share-token-role")).toBeVisible({ timeout: medium_wait });
-  await expect
-    .poll(() => app.locator("#shareable-link-tab .share-token-role").inputValue())
-    .toContain("can read and write");
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  await createShareLink(app, /can read and write/);
 });
 
 test("Test grain reveal identity interstitial", async ({ app }) => {
@@ -453,13 +413,7 @@ test("Test grain reveal identity interstitial", async ({ app }) => {
   );
   await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
   await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
-  const shareLink = await app.locator("#share-token-text").innerText();
+  const shareLink = await createShareLink(app);
   await app.goto(shareLink);
   // Reveal identity option should not come up on visiting our own link.
   await app.goto(shareLink);
@@ -511,13 +465,7 @@ test("Test grain reveal identity interstitial", async ({ app }) => {
   await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
   await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
   app.shell();
-  await app.locator(".topbar .share > .show-popup").click();
-  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
-  await app.locator("#shareable-link-tab-header").click();
-  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
-  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
-  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
-  const newShareLink = await app.locator("#share-token-text").innerText();
+  const newShareLink = await createShareLink(app);
   await app.goto(newShareLink);
   // Reveal identity option should not come up on visiting our own link.
   await app.goto(newShareLink);

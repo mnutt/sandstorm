@@ -32,10 +32,7 @@ test("Test profile changes passing to testapp", async ({ app }) => {
   await app.disableGuidedTour();
   // Click dropdown menu, go to account settings link
   await expect(app.locator("button.has-picture")).toBeAttached({ timeout: medium_wait });
-  await app.frame.evaluate(() => {
-    const button = document.querySelector("button.has-picture");
-    if (button) button.click();
-  });
+  await app.locator("button.has-picture").evaluate((button) => button.click());
   await expect(app.locator("a[href='/account']")).toBeVisible({ timeout: medium_wait });
   // Navigate directly so the build-308 upgrade fixture is not blocked by
   // its older Intro.js overlay after the guided tour has been dismissed.

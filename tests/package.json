@@ -14,7 +14,6 @@
     "test": "./run-tests.sh"
   },
   "dependencies": {
-    "chai": "^4.5.0",
     "jszip": "^3.10.1",
     "mailparser": "^3.9.14",
     "nodemailer": "^10.6.3",
