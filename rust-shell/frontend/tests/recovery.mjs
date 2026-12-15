@@ -4197,9 +4197,16 @@ async function verifyGrainDebugLog(directory, page, grainId) {
   }
   assert.equal((await page.request.head(url, {timeout:5000, maxRedirects:0})).status(),
     405, 'HEAD must not open a grain log watcher');
+  // Clicking inside the app dismisses the toolbar popover. Open the log
+  // afterwards so the result can arrive in either the backlog or the stream.
+  const passed = 'testSystemApi() passed.';
+  assert.ok(!(await readFile(path, 'utf8')).includes(passed));
+  await page.frameLocator('.frame-stage iframe').locator('#do-test-system-api').click();
   await page.getByRole('button', {name:'Open debug log'}).click();
   try {
     const pane = page.getByRole('region', {name:'Grain debug log'});
+    await expect.poll(() => pane.evaluate((el, text) => el.textContent.includes(text), passed),
+      {timeout:20000}).toBe(true);
     await expect.poll(() => pane.evaluate((el, text) => el.textContent.includes(text), marker))
       .toBe(true);
     const next = 'live-' + randomBytes(16).toString('hex');
