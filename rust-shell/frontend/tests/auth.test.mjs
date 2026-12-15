@@ -738,6 +738,7 @@ async function runWorkflow(name) {
     await verifyAssetDelivery();
     progress('Sign-in and provider handoffs');
     await page.goto(proxy.origin);
+    await expect(page).toHaveTitle('Sign in · Sandstorm');
     await expect(page.getByRole('heading', {name:'Sign in to Sandstorm'})).toBeVisible();
     await expect(page.locator('header .brand')).toBeVisible();
     await expect(page.locator('#shell-sidebar')).toHaveCount(0);
@@ -764,6 +765,11 @@ async function runWorkflow(name) {
     failProfileRead = true;
     await loginPage.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await loginPage.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
+    const accountButton = loginPage.getByRole('button', {name:'Account: Alice', exact:true});
+    await expect(accountButton).toContainText('Alice');
+    await accountButton.click();
+    await expect(loginPage.getByRole('button', {name:'Sign out', exact:true})).toBeVisible();
+    await loginPage.keyboard.press('Escape');
     await verificationPage.bringToFront();
     await verificationPage.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await expect(verificationPage.getByLabel('Verification code for recovery@example.test')).toHaveValue('123456');
