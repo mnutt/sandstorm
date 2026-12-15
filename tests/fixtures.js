@@ -104,19 +104,23 @@ class Sandstorm {
     });
   }
 
+  // Setup stays in the signed-in shell. Explicit goto() calls in tests still
+  // exercise full page loads, including session restoration and deep links.
+  async route(path) {
+    this.shell();
+    await this.page.evaluate((path) => {
+      const router = Package["vlasky:galvanized-iron-router"] || Package["iron:router"];
+      router.Router.go(path);
+    }, path);
+  }
+
   async apps() {
-    await this.goto("/apps");
+    await this.route("/apps");
     await expect(this.locator(".app-list")).toBeVisible({ timeout: medium_wait });
   }
 
   async installApp(url, packageId, appId, dontStartGrain) {
-    // Enter from the signed-in app list. Reloading the shell here can mount
-    // the install template while Meteor is still restoring the login.
-    const path = "/install/" + packageId + "?url=" + url;
-    await this.page.evaluate((path) => {
-      Package["vlasky:galvanized-iron-router"].Router.go(path);
-    }, path);
-
+    await this.route("/install/" + packageId + "?url=" + url);
     const confirm = this.locator("#step-confirm");
     await this.locator("#step-confirm:visible, .app-details:visible, " + actionSelector + ":visible")
       .first()
@@ -126,7 +130,7 @@ class Sandstorm {
   }
 
   async uploadTestApp(dontStartGrain) {
-    await this.goto("/upload-test");
+    await this.route("/upload-test");
     await expect(this.locator("#upload-app")).toBeVisible();
     await this.locator("#upload-app").setInputFiles(process.env.SANDSTORM_TESTAPP_PATH);
     await expect(this.locator("#step-confirm")).toBeVisible({ timeout: long_wait });
@@ -139,7 +143,7 @@ class Sandstorm {
     await this.apps();
     if (!dontStartGrain) {
       await this.disableGuidedTour();
-      await this.goto("/apps/" + appId);
+      await this.route("/apps/" + appId);
       await expect(this.locator(".app-details")).toBeVisible({ timeout: medium_wait });
       await this.locator(actionSelector).click({ timeout: long_wait });
       await expect(this.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
@@ -147,7 +151,7 @@ class Sandstorm {
   }
 
   async uploadMeteorTestApp() {
-    await this.goto("/apps");
+    await this.apps();
     await expect(this.locator(".upload-button")).toBeVisible();
     const input = this.locator("input[type=file]");
     await input.setInputFiles(require.resolve("./assets/meteor-testapp.spk"));
@@ -173,7 +177,7 @@ class Sandstorm {
   async openDebugLog() {
     const [log] = await Promise.all([
       this.page.waitForEvent("popup"),
-      this.clickTopbarButton("#openDebugLog"),
+      this.page.locator("#openDebugLog").click(),
     ]);
     return log;
   }

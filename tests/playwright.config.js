@@ -37,7 +37,7 @@ module.exports = defineConfig({
     viewport: { width: 1280, height: 1024 },
     headless: process.env.SHOW_BROWSER !== "true",
     screenshot: "only-on-failure",
-    trace: "retain-on-failure",
+    trace: { mode: "retain-on-failure", screenshots: false },
     actionTimeout: 10000,
     navigationTimeout: 30000,
     launchOptions: {

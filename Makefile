@@ -416,7 +416,7 @@ sandstorm-$(BUILD)-fast.tar.xz: bundle
 test-app.spk: tmp/.ekam-run
 	@cp src/sandstorm/test-app/test-app.capnp tmp/sandstorm/test-app/test-app.capnp
 	@cp src/sandstorm/test-app/*.html tmp/sandstorm/test-app
-	bin/spk pack -ksrc/sandstorm/test-app/test-app.key -Isrc -Itmp -ptmp/sandstorm/test-app/test-app.capnp:pkgdef test-app.spk
+	XZ_OPT=-0 bin/spk pack -ksrc/sandstorm/test-app/test-app.key -Isrc -Itmp -ptmp/sandstorm/test-app/test-app.capnp:pkgdef test-app.spk
 
 test-app-dev: tmp/.ekam-run
 	@cp src/sandstorm/test-app/test-app.capnp tmp/sandstorm/test-app/test-app.capnp
@@ -442,4 +442,4 @@ tests/assets/meteor-testapp.spk: \
 		meteor-testapp/scripts/* \
 		meteor-testapp/capnp/*
 	@cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" \
-		spk pack -kmeteor-testapp.key -I../src -I../tmp ../tests/assets/meteor-testapp.spk
+		XZ_OPT=-0 spk pack -kmeteor-testapp.key -I../src -I../tmp ../tests/assets/meteor-testapp.spk
