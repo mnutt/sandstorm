@@ -88,8 +88,10 @@ class Sandstorm {
   }
 
   async loginDemo() {
-    await this.goto("/demo");
+    // Visiting /demo starts login immediately. Finish logout before that request.
+    await this.goto("/");
     await this.logoutAndWait();
+    await this.goto("/demo");
     await this.locator(".demo-startup-modal .start").click({ timeout: medium_wait });
     await this.page.waitForFunction(() => Meteor.userId() && !Meteor.loggingIn());
     await this.apps();
