@@ -49,6 +49,7 @@ async function verifyClientOffer(page, origin) {
   try {
     const status = await client.goto(endpoint.origin + '/client.status');
     assert.equal(status.status(), 200);
+    assert.equal(status.headers()['content-type'].split(';')[0], 'text/plain');
     assert.equal(await status.text(), 'available');
     const result = await client.evaluate(async token => {
       const request = (path, init) => fetch(path, {credentials:'omit', ...init});
@@ -93,11 +94,14 @@ async function verifyUploadedUpgrade(grain, origin, originalId, title) {
     const id = createHash('sha256').update(await readFile(spk)).digest('hex').slice(0, 32);
     assert.notEqual(id, originalId);
 
-    await apps.goto(origin + '/apps');
-    const chooser = apps.waitForEvent('filechooser');
-    await apps.getByRole('button', {name:'Upload an SPK', exact:true}).click();
-    await (await chooser).setFiles(spk);
-    await expect(apps).toHaveURL(origin + '/install/' + id, {timeout:60000});
+    async function upload(file, packageId) {
+      await apps.goto(origin + '/apps');
+      const chooser = apps.waitForEvent('filechooser');
+      await apps.getByRole('button', {name:'Upload an SPK', exact:true}).click();
+      await (await chooser).setFiles(file);
+      await expect(apps).toHaveURL(origin + '/install/' + packageId, {timeout:60000});
+    }
+    await upload(spk, id);
     await apps.getByRole('button', {name:'Install app', exact:true}).click();
     const upgrade = apps.getByRole('button', {name:'Upgrade 1 existing grain', exact:true});
     await expect(upgrade).toBeVisible();
@@ -106,6 +110,11 @@ async function verifyUploadedUpgrade(grain, origin, originalId, title) {
     await upgrade.click();
     await expect(apps.getByRole('button', {name:/^(Upgrade \d+ existing grains?|Upgrading…)$/})).toHaveCount(0);
     await expect(apps.getByRole('button', {name:'Open app', exact:true})).toBeEnabled();
+
+    // The original package can be collected once its last grain upgrades.
+    await upload(join(root, 'build/dev/packages/test-app.spk'), originalId);
+    await expect(apps.getByLabel('App installation')).toContainText('A newer version is already installed.');
+    await expect(apps.getByRole('button', {name:'Install app', exact:true})).toHaveCount(0);
 
     await apps.getByRole('link', {name:'Grains', exact:true}).click();
     await apps.getByRole('table', {name:'Grains'}).getByRole('link')
