@@ -3,7 +3,7 @@
 const withTestGrain = [
   'managed-dns', 'rust-only', 'api-sessions',
   'powerbox', 'inbound-network', 'outbound-network',
-  'grain-debug-log', 'cold-activity',
+  'grain-debug-log', 'cold-activity', 'scheduled-jobs',
 ];
 const withoutTestGrain = ['collections-click', 'login-providers', 'dev-mounts'];
 

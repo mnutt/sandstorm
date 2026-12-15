@@ -1203,6 +1203,34 @@ async function nativeProviderLogins(directory, context, page) {
   await nativeDirectoryLogin(directory,context);
 }
 
+async function verifyScheduledJobs(directory, page, grainId) {
+  await page.goto(origin + '/grain/' + grainId);
+  const app = page.frameLocator('.frame-stage iframe');
+  const names = ['hourly', 'hourly-cancel', 'oneshot'];
+  for (const [index, name] of names.entries()) {
+    await app.locator('#do-schedule-' + name).click();
+    await expect(app.locator('#sched-response').nth(index)).toHaveText('Success: true');
+  }
+  await page.getByRole('button', {name:'Open debug log'}).click();
+  const log = page.getByRole('region', {name:'Grain debug log'});
+  const grain = JSON.stringify(grainId);
+  // Advance only this grain's deadlines. Let the real scheduler claim and
+  // finish each callback before advancing the next period.
+  for (const round of [1, 2]) {
+    const due = await mongoValue(directory, `db.scheduledJobs.updateMany(
+      {grainId:${grain},rustJobLease:{$exists:false}},
+      {$set:{nextPeriodStart:new Date(0),rustClaimableAt:new Date(0)}}).modifiedCount`);
+    assert.equal(due, round === 1 ? names.length : 1);
+    await expect.poll(() => log.evaluate((pane, names) => {
+      const lines = pane.textContent.split(/\r?\n/);
+      return names.map(name => lines.filter(line => line.endsWith('Running job ' + name)).length);
+    }, names), {timeout:60000}).toEqual([round, 1, 1]);
+    await expect.poll(() => mongoValue(directory, `db.scheduledJobs.find({grainId:${grain}})
+      .toArray().map(job => [job.name.defaultText, !job.rustJobLease && job.rustClaimableAt > new Date()])`))
+      .toEqual([['hourly', true]]);
+  }
+}
+
 // The first app action after this simulated upgrade comes from a restored
 // scheduler capability. No browser opens a view to populate the new schema.
 async function verifyColdScheduledActivity(directory, page, grainId) {
@@ -4475,11 +4503,13 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
-    if (recoveryCase === 'cold-activity') {
+    if (recoveryCase === 'cold-activity' || recoveryCase === 'scheduled-jobs') {
       const meteor = await isolatedProcess(directory);
       process.kill(meteor, 'SIGSTOP');
-      try { await verifyColdScheduledActivity(directory, page, grainId); }
-      finally { process.kill(meteor, 'SIGCONT'); }
+      try {
+        if (recoveryCase === 'scheduled-jobs') await verifyScheduledJobs(directory, page, grainId);
+        else await verifyColdScheduledActivity(directory, page, grainId);
+      } finally { process.kill(meteor, 'SIGCONT'); }
       return;
     }
     if (recoveryCase === 'login-providers') {
