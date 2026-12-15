@@ -92,6 +92,7 @@ if "$RUST_PLAYWRIGHT"; then
   case "${PACKAGE_TEST:-}" in
     "") ;;
     auth|tests/rust-auth.js|tests/rust-credential-linking.js) PLAYWRIGHT_ARGS+=(--test-name-pattern="Installed authentication") ;;
+    server) PLAYWRIGHT_ARGS+=(--test-name-pattern="Installed (server method|backend restore)") ;;
     observation|tests/rust-shell.js) PLAYWRIGHT_ARGS+=(--test-name-pattern="Installed Mongo observation") ;;
     grain|tests/rust-grain-session.js) PLAYWRIGHT_ARGS+=(--test-name-pattern="Installed grain sessions") ;;
     *) echo "Unknown packaged Rust shell test: $PACKAGE_TEST" >&2; exit 1 ;;

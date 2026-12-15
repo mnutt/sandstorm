@@ -94,6 +94,23 @@ if (process.env.RUN_RUST_RECOVERY === '1') {
       'testRegressionEmailCredentialLinkAwaitsFailure', 'testRustGrainQueries',
       'testRustGrainReadiness', 'testRustInstallPermissions',
     ])));
+  // These Nightwatch cases exercise shared server methods via the Meteor
+  // bridge. They belong in the dual-shell suite, never the Node-free run.
+  for (const name of [
+    'AccountSuspensionAndDeletion', 'LdapQuotaReturnValue', 'EmailTokenCreationAndLogin',
+    'AdminMethods', 'SetupSessionClear', 'ReplicaMigrationCoordination', 'Notifications',
+    'OrganizationMembershipAndLoginValidation', 'PaymentMethods', 'PaymentWebhooksAndMailchimp',
+    'ScheduledJobsPublication', 'TransferMethods', 'TransferRoutes', 'TransferDownloader',
+  ]) {
+    const method = 'testRegression' + name;
+    test('Installed server method ' + method, {timeout:60000}, () =>
+      withPage(null, page => checkMethods(page, [method])));
+  }
+  test('Installed backend restore lifecycle', {timeout:120000}, () =>
+    withPage(account(), async page => {
+      const grain = await openTestGrain(page);
+      assert.equal(await page.evaluate(id => Meteor.callAsync('testBackupRestoreLifecycle', id), grain), true);
+    }));
   test('Installed Mongo observation and persistence', {timeout:120000}, () =>
     withPage(null, page => checkMethods(page, ['testRegressionRustShellObservation', 'testRegressionRustShellPersistence'])));
   test('Installed grain sessions, sharing, Powerbox and management', {timeout:240000}, () =>

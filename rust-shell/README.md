@@ -1591,9 +1591,9 @@ suite, the package tests and each recovery scenario get private copies of an
 unstarted installation, with separate configuration and data directories.
 
 Run the installed compatibility tests with `make -C rust-shell test-package`.
-Playwright shares one disposable server across auth, Mongo observation, and real
+Playwright shares one disposable server across auth, server regressions, Mongo observation, and real
 grain workflows, with a fresh browser context for each. To select one workflow,
-set `PACKAGE_TEST=auth`, `observation`, or `grain`. To rerun a single installed
+set `PACKAGE_TEST=auth`, `server`, `observation`, or `grain`. To rerun a single installed
 recovery case after building the package, use
 `make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
 List the available cases with `node rust-shell/frontend/tests/recovery-cases.cjs`.

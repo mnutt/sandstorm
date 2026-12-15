@@ -870,9 +870,11 @@ if(isTesting) {
         }
 
         const standaloneHost = "email-token-test-standalone.example";
+        const standaloneOrigin = new URL(Meteor.absoluteUrl());
+        standaloneOrigin.hostname = standaloneHost;
         const standaloneEmail = "email-token-test-standalone@example.com";
         await globalDb.collections.standaloneDomains.insertAsync({ _id: standaloneHost });
-        await callCreateToken(standaloneEmail, optionsFor("http://" + standaloneHost));
+        await callCreateToken(standaloneEmail, optionsFor(standaloneOrigin.origin));
         if (sentEmails.length !== 1) {
           throw new Meteor.Error("email-token-email-not-sent", "Email token send was not awaited.");
         }
@@ -881,7 +883,7 @@ if(isTesting) {
         if (firstEmail.to !== standaloneEmail ||
             firstEmail.from.name !== "Test Sandstorm" ||
             firstEmail.from.address !== "no-reply@example.com" ||
-            !firstEmail.text.includes("http://" + standaloneHost + "/_emailLogin/") ||
+            !firstEmail.text.includes(standaloneOrigin.origin + "/_emailLogin/") ||
             !getLastLine(firstEmail.text)) {
           throw new Meteor.Error("email-token-email-content",
               "Email token message did not include expected async title/address/link/token.");
