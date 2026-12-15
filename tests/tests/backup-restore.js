@@ -17,7 +17,6 @@
 "use strict";
 
 var utils = require('../utils');
-var JSZip = require('jszip');
 var fs = require('fs');
 var path = require('path');
 var downloadsPath = path.resolve(__dirname, "../downloads");
@@ -74,6 +73,7 @@ module.exports = {
 };
 
 module.exports["Test backup and restore"] = function(browser) {
+  var JSZip = require('jszip');
   // For setting up an async watch on the filesystem
   var watcherPromise = undefined;
 

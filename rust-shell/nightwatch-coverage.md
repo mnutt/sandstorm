@@ -1,0 +1,115 @@
+# Nightwatch coverage in Rust shell Playwright tests
+
+Each row describes a legacy case, including conditional demo variants and the disabled upgrade gate.
+Paths in the first column are relative to the repository's tests directory.
+Playwright files are in [frontend/tests](frontend/tests). A different fixture app or accessible label
+is acceptable when the observable behavior is the same. This table assesses behavior, excluding
+pixel comparisons. It records code coverage by inspection, not a successful run of every suite.
+
+* **Rust** exercises the behavior through the Rust UI or its installed gateway.
+* **Bridge** runs the legacy server assertion through Playwright on a dual-shell installation.
+  It provides no evidence of native Rust implementation.
+* **Partial** identifies related coverage and the remaining assertion or flow.
+* **Gap** has no identified equivalent.
+
+Run `node --test tests/nightwatch-coverage.test.mjs` from `rust-shell/frontend` to check the
+inventory against both values of RUN_XFAIL. The check catches missing and stale rows.
+Reviewers still need to compare the assertions when a case changes.
+
+| Legacy file | Nightwatch export | Coverage | Playwright evidence or remaining work |
+| --- | --- | --- | --- |
+| apps/backgrounding.js | Install | Partial | recovery.mjs hostedPowerbox uses the local wake lock fixture |
+| apps/backgrounding.js | Test Notification | Partial | hostedPowerbox dismisses a wake lock via RPC. Check the badge and log through the UI |
+| apps/backgrounding.js | Install Wakelock Dropper | Gap | Missing the app that drops its wake lock without user action |
+| apps/backgrounding.js | Test Notification Wakelock Dropper | Gap | Missing the app that drops its wake lock without user action |
+| apps/collections.js | Test Collections | Partial | collections-click.mjs covers linked collections. Missing the three-level access chain |
+| apps/collections.js | Test collections anonymous user | Rust | collections-click.mjs opens a linked read-only collection as a visitor |
+| apps/ip-networking.js | Test Ip Networking | Rust | recovery.mjs outboundNetwork |
+| apps/ip-networking.js | Test Ip Interface | Rust | recovery.mjs inboundNetwork |
+| apps/powerbox.js | Test Powerbox | Partial | hostedPowerbox covers a hosted provider. Missing the legacy offer URL flow |
+| apps/powerbox.js | Test PowerboxSave | Partial | hostedPowerbox restores grants. Missing persistence across an offer URL handoff |
+| apps/powerbox.js | Test Powerbox with failing requirements | Partial | hostedPowerbox tests revocation. Missing the app log assertion for lost permissions |
+| apps/powerbox.js | Test Powerbox embedded request flow | Rust | recovery.mjs hostedPowerbox selects an embedded provider and reads its result |
+| apps/powerbox.js | Test Powerbox query | Partial | hostedPowerbox covers no match and multiple descriptors. Check the wildcard candidate matrix |
+| apps/roundcube.js | Install | Gap | No Roundcube installation fixture |
+| apps/roundcube.js | Incoming Mail | Partial | recovery.mjs verifySessionMail exercises mail transport without the Roundcube UI |
+| apps/roundcube.js | Sending Mail | Partial | recovery.mjs verifySessionMail exercises mail transport without the Roundcube UI |
+| apps/schedule.js | Test periodic tasks | Rust | recovery.mjs verifyScheduledJobs checks two periods in the debug log |
+| apps/schedule.js | Test canceling tasks | Rust | recovery.mjs verifyScheduledJobs checks two periods in the debug log |
+| apps/schedule.js | Test one-shot tasks | Rust | recovery.mjs verifyScheduledJobs checks two periods in the debug log |
+| apps/web-publishing.js | Basic web publishing | Rust | recovery.mjs web-publishing opens the public page in new browser contexts |
+| apps/web-publishing.js | Web publishing with grain shutdown | Rust | recovery.mjs web-publishing opens the public page in new browser contexts |
+| tests/account-settings.js | Test profile changes passing to testapp | Partial | auth.test.mjs profile edits and recovery.mjs nativeImages. Check all profile fields in the app |
+| tests/account-suspension.js | Test account suspension and deletion | Bridge | installed.mjs AccountSuspensionAndDeletion |
+| tests/account.js | Test link credentials | Partial | recovery.mjs nativeCredentialLink lacks the demo upgrade |
+| tests/account.js | Test try login with non-login credential | Partial | recovery.mjs nativeCredentialLink covers credential roles. Check a sign-in attempt after demotion |
+| tests/account.js | Test link credential from unused account | Partial | dual-shell-credentials.mjs tests competing links. Check takeover of an unused account |
+| tests/account.js | Test LDAP quota lookup returns current value | Bridge | installed.mjs LdapQuotaReturnValue |
+| tests/account.js | Test email credential link waits for link result | Bridge | installed.mjs EmailCredentialLinkAwaitsFailure |
+| tests/account.js | Test email token creation and login behavior | Bridge | installed.mjs EmailTokenCreationAndLogin |
+| tests/admin.js | Test admin methods | Bridge | installed.mjs AdminMethods |
+| tests/admin.js | Test admin cannot remove own admin permission | Gap | Verify rejection of self-demotion as administrator |
+| tests/admin.js | Test admin pages | Partial | standalone-admin.mjs checks native pages. Legacy page list and snapshots differ |
+| tests/apihost.js | Install and launch test app | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
+| tests/apihost.js | Test renderTemplate with static host info | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
+| tests/appHooks.js | Test saving and restoring capabilities via AppHooks | Partial | hostedPowerbox saves capabilities. Missing the AppHooks callback log after restart |
+| tests/appdemo.js | Test appdemo link | Gap | No Rust app demo launcher |
+| tests/autoupdate.js | Test autoupdates | Partial | auth.test.mjs checks update review. Missing the full notification and version transition |
+| tests/backend-restore.js | Backend restores clean up failures and serialize deletion | Bridge | installed.mjs testBackupRestoreLifecycle |
+| tests/backup-restore.js | Test backup and restore | Partial | recovery.mjs nativeBackups and nativeRestores. Verify a changed app data file in the ZIP and restored grain |
+| tests/basic.js | Test title | Rust | auth.test.mjs signInAccountAndApps |
+| tests/basic.js | Test login command | Rust | auth.test.mjs signInAccountAndApps |
+| tests/basic.js | Test setup session clear invalidates token | Bridge | installed.mjs SetupSessionClear |
+| tests/basic.js | Test OIDC signin URL and index migration coverage | Bridge | installed.mjs OidcSigninAndIndexMigration |
+| tests/basic.js | Test replica migration coordination | Bridge | installed.mjs ReplicaMigrationCoordination |
+| tests/basic.js | Test demo login command | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test local install | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test upgrade | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test downgrade | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test remote install | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test new grain | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test grain frame | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test grain restart | Gap | No Rust demo account workflow |
+| tests/grain.js | Demo: Test grain debug | Gap | No Rust demo account workflow |
+| tests/grain.js | Dev Account- Test local install | Rust | standalone-grain.mjs verifyUploadedUpgrade installs a local SPK |
+| tests/grain.js | Dev Account- Test upgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement and downgrade refusal |
+| tests/grain.js | Dev Account- Test downgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement and downgrade refusal |
+| tests/grain.js | Dev Account- Test remote install | Rust | standalone-grain.mjs verifyGrainCreation downloads the package, creates a grain and checks the app heading |
+| tests/grain.js | Dev Account- Test new grain | Rust | standalone-grain.mjs verifyGrainCreation downloads the package, creates a grain and checks the app heading |
+| tests/grain.js | Dev Account- Test grain frame | Rust | standalone-grain.mjs verifyGrainCreation downloads the package, creates a grain and checks the app heading |
+| tests/grain.js | Dev Account- Test grain restart | Rust | auth.test.mjs Grain management restarts and checks the new frame |
+| tests/grain.js | Dev Account- Test grain debug | Rust | recovery.mjs verifyGrainDebugLog |
+| tests/grain.js | Test grain not found | Gap | Check missing grain navigation before and after sign-in |
+| tests/grain.js | Test clone grain title | Gap | No clone action with a default copy title |
+| tests/grain.js | Sign in at grain URL | Partial | shared-workspace.test.mjs checks account deep links. Check return after sign-in |
+| tests/grain.js | Logging out closes grain | Rust | auth.test.mjs Recovery and revocation checks logout and frame cleanup |
+| tests/grain.js | Test grain anonymous user | Rust | recovery.mjs coldOwnerOpen checks anonymous shared access |
+| tests/grain.js | Test roleless sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
+| tests/grain.js | Test role sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
+| tests/grain.js | Test grain reveal identity interstitial | Partial | recovery.mjs coldOwnerOpen checks identity choices. Verify remembered choice and anonymous-to-identified switch |
+| tests/i18n.js | Test TAPi18n replacement behavior | Gap | TAPi18n is specific to the Meteor client |
+| tests/notifications.js | Test notification server behavior | Bridge | installed.mjs Notifications |
+| tests/organization.js | Test organization membership and login validation | Bridge | installed.mjs OrganizationMembershipAndLoginValidation |
+| tests/payments.js | Test payment customer, card, and subscription methods | Bridge | installed.mjs PaymentMethods |
+| tests/payments.js | Test payment webhooks and Mailchimp refresh | Bridge | installed.mjs PaymentWebhooksAndMailchimp |
+| tests/postmessage-api.js | Install and launch test app | Rust | standalone-grain.mjs verifyGrainCreation launches the local test app |
+| tests/postmessage-api.js | Test setPath | Rust | auth.test.mjs Workspace and Powerbox exercises frame messages and native sharing |
+| tests/postmessage-api.js | Test setTitle | Rust | auth.test.mjs Workspace and Powerbox exercises frame messages and native sharing |
+| tests/postmessage-api.js | Test setTitle to blank | Rust | auth.test.mjs Workspace and Powerbox exercises frame messages and native sharing |
+| tests/postmessage-api.js | Test startSharing | Rust | auth.test.mjs Workspace and Powerbox exercises frame messages and native sharing |
+| tests/postmessage-api.js | Test startSharing with pathname and hash | Rust | auth.test.mjs Workspace and Powerbox exercises frame messages and native sharing |
+| tests/postmessage-api.js | Test showConnectionGraph | Rust | auth.test.mjs Workspace and Powerbox exercises frame messages and native sharing |
+| tests/postmessage-api.js | Test renderTemplate | Rust | auth.test.mjs template rendering and standalone-grain.mjs verifyClientOffer exercise issued API credentials |
+| tests/powerbox-contacts.js | Test powerbox request contact | Partial | hostedPowerbox uses a contact identity. Check removal of the contact and reuse of the saved token |
+| tests/release-gate-upgrade.js | Existing build-308 grain survives the platform upgrade | Gap | Requires the build-308 upgrade fixture and a prior installation |
+| tests/restore-open-grains.js | Test restore open grains | Rust | auth.test.mjs workspace restoration and shared-workspace.test.mjs saved tabs |
+| tests/scheduled-jobs.js | Test scheduled jobs publication authorization | Bridge | installed.mjs ScheduledJobsPublication |
+| tests/sharing.js | Test open direct share link | Partial | recovery.mjs recipientListOpen covers recipient navigation. Check personal title on repeat sign-in |
+| tests/sharing.js | Test revoked share link | Partial | recovery.mjs checks revoked live access. Check a fresh visit to a revoked link |
+| tests/sharing.js | Test share popup no permission | Partial | auth.test.mjs denies link creation. Check absence of sharing tools without access |
+| tests/system-api.js | Test system api | Rust | recovery.mjs verifyGrainDebugLog checks testSystemApi success |
+| tests/transfers.js | Test transfer methods | Bridge | installed.mjs TransferMethods |
+| tests/transfers.js | Test transfer routes | Bridge | installed.mjs TransferRoutes |
+| tests/transfers.js | Test transfer downloader | Bridge | installed.mjs TransferDownloader |
+| tests/trash.js | Test grain trash | Partial | auth.test.mjs Grain management covers trash, restore and permanent deletion. Check shared recipient behavior |
+| tests/trash.js | Test topbar trash button | Partial | auth.test.mjs Grain management covers bulk trash. Check the open grain action |

@@ -1590,6 +1590,9 @@ The installed suites bind fixed ports, so run one suite at a time. In the full
 suite, the package tests and each recovery scenario get private copies of an
 unstarted installation, with separate configuration and data directories.
 
+See the [Nightwatch coverage table](nightwatch-coverage.md) for equivalent Playwright
+workflows, dual-shell regressions and outstanding gaps.
+
 Run the installed compatibility tests with `make -C rust-shell test-package`.
 Playwright shares one disposable server across auth, server regressions, Mongo observation, and real
 grain workflows, with a fresh browser context for each. To select one workflow,
