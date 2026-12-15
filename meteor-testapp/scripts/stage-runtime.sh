@@ -4,7 +4,7 @@ set -euo pipefail
 
 app_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 repo_dir=$(cd "$app_dir/.." && pwd)
-stage_dir="$app_dir/.meteor-spk"
+stage_dir="${SANDSTORM_METEOR_TESTAPP_STAGE_DIR:-$app_dir/.meteor-spk}"
 runtime_dir="$stage_dir/runtime"
 bundle_dir="$stage_dir/bundle"
 
@@ -57,7 +57,8 @@ mkdir -p "$runtime_dir/bin"
     dependencies.underscore=1.13.8 \
     dependencies.node-gyp=12.4.0 \
     dependencies.@mapbox/node-pre-gyp=2.0.3
-  meteor npm install --omit=dev --no-audit
+  # Meteor otherwise passes npm rebuild's obsolete --update-binary option.
+  METEOR_NPM_REBUILD_FLAGS=" " meteor npm install --omit=dev --no-audit
   audit_runtime
 )
 
@@ -70,7 +71,7 @@ install -m 0644 "$app_dir/scripts/start.js" "$runtime_dir/start.js"
 # rather than the obsolete module bundled with meteor-spk.
 mkdir -p "$runtime_dir/node_modules"
 install -m 0644 "$repo_dir/deps/node-capnp/src/node-capnp/capnp.js" "$runtime_dir/node_modules/capnp.js"
-install -m 0755 "$repo_dir/tmp/node-capnp/capnp.node" "$runtime_dir/node_modules/capnp.node"
+install -m 0755 "${SANDSTORM_CAPNP_NODE:-$repo_dir/tmp/node-capnp/capnp.node}" "$runtime_dir/node_modules/capnp.node"
 # Copy the schemas themselves: packaging src/ directly preserves its capnp
 # symlink, whose target does not exist inside the grain.
 mkdir -p "$runtime_dir/node_modules/"{capnp,sandstorm}
