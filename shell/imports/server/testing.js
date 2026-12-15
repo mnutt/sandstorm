@@ -724,6 +724,8 @@ if(isTesting) {
       });
 
       try {
+        // The login service reads an observer-backed cache, updated after the settings write.
+        await waitForTestCondition(() => Accounts.loginServices.email.isEnabled(), "email login service");
         try {
           await callCreateToken("email-token-test-invalid@example.com", optionsFor("https://attacker.example"));
           throw new Meteor.Error("email-token-invalid-root-accepted",
