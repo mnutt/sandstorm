@@ -14,79 +14,43 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-'use strict';
+"use strict";
 
-var utils = require('../utils'),
-    appDetailsTitleSelector = utils.appDetailsTitleSelector,
-    appSelector = utils.appSelector,
-    actionSelector = utils.actionSelector,
-    short_wait = utils.short_wait,
-    medium_wait = utils.medium_wait,
-    long_wait = utils.long_wait,
-    very_long_wait = utils.very_long_wait;
-var path = require('path');
-var assetsPath = path.resolve(__dirname, '../assets');
-var expectedHackerCMSButtonText = 'New Hacker CMS site';
-var expectedHackerCMSGrainTitle = 'Untitled Hacker CMS site';
-var expectedGitWebGrainTitle = 'Untitled GitWeb repository';
-var hackerCmsAppId = "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh";
+const { test, expect } = require("../fixtures");
+const { appSelector, actionSelector, short_wait, medium_wait } = require("../utils");
+const expectedHackerCMSGrainTitle = "Untitled Hacker CMS site";
+const hackerCmsAppId = "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh";
 
-
-module.exports["Test restore open grains"] = function (browser) {
-  browser
-    .loginDevAccount()
-    // Create three Hacker CMS grains.
-    .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk",
-                "ca690ad886bf920026f8b876c19539c1",
-                hackerCmsAppId)
-    .waitForElementVisible("#grainTitle", medium_wait)
-    .assert.textContains("#grainTitle", expectedHackerCMSGrainTitle)
-
-    .click(".navitem-create-grain>a")
-    .waitForElementVisible(".app-list", medium_wait)
-    .click(appSelector(hackerCmsAppId))
-    .waitForElementVisible(actionSelector, short_wait)
-    .click(actionSelector)
-    .waitForElementVisible("#grainTitle", medium_wait)
-    .assert.textContains("#grainTitle", expectedHackerCMSGrainTitle)
-
-    .click(".navitem-create-grain>a")
-    .waitForElementVisible(".app-list", medium_wait)
-    .click(appSelector(hackerCmsAppId))
-    .waitForElementVisible(actionSelector, short_wait)
-    .click(actionSelector)
-    .waitForElementVisible("#grainTitle", medium_wait)
-    .assert.textContains("#grainTitle", expectedHackerCMSGrainTitle)
-
-    .execute(function () {
-      var result = [];
-      var tabs = document.querySelectorAll(".navbar-grains>li");
-      for (var ii = 0; ii < tabs.length; ++ii) {
-        result.push(tabs[ii].getAttribute("data-grainid"))
-      }
-      return result;
-    }, [], function (response) {
-      var grainIds = response.value;
-      browser.assert.equal(grainIds.length, 3);
-      browser.url(function (restoreUrl) {
-        browser
-          .url(restoreUrl.value) // Triggers a page reload.
-          .waitForElementVisible(".navbar-grains>li[data-grainid='" + grainIds[0] + "']", medium_wait)
-          .waitForElementVisible(".navbar-grains>li[data-grainid='" + grainIds[1] + "']", medium_wait)
-          .waitForElementVisible(".navbar-grains>li[data-grainid='" + grainIds[2] + "']", medium_wait)
-          .execute(function (){
-            return document.querySelectorAll(".navbar-grains>li").length;
-          }, [], function (response) {
-            browser.assert.equal(response.value, 3);
-            browser
-              .click(".navbar-grains>li[data-grainid='" + grainIds[0] + "']>button.close-button")
-              .waitForElementNotPresent(".navbar-grains>li[data-grainid='" + grainIds[0] + "']", medium_wait)
-              .click(".navbar-grains>li[data-grainid='" + grainIds[1] + "']>button.close-button")
-              .waitForElementNotPresent(".navbar-grains>li[data-grainid='" + grainIds[1] + "']", medium_wait)
-              .click(".navbar-grains>li[data-grainid='" + grainIds[2] + "']>button.close-button")
-              .waitForElementNotPresent(".navbar-grains>li[data-grainid='" + grainIds[2] + "']", medium_wait)
-              .end();
-          });
-      });
+test("Test restore open grains", async ({ app }) => {
+  await app.loginDevAccount();
+  // Create three Hacker CMS grains.
+  await app.installApp(
+    "https://dl.sandstorm.org/testapps/ssjekyll8.spk",
+    "ca690ad886bf920026f8b876c19539c1",
+    hackerCmsAppId,
+  );
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  for (let i = 0; i < 2; i++) {
+    await app.locator(".navitem-create-grain>a").click();
+    await expect(app.locator(".app-list")).toBeVisible({ timeout: medium_wait });
+    await app.locator(appSelector(hackerCmsAppId)).click();
+    await expect(app.locator(actionSelector)).toBeVisible({ timeout: short_wait });
+    await app.locator(actionSelector).click();
+    await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+    await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, {
+      useInnerText: true,
     });
-}
+  }
+  const tabs = app.page.locator(".navbar-grains>li");
+  const grainIds = await tabs.evaluateAll((items) => items.map((tab) => tab.getAttribute("data-grainid")));
+  expect(grainIds).toHaveLength(3);
+  await app.page.reload();
+  const tab = (id) => app.locator(".navbar-grains>li[data-grainid='" + id + "']");
+  for (const id of grainIds) await expect(tab(id)).toBeVisible({ timeout: medium_wait });
+  await expect(tabs).toHaveCount(3);
+  for (const id of grainIds) {
+    await tab(id).locator("button.close-button").click();
+    await expect(tab(id)).not.toBeAttached({ timeout: medium_wait });
+  }
+});

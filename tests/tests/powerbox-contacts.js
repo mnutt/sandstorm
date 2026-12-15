@@ -16,153 +16,130 @@
 
 "use strict";
 
+const { test, expect } = require("../fixtures");
+const { short_wait, medium_wait } = require("../utils");
 // Tests powerbox requests for `Identity` capabilities.
 // The app's source code is hosted at https://github.com/sandstorm-io/sandstorm-test-python.
+const crypto = require("crypto");
+const APP_ID = "umeqc9yhncg63fjj6sahtw30nf99kfm6tgkuz8rmhn5dqtusnwah";
 
-var crypto = require("crypto");
-var utils = require("../utils"),
-    short_wait = utils.short_wait,
-    medium_wait = utils.medium_wait,
-    long_wait = utils.long_wait,
-    very_long_wait = utils.very_long_wait;
-
-var APP_ID = "umeqc9yhncg63fjj6sahtw30nf99kfm6tgkuz8rmhn5dqtusnwah";
-
-module.exports = {};
-
-module.exports["Test powerbox request contact"] = function (browser) {
+test("Test powerbox request contact", async ({ app }) => {
   // We need to prepend 'A' so that the default handle is always valid.
-  var aliceName = "A" + crypto.randomBytes(10).toString("hex");
-  var bobName = "A" + crypto.randomBytes(10).toString("hex");
-
-  browser
-    .loginDevAccount(aliceName)
-    .installApp("https://dl.sandstorm.org/testapps/sandstorm-test-python7.spk",
-                "b06dc34b21ba3e8dcedc6d8bab351eac",
-                APP_ID)
-    .assert.textContains("#grainTitle", "Untitled Test App test page")
-    .waitForElementVisible('.grain-frame', short_wait)
-
-    // First we need to make sure that Bob is in Alice's contacts
-    .executeAsync(function (done) {
-      var grainId = Grains.findOne()._id;
-      Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                  grainId, "petname", { allAccess: null },
-                  { webkey: { forSharing: true }, },
-                  function(error, result) {
-                    Meteor.logout();
-                    done({ error: error, result: result, });
-                    });
-      }, [], function (result) {
-        browser.assert.equal(!result.value.error, true)
-        browser
-          .loginDevAccount(bobName)
-          .url(browser.launch_url + "/shared/" + result.value.result.token)
-          .waitForElementVisible("button.reveal-identity-button", short_wait)
-          .click("button.reveal-identity-button")
-          .waitForElementVisible('.grain-frame', medium_wait)
-          .executeAsync(function (done) {
-            done(Meteor.userId());
-          }, [], function (result) {
-            var bobAccountId = result.value;
-            var powerboxCardSelector =
-                ".popup.request .candidate-cards .powerbox-card " +
-                "button[data-card-id=frontendref-identity-" + bobAccountId + "]";
-            browser.execute("window.Meteor.logout()")
-              // OK, now create a new grain and share it to Bob through the powerbox.
-              .loginDevAccount(aliceName)
-              .disableGuidedTour(function () {
-                browser.newGrain(APP_ID, function(grainId) {
-                  browser
-                    .waitForElementVisible("#grainTitle", short_wait)
-                    .assert.textContains("#grainTitle", "Untitled Test App test page")
-                    .grainFrame()
-                    .waitForElementVisible("#powerbox-request-identity", short_wait)
-                    .click("#powerbox-request-identity")
-                    .frameParent()
-                    .waitForElementVisible(powerboxCardSelector, short_wait)
-                    .click(powerboxCardSelector)
-
-                    .waitForElementVisible(".popup.request .selected-card>form button.connect-button",
-                                           short_wait)
-                    .click(".popup.request .selected-card>form button.connect-button")
-                    .grainFrame()
-                    .waitForElementVisible("span.token", short_wait)
-                    .waitForElementVisible("form.test-identity button", short_wait)
-                    .click("form.test-identity button")
-                    .waitForElementVisible("form.test-identity div.result", short_wait)
-                    .assert.textContains("form.test-identity div.result", bobName)
-
-                    // Now trash the grain as Bob.
-                    .frame(null)
-                    .execute("window.Meteor.logout()")
-                    .loginDevAccount(bobName)
-                    .disableGuidedTour()
-                    .url(browser.launch_url + "/grain")
-                    .waitForElementVisible(".grain-list-table .select-all-grains>input", short_wait)
-                    .click(".grain-list-table .select-all-grains>input")
-                    .click(".bulk-action-buttons button.move-to-trash")
-                    .timeouts("script", long_wait)
-                    .executeAsync(function (grainId, done) {
-                      // The bulk-action handler intentionally does not await callMeteor(). Send an
-                      // idempotent follow-up on the same DDP connection so this test does not move
-                      // on until the server has processed the UI-triggered trash operation.
-                      Meteor.call("moveGrainsToTrash", [grainId], function (error) {
-                        done({
-                          ok: !error,
-                          reason: error && (error.reason || error.message),
-                        });
-                      });
-                    }, [grainId], function (result) {
-                      browser.assert.equal(result.value && result.value.ok, true,
-                          "Bob's shared grain should be moved to trash before checking its capability; got: " +
-                          (result.value && result.value.reason || "unknown"));
-                    })
-
-                    // Now check that the grain can no longer restore the Identity capability.
-                    .execute("window.Meteor.logout()")
-                    .loginDevAccount(aliceName)
-                    .url(browser.launch_url + "/grain/" + grainId)
-                    .waitForElementVisible("#grainTitle", short_wait)
-                    .assert.textContains("#grainTitle", "Untitled Test App test page")
-                    .grainFrame()
-                    .waitForElementVisible("span.token", short_wait)
-                    .waitForElementVisible("form.test-identity button", short_wait)
-                    .executeAsync(function (timeout, done) {
-                      var deadline = Date.now() + timeout;
-                      var button = document.querySelector("form.test-identity button");
-                      if (!button) {
-                        done({ ok: false, reason: "missing-elements" });
-                        return;
-                      }
-
-                      function step() {
-                        var resultNode = document.querySelector("form.test-identity div.result");
-                        var text = resultNode ? (resultNode.textContent || "") : "";
-                        if (text.indexOf("failed to fetch profile") !== -1) {
-                          done({ ok: true });
-                          return;
-                        }
-
-                        button.click();
-
-                        if (Date.now() > deadline) {
-                          done({ ok: false, reason: text });
-                          return;
-                        }
-
-                        setTimeout(step, 500);
-                      }
-
-                      step();
-                    }, [medium_wait], function (result) {
-                      browser.assert.equal(result.value && result.value.ok, true,
-                          "Identity capability should be invalid after Bob trashes the shared grain; got: " +
-                          (result.value && result.value.reason || "unknown"));
-                    })
-                    .end()
-                });
-              });
+  const aliceName = "A" + crypto.randomBytes(10).toString("hex");
+  const bobName = "A" + crypto.randomBytes(10).toString("hex");
+  await app.loginDevAccount(aliceName);
+  await app.installApp(
+    "https://dl.sandstorm.org/testapps/sandstorm-test-python7.spk",
+    "b06dc34b21ba3e8dcedc6d8bab351eac",
+    APP_ID,
+  );
+  await expect(app.locator("#grainTitle")).toContainText("Untitled Test App test page", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: short_wait });
+  // First we need to make sure that Bob is in Alice's contacts
+  const result = await app.frame.evaluate(
+    () =>
+      new Promise((done) => {
+        const grainId = Grains.findOne()._id;
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainId,
+          "petname",
+          { allAccess: null },
+          { webkey: { forSharing: true } },
+          function (error, result) {
+            Meteor.logout();
+            done({ error: error, result: result });
+          },
+        );
+      }),
+  );
+  expect(!result.error).toEqual(true);
+  await app.loginDevAccount(bobName);
+  await app.goto("/shared/" + result.result.token);
+  await expect(app.locator("button.reveal-identity-button")).toBeVisible({ timeout: short_wait });
+  await app.locator("button.reveal-identity-button").click();
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+  const bobAccountId = await app.page.evaluate(() => Meteor.userId());
+  const powerboxCardSelector =
+    ".popup.request .candidate-cards .powerbox-card " +
+    "button[data-card-id=frontendref-identity-" +
+    bobAccountId +
+    "]";
+  await app.logoutAndWait();
+  // OK, now create a new grain and share it to Bob through the powerbox.
+  await app.loginDevAccount(aliceName);
+  await app.disableGuidedTour();
+  const grainId = await app.newGrain(APP_ID);
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("#grainTitle")).toContainText("Untitled Test App test page", {
+    useInnerText: true,
+  });
+  await app.grainFrame();
+  await expect(app.locator("#powerbox-request-identity")).toBeVisible({ timeout: short_wait });
+  await app.locator("#powerbox-request-identity").click();
+  app.parentFrame();
+  await expect(app.locator(powerboxCardSelector)).toBeVisible({ timeout: short_wait });
+  await app.locator(powerboxCardSelector).click();
+  await expect(app.locator(".popup.request .selected-card>form button.connect-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".popup.request .selected-card>form button.connect-button").click();
+  await app.grainFrame();
+  await expect(app.locator("span.token")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("form.test-identity button")).toBeVisible({ timeout: short_wait });
+  await app.locator("form.test-identity button").click();
+  await expect(app.locator("form.test-identity div.result")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("form.test-identity div.result")).toContainText(bobName, { useInnerText: true });
+  // Now trash the grain as Bob.
+  app.shell();
+  await app.logoutAndWait();
+  await app.loginDevAccount(bobName);
+  await app.disableGuidedTour();
+  await app.goto("/grain");
+  await expect(app.locator(".grain-list-table .select-all-grains>input")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".grain-list-table .select-all-grains>input").click();
+  await app.locator(".bulk-action-buttons button.move-to-trash").click();
+  const trashResult = await app.frame.evaluate(
+    ([grainId]) =>
+      new Promise((done) => {
+        // The bulk-action handler intentionally does not await callMeteor(). Send an
+        // idempotent follow-up on the same DDP connection so this test does not move
+        // on until the server has processed the UI-triggered trash operation.
+        Meteor.call("moveGrainsToTrash", [grainId], function (error) {
+          done({
+            ok: !error,
+            reason: error && (error.reason || error.message),
           });
-      });
-};
+        });
+      }),
+    [grainId],
+  );
+  expect(
+    trashResult && trashResult.ok,
+    "Bob's shared grain should be moved to trash before checking its capability; got: " +
+      ((trashResult && trashResult.reason) || "unknown"),
+  ).toEqual(true);
+  // Now check that the grain can no longer restore the Identity capability.
+  await app.logoutAndWait();
+  await app.loginDevAccount(aliceName);
+  await app.goto("/grain/" + grainId);
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("#grainTitle")).toContainText("Untitled Test App test page", {
+    useInnerText: true,
+  });
+  await app.grainFrame();
+  await expect(app.locator("span.token")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("form.test-identity button")).toBeVisible({ timeout: short_wait });
+  // Revocation propagates asynchronously. Retry the same profile request until it fails.
+  await expect(async () => {
+    await app.locator("form.test-identity button").click();
+    await expect(app.locator("form.test-identity div.result")).toContainText("failed to fetch profile", {
+      timeout: 500,
+    });
+  }).toPass({ timeout: medium_wait });
+});

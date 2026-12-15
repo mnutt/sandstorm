@@ -16,106 +16,80 @@
 
 "use strict";
 
-var crypto      = require("crypto");
-var utils       = require('../utils'),
-    short_wait  = utils.short_wait,
-    medium_wait = utils.medium_wait,
-    long_wait   = utils.long_wait,
-    appDetailsTitleSelector = utils.appDetailsTitleSelector;
-var path = require('path');
+const { test, expect } = require("../fixtures");
+const { appDetailsTitleSelector, short_wait, medium_wait } = require("../utils");
+const crypto = require("crypto");
+const path = require("path");
 // Use sandstorm qr code as new profile picture
-var newPicPath  = path.resolve(__dirname + "/../sandstorm-qr.png");
-var testappPath = path.resolve(__dirname + "/../assets/meteor-testapp.spk");
-var expectedServerRuntime = process.env.EXPECTED_SERVER_RUNTIME === undefined
-  ? "classic"
-  : process.env.EXPECTED_SERVER_RUNTIME;
+const newPicPath = path.resolve(__dirname + "/../sandstorm-qr.png");
+const expectedServerRuntime =
+  process.env.EXPECTED_SERVER_RUNTIME === undefined ? "classic" : process.env.EXPECTED_SERVER_RUNTIME;
 // Prepend 'A' so that the default handle is valid
-var devName2 = "A" + crypto.randomBytes(10).toString("hex");
+const devName2 = "A" + crypto.randomBytes(10).toString("hex");
 
-module.exports["Test profile changes passing to testapp"] = function (browser) {
-  browser
-    .loginDevAccount()
-    .disableGuidedTour()
-    // Click dropdown menu, go to account settings link
-    .waitForElementPresent("button.has-picture", medium_wait)
-    .pause(500)
-    .execute(function () {
-      var button = document.querySelector("button.has-picture");
-      if (button) button.click();
-    }, [])
-    .waitForElementVisible("a[href='/account']", medium_wait)
-    // Navigate directly so the build-308 upgrade fixture is not blocked by
-    // its older Intro.js overlay after the guided tour has been dismissed.
-    .url(browser.launch_url + "/account")
-    .waitForElementVisible("form.account-profile-editor", short_wait)
-
-
-    // Change profile picture
-    .waitForElementPresent("input[name=picture]", short_wait)
-    // Make input field visible in order to manipulate it in Firefox
-    .execute(function () {
-        document.querySelector("input[name=picture]")
-                .setAttribute("style", "");
-      }, [])
-    .perform(function (client, done) {
-      client.setValue("input[name=picture]", newPicPath, function(){
-        done();
-      })
-    })
-    .execute(function () {
-      var instance    = Blaze
-                          .getView(document.querySelector(
-                            'button[name=upload-picture]'))
-                          .parentView.templateInstance();
-      Meteor.call("uploadProfilePicture", (err, result) => {
-        if (err) {
-          instance._setActionCompleted({ error: "Upload rejected: " + err.message });
-        } else {
-          instance._uploadToken = result;
-          instance.doUploadIfReady();
-        }
-      });
-    }, [])
-    .waitForElementVisible('p.flash-message.success-message', medium_wait)
-    .assert.textContains('p.flash-message.success-message', 'Success: picture updated')
-
-
-    // Change name, handle, and pronoun
-    .waitForElementVisible("input[name=nameInput]", short_wait)
-    .clearValue("input[name=nameInput]")
-    .setValue("input[name=nameInput]", devName2)
-    .waitForElementVisible("input[name=handle]", short_wait)
-    .clearValue("input[name=handle]")
-    .setValue("input[name=handle]", devName2.toLowerCase())
-    .waitForElementPresent("option[value=robot]", medium_wait)
-    .click("select[name=pronoun] option[value=robot]")
-    .submitForm("form.account-profile-editor", () => {
-      browser
-        .waitForElementVisible("p.success-message", short_wait)
-        .assert.textContains('p.flash-message.success-message', 'Success: profile saved');
-    })
-
-
-    // upload meteor-testapp.spk, create new instance
-    .uploadMeteorTestApp()
-    .waitForElementVisible(appDetailsTitleSelector, medium_wait)
-    .assert.textContains(appDetailsTitleSelector, "testapp")
-    .waitForElementVisible('button.action', medium_wait)
-    .click('button.action')
-
-
-    // Switch to grain frame and test data
-    .waitForElementVisible('.grain-frame', medium_wait)
-    .grainFrame()
-    .waitForElementVisible('#name', medium_wait)
-    .pause(5000)
-    .assert.textContains('#name', devName2)
-    .assert.textContains('#picture', 'sandstorm.org')
-    .assert.textContains('#preferredHandle', devName2.toLowerCase())
-    .assert.textContains('#pronouns', 'robot')
-    .assert.textContains('#serverRuntime', expectedServerRuntime)
-
-    .frameParent()
-    .execute("window.Meteor.logout()")
-    .end();
-};
+test("Test profile changes passing to testapp", async ({ app }) => {
+  await app.loginDevAccount();
+  await app.disableGuidedTour();
+  // Click dropdown menu, go to account settings link
+  await expect(app.locator("button.has-picture")).toBeAttached({ timeout: medium_wait });
+  await app.frame.evaluate(() => {
+    const button = document.querySelector("button.has-picture");
+    if (button) button.click();
+  });
+  await expect(app.locator("a[href='/account']")).toBeVisible({ timeout: medium_wait });
+  // Navigate directly so the build-308 upgrade fixture is not blocked by
+  // its older Intro.js overlay after the guided tour has been dismissed.
+  await app.goto("/account");
+  await expect(app.locator("form.account-profile-editor")).toBeVisible({ timeout: short_wait });
+  // Change profile picture
+  await expect(app.locator("input[name=picture]")).toBeAttached({ timeout: short_wait });
+  await app.locator("input[name=picture]").setInputFiles(newPicPath);
+  await app.frame.evaluate(() => {
+    const instance = Blaze.getView(
+      document.querySelector("button[name=upload-picture]"),
+    ).parentView.templateInstance();
+    Meteor.call("uploadProfilePicture", (err, result) => {
+      if (err) {
+        instance._setActionCompleted({ error: "Upload rejected: " + err.message });
+      } else {
+        instance._uploadToken = result;
+        instance.doUploadIfReady();
+      }
+    });
+  });
+  await expect(app.locator("p.flash-message.success-message")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("p.flash-message.success-message")).toContainText("Success: picture updated", {
+    useInnerText: true,
+  });
+  // Change name, handle, and pronoun
+  await expect(app.locator("input[name=nameInput]")).toBeVisible({ timeout: short_wait });
+  await app.locator("input[name=nameInput]").clear();
+  await app.locator("input[name=nameInput]").pressSequentially(devName2);
+  await expect(app.locator("input[name=handle]")).toBeVisible({ timeout: short_wait });
+  await app.locator("input[name=handle]").clear();
+  await app.locator("input[name=handle]").pressSequentially(devName2.toLowerCase());
+  await expect(app.locator("option[value=robot]")).toBeAttached({ timeout: medium_wait });
+  await app.locator("select[name=pronoun]").selectOption("robot");
+  await app.locator("form.account-profile-editor").evaluate((form) => form.requestSubmit());
+  await expect(app.locator("p.success-message")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("p.flash-message.success-message")).toContainText("Success: profile saved", {
+    useInnerText: true,
+  });
+  // upload meteor-testapp.spk, create new instance
+  await app.uploadMeteorTestApp();
+  await expect(app.locator(appDetailsTitleSelector)).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator(appDetailsTitleSelector)).toContainText("testapp", { useInnerText: true });
+  await expect(app.locator("button.action")).toBeVisible({ timeout: medium_wait });
+  await app.locator("button.action").click();
+  // Switch to grain frame and test data
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+  await app.grainFrame();
+  await expect(app.locator("#name")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#name")).toContainText(devName2, { useInnerText: true });
+  await expect(app.locator("#picture")).toContainText("sandstorm.org", { useInnerText: true });
+  await expect(app.locator("#preferredHandle")).toContainText(devName2.toLowerCase(), { useInnerText: true });
+  await expect(app.locator("#pronouns")).toContainText("robot", { useInnerText: true });
+  await expect(app.locator("#serverRuntime")).toContainText(expectedServerRuntime, { useInnerText: true });
+  app.parentFrame();
+  await app.logoutAndWait();
+});

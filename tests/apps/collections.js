@@ -16,314 +16,349 @@
 
 "use strict";
 
-var crypto = require("crypto");
-var utils = require("../utils"),
-    short_wait = utils.short_wait,
-    medium_wait = utils.medium_wait,
-    long_wait = utils.long_wait;
-
-var COLLECTIONS_APP_ID = "s3u2xgmqwznz2n3apf30sm3gw1d85y029enw5pymx734cnk5n78h";
-var COLLECTIONS_PACKAGE_ID = "e9408a7c077f7a9baeb9c02f0437ae40";
-var COLLECTIONS_PACKAGE_URL = "https://dl.sandstorm.org/testapps/collections3.spk";
-
-module.exports = {};
-
-function setGrainTitle(browser, collectionTitle) {
-  return browser
-    .waitForElementVisible("#grainTitle", short_wait)
-    .click("#grainTitle")
-    .setAlertText(collectionTitle)
-    .acceptAlert()
-    .grainFrame()
-    .waitForElementVisible("button[title='add description']", short_wait)
-    .click("button[title='add description']")
-    .waitForElementVisible("form.description-row>input[type=text]", short_wait)
-    .setValue("form.description-row>input[type=text]", "This is " + collectionTitle)
-    .click("form.description-row>button")
-    .frame(null)
+const { test, expect, acceptDialog } = require("../fixtures");
+const { short_wait, medium_wait } = require("../utils");
+const crypto = require("crypto");
+const COLLECTIONS_APP_ID = "s3u2xgmqwznz2n3apf30sm3gw1d85y029enw5pymx734cnk5n78h";
+const COLLECTIONS_PACKAGE_ID = "e9408a7c077f7a9baeb9c02f0437ae40";
+const COLLECTIONS_PACKAGE_URL = "https://dl.sandstorm.org/testapps/collections3.spk";
+async function setGrainTitle(app, collectionTitle) {
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: short_wait });
+  await acceptDialog(app.page, () => app.locator("#grainTitle").click(), collectionTitle);
+  await app.grainFrame();
+  await expect(app.locator("button[title='add description']")).toBeVisible({ timeout: short_wait });
+  await app.locator("button[title='add description']").click();
+  await expect(app.locator("form.description-row>input[type=text]")).toBeVisible({ timeout: short_wait });
+  await app.locator("form.description-row>input[type=text]").pressSequentially("This is " + collectionTitle);
+  await app.locator("form.description-row>button").click();
+  app.shell();
 }
-
 function powerboxCardSelector(grainId) {
   return ".popup.request .candidate-cards .powerbox-card button[data-card-id=grain-" + grainId + "]";
 }
 
-module.exports["Test Collections"] = function (browser) {
+test("Test Collections", async ({ app }) => {
   // Prepend 'A' so that the default handle is valid.
-  var devNameAlice = "A" + crypto.randomBytes(10).toString("hex");
-  var devNameBob = "A" + crypto.randomBytes(10).toString("hex");
-  var devNameCarol = "A" + crypto.randomBytes(10).toString("hex");
-
-  browser
-    .loginDevAccount(devNameBob)
-    .executeAsync(function (done) {
-      done(Meteor.userId());
-    }, [], function (result) {
-      var bobAccountId = result.value;
-      browser.execute("window.Meteor.logout()")
-        .loginDevAccount(devNameCarol)
-        .executeAsync(function (done) {
-          done(Meteor.userId());
-        }, [], function (result) {
-          var carolAccountId = result.value;
-          browser.execute("window.Meteor.logout()")
-            .init()
-            .loginDevAccount(devNameAlice)
-            .installApp(COLLECTIONS_PACKAGE_URL, COLLECTIONS_PACKAGE_ID, COLLECTIONS_APP_ID);
-          browser = setGrainTitle(browser, "Collection A");
-
-          browser.executeAsync(function (bobAccountId, done) {
-            // Share Collection A to Bob.
-            var grainId = Grains.findOne()._id;
-            Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                        grainId, "petname", { allAccess: null },
-                        { user: { accountId: bobAccountId, title: "Collection A", } },
-                        function(error, result) {
-                          done({ error: error, grainId: grainId, });
-                        });
-          }, [bobAccountId], function (result) {
-            var grainIdA = result.value.grainId;
-            browser.assert.equal(!result.value.error, true);
-            browser.newGrain(COLLECTIONS_APP_ID, function (grainIdB) {
-              browser = setGrainTitle(browser, "Collection B");
-
-              browser.newGrain(COLLECTIONS_APP_ID, function (grainIdC) {
-                browser = setGrainTitle(browser, "Collection C");
-
-                browser = browser
-                  .url(browser.launch_url + "/grain/" + grainIdA)
-                  .grainFrame()
-                  .waitForElementVisible("table.grain-list-table>tbody>tr.add-grain>td>button", medium_wait)
-                  .click("table.grain-list-table>tbody>tr.add-grain>td>button")
-                  .frame(null)
-                  .waitForElementVisible(powerboxCardSelector(grainIdB), short_wait)
-                  .click(powerboxCardSelector(grainIdB))
-                  // Add with 'editor' permissions.
-                  .waitForElementVisible(".popup.request .selected-card>form input[value='0']", short_wait)
-                  .click(".popup.request .selected-card>form input[value='0']")
-                  .click(".popup.request .selected-card>form button.connect-button")
-
-                  .grainFrame()
-                  .waitForElementVisible("table.grain-list-table>tbody>tr.add-grain>td>button", short_wait)
-                  .click("table.grain-list-table>tbody>tr.add-grain>td>button")
-                  .frame(null)
-                  .waitForElementVisible(powerboxCardSelector(grainIdC), short_wait)
-                  .click(powerboxCardSelector(grainIdC))
-                  // Add with 'viewer' permissions.
-                  .waitForElementVisible(".popup.request .selected-card>form input[value='1']", short_wait)
-                  .click(".popup.request .selected-card>form input[value='1']")
-                  .click(".popup.request .selected-card>form button.connect-button")
-
-                  .grainFrame()
-                  .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(3).grain", short_wait)
-                  .click("table.grain-list-table>tbody tr:nth-child(3).grain .click-to-go")
-                  .frame(null)
-
-                  .grainFrame(grainIdC)
-                  .waitForElementVisible(".description-row p", short_wait)
-                  .assert.textContains(".description-row p", "This is Collection C")
-                  .waitForElementVisible(".description-row button.description-button", short_wait)
-                  .frame(null)
-
-                  .execute("window.Meteor.logout()")
-
-                  // Log in as Bob
-                  .loginDevAccount(devNameBob)
-                  .url(browser.launch_url + "/grain/" + grainIdA)
-                  .grainFrame()
-                  .waitForElementVisible(".description-row p", short_wait)
-                  .assert.textContains(".description-row p", "This is Collection A")
-                  .waitForElementVisible(".description-row button.description-button", short_wait)
-
-                  .waitForElementVisible("table.grain-list-table>tbody>tr.add-grain>td>button", short_wait)
-                  .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(2).grain", short_wait)
-                  .assert.textContains("table.grain-list-table>tbody tr:nth-child(2).grain td>button",
-                                       "Collection B")
-                  .click("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go")
-                  .frame(null)
-
-                  .grainFrame(grainIdB)
-                  .waitForElementVisible(".description-row p", short_wait)
-                  .assert.textContains(".description-row p", "This is Collection B")
-                  .waitForElementVisible(".description-row button.description-button", short_wait)
-
-                  // As Bob, add collection A to collection B, creating a cycle of references.
-                  .waitForElementVisible("table.grain-list-table>tbody>tr.add-grain>td>button", short_wait)
-                  .click("table.grain-list-table>tbody>tr.add-grain>td>button")
-                  .frame(null)
-                  .waitForElementVisible(powerboxCardSelector(grainIdA), short_wait)
-                  .click(powerboxCardSelector(grainIdA))
-                  // Add with 'viewer' permissions.
-                  .waitForElementVisible(".popup.request .selected-card>form input[value='1']", short_wait)
-                  .click(".popup.request .selected-card>form input[value='1']")
-                  .click(".popup.request .selected-card>form button.connect-button")
-
-                  // Navigate back to collection A by clicking on it in collection B.
-                  .grainFrame()
-                  .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(2).grain", short_wait)
-                  .click("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go")
-                  .frame(null)
-
-                  .grainFrame(grainIdA)
-                  .waitForElementVisible("table.grain-list-table>tbody>tr.add-grain>td>button", short_wait)
-                  .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(3).grain", short_wait)
-                  .assert.textContains("table.grain-list-table>tbody tr:nth-child(3).grain td>button",
-                                       "Collection C")
-                  .click("table.grain-list-table>tbody tr:nth-child(3).grain .click-to-go")
-                  .frame(null)
-
-                  .grainFrame(grainIdC)
-                  .waitForElementVisible(".description-row p", short_wait)
-                  .assert.textContains(".description-row p", "This is Collection C")
-                  .assert.not.elementPresent(".description-row button.description-button")
-
-                  .frame(null)
-                  .executeAsync(function (carolAccountId, grainIdB, done) {
-                    // As Bob, share Collection B to Carol.
-                    Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                        grainIdB, "petname", { allAccess: null },
-                        { user: { accountId: carolAccountId, title: "Collection B", } },
-                        function(error, result) {
-                          done({ error: error });
-                        });
-                  }, [carolAccountId, grainIdB], function (result) {
-                    browser.assert.equal(!result.value.error, true);
-                    browser
-                      .execute("window.Meteor.logout()")
-
-                      // Log in as Carol
-                      .loginDevAccount(devNameCarol)
-                      .url(browser.launch_url + "/grain/" + grainIdB)
-                      .grainFrame()
-                      .waitForElementVisible(".description-row p", short_wait)
-                      .assert.textContains(".description-row p", "This is Collection B")
-                      .waitForElementVisible(".description-row button.description-button", short_wait)
-
-                      .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(2).grain",
-                                             short_wait)
-                      .assert.textContains("table.grain-list-table>tbody tr:nth-child(2).grain td>button",
-                                           "Collection A")
-                      .click("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go")
-
-                      .grainFrame(grainIdA)
-
-                      .waitForElementVisible(".description-row p", short_wait)
-                      .assert.textContains(".description-row p", "This is Collection A")
-
-                      // Carol does not have edit permissions.
-                      .assert.not.elementPresent(".description-row button.description-button")
-                      .frame(null)
-
-                      .execute("window.Meteor.logout()")
-
-                      // Log back in as Alice
-                      .loginDevAccount(devNameAlice)
-                      .url(browser.launch_url + "/grain/" + grainIdA)
-                      .disableGuidedTour()
-                      .grainFrame()
-
-                      // Unlink collection B from collection A.
-                      .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(3).grain",
-                                             short_wait)
-                      .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(2).grain",
-                                             short_wait)
-                      .assert.textContains("table.grain-list-table>tbody tr:nth-child(2).grain td>button",
-                                           "Collection B")
-                      .click("table.grain-list-table>tbody tr:nth-child(2).grain td>input[type=checkbox]")
-                      .waitForElementVisible(".bulk-action-buttons>button[title='unlink selected grains']",
-                                             short_wait)
-                      .click(".bulk-action-buttons>button[title='unlink selected grains']")
-
-                      .frame(null)
-                      .execute("window.Meteor.logout()")
-
-                      // Log back in as Carol. Check that she can no longer access collection A.
-                      .loginDevAccount(devNameCarol)
-
-                      // Add some characters onto the end of the URL because otherwise we trigger
-                      // the grain-tab restore logic and tabs open for both Collection A and Collection B.
-                      .url(browser.launch_url + "/grain/" + grainIdA + "/#")
-
-                      .waitForElementVisible(".grain-interstitial.request-access", medium_wait)
-                      .end();
-                  });
-              });
-            });
-          });
-        });
-    });
-};
-
-module.exports["Test collections anonymous user"] = function (browser) {
-  browser = browser
-    .init()
-    .loginDevAccount()
-    .installApp(COLLECTIONS_PACKAGE_URL, COLLECTIONS_PACKAGE_ID, COLLECTIONS_APP_ID);
-  browser = setGrainTitle(browser, "Collection A");
-  browser.executeAsync(function (done) {
-    var grainId = Grains.findOne()._id;
-    Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                grainId, "petname", { allAccess: null },
-                { webkey: { forSharing: true }, },
-                function(error, result) {
-                  done({ error: error, grainId: grainId, token: (result || {}).token });
-                });
-  }, [], function (result) {
-    var grainIdA = result.value.grainId;
-    var tokenA = result.value.token;
-    browser.assert.equal(!result.value.error, true);
-    browser.newGrain(COLLECTIONS_APP_ID, function (grainIdB) {
-      browser = setGrainTitle(browser, "Collection B");
-
-      browser
-        .url(browser.launch_url + "/grain/" + grainIdA)
-        .grainFrame()
-        .waitForElementVisible("table.grain-list-table>tbody>tr.add-grain>td>button", medium_wait)
-        .click("table.grain-list-table>tbody>tr.add-grain>td>button")
-        .frame(null)
-        .waitForElementVisible(powerboxCardSelector(grainIdB), short_wait)
-        .click(powerboxCardSelector(grainIdB))
-
-        // Add with 'editor' permissions.
-        .waitForElementVisible(".popup.request .selected-card>form input[value='0']", short_wait)
-        .click(".popup.request .selected-card>form input[value='0']")
-        .click(".popup.request .selected-card>form button.connect-button")
-        .waitForElementNotPresent(".popup.request", medium_wait)
-
-        // Visit token A anonymously. The link should still work.
-        .frame(null)
-        .executeAsync(function(done) {
-          Meteor.logout(function() {
-            done();
-          });
-        }, [])
-
-        .url(browser.launch_url + "/shared/" + tokenA)
-        .waitForElementVisible(".popup.login button.close-popup", short_wait)
-        .click(".popup.login button.close-popup")
-        .grainFrame()
-        .waitForElementVisible(".description-row p", short_wait)
-        .assert.textContains(".description-row p", "This is Collection A")
-        .waitForElementVisible(".description-row button.description-button", short_wait)
-        .waitForElementVisible("table.grain-list-table>tbody tr:nth-child(1).grain", short_wait)
-        .assert.textContains("table.grain-list-table>tbody tr:nth-child(1).grain td>button",
-                             "Collection B")
-        .click("table.grain-list-table>tbody tr:nth-child(1).grain .click-to-go")
-        .frame(null)
-
-        .grainFrame(grainIdB)
-        .waitForElementVisible(".description-row p", short_wait)
-        .assert.textContains(".description-row p", "This is Collection B")
-        .waitForElementVisible(".description-row button.description-button", short_wait)
-
-        .frame(null)
-        .url(function (sharedUrlGrainB) {
-          browser.loginDevAccount()
-            .url(sharedUrlGrainB.value)
-            .waitForElementVisible(".grain-interstitial button.reveal-identity-button", short_wait)
-            .click(".grain-interstitial button.reveal-identity-button")
-            .grainFrame(grainIdB)
-            .end();
-        });
-    });
+  const devNameAlice = "A" + crypto.randomBytes(10).toString("hex");
+  const devNameBob = "A" + crypto.randomBytes(10).toString("hex");
+  const devNameCarol = "A" + crypto.randomBytes(10).toString("hex");
+  await app.loginDevAccount(devNameBob);
+  const bobAccountId = await app.page.evaluate(() => Meteor.userId());
+  await app.logoutAndWait();
+  await app.loginDevAccount(devNameCarol);
+  const carolAccountId = await app.page.evaluate(() => Meteor.userId());
+  await app.logoutAndWait();
+  await app.loginDevAccount(devNameAlice);
+  await app.installApp(COLLECTIONS_PACKAGE_URL, COLLECTIONS_PACKAGE_ID, COLLECTIONS_APP_ID);
+  await setGrainTitle(app, "Collection A");
+  const shareToBob = await app.frame.evaluate(
+    ([bobAccountId]) =>
+      new Promise((done) => {
+        // Share Collection A to Bob.
+        const grainId = Grains.findOne()._id;
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainId,
+          "petname",
+          { allAccess: null },
+          { user: { accountId: bobAccountId, title: "Collection A" } },
+          function (error) {
+            done({ error: error, grainId: grainId });
+          },
+        );
+      }),
+    [bobAccountId],
+  );
+  const grainIdA = shareToBob.grainId;
+  expect(!shareToBob.error).toEqual(true);
+  const grainIdB = await app.newGrain(COLLECTIONS_APP_ID);
+  await setGrainTitle(app, "Collection B");
+  const grainIdC = await app.newGrain(COLLECTIONS_APP_ID);
+  await setGrainTitle(app, "Collection C");
+  await app.goto("/grain/" + grainIdA);
+  await app.grainFrame();
+  await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
+    timeout: medium_wait,
   });
-}
+  await app.locator("table.grain-list-table>tbody>tr.add-grain>td>button").click();
+  app.shell();
+  await expect(app.locator(powerboxCardSelector(grainIdB))).toBeVisible({ timeout: short_wait });
+  await app.locator(powerboxCardSelector(grainIdB)).click();
+  // Add with 'editor' permissions.
+  await expect(app.locator(".popup.request .selected-card>form input[value='0']")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".popup.request .selected-card>form input[value='0']").click();
+  await app.locator(".popup.request .selected-card>form button.connect-button").click();
+  await app.grainFrame();
+  await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator("table.grain-list-table>tbody>tr.add-grain>td>button").click();
+  app.shell();
+  await expect(app.locator(powerboxCardSelector(grainIdC))).toBeVisible({ timeout: short_wait });
+  await app.locator(powerboxCardSelector(grainIdC)).click();
+  // Add with 'viewer' permissions.
+  await expect(app.locator(".popup.request .selected-card>form input[value='1']")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".popup.request .selected-card>form input[value='1']").click();
+  await app.locator(".popup.request .selected-card>form button.connect-button").click();
+  await app.grainFrame();
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(3).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator("table.grain-list-table>tbody tr:nth-child(3).grain .click-to-go").click();
+  app.shell();
+  await app.grainFrame(grainIdC);
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection C", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".description-row button.description-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  app.shell();
+  await app.logoutAndWait();
+  // Log in as Bob
+  await app.loginDevAccount(devNameBob);
+  await app.goto("/grain/" + grainIdA);
+  await app.grainFrame();
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection A", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".description-row button.description-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain td>button")).toContainText(
+    "Collection B",
+    { useInnerText: true },
+  );
+  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go").click();
+  app.shell();
+  await app.grainFrame(grainIdB);
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection B", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".description-row button.description-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  // As Bob, add collection A to collection B, creating a cycle of references.
+  await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator("table.grain-list-table>tbody>tr.add-grain>td>button").click();
+  app.shell();
+  await expect(app.locator(powerboxCardSelector(grainIdA))).toBeVisible({ timeout: short_wait });
+  await app.locator(powerboxCardSelector(grainIdA)).click();
+  // Add with 'viewer' permissions.
+  await expect(app.locator(".popup.request .selected-card>form input[value='1']")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".popup.request .selected-card>form input[value='1']").click();
+  await app.locator(".popup.request .selected-card>form button.connect-button").click();
+  // Navigate back to collection A by clicking on it in collection B.
+  await app.grainFrame();
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go").click();
+  app.shell();
+  await app.grainFrame(grainIdA);
+  await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(3).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(3).grain td>button")).toContainText(
+    "Collection C",
+    { useInnerText: true },
+  );
+  await app.locator("table.grain-list-table>tbody tr:nth-child(3).grain .click-to-go").click();
+  app.shell();
+  await app.grainFrame(grainIdC);
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection C", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".description-row button.description-button")).not.toBeAttached();
+  app.shell();
+  const shareToCarol = await app.frame.evaluate(
+    ([carolAccountId, grainIdB]) =>
+      new Promise((done) => {
+        // As Bob, share Collection B to Carol.
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainIdB,
+          "petname",
+          { allAccess: null },
+          { user: { accountId: carolAccountId, title: "Collection B" } },
+          function (error) {
+            done({ error: error });
+          },
+        );
+      }),
+    [carolAccountId, grainIdB],
+  );
+  expect(!shareToCarol.error).toEqual(true);
+  await app.logoutAndWait();
+  // Log in as Carol
+  await app.loginDevAccount(devNameCarol);
+  await app.goto("/grain/" + grainIdB);
+  await app.grainFrame();
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection B", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".description-row button.description-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain td>button")).toContainText(
+    "Collection A",
+    { useInnerText: true },
+  );
+  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain .click-to-go").click();
+  await app.grainFrame(grainIdA);
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection A", {
+    useInnerText: true,
+  });
+  // Carol does not have edit permissions.
+  await expect(app.locator(".description-row button.description-button")).not.toBeAttached();
+  app.shell();
+  await app.logoutAndWait();
+  // Log back in as Alice
+  await app.loginDevAccount(devNameAlice);
+  await app.goto("/grain/" + grainIdA);
+  await app.disableGuidedTour();
+  await app.grainFrame();
+  // Unlink collection B from collection A.
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(3).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain td>button")).toContainText(
+    "Collection B",
+    { useInnerText: true },
+  );
+  await app.locator("table.grain-list-table>tbody tr:nth-child(2).grain td>input[type=checkbox]").click();
+  await expect(app.locator(".bulk-action-buttons>button[title='unlink selected grains']")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".bulk-action-buttons>button[title='unlink selected grains']").click();
+  app.shell();
+  await app.logoutAndWait();
+  // Log back in as Carol. Check that she can no longer access collection A.
+  await app.loginDevAccount(devNameCarol);
+  // Add some characters onto the end of the URL because otherwise we trigger
+  // the grain-tab restore logic and tabs open for both Collection A and Collection B.
+  await app.goto("/grain/" + grainIdA + "/#");
+  await expect(app.locator(".grain-interstitial.request-access")).toBeVisible({ timeout: medium_wait });
+});
+
+test("Test collections anonymous user", async ({ app }) => {
+  await app.loginDevAccount();
+  await app.installApp(COLLECTIONS_PACKAGE_URL, COLLECTIONS_PACKAGE_ID, COLLECTIONS_APP_ID);
+  await setGrainTitle(app, "Collection A");
+  const result = await app.frame.evaluate(
+    () =>
+      new Promise((done) => {
+        const grainId = Grains.findOne()._id;
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainId,
+          "petname",
+          { allAccess: null },
+          { webkey: { forSharing: true } },
+          function (error, result) {
+            done({ error: error, grainId: grainId, token: (result || {}).token });
+          },
+        );
+      }),
+  );
+  const grainIdA = result.grainId;
+  const tokenA = result.token;
+  expect(!result.error).toEqual(true);
+  const grainIdB = await app.newGrain(COLLECTIONS_APP_ID);
+  await setGrainTitle(app, "Collection B");
+  await app.goto("/grain/" + grainIdA);
+  await app.grainFrame();
+  await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
+    timeout: medium_wait,
+  });
+  await app.locator("table.grain-list-table>tbody>tr.add-grain>td>button").click();
+  app.shell();
+  await expect(app.locator(powerboxCardSelector(grainIdB))).toBeVisible({ timeout: short_wait });
+  await app.locator(powerboxCardSelector(grainIdB)).click();
+  // Add with 'editor' permissions.
+  await expect(app.locator(".popup.request .selected-card>form input[value='0']")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".popup.request .selected-card>form input[value='0']").click();
+  await app.locator(".popup.request .selected-card>form button.connect-button").click();
+  await expect(app.locator(".popup.request")).not.toBeAttached({ timeout: medium_wait });
+  // Visit token A anonymously. The link should still work.
+  app.shell();
+  await app.frame.evaluate(
+    () =>
+      new Promise((done) => {
+        Meteor.logout(function () {
+          done();
+        });
+      }),
+  );
+  await app.goto("/shared/" + tokenA);
+  await expect(app.locator(".popup.login button.close-popup")).toBeVisible({ timeout: short_wait });
+  await app.locator(".popup.login button.close-popup").click();
+  await app.grainFrame();
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection A", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".description-row button.description-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(1).grain")).toBeVisible({
+    timeout: short_wait,
+  });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(1).grain td>button")).toContainText(
+    "Collection B",
+    { useInnerText: true },
+  );
+  await app.locator("table.grain-list-table>tbody tr:nth-child(1).grain .click-to-go").click();
+  app.shell();
+  await app.grainFrame(grainIdB);
+  await expect(app.locator(".description-row p")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".description-row p")).toContainText("This is Collection B", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".description-row button.description-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  app.shell();
+  const sharedUrlGrainB = app.page.url();
+  await app.loginDevAccount();
+  await app.goto(sharedUrlGrainB);
+  await expect(app.locator(".grain-interstitial button.reveal-identity-button")).toBeVisible({
+    timeout: short_wait,
+  });
+  await app.locator(".grain-interstitial button.reveal-identity-button").click();
+  await app.grainFrame(grainIdB);
+});

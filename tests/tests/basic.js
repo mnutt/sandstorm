@@ -14,66 +14,43 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-'use strict';
+"use strict";
 
-var utils = require('../utils'),
-    short_wait = utils.short_wait,
-    run_xfail = utils.run_xfail;
+const { test, expect } = require("../fixtures");
+const { callMeteorTestMethod, run_xfail, short_wait } = require("../utils");
 
-module.exports = {
-  "Test title" : function (browser) {
-    browser
-      .init()
-      .assert.title('Sandstorm')
-      .end();
-  },
+test("Test title", async ({ app }) => {
+  await app.goto("/");
+  await expect(app.page).toHaveTitle("Sandstorm");
+});
 
-  "Test login command" : function (browser) {
-    browser
-      .loginDevAccount("TestingLogin")
-      .waitForElementVisible('.topbar .account>.show-popup', short_wait)
-      .assert.textContains(".topbar .account>.show-popup", "TestingLogin")
-      .end();
-  },
+test("Test login command", async ({ app }) => {
+  await app.loginDevAccount("TestingLogin");
+  await expect(app.locator(".topbar .account>.show-popup")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".topbar .account>.show-popup")).toContainText("TestingLogin", {
+    useInnerText: true,
+  });
+});
 
-  "Test setup session clear invalidates token": function (browser) {
-    browser
-      .url(browser.launch_url + "/")
-      .timeouts("script", utils.medium_wait);
+test("Test setup session clear invalidates token", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionSetupSessionClear");
+});
 
-    utils.callMeteorTestMethod(browser, "testRegressionSetupSessionClear");
+test("Test OIDC signin URL and index migration coverage", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionOidcSigninAndIndexMigration");
+});
 
-    browser.end();
-  },
-
-  "Test OIDC signin URL and index migration coverage": function (browser) {
-    browser
-      .url(browser.launch_url + "/")
-      .timeouts("script", utils.medium_wait);
-
-    utils.callMeteorTestMethod(browser, "testRegressionOidcSigninAndIndexMigration");
-
-    browser.end();
-  },
-
-  "Test replica migration coordination": function (browser) {
-    browser
-      .url(browser.launch_url + "/")
-      .timeouts("script", utils.medium_wait);
-
-    utils.callMeteorTestMethod(browser, "testRegressionReplicaMigrationCoordination");
-
-    browser.end();
-  },
-
-};
+test("Test replica migration coordination", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionReplicaMigrationCoordination");
+});
 if (run_xfail) {
   // https://github.com/sandstorm-io/sandstorm/issues/3615
-  module.exports["Test demo login command"] = function (browser) {
-    browser
-      .loginDemo()
-      .waitForElementVisible('.topbar .account>.show-popup', short_wait)
-      .assert.textContains(".topbar .account>.show-popup", "Demo")
-      .end();
-  };
+  test("Test demo login command", async ({ app }) => {
+    await app.loginDemo();
+    await expect(app.locator(".topbar .account>.show-popup")).toBeVisible({ timeout: short_wait });
+    await expect(app.locator(".topbar .account>.show-popup")).toContainText("Demo", { useInnerText: true });
+  });
 }

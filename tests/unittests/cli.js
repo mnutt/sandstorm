@@ -15,37 +15,34 @@
 // limitations under the License.
 
 "use strict";
-
-var execFile = require("child_process").execFile;
-var assert = require("chai").assert;
-var fs = require("fs");
-
-var SANDSTORM_DIR = process.env["SANDSTORM_DIR"] || "/opt/sandstorm";
-var SANDSTORM_BIN = SANDSTORM_DIR + "/sandstorm";
-
-function execSandstorm(args) {
-  return new Promise(function(resolve, reject) {
-    execFile(SANDSTORM_BIN, args, {timeout: 60000}, function(err, stdout, stderr) {
+const { test } = require("@playwright/test");
+const execFile = require("child_process").execFile;
+const assert = require("chai").assert;
+const fs = require("fs");
+const SANDSTORM_DIR = process.env["SANDSTORM_DIR"] || "/opt/sandstorm";
+const SANDSTORM_BIN = SANDSTORM_DIR + "/sandstorm";
+async function execSandstorm(args) {
+  return new Promise(function (resolve, reject) {
+    execFile(SANDSTORM_BIN, args, { timeout: 60000 }, function (err, stdout, stderr) {
       if (err) reject(err);
       else resolve({ stdout: stdout, stderr: stderr });
     });
   });
 }
 
-module.exports = {
-  "sandstorm help" : async function (client) {
-    var result = await execSandstorm(["help"]);
-    assert.include(result.stdout, "Controls the Sandstorm server.", "`help` contains the expected output");
-  },
-  "sandstorm admin-token" : async function (client) {
-    var result = await execSandstorm(["admin-token"]);
-    assert.include(result.stdout, "Generated new admin token.", "`admin-token` contains the expected output");
-  },
-  "sandstorm admin-token -q" : async function (client) {
-    var result = await execSandstorm(["admin-token", "-q"]);
-    // remove trailing newline from stdout
-    var expected = fs.readFileSync(SANDSTORM_DIR + "/var/sandstorm/adminToken").toString();
-    assert.equal(result.stdout.slice(0, -1), expected, "`admin-token -q` contains the expected output");
-  },
-};
+test("sandstorm help", async () => {
+  var result = await execSandstorm(["help"]);
+  assert.include(result.stdout, "Controls the Sandstorm server.", "`help` contains the expected output");
+});
 
+test("sandstorm admin-token", async () => {
+  var result = await execSandstorm(["admin-token"]);
+  assert.include(result.stdout, "Generated new admin token.", "`admin-token` contains the expected output");
+});
+
+test("sandstorm admin-token -q", async () => {
+  var result = await execSandstorm(["admin-token", "-q"]);
+  // remove trailing newline from stdout
+  const expected = fs.readFileSync(SANDSTORM_DIR + "/var/sandstorm/adminToken").toString();
+  assert.equal(result.stdout.slice(0, -1), expected, "`admin-token -q` contains the expected output");
+});

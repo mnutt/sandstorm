@@ -16,15 +16,10 @@
 
 "use strict";
 
-var utils = require("../utils"),
-    medium_wait = utils.medium_wait;
+const { test } = require("../fixtures");
+const { callMeteorTestMethod } = require("../utils");
 
-module.exports["Test scheduled jobs publication authorization"] = function (browser) {
-  browser
-    .url(browser.launch_url + "/")
-    .timeouts("script", medium_wait);
-
-  utils.callMeteorTestMethod(browser, "testRegressionScheduledJobsPublication");
-
-  browser.end();
-};
+test("Test scheduled jobs publication authorization", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionScheduledJobsPublication");
+});

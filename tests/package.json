@@ -3,8 +3,8 @@
   "description": "Tests for the sandstorm platform",
   "version": "0.0.1",
   "devDependencies": {
-    "@puppeteer/browsers": "^3.3.1",
-    "nightwatch": "^3.16.0"
+    "@playwright/test": "1.64.1",
+    "@puppeteer/browsers": "^3.3.1"
   },
   "repository": {
     "type": "git",
@@ -19,9 +19,5 @@
     "mailparser": "^3.9.14",
     "nodemailer": "^10.6.3",
     "smtp-server": "^3.18.1"
-  },
-  "overrides": {
-    "serialize-javascript": "^7.0.7",
-    "uuid": "^11.1.1"
   }
 }

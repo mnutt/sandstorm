@@ -52,7 +52,7 @@ cleanExit () {
 while [ $# -gt 0 ] ; do
   case $1 in
     --no-selenium)
-      RUN_SELENIUM="false"
+      : # Accepted for older callers.
       ;;
     *)
       if [ -n "$SANDSTORM_TESTAPP_PATH" ]; then
@@ -87,8 +87,7 @@ cd "$THIS_DIR"
 
 export SANDSTORM_DIR=$THIS_DIR/tmp-sandstorm
 export OVERRIDE_SANDSTORM_DEFAULT_DIR=$SANDSTORM_DIR
-# Picking some fixed ports because email tests are being flaky with system-assigned ports and we
-# don't do parallel tests yet anyway.
+# Each port is owned by one service or test file, even with multiple browser workers.
 export PORT=9000
 export MONGO_PORT=9001
 export SMTP_LISTEN_PORT=9002

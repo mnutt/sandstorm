@@ -16,157 +16,166 @@
 
 "use strict";
 
-var crypto = require("crypto");
-var utils = require("../utils"),
-    short_wait = utils.short_wait,
-    medium_wait = utils.medium_wait,
-    long_wait = utils.long_wait,
-    very_long_wait = utils.very_long_wait;
-var expectedHackerCMSGrainTitle = "Untitled Hacker CMS site";
-var expectedGitWebGrainTitle = "Untitled GitWeb repository";
-var hackerCmsAppId = "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh";
+const { test, expect } = require("../fixtures");
+const { short_wait, medium_wait } = require("../utils");
+const crypto = require("crypto");
+const expectedHackerCMSGrainTitle = "Untitled Hacker CMS site";
+const hackerCmsAppId = "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh";
 
-module.exports["Test open direct share link"] = function (browser) {
+test("Test open direct share link", async ({ app }) => {
   // The first dev user will be automatically created with the call to installApp().
   // We need to prepend 'A' so that the default handle is always valid.
-  var devName2 = "A" + crypto.randomBytes(10).toString("hex");
-  browser
-    .loginDevAccount(devName2)
-    .executeAsync(function (done) {
-      done(Meteor.userId());
-    }, [], function (result) {
-      var devAccountId2 = result.value;
-      browser.logoutAndWait()
-        .loginDevAccount()
-        .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1",
-                    hackerCmsAppId)
-        .waitForElementVisible("#grainTitle", medium_wait)
-        .assert.textContains("#grainTitle", expectedHackerCMSGrainTitle)
-        .executeAsync(function (data, done) {
-          var grainId = Grains.findOne()._id;
-          Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                      grainId, "petname", { allAccess: null },
-                      { user: { accountId: data, title: "user2 title", } },
-                      function(error, result) {
-                        Meteor.logout();
-                        done({ error: error, result: result, });
-                      });
-        }, [devAccountId2], function (result) {
-          browser.assert.equal(!result.value.error, true)
-          browser
+  const devName2 = "A" + crypto.randomBytes(10).toString("hex");
+  await app.loginDevAccount(devName2);
+  const devAccountId2 = await app.page.evaluate(() => Meteor.userId());
+  await app.logoutAndWait();
+  await app.loginDevAccount();
+  await app.installApp(
+    "https://dl.sandstorm.org/testapps/ssjekyll8.spk",
+    "ca690ad886bf920026f8b876c19539c1",
+    hackerCmsAppId,
+  );
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  const share = await app.frame.evaluate(
+    ([data]) =>
+      new Promise((done) => {
+        const grainId = Grains.findOne()._id;
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainId,
+          "petname",
+          { allAccess: null },
+          { user: { accountId: data, title: "user2 title" } },
+          function (error, result) {
+            Meteor.logout();
+            done({ error: error, result: result });
+          },
+        );
+      }),
+    [devAccountId2],
+  );
+  expect(!share.error).toEqual(true);
+  // First, try visiting the link while already logged in.
+  await app.loginDevAccount(devName2);
+  await app.goto("/shared/" + share.result.token);
+  await expect(app.locator("iframe.grain-frame")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText("user2 title", { useInnerText: true });
+  expect(app.page.url().startsWith(app.baseURL + "/grain/")).toBe(true);
+  await app.grainFrame();
+  await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
+  app.shell();
+  // Next, try visiting the link while not logged in.
+  await app.logoutAndWait();
+  await app.goto("/shared/" + share.result.token);
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".grain-interstitial")).toContainText("This link was intended for the user:", {
+    useInnerText: true,
+  });
+  await app.locator(".grain-interstitial button.sign-in").click();
+  await expect(app.locator("iframe.grain-frame")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText("user2 title", { useInnerText: true });
+  expect(app.page.url().startsWith(app.baseURL + "/grain/")).toBe(true);
+  await app.grainFrame();
+  await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
+  app.shell();
+  // Now try while logged in as a third user.
+  await app.logoutAndWait();
+  await app.loginDevAccount();
+  await app.goto("/shared/" + share.result.token);
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".grain-interstitial")).toContainText("This link was intended for the user:", {
+    useInnerText: true,
+  });
+  await app.locator(".grain-interstitial button.sign-in").click();
+  await expect(app.locator("iframe.grain-frame")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText("user2 title", { useInnerText: true });
+  expect(app.page.url().startsWith(app.baseURL + "/grain/")).toBe(true);
+  await app.grainFrame();
+  await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
+  app.shell();
+});
 
-             // First, try visiting the link while already logged in.
-            .loginDevAccount(devName2)
-            .url(browser.launch_url + "/shared/" + result.value.result.token)
-            .waitForElementPresent("iframe.grain-frame", medium_wait)
-            .waitForElementPresent("#grainTitle", medium_wait)
-            .assert.textContains("#grainTitle", "user2 title")
-            .url(function(grainUrl) {
-              browser.assert.equal(0, grainUrl.value.indexOf(browser.launch_url + "/grain/"));
-            })
-            .grainFrame()
-            .waitForElementPresent("#publish", medium_wait)
-            .assert.textContains("#publish", "Publish")
-            .frame(null)
-
-            // Next, try visiting the link while not logged in.
-            .logoutAndWait()
-            .url(browser.launch_url + "/shared/" + result.value.result.token)
-            .waitForElementVisible(".grain-interstitial", short_wait)
-            .assert.textContains(".grain-interstitial",
-                                 "This link was intended for the user:")
-            .click(".grain-interstitial button.sign-in")
-            .waitForElementPresent("iframe.grain-frame", medium_wait)
-            .waitForElementPresent("#grainTitle", medium_wait)
-            .assert.textContains("#grainTitle", "user2 title")
-            .url(function(grainUrl) {
-              browser.assert.equal(0, grainUrl.value.indexOf(browser.launch_url + "/grain/"));
-            })
-            .grainFrame()
-            .waitForElementPresent("#publish", medium_wait)
-            .assert.textContains("#publish", "Publish")
-            .frame(null)
-
-            // Now try while logged in as a third user.
-            .logoutAndWait()
-            .loginDevAccount()
-            .url(browser.launch_url + "/shared/" + result.value.result.token)
-            .waitForElementVisible(".grain-interstitial", short_wait)
-            .assert.textContains(".grain-interstitial",
-                                 "This link was intended for the user:")
-            .click(".grain-interstitial button.sign-in")
-            .waitForElementPresent("iframe.grain-frame", medium_wait)
-            .waitForElementPresent("#grainTitle", medium_wait)
-            .assert.textContains("#grainTitle", "user2 title")
-            .url(function(grainUrl) {
-              browser.assert.equal(0, grainUrl.value.indexOf(browser.launch_url + "/grain/"));
-            })
-            .grainFrame()
-            .waitForElementPresent("#publish", medium_wait)
-            .assert.textContains("#publish", "Publish")
-            .frame(null)
-        });
-    });
-}
-
-module.exports["Test revoked share link"] = function (browser) {
-  browser
-    .loginDevAccount()
-    .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1",
-                hackerCmsAppId)
-    .waitForElementVisible("#grainTitle", medium_wait)
-    .assert.textContains("#grainTitle", expectedHackerCMSGrainTitle)
-    .executeAsync(function (done) {
-      var grainId = Grains.findOne()._id;
-      Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                  grainId, "petname", { allAccess: null },
-                  { webkey: { forSharing: true }, },
-                  function(error, result) {
-                    done({ error: error, result: result, });
-                  });
-    }, [], function (result) {
-      browser.assert.equal(!result.value.error, true)
-      browser.executeAsync(function(tokenId, done) {
+test("Test revoked share link", async ({ app }) => {
+  await app.loginDevAccount();
+  await app.installApp(
+    "https://dl.sandstorm.org/testapps/ssjekyll8.spk",
+    "ca690ad886bf920026f8b876c19539c1",
+    hackerCmsAppId,
+  );
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  const result = await app.frame.evaluate(
+    () =>
+      new Promise((done) => {
+        const grainId = Grains.findOne()._id;
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainId,
+          "petname",
+          { allAccess: null },
+          { webkey: { forSharing: true } },
+          function (error, result) {
+            done({ error: error, result: result });
+          },
+        );
+      }),
+  );
+  expect(!result.error).toEqual(true);
+  const error = await app.frame.evaluate(
+    ([tokenId]) =>
+      new Promise((done) => {
         Meteor.call("updateApiToken", tokenId, { revoked: true }, function (error) {
           Meteor.logout(function (logoutErr) {
             done({ updateError: error, logoutError: logoutErr });
           });
         });
-      }, [result.value.result.id], function(error) {
-        browser.assert.equal(!error.value.updateError, true);
-        browser.assert.equal(!error.value.logoutError, true);
-        browser
-          .url(browser.launch_url + "/shared/" + result.value.result.token)
-          .waitForElementVisible(".grain-interstitial", medium_wait)
-          .assert.textContains(".grain-interstitial", "Sorry, this link has been revoked")
-          .loginDevAccount()
-          .url(browser.launch_url + "/shared/" + result.value.result.token)
-          .waitForElementVisible(".grain-interstitial", medium_wait)
-          .assert.textContains(".grain-interstitial", "Sorry, this link has been revoked")
-      });
-    });
-}
+      }),
+    [result.result.id],
+  );
+  expect(!error.updateError).toEqual(true);
+  expect(!error.logoutError).toEqual(true);
+  await app.goto("/shared/" + result.result.token);
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator(".grain-interstitial")).toContainText("Sorry, this link has been revoked", {
+    useInnerText: true,
+  });
+  await app.loginDevAccount();
+  await app.goto("/shared/" + result.result.token);
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator(".grain-interstitial")).toContainText("Sorry, this link has been revoked", {
+    useInnerText: true,
+  });
+});
 
-module.exports["Test share popup no permission"] = function (browser) {
-  var sharePopupSelector = ".topbar .share > .show-popup";
-  browser
-    .loginDevAccount()
-    .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1",
-                hackerCmsAppId)
-    .waitForElementVisible("#grainTitle", medium_wait)
-    .assert.textContains("#grainTitle", expectedHackerCMSGrainTitle)
-    .waitForElementVisible(sharePopupSelector, medium_wait)
-    .url(function (grainUrl) {
-      browser.logoutAndWait()
-        .url(browser.launch_url)
-        .url(grainUrl.value)
-        .waitForElementVisible(".grain-interstitial.request-access", medium_wait)
-        .assert.not.elementPresent(sharePopupSelector)
-        .loginDevAccount()
-        .url(grainUrl.value)
-        .waitForElementVisible(".grain-interstitial.request-access", medium_wait)
-        .assert.not.elementPresent(sharePopupSelector)
-    }).end();
-}
-
+test("Test share popup no permission", async ({ app }) => {
+  const sharePopupSelector = ".topbar .share > .show-popup";
+  await app.loginDevAccount();
+  await app.installApp(
+    "https://dl.sandstorm.org/testapps/ssjekyll8.spk",
+    "ca690ad886bf920026f8b876c19539c1",
+    hackerCmsAppId,
+  );
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  await expect(app.locator(sharePopupSelector)).toBeVisible({ timeout: medium_wait });
+  const grainUrl = app.page.url();
+  await app.logoutAndWait();
+  await app.goto("/");
+  await app.goto(grainUrl);
+  await expect(app.locator(".grain-interstitial.request-access")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator(sharePopupSelector)).not.toBeAttached();
+  await app.loginDevAccount();
+  await app.goto(grainUrl);
+  await expect(app.locator(".grain-interstitial.request-access")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator(sharePopupSelector)).not.toBeAttached();
+});
 // TODO(cleanup): Move other sharing tests into this file.

@@ -16,35 +16,20 @@
 
 "use strict";
 
-var utils = require("../utils"),
-    medium_wait = utils.medium_wait;
+const { test } = require("../fixtures");
+const { callMeteorTestMethod } = require("../utils");
 
-module.exports["Test transfer methods"] = function (browser) {
-  browser
-    .url(browser.launch_url + "/")
-    .timeouts("script", medium_wait);
+test("Test transfer methods", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionTransferMethods");
+});
 
-  utils.callMeteorTestMethod(browser, "testRegressionTransferMethods");
+test("Test transfer routes", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionTransferRoutes");
+});
 
-  browser.end();
-};
-
-module.exports["Test transfer routes"] = function (browser) {
-  browser
-    .url(browser.launch_url + "/")
-    .timeouts("script", medium_wait);
-
-  utils.callMeteorTestMethod(browser, "testRegressionTransferRoutes");
-
-  browser.end();
-};
-
-module.exports["Test transfer downloader"] = function (browser) {
-  browser
-    .url(browser.launch_url + "/")
-    .timeouts("script", medium_wait);
-
-  utils.callMeteorTestMethod(browser, "testRegressionTransferDownloader");
-
-  browser.end();
-};
+test("Test transfer downloader", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionTransferDownloader");
+});

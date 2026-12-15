@@ -1,0 +1,224 @@
+"use strict";
+
+const { test: base, expect } = require("@playwright/test");
+const { randomBytes } = require("node:crypto");
+const { actionSelector, medium_wait, long_wait } = require("./utils");
+
+class Sandstorm {
+  constructor(page, baseURL) {
+    this.page = page;
+    this.baseURL = baseURL;
+    this.frame = page.mainFrame();
+    page.on("pageerror", (error) => console.error(error.stack || error));
+  }
+
+  shell() {
+    this.frame = this.page.mainFrame();
+  }
+
+  parentFrame() {
+    this.frame = this.frame.parentFrame() || this.page.mainFrame();
+  }
+
+  locator(selector) {
+    // Several lists intentionally target the first matching row.
+    return this.frame.locator(selector).first();
+  }
+
+  async goto(url) {
+    this.frame = this.page.mainFrame();
+    await this.page.goto(url, { waitUntil: "domcontentloaded" });
+  }
+
+  async enterFrame(selector) {
+    const element = await this.locator(selector).elementHandle({ timeout: medium_wait });
+    this.frame = await element.contentFrame();
+    if (!this.frame) throw new Error("Missing iframe: " + selector);
+  }
+
+  async grainFrame(id) {
+    this.frame = this.page.mainFrame();
+    await this.locator("iframe.grain-frame").waitFor({ state: "attached", timeout: medium_wait });
+    const active = id || (await this.page.evaluate(() => window.globalGrains?.getActive()?.grainId()));
+    await this.enterFrame(
+      active ? "#grain-frame-" + active : ".grain-container.active-grain iframe.grain-frame",
+    );
+  }
+
+  async loginDevAccount(name, admin = false) {
+    const displayName = admin ? "Alice Dev Admin" : name || randomBytes(10).toString("hex");
+    await this.goto("/");
+    // Let Meteor finish resuming any stored session before replacing it.
+    await this.page.waitForFunction(
+      () =>
+        window.Package?.["accounts-base"]?.Accounts.callLoginMethod &&
+        window.Package.meteor?.Meteor &&
+        !Package.meteor.Meteor.loggingIn(),
+      null,
+      { timeout: 10000 },
+    );
+    await this.page.evaluate(
+      ([name, admin]) =>
+        new Promise((resolve, reject) => {
+          const profile = {
+            name,
+            pronoun: "robot",
+            handle: "_" + name.toLowerCase().replace(/[^a-z0-9_]+/g, "_"),
+          };
+          Package["accounts-base"].Accounts.callLoginMethod({
+            methodName: "createDevAccount",
+            methodArguments: [name, !!admin, profile, name + "@example.com"],
+            userCallback: (err) => (err ? reject(new Error(err.reason || err.message)) : resolve()),
+          });
+        }),
+      [displayName, admin],
+    );
+    await this.apps();
+    return displayName;
+  }
+
+  async logoutAndWait() {
+    await this.page.evaluate(
+      () =>
+        new Promise((resolve, reject) =>
+          Package.meteor.Meteor.logout((err) => (err ? reject(err) : resolve())),
+        ),
+    );
+    await this.page.waitForFunction(() => !Package.meteor.Meteor.userId(), null, { timeout: 5000 });
+  }
+
+  async loginDemo() {
+    await this.goto("/demo");
+    await this.logoutAndWait();
+    await this.locator(".demo-startup-modal .start").click({ timeout: medium_wait });
+    await this.page.waitForFunction(() => Meteor.userId());
+    await this.apps();
+  }
+
+  async disableGuidedTour() {
+    await this.page.evaluate(() => {
+      Session.set("dismissedGrainTableGuidedTour", true);
+      Session.set("dismissedInstallHint", true);
+      Meteor._localStorage.removeItem("userNeedsShareAccessHint");
+    });
+  }
+
+  async apps() {
+    await this.goto("/apps");
+    await expect(this.locator(".app-list")).toBeVisible({ timeout: medium_wait });
+  }
+
+  async installApp(url, packageId, appId, dontStartGrain) {
+    // Enter from the signed-in app list. Reloading the shell here can mount
+    // the install template while Meteor is still restoring the login.
+    const path = "/install/" + packageId + "?url=" + url;
+    await this.page.evaluate((path) => {
+      Package["vlasky:galvanized-iron-router"].Router.go(path);
+    }, path);
+
+    const confirm = this.locator("#step-confirm");
+    await this.locator("#step-confirm:visible, .app-details:visible, " + actionSelector + ":visible").waitFor(
+      { timeout: long_wait },
+    );
+    if (await confirm.isVisible()) await this.locator("#confirmInstall").click();
+    await this.finishInstall(appId, dontStartGrain);
+  }
+
+  async uploadTestApp(dontStartGrain) {
+    await this.goto("/upload-test");
+    await expect(this.locator("#upload-app")).toBeVisible();
+    await this.locator("#upload-app").setInputFiles(process.env.SANDSTORM_TESTAPP_PATH);
+    await expect(this.locator("#step-confirm")).toBeVisible({ timeout: long_wait });
+    await this.locator("#confirmInstall").click();
+    await this.finishInstall("6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh", dontStartGrain);
+  }
+
+  async finishInstall(appId, dontStartGrain) {
+    await expect(this.locator("#confirmInstall")).not.toBeAttached({ timeout: long_wait });
+    await this.apps();
+    if (!dontStartGrain) {
+      await this.disableGuidedTour();
+      await this.goto("/apps/" + appId);
+      await expect(this.locator(".app-details")).toBeVisible({ timeout: medium_wait });
+      await this.locator(actionSelector).click({ timeout: long_wait });
+      await expect(this.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+    }
+  }
+
+  async uploadMeteorTestApp() {
+    await this.goto("/apps");
+    await expect(this.locator(".upload-button")).toBeVisible();
+    const input = this.locator("input[type=file]");
+    await input.setInputFiles(require.resolve("./assets/meteor-testapp.spk"));
+    await input.evaluate((el) => uploadApp(el.files[0]));
+    await this.locator("#confirmInstall").click({ timeout: long_wait });
+  }
+
+  async newGrain(appId) {
+    await this.goto("/apps/" + appId);
+    await this.locator(actionSelector).click({ timeout: 5000 });
+    await this.grainFrame();
+    this.frame = this.page.mainFrame();
+    return new URL(this.page.url()).pathname.match(/^\/grain\/([\w-]+)/)[1];
+  }
+
+  async clickTopbarButton(selector) {
+    const button = this.page.locator(selector);
+    await expect(button).toBeVisible({ timeout: medium_wait });
+    // The guided tour overlay can still be fading out.
+    await button.evaluate((el) => el.click());
+  }
+
+  async openDebugLog() {
+    const [log] = await Promise.all([
+      this.page.waitForEvent("popup"),
+      this.clickTopbarButton("#openDebugLog"),
+    ]);
+    return log;
+  }
+}
+
+const test = base.extend({
+  app: async ({ page, baseURL }, use) => use(new Sandstorm(page, baseURL)),
+});
+
+// Only cases that continue an earlier case's session share a page.
+function sequence(register) {
+  test.describe(() => {
+    test.describe.configure({ mode: "serial" });
+    let app;
+    test.beforeAll(async ({ browser, baseURL }) => {
+      app = new Sandstorm(await browser.newPage(), baseURL);
+    });
+    test.afterAll(async () => {
+      await app?.page.close();
+    });
+    const steps = [];
+    register((title, run) => steps.push({ title, run }));
+    for (const { title, run } of steps) {
+      test(title, async () => {
+        // A named case still needs the same starting state as in a full run.
+        if (process.env.SANDSTORM_TEST_NAME) {
+          for (const previous of steps) {
+            if (previous.title === title) break;
+            await test.step(previous.title, () => previous.run(app));
+          }
+        }
+        await run(app);
+      });
+    }
+  });
+}
+
+async function acceptDialog(page, action, answer) {
+  const [message] = await Promise.all([
+    page.waitForEvent("dialog").then(async (dialog) => {
+      await dialog.accept(answer);
+      return dialog.message();
+    }),
+    action(),
+  ]);
+  return message;
+}
+
+module.exports = { test, expect, sequence, acceptDialog };

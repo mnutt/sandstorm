@@ -16,186 +16,153 @@
 
 "use strict";
 
-var utils = require('../utils');
-var actionSelector = utils.actionSelector;
-var appDetailsTitleSelector = utils.appDetailsTitleSelector;
-var very_short_wait = utils.very_short_wait;
-var short_wait = utils.short_wait;
-var medium_wait = utils.medium_wait;
-var very_long_wait = utils.very_long_wait;
+const { expect, sequence } = require("../fixtures");
+const { short_wait, medium_wait } = require("../utils");
 
-module.exports = {
-};
+sequence((step) => {
+  let grainId;
 
-module.exports['Install and launch test app'] = function (browser) {
-  browser
-    .init()
+  step("Install and launch test app", async (app) => {
     // test-3 introduces the JSON-formatted renderTemplate output
-    .loginDevAccount()
-    .installApp("https://dl.sandstorm.org/testapps/test-7.spk", "281d3ffbc93933001d6b28e44ffac615", "rwyva77wj1pnj01cjdj2kvap7c059n9ephyyg5k4s5enh5yw9rxh")
-
-    .assert.textContains('#grainTitle', 'Untitled Test App test page')
-    .grainFrame()
-      .waitForElementPresent('#randomId', medium_wait)
-      .assert.textContains('#randomId', 'initial state')
-    .frameParent()
-    .url(undefined, function (response) {
-      var grainUrl = response.value;
-      var expectedGrainPrefix = browser.launch_url + '/grain/';
-      browser.assert.ok(grainUrl.lastIndexOf(expectedGrainPrefix, 0) === 0, "url looks like a grain URL");
-      grainId = grainUrl.slice(expectedGrainPrefix.length);
+    await app.loginDevAccount();
+    await app.installApp(
+      "https://dl.sandstorm.org/testapps/test-7.spk",
+      "281d3ffbc93933001d6b28e44ffac615",
+      "rwyva77wj1pnj01cjdj2kvap7c059n9ephyyg5k4s5enh5yw9rxh",
+    );
+    await expect(app.locator("#grainTitle")).toContainText("Untitled Test App test page", {
+      useInnerText: true,
     });
-};
+    await app.grainFrame();
+    await expect(app.locator("#randomId")).toBeAttached({ timeout: medium_wait });
+    await expect(app.locator("#randomId")).toContainText("initial state", { useInnerText: true });
+    app.parentFrame();
+    const grainUrl = app.page.url();
+    const expectedGrainPrefix = app.baseURL + "/grain/";
+    expect(grainUrl.lastIndexOf(expectedGrainPrefix, 0) === 0, "url looks like a grain URL").toBeTruthy();
+    grainId = grainUrl.slice(expectedGrainPrefix.length);
+  });
 
-var grainId = undefined;
-
-module.exports['Test setPath'] = function (browser) {
-  var expectedUrl = browser.launch_url + '/grain/' + grainId + '/#setpath';
-  browser
-    .grainFrame()
-      .click('#setPath')
-      .pause(very_short_wait)
-    .frameParent()
-    .assert.urlEquals(expectedUrl);
+  step("Test setPath", async (app) => {
+    const expectedUrl = app.baseURL + "/grain/" + grainId + "/#setpath";
+    await app.grainFrame();
+    await app.locator("#setPath").click();
+    app.parentFrame();
+    await expect(app.page).toHaveURL(expectedUrl);
     // Should link-sharing links be expected to also hold the current path?
     // If they don't, it's hard to link to specific pages in multi-page apps.
     // If they do, it might be surprising or problematic if the current view
     // is a more-privileged page than what you intend to share access to.
-}
+  });
 
-module.exports['Test setTitle'] = function (browser) {
-  var origTitle = undefined;
-  var randomValue = "" + Math.random();
-  browser
-    .getTitle(function (title) {
-      origTitle = title;
-    })
-    .grainFrame()
-      .setValue('#title', [ randomValue ] )
-      .click('#setTitle')
-      .pause(very_short_wait)
-    .frameParent()
-    .getTitle(function (title) {
-      this.assert.equal(title.slice(0, randomValue.length), randomValue);
-    });
-};
+  step("Test setTitle", async (app) => {
+    const randomValue = "" + Math.random();
+    await app.grainFrame();
+    await app.locator("#title").pressSequentially(randomValue);
+    await app.locator("#setTitle").click();
+    app.parentFrame();
+    await expect.poll(() => app.page.title().then((t) => t.slice(0, randomValue.length))).toBe(randomValue);
+  });
 
-module.exports['Test setTitle to blank'] = function (browser) {
-  var origTitle = undefined;
-  var blank = "";
-  browser
-    .getTitle(function (title) {
-      origTitle = title;
-    })
-    .grainFrame()
-      .clearValue('#title')
-      .click('#setTitle')
-      .pause(very_short_wait)
-    .frameParent()
-    .getTitle(function (title) {
-      // The title ends up starting with ·, which is the separator between the (empty) requested
-      // title and the server title.
-      this.assert.equal(title.slice(0, 1), "·");
-    });
-};
+  step("Test setTitle to blank", async (app) => {
+    await app.grainFrame();
+    await app.locator("#title").clear();
+    await app.locator("#setTitle").click();
+    app.parentFrame();
+    // The title ends up starting with ·, which is the separator between the (empty) requested
+    // title and the server title.
+    await expect(app.page).toHaveTitle(/^·/);
+  });
 
-module.exports['Test startSharing'] = function (browser) {
-  browser
-    .grainFrame()
-      .click('#startSharing')
-    .frameParent()
-    .waitForElementVisible('.popup.share', short_wait)
-    .click('button.close-popup')
-    .waitForElementNotPresent('.popup.share', short_wait)
-};
+  step("Test startSharing", async (app) => {
+    await app.grainFrame();
+    await app.locator("#startSharing").click();
+    app.parentFrame();
+    await expect(app.locator(".popup.share")).toBeVisible({ timeout: short_wait });
+    await app.locator("button.close-popup").click();
+    await expect(app.locator(".popup.share")).not.toBeAttached({ timeout: short_wait });
+  });
 
-module.exports['Test startSharing with pathname and hash'] = function (browser) {
-  const linkLabel = 'Test startSharing with pathname and hash';
-  browser
-    .grainFrame()
+  step("Test startSharing with pathname and hash", async (app) => {
+    const linkLabel = "Test startSharing with pathname and hash";
+    await app.grainFrame();
     // Post a startSharing message to open the sharing popup.
-    .execute(function () {
-      window.parent.postMessage({startSharing: {hash: 'hash123', pathname: 'pathname/123'}}, '*');
-    })
-    .frameParent()
+    await app.frame.evaluate(() => {
+      window.parent.postMessage({ startSharing: { hash: "hash123", pathname: "pathname/123" } }, "*");
+    });
+    app.parentFrame();
     // Get the link without sending e-mail.
-    .waitForElementVisible('#shareable-link-tab-header', short_wait)
-    .click('#shareable-link-tab-header')
+    await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
+    await app.locator("#shareable-link-tab-header").click();
     // Lable this link
-    .waitForElementVisible('input.label', short_wait)
-    .setValue('input.label', linkLabel)
-    .submitForm('.new-share-token')
+    await expect(app.locator("input.label")).toBeVisible({ timeout: short_wait });
+    await app.locator("input.label").pressSequentially(linkLabel);
+    await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
     // Get link from a#share-token-text.  Check for hash and pathname.
-    .waitForElementVisible('#share-token-text', short_wait)
-    .assert.textContains('#share-token-text', '/pathname/123#hash123')
+    await expect(app.locator("#share-token-text")).toBeVisible({ timeout: short_wait });
+    await expect(app.locator("#share-token-text")).toContainText("/pathname/123#hash123", {
+      useInnerText: true,
+    });
     // Find the link and remove it.
-    .click('button.who-has-access')
-    .waitForElementVisible('table.shared-links', short_wait)
-    .assert.textContains('table.shared-links tr:last-child span.token-petname', linkLabel)
-    .click('table.shared-links tr:last-child button.revoke-token')
+    await app.locator("button.who-has-access").click();
+    await expect(app.locator("table.shared-links")).toBeVisible({ timeout: short_wait });
+    await expect(app.locator("table.shared-links tr:last-child span.token-petname")).toContainText(
+      linkLabel,
+      { useInnerText: true },
+    );
+    await app.locator("table.shared-links tr:last-child button.revoke-token").click();
     // Close the sharing popup.
-    .click('button.close-popup')
-    .waitForElementNotPresent('.popup.share', short_wait);
-};
+    await app.locator("button.close-popup").click();
+    await expect(app.locator(".popup.share")).not.toBeAttached({ timeout: short_wait });
+  });
 
-module.exports['Test showConnectionGraph'] = function (browser) {
-  browser
-    .grainFrame()
-      .click('#showConnectionGraph')
-    .frameParent()
-    .waitForElementVisible('.popup.who-has-access', short_wait)
-    .click('button.close-popup')
-    .waitForElementNotPresent('.popup.who-has-access', short_wait)
-};
+  step("Test showConnectionGraph", async (app) => {
+    await app.grainFrame();
+    await app.locator("#showConnectionGraph").click();
+    app.parentFrame();
+    await expect(app.locator(".popup.who-has-access")).toBeVisible({ timeout: short_wait });
+    await app.locator("button.close-popup").click();
+    await expect(app.locator(".popup.who-has-access")).not.toBeAttached({ timeout: short_wait });
+  });
 
-module.exports['Test renderTemplate'] = function (browser) {
-  browser
-    .grainFrame()
-      .click('#renderTemplate')
-      .waitForElementVisible('#template-frame[data-rendered=true]', short_wait)
-      .frameSelector('#template-frame[data-rendered=true]')
-        .getText('#text', function (result) {
-          this.assert.equal(typeof result, "object");
-          this.assert.equal(result.status, 0);
-          var renderedTemplate = result.value;
-          var tokenInfo = JSON.parse(renderedTemplate);
-          console.log(tokenInfo);
-          this.assert.equal(typeof tokenInfo, "object");
-          this.assert.equal(typeof tokenInfo.token, "string");
-          this.assert.equal(typeof tokenInfo.host, "string");
-          // Now, verify that we can actually use the API token.
-          // Inject some JS into the browser that does an XHR and returns the body.
-          this
-            .timeouts("script", 5000)
-            .executeAsync(function(tokenInfo, done) {
-            var token = tokenInfo.token;
-            var host = tokenInfo.host;
-            var xhr = new XMLHttpRequest();
-            xhr.onreadystatechange = function () {
-              if (xhr.readyState == 4) {
-                if (xhr.status === 200) {
-                  console.log("ok!")
-                  console.log(xhr.responseText);
-                  done(xhr.responseText);
-                } else {
-                  console.log("failed");
-                  done(null);
-                }
+  step("Test renderTemplate", async (app) => {
+    await app.grainFrame();
+    await app.locator("#renderTemplate").click();
+    await expect(app.locator("#template-frame[data-rendered=true]")).toBeVisible({ timeout: short_wait });
+    await app.enterFrame("#template-frame[data-rendered=true]");
+    const renderedTemplate = await app.locator("#text").innerText();
+    const tokenInfo = JSON.parse(renderedTemplate);
+    expect(typeof tokenInfo).toEqual("object");
+    expect(typeof tokenInfo.token).toEqual("string");
+    expect(typeof tokenInfo.host).toEqual("string");
+    // Now, verify that we can actually use the API token.
+    // Inject some JS into the browser that does an XHR and returns the body.
+    const responseText = await app.frame.evaluate(
+      ([tokenInfo]) =>
+        new Promise((done) => {
+          const token = tokenInfo.token;
+          const host = tokenInfo.host;
+          const xhr = new XMLHttpRequest();
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState == 4) {
+              if (xhr.status === 200) {
+                done(xhr.responseText);
+              } else {
+                done(null);
               }
-            };
-            var apiUrl = window.location.protocol + '//' + host;
-            xhr.open("GET", apiUrl, true);
-            xhr.setRequestHeader("Authorization", "Bearer " + token);
-            xhr.send();
-          }, [tokenInfo], function (result) {
-            this.assert.equal(typeof result, "object");
-            this.assert.equal(result.status, 0);
-            this.assert.equal(typeof result.value, "string")
-            var resp = JSON.parse(result.value);
-            this.assert.equal(resp.state, "initial state\n");
-          });
-        })
-      .frameParent()
-    .frameParent()
-    .end();
-}
+            }
+          };
+          const apiUrl = window.location.protocol + "//" + host;
+          xhr.open("GET", apiUrl, true);
+          xhr.setRequestHeader("Authorization", "Bearer " + token);
+          xhr.send();
+        }),
+      [tokenInfo],
+    );
+    expect(typeof responseText).toEqual("string");
+    const resp = JSON.parse(responseText);
+    expect(resp.state).toEqual("initial state\n");
+    app.parentFrame();
+    app.parentFrame();
+  });
+});

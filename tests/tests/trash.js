@@ -16,214 +16,199 @@
 
 "use strict";
 
-var crypto = require("crypto");
-var utils = require("../utils"),
-    very_short_wait = utils.very_short_wait,
-    short_wait = utils.short_wait,
-    medium_wait = utils.medium_wait,
-    long_wait = utils.long_wait,
-    very_long_wait = utils.very_long_wait;
-var expectedHackerCMSGrainTitle = "Untitled Hacker CMS site";
-var expectedGitWebGrainTitle = "Untitled GitWeb repository";
-var hackerCmsAppId = "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh";
+const { test, expect, acceptDialog } = require("../fixtures");
+const { short_wait, medium_wait } = require("../utils");
+const crypto = require("crypto");
+const expectedHackerCMSGrainTitle = "Untitled Hacker CMS site";
+const hackerCmsAppId = "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh";
 
-module.exports["Test grain trash"] = function (browser) {
-  var firstUserName;
-  var grainUrl;
-  var grainId;
-  var grainCheckboxSelector;
-  var grainTabLinkSelector;
+test("Test grain trash", async ({ app }) => {
+  await app.loginDevAccount();
+  await app.installApp(
+    "https://dl.sandstorm.org/testapps/ssjekyll8.spk",
+    "ca690ad886bf920026f8b876c19539c1",
+    hackerCmsAppId,
+  );
+  const firstUserName = await app.page.evaluate(() => Meteor.user().profile.name);
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+  const grainUrl = app.page.url();
+  const grainId = grainUrl.split("/").pop();
+  const grainCheckboxSelector = ".grain-list td.select-grain input[data-grainid='" + grainId + "']";
+  const grainTabLinkSelector = ".navbar-grains>li[data-grainid='" + grainId + "']>a";
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  await expect(app.locator(".topbar .share > .show-popup")).toBeVisible({ timeout: short_wait });
+  await app.locator(".topbar .share > .show-popup").click();
+  await expect(app.locator("#shareable-link-tab-header")).toBeVisible({ timeout: short_wait });
+  await app.locator("#shareable-link-tab-header").click();
+  await expect(app.locator(".new-share-token")).toBeVisible({ timeout: short_wait });
+  await app.locator(".new-share-token").evaluate((form) => form.requestSubmit());
+  await expect(app.locator("#share-token-text")).toBeVisible({ timeout: medium_wait });
+  const tokenResponse = await app.locator("#share-token-text").innerText();
+  const secondUserName = await app.loginDevAccount();
+  await app.disableGuidedTour();
+  await app.goto(tokenResponse);
+  await expect(app.locator("button.reveal-identity-button")).toBeVisible({ timeout: short_wait });
+  await app.locator("button.reveal-identity-button").click();
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  await app.grainFrame();
+  await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
+  app.shell();
+  await expect(app.locator(".navitem-open-grain>a")).toBeVisible({ timeout: short_wait });
+  await app.locator(".navitem-open-grain>a").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: medium_wait });
+  await app.locator(grainCheckboxSelector).click();
+  await app.locator(".bulk-action-buttons button.move-to-trash").click();
+  await app.locator("button.show-trash").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: short_wait });
+  await app.locator("button.show-main-list").click();
+  await expect(app.locator("button.show-trash")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(grainCheckboxSelector)).not.toBeAttached();
+  await app.locator(grainTabLinkSelector).click();
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".grain-interstitial>p")).toContainText("This grain is in your trash.", {
+    useInnerText: true,
+  });
+  await app.locator("button.restore-from-trash").click();
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  await app.grainFrame();
+  await expect(app.locator("#publish")).toBeAttached({ timeout: medium_wait });
+  await expect(app.locator("#publish")).toContainText("Publish", { useInnerText: true });
+  app.shell();
+  await app.loginDevAccount(firstUserName);
+  await app.disableGuidedTour();
+  await app.goto(grainUrl);
+  await expect(app.locator(".navitem-open-grain>a")).toBeVisible({ timeout: short_wait });
+  await app.locator(".navitem-open-grain>a").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: medium_wait });
+  await app.locator(grainCheckboxSelector).click();
+  await app.locator(".bulk-action-buttons button.move-to-trash").click();
+  await app.locator("button.show-trash").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: short_wait });
+  await app.locator("button.show-main-list").click();
+  await expect(app.locator("button.show-trash")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(grainCheckboxSelector)).not.toBeAttached();
+  await app.locator(grainTabLinkSelector).click();
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".grain-interstitial>p")).toContainText("This grain is in your trash.", {
+    useInnerText: true,
+  });
+  await app.loginDevAccount(secondUserName);
+  await app.disableGuidedTour();
+  await app.goto(grainUrl);
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".grain-interstitial>p")).toContainText(
+    "You can no longer access this grain because its owner has moved it to the trash.",
+    { useInnerText: true },
+  );
+  await app.locator(".navitem-open-grain>a").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: short_wait });
+  await app.locator(grainCheckboxSelector).click();
+  await app.locator(".bulk-action-buttons button.move-to-trash").click();
+  await app.locator("button.show-trash").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: medium_wait });
+  await app.locator(grainCheckboxSelector).click();
+  await app.locator(".bulk-action-buttons button.remove-permanently").click();
+  await app.locator("button.show-main-list").click();
+  await expect(app.locator("button.show-trash")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(grainCheckboxSelector)).not.toBeAttached();
+  await app.locator("button.show-trash").click();
+  await expect(app.locator("button.show-main-list")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(grainCheckboxSelector)).not.toBeAttached();
+  await app.loginDevAccount(firstUserName);
+  await app.disableGuidedTour();
+  await expect(app.locator(".navitem-open-grain>a")).toBeVisible({ timeout: short_wait });
+  await app.locator(".navitem-open-grain>a").click();
+  await expect(app.locator("button.show-trash")).toBeVisible({ timeout: medium_wait });
+  await app.locator("button.show-trash").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: medium_wait });
+  await app.locator(grainCheckboxSelector).click();
+  await app.locator(".bulk-action-buttons button.remove-permanently").click();
+  await app.locator("button.show-main-list").click();
+  await expect(app.locator("button.show-trash")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(grainCheckboxSelector)).not.toBeAttached();
+  await app.locator("button.show-trash").click();
+  await expect(app.locator("button.show-main-list")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(grainCheckboxSelector)).not.toBeAttached();
+});
 
-  browser
-    .loginDevAccount()
-    .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1",
-                hackerCmsAppId)
-    .getDevName(function (result) {
-      firstUserName = result.value;
-    })
-    .waitForElementVisible('.grain-frame', medium_wait)
-    .url(function (urlResponse) {
-      grainUrl = urlResponse.value;
-      grainId = grainUrl.split("/").pop();
-      grainCheckboxSelector = ".grain-list td.select-grain input[data-grainid='" + grainId + "']";
-      grainTabLinkSelector = ".navbar-grains>li[data-grainid='" + grainId + "']>a";
-    })
-    .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-    .waitForElementVisible('.topbar .share > .show-popup', short_wait)
-    .click('.topbar .share > .show-popup')
-    .waitForElementVisible("#shareable-link-tab-header", short_wait)
-    .click("#shareable-link-tab-header")
-    .waitForElementVisible(".new-share-token", short_wait)
-    .submitForm('.new-share-token')
-    .waitForElementVisible('#share-token-text', medium_wait)
-
-    .getText('#share-token-text', function(tokenResponse) {
-      browser
-        .loginDevAccount(null, false, function (secondUserName) {
-          browser
-            .disableGuidedTour()
-            .url(tokenResponse.value)
-            .waitForElementVisible("button.reveal-identity-button", short_wait)
-            .click("button.reveal-identity-button")
-            .waitForElementVisible('.grain-frame', medium_wait)
-            .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-            .grainFrame()
-            .waitForElementPresent('#publish', medium_wait)
-            .assert.textContains('#publish', 'Publish')
-            .frame(null)
-
-            .waitForElementVisible(".navitem-open-grain>a", short_wait)
-            .click(".navitem-open-grain>a")
-            .waitForElementVisible(grainCheckboxSelector, medium_wait)
-            .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.move-to-trash")
-            .click("button.show-trash")
-            .waitForElementVisible(grainCheckboxSelector, short_wait)
-            .click("button.show-main-list")
-            .waitForElementVisible("button.show-trash", short_wait)
-            .assert.not.elementPresent(grainCheckboxSelector)
-            .click(grainTabLinkSelector)
-            .waitForElementVisible(".grain-interstitial", short_wait)
-            .assert.textContains(".grain-interstitial>p", "This grain is in your trash.")
-            .click("button.restore-from-trash")
-            .waitForElementVisible('.grain-frame', medium_wait)
-            .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-            .grainFrame()
-            .waitForElementPresent('#publish', medium_wait)
-            .assert.textContains('#publish', 'Publish')
-            .frame(null)
-
-            .loginDevAccount(firstUserName)
-            .disableGuidedTour()
-            .url(grainUrl)
-            .waitForElementVisible(".navitem-open-grain>a", short_wait)
-            .click(".navitem-open-grain>a")
-            .waitForElementVisible(grainCheckboxSelector, medium_wait)
-            .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.move-to-trash")
-            .pause(very_short_wait)
-            .click("button.show-trash")
-            .waitForElementVisible(grainCheckboxSelector, short_wait)
-            .click("button.show-main-list")
-            .waitForElementVisible("button.show-trash", short_wait)
-            .assert.not.elementPresent(grainCheckboxSelector)
-            .click(grainTabLinkSelector)
-            .waitForElementVisible(".grain-interstitial", short_wait)
-            .assert.textContains(".grain-interstitial>p", "This grain is in your trash.")
-
-            .loginDevAccount(secondUserName)
-            .disableGuidedTour()
-            .url(grainUrl)
-            .waitForElementVisible(".grain-interstitial", short_wait)
-            .assert.textContains(".grain-interstitial>p",
-                                 "You can no longer access this grain because its owner has moved it to the trash.")
-
-            .click(".navitem-open-grain>a")
-            .waitForElementVisible(grainCheckboxSelector, short_wait)
-            .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.move-to-trash")
-            .click("button.show-trash")
-            .waitForElementVisible(grainCheckboxSelector, medium_wait)
-            .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.remove-permanently")
-            .click("button.show-main-list")
-            .waitForElementVisible("button.show-trash", short_wait)
-            .assert.not.elementPresent(grainCheckboxSelector)
-            .click("button.show-trash")
-            .waitForElementVisible("button.show-main-list", short_wait)
-            .assert.not.elementPresent(grainCheckboxSelector)
-
-            .loginDevAccount(firstUserName)
-            .disableGuidedTour()
-            .waitForElementVisible(".navitem-open-grain>a", short_wait)
-            .click(".navitem-open-grain>a")
-            .waitForElementVisible("button.show-trash", medium_wait)
-            .click("button.show-trash")
-            .waitForElementVisible(grainCheckboxSelector, medium_wait)
-            .click(grainCheckboxSelector)
-            .click(".bulk-action-buttons button.remove-permanently")
-            .click("button.show-main-list")
-            .waitForElementVisible("button.show-trash", short_wait)
-            .assert.not.elementPresent(grainCheckboxSelector)
-            .click("button.show-trash")
-            .waitForElementVisible("button.show-main-list", short_wait)
-            .assert.not.elementPresent(grainCheckboxSelector)
-            .end()
-        });
-    });
-}
-
-module.exports["Test topbar trash button"] = function (browser) {
+test("Test topbar trash button", async ({ app }) => {
   // We need to prepend 'A' so that the default handle is always valid.
-  var devName1 = "A" + crypto.randomBytes(10).toString("hex");
-  var devName2 = "A" + crypto.randomBytes(10).toString("hex");
-
-  browser
-    .loginDevAccount(devName2)
-    .executeAsync(function (done) {
-      done(Meteor.userId());
-    }, [], function (result) {
-      var devAccountId2 = result.value;
-      browser.execute("window.Meteor.logout()")
-      browser
-        .loginDevAccount(devName1)
-        .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1",
-                    hackerCmsAppId)
-        .waitForElementVisible("#grainTitle", medium_wait)
-        .assert.textContains("#grainTitle", expectedHackerCMSGrainTitle)
-
-        .url(function (urlResponse) {
-          var grainUrl = urlResponse.value;
-          var grainId = grainUrl.split("/").pop();
-          var grainCheckboxSelector =
-              ".grain-list td.select-grain input[data-grainid='" + grainId + "']";
-          browser.executeAsync(function (grainId, devAccountId2, done) {
-            Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                        grainId, "petname", { allAccess: null },
-                        { user: { accountId: devAccountId2, title: "title 1", } },
-                        function(error, result) {
-                          Meteor.logout();
-                          done({ error: error, result: result, });
-                        });
-          }, [grainId, devAccountId2], function (result) {
-            browser.assert.equal(!result.value.error, true);
-            browser
-              .loginDevAccount(devName2)
-              .url(browser.launch_url + "/shared/" + result.value.result.token)
-              .waitForElementVisible('.grain-frame', medium_wait)
-              .waitForElementVisible("#deleteGrain", medium_wait)
-              .click("#deleteGrain")
-              .acceptAlert()
-              .waitForElementVisible("button.show-trash", medium_wait)
-              .click("button.show-trash")
-              .waitForElementVisible(grainCheckboxSelector, medium_wait)
-              .url(grainUrl)
-              .waitForElementVisible(".grain-interstitial", short_wait)
-              .assert.textContains(".grain-interstitial>p", "This grain is in your trash.")
-              .assert.not.elementPresent("#deleteGrain")
-
-              .execute("window.Meteor.logout()")
-
-              .loginDevAccount(devName1)
-              .executeAsync(function (grainId, devAccountId2, done) {
-                Meteor.call("newApiToken", { accountId: Meteor.userId() },
-                            grainId, "petname", { allAccess: null },
-                            { user: { accountId: devAccountId2, title: "title 2", } },
-                            function(error, result) {
-                              Meteor.logout();
-                              done({ error: error, result: result, });
-                            });
-              }, [grainId, devAccountId2], function (result) {
-                browser.assert.equal(!result.value.error, true)
-                browser
-                  .loginDevAccount(devName2)
-                  .url(browser.launch_url + "/shared/" + result.value.result.token)
-                  .waitForElementVisible('.grain-frame', medium_wait)
-                  .waitForElementVisible("#grainTitle", medium_wait)
-                  .waitForElementVisible("#deleteGrain", short_wait)
-                  .end();
-              });
-          });
-        });
-    });
-}
+  const devName1 = "A" + crypto.randomBytes(10).toString("hex");
+  const devName2 = "A" + crypto.randomBytes(10).toString("hex");
+  await app.loginDevAccount(devName2);
+  const devAccountId2 = await app.page.evaluate(() => Meteor.userId());
+  await app.logoutAndWait();
+  await app.loginDevAccount(devName1);
+  await app.installApp(
+    "https://dl.sandstorm.org/testapps/ssjekyll8.spk",
+    "ca690ad886bf920026f8b876c19539c1",
+    hackerCmsAppId,
+  );
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toContainText(expectedHackerCMSGrainTitle, { useInnerText: true });
+  const grainUrl = app.page.url();
+  const grainId = grainUrl.split("/").pop();
+  const grainCheckboxSelector = ".grain-list td.select-grain input[data-grainid='" + grainId + "']";
+  const firstShare = await app.frame.evaluate(
+    ([grainId, devAccountId2]) =>
+      new Promise((done) => {
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainId,
+          "petname",
+          { allAccess: null },
+          { user: { accountId: devAccountId2, title: "title 1" } },
+          function (error, result) {
+            Meteor.logout();
+            done({ error: error, result: result });
+          },
+        );
+      }),
+    [grainId, devAccountId2],
+  );
+  expect(!firstShare.error).toEqual(true);
+  await app.loginDevAccount(devName2);
+  await app.goto("/shared/" + firstShare.result.token);
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#deleteGrain")).toBeVisible({ timeout: medium_wait });
+  await acceptDialog(app.page, () => app.locator("#deleteGrain").click());
+  await expect(app.locator("button.show-trash")).toBeVisible({ timeout: medium_wait });
+  await app.locator("button.show-trash").click();
+  await expect(app.locator(grainCheckboxSelector)).toBeVisible({ timeout: medium_wait });
+  await app.goto(grainUrl);
+  await expect(app.locator(".grain-interstitial")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator(".grain-interstitial>p")).toContainText("This grain is in your trash.", {
+    useInnerText: true,
+  });
+  await expect(app.locator("#deleteGrain")).not.toBeAttached();
+  await app.logoutAndWait();
+  await app.loginDevAccount(devName1);
+  const secondShare = await app.frame.evaluate(
+    ([grainId, devAccountId2]) =>
+      new Promise((done) => {
+        Meteor.call(
+          "newApiToken",
+          { accountId: Meteor.userId() },
+          grainId,
+          "petname",
+          { allAccess: null },
+          { user: { accountId: devAccountId2, title: "title 2" } },
+          function (error, result) {
+            Meteor.logout();
+            done({ error: error, result: result });
+          },
+        );
+      }),
+    [grainId, devAccountId2],
+  );
+  expect(!secondShare.error).toEqual(true);
+  await app.loginDevAccount(devName2);
+  await app.goto("/shared/" + secondShare.result.token);
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#grainTitle")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#deleteGrain")).toBeVisible({ timeout: short_wait });
+});

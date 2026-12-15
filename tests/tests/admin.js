@@ -16,41 +16,43 @@
 
 "use strict";
 
-var utils = require("../utils"),
-    medium_wait = utils.medium_wait;
+const { test, expect } = require("../fixtures");
+const { callMeteorTestMethod } = require("../utils");
 
-module.exports["Test admin methods"] = function (browser) {
-  browser
-    .url(browser.launch_url + "/")
-    .timeouts("script", medium_wait);
+test("Test admin methods", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionAdminMethods");
+});
 
-  utils.callMeteorTestMethod(browser, "testRegressionAdminMethods");
-
-  browser.end();
-};
-
-module.exports["Test admin cannot remove own admin permission"] = function (browser) {
-  browser
-    .loginDevAccount(null, true)
-    .executeAsync(function (done) {
-      Meteor.call("adminUpdateUser", undefined, {
-        userId: Meteor.userId(),
-        signupKey: true,
-        isAdmin: false,
-      }, function (err) {
-        done({
-          error: err && {
-            error: err.error,
-            reason: err.reason,
-            message: err.message,
+test("Test admin cannot remove own admin permission", async ({ app }) => {
+  await app.loginDevAccount(null, true);
+  const result = await app.frame.evaluate(
+    () =>
+      new Promise((done) => {
+        Meteor.call(
+          "adminUpdateUser",
+          undefined,
+          {
+            userId: Meteor.userId(),
+            signupKey: true,
+            isAdmin: false,
           },
-        });
-      });
-    }, [], function (result) {
-      var error = result.value && result.value.error;
-      browser.assert.equal(error && error.error, 403, "self admin removal is rejected");
-      browser.assert.ok(/cannot remove admin permissions from itself/i.test(error && error.message),
-          "self admin removal returns expected error");
-    })
-    .end();
-};
+          function (err) {
+            done({
+              error: err && {
+                error: err.error,
+                reason: err.reason,
+                message: err.message,
+              },
+            });
+          },
+        );
+      }),
+  );
+  const error = result && result.error;
+  expect(error && error.error, "self admin removal is rejected").toEqual(403);
+  expect(
+    /cannot remove admin permissions from itself/i.test(error && error.message),
+    "self admin removal returns expected error",
+  ).toBeTruthy();
+});

@@ -49,7 +49,7 @@ _If you volunteer for this, you will be a hero!_
 
 Let's face it: no one really likes writing tests. But automated tests are absolutely essential for high-quality products, and especially open source projects. Automated tests allow us to be sure that changes to Sandstorm don't introduce new bugs. This is useful even for seasoned developers, but is absolutely essential for new contributors trying to help out. New volunteers won't know what their changes might break, and it is much better that they find out by running an automated test, rather than waiting for an experienced developer to review their code.
 
-Sandstorm uses a test framework based on Selenium and Nightwatch. This framework runs a real web browser and simulates real clicks on UI elements in order to verify that they do what they are supposed to do. It's fairly easy to write these tests, because you're simply writing a script that does the things _you_ would do -- click buttons and links, type text, etc.
+Sandstorm uses a test framework based on Playwright. This framework runs a real web browser and simulates real clicks on UI elements in order to verify that they do what they are supposed to do. It's fairly easy to write these tests, because you're simply writing a script that does the things _you_ would do -- click buttons and links, type text, etc.
 
 Check out [`/tests`](https://github.com/sandstorm-org/sandstorm/tree/dev/tests) in the Sandstorm source tree to learn about tests.
 
@@ -64,7 +64,7 @@ Here is an incomplete list of things we need to test better:
 - The sharing UI.
 - Demo mode (seen primarily on Oasis).
 - Dev tools (`spk`, etc.).
-- Testing across all browsers (currently the tests run with Firefox only).
+- Testing across all browsers (currently the tests run with Chrome only).
 
 ### New Authentication Mechanisms
 

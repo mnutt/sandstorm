@@ -16,26 +16,22 @@
 
 "use strict";
 
-var utils = require("../utils");
-var grainId = process.env.UPGRADE_GRAIN_ID;
-var devName = process.env.UPGRADE_DEV_NAME;
-var profileName = process.env.UPGRADE_PROFILE_NAME;
-
-module.exports = {
-  "@disabled": !(grainId && devName && profileName),
-
-  "Existing build-308 grain survives the platform upgrade": function (browser) {
-    browser
-      .loginDevAccount(devName)
-      .disableGuidedTour()
-      .url(browser.launch_url + "/grain/" + grainId)
-      .waitForElementVisible(".grain-frame", utils.medium_wait)
-      .grainFrame()
-      .waitForElementVisible("#name", utils.medium_wait)
-      .assert.textContains("#name", profileName)
-      .assert.textContains("#serverRuntime", "classic")
-      .frameParent()
-      .assert.urlContains("/grain/" + grainId)
-      .end();
-  },
-};
+const { test, expect } = require("../fixtures");
+const { medium_wait } = require("../utils");
+const grainId = process.env.UPGRADE_GRAIN_ID;
+const devName = process.env.UPGRADE_DEV_NAME;
+const profileName = process.env.UPGRADE_PROFILE_NAME;
+if (grainId && devName && profileName) {
+  test("Existing build-308 grain survives the platform upgrade", async ({ app }) => {
+    await app.loginDevAccount(devName);
+    await app.disableGuidedTour();
+    await app.goto("/grain/" + grainId);
+    await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
+    await app.grainFrame();
+    await expect(app.locator("#name")).toBeVisible({ timeout: medium_wait });
+    await expect(app.locator("#name")).toContainText(profileName, { useInnerText: true });
+    await expect(app.locator("#serverRuntime")).toContainText("classic", { useInnerText: true });
+    app.parentFrame();
+    expect(app.page.url()).toContain("/grain/" + grainId);
+  });
+}

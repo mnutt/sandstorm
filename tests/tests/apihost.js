@@ -16,110 +16,85 @@
 
 "use strict";
 
-var utils = require('../utils');
-var actionSelector = utils.actionSelector;
-var appDetailsTitleSelector = utils.appDetailsTitleSelector;
-var very_short_wait = utils.very_short_wait;
-var short_wait = utils.short_wait;
-var medium_wait = utils.medium_wait;
-var very_long_wait = utils.very_long_wait;
+const { expect, sequence } = require("../fixtures");
+const { short_wait, medium_wait } = require("../utils");
 
-module.exports = {
-};
-
-module.exports['Install and launch test app'] = function (browser) {
-  browser
-    .init()
-    .loginDevAccount()
+sequence((step) => {
+  step("Install and launch test app", async (app) => {
+    await app.loginDevAccount();
     // Test app code: https://github.com/kentonv/apihost-testapp
-    .installApp("https://dl.sandstorm.org/testapps/apihost-testapp.spk", "1c3b4825b0f383c0641c01fdbc47dc07", "w304h9n5rjx1pzfa8e4guheue5mq3dkwv63aajy1rscupw6e38mh")
-    .assert.textContains('#grainTitle', 'Untitled ApiHost test app instance')
-    .grainFrame()
-    .waitForElementPresent('iframe', medium_wait)
-    .frameParent()
-    .url(undefined, function (response) {
-      var grainUrl = response.value;
-      var expectedGrainPrefix = browser.launch_url + '/grain/';
-      browser.assert.ok(grainUrl.lastIndexOf(expectedGrainPrefix, 0) === 0, "url looks like a grain URL");
-      grainId = grainUrl.slice(expectedGrainPrefix.length);
+    await app.installApp(
+      "https://dl.sandstorm.org/testapps/apihost-testapp.spk",
+      "1c3b4825b0f383c0641c01fdbc47dc07",
+      "w304h9n5rjx1pzfa8e4guheue5mq3dkwv63aajy1rscupw6e38mh",
+    );
+    await expect(app.locator("#grainTitle")).toContainText("Untitled ApiHost test app instance", {
+      useInnerText: true,
     });
-};
+    await app.grainFrame();
+    await expect(app.locator("iframe")).toBeAttached({ timeout: medium_wait });
+    app.parentFrame();
+    const grainUrl = app.page.url();
+    const expectedGrainPrefix = app.baseURL + "/grain/";
+    expect(grainUrl.lastIndexOf(expectedGrainPrefix, 0) === 0, "url looks like a grain URL").toBeTruthy();
+  });
 
-var grainId = undefined;
-
-module.exports['Test renderTemplate with static host info'] = function (browser) {
-  browser
-    .grainFrame()
-      .waitForElementVisible('iframe[src]', short_wait)
-      .frameSelector('iframe[src]')
-        .waitForElementPresent('#text', short_wait)
-        .getText('#text', function (result) {
-          this.assert.equal(typeof result, "object");
-          this.assert.equal(result.status, 0);
-          var renderedTemplate = result.value;
-          var endpoint = renderedTemplate.split("#")[0];
-
-          // Inject some JS into the browser that does an XHR and returns the body.
-          this
-            .timeouts("script", 5000)
-            .executeAsync(function(endpoint, done) {
-            var xhr = new XMLHttpRequest();
-            xhr.onreadystatechange = function () {
-              if (xhr.readyState == 4) {
-                if (xhr.status === 200) {
-                  console.log("ok!")
-                  console.log(xhr.responseText);
-                  done({
-                    type: xhr.getResponseHeader("Content-Type"),
-                    content: xhr.responseText
-                  });
-                } else {
-                  console.log("failed");
-                  done(null);
-                }
+  step("Test renderTemplate with static host info", async (app) => {
+    await app.grainFrame();
+    await expect(app.locator("iframe[src]")).toBeVisible({ timeout: short_wait });
+    await app.enterFrame("iframe[src]");
+    await expect(app.locator("#text")).toBeAttached({ timeout: short_wait });
+    const renderedTemplate = await app.locator("#text").innerText();
+    const endpoint = renderedTemplate.split("#")[0];
+    // Inject some JS into the browser that does an XHR and returns the body.
+    const resource = await app.frame.evaluate(
+      ([endpoint]) =>
+        new Promise((done) => {
+          const xhr = new XMLHttpRequest();
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState == 4) {
+              if (xhr.status === 200) {
+                done({
+                  type: xhr.getResponseHeader("Content-Type"),
+                  content: xhr.responseText,
+                });
+              } else {
+                done(null);
               }
-            };
-            xhr.open("GET", endpoint + "/test.static", true);
-            xhr.send();
-          }, [endpoint], function (result) {
-            this.assert.equal(typeof result, "object");
-            console.log(result);
-            this.assert.equal(result.status, 0);
-            this.assert.equal(typeof result.value, "object")
-            this.assert.equal(result.value.type, "text/plain");
-            this.assert.equal(result.value.content, "test static resource");
-          });
-
-          // Also test an OPTIONS request.
-          this
-            .timeouts("script", 5000)
-            .executeAsync(function(endpoint, done) {
-            var xhr = new XMLHttpRequest();
-            xhr.onreadystatechange = function () {
-              if (xhr.readyState == 4) {
-                if (xhr.status === 200) {
-                  console.log("ok!")
-                  console.log(xhr.responseText);
-                  done({
-                    dav: xhr.getResponseHeader("DAV")
-                  });
-                } else {
-                  console.log("failed");
-                  done(null);
-                }
+            }
+          };
+          xhr.open("GET", endpoint + "/test.static", true);
+          xhr.send();
+        }),
+      [endpoint],
+    );
+    expect(typeof resource).toEqual("object");
+    expect(resource.type).toEqual("text/plain");
+    expect(resource.content).toEqual("test static resource");
+    // Also test an OPTIONS request.
+    const options = await app.frame.evaluate(
+      ([endpoint]) =>
+        new Promise((done) => {
+          const xhr = new XMLHttpRequest();
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState == 4) {
+              if (xhr.status === 200) {
+                done({
+                  dav: xhr.getResponseHeader("DAV"),
+                });
+              } else {
+                done(null);
               }
-            };
-            xhr.open("OPTIONS", endpoint, true);
-            xhr.send();
-          }, [endpoint], function (result) {
-            this.assert.equal(typeof result, "object");
-            console.log(result);
-            this.assert.equal(result.status, 0);
-            this.assert.equal(typeof result.value, "object")
-            this.assert.equal(result.value.dav, "1, calendar-access");
-          });
-        })
-      .frameParent()
-    .frameParent()
-    .end();
-}
+            }
+          };
+          xhr.open("OPTIONS", endpoint, true);
+          xhr.send();
+        }),
+      [endpoint],
+    );
+    expect(typeof options).toEqual("object");
+    expect(options.dav).toEqual("1, calendar-access");
+    app.parentFrame();
+    app.parentFrame();
+  });
+});

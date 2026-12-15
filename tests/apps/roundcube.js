@@ -16,73 +16,123 @@
 
 "use strict";
 
-var utils = require("../utils"),
-    short_wait = utils.short_wait,
-    medium_wait = utils.medium_wait,
-    long_wait = utils.long_wait,
-    very_long_wait = utils.very_long_wait;
+const { expect, sequence } = require("../fixtures");
+const { short_wait, medium_wait, long_wait } = require("../utils");
 
-module.exports = {};
+sequence((step) => {
+  step("Install", async (app) => {
+    await app.loginDevAccount();
+    await app.installApp(
+      "https://dl.sandstorm.org/testapps/roundcube-6.spk",
+      "373a821a7a9cde5b13258922046fe217",
+      "0qhha1v9ne1p42s5jw7r6qq6rt5tcx80zpg1f5ptsg7ryr4hws1h",
+    );
+    await expect(app.locator("#grainTitle")).toContainText("Untitled Roundcube mailbox", {
+      useInnerText: true,
+    });
+  });
 
-module.exports["Install"] = function (browser) {
-  browser
-    .loginDevAccount()
-    .installApp("https://dl.sandstorm.org/testapps/roundcube-6.spk", "373a821a7a9cde5b13258922046fe217", "0qhha1v9ne1p42s5jw7r6qq6rt5tcx80zpg1f5ptsg7ryr4hws1h")
-    .assert.textContains("#grainTitle", "Untitled Roundcube mailbox");
-};
-
-
-module.exports["Incoming Mail"] = function (browser) {
-  browser
-    .waitForElementVisible('.grain-frame', short_wait)
-    .grainFrame()
-    .waitForElementVisible(".button-settings", short_wait)
-    .pause(short_wait) // Roundcube seems to swallow the click if you click while it's doing the initial mailbox load AJAX, sadly.
-    .click(".button-settings")
-    .waitForElementVisible("#settings-tabs .identities > a", short_wait)
-    .click("#settings-tabs .identities > a")
-    .waitForElementVisible("#identities-table", short_wait)
-    .getText("#identities-table #rcmrow2 .mail", function (result) {
-      browser.sendEmail({
+  step("Incoming Mail", async (app) => {
+    await expect(app.locator(".grain-frame")).toBeVisible({ timeout: short_wait });
+    await app.grainFrame();
+    await expect(app.locator(".button-settings")).toBeVisible({ timeout: short_wait });
+    // Roundcube seems to swallow the click if you click while it's doing the initial mailbox load AJAX, sadly.
+    await app.frame.waitForFunction(() => window.rcmail && !window.rcmail.busy);
+    await app.locator(".button-settings").click();
+    await expect(app.locator("#settings-tabs .identities > a")).toBeVisible({ timeout: short_wait });
+    await app.locator("#settings-tabs .identities > a").click();
+    await expect(app.locator("#identities-table")).toBeVisible({ timeout: short_wait });
+    const result = await app.locator("#identities-table #rcmrow2 .mail").innerText();
+    await sendEmail(
+      {
         from: "test@example.com",
-        to: result.value, // XXX This should be the grain publicId email.
+        to: result, // XXX This should be the grain publicId email.
         subject: "Hello world email",
         body: "Hello world!",
-        html: "<b>Hello world!</b>"
-      }, long_wait, function (err) {
-        if (err) {
-          browser.assert.equal(err, "");
-        } else {
-          browser
-            .click("#toplogo")
-            .waitForElementVisible(".mailbox.inbox > a", medium_wait)
-            .click(".mailbox.inbox > a") // Make sure we have the inbox selected
-            .pause(short_wait) // It's sad, but there's no good way to wait for the mail to be delivered other than pausing
-            .click(".mailbox.inbox > a") // This is equivalent to refreshing the inbox
-            .waitForElementVisible("#messagelist tbody tr:nth-child(1)", short_wait)
-            .assert.textContains("#messagelist tbody tr:nth-child(1) .subject", "Hello world email");
-        }
-      });
-    });
-};
+        html: "<b>Hello world!</b>",
+      },
+      long_wait,
+    );
+    await app.locator("#toplogo").click();
+    await expect(app.locator(".mailbox.inbox > a")).toBeVisible({ timeout: medium_wait });
+    await app.locator(".mailbox.inbox > a").click();
+    // Refresh until the message reaches the mailbox.
+    await expect(async () => {
+      await app.frame.waitForFunction(() => !window.rcmail.busy);
+      await app.locator(".mailbox.inbox > a").click();
+      await expect(app.locator("#messagelist tbody tr:nth-child(1)")).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: medium_wait });
+    await expect(app.locator("#messagelist tbody tr:nth-child(1) .subject")).toContainText(
+      "Hello world email",
+      { useInnerText: true },
+    );
+  });
 
-module.exports["Sending Mail"] = function (browser) {
-  var to = "test@example.com";
-  var subject = "Hello world response";
-  var text = "Hello world!";
-  browser
-    .click(".compose")
-    .waitForElementVisible("#composebody", short_wait)
-    .setValue("table.compose-headers tr:nth-child(2) textarea", to)
-    .setValue("table.compose-headers tr:nth-child(8) input", subject)
-    .setValue("#composebody", text)
-    .assertReceiveEmail(".send", {
+  step("Sending Mail", async (app) => {
+    const to = "test@example.com";
+    const subject = "Hello world response";
+    const text = "Hello world!";
+    await app.locator(".compose").click();
+    await expect(app.locator("#composebody")).toBeVisible({ timeout: short_wait });
+    await app.locator("table.compose-headers tr:nth-child(2) textarea").pressSequentially(to);
+    await app.locator("table.compose-headers tr:nth-child(8) input").pressSequentially(subject);
+    await app.locator("#composebody").pressSequentially(text);
+    await receiveEmail(app.locator(".send"), {
       to: to,
       subject: subject,
       // Roundcube appends a line containing ".". smtp-server correctly
       // reverses SMTP dot-stuffing; the old simplesmtp harness exposed the
       // doubled wire representation instead.
-      text: text + "\n.\n"
-    })
-    .end();
-};
+      text: text + "\n.\n",
+    });
+  });
+});
+
+async function sendEmail({ body, ...message }, timeout) {
+  const transport = require("nodemailer").createTransport({
+    host: "127.0.0.1",
+    port: Number(process.env.SMTP_LISTEN_PORT) || 30025,
+    secure: false,
+    ignoreTLS: true,
+    connectionTimeout: timeout,
+    socketTimeout: timeout,
+  });
+  try {
+    await transport.sendMail({ ...message, text: body });
+  } finally {
+    transport.close();
+  }
+}
+
+async function receiveEmail(button, expected) {
+  const { SMTPServer } = require("smtp-server");
+  const { simpleParser } = require("mailparser");
+  const { once } = require("node:events");
+  const server = new SMTPServer({
+    banner: "Sandstorm Testing Mail Server",
+    socketTimeout: 10000,
+    closeTimeout: 500,
+    disabledCommands: ["AUTH", "STARTTLS"],
+    onData(stream, session, done) {
+      simpleParser(stream).then((mail) => {
+        done();
+        server.emit("mail", mail);
+      }, done);
+    },
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(Number(process.env.SMTP_OUTGOING_PORT) || 30026, "127.0.0.1", resolve);
+  });
+  try {
+    const [[mail]] = await Promise.all([
+      once(server, "mail", { signal: AbortSignal.timeout(10000) }),
+      button.click(),
+    ]);
+    expect(mail.to.value[0].address).toBe(expected.to);
+    expect(mail.subject).toBe(expected.subject);
+    expect(mail.text).toBe(expected.text);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}

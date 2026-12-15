@@ -16,34 +16,8 @@
 
 "use strict";
 
-const { short_wait, run_xfail } = require('../utils');
-
-module.exports = {};
-
-function waitForLogLine(browser, text, timeout) {
-  return browser.executeAsync(function (needle, maxWait, done) {
-    var start = Date.now();
-    (function check() {
-      var pre = document.querySelector(".grainlog-contents > pre");
-      var content = pre && (pre.innerText || pre.textContent) || "";
-      if (content.indexOf(needle) !== -1) {
-        done({ ok: true });
-        return;
-      }
-
-      if (Date.now() - start > maxWait) {
-        done({ ok: false, content: content });
-        return;
-      }
-
-      setTimeout(check, 100);
-    })();
-  }, [text, timeout], function (result) {
-    browser.assert.equal(result.value && result.value.ok, true,
-        "Timed out waiting for debug log line: " + text);
-  });
-}
-
+const { test, expect } = require("../fixtures");
+const { run_xfail, short_wait } = require("../utils");
 // The tests in this file all follow a similar form, implemented by this function:
 //
 // 1. Schedule the job, by clicking on a given button in the test app.
@@ -54,85 +28,73 @@ function waitForLogLine(browser, text, timeout) {
 //
 // The parameter is an object with properties:
 //
-// - browser: the browser context
+// - app: the Sandstorm page
 // - refStr: the refStr identifying which job type to schedule (hourly, oneshot...).
 // - firstWaitDuration: how long the first wait should be (the second is always an
 //   hour).
 // - shouldRepeat: whether we should expect the task to run a second time. The test
 //   passes only if the observed behavior agrees with this.
-function common({browser, refStr, firstWaitDuration, shouldRepeat}) {
+async function common({ app, refStr, firstWaitDuration, shouldRepeat }) {
   const selector = "#do-schedule-" + refStr;
   const now = Date.now();
   const firstCheck = now + firstWaitDuration;
-  const secondCheck = firstCheck + (60 * 60 * 1000); // 1 hr
-  browser
-    .init()
-    .loginDevAccount()
-    .uploadTestApp()
-    .assert.textContains("#grainTitle", "Untitled Sandstorm Test App instance")
-    // Start opening this now, so we don't have to wait for it later when we
-    // want to use it:
-    .openDebugLog()
-    .grainFrame()
-    .waitForElementPresent(selector, short_wait)
-    .click(selector)
-    .waitForElementVisible("#sched-response", short_wait)
-    .assert.textContains("#sched-response", "Success: true")
-    .frameParent()
-    .execute('Meteor.call("runDueJobsAt", ' + firstCheck.toString() + ');')
-    .windowHandles(windows => browser.switchWindow(windows.value[1]))
-    .waitForElementVisible(".grainlog-contents > pre", short_wait);
-
-  waitForLogLine(browser, "Running job " + refStr, short_wait);
-
-  browser
-    .windowHandles(windows => browser.switchWindow(windows.value[0]))
-    .frameParent()
-    .execute('Meteor.call("runDueJobsAt", ' + secondCheck.toString() + ');')
-    .windowHandles(windows => browser.switchWindow(windows.value[1]));
-
-  waitForLogLine(browser, "Running job " + refStr + "\nRunning job " + refStr, short_wait);
-  let chain = browser.expect.element(".grainlog-contents > pre").text;
-  if(!shouldRepeat) {
-    chain = chain.not
+  const secondCheck = firstCheck + 60 * 60 * 1000; // 1 hr
+  await app.loginDevAccount();
+  await app.uploadTestApp();
+  await expect(app.locator("#grainTitle")).toContainText("Untitled Sandstorm Test App instance", {
+    useInnerText: true,
+  });
+  // Start opening this now, so we don't have to wait for it later when we
+  // want to use it:
+  const log = await app.openDebugLog();
+  await app.grainFrame();
+  await expect(app.locator(selector)).toBeAttached({ timeout: short_wait });
+  await app.locator(selector).click();
+  await expect(app.locator("#sched-response")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("#sched-response")).toContainText("Success: true", { useInnerText: true });
+  app.parentFrame();
+  await app.page.evaluate((time) => Meteor.call("runDueJobsAt", time), firstCheck);
+  await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: short_wait });
+  await expect(log.locator(".grainlog-contents > pre")).toContainText("Running job " + refStr, {
+    timeout: short_wait,
+  });
+  await app.page.evaluate((time) => Meteor.call("runDueJobsAt", time), secondCheck);
+  const repeated = "Running job " + refStr + "\nRunning job " + refStr;
+  const contents = log.locator(".grainlog-contents > pre");
+  // Preserve the original expected-failure checks (#3295). Even the cancel
+  // and one-shot cases first wait for a second entry, then require its absence.
+  await expect.poll(() => contents.innerText(), { timeout: short_wait }).toContain(repeated);
+  if (shouldRepeat) {
+    await expect(contents).toContainText(repeated, { timeout: short_wait });
+  } else {
+    await expect(contents).not.toContainText(repeated);
   }
-  chain.contain(
-    "Running job " + refStr + "\nRunning job " + refStr
-  )
-  // Close the grain log, and switch back to to the main window, to avoid
-  // confusing future tests:
-  browser.windowHandles(windows => {
-    browser.closeWindow()
-    browser.switchWindow(windows.value[0])
-  })
+  await log.close();
 }
-
 if (run_xfail) {
   // https://github.com/sandstorm-io/sandstorm/issues/3295
-  module.exports["Test periodic tasks"] = function(browser) {
-    common({
-      browser,
-      refStr: 'hourly',
+  test("Test periodic tasks", async ({ app }) => {
+    await common({
+      app,
+      refStr: "hourly",
       firstWaitDuration: 60 * 60 * 1000,
       shouldRepeat: true,
-    })
-  }
-
-  module.exports["Test canceling tasks"] = function(browser) {
-    common({
-      browser,
-      refStr: 'hourly-cancel',
+    });
+  });
+  test("Test canceling tasks", async ({ app }) => {
+    await common({
+      app,
+      refStr: "hourly-cancel",
       firstWaitDuration: 60 * 60 * 1000,
       shouldRepeat: false,
-    })
-  }
-
-  module.exports["Test one-shot tasks"] = function(browser) {
-    common({
-      browser,
-      refStr: 'oneshot',
+    });
+  });
+  test("Test one-shot tasks", async ({ app }) => {
+    await common({
+      app,
+      refStr: "oneshot",
       firstWaitDuration: 5 * 60 * 1000,
       shouldRepeat: false,
-    })
-  }
+    });
+  });
 }

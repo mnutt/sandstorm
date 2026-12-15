@@ -1,89 +1,54 @@
-# Sandstorm Tests
+# Sandstorm tests
 
-## Setup
+Run `make test` from the repository root. It builds the bundle and test apps,
+installs the test dependencies, and starts a disposable Sandstorm server.
+The runner uses the pinned Chrome version from `run-tests.sh`, downloading it
+into `tests/.browsers` if necessary. The app tests also download packages from
+`dl.sandstorm.org`.
 
-First, you need to install Java in order to run Selenium.
-You will also need `xvfb` if you plan to run the tests against a mock X server (the default).
-Under Debian/Ubuntu, these can be
-installed with `sudo apt-get install default-jre-headless xvfb`.
-Under Fedora, run `sudo dnf install java-latest-openjdk xorg-x11-server-Xvfb`.
+To reuse an existing build with a fresh database, run
+`tests/run-local.sh sandstorm-0-fast.tar.xz test-app.spk`. This also requires
+the fixture built by `make tests/assets/meteor-testapp.spk`.
 
-Second, from the tests directory, run `npm install` to install all the node dependencies.
+## Selecting tests
 
-Third, firefox must be installed on the system.
-
-## Run Tests -- The easy way
-
-In the parent directory, run:
-
-    make test
-
-## Run Tests -- Manual
-
-First, you have to be running selenium server. You can start one with
-`java -jar selenium-server-standalone-2.53.0.jar`. If you are running on a headless
-system, you will need to run `xvfb` in order to allow firefox to be runnable by selenium. You can do
-this by running `xvfb-run java -jar selenium-server-standalone-2.53.0.jar`, or
-running `sudo Xvfb :10 -ac`, and then `export DISPLAY=:10` before starting selenium.
-
-Run the tests with `npm test`. This requires a running instance of sandstorm, and **WILL**
-potentially change the database. If you aren't comfortable with that, use the `run-local.sh` script.
-It takes a bundle as an argument, for example if you've run `make fast`, you can run
-`tests/run-local.sh ./sandstorm-0-fast.tar.xz`.
-
-## Running just one test case
-
-Say you want to run the test defined in `tests/grain.js` whose name is
-"Test grain anonymous user". You can do so like so:
-
-    TESTCASE="tests/grain.js Test grain anonymous user" make test
-
-The name must match exactly.
-
-You can also run all test cases in a file:
-
-    TESTCASE="tests/grain.js" make test
-
-## Displaying the browser's UI during tests
-
-By default the tests run against a mock X server, so the browser windows
-are not displayed. However, it can be helpful to display the browser
-windows when debugging. You can do this by setting `SHOW_BROWSER=true`:
-
-    SHOW_BROWSER=true make test
-
-## Dealing with tests which are expected to fail
-
-Some tests are known to fail, either always or intermittently. Obviously
-we should fix these, but so that the full test suite can remain useful
-in the interim, we disable these tests by default; if you want to run
-them you can set `RUN_XFAIL=true`:
-
-    RUN_XFAIL=true make test
-
-When writing tests, this variable is exposed as `run_xfail` in
-`tests/util.js`; you can disable a test by simply wrapping it in an
-if statement:
-
-```js
-if (utils.run_xfail) {
-  module.exports["Test something broken"] = function (browser) {
-    // ...
-  };
-}
+```sh
+TESTCASE="tests/grain.js" make test
+TESTCASE="tests/grain.js Test grain anonymous user" make test
+TESTCASE="apps/roundcube.js Sending Mail" make test
+SKIP_UNITTESTS=true make test
+RUN_XFAIL=true make test
 ```
 
-If you need to disable a test, please make sure to open an issue for it,
-and link to the issue from a comment.
+Paths are relative to this directory. Titles must match exactly. Selecting a
+file or case skips the Meteor and CLI suites. When a case shares a page with
+earlier cases, the runner performs those steps first to set up the page.
 
-## How to dump the DOM for debugging
+`run-local.sh` defaults to `RUN_XFAIL=false`. Set it to `true` to include the
+known failures. Direct runs include them unless explicitly disabled.
+The upgrade test only runs when the release gate supplies its grain and account.
 
-Stick this in the test:
+## Running against an existing test server
 
-    browser.execute(function () {
-      return document.body.innerHTML;
-    }, [], function (result) {
-      console.log(result);
-    });
+**These tests change the database and server settings.** Use an isolated
+test server with dev accounts and testing methods enabled. From this directory
+run `npm ci`, then `npm test`. The defaults are
+`LAUNCH_URL=http://local.sandstorm.org:6080` and `SANDSTORM_DIR=/opt/sandstorm`.
+Set `SANDSTORM_TESTAPP_PATH` to the absolute path of the built test app.
+The mail and networking tests use the ports configured in `run-local.sh`.
 
-(There's probably an easier way...)
+## Debugging and writing tests
+
+- Use `SHOW_BROWSER=true` to see Chrome or `PLAYWRIGHT_WORKERS=1` to run serially.
+- From this directory, run `RUN_XFAIL=false npx playwright test --list` to check discovery.
+- Failure screenshots and traces are under `reports/artifacts`. Open a trace
+  with `npx playwright show-trace path/to/trace.zip`. JUnit results go to
+  `reports/results.xml`.
+- Import `test` and `expect` from `../fixtures`. Each independent case gets a
+  fresh context. Use `app.page` for the shell and `app.locator(selector)` for
+  the current frame. Use `await app.grainFrame()` to enter the active grain
+  and `app.shell()` to return to the shell.
+- Keep dependent cases in a `sequence` as in `apps/roundcube.js`. The server
+  project runs files that change global state one at a time before the
+  parallel browser project. Add new such files to `serverFiles` in
+  `playwright.config.js`.

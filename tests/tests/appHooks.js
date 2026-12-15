@@ -16,78 +16,59 @@
 
 "use strict";
 
-const { medium_wait, long_wait } = require("../utils");
-
-function callMeteor(browser, method, args) {
-  return browser.executeAsync(function (method, args, done) {
-    const meteor = window.Package.meteor.Meteor;
-    meteor.call(method, ...args, function (error) {
-      done(error ? { error: error.message } : { ok: true });
-    });
-  }, [method, args], function (result) {
-    browser.assert.deepEqual(result.value, { ok: true }, method + " completed successfully");
-  });
+const { test, expect } = require("../fixtures");
+const { medium_wait } = require("../utils");
+async function callMeteor(app, method, args) {
+  const result = await app.frame.evaluate(
+    ([method, args]) =>
+      new Promise((done) => {
+        const meteor = window.Package.meteor.Meteor;
+        meteor.call(method, ...args, function (error) {
+          done(error ? { error: error.message } : { ok: true });
+        });
+      }),
+    [method, args],
+  );
+  expect(result, method + " completed successfully").toEqual({ ok: true });
 }
 
-module.exports["Test saving and restoring capabilities via AppHooks"] = function (browser) {
+test("Test saving and restoring capabilities via AppHooks", async ({ app }) => {
   const objectId = "apphooks-persistent-callback";
-
-  browser
-    .loginDevAccount()
-    .disableGuidedTour()
-    .timeouts("script", long_wait)
-    .uploadMeteorTestApp()
-    .waitForElementVisible("button.action", medium_wait)
-    .click("button.action")
-    .grainFrame()
-    // This response proves the fixture's DDP connection is ready.
-    .waitForElementVisible("#serverRuntime", medium_wait)
-    .assert.textContains("#serverRuntime", "serverRuntime: " +
-        (process.env.EXPECTED_SERVER_RUNTIME === undefined ? "classic" :
-          process.env.EXPECTED_SERVER_RUNTIME))
-    .perform(function () {
-      callMeteor(browser, "schedule", [objectId]);
-    })
-    .frame(null)
-    .url(function (result) {
-      const grainUrl = result.value;
-      const grainId = new URL(grainUrl).pathname.split("/")[2];
-      // Remove the grain iframe before shutdown so DDP cannot restart it.
-      browser.click(".navbar-grains>li[data-grainid='" + grainId + "']>button.close-button")
-        .waitForElementNotPresent("#grain-frame-" + grainId, medium_wait)
-        .url(browser.launch_url + "/apps")
-        .waitForElementVisible(".upload-button", medium_wait);
-      callMeteor(browser, "shutdownGrain", [grainId]);
-      callMeteor(browser, "runDueJobsAt", [Date.now() + 2 * 60 * 60 * 1000]);
-      browser.url(grainUrl)
-        .waitForElementVisible("#openDebugLog", medium_wait)
-        .openDebugLog();
-    })
-    .windowHandles(function (windows) {
-      browser.switchWindow(windows.value[1])
-        .waitForElementVisible(".grainlog-contents > pre", medium_wait)
-        .executeAsync(function (objectId, timeout, done) {
-          const deadline = Date.now() + timeout;
-          function check() {
-            const text = document.querySelector(".grainlog-contents > pre").textContent;
-            const saved = text.indexOf("saving: " + objectId);
-            const restored = text.indexOf("restoring: " + objectId, saved + 1);
-            const ran = text.indexOf("Running callback: " + objectId, restored + 1);
-            if (saved !== -1 && restored > saved && ran > restored) {
-              done({ ok: true });
-            } else if (Date.now() >= deadline) {
-              done({ error: text });
-            } else {
-              setTimeout(check, 100);
-            }
-          }
-          check();
-        }, [objectId, medium_wait], function (result) {
-          browser.assert.deepEqual(result.value, { ok: true },
-              "Callback was saved, restored after shutdown, and run through AppHooks");
-        })
-        .closeWindow()
-        .switchWindow(windows.value[0]);
-    })
-    .end();
-};
+  await app.loginDevAccount();
+  await app.disableGuidedTour();
+  await app.uploadMeteorTestApp();
+  await expect(app.locator("button.action")).toBeVisible({ timeout: medium_wait });
+  await app.locator("button.action").click();
+  await app.grainFrame();
+  // This response proves the fixture's DDP connection is ready.
+  await expect(app.locator("#serverRuntime")).toBeVisible({ timeout: medium_wait });
+  await expect(app.locator("#serverRuntime")).toContainText(
+    "serverRuntime: " +
+      (process.env.EXPECTED_SERVER_RUNTIME === undefined ? "classic" : process.env.EXPECTED_SERVER_RUNTIME),
+    { useInnerText: true },
+  );
+  await callMeteor(app, "schedule", [objectId]);
+  app.shell();
+  const grainUrl = app.page.url();
+  const grainId = new URL(grainUrl).pathname.split("/")[2];
+  // Remove the grain iframe before shutdown so DDP cannot restart it.
+  await app.locator(".navbar-grains>li[data-grainid='" + grainId + "']>button.close-button").click();
+  await expect(app.locator("#grain-frame-" + grainId)).not.toBeAttached({ timeout: medium_wait });
+  await app.goto("/apps");
+  await expect(app.locator(".upload-button")).toBeVisible({ timeout: medium_wait });
+  await callMeteor(app, "shutdownGrain", [grainId]);
+  await callMeteor(app, "runDueJobsAt", [Date.now() + 2 * 60 * 60 * 1000]);
+  await app.goto(grainUrl);
+  await expect(app.locator("#openDebugLog")).toBeVisible({ timeout: medium_wait });
+  const log = await app.openDebugLog();
+  await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: medium_wait });
+  const orderedEvents = new RegExp(
+    "saving: " + objectId + ".*restoring: " + objectId + ".*Running callback: " + objectId,
+    "s",
+  );
+  await expect(
+    log.locator(".grainlog-contents > pre"),
+    "Callback was saved, restored after shutdown, and run through AppHooks",
+  ).toHaveText(orderedEvents, { timeout: medium_wait });
+  await log.close();
+});

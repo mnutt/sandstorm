@@ -16,31 +16,27 @@
 
 "use strict";
 
-const { medium_wait } = require('../utils');
+const { test, expect } = require("../fixtures");
+const { medium_wait } = require("../utils");
 
-module.exports = {};
-
-module.exports["Test system api"] = function(browser) {
+test("Test system api", async ({ app }) => {
   const selector = "#do-test-system-api";
-  browser
-    .init()
-    .loginDevAccount()
-    .uploadTestApp()
-    .assert.textContains("#grainTitle", "Untitled Sandstorm Test App instance")
-    // Start opening this now, so we don't have to wait for it later when we
-    // want to use it:
-    .openDebugLog()
-    .grainFrame()
-    .waitForElementPresent(selector, medium_wait)
-    .click(selector)
-    .windowHandles(windows => browser.switchWindow(windows.value[1]))
-    .waitForElementVisible(".grainlog-contents > pre", medium_wait)
-    .assert.textContains(".grainlog-contents > pre", "testSystemApi() passed.")
-
+  await app.loginDevAccount();
+  await app.uploadTestApp();
+  await expect(app.locator("#grainTitle")).toContainText("Untitled Sandstorm Test App instance", {
+    useInnerText: true,
+  });
+  // Start opening this now, so we don't have to wait for it later when we
+  // want to use it:
+  const log = await app.openDebugLog();
+  await app.grainFrame();
+  await expect(app.locator(selector)).toBeAttached({ timeout: medium_wait });
+  await app.locator(selector).click();
+  await expect(log.locator(".grainlog-contents > pre").first()).toBeVisible({ timeout: medium_wait });
+  await expect(log.locator(".grainlog-contents > pre").first()).toContainText("testSystemApi() passed.", {
+    useInnerText: true,
+  });
   // Close the grain log, and switch back to to the main window, to avoid
   // confusing future tests:
-  browser.windowHandles(windows => {
-    browser.closeWindow()
-    browser.switchWindow(windows.value[0])
-  })
-}
+  await log.close();
+});

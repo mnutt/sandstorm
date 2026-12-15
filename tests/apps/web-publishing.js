@@ -13,7 +13,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 // Here we are testing a toy app (see https://github.com/jparyani/sandstorm-test-app/tree/web-
 // publishing for the code). It publishes a simple file to /var/www with a single span of id=result.
 // It also has a "shutdown" button, that when clicked, changes the static published site to have the
@@ -21,59 +20,48 @@
 
 "use strict";
 
-var utils = require("../utils"),
-    short_wait = utils.short_wait;
-
-module.exports = {};
-
+const { test, expect } = require("../fixtures");
+const { short_wait } = require("../utils");
 // Source at https://github.com/jparyani/sandstorm-test-app/tree/web-publishing
-module.exports["Basic web publishing"] = function (browser) {
-  browser
-    .init()
-    .loginDevAccount()
-    .uploadTestApp()
-    .assert.textContains("#grainTitle", "Untitled Sandstorm Test App instance")
-    .waitForElementVisible(".grain-frame", short_wait)
-    .grainFrame()
-    .waitForElementVisible("#public-address", short_wait)
-    .getText("#public-address", function (result) {
-      this
-        .url(result.value)
-        .waitForElementVisible("#result", short_wait)
-        .assert.textContains("#result", "Success")
-        .end();
-    });
-};
 
+test("Basic web publishing", async ({ app }) => {
+  await app.loginDevAccount();
+  await app.uploadTestApp();
+  await expect(app.locator("#grainTitle")).toContainText("Untitled Sandstorm Test App instance", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: short_wait });
+  await app.grainFrame();
+  await expect(app.locator("#public-address")).toBeVisible({ timeout: short_wait });
+  const result = await app.locator("#public-address").innerText();
+  await app.goto(result);
+  await expect(app.locator("#result")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("#result")).toContainText("Success", { useInnerText: true });
+});
 // Source at https://github.com/jparyani/sandstorm-test-app/tree/web-publishing
-module.exports["Web publishing with grain shutdown"] = function (browser) {
-  var publicAddress = null;
 
-  browser
-    // Disable browser caching to ensure we get fresh content after shutdown
-    .chrome.sendDevToolsCommand('Network.setCacheDisabled', { cacheDisabled: true })
-    .init()
-    .loginDevAccount()
-    .uploadTestApp()
-    .assert.textContains("#grainTitle", "Untitled Sandstorm Test App instance")
-    .waitForElementVisible(".grain-frame", short_wait)
-    .grainFrame()
-    .waitForElementVisible("#public-address", short_wait)
-    .getText("#public-address", function (result) {
-      publicAddress = result.value;
-    })
-    // Wait for and click the shutdown button
-    .waitForElementVisible("#shutdown", short_wait)
-    .click("#shutdown")
-    // Wait for the navigation to /shutdown to complete (button disappears as page changes)
-    .waitForElementNotPresent("#shutdown", short_wait)
-    .frameParent()
-    .perform(function(client, done) {
-      client.url(publicAddress, function() {
-        done();
-      });
-    })
-    .waitForElementVisible("#result", short_wait)
-    .assert.textContains("#result", "Shutdown success")
-    .end();
-};
+test("Web publishing with grain shutdown", async ({ app }) => {
+  // Disable browser caching to ensure we get fresh content after shutdown
+  await (
+    await app.page.context().newCDPSession(app.page)
+  ).send("Network.setCacheDisabled", { cacheDisabled: true });
+  await app.loginDevAccount();
+  await app.uploadTestApp();
+  await expect(app.locator("#grainTitle")).toContainText("Untitled Sandstorm Test App instance", {
+    useInnerText: true,
+  });
+  await expect(app.locator(".grain-frame")).toBeVisible({ timeout: short_wait });
+  await app.grainFrame();
+  await expect(app.locator("#public-address")).toBeVisible({ timeout: short_wait });
+  const result = await app.locator("#public-address").innerText();
+  const publicAddress = result;
+  // Wait for and click the shutdown button
+  await expect(app.locator("#shutdown")).toBeVisible({ timeout: short_wait });
+  await app.locator("#shutdown").click();
+  // Wait for the navigation to /shutdown to complete (button disappears as page changes)
+  await expect(app.locator("#shutdown")).not.toBeAttached({ timeout: short_wait });
+  app.parentFrame();
+  await app.goto(publicAddress);
+  await expect(app.locator("#result")).toBeVisible({ timeout: short_wait });
+  await expect(app.locator("#result")).toContainText("Shutdown success", { useInnerText: true });
+});

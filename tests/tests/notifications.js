@@ -16,15 +16,10 @@
 
 "use strict";
 
-var utils = require("../utils"),
-    medium_wait = utils.medium_wait;
+const { test } = require("../fixtures");
+const { callMeteorTestMethod } = require("../utils");
 
-module.exports["Test notification server behavior"] = function (browser) {
-  browser
-    .url(browser.launch_url + "/")
-    .timeouts("script", medium_wait);
-
-  utils.callMeteorTestMethod(browser, "testRegressionNotifications");
-
-  browser.end();
-};
+test("Test notification server behavior", async ({ app }) => {
+  await app.goto("/");
+  await callMeteorTestMethod(app, "testRegressionNotifications");
+});

@@ -16,19 +16,15 @@
 
 "use strict";
 
-var utils = require("../utils"),
-    medium_wait = utils.medium_wait;
+const { test, expect } = require("../fixtures");
 
-module.exports["Test TAPi18n replacement behavior"] = function (browser) {
-  browser
-    .url(browser.launch_url + "/")
-    .timeouts("script", medium_wait)
-    .execute(function () {
-      return window.testI18nHelpers.runTapi18nRegression();
-    }, [], function (result) {
-      var value = result.value || {};
-      browser.assert.equal(value.success, true,
-          "TAPi18n regression checks passed: " + (value.failures || []).join("; "));
-    })
-    .end();
-};
+test("Test TAPi18n replacement behavior", async ({ app }) => {
+  await app.goto("/");
+  const result = await app.frame.evaluate(() => {
+    return window.testI18nHelpers.runTapi18nRegression();
+  });
+  const value = result || {};
+  expect(value.success, "TAPi18n regression checks passed: " + (value.failures || []).join("; ")).toEqual(
+    true,
+  );
+});

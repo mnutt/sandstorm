@@ -28,8 +28,6 @@ test -e assets/ssjekyll5.spk || curl https://dl.sandstorm.org/testapps/ssjekyll5
 test -e assets/ssjekyll6.spk || curl https://dl.sandstorm.org/testapps/ssjekyll6.spk > assets/ssjekyll6.spk
 test -e assets/ssjekyll7.spk || curl https://dl.sandstorm.org/testapps/ssjekyll7.spk > assets/ssjekyll7.spk
 
-NIGHTWATCH_PARAMS=()
-
 chrome_version=158.0.8127.107
 
 resolve_browser_binary() {
@@ -49,36 +47,17 @@ resolve_browser_binary() {
     --path "$THIS_DIR/.browsers" --format '{{path}}'
 }
 
-if [ ! -z "${TESTCASE:-}" ]; then
-  # This is awkward because the test case name usually has spaces, but we need
-  # to pass it as a single argument on the command-line. So, we concoct a bash
-  # array with TESTNAME containing the name, spacing and all.
-  read TESTFILE TESTNAME <<< "$TESTCASE"
-  if [ -z "$TESTNAME" ]; then
-    NIGHTWATCH_PARAMS=(-t $TESTFILE)
-  else
-    NIGHTWATCH_PARAMS=(-t $TESTFILE --testcase "$TESTNAME")
-  fi
-  SKIP_UNITTESTS=true
-fi
-
-NIGHTWATCH_CHROME_BINARY=$(resolve_browser_binary chrome "${NIGHTWATCH_CHROME_BINARY:-}" \
+PLAYWRIGHT_CHROME_BINARY=$(resolve_browser_binary chrome "${PLAYWRIGHT_CHROME_BINARY:-}" \
   chrome google-chrome google-chrome-stable chromium chromium-browser)
-NIGHTWATCH_CHROMEDRIVER_BINARY=$(resolve_browser_binary chromedriver \
-  "${NIGHTWATCH_CHROMEDRIVER_BINARY:-}" chromedriver)
-export NIGHTWATCH_CHROME_BINARY NIGHTWATCH_CHROMEDRIVER_BINARY
+export PLAYWRIGHT_CHROME_BINARY
 
-if [[ -z "${LAUNCH_URL:-}" ]]; then
-  if [[ -z "${SKIP_UNITTESTS:-}" ]]; then
-    ../shell/test-packages.sh -f
-    nightwatch -e unittests "${NIGHTWATCH_PARAMS[@]}"
-  fi
-  nightwatch -e default "${NIGHTWATCH_PARAMS[@]}"
-else
-  sed "s|.*launch_url.*|\"launch_url\" : \"$LAUNCH_URL\",|g" nightwatch.json > nightwatch.tmp.json
-  if [[ -z "${SKIP_UNITTESTS:-}" ]]; then
-    ../shell/test-packages.sh -f
-    nightwatch -e unittests -c ./nightwatch.tmp.json "${NIGHTWATCH_PARAMS[@]}"
-  fi
-  nightwatch -e default -c ./nightwatch.tmp.json "${NIGHTWATCH_PARAMS[@]}"
+if [[ -n "${TESTCASE:-}" ]]; then
+  read -r file name <<< "$TESTCASE"
+  export SANDSTORM_TEST_NAME="$name"
+  exec playwright test --no-deps "/${file%.js}\.js$"
 fi
+
+if [[ -z "${SKIP_UNITTESTS:-}" ]]; then
+  ../shell/test-packages.sh -f
+fi
+exec playwright test
