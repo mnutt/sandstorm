@@ -3,6 +3,9 @@ function(sandstorm_add_packaging_targets)
   set(_spk_stage "${_package_dir}/spk-stage")
   file(MAKE_DIRECTORY "${_package_dir}")
 
+  # These two SPKs are test fixtures. Use fast compression only for their xz subprocesses.
+  set(_pack_test_spk "${CMAKE_COMMAND}" -E env XZ_OPT=-0 -- "$<TARGET_FILE:spk>" pack)
+
   set(_test_app_source "${PROJECT_SOURCE_DIR}/src/sandstorm/test-app")
   set(_test_app_stage "${_spk_stage}/sandstorm/test-app")
   set(_test_app_stage_stamp "${_package_dir}/test-app-stage.stamp")
@@ -30,7 +33,7 @@ function(sandstorm_add_packaging_targets)
   set(_test_app_spk "${_package_dir}/test-app.spk")
   add_custom_command(
     OUTPUT "${_test_app_spk}"
-    COMMAND "$<TARGET_FILE:spk>" pack
+    COMMAND ${_pack_test_spk}
       -k "${_test_app_source}/test-app.key"
       -I "${PROJECT_SOURCE_DIR}/src"
       -I "${_spk_stage}"
@@ -108,7 +111,7 @@ function(sandstorm_add_packaging_targets)
   set(_meteor_testapp_spk "${_package_dir}/meteor-testapp.spk")
   add_custom_command(
     OUTPUT "${_meteor_testapp_spk}"
-    COMMAND "$<TARGET_FILE:spk>" pack
+    COMMAND ${_pack_test_spk}
       -k "${_meteor_testapp_source}/meteor-testapp.key"
       -I "${PROJECT_SOURCE_DIR}/src"
       "${_meteor_testapp_spk}"
