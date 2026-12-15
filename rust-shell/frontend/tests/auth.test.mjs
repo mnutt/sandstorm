@@ -1191,7 +1191,7 @@ async function runWorkflow(name) {
     await expect(management.locator('.grain-item').filter({hasText:'Zebra shared'}).locator('.size')).toHaveText('—');
     const appHeader = management.getByRole('columnheader',{name:'App',exact:true});
     const viewport = management.viewportSize();
-    for (const width of [viewport.width, 375]) {
+    for (const width of [viewport.width, 430, 375, 320]) {
       await management.setViewportSize({...viewport,width});
       const heading = management.locator('th.last-used');
       await expect(heading).toHaveText('Last used');
@@ -1215,18 +1215,32 @@ async function runWorkflow(name) {
       await expect(size).toBeVisible();
       const bounds = await size.boundingBox();
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width);
-      const [left,restore,trash,row] = await Promise.all(
-        [move,restoreBackup,trashLink,management.locator('.bulk-actions')].map(item => item.boundingBox()));
-      assert.ok(Math.abs(restore.y + restore.height/2 - trash.y - trash.height/2) < 1);
-      assert.ok(restore.x + restore.width <= trash.x);
+      const [left,restore,trash,row,count] = await Promise.all(
+        [move,restoreBackup,trashLink,management.locator('.grain-tools'),management.locator('.selection-count')].map(item => item.boundingBox()));
+      const aligned = (a,b) => Math.abs(a.y + a.height/2 - b.y - b.height/2) < 1;
+      const suffix = management.locator('.selection-count span');
+      assert.ok(aligned(count,left) && aligned(left,restore));
+      assert.ok(count.x + count.width <= left.x && left.x + left.width <= restore.x);
       assert.ok(Math.abs(trash.x + trash.width - row.x - row.width) < 1);
       if (width === viewport.width) {
-        assert.ok(Math.abs(left.y + left.height/2 - restore.y - restore.height/2) < 1);
+        await expect(suffix).toHaveCSS('position','static');
+        assert.ok(aligned(restore,trash) && restore.x + restore.width <= trash.x);
+        await management.getByRole('button',{name:'Collapse sidebar'}).click();
       } else {
-        assert.ok(restore.x >= row.x && restore.y >= left.y + left.height);
+        await expect(suffix).toHaveCSS('clip-path','inset(50%)');
+        const [search,show,sort,check,name,last] = await Promise.all(
+          ['#grain-search','#grain-ownership','#grain-sort','thead th:first-child','thead th:nth-child(2)','th.last-used']
+            .map(selector => management.locator(selector).boundingBox()));
+        assert.equal(check.height, name.height);
+        assert.equal(check.height, last.height);
+        assert.ok(search.y + search.height <= show.y && trash.y + trash.height <= left.y);
+        assert.ok(aligned(show,sort) && aligned(sort,trash));
+        assert.ok(show.x + show.width <= sort.x && sort.x + sort.width <= trash.x);
+        assert.ok(Math.abs(restore.x + restore.width - row.x - row.width) < 1);
       }
     }
     await management.setViewportSize(viewport);
+    await management.getByRole('button',{name:'Expand sidebar'}).click();
     await expect(appHeader).toBeVisible();
     grainSize = 0; changed();
     await expect(size).toHaveText('0 B');

@@ -125,34 +125,38 @@
       <p class="empty">Connect to an installed Sandstorm server to see real grains.</p>
     {:else}
       {#if queryError}<p role="alert">{queryError} <Button variant="secondary" onclick={()=>retry++}>Retry grain list</Button></p>{/if}
-      <div class="grain-controls">
-      <div class="search"><label class="sr-only" for="grain-search">Filter shown grains</label>
-      <TextInput id="grain-search" type="search" bind:value={search} placeholder="Search by title or app" /></div>
-        <div><label for="grain-ownership">Show</label><NativeSelect id="grain-ownership" bind:value={ownership}><option value="all">All grains</option><option value="owned">Owned by you</option><option value="shared">Shared with you</option></NativeSelect></div>
-        <div><label for="grain-sort">Sort by</label><NativeSelect id="grain-sort" bind:value={sort}><option value="recent">Recent use</option><option value="title">Title</option></NativeSelect></div>
-      </div>
-      <div class="bulk-actions">
-        <span class="selection-count" aria-live="polite">{selected.length} / {visibleGrains.length} selected</span>
-        {#if trash}
-          <Button variant="secondary" disabled={working || !selected.length} onclick={() => change('restore')}>Restore</Button>
-          <Button variant="danger" disabled={working || !selected.length} onclick={event => {deleteTrigger=event.currentTarget;deletionAccount=accountKey;deletion=visibleGrains.filter(grain=>selected.includes(grain.key));confirming=true;}}>Delete permanently</Button>
-        {:else}<Button variant="secondary" disabled={working || !selected.length} onclick={() => change('trash')}>Move to Trash</Button>{/if}
-        {#if working}<span role="status">Updating grains…</span>{/if}
-        {#if !appId}
-          {@const destination = trash ? '/grains' : '/trash'}
-          <div class="list-actions">
-            {#if !trash}
-              {#key accountKey}<BackupRestore {service} {navigate} />{/key}
+      <div class="grain-tools">
+        <div class="controls-layout">
+          <div class="grain-controls">
+            <div class="search">
+              <label class="sr-only" for="grain-search">Filter shown grains</label>
+              <TextInput id="grain-search" type="search" bind:value={search} placeholder="Search by title or app" />
+            </div>
+            <div><label for="grain-ownership">Show</label><NativeSelect id="grain-ownership" bind:value={ownership}><option value="all">All grains</option><option value="owned">Owned by you</option><option value="shared">Shared with you</option></NativeSelect></div>
+            <div><label for="grain-sort">Sort by</label><NativeSelect id="grain-sort" bind:value={sort}><option value="recent">Recent use</option><option value="title">Title</option></NativeSelect></div>
+          </div>
+          <div class="bulk-actions">
+            <span class="selection-count" aria-live="polite">{selected.length} / {visibleGrains.length} <span>selected</span></span>
+            {#if trash}
+              <Button variant="secondary" disabled={working || !selected.length} onclick={() => change('restore')}>Restore</Button>
+              <Button variant="danger" disabled={working || !selected.length} onclick={event => {deleteTrigger=event.currentTarget;deletionAccount=accountKey;deletion=visibleGrains.filter(grain=>selected.includes(grain.key));confirming=true;}}>Delete permanently</Button>
+            {:else}<Button variant="secondary" disabled={working || !selected.length} onclick={() => change('trash')}>Move to Trash</Button>{/if}
+            {#if !appId && !trash}
+              <div class="restore-backup">{#key accountKey}<BackupRestore {service} {navigate} />{/key}</div>
             {/if}
+          </div>
+          {#if !appId}
+            {@const destination = trash ? '/grains' : '/trash'}
             <a class="list-link" href={destination} onclick={event => {
               if (isPlainNavigation(event)) { event.preventDefault(); navigate(destination); }
             }}>
               <ShellIcon name={trash ? 'folder' : 'trash'} toolbar />
               {trash ? 'Back to Grains' : 'Trash'}
             </a>
-          </div>
-        {/if}
+          {/if}
+        </div>
       </div>
+      {#if working}<p role="status">Updating grains…</p>{/if}
       {#if actionError}<p role="alert">{actionError}</p>{/if}
       {#if notice}<p role="status">{notice}</p>{/if}
       {#if trash}<p class="trash-help">Deleting owned grains permanently removes their data. Deleting shared grains only forgets your access.</p>{/if}
@@ -197,9 +201,17 @@
 {/if}
 <style>
   .selection-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .bulk-actions, .list-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--ss-space-2); }
-  .list-actions { margin-inline-start:auto; justify-content:flex-end; }
-  .bulk-actions { margin:var(--ss-space-3); font-size:var(--ss-text-small); }
+  .bulk-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--ss-space-2); }
+  .restore-backup { margin-inline-start: auto; }
+  .grain-tools { container-type: inline-size; margin: var(--ss-space-3); }
+  .controls-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--ss-space-3) var(--ss-space-2);
+    --ss-control-height: 2.375rem;
+    font-size: var(--ss-text-small);
+  }
   input[type=checkbox] { accent-color:var(--ss-brand); }
   .trash-help { color:var(--ss-muted); font-size:var(--ss-text-small); }
   .grain-skeleton { margin-bottom: var(--ss-space-4); }
@@ -210,7 +222,7 @@
 
   a { color: var(--ss-brand); text-underline-offset: .2em; }
   a:focus-visible { outline: 3px solid var(--ss-focus); outline-offset: 3px; }
-  .grain-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--ss-space-3); margin: var(--ss-space-3); --ss-control-height: 2.375rem; font-size: var(--ss-text-small); }
+  .grain-controls { grid-column: 1 / -1; display: flex; align-items: end; gap: var(--ss-space-3); }
   .list-link { display: inline-flex; align-items: center; gap: var(--ss-space-1); min-height: 2.125rem; padding-inline: var(--ss-space-2); text-decoration: none; white-space: nowrap; }
   .list-link:hover { background: var(--ss-brand-subtle); }
   .search { flex: 1 1 15rem; }
@@ -238,8 +250,28 @@
   .access.shared { color: var(--ss-brand); }
   .size, .last-used { text-align: right; white-space: nowrap; }
   td.size, td.last-used { color: var(--ss-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
-  @media (max-width: 700px) {
-    .search { flex-basis: 100%; }
+  @container (max-width: 42rem) {
+    .controls-layout { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; align-items: end; }
+    .grain-controls { display: contents; }
+    .search { grid-column: 1 / -1; }
+    .list-link { grid-area: 2 / 3; min-height: var(--ss-control-height); }
+    .bulk-actions { grid-row: 3; grid-column: 1 / -1; }
+    /* Keep the full count announcement for screen readers. */
+    .selection-count { word-spacing: -.25em; }
+    .selection-count span { position: absolute; clip-path: inset(50%); }
+  }
+  @container (max-width: 23rem) {
+    .controls-layout { column-gap: var(--ss-space-1); --ss-text-small: .8125rem; }
+    .controls-layout :global(select), .list-link { padding-inline: var(--ss-space-1); }
+    .bulk-actions { align-items: stretch; flex-wrap: nowrap; }
+    .selection-count { align-self: center; }
+    .restore-backup { display: flex; }
+    .bulk-actions :global(button.button) { padding-inline: var(--ss-space-1); }
+  }
+  @container (max-width: 18rem) {
+    .controls-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; }
+    .list-link :global(svg) { display: none; }
+    .list-link { white-space: normal; max-width: 4rem; line-height: 1.2; }
   }
   @container (max-width: 48rem) {
     .app-name { display: none; }
@@ -249,7 +281,8 @@
     table, thead, tbody { display: block; }
     tr { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr) auto; align-items: center; }
     thead { position: sticky; top: var(--ss-header-height); z-index: 1; }
-    th { position: static; }
+    th { position: static; align-self: stretch; display: flex; align-items: center; }
+    th.last-used { justify-content: flex-end; }
     th, td { padding-inline: .5rem; }
     th.access-cell, th.size { position: absolute; clip-path: inset(50%); }
     td { border: 0; padding-block: .125rem; min-width: 0; }
