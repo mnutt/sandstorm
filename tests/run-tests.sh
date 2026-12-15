@@ -60,4 +60,11 @@ fi
 if [[ -z "${SKIP_UNITTESTS:-}" ]]; then
   ../shell/test-packages.sh -f
 fi
-exec playwright test
+
+# Run sequentially to isolate server changes, even when the first phase fails.
+# Separate output directories keep the second run from deleting failure traces.
+status=0
+PLAYWRIGHT_JUNIT_OUTPUT_FILE=reports/server.xml \
+  playwright test --project=server --output=reports/server || status=$?
+playwright test --project=browser --no-deps || status=$?
+exit "$status"

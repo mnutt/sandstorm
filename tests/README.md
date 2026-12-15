@@ -41,9 +41,10 @@ The mail and networking tests use the ports configured in `run-local.sh`.
 
 - Use `SHOW_BROWSER=true` to see Chrome or `PLAYWRIGHT_WORKERS=1` to run serially.
 - From this directory, run `RUN_XFAIL=false npx playwright test --list` to check discovery.
-- Failure screenshots and traces are under `reports/artifacts`. Open a trace
-  with `npx playwright show-trace path/to/trace.zip`. JUnit results go to
-  `reports/results.xml`.
+- Full runs write CLI and server results to `reports/server.xml` and failure
+  artifacts to `reports/server/`. Browser tests run even if that phase fails.
+  Browser and targeted runs use `reports/results.xml` and `reports/artifacts/`.
+  Open a trace with `npx playwright show-trace path/to/trace.zip`.
 - Import `test` and `expect` from `../fixtures`. Each independent case gets a
   fresh context. Use `app.page` for the shell and `app.locator(selector)` for
   the current frame. Use `await app.grainFrame()` to enter the active grain
