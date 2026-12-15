@@ -44,6 +44,7 @@ async function common({ app, refStr, firstWaitDuration, shouldRepeat }) {
   await expect(app.locator("#grainTitle")).toContainText("Untitled Sandstorm Test App instance", {
     useInnerText: true,
   });
+  await expect(app.locator("iframe.grain-frame")).toBeAttached({ timeout: short_wait });
   // Start opening this now, so we don't have to wait for it later when we
   // want to use it:
   const log = await app.openDebugLog();

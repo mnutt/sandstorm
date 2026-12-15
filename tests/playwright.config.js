@@ -4,8 +4,11 @@ const { defineConfig } = require("@playwright/test");
 
 // Regression methods change global settings and temporarily replace server methods.
 // Keep them separate from UI flows and from each other.
-const serverFiles =
-  /\/tests\/(account|account-suspension|admin|basic|notifications|organization|payments|scheduled-jobs|transfers)\.js$/;
+const serverFiles = [
+  // runDueJobsAt processes jobs across all grains, including AppHooks fixtures.
+  "**/apps/schedule.js",
+  /\/tests\/(account|account-suspension|admin|basic|notifications|organization|payments|scheduled-jobs|transfers)\.js$/,
+];
 const includeCli = !process.env.SKIP_UNITTESTS || !!process.env.TESTCASE;
 
 module.exports = defineConfig({

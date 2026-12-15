@@ -91,7 +91,7 @@ class Sandstorm {
     await this.goto("/demo");
     await this.logoutAndWait();
     await this.locator(".demo-startup-modal .start").click({ timeout: medium_wait });
-    await this.page.waitForFunction(() => Meteor.userId());
+    await this.page.waitForFunction(() => Meteor.userId() && !Meteor.loggingIn());
     await this.apps();
   }
 
