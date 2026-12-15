@@ -150,6 +150,12 @@ jobs:
         uses: browser-actions/setup-chrome@v1
         with:
           chrome-version: 158.0.8127.107
+      - name: cache test packages
+        uses: actions/cache@v4
+        with:
+          path: tests/assets/downloads
+          key: test-spks-${{ hashFiles('tests/apps/*.js', 'tests/tests/*.js') }}
+          restore-keys: test-spks-
       - name: test
         env:
           PLAYWRIGHT_CHROME_BINARY: ${{ steps.setup-chrome.outputs.chrome-path }}

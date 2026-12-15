@@ -49,7 +49,6 @@ test("Test open direct share link", async ({ app }) => {
           { allAccess: null },
           { user: { accountId: data, title: "user2 title" } },
           function (error, result) {
-            Meteor.logout();
             done({ error: error, result: result });
           },
         );
@@ -57,6 +56,7 @@ test("Test open direct share link", async ({ app }) => {
     [devAccountId2],
   );
   expect(!share.error).toEqual(true);
+  await app.logoutAndWait();
   // First, try visiting the link while already logged in.
   await app.loginDevAccount(devName2);
   await app.goto("/shared/" + share.result.token);

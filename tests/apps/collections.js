@@ -31,6 +31,7 @@ async function setGrainTitle(app, collectionTitle) {
   await expect(app.locator("form.description-row>input[type=text]")).toBeVisible({ timeout: short_wait });
   await app.locator("form.description-row>input[type=text]").pressSequentially("This is " + collectionTitle);
   await app.locator("form.description-row>button.primary-button").click();
+  await expect(app.locator(".description-row p")).toContainText("This is " + collectionTitle);
   app.shell();
 }
 function powerboxCardSelector(grainId) {
@@ -92,6 +93,11 @@ test("Test Collections", async ({ app }) => {
   await app.locator(".popup.request .selected-card>form input[value='0']").click();
   await app.locator(".popup.request .selected-card>form button.connect-button").click();
   await app.grainFrame();
+  // Wait for B to be listed before adding C so the two insertions cannot race.
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(2).grain td>button")).toContainText(
+    "Collection B",
+    { useInnerText: true },
+  );
   await expect(app.locator("table.grain-list-table>tbody>tr.add-grain>td>button")).toBeVisible({
     timeout: short_wait,
   });
@@ -109,6 +115,10 @@ test("Test Collections", async ({ app }) => {
   await expect(app.locator("table.grain-list-table>tbody tr:nth-child(3).grain")).toBeVisible({
     timeout: short_wait,
   });
+  await expect(app.locator("table.grain-list-table>tbody tr:nth-child(3).grain td>button")).toContainText(
+    "Collection C",
+    { useInnerText: true },
+  );
   await app.locator("table.grain-list-table>tbody tr:nth-child(3).grain .td-app-icon.click-to-go").click();
   app.shell();
   await app.grainFrame(grainIdC);

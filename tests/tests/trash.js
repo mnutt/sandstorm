@@ -163,7 +163,6 @@ test("Test topbar trash button", async ({ app }) => {
           { allAccess: null },
           { user: { accountId: devAccountId2, title: "title 1" } },
           function (error, result) {
-            Meteor.logout();
             done({ error: error, result: result });
           },
         );
@@ -171,6 +170,7 @@ test("Test topbar trash button", async ({ app }) => {
     [grainId, devAccountId2],
   );
   expect(!firstShare.error).toEqual(true);
+  await app.logoutAndWait();
   await app.loginDevAccount(devName2);
   await app.goto("/shared/" + firstShare.result.token);
   await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });
@@ -198,7 +198,6 @@ test("Test topbar trash button", async ({ app }) => {
           { allAccess: null },
           { user: { accountId: devAccountId2, title: "title 2" } },
           function (error, result) {
-            Meteor.logout();
             done({ error: error, result: result });
           },
         );
@@ -206,6 +205,7 @@ test("Test topbar trash button", async ({ app }) => {
     [grainId, devAccountId2],
   );
   expect(!secondShare.error).toEqual(true);
+  await app.logoutAndWait();
   await app.loginDevAccount(devName2);
   await app.goto("/shared/" + secondShare.result.token);
   await expect(app.locator(".grain-frame")).toBeVisible({ timeout: medium_wait });

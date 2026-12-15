@@ -50,13 +50,13 @@ test("Test powerbox request contact", async ({ app }) => {
           { allAccess: null },
           { webkey: { forSharing: true } },
           function (error, result) {
-            Meteor.logout();
             done({ error: error, result: result });
           },
         );
       }),
   );
   expect(!result.error).toEqual(true);
+  await app.logoutAndWait();
   await app.loginDevAccount(bobName);
   await app.goto("/shared/" + result.result.token);
   await expect(app.locator("button.reveal-identity-button")).toBeVisible({ timeout: short_wait });

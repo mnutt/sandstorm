@@ -85,6 +85,7 @@ cd "$THIS_DIR"
 
 "$NPM" install
 
+export SANDSTORM_TEST_SPK_CACHE="${SANDSTORM_TEST_SPK_CACHE-$THIS_DIR/assets/downloads}"
 export SANDSTORM_DIR=$THIS_DIR/tmp-sandstorm
 export OVERRIDE_SANDSTORM_DEFAULT_DIR=$SANDSTORM_DIR
 # Each port is owned by one service or test file, even with multiple browser workers.

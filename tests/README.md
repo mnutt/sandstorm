@@ -10,6 +10,16 @@ To reuse an existing build with a fresh database, run
 `tests/run-local.sh sandstorm-0-fast.tar.xz test-app.spk`. This also requires
 the fixture built by `make tests/assets/meteor-testapp.spk`.
 
+The disposable runner caches downloaded test apps in `tests/assets/downloads`.
+GitHub Actions restores this directory across runs. Each file is checked against
+its expected Sandstorm package ID before use. Set `SANDSTORM_TEST_SPK_CACHE=`
+to an empty value to exercise remote installs for all downloaded apps.
+Hacker CMS always uses the remote install path.
+
+Workers share the first upload of each cached package and the Meteor test app
+within a Playwright run. Each account still confirms its own installation.
+Running either Meteor app test on its own exercises the upload.
+
 ## Selecting tests
 
 ```sh
