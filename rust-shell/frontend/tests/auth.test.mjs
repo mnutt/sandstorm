@@ -1961,6 +1961,10 @@ async function runWorkflow(name) {
     assert.equal(await page.getByRole('heading', { name: 'Wrong origin' }).count(), 0);
     await app.evaluate(() => parent.postMessage({ setTitle: 'App page title', setPath: '/document?x=1#section' }, '*'));
     await page.getByRole('heading', { name: 'App page title' }).waitFor();
+    await expect(page).toHaveURL(proxy.origin + '/grain/alice-grain/document?x=1#section');
+    // Clearing an app title restores the owner's title in the Rust toolbar.
+    await app.evaluate(() => parent.postMessage({setTitle:''}, '*'));
+    await expect(page.locator('.title-text h2:visible')).toHaveText('Alice grain');
     await app.evaluate(() => parent.postMessage({ getGrainTitle: {}, rpcId: 'title' }, '*'));
     await expect.poll(() => app.evaluate(() => window.reply?.grainTitle)).toBe('Alice grain');
     await app.evaluate(() => parent.postMessage({ getGrainTitle: {}, subscribe: true, rpcId:'subscribed-title' }, '*'));
@@ -2047,9 +2051,15 @@ async function runWorkflow(name) {
     progress('Sharing grants and access');
     // Native sharing stays in the trusted shell, including app-supplied paths.
     const pageCount = context.pages().length;
+    const sharingDialog = page.getByRole('dialog', {name:'Sharing',exact:true});
+    for (const [message, tab] of [['startSharing', 'Create link'], ['showConnectionGraph', 'Who has access']]) {
+      await app.evaluate(key => parent.postMessage({[key]:{}}, '*'), message);
+      await expect(sharingDialog.getByRole('tab', {name:tab,exact:true})).toHaveAttribute('aria-selected','true');
+      await sharingDialog.getByRole('button', {name:'Done',exact:true}).click();
+      await expect(sharingDialog).toHaveCount(0);
+    }
     await app.evaluate(() => { window.sharingMessages = []; addEventListener('message', event => window.sharingMessages.push(event.data));
       parent.postMessage({startSharing:{pathname:'/folder',hash:'#document'}}, '*'); });
-    const sharingDialog = page.getByRole('dialog', {name:'Sharing',exact:true});
     await expect(sharingDialog.getByLabel('Permissions', {exact:true}).locator('option[value="2"]')).toHaveCount(0);
     await sharingDialog.getByLabel('Link label', {exact:true}).fill('Denied test link');
     await sharingDialog.getByRole('button', {name:'Create link',exact:true}).click();
