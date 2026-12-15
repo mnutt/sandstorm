@@ -201,6 +201,13 @@ function(sandstorm_add_packaging_targets)
     COMMENT "Updating the local Sandstorm installation"
     VERBATIM)
 
+  add_custom_target(release-gate-update-signature
+    COMMAND "${PROJECT_SOURCE_DIR}/tests/release-gates/update-signature.sh" "${_bundle_dir}"
+    DEPENDS bundle
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    USES_TERMINAL
+    VERBATIM)
+
   add_custom_target(release-gate-upgrade-308
     COMMAND "${CMAKE_COMMAND}" -E env
       "SANDSTORM_UPGRADE_GATE_BUNDLE=${_fast_package}"
