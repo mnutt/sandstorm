@@ -402,6 +402,29 @@ test('profile notices preserve the displayed values and distinguish own saves fr
 });
 
 
+test('resuming only advances a pending connection retry once', t => {
+  browserGlobals(t);
+  const original = globalThis.WebSocket;
+  const sockets = [];
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    close() {}
+  };
+  t.after(() => { globalThis.WebSocket = original; });
+  const connection = new ShellConnection({reset() {}, status() {}});
+  connection.start();
+  connection.retryPending();
+  assert.equal(sockets.length, 1);
+  sockets[0].onerror();
+  connection.retryPending();
+  connection.retryPending();
+  assert.equal(sockets.length, 2);
+  sockets[1].onclose();
+  connection.stop();
+  connection.retryPending();
+  assert.equal(sockets.length, 2);
+});
+
 test('operation deadlines preserve the connection and release late results', async () => {
   let timeouts = 0, late = 0;
   const connection = new ShellConnection({reset:()=>{throw new Error('Unexpected reset');}});

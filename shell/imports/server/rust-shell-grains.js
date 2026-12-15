@@ -5,19 +5,23 @@ import { computeTitleFromTokenOwnerUser } from "/imports/shared/grain-title";
 
 // Match the account's displayed title, including owner renames and personal overrides.
 export async function rustGrainTitles(db, accountId, grainId) {
-  const grain = await db.collections.grains.findOneAsync({ _id: grainId, userId: accountId }, { fields: { title: 1, packageId: 1, appId: 1 } });
+  const grain = await db.collections.grains.findOneAsync({ _id: grainId },
+    { fields: { userId: 1, title: 1, packageId: 1, appId: 1 } });
   const staticPrefix = "/image-assets";
-  if (grain) {
-    const pkg = grain.packageId && await db.collections.packages.findOneAsync(grain.packageId);
+  const fields = { appId: 1, "manifest.metadata.icons": 1 };
+  const pkg = (grain?.appId && await db.collections.devPackages.findOneAsync({ appId: grain.appId }, { fields })) ||
+      (grain?.packageId && await db.collections.packages.findOneAsync(grain.packageId, { fields }));
+  const pinIconSrc = pkg?.manifest?.metadata?.icons?.appGrid ? iconSrcForPackage(pkg, "appGrid", staticPrefix) : "";
+  if (grain?.userId === accountId) {
     return { backupWarning: grainBackupWarning(grain.appId), owned: true, title: grain.title, ownerTitle: grain.title,
-      iconSrc: pkg ? iconSrcForPackage(pkg, "grain", staticPrefix) : "" };
+      pinIconSrc, iconSrc: pkg ? iconSrcForPackage(pkg, "grain", staticPrefix) : "" };
   }
   const token = await db.collections.apiTokens.findOneAsync({ grainId,
     objectId: { $exists: false }, "owner.user.accountId": accountId },
     { sort: { created: 1, _id: 1 }, fields: { "owner.user": 1 } });
   const fullTitle = token ? computeTitleFromTokenOwnerUser(token.owner.user) : { title: "shared grain" };
   const metadata = token?.owner.user.denormalizedGrainMetadata;
-  return { owned: false, title: fullTitle.title, ownerTitle: fullTitle.renamedFrom ?? fullTitle.title,
+  return { owned: false, pinIconSrc, title: fullTitle.title, ownerTitle: fullTitle.renamedFrom ?? fullTitle.title,
     iconSrc: metadata ? iconSrcForDenormalizedGrainMetadata(metadata, "grain", staticPrefix) : "" };
 }
 

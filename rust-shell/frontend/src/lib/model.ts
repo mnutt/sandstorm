@@ -52,6 +52,7 @@ export interface ActiveGrain {
   title: string;
   ownerTitle: string;
   iconSrc: string;
+  pinIconSrc?: string;
   mainHref: string;
 }
 export type ConnectionStatus = 'waiting' | 'connecting' | 'ready' | 'reconnecting' | 'stopped' | 'signed-out';

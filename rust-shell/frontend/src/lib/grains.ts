@@ -108,6 +108,7 @@ export class GrainService {
         owned: result.view.owned,
         backupWarning: result.view.backupWarning,
         iconSrc: result.view.iconSrc || known?.iconSrc || '',
+        pinIconSrc: result.view.pinIconSrc,
         grainId, path:pending.path, origin: result.view.origin, url: this.active?.url ?? url.href,
         title: result.view.title || known?.title || 'Grain',
         ownerTitle: result.view.ownerTitle || known?.ownerTitle || '',

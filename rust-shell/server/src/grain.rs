@@ -26,6 +26,8 @@ pub struct View {
     pub owner_title: String,
     #[serde(default, rename = "iconSrc")]
     pub icon_src: String,
+    #[serde(default, rename = "pinIconSrc")]
+    pub pin_icon_src: String,
     #[serde(default, rename = "mainHref")]
     pub main_href: String,
 }

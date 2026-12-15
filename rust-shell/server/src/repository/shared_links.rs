@@ -978,9 +978,10 @@ impl Repository {
             self.main_url.scheme(),
             self.wildcard.replace('*', &format!("ui-{}", &host[..32]))
         );
-        let icon_src = self
-            .grain_session_icon(tx, &link.app_id, &link.package_id)
+        let package = self
+            .grain_session_package(tx, &link.app_id, &link.package_id)
             .await?;
+        let icon_src = self.package_icon(package.as_ref(), false);
         let expires = visitor.map_or(now + super::grain_sessions::LEASE_MS, |(account, _)| {
             account.expires.min(now + super::grain_sessions::LEASE_MS)
         });
@@ -1044,6 +1045,7 @@ impl Repository {
             title: title.clone(),
             owner_title: title,
             icon_src,
+            pin_icon_src: String::new(),
             owned: false,
             backup_warning: String::new(),
         }))

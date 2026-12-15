@@ -81,7 +81,40 @@ async fn owned_grain_list_payload_is_independent_of_package_description() {
         assert_eq!(millis(profile.get("nreturned")), Some(100));
         (rows, millis(profile.get("responseLength")).unwrap())
     };
+    let session_icons = async || {
+        let mut tx = repo.db.client().start_session().await.unwrap();
+        let pkg = repo
+            .grain_session_package(&mut tx, "app", "p")
+            .await
+            .unwrap();
+        (
+            repo.package_icon(pkg.as_ref(), false),
+            repo.pin_icon(pkg.as_ref()),
+        )
+    };
     let (before, small) = read_page().await;
+    assert_eq!(
+        session_icons().await,
+        (
+            "/image-assets/grain-icon".into(),
+            "/image-assets/grid-icon".into()
+        )
+    );
+    packages
+        .update_one(
+            doc! {"_id":"p"},
+            doc! {"$set":{"manifest.metadata.icons.appGrid.assetId2xDpi":"grid-2x"}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(session_icons().await.1, "/image-assets/grid-2x");
+    packages
+        .update_one(
+            doc! {"_id":"p"},
+            doc! {"$unset":{"manifest.metadata.icons.appGrid.assetId2xDpi":1}},
+        )
+        .await
+        .unwrap();
     assert!(before
         .iter()
         .all(|r| r.icon_src == "/image-assets/grain-icon"));
@@ -131,12 +164,7 @@ async fn owned_grain_list_payload_is_independent_of_package_description() {
         .unwrap();
     let displayed = async || {
         let rows = repo.grains("owner", 0, None).await.unwrap().0;
-        let grain = doc! {"_id":"g000","appId":"app","userId":"owner","packageId":"p"};
-        let mut session = repo.db.client().start_session().await.unwrap();
-        let (_, _, icon) = repo
-            .account_grain_display(&mut session, "owner", &grain)
-            .await
-            .unwrap();
+        let (icon, _) = session_icons().await;
         assert!(rows.iter().all(|r| r.icon_src == icon));
         icon
     };

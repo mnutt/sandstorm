@@ -1,5 +1,9 @@
 <script lang="ts">
   import { presentation } from './lib/shell-configuration';
+  import Modal from './components/ui/Modal.svelte';
+  import Button from './components/ui/Button.svelte';
+  import { installedWindow } from './lib/pwa';
+  import { showInstallDialog } from './lib/install-dialog';
   import Avatar from './components/ui/Avatar.svelte';
   import { Popover } from 'bits-ui';
   import { onFrameFocus } from './components/ui/frame-focus';
@@ -13,6 +17,15 @@
     signOut: () => void;
   } = $props();
   let open = $state(false);
+  let installHelp = $state(false);
+  async function install() {
+    open = false;
+    try {
+      installHelp = !(await showInstallDialog());
+    } catch {
+      installHelp = true;
+    }
+  }
   let navigating = false;
   const checking = $derived(!model.account && model.status !== 'ready' && model.status !== 'signed-out');
   const label = $derived(checking ? 'Connecting…' : model.account || (model.fixture ? 'Fixture mode' : 'Account'));
@@ -44,6 +57,11 @@
               <ShellIcon name="shield" toolbar />Administration
             </a>
           {/if}
+          {#if 'serviceWorker' in navigator && !installedWindow()}
+            <button type="button" onclick={install}>
+              <ShellIcon name="download" toolbar />Install Sandstorm
+            </button>
+          {/if}
           {#if $presentation.status === 'ready' && !$presentation.whitelabelHideSendFeedback}
             <a href="https://github.com/sandstorm-io/sandstorm/issues" target="_blank" rel="noreferrer">
               <ShellIcon name="external" toolbar />Send feedback
@@ -64,6 +82,11 @@
     </Popover.Content>
   </Popover.Portal>
 </Popover.Root>
+
+<Modal bind:open={installHelp} title="Install Sandstorm"
+  description="In your browser’s menu, choose Install app or Add to Home Screen. On iPhone or iPad, open the Share menu first.">
+  <Button onclick={() => installHelp = false}>Close</Button>
+</Modal>
 
 <style>
   .trigger {

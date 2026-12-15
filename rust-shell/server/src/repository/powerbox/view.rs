@@ -113,7 +113,7 @@ impl Repository {
                 let title = if grain.get_str("userId").ok() == Some(&account.account_id) {
                     super::super::presentation::clipped(&string(&grain,"title"), 256, "Untitled grain")
                 } else {
-                    self.account_grain_display(tx, &account.account_id, &grain).await?.0
+                    self.recipient_grain_display(tx, &account.account_id, &grain).await?.0
                 };
                 if title != offered.title {
                     return Err(Error::Invalid("The grain’s title has changed. Choose the grain again."));

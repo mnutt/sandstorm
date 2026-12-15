@@ -113,7 +113,7 @@
   // Guests can use the grain sidebar to return to shared tabs.
   const landingPage = $derived((route.page === 'grains' && !sharedTabs.length) ||
     (route.page === 'notifications' && location.pathname === '/'));
-  const loginPage = $derived(route.page === 'login' || (landingPage && model.status === 'signed-out'));
+  const loginPage = $derived(route.page === 'login' || ((landingPage || route.page === 'grain') && model.status === 'signed-out'));
   const hideNavigation = $derived(loginPage || (landingPage && connecting && !model.account));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
   const pageTitle = $derived(loginPage ? 'Sign in' : model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
@@ -151,7 +151,8 @@
   }
 </script>
 
-<svelte:window onpopstate={() => navigation.navigate(location.pathname + location.search + location.hash, true)} />
+<svelte:document onvisibilitychange={() => { if (!document.hidden) service.connection.retryPending(); }} />
+<svelte:window ononline={() => service.connection.retryPending()} onpopstate={() => navigation.navigate(location.pathname + location.search + location.hash, true)} />
 <svelte:head>
   {#if route.page !== 'grainlog' || model.status !== 'ready'}<title>{windowTitle}</title>{/if}
   <meta name="description" content="Experimental Sandstorm shell running on Rust and Svelte." />
@@ -294,7 +295,7 @@
   {:else if route.page === 'oauth-complete'}
     <OAuthComplete />
   {:else if loginPage}
-    <SignIn />
+    <SignIn grain={route.page === 'grain'} />
   {:else if route.page === 'admin'}
     {@const section = route.section}
     {#key model.accountKey}
@@ -335,9 +336,7 @@
   {:else if route.page === 'grain'}
     <Panel aria-label="Grain route">
       <h2>Grain</h2>
-      {#if model.status === 'signed-out'}
-        <p><a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a> to open this grain.</p>
-      {:else if model.status === 'waiting'}
+      {#if model.status === 'waiting'}
         <LoadingStatus label="Waiting for Sandstorm…" detail="Your login will be checked when the server returns." />
       {:else if !model.rpcReady || model.openingGrain}<LoadingStatus label="Opening grain…" detail="Starting the app and establishing its session." />
       {:else}<Button onclick={() => navigation.reopen()}>Reopen grain</Button>{/if}

@@ -112,7 +112,7 @@ export const rustShellBridge = createRustShellBridge({
       const ownerTitle = text(titles.ownerTitle, 256);
       const origin = new URL(process.env.ROOT_URL).protocol + "//" + globalDb.makeWildcardHost("ui-" + session.hostId);
       return { handle: { sessionId: session._id, accountId, grainId, attached },
-        view: { grainId, origin, title, ownerTitle, owned: titles.owned, backupWarning: titles.backupWarning || "", iconSrc: titles.iconSrc, mainHref: new URL("/grain/" + encodeURIComponent(grainId), process.env.ROOT_URL).href, url: origin + "/_sandstorm-init?sessionid=" + session._id + "&path=%2F" } };
+        view: { grainId, origin, title, ownerTitle, owned: titles.owned, backupWarning: titles.backupWarning || "", iconSrc: titles.iconSrc, pinIconSrc: titles.pinIconSrc, mainHref: new URL("/grain/" + encodeURIComponent(grainId), process.env.ROOT_URL).href, url: origin + "/_sandstorm-init?sessionid=" + session._id + "&path=%2F" } };
     },
     waitForResponse: (handle, signal) => waitForGrainResponse(globalDb, handle, signal),
     keep: handle => handle.attached

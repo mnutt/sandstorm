@@ -9,6 +9,10 @@
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
   import LoadingStatus from './components/ui/LoadingStatus.svelte';
+  import { rememberRoute } from './lib/router';
+  import { installedWindow } from './lib/pwa';
+
+  let { grain = false }: { grain?: boolean } = $props();
   let options = $state<LoginOptions>();
   let pending = $state(false);
   let error = $state('');
@@ -19,6 +23,8 @@
   let password = $state('');
   const lifetime = new AbortController();
   function consumeEmailLink() {
+    // Grain queries and fragments belong to the embedded app.
+    if (grain) return;
     const link = new URLSearchParams(location.hash.slice(1));
     if (!link.has('email') || !link.has('code')) return;
     history.replaceState(history.state, '', location.pathname + location.search);
@@ -34,19 +40,23 @@
     return () => { lifetime.abort(); password = ''; code = ''; };
   });
   function standaloneAttempt() {
+    if (grain) return null;
     const id = new URLSearchParams(location.search).get('standalone');
     return id && /^[0-9a-f]{64}$/.test(id) ? id : null;
   }
   function loginDestination() {
     const query = new URLSearchParams(location.search);
-    if (query.get('setup') === '1') return {query:'?setup=1', path:'/setup'};
+    if (!grain && query.get('setup') === '1') return {query:'?setup=1', path:'/setup'};
     const attempt = standaloneAttempt();
     if (attempt) {
       return {query:'?standalone='+attempt, path:'/_sandstorm/standalone/authorize?id='+attempt};
     }
     return {query:'', path:'/grains'};
   }
-  function finishLogin() { location.assign(loginDestination().path); }
+  function finishLogin() {
+    if (grain) location.reload();
+    else location.assign(loginDestination().path);
+  }
   async function oauth(provider:SignInProviderName) {
     if (pending) return;
     pending = true;
@@ -95,6 +105,7 @@
   <div inert={pending} class:pending>
   <img class="login-logo" src={$presentation.logoUrl || sandstormLogo} alt={$presentation.logoUrl ? $presentation.serverTitle || 'Server logo' : ''} />
   <h2 id="sign-in-title">Sign in to {$presentation.serverTitle || 'Sandstorm'}</h2>
+  {#if grain}<p>Sign in to open this grain.</p>{/if}
   {#if !options && !error}<LoadingStatus label="Loading sign-in methods…" />{/if}
   <div class="methods">
   {#each signInProviders as provider}
@@ -108,6 +119,7 @@
     <form onsubmit={event => {event.preventDefault(); void signIn(sent ? 'email' : 'sendEmail',sent ? {email,code} : {email});}}>
       <h3>Email</h3>
       <label for="sign-in-email">Email address</label><TextInput id="sign-in-email" type="email" bind:value={email} required disabled={pending || sent} autocomplete="email" />
+      {#if sent && installedWindow()}<p>Copy the code from your email and enter it here. The email link may open in a different browser.</p>{/if}
       {#if sent}<label for="sign-in-code">One-time code</label><TextInput id="sign-in-code" bind:value={code} required autocomplete="one-time-code" disabled={pending} />{/if}
       <div class="email-actions"><Button type="submit" disabled={pending}>{sent ? 'Sign in' : 'Send sign-in code'}</Button>{#if sent}<Button variant="secondary" disabled={pending} onclick={() => {sent=false;code='';}}>Change email</Button>{/if}</div>
     </form>
@@ -121,7 +133,7 @@
     </form>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
-  {#if options?.hasMainShell}<p><a href={'/auth/start'+loginDestination().query}>Use main shell sign-in</a> to reuse an existing session.</p>{/if}
+  {#if options?.hasMainShell}<p><a onclick={grain ? rememberRoute : undefined} href={'/auth/start'+loginDestination().query}>Use main shell sign-in</a> to reuse an existing session.</p>{/if}
   </div>
   <nav aria-label="Sign-in help">
     {#if $presentation.status==='ready' && !$presentation.whitelabelHideTroubleshooting}<a href="https://docs.sandstorm.org/en/latest/administering/faq/" target="_blank" rel="noreferrer">Troubleshooting</a>{/if}

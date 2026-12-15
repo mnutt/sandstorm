@@ -149,6 +149,7 @@ impl api::view_reference::Server for ViewReference {
         out.set_title(&view.title);
         out.set_owner_title(&view.owner_title);
         out.set_icon_src(&view.icon_src);
+        out.set_pin_icon_src(&view.pin_icon_src);
         out.set_main_href(&view.main_href);
         out.set_owned(view.owned);
         out.set_backup_warning(&view.backup_warning);

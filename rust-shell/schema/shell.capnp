@@ -89,6 +89,7 @@ struct GrainView {
   iconSrc @6 :Text;
   owned @7 :Bool; # Advisory UI hint; management operations recheck ownership.
   backupWarning @8 :Text;
+  pinIconSrc @9 :Text; # App-grid artwork for Home Screen shortcuts. Falls back to iconSrc.
 }
 struct ViewOffer {
   union {

@@ -351,9 +351,22 @@ impl Repository {
         if owned {
             self.check_grain_quota(tx, account, true).await?;
         }
-        let (title, owner_title, icon_src) = self
-            .account_grain_display(tx, &account.account_id, &grain)
+        let (title, owner_title, recipient_icon) = if owned {
+            let title = clipped(&string(&grain, "title"), 256, "Untitled grain");
+            (title.clone(), title, String::new())
+        } else {
+            self.recipient_grain_display(tx, &account.account_id, &grain)
+                .await?
+        };
+        let package = self
+            .grain_session_package(tx, &string(&grain, "appId"), &string(&grain, "packageId"))
             .await?;
+        let icon_src = if owned {
+            self.package_icon(package.as_ref(), false)
+        } else {
+            recipient_icon
+        };
+        let pin_icon_src = self.pin_icon(package.as_ref());
         let identity = self
             .grain_identity(
                 tx,
@@ -422,35 +435,28 @@ impl Repository {
             title,
             backup_warning: backup_warning.into(),
             icon_src,
+            pin_icon_src,
         })
     }
 
-    pub(super) async fn account_grain_display(
+    pub(super) async fn recipient_grain_display(
         &self,
         tx: &mut mongodb::ClientSession,
         account: &str,
         grain: &Document,
     ) -> Result<(String, String, String), Error> {
         let grain_id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
-        Ok(if grain.get_str("userId").ok() == Some(account) {
-            let icon = self
-                .grain_session_icon(tx, &string(grain, "appId"), &string(grain, "packageId"))
-                .await?;
-            let title = clipped(&string(grain, "title"), 256, "Untitled grain");
-            (title.clone(), title, icon)
-        } else {
-            let saved = self.recipient_grain_entry(tx, grain_id, account).await?;
-            self.require_account_grain_access(tx, grain_id, account)
-                .await?;
-            let title = clipped(&shared_title(&saved), 256, "shared grain");
-            let upstream = clipped(&string(&saved, "upstreamTitle"), 256, &title);
-            let icon = saved
-                .get_document("denormalizedGrainMetadata")
-                .ok()
-                .map(|m| self.icon(&string(m, "appId"), m.get_document("icon").ok(), false))
-                .unwrap_or_default();
-            (title, upstream, icon)
-        })
+        let saved = self.recipient_grain_entry(tx, grain_id, account).await?;
+        self.require_account_grain_access(tx, grain_id, account)
+            .await?;
+        let title = clipped(&shared_title(&saved), 256, "shared grain");
+        let upstream = clipped(&string(&saved, "upstreamTitle"), 256, &title);
+        let icon = saved
+            .get_document("denormalizedGrainMetadata")
+            .ok()
+            .map(|m| self.icon(&string(m, "appId"), m.get_document("icon").ok(), false))
+            .unwrap_or_default();
+        Ok((title, upstream, icon))
     }
 
     pub(super) async fn recipient_grain_entry(

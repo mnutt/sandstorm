@@ -140,12 +140,12 @@ impl Repository {
             if grid { 128 } else { 24 },
         ))
     }
-    pub(super) async fn grain_session_icon(
+    pub(super) async fn grain_session_package(
         &self,
         tx: &mut mongodb::ClientSession,
         app_id: &str,
         package_id: &str,
-    ) -> Result<String, Error> {
+    ) -> Result<Option<Document>, Error> {
         for (collection, filter) in [
             ("devpackages", doc! {"appId":app_id}),
             ("packages", doc! {"_id":package_id}),
@@ -160,10 +160,20 @@ impl Repository {
                 .await
                 .map_err(storage_error("grain_sessions.icon"))?
             {
-                return Ok(self.package_icon(Some(&package), false));
+                return Ok(Some(package));
             }
         }
-        Ok(String::new())
+        Ok(None)
+    }
+    pub(super) fn pin_icon(&self, package: Option<&Document>) -> String {
+        // Installed packages retain appGrid and grain artwork. If there is
+        // only a grain icon, let the client reuse it instead of a generic icon.
+        match package {
+            Some(pkg) if at(pkg, "manifest.metadata.icons.appGrid").is_some() => {
+                self.package_icon(package, true)
+            }
+            _ => String::new(),
+        }
     }
     pub(super) fn package_icon(&self, package: Option<&Document>, grid: bool) -> String {
         let Some(package) = package else {

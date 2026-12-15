@@ -1,3 +1,4 @@
+import { installedWindow } from './pwa';
 import {adminPages, isAdminSection, type AdminSection} from './admin-pages';
 export type Route = {page:'admin'; section?:AdminSection} | { page: 'users'; id?: string } | { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grainlog'; grainId: string } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
 export function appPath(value: string): string | null {
@@ -45,7 +46,8 @@ export function readRoute(url = new URL(location.href)): Route {
   return { page: 'missing' };
 }
 export function grainLogRoute(id: string) { return '/grainlog/' + encodeURIComponent(id); }
-export function grainRoute(id: string, path = '/') { return '/grain/' + encodeURIComponent(id) + (path === '/' ? '' : path); }
+// Keep installed grain roots inside the manifest scope /grain/<id>/.
+export function grainRoute(id: string, path = '/') { return '/grain/' + encodeURIComponent(id) + (path === '/' && !installedWindow() ? '' : path); }
 export function sharedRoute(webkey:string,path='/') { return '/shared/' + encodeURIComponent(webkey) + (path === '/' ? '' : path); }
 export function appRoute(id: string) { return '/apps/' + encodeURIComponent(id); }
 export function installRoute(id: string, url = '') { return '/install/' + encodeURIComponent(id) + (url ? '?url=' + encodeURIComponent(url) : ''); }

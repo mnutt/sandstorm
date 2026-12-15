@@ -54,8 +54,10 @@ export default defineConfig(({ mode }) => ({
     emptyOutDir: mode !== 'standalone',
     copyPublicDir: mode !== 'standalone',
     rollupOptions: {
-      input: mode === 'standalone' ? 'standalone.html' : { shell: 'index.html', setup: 'setup.html' },
+      input: mode === 'standalone' ? 'standalone.html' : { shell: 'index.html', setup: 'setup.html', grainInstall: 'src/grain-install.js' },
       output: {
+        // The worker serves its own HTML and needs a stable module URL in dev and production.
+        entryFileNames: chunk => chunk.name === 'grainInstall' ? 'src/grain-install.js' : assetsDir + '/[name]-[hash].js',
         // Rollup names the shared Svelte runtime after the shared stylesheet.
         chunkFileNames: chunk => `${assetsDir}/${chunk.name === 'styles' ? 'runtime' : '[name]'}-[hash].js`,
       },

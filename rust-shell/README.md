@@ -905,6 +905,30 @@ Browser coverage includes page and app-path reload, fresh session IDs, history
 navigation, direct links beyond the menu, denied grain access, login return paths,
 and navigation away during an in-flight grain opening.
 
+### Home Screen installation
+
+Choose **Install Sandstorm** from the account menu, or open a grain and choose
+**Pin to home screen** to create a shortcut using the grain title. Both actions
+load the locally bundled `@khmyznikov/pwa-install` component on demand. It uses the browser's
+install prompt where available and shows instructions on Apple devices.
+The grain installation tab displays inline instructions and offers an Install
+button when a native prompt is available. It declares the grain's icon, name
+and launch URL on first load. Shortcuts use the package's `appGrid` artwork
+(preferring the 2× PNG when provided), falling back to the toolbar icon and
+then the Sandstorm logo. The service worker keeps the manifest in memory
+for up to five minutes. If the worker restarts or the
+link expires, opening the link takes you to the grain. Shared-link views do
+not offer pinning.
+
+Installed grains launch at `/grain/<id>/` using the normal shell session cookie.
+If the browser did not copy a valid session, the grain page offers sign-in.
+For email sign-in, enter the code in the installed app. The email link may
+open a separate browser session.
+
+The worker does not cache shell or grain content. On network failure, shell
+navigations show a retry page that reloads the original URL when connectivity
+returns. An open shell also checks for pending connection retries on resume.
+
 ### Native Powerbox chooser
 
 An embedded app's `powerboxRequest` opens a native Bits UI dialog after exact

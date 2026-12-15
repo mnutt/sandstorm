@@ -263,7 +263,7 @@ async function runWorkflow(name) {
         if (![`${id}-grain`, `${id}-hidden`, `${id}-created`, `${id}-extra`].includes(grainId)) throw Object.assign(new Error('Denied'), { status: 403 });
         if (holdOpen) await new Promise(resolve => { releaseOpen = resolve; });
         const handle = ++serial; liveGrains.add(handle); grainSessions.set(handle,grainId);
-        return { handle, view: { grainId, owned: !grainId.endsWith('-extra'), backupWarning: grainId.endsWith('-hidden') ? 'Linked grains are not included.' : '', iconSrc: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="24" height="24"%3E%3Crect width="24" height="24" fill="orange"/%3E%3C/svg%3E', title: grainId.endsWith('-hidden') ? 'Hidden grain' : grainId.endsWith('-extra') ? 'Zebra shared' : '', ownerTitle: grainTitles[id] || 'Owner title', mainHref: mainOrigin + '/grain/' + grainId, origin: grainOrigin, url: grainOrigin + '/_sandstorm-init?sessionid=' + handle } };
+        return { handle, view: { grainId, owned: !grainId.endsWith('-extra'), backupWarning: grainId.endsWith('-hidden') ? 'Linked grains are not included.' : '', pinIconSrc: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="128" height="128"%3E%3Crect width="128" height="128" fill="blue"/%3E%3C/svg%3E', iconSrc: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="24" height="24"%3E%3Crect width="24" height="24" fill="orange"/%3E%3C/svg%3E', title: grainId.endsWith('-hidden') ? 'Hidden grain' : grainId.endsWith('-extra') ? 'Zebra shared' : '', ownerTitle: grainTitles[id] || 'Owner title', mainHref: mainOrigin + '/grain/' + grainId, origin: grainOrigin, url: grainOrigin + '/_sandstorm-init?sessionid=' + handle } };
       },
       keep: async (handle) => { ++renewals; if (!liveGrains.has(handle)) throw new Error('Session revoked'); },
       close: async (handle) => { liveGrains.delete(handle); },
@@ -674,6 +674,14 @@ async function runWorkflow(name) {
     assert.equal(installCalls.filter(call => call === 'confirm').length, 1);
   }
 
+  function emulateIPhone(pinOnly = false) {
+    if (pinOnly && !location.search.includes('sandstorm-pin=')) return;
+    Object.defineProperties(navigator, {
+      userAgent: {value:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'},
+      maxTouchPoints: {value:5},
+    });
+  }
+
   async function verifyViteReload() {
     await expect(page.locator('script[src="/@vite/client"]')).toHaveCount(1);
     await expect(page.getByRole('heading', {name:'Bob notification'})).toHaveCount(0);
@@ -682,6 +690,17 @@ async function runWorkflow(name) {
     await page.reload();
     await expect(page.getByRole('heading', {name:'Private notification after reload'})).toBeVisible();
     await expect(page.getByRole('button', {name:'Account: Alice', exact:true})).toBeVisible();
+
+    // Exercise the Apple instructions through the Vite proxy, without relying
+    // on a native install event or claiming a real Home Screen installation.
+    await page.setViewportSize({width:390, height:844});
+    await page.evaluate(emulateIPhone);
+    await page.getByRole('button', {name:'Account: Alice', exact:true}).click();
+    await page.getByRole('button', {name:'Install Sandstorm'}).click();
+    const apple = page.locator('pwa-install');
+    await expect(apple).toHaveJSProperty('isAppleMobilePlatform', true);
+    await expect(apple).toHaveJSProperty('isInstallAvailable', true);
+    await expect(apple.getByText('Press "Add to Home Screen"', {exact:true})).toBeVisible();
   }
 
   async function verifyAssetDelivery() {
@@ -1218,6 +1237,87 @@ async function runWorkflow(name) {
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
     assert.deepEqual(grainChunks, []);
 
+    await expect(management.locator('link[rel=manifest]')).toHaveAttribute('href', '/manifest.json');
+    await expect.poll(() => management.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+    // Capture a browser prompt before loading the component. Headless Chromium
+    // does not offer an OS installation prompt on its own.
+    await management.evaluate(() => {
+      Object.defineProperty(navigator, 'install', {value:undefined});
+      const event = Object.assign(new Event('beforeinstallprompt', {cancelable:true}), {
+        platforms:['webapp'], userChoice:Promise.resolve({outcome:'dismissed'}),
+        prompt:async () => { window.promptShown = true; },
+      });
+      window.dispatchEvent(event);
+    });
+    await management.getByRole('button', {name:'Account: Alice'}).click();
+    assert.equal(await management.evaluate(() => !!customElements.get('pwa-install')), false);
+    await management.getByRole('button', {name:'Install Sandstorm'}).click();
+    const shellDialog = management.locator('pwa-install');
+    await expect(shellDialog).toHaveJSProperty('name', 'Sandstorm');
+    await shellDialog.getByRole('button',{name:'Install',exact:true}).click({timeout:5000});
+    await expect.poll(() => management.evaluate(() => window.promptShown)).toBe(true);
+
+    await context.addInitScript(() => {
+      if (location.search.includes('sandstorm-pin=')) {
+        Object.defineProperty(navigator, 'install', {value:async (...args) => { window.installArgs = args; }});
+      }
+    });
+    const installation = context.waitForEvent('page');
+    await management.getByRole('button', {name:'Pin to home screen'}).click();
+    const pin = await installation;
+    await expect(pin.getByRole('heading', {name:'Alice grain'})).toBeVisible();
+    await expect(pin).toHaveURL(proxy.origin + '/grain/alice-grain/');
+    const manifest = await pin.evaluate(async () => {
+      const response = await fetch(document.querySelector('link[rel=manifest]').href);
+      return response.json();
+    });
+    assert.equal(manifest.name, 'Alice grain');
+    assert.equal(manifest.start_url, '/grain/alice-grain/');
+    assert.deepEqual(manifest.icons.map(icon => icon.sizes), ['192x192','512x512']);
+    // The grid artwork is blue. The small toolbar icon is orange.
+    await expect(pin.locator('link[rel=apple-touch-icon]')).toHaveAttribute('href', manifest.icons[1].src);
+    for (const {src} of manifest.icons) {
+      const pixel = await pin.evaluate(async url => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.drawImage(image, 0, 0, 100, 100);
+        return [...ctx.getImageData(50, 50, 1, 1).data];
+      }, src);
+      assert.deepEqual(pixel, [0, 0, 255, 255]);
+    }
+    const grainDialog = pin.locator('pwa-install');
+    await expect(grainDialog).toHaveJSProperty('name', 'Alice grain');
+    await expect(grainDialog).toHaveJSProperty('icon', manifest.icons[0].src);
+    await expect(grainDialog).toHaveJSProperty('isDialogHidden', true);
+    assert.equal(await pin.evaluate(() => window.installArgs), undefined);
+    await pin.locator('main').getByRole('button',{name:'Install',exact:true}).click({timeout:5000});
+    await expect.poll(() => pin.evaluate(() => window.installArgs)).toEqual([]);
+    await expect(pin.getByRole('status')).toHaveText('Shortcut installed.');
+    const closed = pin.waitForEvent('close');
+    await pin.getByRole('link', {name:'Back to grain'}).click();
+    await closed;
+    await expect(management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'})).toBeVisible();
+
+    // Model an installed app with copied cookies and no other browser storage.
+    const installed = await browser.newContext({storageState:{cookies:await context.cookies(proxy.origin), origins:[]}});
+    await installed.addInitScript(() => Object.defineProperty(navigator, 'standalone', {value:true}));
+    const launch = await installed.newPage();
+    await launch.goto(proxy.origin + manifest.start_url);
+    await launch.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    await expect(launch).toHaveURL(proxy.origin + manifest.start_url);
+    await launch.getByRole('button', {name:'Account: Alice'}).click();
+    await expect(launch.getByRole('button', {name:'Install Sandstorm'})).toHaveCount(0);
+    await installed.clearCookies();
+    const deepLink = proxy.origin + manifest.start_url + 'notes?setup=1#email=notes&code=section';
+    await launch.goto(deepLink);
+    await expect(launch.getByText('Sign in to open this grain.')).toBeVisible();
+    await launch.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+    await launch.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    await expect(launch).toHaveURL(deepLink);
+    await installed.close();
+
     // A failed lazy import must answer the app instead of leaving its RPC pending.
     await management.route('**/PowerboxDialog-*.js', route => route.abort());
     const appBody = management.frameLocator('iframe').locator('body');
@@ -1261,8 +1361,17 @@ async function runWorkflow(name) {
     await grainMenu.click();
     const actionPanel = management.getByRole('dialog',{name:'Grain actions'});
     await expect(actionPanel.getByRole('button')).toHaveText([
-      'Open debug log', 'Scheduled tasks', 'Download backup', 'Restart app', 'Share', 'Who has access',
+      'Open debug log', 'Scheduled tasks', 'Download backup', 'Restart app', 'Pin to home screen', 'Share', 'Who has access',
     ]);
+    await context.addInitScript(emulateIPhone, true);
+    const mobileInstallation = context.waitForEvent('page');
+    await actionPanel.getByRole('button',{name:'Pin to home screen'}).click();
+    const mobilePin = await mobileInstallation;
+    await expect(mobilePin.getByRole('status')).toContainText('Tap Share');
+    await expect(mobilePin.locator('pwa-install')).toHaveJSProperty('isDialogHidden', true);
+    await expect(mobilePin.locator('main button')).toBeHidden();
+    await mobilePin.close();
+    await grainMenu.click();
     await actionPanel.getByRole('button',{name:'Share',exact:true}).click();
     await expect(actionPanel).toBeHidden();
     const mobileSharing = management.getByRole('dialog',{name:'Sharing'});
@@ -1752,7 +1861,7 @@ async function runWorkflow(name) {
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-workspace-mobile.png'});
     await page.getByRole('button',{name:'Grain actions',exact:true}).click();
     const sharedActions = page.getByRole('dialog',{name:'Grain actions'});
-    await expect(sharedActions.getByRole('button')).toHaveText(['Share', 'Who has access']);
+    await expect(sharedActions.getByRole('button')).toHaveText(['Pin to home screen', 'Share', 'Who has access']);
     await page.keyboard.press('Escape');
     await expect(sharedActions).toBeHidden();
     await page.setViewportSize({width:1280,height:720});
@@ -2338,7 +2447,7 @@ async function runWorkflow(name) {
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect.poll(() => liveGrains.size).toBe(0);
     await expect.poll(() => other.locator('iframe').count()).toBe(0);
-    await other.getByRole('link', { name: 'Sign in with Sandstorm' }).waitFor();
+    await other.getByText('Sign in to open this grain.').waitFor();
     assert.equal(await other.locator('.grain-item').count(), 0);
     await expect(page).toHaveURL(proxy.origin + '/login');
     await page.getByRole('link',{name:'Use main shell sign-in'}).click();
@@ -2352,7 +2461,7 @@ async function runWorkflow(name) {
     const fresh = await freshContext.newPage();
     activeMainAccount = 'alice';
     await fresh.goto(proxy.origin + '/grain/alice-hidden/clients?tab=sync#url');
-    await fresh.getByRole('link', {name:'Sign in with Sandstorm'}).click();
+    await fresh.getByText('Sign in to open this grain.').waitFor();
     await fresh.getByRole('link',{name:'Use main shell sign-in'}).click();
     await fresh.getByRole('button', {name:'Connect Alice'}).click();
     await fresh.frameLocator('iframe').getByRole('heading', {name:'Embedded test grain'}).waitFor();

@@ -645,6 +645,7 @@ mod tests {
             owner_title: String::new(),
             title: "Source".into(),
             icon_src: String::new(),
+            pin_icon_src: String::new(),
         };
         for (standalone, expected) in [(Some(primary), primary), (None, canonical.as_str())] {
             let mut msg = capnp::message::Builder::new_default();

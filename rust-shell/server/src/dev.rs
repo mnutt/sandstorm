@@ -63,6 +63,12 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
             | "/oauth-complete"
             | "/install"
             | "/favicon.ico"
+            | "/manifest.json"
+            | "/pwa-service-worker.js"
+            | "/apple-touch-icon.png"
+            | "/pwa-192.png"
+            | "/pwa-512.png"
+            | "/pwa-maskable.png"
     ) || [
         "/apps/",
         "/grain/",

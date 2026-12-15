@@ -83,7 +83,7 @@ export class ShellConnection {
       this.clear();
       this.events.status(error instanceof MainShellUnavailable ? 'waiting' : 'reconnecting',
         error instanceof MainShellUnavailable ? '' : error.message);
-      this.retryTimer = setTimeout(() => this.connect(), this.retry);
+      this.retryTimer = setTimeout(() => this.retryPending(), this.retry);
       this.retry = Math.min(this.retry * 2, 5000);
     };
     const url = new URL('/rpc', location.href);
@@ -141,8 +141,18 @@ export class ShellConnection {
       } catch { fail(new Error('Live updates could not start. Retrying…')); }
     };
   }
-  reconnect() {
+  private cancelRetry() {
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
+  // A suspended tab may have missed its timer. Leave live and connecting sockets alone.
+  retryPending() {
+    if (this.retryTimer === undefined) return;
+    this.cancelRetry();
+    this.connect();
+  }
+  reconnect() {
+    this.cancelRetry();
     ++this.generation;
     this.events.status('connecting', '');
     this.connect();
@@ -151,7 +161,7 @@ export class ShellConnection {
     // Ignore transport closure caused by revocation while awaiting the logout
     // response; reconnecting here could abort the IdP redirect response.
     const generation = ++this.generation;
-    clearTimeout(this.retryTimer);
+    this.cancelRetry();
     try {
       const response = await fetch('/auth/logout', {
         method: 'POST', signal: AbortSignal.any([this.signal, AbortSignal.timeout(10000)]),
@@ -178,7 +188,7 @@ export class ShellConnection {
   stop() {
     this.stopped = true;
     ++this.generation;
-    clearTimeout(this.retryTimer);
+    this.cancelRetry();
     void this.subscription?.cancel().promise().catch(() => {});
     this.clear();
     this.events.status('stopped', '');

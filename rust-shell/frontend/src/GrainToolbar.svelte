@@ -2,6 +2,9 @@
   import ToolbarTip from './components/ui/ToolbarTip.svelte';
   import ToolbarPopover from './components/ui/ToolbarPopover.svelte';
   import LazyPage from './components/LazyPage.svelte';
+  import Modal from './components/ui/Modal.svelte';
+  import { installedWindow } from './lib/pwa';
+  import { prepareGrainPin } from './lib/grain-pin';
   import GrainBackup from './components/GrainBackup.svelte';
   import ShellIcon from './components/ui/ShellIcon.svelte';
   import ScheduledTasks from './ScheduledTasks.svelte';
@@ -24,9 +27,36 @@
     {mode: 'tasks', label: 'Scheduled tasks', icon: 'calendar-clock', enabled: grain.owned && scheduledTasks},
     {mode: 'backup', label: 'Download backup', icon: 'download', enabled: grain.owned && prepareBackup},
     {mode: 'restart', label: 'Restart app', icon: 'restart', enabled: grain.owned && restart},
+    {mode: 'pin', label: 'Pin to home screen', icon: 'pin', enabled: 'serviceWorker' in navigator},
     {mode: 'share', label: 'Share', icon: 'share', enabled: sharingActions},
     {mode: 'access', label: 'Who has access', icon: 'users', enabled: sharingActions},
   ] as const).filter(action => action.enabled));
+  let pinning = $state(false);
+  let pinHelp = $state('');
+  async function pin() {
+    if (installedWindow()) {
+      pinHelp = 'Open this link in your browser and choose Pin to home screen from the grain menu.';
+      return;
+    }
+    // Open synchronously in the click handler, before rasterizing the icon.
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) {
+      pinHelp = 'Allow pop-ups for this site to open the installation page.';
+      return;
+    }
+    tab.opener = null;
+    pinning = true;
+    try {
+      const url = await prepareGrainPin(grain.grainId, grain.title, grain.iconSrc, grain.pinIconSrc);
+      tab.location.replace(url);
+    } catch {
+      tab.close();
+      pinHelp = 'Couldn’t prepare the shortcut. Reload the grain and try again.';
+    } finally {
+      pinning = false;
+    }
+  }
+
   let menu = $state<HTMLDivElement>();
   let menuWidth = $state(0);
   // Keep open tools mounted when the toolbar changes size, including unsaved sharing links.
@@ -63,10 +93,11 @@
         {#snippet children(onclose)}
           <div class="options">
             {#each available as {mode, label, icon} (mode)}
-              <button disabled={mode === 'restart' && restartDisabled} onclick={() => {
-                if (mode === 'restart') {
+              <button disabled={mode === 'pin' ? pinning : mode === 'restart' && restartDisabled} onclick={() => {
+                if (mode === 'restart' || mode === 'pin') {
                   onclose();
-                  restart?.();
+                  if (mode === 'pin') void pin();
+                  else restart?.();
                 } else {
                   togglePanel(mode, true);
                 }
@@ -78,8 +109,8 @@
     </div>
     <div class="inline">
       {#each available as {mode, label, icon} (mode)}
-        {#if mode === 'restart'}
-          <ToolbarTip {label} disabled={restartDisabled} onclick={restart}>
+        {#if mode === 'restart' || mode === 'pin'}
+          <ToolbarTip {label} disabled={mode === 'pin' ? pinning : restartDisabled} onclick={mode === 'pin' ? pin : restart}>
             <ShellIcon name={icon} toolbar />
           </ToolbarTip>
         {:else}
@@ -111,6 +142,13 @@
     </div>
   </div>
 {/if}
+
+<Modal bind:open={() => !!pinHelp, open => { if (!open) pinHelp = ''; }} title="Pin to home screen" description={pinHelp}>
+  {#if installedWindow()}
+    {@const url = location.origin + '/grain/' + encodeURIComponent(grain.grainId) + '/'}
+    <a href={url} target="_blank" rel="noopener">{url}</a>
+  {/if}
+</Modal>
 
 <style>
   .grain-actions { margin-left: auto; flex: none; }

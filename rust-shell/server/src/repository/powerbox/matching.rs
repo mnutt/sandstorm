@@ -303,7 +303,7 @@ impl Repository {
                         .unwrap_or_default(),
                 )
             } else {
-                match Box::pin(self.account_grain_display(tx, account, &grain)).await {
+                match Box::pin(self.recipient_grain_display(tx, account, &grain)).await {
                     Ok((title, _, icon)) => (title, icon),
                     Err(Error::GrainUnavailable) => continue,
                     Err(error) => return Err(error),
