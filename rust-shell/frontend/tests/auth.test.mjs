@@ -617,16 +617,22 @@ async function runWorkflow(name) {
     finish();
     await expect(page.getByRole('link',{name:'Alice grain',exact:true})).toBeVisible();
     await viewAllNotifications(page);
-    finish = await startRead();
+    // Prepare the other tab before holding the read. Loading the sign-in UI
+    // can otherwise exhaust the bridge's five-second request deadline.
     const switcher = await context.newPage();
-    await switcher.goto(proxy.origin);
     activeMainAccount = 'bob';
     await switcher.goto(proxy.origin + '/login');
     await switcher.getByRole('link',{name:'Use main shell sign-in'}).click();
-    await switcher.getByRole('button',{name:'Connect Bob'}).click();
-    await expect(page.getByRole('heading',{name:'Bob notification'})).toBeVisible();
-    finish();
-    await switcher.close();
+    const connectBob = switcher.getByRole('button',{name:'Connect Bob'});
+    await expect(connectBob).toBeVisible();
+    finish = await startRead();
+    try {
+      await connectBob.click();
+      await expect(page.getByRole('heading',{name:'Bob notification'})).toBeVisible();
+    } finally {
+      finish();
+      await switcher.close();
+    }
     rows.get('bob-real-id').href = mainOrigin + '/admin'; changed();
     await link.click();
     await page.waitForURL(mainOrigin + '/admin');
@@ -1163,10 +1169,12 @@ async function runWorkflow(name) {
     // Bulk management, explicit permanent deletion, partial failure, and a
     // legacy-side change arriving through the existing list subscription.
     const management=await context.newPage();
-    const grainChunks = [];
+    // Track distinct scripts. Chromium may retry the deliberately aborted
+    // Powerbox request, which is still the same lazy import.
+    const grainChunks = new Map();
     management.on('request', request => {
       const chunk = new URL(request.url()).pathname.match(/\/(GrainFrame|SharedGrain|PowerboxDialog|SharingDialog)-[^/]+\.js$/);
-      if (chunk) grainChunks.push(chunk[1]);
+      if (chunk) grainChunks.set(request.url(), chunk[1]);
     });
     // Make the pre-session layout visible even on a fast local connection.
     sessionGate = Promise.withResolvers();
@@ -1248,10 +1256,10 @@ async function runWorkflow(name) {
     await expect(size).toHaveText('0 B');
     grainSize = undefined; changed();
     await expect(size).toHaveText('—');
-    assert.deepEqual(grainChunks, []);
+    assert.equal(grainChunks.size, 0);
     await management.getByRole('link',{name:'Alice grain',exact:true}).click();
     await management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
-    assert.deepEqual(grainChunks, []);
+    assert.equal(grainChunks.size, 0);
 
     await expect(management.locator('link[rel=manifest]')).toHaveAttribute('href', '/manifest.json');
     await expect.poll(() => management.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
@@ -1400,11 +1408,12 @@ async function runWorkflow(name) {
     await expect(mobilePin.locator('main button')).toBeHidden();
     await mobilePin.close();
     await grainMenu.click();
+    assert.deepEqual([...grainChunks.values()], ['PowerboxDialog']);
     await actionPanel.getByRole('button',{name:'Share',exact:true}).click();
     await expect(actionPanel).toBeHidden();
     const mobileSharing = management.getByRole('dialog',{name:'Sharing'});
     await mobileSharing.getByLabel('Link label').fill('Preserve this draft');
-    assert.deepEqual(grainChunks, ['PowerboxDialog', 'SharingDialog']);
+    assert.deepEqual([...grainChunks.values()], ['PowerboxDialog', 'SharingDialog']);
     await management.setViewportSize(viewport);
     await expect(mobileSharing.getByLabel('Link label')).toHaveValue('Preserve this draft');
     await management.keyboard.press('Escape');
