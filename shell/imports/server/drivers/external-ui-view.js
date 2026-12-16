@@ -17,6 +17,7 @@
 import { Meteor } from "meteor/meteor";
 import { Match, check } from "meteor/check";
 
+import { externalHttpMethods } from "../../shared/external-http-methods.js";
 import { httpAuthorization } from "./http-authorization.mjs";
 import { RPC_BYTES } from "./http-limits.mjs";
 import { httpCallAsync } from "/imports/server/http-helpers";
@@ -327,15 +328,15 @@ class ExternalWebSession extends PersistentImpl {
   }
 
   get(path, context, ignoreBody) {
-    return this._requestHelper(ignoreBody ? "HEAD" : "GET", path, context);
+    return this._requestHelper(ignoreBody ? "HEAD" : externalHttpMethods.get, path, context);
   }
 
   post(path, content, context) {
-    return this._requestHelper("POST", path, context, content);
+    return this._requestHelper(externalHttpMethods.post, path, context, content);
   }
 
   put(path, content, context) {
-    return this._requestHelper("PUT", path, context, content);
+    return this._requestHelper(externalHttpMethods.put, path, context, content);
   }
 
   delete(path, context) {

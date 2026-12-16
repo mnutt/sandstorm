@@ -1,13 +1,52 @@
 @use "colors/defaults" as default-colors;
+@use "mixins/buttons" as buttons;
 
 .grain-settings {
+  .drop-grain-capability {
+    @include buttons.button-base();
+    @include buttons.button-secondary();
+    white-space: nowrap;
+  }
+
+  .settings-table-scroll {
+    overflow-x: auto;
+  }
+
+  .offered-capabilities {
+    .capability-name-column {
+      min-width: clamp(10ch, 19vw, 20ch);
+    }
+
+    td {
+      vertical-align: top;
+      overflow-wrap: break-word;
+    }
+
+    code {
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .capability-label::first-letter {
+    text-transform: uppercase;
+  }
+
+  .cap-detail {
+    font-size: 0.9em;
+  }
+
   table {
     border-collapse: collapse;
     border: 1px solid default-colors.$default-table-border-color;
     width: 100%;
   }
 
+  th, td {
+    padding: 0.4em 0.6em;
+  }
+
   th {
+    white-space: nowrap;
     text-align: left;
     font-weight: 400;
   }
@@ -16,6 +55,7 @@
   }
 
   td {
+    overflow-wrap: anywhere;
     border-right: none;
     border-left: none;
   }

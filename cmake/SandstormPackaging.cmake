@@ -1,6 +1,4 @@
 function(sandstorm_add_packaging_targets)
-  set(SANDSTORM_APP_INDEX_KEYRING "$ENV{HOME}/.sandstorm-keyring" CACHE FILEPATH
-    "Keyring containing the app-index package signing key")
   set(_package_dir "${CMAKE_BINARY_DIR}/packages")
   set(_spk_stage "${_package_dir}/spk-stage")
   file(MAKE_DIRECTORY "${_package_dir}")
@@ -53,54 +51,6 @@ function(sandstorm_add_packaging_targets)
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     USES_TERMINAL
     COMMENT "Running the Sandstorm test app in development mode"
-    VERBATIM)
-
-  set(_app_index_source "${PROJECT_SOURCE_DIR}/src/sandstorm/app-index")
-  set(_app_index_stage "${_spk_stage}/sandstorm/app-index")
-  set(_app_index_stage_stamp "${_package_dir}/app-index-stage.stamp")
-  add_custom_command(
-    OUTPUT "${_app_index_stage_stamp}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_app_index_stage}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "$<TARGET_FILE:app-index>"
-      "${_app_index_source}/app-index.capnp"
-      "${_app_index_source}/review.html"
-      "${_app_index_stage}"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${_app_index_stage_stamp}"
-    DEPENDS
-      app-index
-      "${_app_index_source}/app-index.capnp"
-      "${_app_index_source}/review.html"
-    COMMENT "Staging the Sandstorm app index package"
-    VERBATIM)
-
-  set(_app_index_spk "${_package_dir}/app-index.spk")
-  add_custom_command(
-    OUTPUT "${_app_index_spk}"
-    COMMAND "$<TARGET_FILE:spk>" pack
-      -k "${SANDSTORM_APP_INDEX_KEYRING}"
-      -I "${PROJECT_SOURCE_DIR}/src"
-      -I "${_spk_stage}"
-      -p "${_app_index_stage}/app-index.capnp:pkgdef"
-      "${_app_index_spk}"
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    DEPENDS
-      spk
-      "${_app_index_stage_stamp}"
-      "${PROJECT_SOURCE_DIR}/app-index-sandstorm-files.list"
-    COMMENT "Packing app-index.spk"
-    VERBATIM)
-  add_custom_target(app-index-spk DEPENDS "${_app_index_spk}")
-
-  add_custom_target(app-index-dev
-    COMMAND "$<TARGET_FILE:spk>" dev
-      -I "${PROJECT_SOURCE_DIR}/src"
-      -I "${_spk_stage}"
-      -p "${_app_index_stage}/app-index.capnp:pkgdef"
-    DEPENDS spk "${_app_index_stage_stamp}"
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    USES_TERMINAL
-    COMMENT "Running the Sandstorm app index in development mode"
     VERBATIM)
 
   if(NOT SANDSTORM_BUILD_FRONTEND OR NOT TARGET shell-build)

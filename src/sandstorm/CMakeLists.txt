@@ -29,13 +29,10 @@ set(_sandstorm_schema_relative_paths
   sandstorm-http-bridge-internal.capnp
   sandstorm-http-bridge.capnp
   supervisor.capnp
-  update-tool.capnp
   util.capnp
   web-publishing.capnp
   web-session.capnp
-  app-index/app-index.capnp
-  app-index/keybase-api.capnp
-  app-index/submit.capnp
+  app-index-submit.capnp
   test-app/test-app.capnp)
 
 list(TRANSFORM _sandstorm_schema_relative_paths
@@ -67,6 +64,7 @@ add_library(sandstorm_core STATIC
   gateway-http.c++
   id-to-text.c++
   maildir.c++
+  release-signature.c++
   sandbox.c++
   send-fd.c++
   smtp-proxy.c++
@@ -122,19 +120,7 @@ sandstorm_add_executable(spk spk-standalone.c++)
 sandstorm_add_executable(sandstorm-http-bridge sandstorm-http-bridge.c++)
 sandstorm_make_static(sandstorm-http-bridge)
 
-sandstorm_add_executable(update-tool update-tool.c++)
 sandstorm_add_executable(fuse-test-bind fuse-test-bind.c++)
-
-add_library(sandstorm_app_index STATIC
-  app-index/indexer.c++
-  app-index/keybase.c++)
-target_link_libraries(sandstorm_app_index
-  PUBLIC sandstorm_core
-  PRIVATE sandstorm_warnings)
-add_executable(app-index app-index/app-index.c++)
-target_link_libraries(app-index PRIVATE
-  sandstorm_app_index
-  sandstorm_warnings)
 
 sandstorm_add_executable(test-app test-app/test-app.c++)
 sandstorm_make_static(test-app)
@@ -161,7 +147,7 @@ if(BUILD_TESTING)
       --ro-bind / / --dev /dev --tmpfs /var --dir /var/sandstorm/grains
       --setenv SANDSTORM_UPGRADE_TEST_PRIVATE_VAR 1 -- "$<TARGET_FILE:sandstorm-backend-upgrade-test>")
   endif()
-  foreach(_test IN ITEMS appid-replacements backup-metadata bridge-powerbox config gateway-boundary native-upload id-to-text util)
+  foreach(_test IN ITEMS appid-replacements backup-metadata bridge-powerbox config gateway-boundary release-signature native-upload id-to-text util)
     set(_target "sandstorm-${_test}-test")
     add_executable("${_target}" "${_test}-test.c++")
     target_link_libraries("${_target}" PRIVATE

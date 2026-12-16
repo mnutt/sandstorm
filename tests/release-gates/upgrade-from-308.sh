@@ -60,7 +60,7 @@ wait_for_shell() {
   local attempts=${1:-120}
   local i
   for i in $(seq 1 "$attempts"); do
-    if curl -sf --max-time 2 -H "Host: local.sandstorm.org:$GATE_PORT" \
+    if curl -sf --max-time 2 -H "Host: local.sandstorm.io:$GATE_PORT" \
         "http://127.0.0.1:$GATE_PORT/apps" >/dev/null; then
       return
     fi
@@ -102,7 +102,7 @@ run_old_profile_test() {
   (
     cd "$REPO_ROOT/tests"
     SANDSTORM_DIR="$INSTALL_DIR" \
-    LAUNCH_URL="http://local.sandstorm.org:$GATE_PORT" \
+    LAUNCH_URL="http://local.sandstorm.io:$GATE_PORT" \
     SANDSTORM_TESTAPP_PATH="$REPO_ROOT/tests/assets/meteor-testapp.spk" \
     EXPECTED_SERVER_RUNTIME= \
     TESTCASE="tests/account-settings.js Test profile changes passing to testapp" \
@@ -114,7 +114,7 @@ run_upgraded_grain_test() {
   (
     cd "$REPO_ROOT/tests"
     SANDSTORM_DIR="$INSTALL_DIR" \
-    LAUNCH_URL="http://local.sandstorm.org:$GATE_PORT" \
+    LAUNCH_URL="http://local.sandstorm.io:$GATE_PORT" \
     UPGRADE_GRAIN_ID="$(json_field grainId)" \
     UPGRADE_DEV_NAME="$(json_field devName)" \
     UPGRADE_PROFILE_NAME="$(json_field profileName)" \
@@ -266,7 +266,7 @@ for _ in $(seq 1 45); do
   sleep 1
 done
 test "$failure_seen" = yes || fail "intentional migration failure was not observed"
-if curl -sf --max-time 2 -H "Host: local.sandstorm.org:$GATE_PORT" \
+if curl -sf --max-time 2 -H "Host: local.sandstorm.io:$GATE_PORT" \
     "http://127.0.0.1:$GATE_PORT/apps" >/dev/null; then
   fail "shell became externally reachable after a migration failure"
 fi

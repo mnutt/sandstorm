@@ -154,7 +154,9 @@ Meteor.methods({
     check(value, Match.OneOf(null, String, Date, Boolean));
 
     if (!await writeDirectorySetting(globalDb, name, value)) {
-      await globalDb.collections.settings.upsertAsync({ _id: name }, { $set: { value: value } });
+      const update = { $set: { value } };
+      if (name === "reportStats" && value !== true) update.$unset = { pendingReports: "" };
+      await globalDb.collections.settings.upsertAsync({ _id: name }, update);
     }
   },
 

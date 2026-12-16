@@ -30,7 +30,6 @@ function(sandstorm_install_native)
     persistentuiview.capnp
     powerbox.capnp
     supervisor.capnp
-    update-tool.capnp
     util.capnp
     web-session.capnp)
   list(TRANSFORM _sandstorm_node_schemas

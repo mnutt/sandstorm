@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@babel/runtime": "^7.28.4",
-    "@swc/helpers": "^0.5.23"
+    "@swc/helpers": "^0.5.17"
   },
   "devDependencies": {
     "@meteorjs/rspack": "^2.1.0",

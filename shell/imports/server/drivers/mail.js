@@ -34,12 +34,16 @@ import { makeHackSessionContext } from "/imports/server/hack-session";
 
 import Crypto from "crypto";
 import Net from "net";
+import Url from "url";
 import Stream from "stream";
 import Capnp from "/imports/server/capnp";
 
 const EmailRpc = Capnp.importSystem("sandstorm/email.capnp");
 const EmailImpl = Capnp.importSystem("sandstorm/email-impl.capnp");
 const EmailSendPort = EmailRpc.EmailSendPort;
+
+const ROOT_URL = Url.parse(process.env.ROOT_URL);
+const HOSTNAME = ROOT_URL.hostname;
 
 const RECIPIENT_LIMIT = 20;
 

@@ -3144,6 +3144,8 @@ private:
 
   void setupShellEnvironment(const Config& config, kj::StringPtr sandstormHome = nullptr) {
     setupMongoEnvironment(config, sandstormHome);
+    KJ_SYSCALL(setenv("SANDSTORM_UPDATE_CHANNEL",
+        config.updateChannel == nullptr ? "none" : config.updateChannel.cStr(), true));
 
     KJ_SYSCALL(setenv("HTTP_GATEWAY", "local", true));
 
@@ -3324,12 +3326,6 @@ private:
     unpackUpdate(file, config, targetBuild);
 
     return true;
-  }
-
-  const byte* structToBytes(capnp::AnyStruct::Reader reader, size_t size) {
-    auto data = reader.getDataSection();
-    KJ_REQUIRE(data.size() >= size);
-    return data.begin();
   }
 
   void unpackUpdate(int bundleFd, const Config& config, uint expectedBuild = 0) {

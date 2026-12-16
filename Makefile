@@ -27,7 +27,7 @@ CMAKE_BUILD = cmake --build --preset $(CMAKE_PRESET)
 .PHONY: all configure toolchain deps update-deps clean ci-clean \
 	package fast install update test lint typecheck typecheck-ts installer-test \
 	stage-native shell-env shell-build shell-build-debug bundle \
-	test-app.spk test-app-spk test-app-dev app-index.spk app-index-spk app-index-dev \
+	test-app.spk test-app-spk test-app-dev \
 	meteor-testapp-stage meteor-testapp-spk meteor-testapp-dev \
 	tests/assets/meteor-testapp.spk release-gate-upgrade-308
 
@@ -79,9 +79,6 @@ $(eval $(call cmake_target,bundle,bundle))
 $(eval $(call cmake_target,test-app.spk,test-app-spk))
 $(eval $(call cmake_target,test-app-spk,test-app-spk))
 $(eval $(call cmake_target,test-app-dev,test-app-dev))
-$(eval $(call cmake_target,app-index.spk,app-index-spk))
-$(eval $(call cmake_target,app-index-spk,app-index-spk))
-$(eval $(call cmake_target,app-index-dev,app-index-dev))
 $(eval $(call cmake_target,meteor-testapp-stage,meteor-testapp-stage))
 $(eval $(call cmake_target,meteor-testapp-spk,meteor-testapp-spk))
 $(eval $(call cmake_target,meteor-testapp-dev,meteor-testapp-dev))

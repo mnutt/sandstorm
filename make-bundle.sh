@@ -159,8 +159,8 @@ fi
 
 # The platform updater authenticates releases with the same OpenPGP key used by install.sh.
 # Keep these outside of the chroot's include tree: they are runtime trust data for the updater.
-mkdir -p bundle/keys
-cp keys/release-keyring.gpg keys/release-key-fingerprint bundle/keys
+mkdir -p "$BUNDLE_DIR/keys"
+cp "$SOURCE_ROOT/keys/release-keyring.gpg" "$SOURCE_ROOT/keys/release-key-fingerprint" "$BUNDLE_DIR/keys"
 
 # We used to pull mongodb out of the meteor dev bundle, but we need to figure out how to safely
 # upgrade some databases created with very old mongo versions, so we're shipping mongo 2.6 for
@@ -214,10 +214,10 @@ rm -rf "$MONGO26_EXTRACT_DIR"
 # Download MongoDB 7.0 for migration support.
 # Both versions are bundled - users run 'sandstorm migrate-mongo'
 # to upgrade their database from 2.6 to 7.0.
-MONGO7_VERSION=7.0.16
+MONGO7_VERSION=7.0.45
 MONGO7_FILENAME=mongodb-linux-x86_64-ubuntu2204-${MONGO7_VERSION}.tgz
 MONGO7_PATH="$CACHE_DIR/$MONGO7_FILENAME"
-MONGO7_SHA256=376c258ae9b104b88814214bc3214a2e0d1300d8192d24d8c46259f364866422
+MONGO7_SHA256=c2eec1e4aaee967838430ac57fc7d46c22f566c718eda6033e32add80d506f8b
 if [ ! -e "$MONGO7_PATH" ] ; then
   echo "Fetching MongoDB 7.0..."
   secureCurlDownload "$MONGO7_PATH" "https://fastdl.mongodb.org/linux/$MONGO7_FILENAME"

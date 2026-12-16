@@ -111,7 +111,11 @@ export MONGO_PORT=9001
 export SMTP_LISTEN_PORT=9002
 export SMTP_OUTGOING_PORT=9003
 export IP_INTERFACE_TEST_PORT=9004
-export LAUNCH_URL="http://local.sandstorm.org:$PORT"
+TEST_HOST=local.sandstorm.org
+if "$RUST_PLAYWRIGHT"; then
+  TEST_HOST=local.sandstorm.io
+fi
+export LAUNCH_URL="http://$TEST_HOST:$PORT"
 
 if "$RUST_PLAYWRIGHT"; then
   SANDSTORM_DIR=$(mktemp -d "$THIS_DIR/tmp-sandstorm.XXXXXXXX")
@@ -127,8 +131,8 @@ fi
 
 echo "IS_TESTING=true
 ALLOW_DEMO_ACCOUNTS=true
-BASE_URL=http://local.sandstorm.org:$PORT
-WILDCARD_HOST=*.local.sandstorm.org:$PORT
+BASE_URL=$LAUNCH_URL
+WILDCARD_HOST=*.$TEST_HOST:$PORT
 PORT=$PORT
 MONGO_PORT=$MONGO_PORT
 SMTP_LISTEN_PORT=${SMTP_LISTEN_PORT}

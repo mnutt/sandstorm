@@ -1,4 +1,4 @@
-// Sandstorm launcher for the Mongo-free Meteor account and AppHooks test fixture.
+// Minimal Sandstorm launcher for the Mongo-free Meteor account test fixture.
 process.env.PORT ||= "4000";
 process.env.ROOT_URL ||= `http://127.0.0.1:${process.env.PORT}`;
 // The browser reaches the grain through the shell's HTTP or HTTPS gateway.

@@ -125,7 +125,7 @@ export async function ensureInstalledForUser(db, accountId, packageId, url, isRe
       if (!isSafeDemoAppUrl(url)) {
         // TODO(someday): Billing prompt on client side.
         throw new Meteor.Error(403, "Sorry, demo and free users cannot upload custom apps; " +
-            "they may only install apps from apps.sandstorm.io.");
+            "they may only install apps from " + DEFAULT_APP_SOURCE_URL + ".");
       }
     }
   }

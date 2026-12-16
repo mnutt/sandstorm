@@ -175,18 +175,6 @@ rm -f "$TARBALL.sig" install.sh.sig migrate.sh.sig
 # provide the old signature to match. If an attacker provided a number that hasn't been used
 # before, they would not be able to provide a matching package because no such signed package
 # exists.
-gpg -u $SIGNING_KEY_ID --digest-algo SHA512 --detach-sig $TARBALL
-gpg -u $SIGNING_KEY_ID --digest-algo SHA512 --detach-sig install.sh
-
-# Create signature used to verify updates.
-"$RELEASE_DIR/bin/update-tool" sign ~/.sandstorm-update-keyring "$TARBALL" > "$TARBALL.update-sig"
-
-echo "$BUILD" > "$RELEASE_DIR/$CHANNEL"
-gce-ss copy-files $TARBALL alpha2:/var/www/dl.sandstorm.io
-gce-ss copy-files $TARBALL.sig alpha2:/var/www/dl.sandstorm.io
-gce-ss copy-files $TARBALL.update-sig alpha2:/var/www/dl.sandstorm.io
-gce-ss copy-files "$RELEASE_DIR/$CHANNEL" alpha2:/var/www/install.sandstorm.io
-gce-ss copy-files install.sh alpha2:/var/www/install.sandstorm.io
-gce-ss copy-files install.sh.sig alpha2:/var/www/install.sandstorm.io
-
-gce-ss ssh alpha2 --command 'sudo sandstorm update dev'
+sign-release-file "$TARBALL"
+sign-release-file install.sh
+sign-release-file migrate.sh

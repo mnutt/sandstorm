@@ -4,7 +4,7 @@
   "custom_commands_path": "commands",
 
   "webdriver": {
-    "start_process": false,
+    "start_process": true,
     "server_path": "",
     "host": "127.0.0.1",
     "port": 0
@@ -17,9 +17,8 @@
         "waitForConditionPollInterval": 100
       },
       "webdriver": {
-        "start_process": false,
-        "server_path": "node_modules/chromedriver/lib/chromedriver/chromedriver",
-        "port": 4444
+        "start_process": true,
+        "server_path": "${NIGHTWATCH_CHROMEDRIVER_BINARY}"
       },
       "backwards_compatibility_mode": true,
       "disable_colors": true,

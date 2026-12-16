@@ -643,6 +643,7 @@ ApiTokens.ensureIndexOnServer("accountId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer("grainId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer({ grainId: 1, accountId: 1, parentToken: 1 });
 ApiTokens.ensureIndexOnServer({ grainId: 1, parentToken: 1 });
+ApiTokens.ensureIndexOnServer("owner.grain.grainId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer("owner.user.accountId", { sparse: 1 });
 ApiTokens.ensureIndexOnServer("frontendRef.emailVerifier.id", { sparse: 1 });
 

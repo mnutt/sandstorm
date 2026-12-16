@@ -647,6 +647,8 @@ async function dropInternal(db, sturdyRef, ownerPattern) {
     return;
   }
 
+  const hashedSturdyRef = token._id;
+
   if (!Match.test(token.owner, ownerPattern)) {
     // The caller of `drop()` does not own the token. From the caller's perspective, this means
     // that there is actually nothing to be dropped. For example, perhaps a grain got backed up
@@ -655,7 +657,6 @@ async function dropInternal(db, sturdyRef, ownerPattern) {
     return;
   }
 
-  const hashedSturdyRef = token._id;
   // TODO(soon): Revoke OAuth tokens.
 
   if (token.frontendRef && token.frontendRef.notificationHandle) {
@@ -678,8 +679,6 @@ async function dropInternal(db, sturdyRef, ownerPattern) {
   } else {
     await db.removeApiTokens({ _id: hashedSturdyRef });
   }
-
-  await dropSavedReference(db, token);
 }
 
 const startupCompleted = new Promise((resolve, reject) => {
