@@ -274,6 +274,19 @@ impl Repository {
     }
 }
 
+// Meteor splits on /\s*,\s*/. Only whitespace adjacent to commas is removed.
+pub(super) fn organization_domains(domains: &str) -> impl Iterator<Item = &str> {
+    let last = domains.matches(',').count();
+    domains.split(',').enumerate().map(move |(i, domain)| {
+        let domain = if i > 0 { domain.trim_start() } else { domain };
+        if i < last {
+            domain.trim_end()
+        } else {
+            domain
+        }
+    })
+}
+
 pub(super) fn credential_in_organization(membership: &Document, credential: &Document) -> bool {
     let enabled = |name: &str| truth(at(membership, &format!("{name}.enabled")));
     let email_domains = string(membership, "emailToken.domain");
@@ -283,19 +296,7 @@ pub(super) fn credential_in_organization(membership: &Document, credential: &Doc
         let domain = email.rsplit('@').next().unwrap_or("");
         // Match legacy precedence: an email credential that fails this check
         // does not fall through to another provider on the same credential.
-        let last = email_domains.matches(',').count();
-        return email_domains.split(',').enumerate().any(|(index, suffix)| {
-            // JS split(/\s*,\s*/) trims around commas, not the outer ends.
-            let suffix = if index > 0 {
-                suffix.trim_start()
-            } else {
-                suffix
-            };
-            let suffix = if index < last {
-                suffix.trim_end()
-            } else {
-                suffix
-            };
+        return organization_domains(&email_domains).any(|suffix| {
             if let Some(suffix) = suffix.strip_prefix('*') {
                 suffix.starts_with('.') && domain.ends_with(suffix)
             } else {

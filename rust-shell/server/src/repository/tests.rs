@@ -7185,10 +7185,11 @@ async fn exercise_email_delivery(repo: &Repository, session: &crate::session::Se
         doc!{"_id":"serverTitle","value":"Native test"},doc!{"_id":"organizationSettings","value":{"disallowGuests":true}},
         doc!{"_id":"organizationMembership","value":{"emailToken":{"enabled":true,"domain":"example.test"}}},
     ]).await.unwrap();
-    assert!(repo
-        .prepare_verification_email(&session.token, "outside@other.test", "code", true)
-        .await
-        .is_err());
+    assert!(matches!(
+        repo.prepare_verification_email(&session.token, "outside@other.test", "code", true)
+            .await,
+        Err(Error::Invalid("User not in organization."))
+    ));
     assert!(users
         .find_one(doc! {"services.email.email":"outside@other.test"})
         .await
@@ -7956,16 +7957,19 @@ async fn exercise_oauth_login(
         outsider.identity.email = "pretend@example.test".into();
         outsider.identity.verified_email = true;
         assert!(
-            repo.login_with_oauth(&crate::oauth::Verified::Google(outsider.clone()), None)
-                .await
-                .is_err(),
+            matches!(
+                repo.login_with_oauth(&crate::oauth::Verified::Google(outsider.clone()), None)
+                    .await,
+                Err(Error::OrganizationMembershipRequired)
+            ),
             "An email suffix must not replace Google's hosted domain"
         );
         outsider.identity.id = "new-outside-google".into();
-        assert!(repo
-            .login_with_oauth(&crate::oauth::Verified::Google(outsider), None)
-            .await
-            .is_err());
+        assert!(matches!(
+            repo.login_with_oauth(&crate::oauth::Verified::Google(outsider), None)
+                .await,
+            Err(Error::Invalid("User not in organization."))
+        ));
         assert!(repo
             .db
             .collection::<Document>("users")

@@ -3,7 +3,8 @@
 use super::{
     account_settings::credential_ids,
     error::storage_error,
-    presentation::{date, regex_literal, string, truth},
+    grain_policy::organization_domains,
+    presentation::{at, date, regex_literal, string, truth},
     Error, ManagedUser, Repository,
 };
 use crate::{
@@ -53,48 +54,44 @@ fn exists(path: &str) -> Document {
     doc! {"$ne":[{"$type":path},"missing"]}
 }
 
+// Mirror presentation::truth for provider fields, including legacy empty values.
+fn service_present(provider: &str) -> Document {
+    let path = format!("$services.{provider}");
+    doc! {"$not":[{"$in":[{"$ifNull":[path,null]},[null,false,0,"",f64::NAN]]}]}
+}
+
 fn org_test(membership: &Document) -> Bson {
-    let mut any = Vec::new();
-    for provider in ["ldap", "saml", "oidc", "google", "emailToken"] {
-        let Ok(rule) = membership.get_document(provider) else {
-            continue;
-        };
-        if !truth(rule.get("enabled")) {
-            continue;
-        }
-        match provider {
-            "google" => {
-                let domain = string(rule, "domain");
-                if !domain.is_empty() {
-                    any.push(doc! {"$eq":[{"$toLower":"$services.google.hd"},{"$literal":domain}]});
-                }
-            }
-            "emailToken" => {
-                let domains = string(rule, "domain");
-                if domains.is_empty() {
-                    continue;
-                }
-                let patterns = domains
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| {
-                        if let Some(suffix) = s.strip_prefix("*.") {
-                            format!(".+\\.{}", regex_literal(suffix))
-                        } else {
-                            regex_literal(s)
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                if !patterns.is_empty() {
-                    any.push(doc! {"$regexMatch":{"input":{"$arrayElemAt":[{"$split":[{"$toLower":"$services.email.email"},"@"]},-1]},
-                        "regex":{"$literal":format!("^(?:{})$",patterns.join("|"))}}});
-                }
-            }
-            _ => any.push(exists(&format!("$services.{provider}"))),
-        }
+    let enabled = |name: &str| truth(at(membership, &format!("{name}.enabled")));
+    let mut providers: Vec<_> = ["ldap", "oidc", "saml"]
+        .into_iter()
+        .filter(|name| enabled(name))
+        .map(service_present)
+        .collect();
+    let google = string(membership, "google.domain");
+    if enabled("google") && !google.is_empty() {
+        providers.push(doc! {"$eq":[{"$toLower":"$services.google.hd"},{"$literal":google}]});
     }
-    Bson::Document(doc! {"$or":any})
+    let other = doc! {"$or":providers};
+
+    // As in credential_in_organization, an enabled email rule decides the
+    // result for an email credential even when another service is present.
+    let domains = string(membership, "emailToken.domain");
+    if !enabled("emailToken") || domains.is_empty() {
+        return Bson::Document(other);
+    }
+    let patterns = organization_domains(&domains)
+        .map(|domain| {
+            if let Some(suffix) = domain.strip_prefix("*.") {
+                format!(r".*\.{}", regex_literal(suffix))
+            } else {
+                regex_literal(domain)
+            }
+        })
+        .collect::<Vec<_>>();
+    let domain = doc! {"$arrayElemAt":[{"$split":[{"$toLower":"$services.email.email"},"@"]},-1]};
+    let matches = doc! {"$regexMatch":{"input":domain,
+    "regex":{"$literal":format!(r"\A(?:{})\z", patterns.join("|"))}}};
+    Bson::Document(doc! {"$cond":[service_present("email"),matches,other]})
 }
 
 // Select only the fields that the UI can display. Never materialize provider

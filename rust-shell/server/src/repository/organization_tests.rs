@@ -7,9 +7,58 @@ use std::sync::Arc;
 
 fn rules() -> Document {
     doc! {
-        "emailToken": {"enabled":true, "domain":"*.example.com,example.org"},
+        "emailToken": {"enabled":true, "domain":" leading.test, *.example.com , example.org, trailing.test "},
         "google": {"enabled":true, "domain":"example.com"},
         "ldap": {"enabled":true}, "oidc": {"enabled":true}, "saml": {"enabled":true},
+    }
+}
+
+fn credential_cases() -> Vec<(&'static str, Document, bool)> {
+    vec![
+        (
+            "outside",
+            doc! {"email":{"email":"user@outside.test"}},
+            false,
+        ),
+        (
+            "wildcard",
+            doc! {"email":{"email":"user@dept.example.com"}},
+            true,
+        ),
+        ("exact", doc! {"email":{"email":"user@example.org"}}, true),
+        ("hosted", doc! {"google":{"hd":"example.com"}}, true),
+        ("other", doc! {"google":{"hd":"outside.test"}}, false),
+        ("ldap", doc! {"ldap":{"id":"ldap-user"}}, true),
+        ("oidc", doc! {"oidc":{"id":"oidc-user"}}, true),
+        ("saml", doc! {"saml":{"id":"saml-user"}}, true),
+        (
+            "leading",
+            doc! {"email":{"email":"user@leading.test"}},
+            false,
+        ),
+        (
+            "trailing",
+            doc! {"email":{"email":"user@trailing.test"}},
+            false,
+        ),
+        (
+            "mixed",
+            doc! {"email":{"email":"user@outside.test"},"ldap":{"id":"mixed"}},
+            false,
+        ),
+        ("empty", doc! {"ldap":null,"oidc":false,"saml":""}, false),
+    ]
+}
+
+#[test]
+fn organization_credential_membership() {
+    let membership = rules();
+    for (id, services, expected) in credential_cases() {
+        assert_eq!(
+            credential_in_organization(&membership, &doc! {"services":services}),
+            expected,
+            "{id}"
+        );
     }
 }
 
@@ -29,66 +78,62 @@ async fn check_directory(repo: Arc<Repository>) -> capnp::Result<()> {
         .await
         .unwrap();
 
-    // The directory computes membership in MongoDB. Check it against the
-    // same cases as the Rust predicate used at login.
-    let cases = [
+    // The member qualifies through the second login credential. The visitor
+    // has a matching email only among credentials that cannot sign in.
+    let accounts = [
         (
-            "outside",
-            doc! {"email":{"email":"user@outside.test"}},
-            false,
+            "member",
+            DirectAccess::Member,
+            &["outside", "wildcard"][..],
+            &["hosted", "ldap", "oidc", "saml"][..],
         ),
         (
-            "wildcard",
-            doc! {"email":{"email":"user@dept.example.com"}},
-            true,
+            "visitor",
+            DirectAccess::None,
+            &["other", "mixed", "leading", "trailing", "empty"][..],
+            &["exact"][..],
         ),
-        ("exact", doc! {"email":{"email":"user@example.org"}}, true),
-        ("hosted", doc! {"google":{"hd":"example.com"}}, true),
-        ("other", doc! {"google":{"hd":"outside.test"}}, false),
-        ("ldap", doc! {"ldap":{"id":"ldap-user"}}, true),
-        ("oidc", doc! {"oidc":{"id":"oidc-user"}}, true),
-        ("saml", doc! {"saml":{"id":"saml-user"}}, true),
     ];
-    let mut users = Vec::new();
-    for (id, services, expected) in &cases {
-        let credential = doc! {"_id":*id, "type":"credential", "services":services};
-        assert_eq!(
-            credential_in_organization(&membership, &credential),
-            *expected,
-            "{id}"
-        );
-        users.push(credential);
+    let cases = credential_cases();
+    let mut users: Vec<_> = cases
+        .iter()
+        .map(|(id, services, _)| doc! {"_id":*id, "type":"credential", "services":services})
+        .collect();
+    let refs = |ids: &[&str]| ids.iter().map(|id| doc! {"id":*id}).collect::<Vec<_>>();
+    for (id, _, login, linked) in accounts {
+        users.push(doc! {"_id":id, "type":"account",
+        "loginCredentials":refs(login), "nonloginCredentials":refs(linked)});
     }
-    // A second login credential can qualify the account. A linked non-login
-    // credential can be a member without granting membership to its account.
-    users.extend([
-        doc! {"_id":"member", "type":"account", "loginCredentials":[{"id":"outside"},{"id":"wildcard"}],
-            "nonloginCredentials":[{"id":"hosted"},{"id":"ldap"},{"id":"oidc"},{"id":"saml"}]},
-        doc! {"_id":"visitor", "type":"account", "loginCredentials":[{"id":"other"}],
-            "nonloginCredentials":[{"id":"exact"}]},
-    ]);
     repo.db
         .collection::<Document>("users")
         .insert_many(users)
         .await
         .unwrap();
 
-    for (id, access, expected_count) in [
-        ("member", DirectAccess::Member, 6),
-        ("visitor", DirectAccess::None, 2),
-    ] {
+    for (id, access, login, linked) in accounts {
         let mut request = account.read_user_request();
         request.get().set_id(id);
         let response = request.send().promise.await?;
         let user = test_rpc::outcome(response.get()?.get_result()?).unwrap();
         assert_eq!(user.get_effective_access()?, access, "{id}");
-        let credentials = user.get_credentials()?;
-        assert_eq!(credentials.len(), expected_count);
-        for credential in credentials {
-            let key = credential.get_id()?.to_str()?;
-            let (_, _, expected) = cases.iter().find(|(id, _, _)| *id == key).unwrap();
-            assert_eq!(credential.get_organization_member(), *expected, "{key}");
+
+        let expected = login
+            .iter()
+            .chain(linked)
+            .map(|key| {
+                let (_, _, member) = cases.iter().find(|(name, _, _)| name == key).unwrap();
+                (*key, login.contains(key), *member)
+            })
+            .collect::<Vec<_>>();
+        let mut actual = Vec::new();
+        for credential in user.get_credentials()? {
+            actual.push((
+                credential.get_id()?.to_str()?,
+                credential.get_login(),
+                credential.get_organization_member(),
+            ));
         }
+        assert_eq!(actual, expected, "{id}");
     }
     Ok(())
 }
@@ -120,6 +165,18 @@ async fn organization_login_validation() {
         ])
         .await
         .unwrap();
+    // Creating a credential is an input validation step (400). Signing in
+    // with an existing credential is a permission check (403).
+    let creation = repo
+        .prepare_login_email("new@outside.test", "new")
+        .await
+        .err()
+        .unwrap();
+    let public: crate::application_error::Error = creation.into();
+    assert_eq!(
+        public,
+        (StatusCode::BAD_REQUEST, "User not in organization.".into())
+    );
     let denial = repo
         .login_with_email(outsider, "outside", None)
         .await
