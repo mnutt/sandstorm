@@ -4499,7 +4499,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
-    if (['rust-only','managed-dns','dev-mounts','roundcube'].includes(process.env.RUST_RECOVERY_CASE)) {
+    if (['rust-only','managed-dns','dev-mounts','roundcube','account-suspension'].includes(process.env.RUST_RECOVERY_CASE)) {
       const bundleRoot = await realpath(join(directory,'latest'));
       assert.ok(bundleRoot.startsWith(directory+'/'));
       if(process.env.RUST_RECOVERY_CASE==='managed-dns') managedDns=await managedDnsFixture(directory,bundleRoot,keys);
@@ -4512,6 +4512,12 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
       },{timeout:90000}).toBe(200);
       await isolatedProcess(directory,'meteor',undefined,0);
+      if (process.env.RUST_RECOVERY_CASE === 'account-suspension') {
+        const {verifyAccountSuspension} = await import('./account-suspension.mjs');
+        page = await context.newPage();
+        await verifyAccountSuspension({page, origin:mainOrigin, directory, mongo, mongoValue, control});
+        return;
+      }
       if (process.env.RUST_RECOVERY_CASE === 'roundcube') {
         const {verifyRoundcube} = await import('./roundcube.mjs');
         page = await context.newPage();

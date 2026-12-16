@@ -1,5 +1,5 @@
 import { Conn } from 'capnp-es';
-import { AdminConfiguration, DirectAccess, FailureCode, Shell } from '../src/generated/shell';
+import { AccountStateChange, AdminConfiguration, DirectAccess, FailureCode, Shell } from '../src/generated/shell';
 import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
@@ -43,6 +43,26 @@ export async function verifySelfDemotionDenied(id: string) {
     if (!result._isFailure || result.failure.code !== FailureCode.INVALID_INPUT ||
         !result.failure.message.includes('your own administrative access')) {
       throw new Error('Expected the server to reject administrator self-demotion.');
+    }
+  } finally {
+    account.client.close();
+    conn.shutdown();
+  }
+}
+
+export async function verifySuspensionDenied(id: string) {
+  const socket = await openRpcSocket();
+  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
+  conn.onError = () => {};
+  const account = conn.bootstrap(Shell).account().getAccount();
+  try {
+    const {result} = await account.changeUserState(p => {
+      p.id = id;
+      p.expected = AccountStateChange.ACTIVATE;
+      p.change = AccountStateChange.SUSPEND;
+    }).promise();
+    if (!result._isFailure || result.failure.code !== FailureCode.PERMISSION_DENIED) {
+      throw new Error('Expected the server to reject suspension by a non-admin.');
     }
   } finally {
     account.client.close();
