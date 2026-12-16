@@ -1,6 +1,6 @@
 // Use the packaged server's authenticated WebSocket independently of the UI's admin gate.
 import { Conn, Message } from 'capnp-es';
-import { AdminIdentity, AdminIdentity_Kind as Kind, FailureCode, Shell, type AdminIdentity$Client } from '../src/generated/shell';
+import { AdminIdentity, AdminIdentity_Kind as Kind, Shell, type AdminIdentity$Client } from '../src/generated/shell';
 import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
 
@@ -33,30 +33,5 @@ export function savedSmtp(secret: string) {
       sender: smtp.config.returnAddress, username: smtp.config.username, hasSecret: smtp.hasSecret,
       secretDisclosed: new TextDecoder().decode(message.toArrayBuffer()).includes(secret),
     };
-  });
-}
-
-export function deniedIdentity(port: number) {
-  return withIdentity(async identity => {
-    const requests = [
-      () => identity.read(),
-      () => identity.save(p => { p._initEdit()._initConfig().kind = Kind.EMAIL_TOKEN; }),
-      () => identity.disable(p => { p.kind = Kind.GITHUB; }),
-      () => identity.signOutProvider(p => { p.kind = Kind.EMAIL_TOKEN; }),
-      () => identity.testSend(p => {
-        p.recipient = 'forbidden@example.test';
-        const config = p._initEdit()._initConfig();
-        config.kind = Kind.SMTP;
-        config.hostname = '127.0.0.1';
-        config.port = port;
-        config.returnAddress = 'denied@example.test';
-      }),
-    ];
-    const denied = [];
-    for (const request of requests) {
-      const {result} = await request().promise();
-      denied.push(result._isFailure && result.failure.code === FailureCode.PERMISSION_DENIED);
-    }
-    return denied;
   });
 }

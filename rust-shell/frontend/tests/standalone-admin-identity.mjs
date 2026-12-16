@@ -35,13 +35,6 @@ async function verifyNonAdmin(page, origin, smtp) {
       await guest.goto(origin + '/admin/' + section);
       await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
     }
-
-    await serveProbe(guest, './admin-identity-probe.ts', 'admin-identity-probe.js');
-    const beforeSend = smtp.messages.length;
-    const denied = await guest.evaluate(async port =>
-      (await import('/admin-identity-probe.js')).deniedIdentity(port), smtp.port);
-    assert.deepEqual(denied, [true, true, true, true, true], 'read, save, disable, signOutProvider and testSend must each return permissionDenied');
-    assert.equal(smtp.messages.length, beforeSend);
   } finally {
     await guest.close();
   }
@@ -172,5 +165,5 @@ export async function verifyIdentity(page, origin, smtp) {
   }
 
   await verifyNonAdmin(page, origin, smtp);
-  console.log('Verified persisted identity settings, write-only SMTP credentials, draft test delivery and non-admin RPC denials.');
+  console.log('Verified persisted identity settings, write-only SMTP credentials, draft test delivery and non-admin page restrictions.');
 }

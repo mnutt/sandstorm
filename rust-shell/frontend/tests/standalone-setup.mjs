@@ -4,9 +4,8 @@ import {execFileSync} from 'node:child_process';
 import {createHash, X509Certificate} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {chromium, expect} from '@playwright/test';
-import {rpcSession, serveProbe} from './harness.mjs';
+import {rpcSession} from './harness.mjs';
 import {verifyAdmin} from './standalone-admin.mjs';
-import {verifyConfigurationDenied} from './standalone-admin-config.mjs';
 import {signedSmtpFixture, textBody} from './smtp-harness.mjs';
 
 const [control, origin, certificate, relayKey] = process.argv.slice(2);
@@ -191,7 +190,6 @@ try {
       await guest.goto(origin+'/admin/users/invite');
       await expect(guest.getByText('Administrator access is required.')).toBeVisible();
       if (address === 'second@example.test') {
-        await verifyConfigurationDenied(guest, origin);
         await guest.goto(origin+'/admin/users');
         await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
         await page.goto(origin+'/account');
@@ -222,11 +220,6 @@ try {
         await guest.goto(page.url());
         await expect(guest.getByText('Direct access: Administrator (your account)')).toBeVisible();
         await expect(guest.getByRole('button',{name:'Save access'})).toHaveCount(0);
-        await serveProbe(guest, './admin-config-denial-probe.ts', 'admin-self-probe.js');
-        await guest.evaluate(async () => {
-          const probe = await import('/admin-self-probe.js');
-          await probe.verifySelfDemotionDenied(location.pathname.split('/').at(-1));
-        });
         await guest.goto(origin+'/admin/users');
         await expect(guest.getByRole('columnheader',{name:'Account',exact:true})).toBeVisible();
         await role.selectOption({label:'No direct grant'});

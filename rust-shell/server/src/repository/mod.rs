@@ -75,6 +75,8 @@ mod admin_certs;
 mod admin_config;
 mod admin_identity;
 mod admin_monitor;
+#[cfg(test)]
+mod admin_rpc_tests;
 mod admin_users;
 mod installations;
 mod invitations;

@@ -1,23 +1,6 @@
 import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
-import {serveProbe} from './harness.mjs';
 import {smtpFixture, textBody} from './smtp-harness.mjs';
-
-async function verifyMemberDenied(page, origin) {
-  const member = await page.context().browser().newPage({ignoreHTTPSErrors:true});
-  try {
-    await member.goto(origin + '/login');
-    await member.getByRole('button', {name:'Bob', exact:true}).click();
-    await expect(member.locator('.account-name')).toHaveText(/Bob/);
-    await serveProbe(member, './admin-config-denial-probe.ts', 'member-probe.js');
-    await member.evaluate(async () => {
-      const probe = await import('/member-probe.js');
-      await probe.verifySuspensionDenied('suspensionTarget');
-    });
-  } finally {
-    await member.close();
-  }
-}
 
 export async function verifyAccountSuspension({page, origin, directory, mongo, mongoValue, control}) {
   const run = script => mongo(directory, script);
@@ -55,7 +38,6 @@ export async function verifyAccountSuspension({page, origin, directory, mongo, m
         logins:[account,email].map(user => user.services.resume?.loginTokens?.length ?? 0)
       };
     })()`);
-    await verifyMemberDenied(page, origin);
     assert.deepEqual(await state(), {logins:[1,1]});
 
     await run("db.users.updateOne({_id:'suspensionTarget'},{$set:{'payments.id':'fixture'}})");
@@ -118,6 +100,12 @@ export async function verifyAccountSuspension({page, origin, directory, mongo, m
 async function verifyVoluntaryDeletion(page, origin, run, read, smtp) {
   const member = await page.context().browser().newPage({ignoreHTTPSErrors:true});
   try {
+    const login = async () => {
+      await member.goto(origin + '/login');
+      await member.getByRole('button', {name:'Bob', exact:true}).click();
+      await expect(member.locator('.account-name')).toHaveText(/Bob/);
+    };
+    await login();
     const id = await read(`db.users.findOne({'loginCredentials.id':
       db.users.findOne({'services.dev.name':'Bob Dev User'})._id})._id`);
     await run(`
@@ -125,12 +113,6 @@ async function verifyVoluntaryDeletion(page, origin, run, read, smtp) {
       db.users.updateOne({_id:'${id}'},{$push:{loginCredentials:{id:'bobEmail'}},
         $set:{primaryEmail:'bob@example.test'}});
     `);
-    const login = async () => {
-      await member.goto(origin + '/login');
-      await member.getByRole('button', {name:'Bob', exact:true}).click();
-      await expect(member.locator('.account-name')).toHaveText(/Bob/);
-    };
-    await login();
     await member.goto(origin + '/account');
     const start = member.getByRole('button', {name:'Delete my account', exact:true});
     const confirm = member.getByLabel('Type “delete my account” to confirm');

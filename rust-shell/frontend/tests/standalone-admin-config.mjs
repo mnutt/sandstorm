@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {expect} from '@playwright/test';
 import {verifyGrainCreation} from './standalone-grain.mjs';
-import {rpcSession, serveProbe} from './harness.mjs';
+import {rpcSession} from './harness.mjs';
 
 async function save(page, section) {
   const button = page.getByRole('button', {name:section === 'maintenance' ? 'Set message' : 'Save', exact:true});
@@ -144,17 +144,5 @@ export async function verifyConfiguration(page, origin) {
     await expect(banner.filter({hasText:message})).toHaveCount(0);
   } finally {
     await viewer.close();
-  }
-}
-
-// Call while the bootstrap still holds a signed-in non-admin invitee page.
-export async function verifyConfigurationDenied(member, origin) {
-  const path = 'admin-config-denial-probe.js';
-  await member.goto(origin + '/account');
-  await serveProbe(member, './admin-config-denial-probe.ts', path);
-  try {
-    await member.evaluate(async path => (await import('/' + path)).verifyDenied(), path);
-  } finally {
-    await member.unroute('**/' + path);
   }
 }
