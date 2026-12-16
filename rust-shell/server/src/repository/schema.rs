@@ -213,6 +213,7 @@ impl Repository {
 }
 
 pub(super) const PRIVATE_NETWORKS: &str = "10.0.0.0/8\n127.0.0.0/8\n169.254.0.0/16\n172.16.0.0/12\n192.168.0.0/16\n::1/128\nfc00::/7\nfe80::/10";
+pub(super) const DEFAULT_APP_SOURCE_URL: &str = "https://apps.sandstorm.org";
 const DEFAULT_APPS: [&str; 5] = [
     "8aspz4sfjnp8u89000mh2v1xrdyx97ytn8hq71mdzv4p4d8n0n3h",
     "h37dm17aa89yrd8zuqpdn36p6zntumtv08fjpu8a8zrte7q1cn60",
@@ -244,7 +245,7 @@ impl Repository {
         if version.is_some_and(|v| v < 42) {
             return Err(Error::Invalid("Upgrade this database to Sandstorm migration 42 before switching to standalone mode."));
         }
-        if version.is_some_and(|v| v > 44) {
+        if version.is_some_and(|v| v > 45) {
             return Err(Error::Invalid(
                 "This database requires a newer version of the standalone shell.",
             ));
@@ -257,10 +258,19 @@ impl Repository {
             return self.initialize_empty_database(testing, dev_accounts).await;
         };
         if version == 42 {
-            self.db.collection::<Document>("users").update_many(
-                doc!{"dailySentMailCount":{"$exists":true},"dailySentMailDay":{"$exists":false}},
-                vec![doc!{"$set":{"dailySentMailDay":{"$dateTrunc":{"date":"$$NOW","unit":"day"}}}}])
-                .await.map_err(storage_error("schema.mail_quota"))?;
+            let settings = self.db.collection::<Document>("settings");
+            for (key, old_url) in [
+                ("appMarketUrl", "https://apps.sandstorm.io"),
+                ("appIndexUrl", "https://app-index.sandstorm.io"),
+            ] {
+                settings
+                    .update_one(
+                        doc! {"_id":key,"value":old_url},
+                        doc! {"$set":{"value":DEFAULT_APP_SOURCE_URL}},
+                    )
+                    .await
+                    .map_err(storage_error("schema.app_sources"))?;
+            }
             revisions
                 .update_one(
                     doc! {"_id":"migrations_applied","value":42},
@@ -271,11 +281,25 @@ impl Repository {
             version = 43;
         }
         if version == 43 {
-            self.withdraw_revoked_discovery().await?;
+            self.db.collection::<Document>("users").update_many(
+                doc!{"dailySentMailCount":{"$exists":true},"dailySentMailDay":{"$exists":false}},
+                vec![doc!{"$set":{"dailySentMailDay":{"$dateTrunc":{"date":"$$NOW","unit":"day"}}}}])
+                .await.map_err(storage_error("schema.mail_quota"))?;
             revisions
                 .update_one(
                     doc! {"_id":"migrations_applied","value":43},
                     doc! {"$set":{"value":44}},
+                )
+                .await
+                .map_err(storage_error("schema.progress"))?;
+            version = 44;
+        }
+        if version == 44 {
+            self.withdraw_revoked_discovery().await?;
+            revisions
+                .update_one(
+                    doc! {"_id":"migrations_applied","value":44},
+                    doc! {"$set":{"value":45}},
                 )
                 .await
                 .map_err(storage_error("schema.progress"))?;
@@ -404,8 +428,8 @@ impl Repository {
         let smtp = initial_smtp(host, std::env::var("MAIL_URL").ok().as_deref());
         let mut defaults = vec![
             doc! {"_id":"serverTitle","value":host},
-            doc! {"_id":"appMarketUrl","value":"https://apps.sandstorm.io"},
-            doc! {"_id":"appIndexUrl","value":"https://app-index.sandstorm.io"},
+            doc! {"_id":"appMarketUrl","value":DEFAULT_APP_SOURCE_URL},
+            doc! {"_id":"appIndexUrl","value":DEFAULT_APP_SOURCE_URL},
             doc! {"_id":"appUpdatesEnabled","value":true},
             doc! {"_id":"smtpConfig","value":smtp},
             doc! {"_id":"organizationMembership","value":{"google":{"enabled":false,"domain":""},"email":{"enabled":false,"domain":""},"ldap":{"enabled":false},"saml":{"enabled":false}}},
@@ -438,7 +462,7 @@ impl Repository {
         self.db
             .collection::<Document>("migrations")
             .insert_many([
-                doc! {"_id":"migrations_applied","value":44},
+                doc! {"_id":"migrations_applied","value":45},
                 doc! {"_id":"new_server_migrations_applied","value":true},
             ])
             .session(&mut tx)

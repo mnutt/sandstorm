@@ -231,9 +231,10 @@ and `mongosh` removed and exercises recovery across credential publication.
 Before serving requests, Rust establishes the database indexes for sign-in,
 grain ownership and sharing. On a fresh database it installs the initial server,
 mail, application catalog and network settings transactionally. It also applies
-the mail quota and revoked API discovery migrations to databases at revision 42
-or 43. For an older installation, run the existing shell through migration 42
-before enabling standalone mode. To supply your own HTTPS credentials, run
+migration 43 for the default app source URLs, 44 for mail quotas and 45 for
+revoked API discovery records. Custom app source URLs are preserved.
+For an older installation, run the existing shell through migration 42 before
+enabling standalone mode. To supply your own HTTPS credentials, run
 `sandstorm install-certificate fullchain.pem private-key.pem` on the host. The
 key must be unencrypted and the certificate must cover the shell and wildcard
 domains. The gateway picks up the change without a restart. With HTTPS ready,

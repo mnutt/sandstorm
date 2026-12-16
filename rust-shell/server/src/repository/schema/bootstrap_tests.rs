@@ -62,7 +62,7 @@ async fn rejected_standalone_startup_preserves_collections_and_indexes() {
         .await
         .unwrap();
     let markers = db.collection::<Document>("migrations");
-    for version in [None, Some(41), Some(45)] {
+    for version in [None, Some(41), Some(46)] {
         if let Some(version) = version {
             markers
                 .update_one(
@@ -172,7 +172,7 @@ async fn concurrent_standalone_migrations() {
     let start = || async {
         repo.initialize_schema(false, false).await.unwrap();
         for marker in [
-            doc! {"_id":"migrations_applied","value":44},
+            doc! {"_id":"migrations_applied","value":45},
             doc! {"_id":"new_server_migrations_applied","value":true},
         ] {
             assert!(markers.find_one(marker).await.unwrap().is_some());

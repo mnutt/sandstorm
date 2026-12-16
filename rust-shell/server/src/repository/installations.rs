@@ -96,23 +96,23 @@ impl Repository {
             upload_reason: upload_reason.into(),
         })
     }
-    async fn install_url_setting(&self, id: &str, default: &str) -> Result<String, Error> {
+    async fn install_url_setting(&self, id: &str) -> Result<String, Error> {
         let record = self.find("settings", doc! {"_id":id}).await?;
         let value = record
             .as_ref()
             .map(|row| string(row, "value"))
             .unwrap_or_default();
-        http_url(if value.is_empty() { default } else { &value })
+        http_url(if value.is_empty() {
+            super::schema::DEFAULT_APP_SOURCE_URL
+        } else {
+            &value
+        })
     }
     pub async fn install_catalog(&self, token: &str) -> Result<InstallCatalog, Error> {
         let account = self.authorize(token).await?;
         let permissions = self.install_permissions(&account).await?;
-        let market_url = self
-            .install_url_setting("appMarketUrl", "https://apps.sandstorm.io")
-            .await?;
-        let index = self
-            .install_url_setting("appIndexUrl", "https://app-index.sandstorm.io")
-            .await?;
+        let market_url = self.install_url_setting("appMarketUrl").await?;
+        let index = self.install_url_setting("appIndexUrl").await?;
         let actions = self
             .aggregate(
                 "userActions",

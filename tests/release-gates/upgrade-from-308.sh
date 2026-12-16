@@ -88,6 +88,20 @@ current_mongo_eval() {
     --username sandstorm --password="$password" --authenticationDatabase admin --eval "$javascript"
 }
 
+# The gateway can serve /apps before Meteor records the last migration.
+after_migrations() {
+  current_mongo_eval '
+    const d = db.getSiblingDB("meteor");
+    const deadline = Date.now() + 30000;
+    let migration;
+    do {
+      migration = d.migrations.findOne({_id: "migrations_applied"});
+      if (migration && migration.value >= 45) break;
+      sleep(100);
+    } while (Date.now() < deadline);
+  '"$1"
+}
+
 json_field() {
   node -e \
     'const state = require(process.argv[1]); process.stdout.write(String(state[process.argv[2]]));' \
@@ -169,6 +183,8 @@ old_mongo_eval '
   var grain = d.grains.find().sort({lastUsed: -1}).limit(1).next();
   var account = d.users.findOne({_id: grain.userId});
   var credential = d.users.findOne({_id: account.loginCredentials[0].id});
+  d.settings.update({_id: "appMarketUrl"}, {$set: {value: "https://apps.sandstorm.io"}}, {upsert: true});
+  d.settings.update({_id: "appIndexUrl"}, {$set: {value: "https://custom.example.test"}}, {upsert: true});
   d.settings.update(
     {_id: "meteorUpgradeGate"},
     {_id: "meteorUpgradeGate", value: "build308-preserved"},
@@ -208,13 +224,13 @@ if grep -q "IndexKeySpecsConflict" "$LOG_FILE"; then
   fail "OIDC index reconciliation raced eager index creation"
 fi
 
-current_mongo_eval '
-  const d = db.getSiblingDB("meteor");
-  const migration = d.migrations.findOne({_id: "migrations_applied"});
+after_migrations '
   const marker = d.settings.findOne({_id: "meteorUpgradeGate"});
   const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
   const state = {
     migration: migration && migration.value,
+    market: d.settings.findOne({_id: "appMarketUrl"}).value,
+    index: d.settings.findOne({_id: "appIndexUrl"}).value,
     marker: marker && marker.value,
     users: d.users.countDocuments(),
     grains: d.grains.countDocuments(),
@@ -222,7 +238,8 @@ current_mongo_eval '
     oidcUnique: oidc && oidc.unique,
     oidcSparse: oidc && oidc.sparse,
   };
-  if (state.migration !== 44 || state.marker !== "build308-preserved" ||
+  if (state.migration !== 45 || state.marker !== "build308-preserved" ||
+      state.market !== "https://apps.sandstorm.org" || state.index !== "https://custom.example.test" ||
       state.users < 2 || state.grains < 1 || state.packages < 1 ||
       !state.oidcUnique || !state.oidcSparse) {
     throw new Error(`post-upgrade database validation failed: ${JSON.stringify(state)}`);
@@ -284,12 +301,10 @@ echo "Removing the failpoint and verifying explicit restart recovery"
 rm "$INSTALL_DIR/var/migration-test-failure"
 "$INSTALL_DIR/sandstorm" start
 wait_for_shell
-current_mongo_eval '
-  const d = db.getSiblingDB("meteor");
-  const migration = d.migrations.findOne({_id: "migrations_applied"});
+after_migrations '
   const marker = d.settings.findOne({_id: "meteorUpgradeGate"});
   const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 44 ||
+  if (!migration || migration.value !== 45 ||
       !marker || marker.value !== "build308-preserved" ||
       !oidc || !oidc.unique || !oidc.sparse) {
     throw new Error("migration restart recovery validation failed");

@@ -7,7 +7,7 @@ async fn trash_expiration_rechecks_cutoff_and_preserves_active_shares() {
     let (_dir, _mongo, repo) = crate::repository::test_replica::fixture().await;
     repo.db
         .collection::<Document>("migrations")
-        .insert_one(doc! {"_id":"migrations_applied","value":44})
+        .insert_one(doc! {"_id":"migrations_applied","value":45})
         .await
         .unwrap();
     repo.initialize_schema(true, false).await.unwrap();

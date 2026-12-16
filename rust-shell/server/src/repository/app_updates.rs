@@ -689,7 +689,7 @@ mod tests {
         repo.db
             .collection::<Document>("migrations")
             .insert_many([
-                doc! {"_id":"migrations_applied","value":44},
+                doc! {"_id":"migrations_applied","value":45},
                 doc! {"_id":"new_server_migrations_applied","value":false},
             ])
             .await

@@ -200,14 +200,66 @@ async fn exercise_standalone_schema(port: u16) {
         .insert_one(doc! {"_id":"dav","hash2":token_hash("revoked")})
         .await
         .unwrap();
-    col("migrations")
-        .update_one(
-            doc! {"_id":"migrations_applied"},
-            doc! {"$set":{"value":42}},
-        )
-        .await
-        .unwrap();
-    repo.initialize_schema(false, false).await.unwrap();
+    let marker = doc! {"_id":"migrations_applied"};
+    let settings = col("settings");
+    let market = doc! {"_id":"appMarketUrl"};
+    let index = doc! {"_id":"appIndexUrl"};
+    let default_url = "https://apps.sandstorm.org";
+    let custom_url = "https://custom.example.test";
+    for key in [&market, &index] {
+        let row = settings.find_one(key.clone()).await.unwrap().unwrap();
+        assert_eq!(row.get_str("value").unwrap(), default_url);
+    }
+    for (version, market_url, index_url, expected_market, expected_index) in [
+        (
+            42,
+            "https://apps.sandstorm.io",
+            custom_url,
+            default_url,
+            custom_url,
+        ),
+        (
+            42,
+            custom_url,
+            "https://app-index.sandstorm.io",
+            custom_url,
+            default_url,
+        ),
+        // An installation on dev already applied 43. Do not replay it.
+        (
+            43,
+            "https://apps.sandstorm.io",
+            default_url,
+            "https://apps.sandstorm.io",
+            default_url,
+        ),
+    ] {
+        for (key, value) in [(&market, market_url), (&index, index_url)] {
+            settings
+                .update_one(key.clone(), doc! {"$set":{"value":value}})
+                .await
+                .unwrap();
+        }
+        col("users")
+            .update_one(doc! {"_id":"a"}, doc! {"$unset":{"dailySentMailDay":""}})
+            .await
+            .unwrap();
+        col("migrations")
+            .update_one(marker.clone(), doc! {"$set":{"value":version}})
+            .await
+            .unwrap();
+        repo.initialize_schema(false, false).await.unwrap();
+        for (key, expected) in [(&market, expected_market), (&index, expected_index)] {
+            let row = settings.find_one(key.clone()).await.unwrap().unwrap();
+            assert_eq!(row.get_str("value").unwrap(), expected);
+        }
+        let applied = col("migrations")
+            .find_one(marker.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied.get_i32("value").unwrap(), 45);
+    }
     repo.initialize_schema(false, false).await.unwrap();
     let user = repo.find("users", doc! {"_id":"a"}).await.unwrap().unwrap();
     assert_eq!(user.get_i32("dailySentMailCount").unwrap(), 7);
@@ -228,7 +280,7 @@ async fn exercise_standalone_schema(port: u16) {
             .unwrap(),
         "My server"
     );
-    for unsupported in [41, 45] {
+    for unsupported in [41, 46] {
         let marker = doc! {"_id":"migrations_applied"};
         col("migrations")
             .update_one(marker.clone(), doc! {"$set":{"value":unsupported}})
@@ -5436,11 +5488,11 @@ async fn exercise_installations(repo: &Repository) {
     repo.db.collection::<Document>("appIndex").insert_one(doc! {"_id":"install-test","packageId":&update_id,"name":"Update","version":"3.0","versionNumber":3}).await.unwrap();
     let catalog = repo.install_catalog(&token).await.unwrap();
     assert!(catalog.permissions.can_install && catalog.permissions.can_upload);
-    assert_eq!(catalog.market_url, "https://apps.sandstorm.io/");
+    assert_eq!(catalog.market_url, "https://apps.sandstorm.org/");
     assert_eq!(catalog.updates.len(), 1);
     assert_eq!(
         catalog.updates[0].url,
-        format!("https://app-index.sandstorm.io/packages/{update_id}")
+        format!("https://apps.sandstorm.org/packages/{update_id}")
     );
     let mut installation = repo.installation_watch(&token, &id).unwrap();
     let first = installation.next(repo, None).await.unwrap();

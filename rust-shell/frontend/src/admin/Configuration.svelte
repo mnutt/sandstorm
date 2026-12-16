@@ -60,7 +60,7 @@
 
   function restore() {
     if (!draft) return;
-    if (section==='app-sources') draft.appSources={...draft.appSources,appMarketUrl:'https://apps.sandstorm.io', appIndexUrl:'https://app-index.sandstorm.io', appUpdatesEnabled:true};
+    if (section==='app-sources') draft.appSources={...draft.appSources,appMarketUrl:'https://apps.sandstorm.org', appIndexUrl:'https://apps.sandstorm.org', appUpdatesEnabled:true};
     if (section==='networking') draft.networking.ipBlacklist=draft.defaultIpBlacklist;
     if (section==='hosting-management') draft.hostingManagement={...draft.hostingManagement,quotaEnabled:false, quotaLdapAttribute:'quota', billingPromptUrl:''};
     notice=''; error='';

@@ -339,7 +339,7 @@ fn safe_demo_url(url: &str) -> bool {
         || [
             "http://sandstorm.io/",
             "https://sandstorm.io/",
-            "https://alpha-j7uny7u376jnimcsx34c.sandstorm.io/",
+            "https://apps.sandstorm.org/packages/",
             "https://app-index.sandstorm.io/",
         ]
         .iter()
