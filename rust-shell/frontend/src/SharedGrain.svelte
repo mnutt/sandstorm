@@ -16,7 +16,7 @@
   import Button from './components/ui/Button.svelte';
   let { switchAccount, redeem, openAccountGrain, openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
     {switchAccount?:()=>Promise<void>;redeem?:()=>Promise<string>;openAccountGrain?:(id:string)=>void;unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
-      pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string)=>void} = $props();
+      pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string,recipientOnly?:boolean)=>void} = $props();
   let phase = $state<'loading'|'choice'|'opening'|'open'|'error'>('loading');
   let info = $state({title:'Shared grain',recipientOnly:false,existingGrainId:'',canSave:false,signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
   let grain = $state<ActiveGrain|null>(null);
@@ -132,7 +132,7 @@
       const result = unwrap(response.result);
       info = {title:result.title,recipientOnly:result.recipientOnly,existingGrainId:result.existingGrainId,canSave:result.canSave,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
       accountChanged?.(info.signedIn);
-      metadataChanged(info.title, '');
+      metadataChanged(info.title, '', info.recipientOnly);
       phase = 'choice';
     } catch (err) {
       if (current !== generation) return;
@@ -146,6 +146,13 @@
     else if (info.existingGrainId && openAccountGrain) untrack(() => openAccountGrain?.(info.existingGrainId));
     else if (!info.signedIn && info.guestsAllowed) void open(false);
   });
+  let switching = $state(false);
+  async function requestAccountSwitch() {
+    if (switching || !switchAccount) return;
+    switching = true;
+    try { await switchAccount(); }
+    finally { switching = false; }
+  }
   function chooseIdentity() {
     clear();
     void start();
@@ -229,7 +236,7 @@
       {:else if info.recipientOnly}
         <p>This grain was shared with a specific account.</p>
         {#if info.signedIn}
-          <Button onclick={() => { rememberRoute(); void switchAccount?.(); }}>Sign out and switch accounts</Button>
+          <Button disabled={switching} onclick={requestAccountSwitch}>Sign out and switch accounts</Button>
         {:else}
           <a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a>
         {/if}

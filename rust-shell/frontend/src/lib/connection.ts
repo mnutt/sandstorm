@@ -157,7 +157,7 @@ export class ShellConnection {
     this.events.status('connecting', '');
     this.connect();
   }
-  async logout() {
+  async logout(onSuccess?: () => void) {
     // Ignore transport closure caused by revocation while awaiting the logout
     // response; reconnecting here could abort the IdP redirect response.
     const generation = ++this.generation;
@@ -169,6 +169,8 @@ export class ShellConnection {
       if (!response.ok) throw new Error('Unable to sign out. Please try again.');
       const result = await response.json();
       if (generation !== this.generation) return;
+      // Save a return destination only after success, including IdP redirects.
+      onSuccess?.();
       this.clear();
       const warning = typeof result.warning === 'string' ? result.warning : '';
       setPresentation(null);

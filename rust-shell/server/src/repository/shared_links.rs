@@ -22,6 +22,12 @@ pub enum SharedRenewal {
     RefreshStorage(String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LinkScope {
+    MainShell,
+    BearerOnly,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LinkPreview {
     pub title: String,
@@ -447,16 +453,79 @@ impl Repository {
         &self,
         webkey: &str,
     ) -> Result<Option<LinkPreview>, Error> {
-        Box::pin(self.preview_shared_link(webkey, None, false)).await
+        Box::pin(self.preview_shared_link(webkey, None, LinkScope::BearerOnly)).await
+    }
+
+    // A direct link is a bookmark for an existing grant. Check availability
+    // before asking anyone to switch accounts, without naming the recipient.
+    async fn preview_direct_link(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        token: &Document,
+        account: Option<Account>,
+    ) -> Result<LinkPreview, Error> {
+        let recipient = at(token, "owner.user.accountId")
+            .and_then(Bson::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or(Error::SharedLinkUnavailable)?;
+        let grain = token
+            .get_str("grainId")
+            .map_err(|_| Error::SharedLinkUnavailable)?;
+        if !token
+            .get_document("owner")
+            .is_ok_and(|owner| owner.len() == 1)
+            || grain.is_empty()
+            || truth(token.get("revoked"))
+            || truth(token.get("suspended"))
+            || token.contains_key("trashed")
+            || token.get_str("objectType").ok() != Some("missing")
+            || token.contains_key("frontendRef")
+        {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        check_token_expiration(token)?;
+        let existing = account.as_ref().is_some_and(|a| a.account_id == recipient);
+        if !existing {
+            super::observation::network_read("users", recipient);
+            self.db.collection::<Document>("users")
+                .find_one(doc! {"_id":recipient, "suspended":{"$exists":false}, "loginCredentials":{"$exists":true}})
+                .projection(doc! {"_id":1})
+                .session(&mut *snapshot)
+                .await
+                .map_err(storage_error("shared_links.recipient"))?
+                .ok_or(Error::SharedLinkUnavailable)?;
+        }
+        if !self
+            .check_permissions_held(
+                snapshot,
+                grain,
+                Principal::Account(recipient.to_owned()),
+                HashSet::new(),
+            )
+            .await?
+        {
+            return Err(Error::SharedLinkUnavailable);
+        }
+        Ok(LinkPreview {
+            title: "Shared grain".into(),
+            guests_allowed: false,
+            can_save: false,
+            recipient_only: true,
+            visitor: account.map(|a| SharedVisitor {
+                name: a.name,
+                picture: a.picture,
+                existing_grain_id: existing.then(|| grain.to_owned()),
+            }),
+        })
     }
 
     pub(crate) async fn preview_shared_link(
         &self,
         webkey: &str,
         login: Option<&str>,
-        allow_direct: bool,
+        scope: LinkScope,
     ) -> Result<Option<LinkPreview>, Error> {
-        self.inspect_shared_link_hash(&link_hash(webkey)?, login, allow_direct)
+        self.inspect_shared_link_hash(&link_hash(webkey)?, login, scope)
             .await
     }
 
@@ -464,7 +533,7 @@ impl Repository {
         &self,
         hash: &str,
         login: Option<&str>,
-        allow_direct: bool,
+        scope: LinkScope,
     ) -> Result<Option<LinkPreview>, Error> {
         let mut snapshot = self.gateway_snapshot().await?;
         let token = self.sharing_token(&mut snapshot, hash).await?;
@@ -476,46 +545,11 @@ impl Repository {
             },
             None => None,
         };
-        let visitor = |account: Account, existing_grain_id| SharedVisitor {
-            name: account.name,
-            picture: account.picture,
-            existing_grain_id,
-        };
-        // Direct links are bookmarks for a recipient's existing grant. They
-        // cannot open a shared session or reveal the recipient to another viewer.
-        if allow_direct && !is_bearer_token(&token) {
-            let recipient = at(&token, "owner.user.accountId")
-                .and_then(Bson::as_str)
-                .filter(|id| !id.is_empty())
-                .ok_or(Error::SharedLinkUnavailable)?;
-            let grain = token
-                .get_str("grainId")
-                .map_err(|_| Error::SharedLinkUnavailable)?;
-            if !token
-                .get_document("owner")
-                .is_ok_and(|owner| owner.len() == 1)
-                || grain.is_empty()
-                || truth(token.get("revoked"))
-                || truth(token.get("suspended"))
-                || token.contains_key("trashed")
-                || token.get_str("objectType").ok() != Some("missing")
-                || token.contains_key("frontendRef")
-            {
-                return Err(Error::SharedLinkUnavailable);
-            }
-            check_token_expiration(&token)?;
-            let existing = account.as_ref().is_some_and(|a| a.account_id == recipient);
-            if existing {
-                self.require_account_grain_access(&mut snapshot, grain, recipient)
-                    .await?;
-            }
-            return Ok(Some(LinkPreview {
-                title: "Shared grain".into(),
-                guests_allowed: false,
-                can_save: false,
-                recipient_only: true,
-                visitor: account.map(|a| visitor(a, existing.then(|| grain.to_owned()))),
-            }));
+        if scope == LinkScope::MainShell && !is_bearer_token(&token) {
+            return self
+                .preview_direct_link(&mut snapshot, &token, account)
+                .await
+                .map(Some);
         }
         let Some(link) = self
             .shared_link_from_token(&mut snapshot, hash, token)
@@ -541,7 +575,11 @@ impl Repository {
                         .await
                         .map_err(storage_error("shared_links.saved"))?
                         .is_some());
-            Some(visitor(account, existing.then_some(link.grain_id)))
+            Some(SharedVisitor {
+                name: account.name,
+                picture: account.picture,
+                existing_grain_id: existing.then_some(link.grain_id),
+            })
         } else {
             None
         };

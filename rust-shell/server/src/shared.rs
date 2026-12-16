@@ -1,6 +1,6 @@
 use crate::{
     grain::View,
-    repository::{Error, Repository, SharedRenewal},
+    repository::{Error, LinkScope, Repository, SharedRenewal},
     session::Session,
     shell_capnp::{shared_session, shared_shell},
 };
@@ -59,7 +59,7 @@ impl SharedRow {
         login_key: Option<&str>,
     ) -> Result<(), crate::application_error::Error> {
         let preview = repo
-            .inspect_shared_link_hash(&self.webkey_hash, None, false)
+            .inspect_shared_link_hash(&self.webkey_hash, None, LinkScope::BearerOnly)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
         if self.reveal_identity {
@@ -332,8 +332,13 @@ impl shared_shell::Server for SharedShell {
         let info = match async {
             let key = self.webkey(webkey).await?;
             let login = self.available_login(&key).await?;
+            let scope = if self.standalone.is_none() {
+                LinkScope::MainShell
+            } else {
+                LinkScope::BearerOnly
+            };
             self.repository
-                .preview_shared_link(&key, login, self.standalone.is_none())
+                .preview_shared_link(&key, login, scope)
                 .await?
                 .ok_or(Error::SharedLinkUnavailable)
         }

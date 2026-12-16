@@ -1522,8 +1522,16 @@ async function verifyDirectShare(directory, page, grainId) {
       identityId:${JSON.stringify(randomBytes(32).toString('hex'))}, title:${JSON.stringify(title)},
       denormalizedGrainMetadata:{appId:grain.appId, appTitle:{defaultText:'Test App'}}}}})`);
   const frame = page.frameLocator('.frame-stage iframe:visible');
-  async function checkOpen() {
-    await expect(page).toHaveURL(origin + '/grain/' + grainId);
+  async function checkOpen(path = '') {
+    await expect(page).toHaveURL(origin + '/grain/' + grainId + path);
+    if (path) {
+      // The fixture serves its document only at the root. Check the actual
+      // frame destination before reopening the root to exercise editor access.
+      await expect.poll(() => page.frames().some(frame =>
+        frame.parentFrame() === page.mainFrame() && frame.url().endsWith(path))).toBe(true);
+      await page.goto(link);
+      await expect(page).toHaveURL(origin + '/grain/' + grainId);
+    }
     await expect(page.getByRole('heading', {name:title, exact:true})).toBeVisible();
     await expect(frame.getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
     assert.equal(await frame.locator('body').evaluate(async () =>
@@ -1534,26 +1542,50 @@ async function verifyDirectShare(directory, page, grainId) {
     await page.getByRole('button', {name:'Sign out', exact:true}).click();
     await expect(page).toHaveURL(origin + '/login');
   }
+  async function loginAsCarol() {
+    await page.getByRole('button', {name:'Carol', exact:true}).click();
+    await expect(page.locator('.account-name')).toHaveText(/Carol/);
+    await expect(page.locator(`a[href^="/shared/${key}"]`)).toHaveCount(0);
+  }
+  const switchAccount = page.getByRole('button', {name:'Sign out and switch accounts'});
+  async function checkFailedSwitch() {
+    const pending = Promise.withResolvers();
+    await page.route(origin + '/auth/logout', async route => {
+      await pending.promise;
+      await route.fulfill({status:503});
+    }, {times:1});
+    await switchAccount.click();
+    try { await expect(switchAccount).toBeDisabled(); }
+    finally { pending.resolve(); }
+    await expect(switchAccount).toBeEnabled();
+    await page.goto(origin + '/grains');
+    await expect(page.locator('.account-name')).toHaveText(/Carol/);
+    await expect(page).toHaveURL(origin + '/grains');
+  }
   try {
     await page.goto(link);
     await checkOpen();
     for (const wrongAccount of [false, true]) {
       await signOut();
+      const path = wrongAccount ? '/docs/one?mode=edit#part' : '';
       if (wrongAccount) {
-        await page.getByRole('button', {name:'Carol', exact:true}).click();
-        await expect(page.locator('.account-name')).toHaveText(/Carol/);
+        await loginAsCarol();
+        await page.goto(link);
+        await checkFailedSwitch();
       }
-      await page.goto(link);
+      await page.goto(link + path);
       await expect(page.getByText('This grain was shared with a specific account.')).toBeVisible();
       await expect(page.locator('.frame-stage iframe')).toHaveCount(0);
       await expect(page.getByText(title, {exact:true})).toHaveCount(0);
-      if (wrongAccount) await page.getByRole('button', {name:'Sign out and switch accounts'}).click();
+      if (wrongAccount) await switchAccount.click();
       else await page.getByRole('link', {name:'Sign in with Sandstorm'}).click();
       await page.getByRole('button', {name:'Bob', exact:true}).click();
-      await checkOpen();
+      await checkOpen(path);
     }
-    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({
-      grainId:${JSON.stringify(grainId)}, "owner.user.accountId":${JSON.stringify(recipient)}})`), 1);
+    await signOut();
+    await loginAsCarol();
+    assert.deepEqual(await mongoValue(directory, `db.apiTokens.distinct("_id", {
+      grainId:${JSON.stringify(grainId)}, "owner.user.accountId":${JSON.stringify(recipient)}})`), [idOf(key)]);
     await mongo(directory, `db.apiTokens.updateOne({_id:${id}}, {$set:{revoked:true}})`);
     await page.goto(link);
     await expect(page.getByRole('alert')).toContainText('This sharing link is no longer available.');

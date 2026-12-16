@@ -141,8 +141,8 @@ export class ShellService {
     this.update({ deletionScheduled: true });
     await this.logout();
   }
-  async logout() {
-    try { return await this.connection.logout(); }
+  async logout(onSuccess?: () => void) {
+    try { return await this.connection.logout(onSuccess); }
     catch (error) { this.update({ connectionError: errorMessage(error) }); }
   }
   private async withNotice(shell: Shell$Client, key: string, operation: (notice: NotificationHandle$Client) => PromiseLike<unknown>) {

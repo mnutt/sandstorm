@@ -49,7 +49,7 @@
   let headerHeight = $state(44);
   let focusVersion = 0;
   let sharedAccount = $state<string>();
-  let sharedTabs = $state<{webkey:string;path:string;title:string;iconSrc:string;opened:boolean}[]>([]);
+  let sharedTabs = $state<{webkey:string;path:string;title:string;iconSrc:string;opened:boolean;persist:boolean}[]>([]);
   $effect(() => {
     const current = route;
     // Login, callback, and log pages do not restore a workspace.
@@ -64,7 +64,7 @@
       const account = model.accountKey || 'guest';
       if (sharedAccount !== account) {
         sharedAccount = account;
-        sharedTabs = readTabs(account,'shared').map(tab=>({webkey:tab.id,path:tab.path,title:'Shared grain',iconSrc:'',opened:false}));
+        sharedTabs = readTabs(account,'shared').map(tab=>({webkey:tab.id,path:tab.path,title:'Shared grain',iconSrc:'',opened:false,persist:true}));
       }
     }
     if (current.page === 'shared' && (model.status === 'ready' || model.status === 'signed-out')) {
@@ -73,12 +73,15 @@
         tab.path = current.path;
         tab.opened = true;
       } else {
-        sharedTabs.push({webkey:current.webkey,path:current.path,title:'Shared grain',iconSrc:'',opened:true});
+        sharedTabs.push({webkey:current.webkey,path:current.path,title:'Shared grain',iconSrc:'',opened:true,persist:false});
       }
     }
   });
   $effect(() => {
-    if (sharedAccount) saveTabs(sharedAccount,'shared',sharedTabs.map(tab=>({id:tab.webkey,path:tab.path})));
+    // Wait for inspection so account-switch prompts never enter a saved workspace.
+    if (sharedAccount) saveTabs(sharedAccount, 'shared', sharedTabs
+      .filter(tab => tab.persist)
+      .map(tab => ({id:tab.webkey, path:tab.path})));
   });
   function sharedPathChanged(webkey:string,path:string) {
     sharedTabs = sharedTabs.map(tab=>tab.webkey===webkey?{...tab,path}:tab);
@@ -89,8 +92,8 @@
     if (route.page==='shared' && route.webkey===webkey) navigate('/grains');
   }
   let sidebarCollapsed = $state(readSidebarCollapsed());
-  async function signOut() {
-    if (await service.logout()) navigation.navigate('/login');
+  async function signOut(onSuccess?: () => void) {
+    if (await service.logout(onSuccess)) navigation.navigate('/login');
   }
   function toggleSidebar() {
     sidebarCollapsed = !sidebarCollapsed;
@@ -285,11 +288,13 @@
       {@const active = route.page==='shared' && route.webkey===tab.webkey}
       <LazyPage module={import('./SharedGrain.svelte')} {active}>
         {#snippet children(SharedGrain)}
-          <SharedGrain switchAccount={signOut} redeem={() => saveSharedGrain(service.connection, tab.webkey)}
+          <SharedGrain switchAccount={() => signOut(rememberRoute)} redeem={() => saveSharedGrain(service.connection, tab.webkey)}
             openAccountGrain={id => openAccountGrain(tab.webkey, id)} unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} {active}
             openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
             toolbarTarget={toolbar} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
-            metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
+            metadataChanged={(title, iconSrc, recipientOnly) => {
+              sharedTabs = sharedTabs.map(item => item.webkey === tab.webkey ? {...item, title, iconSrc, persist:!recipientOnly} : item);
+            }} />
         {/snippet}
       </LazyPage>
     {/each}

@@ -2380,7 +2380,7 @@ async fn direct_link_previews_are_recipient_only() {
         (Some(bob_login.as_str()), Some("direct")),
     ] {
         let preview = repo
-            .preview_shared_link(key, login, true)
+            .preview_shared_link(key, login, LinkScope::MainShell)
             .await
             .unwrap()
             .unwrap();
@@ -2393,7 +2393,8 @@ async fn direct_link_previews_are_recipient_only() {
         );
     }
     assert!(matches!(
-        repo.preview_shared_link(key, Some(&bob_login), false).await,
+        repo.preview_shared_link(key, Some(&bob_login), LinkScope::BearerOnly)
+            .await,
         Err(Error::SharedLinkUnavailable)
     ));
     for change in [
@@ -2402,6 +2403,8 @@ async fn direct_link_previews_are_recipient_only() {
         doc! {"suspended":true},
         doc! {"expires":DateTime::from_millis(0)},
         doc! {"owner.webkey":null},
+        doc! {"grainId":"deleted"},
+        doc! {"owner.user.accountId":"deleted"},
         doc! {"objectId":"not a grain link"},
         doc! {"frontendRef":{"identity":"other"}},
     ] {
@@ -2410,10 +2413,13 @@ async fn direct_link_previews_are_recipient_only() {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(
-            repo.preview_shared_link(key, Some(&bob_login), true).await,
-            Err(Error::SharedLinkUnavailable)
-        ));
+        for login in [None, Some(carol_login.as_str()), Some(bob_login.as_str())] {
+            assert!(matches!(
+                repo.preview_shared_link(key, login, LinkScope::MainShell)
+                    .await,
+                Err(Error::SharedLinkUnavailable)
+            ));
+        }
         tokens
             .replace_one(doc! {"_id":token_hash(key)}, original)
             .await
