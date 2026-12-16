@@ -4,7 +4,7 @@ import { sharingState, writeRole } from './sharing-client';
 import { ApplicationError, unwrap, applicationErrorMessage } from './results';
 import { writeTokenOptions } from './template-options';
 import { PowerboxRequests } from './powerbox-client';
-import type { PowerboxActions, PowerboxState } from './powerbox-native';
+import type { PowerboxOperation, PowerboxState } from './powerbox-native';
 import type { SharingState } from './sharing';
 import type { GrainSession$Client, Sharing$Client, ViewReference$Client } from '../generated/shell';
 import type { ShellConnection } from './connection';
@@ -187,11 +187,11 @@ export class GrainService {
       throw new Error(message);
     } finally { if (generation === this.generation) this.renaming = false; }
   }
-  async powerbox(request: string, operation: Parameters<PowerboxActions['call']>[1], input: Record<string, unknown> = {}): Promise<PowerboxState> {
+  async powerbox(request: string, operation: PowerboxOperation): Promise<PowerboxState> {
     const session = this.session;
     const generation = this.generation;
     if (!session) throw new Error('No active grain.');
-    const result = await this.requests.call(session,request,operation,input);
+    const result = await this.requests.call(session, request, operation);
     if (generation !== this.generation) throw new Error('Grain session changed.');
     return result;
   }

@@ -472,7 +472,6 @@ impl OfferWait {
         match self.receive(ended, wait).await {
             Ok(ViewOffer::Grain(id)) => result.init_value().set_grain_id(id),
             Ok(ViewOffer::Shared(token)) => result.init_value().set_shared_token(token),
-            Ok(ViewOffer::Link(link)) => result.init_value().set_capability_link(link),
             Err(error) => return crate::workflow::failure(error, result.init_failure()),
         }
         Ok(())
@@ -902,7 +901,6 @@ pub(crate) mod tests {
         for offer in [
             ViewOffer::Grain("grain".into()),
             ViewOffer::Shared("accepted".into()),
-            ViewOffer::Link("https://api.test/#example".into()),
         ] {
             let mut msg = capnp::message::Builder::new_default();
             slot.respond(rx.clone(), ready(Ok(offer)), msg.init_root())
@@ -917,9 +915,6 @@ pub(crate) mod tests {
             match value.unwrap().which().unwrap() {
                 view_offer::GrainId(s) => assert_eq!(s.unwrap().to_str().unwrap(), "grain"),
                 view_offer::SharedToken(s) => assert_eq!(s.unwrap().to_str().unwrap(), "accepted"),
-                view_offer::CapabilityLink(s) => {
-                    assert_eq!(s.unwrap().to_str().unwrap(), "https://api.test/#example")
-                }
             }
         }
     }

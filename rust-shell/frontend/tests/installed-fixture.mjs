@@ -1,3 +1,4 @@
+import {createCipheriv, createHash, randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {access, readFile, realpath, rename, writeFile} from 'node:fs/promises';
@@ -48,4 +49,33 @@ export async function writeTestAppVariant(executable, destination, heading) {
   // Dev mount updates must leave the running executable's inode intact.
   await writeFile(destination + '.next', bytes, {mode:0o755});
   await rename(destination + '.next', destination);
+}
+
+export const fixtureTokenId = token => createHash('sha256').update(token).digest('base64');
+
+export function encryptFixtureValue(token, value) {
+  const cipher = createCipheriv('chacha20', Buffer.from(token, 'base64url'), Buffer.alloc(16));
+  return Buffer.concat([cipher.update(value), cipher.final()]).toString('base64');
+}
+
+// Seed temporary grants only in disposable installations. Keep Mongo's
+// representation out of the tests that exercise claim, save and restore.
+export async function seedRequestGrant(directory, mongo, page, source) {
+  await assertTestInstallation(directory);
+  const frame = new URL(await page.locator('.frame-stage iframe').getAttribute('src'));
+  const sessionId = frame.searchParams.get('sessionid');
+  assert.ok(sessionId);
+  const leaf = randomBytes(32).toString('base64url');
+  const encrypted = encryptFixtureValue(leaf, source);
+  await mongo(directory, `
+    const sessionId = ${JSON.stringify(sessionId)};
+    const {grainId} = db.sessions.findOne({_id:sessionId});
+    const parent = db.apiTokens.findOne({_id:${JSON.stringify(fixtureTokenId(source))}});
+    const grant = parent.accountId
+      ? {grainId:parent.grainId, accountId:parent.accountId, roleAssignment:{allAccess:null}}
+      : {parentTokenKey:BinData(0,${JSON.stringify(encrypted)})};
+    db.apiTokens.insertOne({...grant, _id:${JSON.stringify(fixtureTokenId(leaf))}, parentToken:parent._id,
+      created:new Date(), owner:{clientPowerboxRequest:{grainId, sessionId}}});
+  `);
+  return leaf;
 }

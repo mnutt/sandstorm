@@ -44,7 +44,6 @@ enum GrantChoice {
         target: crate::repository::OfferedView,
         role: String,
     },
-    Webkey(String),
     Service(crate::repository::ServiceChoice, String),
     Email {
         query: crate::repository::EmailQuery,
@@ -392,7 +391,6 @@ impl Request {
                     .clone(),
                 role: (*role).into(),
             }),
-            (Action::Webkey { url }, Some(_)) => Some(GrantChoice::Webkey((*url).into())),
             (Action::Direct, _) if self.email_addresses.contains_key(key) => {
                 Some(GrantChoice::Email {
                     query: self.email_query.clone().expect("native email query"),
@@ -523,11 +521,6 @@ impl Request {
                     &token,
                 )
                 .await?
-            }
-            GrantChoice::Webkey(link) => {
-                repo.redeem_powerbox_webkey(&session.token, &self.requesters, &link, &token)
-                    .await?;
-                String::new()
             }
         };
         self.check_live()?;

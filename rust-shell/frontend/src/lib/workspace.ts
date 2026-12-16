@@ -130,7 +130,7 @@ export class GrainWorkspace {
   rename(id: string, title: string) { return this.service(id).rename(title); }
   powerbox(id: string): PowerboxActions {
     const service = this.service(id);
-    return { call: (request, operation, input) => service.powerbox(request, operation, input) };
+    return { call: (request, operation) => service.powerbox(request, operation) };
   }
   sharing(id: string): SharingActions {
     const service = this.service(id);

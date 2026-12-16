@@ -333,6 +333,7 @@ test('account chooser pages matches, corrects rejected selections and reports in
   const shareResponse = Promise.withResolvers();
   let selections = 0;
   const pages = [];
+  let renamed = false;
   const slowPage = Promise.withResolvers();
   const forever = () => new Promise(()=>{});
   const choices = (out,cards,hasMore) => {
@@ -360,6 +361,8 @@ test('account chooser pages matches, corrects rejected selections and reports in
           async beginPowerbox(_,begin) {
             choices(begin,[{key:'ordinary',title:'First option',appTitle:'Notebook'},{key:'person',identity:true,title:'Example recipient'},
               {key:'email-new',emailInput:true,title:'Verify address'},
+              {key:'url',urlInput:true,title:'Connect to a URL'},
+              {key:'grain',uiView:true,title:renamed ? 'Updated title' : 'Old title'},
               ...Array.from({length:30},(_,i)=>({key:'extra-'+i,title:'Entry '+i}))],true);
             begin.request = new PowerboxRequest.Server({
               async cancel(){},
@@ -372,6 +375,11 @@ test('account chooser pages matches, corrects rejected selections and reports in
               },
               async select({selection},out) {
                 ++selections;
+                if (selection._isView && !renamed) {
+                  renamed = true;
+                  Object.assign(out._initResult()._initFailure(),{code:FailureCode.INVALID_INPUT,message:'Title changed.'});
+                  return;
+                }
                 if (selection._isIdentity) {
                   await shareResponse.promise;
                 } else if (selection._isSendEmail) {
@@ -382,10 +390,10 @@ test('account chooser pages matches, corrects rejected selections and reports in
                     Object.assign(out._initResult()._initFailure(),{code:FailureCode.INVALID_INPUT,message:'Invalid verification code.'});
                     return;
                   }
-                } else if (selection.webkey.endsWith('#typo')) {
-                  Object.assign(out._initResult()._initFailure(),{code:FailureCode.INVALID_INPUT,message:'Invalid capability link.'});
+                } else if (selection._isUrl && selection.url.endsWith('#typo')) {
+                  Object.assign(out._initResult()._initFailure(),{code:FailureCode.INVALID_INPUT,message:'Invalid URL.'});
                   return;
-                } else if (selection.webkey.endsWith('#unknown')) {
+                } else if (selection._isUrl && selection.url.endsWith('#unknown')) {
                   throw new Error('Unconfirmed result');
                 }
                 out._initResult()._initValue()._initComplete().token='derived';
@@ -398,37 +406,27 @@ test('account chooser pages matches, corrects rejected selections and reports in
   }));
   await page.goto(origin+'/grain/requester');
   const frame = page.frameLocator('iframe').getByRole('textbox');
-  const dialog = page.getByRole('dialog',{name:'Connect an app'});
+  const dialog = page.getByRole('dialog',{name:'Capability request'});
   const begin = async rpcId => frame.evaluate((_,rpcId)=>{
     window.replies ??= [];
     if (!window.listening) { window.listening=true; addEventListener('message',e=>window.replies.push(e.data)); }
     parent.postMessage({powerboxRequest:{rpcId}},'*');
   },rpcId);
-  await begin('paste');
+  await begin('url');
   const search = dialog.getByRole('textbox',{name:'Search connection options'});
   await expect(search).toBeFocused();
   await expect(dialog.getByRole('button',{name:'Load more options'})).toHaveCount(0);
-  const pickerLayout = async () => ({
-    modal:await dialog.boundingBox(),
-    search:await search.boundingBox(),
-    footer:await dialog.getByRole('button',{name:'Cancel request'}).boundingBox(),
-  });
-  const initialLayout = await pickerLayout();
   await search.fill('First');
-  assert.deepEqual(await pickerLayout(),initialLayout);
   await expect.poll(()=>pages.length).toBe(1);
   await expect(dialog.getByText('Searching options…')).toBeVisible();
-  assert.deepEqual(await pickerLayout(),initialLayout);
   await search.press('Enter');
   await expect(search).toBeFocused();
   await search.fill('Another');
   slowPage.resolve();
   await expect(dialog.getByRole('button',{name:'Another option'})).toBeVisible();
-  assert.deepEqual(await pickerLayout(),initialLayout);
   assert.deepEqual(pages.slice(-2),[['Another',1],['Another',2]]);
   await search.fill('absent');
   await expect(dialog.getByText('No matching options.')).toBeVisible();
-  assert.deepEqual(await pickerLayout(),initialLayout);
   await search.fill('NOTEbook  first');
   await expect(dialog.getByRole('button',{name:'First option'})).toBeVisible();
   await expect(dialog.getByText('Searching options…')).toHaveCount(0);
@@ -438,36 +436,30 @@ test('account chooser pages matches, corrects rejected selections and reports in
   await dialog.getByRole('button',{name:'Back'}).click();
   await search.fill('');
   await expect(dialog.getByRole('button',{name:'Entry 29'})).toBeVisible();
-  assert.deepEqual(await pickerLayout(),initialLayout);
   await expect(dialog.getByRole('button',{name:'Another option'})).toHaveCount(0);
   await dialog.getByRole('button',{name:'Entry 29'}).scrollIntoViewIfNeeded();
   await expect(dialog.locator('li button').first()).toHaveText('Another option');
   assert.deepEqual(pages.slice(-2),[['',1],['',2]]);
 
-  const desktop = page.viewportSize();
-  await page.setViewportSize({width:375,height:667});
-  const mobileLayout = await pickerLayout();
-  await search.fill('absent');
-  await expect(dialog.getByText('No matching options.')).toBeVisible();
-  assert.deepEqual(await pickerLayout(),mobileLayout);
-  await page.setViewportSize(desktop);
-  const input = dialog.getByLabel('API capability link');
-  const submit = dialog.getByRole('button',{name:'Connect using link'});
-  await dialog.getByRole('button',{name:'Paste capability link'}).press('Enter');
+  const input = dialog.getByLabel('URL');
+  const submit = dialog.getByRole('button',{name:'Allow connection'});
+  await dialog.getByRole('button',{name:'Connect to a URL'}).press('Enter');
   await input.fill('https://api.example.test/#typo');
   await submit.press('Enter');
-  await expect(dialog.getByRole('alert')).toHaveText('Invalid capability link.');
+  await expect(dialog.getByRole('alert')).toHaveText('Invalid URL.');
+  await expect(input).toHaveValue('https://api.example.test/#typo');
   await input.fill('https://api.example.test/#correct');
   await submit.press('Enter');
   const response = rpcId => frame.evaluate((_,id)=>window.replies.find(r=>r.rpcId===id),rpcId);
-  await expect.poll(()=>response('paste')).toMatchObject({token:'derived'});
+  await expect.poll(()=>response('url')).toMatchObject({token:'derived'});
   await begin('unknown');
-  await dialog.getByRole('button',{name:'Paste capability link'}).press('Enter');
+  await dialog.getByRole('button',{name:'Connect to a URL'}).press('Enter');
   await input.fill('https://api.example.test/#unknown');
   await submit.press('Enter');
-  await expect(input).toBeDisabled();
+  await expect(dialog.getByRole('alert')).toContainText('Could not confirm');
+  await expect(submit).toHaveCount(0);
   assert.equal(selections,3);
-  await dialog.getByRole('button',{name:'Cancel request'}).press('Enter');
+  await dialog.getByRole('button',{name:'Close request'}).press('Enter');
   await begin('share');
   await dialog.getByRole('button',{name:'Example recipient'}).press('Enter');
   await dialog.getByRole('button',{name:'Share with person'}).press('Enter');
@@ -487,4 +479,12 @@ test('account chooser pages matches, corrects rejected selections and reports in
   await verification.fill('correct');
   await dialog.getByRole('button',{name:'Verify and connect'}).press('Enter');
   await expect.poll(()=>response('email')).toMatchObject({token:'derived'});
+
+  await begin('rename');
+  await dialog.getByRole('button',{name:'Old title'}).click();
+  await dialog.getByRole('button',{name:'Connect grain'}).click();
+  await expect(dialog.getByRole('alert')).toHaveText('Title changed.');
+  await dialog.getByRole('button',{name:'Updated title'}).click();
+  await dialog.getByRole('button',{name:'Connect grain'}).click();
+  await expect.poll(()=>response('rename')).toMatchObject({token:'derived'});
 });

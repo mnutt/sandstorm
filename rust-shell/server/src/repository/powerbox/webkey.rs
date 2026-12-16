@@ -1,45 +1,5 @@
-//! Redeem a local bearer capability by creating a child sealed to the requester.
+//! Record first use of the links that contributed to a grant.
 use super::*;
-use reqwest::Url;
-
-fn api_token(link: &str, wildcard: &str) -> Result<String, Error> {
-    if link.len() > 16384 {
-        return Err(Error::Invalid("Capability link is too long."));
-    }
-    let url = Url::parse(link.trim()).map_err(|_| {
-        Error::Invalid("Paste a complete API capability link, including its #token.")
-    })?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(Error::Invalid(
-            "Use an HTTP or HTTPS capability link without embedded credentials.",
-        ));
-    }
-    let token = url
-        .fragment()
-        .filter(|s| !s.is_empty())
-        .ok_or(Error::Invalid(
-            "The capability link must include its #token.",
-        ))?;
-    // The platform compares wildcard hostnames independently of the listener port.
-    let wildcard = wildcard
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let host = url.host_str().unwrap_or("");
-    if host != wildcard.replace('*', "api") {
-        let hash = super::super::hash(&format!("x{token}"));
-        if host != wildcard.replace('*', &format!("api-{}", &hash[..32])) {
-            return Err(Error::Invalid(
-                "Use a capability link from this server with a matching API hostname.",
-            ));
-        }
-    }
-    Ok(token.to_owned())
-}
 
 impl Repository {
     pub(in crate::repository) async fn consume_first_uses(
@@ -70,15 +30,16 @@ impl Repository {
         Ok(())
     }
 
-    pub(crate) async fn redeem_powerbox_webkey(
+    // Build a temporary child for tests of existing grants and their parents.
+    #[cfg(test)]
+    pub(crate) async fn seed_powerbox_grant(
         &self,
         login: &str,
         chain: &[String],
-        link: &str,
+        source: &str,
         child: &str,
     ) -> Result<(), Error> {
-        let source = api_token(link, &self.wildcard)?;
-        let parent = token_hash(&source);
+        let parent = token_hash(source);
         writes::retry_aborted(|| async {
             let mut write = self.begin_write(login).await?;
             let (tx, account) = write.parts();
@@ -94,7 +55,7 @@ impl Repository {
                     grant.extend(doc! {"grainId":grain,"accountId":account,"roleAssignment":{"allAccess":Bson::Null}});
                 } else {
                     Box::pin(self.authorize_object_webkey(tx,row,&mut first_uses)).await?;
-                    grant.insert("parentTokenKey",http::encrypt(child,&source)?);
+                    grant.insert("parentTokenKey",http::encrypt(child,source)?);
                 }
                 self.consume_first_uses(tx,first_uses).await?;
                 let tokens = self.db.collection::<Document>("apiTokens");
@@ -103,36 +64,5 @@ impl Repository {
             }.await;
             write.finish(outcome).await
         }).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn accepts_only_local_api_links_bound_to_the_fragment() {
-        let wildcard = "box-*.example.test:7443";
-        let token = "abc";
-        let digest = super::super::super::hash("xabc");
-        for host in ["api".to_owned(), format!("api-{}", &digest[..32])] {
-            assert_eq!(
-                api_token(
-                    &format!("https://box-{host}.example.test:443/#{token}"),
-                    wildcard
-                )
-                .unwrap(),
-                token
-            );
-        }
-        for url in [
-            "https://box-api.example.test",
-            "https://user@box-api.example.test/#abc",
-            "https://box-api-deadbeef.example.test/#abc",
-            "https://box-api.example.test.other/#abc",
-            "ftp://box-api.example.test/#abc",
-            "https://box-ui.example.test/shared/abc",
-        ] {
-            assert!(api_token(url, wildcard).is_err());
-        }
     }
 }

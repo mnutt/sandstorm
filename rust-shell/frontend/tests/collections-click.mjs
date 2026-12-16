@@ -53,7 +53,7 @@ const collectionRow = (page, title) => nativeFrame(page).locator(entry).filter({
 
 async function addEntry(page, title, role) {
   await nativeFrame(page).locator('tr.add-grain button').click({timeout:60000});
-  const chooser = page.getByRole('dialog', {name:'Connect an app'});
+  const chooser = page.getByRole('dialog', {name:'Capability request'});
   await chooser.getByRole('button', {name:new RegExp(title)}).click();
   await chooser.getByLabel('Connection permissions').selectOption(role);
   await chooser.getByRole('button', {name:'Connect grain', exact:true}).click();

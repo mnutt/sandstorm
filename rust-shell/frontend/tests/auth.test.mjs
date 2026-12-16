@@ -218,20 +218,19 @@ async function runWorkflow(name) {
           if (input.key === 'person') {
             if (holdIdentity) await new Promise(resolve => { releaseIdentity = resolve; });
             assert.equal(input.mode,'identity'); assert.equal(input.role,'2'); return {status:'complete',token:'native-identity-token'}; }
-          if (input.key === 'url') { assert.equal(input.mode,'url'); assert.equal(input.url,'https://example.com/#bearer-secret'); return {status:'complete',token:'native-url-token'}; }
           if (input.key === 'google') {
             if(input.mode === 'oauthStart') {oauthReady.google=false;return {status:'oauth',request:'a'.repeat(64),url:oauthUrl('google')};}
             assert.equal(input.mode,'oauthFinish');
             return oauthReady.google ? {status:'complete',token:'native-google-token'} : {status:'waiting'};
           }
           if (input.mode === 'nested') {
-            if (input.nestedOperation === 'begin') return {status:'nested',view:{status:'choices',candidates:[{key:'child',title:'Nested grain',uiView:true,roles:[]}],limited:false,legacy:false}};
+            if (input.nestedOperation === 'begin') return {status:'nested',view:{status:'choices',candidates:[{key:'child',title:'Nested grain',uiView:true,roles:[]}],limited:false,legacy:true}};
             if (input.nestedOperation === 'select') return {status:'nested',view:{status:'complete',token:'native-nested-token'}};
             return {status:'nested',view:{}};
           }
-          if (input.mode === 'webkey' && input.url.includes('#denied')) return selectionResult(() => { throw Object.assign(new Error('You do not have access to this capability.'), {status:403}); });
-          if (input.mode === 'webkey' && input.url.includes('#unavailable')) throw Object.assign(new Error('Internal backend detail'), {status:503});
-          if (input.mode === 'webkey') { assert.equal(input.url,'https://api.example.test/#source-secret'); return {status:'complete',token:'derived-webkey-token'}; }
+          if (input.key === 'url' && input.url.includes('#denied')) return selectionResult(() => { throw Object.assign(new Error('You do not have access to this capability.'), {status:403}); });
+          if (input.key === 'url' && input.url.includes('#unavailable')) throw Object.assign(new Error('Internal backend detail'), {status:503});
+          if (input.key === 'url') { assert.equal(input.mode,'url'); assert.equal(input.url,'https://example.com/#bearer-secret'); return {status:'complete',token:'native-url-token'}; }
           if (input.key === 'view') return {status:'complete',token:'native-view-token',descriptor:'view-descriptor'};
           assert.equal(input.key,'provider'); providerComplete = false; nativeProviders.add(request);
           return {status:'provider',title:'Test provider',origin:grainOrigin,url:grainOrigin+'/powerbox-provider'};
@@ -1339,12 +1338,24 @@ async function runWorkflow(name) {
     await installed.close();
 
     // A failed lazy import must answer the app instead of leaving its RPC pending.
-    await management.route('**/PowerboxDialog-*.js', route => route.abort());
+    const powerboxDownload = Promise.withResolvers();
+    await management.route('**/PowerboxDialog-*.js', async route => {
+      await powerboxDownload.promise;
+      await route.abort();
+    });
     const appBody = management.frameLocator('iframe').locator('body');
+    const loadingDialog = management.getByRole('dialog',{name:'Capability request'});
+    await appBody.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'load-cancel',query:[]}}, '*'));
+    await expect(loadingDialog.getByRole('status')).toContainText('Loading connection options');
+    await loadingDialog.getByRole('button',{name:'Close request'}).click();
+    await expect.poll(() => appBody.evaluate(() => window.reply)).toEqual({rpcId:'load-cancel',canceled:true});
     await appBody.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'load-failure',query:[]}}, '*'));
+    await expect(loadingDialog).toBeVisible();
+    powerboxDownload.resolve();
     await expect.poll(() => appBody.evaluate(() => window.reply)).toEqual({
       rpcId: 'load-failure', error: 'Could not load the Powerbox dialog.',
     });
+    await expect(loadingDialog).toHaveCount(0);
     const tasksButton = management.getByRole('button',{name:'Scheduled tasks',exact:true});
     const grainHeader = management.locator('header.has-grain');
     const grainMenu = management.getByRole('button',{name:'Grain actions',exact:true});
@@ -1850,8 +1861,8 @@ async function runWorkflow(name) {
     await expect.poll(() => page.getByRole('link',{name:'Switch to Zebra shared'}).locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
     // This bridge fixture has no native offer storage. Reconnecting reports
     // the failure again and leaves the existing app session available.
-    const offerAlert = page.getByRole('alert').filter({hasText:'Could not receive the Powerbox offer'});
-    await offerAlert.getByRole('button', {name:'Reconnect Powerbox offers'}).click();
+    const offerAlert = page.getByRole('alert').filter({hasText:'Could not open the offered grain'});
+    await offerAlert.getByRole('button', {name:'Reconnect grain links'}).click();
     await expect(offerAlert).toBeVisible();
     const frameBox = await page.locator('iframe:visible').boundingBox();
     const headerBox = await page.locator('header').boundingBox();
@@ -2178,7 +2189,7 @@ async function runWorkflow(name) {
 
     progress('Powerbox selection, nested providers, and cancellation');
     // Native selection and embedded provider completion do not open a popup.
-    const nativeDialog = page.getByRole('dialog',{name:'Connect an app',exact:true});
+    const nativeDialog = page.getByRole('dialog',{name:'Capability request',exact:true});
     for (const kind of ['identity','url']) {
       await app.evaluate(kind => parent.postMessage({powerboxRequest:{rpcId:'native-'+kind,query:['supported']}},'*'),kind);
       await expect(nativeDialog.getByRole('button',{name:'Choose payment card in main shell'})).toHaveCount(0);
@@ -2197,13 +2208,12 @@ async function runWorkflow(name) {
     }
     for (const mode of ['view','provider','cancel-provider']) {
       await app.evaluate(mode => parent.postMessage({powerboxRequest:{rpcId:'native-'+mode,query:[]}},'*'), mode);
+      holdProviderPoll = mode === 'provider';
+      failProviderReceipt = mode === 'provider';
       await nativeDialog.getByRole('button',{name:mode === 'view' ? 'Whole grain' : 'Test provider',exact:true}).click();
       const pagesBefore = context.pages().length;
       if (mode === 'view') await nativeDialog.getByRole('button',{name:'Connect grain',exact:true}).click();
       else {
-        holdProviderPoll = mode === 'provider';
-        failProviderReceipt = mode === 'provider';
-        await nativeDialog.getByRole('button',{name:'Choose from app',exact:true}).click();
         await nativeDialog.frameLocator('iframe').getByRole('button',{name:'Select test object'}).waitFor();
         if (mode === 'provider') {
           await expect.poll(() => typeof releaseProviderPoll).toBe('function');
@@ -2214,7 +2224,9 @@ async function runWorkflow(name) {
             window.addEventListener('message',event=>window.nestedReplies.push(event.data));
             parent.postMessage({powerboxRequest:{rpcId:'nested-request',query:[]}},'*');
           });
-          const childDialog = page.getByRole('dialog',{name:'Connect an app',exact:true}).last();
+          const childDialog = page.getByRole('dialog',{name:'Capability request',exact:true}).last();
+          await expect(childDialog.getByText('Payment cards are unavailable inside another app’s picker.')).toBeVisible();
+          await expect(childDialog.getByRole('button',{name:'Choose payment card in main shell'})).toHaveCount(0);
           await childDialog.getByRole('button',{name:'Nested grain',exact:true}).click();
           await childDialog.getByRole('button',{name:'Connect grain',exact:true}).click();
           await expect.poll(() => providerFrame.locator('body').evaluate(() => window.nestedReplies.some(reply=>reply.rpcId==='nested-request' && reply.token==='native-nested-token'))).toBe(true);
@@ -2232,7 +2244,7 @@ async function runWorkflow(name) {
           await retry.click();
           await expect.poll(() => providerAcks).toBe(2);
         }
-        if (mode === 'cancel-provider') await nativeDialog.getByRole('button',{name:'Cancel request',exact:true}).click();
+        if (mode === 'cancel-provider') await nativeDialog.getByRole('button',{name:'Close request',exact:true}).click();
       }
       await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('native-'+mode);
       assert.equal(context.pages().length,pagesBefore);
@@ -2242,34 +2254,21 @@ async function runWorkflow(name) {
       await expect(nativeDialog).toHaveCount(0);
     }
 
-    await app.evaluate(() => { window.webkeyMessages = []; addEventListener('message', event => window.webkeyMessages.push(event.data));
-      parent.postMessage({powerboxRequest:{rpcId:'native-webkey',query:[]}},'*'); });
-    const beforePastePages = context.pages().length;
-    await nativeDialog.getByRole('button',{name:'Paste capability link',exact:true}).click();
-    await nativeDialog.getByLabel('API capability link',{exact:true}).fill('https://api.example.test/#source-secret');
-    await page.screenshot({path:'/tmp/sandstorm-rust-ui-powerbox-webkey.png'});
-    await nativeDialog.getByRole('button',{name:'Connect using link',exact:true}).click();
-    await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('native-webkey');
-    assert.equal(await app.evaluate(() => window.reply.token),'derived-webkey-token');
-    assert.equal(JSON.stringify(await app.evaluate(() => window.webkeyMessages)).includes('source-secret'),false);
-    assert.equal(await page.evaluate(() => JSON.stringify({...sessionStorage,...localStorage}).includes('source-secret')),false);
-    assert.equal(context.pages().length,beforePastePages);
-    await expect(nativeDialog).toHaveCount(0);
     for (const failure of ['denied', 'unavailable']) {
       await app.evaluate(failure => parent.postMessage({powerboxRequest:{rpcId:failure,query:[]}},'*'), failure);
-      await nativeDialog.getByRole('button',{name:'Paste capability link',exact:true}).click();
-      await nativeDialog.getByLabel('API capability link',{exact:true}).fill('https://api.example.test/#' + failure);
-      await nativeDialog.getByRole('button',{name:'Connect using link',exact:true}).click();
+      await nativeDialog.getByRole('button',{name:'Connect to a URL',exact:true}).click();
+      await nativeDialog.getByLabel('URL',{exact:true}).fill('https://example.com/#' + failure);
+      await nativeDialog.getByRole('button',{name:'Allow connection',exact:true}).click();
       await expect(nativeDialog.getByRole('alert')).toHaveText(failure === 'denied'
         ? 'You do not have access to this capability.'
         : 'Could not confirm the connection. Cancel and check the current status before trying again.');
       if (failure === 'denied') {
-        await nativeDialog.getByLabel('API capability link',{exact:true}).fill('https://api.example.test/#source-secret');
-        await nativeDialog.getByRole('button',{name:'Connect using link',exact:true}).click();
+        await nativeDialog.getByLabel('URL',{exact:true}).fill('https://example.com/#bearer-secret');
+        await nativeDialog.getByRole('button',{name:'Allow connection',exact:true}).click();
         await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('denied');
-        assert.equal(await app.evaluate(() => window.reply.token),'derived-webkey-token');
+        assert.equal(await app.evaluate(() => window.reply.token),'native-url-token');
       } else {
-        await nativeDialog.getByRole('button',{name:'Cancel request',exact:true}).click();
+        await nativeDialog.getByRole('button',{name:'Close request',exact:true}).click();
       }
       await expect(nativeDialog).toHaveCount(0);
       assert.equal(await page.locator('iframe').count(), 1, 'a request failure must not close the app');
@@ -2279,17 +2278,29 @@ async function runWorkflow(name) {
       parent.postMessage({powerboxRequest:{rpcId:'google-powerbox',query:[]}},'*');
     });
     await nativeDialog.getByRole('button',{name:/Connect to Google/}).click();
-    await nativeDialog.getByRole('button',{name:'Authorize Google',exact:true}).click();
+    const authorizeGoogle = nativeDialog.getByRole('button',{name:'Authorize Google',exact:true});
+    await page.evaluate(() => {
+      const open = window.open;
+      window.open = () => { window.open = open; return null; };
+    });
+    await authorizeGoogle.click();
+    await expect(nativeDialog.getByRole('alert')).toHaveText('Allow popups to authorize your account.');
+    await context.route('https://accounts.google.com/o/oauth2/auth**', route =>
+      route.fulfill({contentType:'text/html',body:'<script>window.close()</script>'}), {times:1});
+    await authorizeGoogle.click();
+    await expect(nativeDialog.getByRole('alert')).toHaveText('Authorization was canceled.');
+    await nativeDialog.getByRole('button',{name:/Connect to Google/}).click();
+    await authorizeGoogle.click();
     assert.equal((await app.evaluate(()=>window.googleResult)).token,'native-google-token');
 
-    await app.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'cancel-webkey',query:[]}},'*'));
-    await nativeDialog.getByRole('button',{name:'Paste capability link',exact:true}).click();
-    await nativeDialog.getByLabel('API capability link',{exact:true}).fill('https://api.example.test/#source-secret');
+    await app.evaluate(() => parent.postMessage({powerboxRequest:{rpcId:'cancel-url',query:[]}},'*'));
+    await nativeDialog.getByRole('button',{name:'Connect to a URL',exact:true}).click();
+    await nativeDialog.getByLabel('URL',{exact:true}).fill('https://example.com/#bearer-secret');
     await nativeDialog.getByRole('button',{name:'Back',exact:true}).click();
-    await nativeDialog.getByRole('button',{name:'Paste capability link',exact:true}).click();
-    await expect(nativeDialog.getByLabel('API capability link',{exact:true})).toHaveValue('');
-    await nativeDialog.getByRole('button',{name:'Cancel request',exact:true}).click();
-    await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('cancel-webkey');
+    await nativeDialog.getByRole('button',{name:'Connect to a URL',exact:true}).click();
+    await expect(nativeDialog.getByLabel('URL',{exact:true})).toHaveValue('');
+    await nativeDialog.getByRole('button',{name:'Close request',exact:true}).click();
+    await expect.poll(() => app.evaluate(() => window.reply?.rpcId)).toBe('cancel-url');
 
     await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'powerbox' } }, '*'));
     await page.getByRole('button', { name: 'Choose payment card in main shell' }).waitFor();
@@ -2314,7 +2325,7 @@ async function runWorkflow(name) {
     assert.equal(await app.evaluate(() => window.reply.descriptor), 'test-descriptor');
     await expect.poll(() => popup.isClosed()).toBe(true);
     await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'cancel' } }, '*'));
-    await page.getByRole('button', { name: 'Cancel request' }).click();
+    await nativeDialog.getByRole('button', { name: 'Close request' }).click();
     await expect.poll(() => app.evaluate(() => window.reply?.canceled)).toBe(true);
     assert.equal(await app.evaluate(() => window.reply.rpcId), 'cancel');
     await app.evaluate(() => parent.postMessage({ powerboxRequest: { rpcId: 'window-close' } }, '*'));

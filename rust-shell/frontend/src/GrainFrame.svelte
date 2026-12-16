@@ -13,6 +13,7 @@
   import type { listScheduledTasks } from './lib/grain-management';
   import type { ViewOffers } from './lib/view-offers';
   import { getContext, onMount, untrack } from 'svelte';
+  import PowerboxModal from './PowerboxModal.svelte';
   import { PowerboxChooser } from './lib/powerbox';
   import type { PowerboxActions } from './lib/powerbox-native';
   import { powerboxRequest, rpcId, type PowerboxRequest } from './lib/protocol';
@@ -22,19 +23,6 @@
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
-  let capabilityLink = $state('');
-  let copyStatus = $state('');
-  async function copyCapability(link: string) {
-    try {
-      await navigator.clipboard.writeText(link);
-      if (link === capabilityLink) copyStatus = 'Link copied.';
-    } catch {
-      if (link === capabilityLink) copyStatus = 'Select the link and copy it manually.';
-    }
-  }
-  $effect(() => {
-    if (!active || suspended || !viewOffers) capabilityLink = '';
-  });
   $effect(() => {
     const watcher = viewOffers;
     offerLink = '';
@@ -44,12 +32,7 @@
       if (active && watcher === viewOffers && document.visibilityState === 'visible') {
         offerLink = openOffer?.(path, grain.mainHref) || '';
       }
-    }, failed => { offerFailed = failed; }, link => {
-      if (active && watcher === viewOffers && document.visibilityState === 'visible') {
-        copyStatus = '';
-        capabilityLink = link;
-      }
-    });
+    }, failed => { offerFailed = failed; });
   });
   let frame = $state<HTMLIFrameElement>();
   let restarting = $state(false);
@@ -200,7 +183,6 @@
   $effect(() => { if (!active || suspended) cancelPowerbox(); });
   let documentLifetime = new AbortController();
   function retireDocument() {
-    capabilityLink = '';
     documentLifetime.abort();
     documentLifetime = new AbortController();
     titles.clear();
@@ -273,36 +255,25 @@
   </div>
   {#if pending && !choosing && powerboxActions}
     {@const owner = pending}
-    {#await loadPowerbox(owner)}
-      <LoadingStatus label="Loading Powerbox…" />
-    {:then PowerboxDialog}
-      {#if PowerboxDialog}
-        <PowerboxDialog request={owner.request} actions={powerboxActions} title={grain.title}
-          finish={result => finishPowerbox(owner, result)}
-          onCommitPending={value => { owner.commitPending = value; }}
-          legacy={() => startLegacy(owner, true)} />
-      {/if}
-    {/await}
+    <PowerboxModal title={grain.title} dismiss={() => cancelPowerbox()}>
+      {#await loadPowerbox(owner)}
+        <LoadingStatus label="Loading connection options…" />
+      {:then PowerboxDialog}
+        {#if PowerboxDialog}
+          <PowerboxDialog request={owner.request} actions={powerboxActions}
+            finish={result => finishPowerbox(owner, result)}
+            onCommitPending={value => { owner.commitPending = value; }}
+            legacy={() => startLegacy(owner, true)} />
+        {/if}
+      {/await}
+    </PowerboxModal>
   {/if}
   {#if choosing}<div role="status"><p>This app wants you to choose a capability.</p>
     <Button onclick={() => pending?.chooser?.open()}>Choose in Sandstorm</Button>
     <Button onclick={() => cancelPowerbox()}>Cancel request</Button></div>{/if}
-  {#if capabilityLink}
-    <Modal bind:open={() => !!capabilityLink, open => { if (!open) capabilityLink = ''; }}
-      title="Capability link" description={grain.title + ' offered a capability. Anyone with this link can use it. Paste it only into an app you trust.'}>
-      <label>API capability link
-        <TextInput readonly value={capabilityLink} autocomplete="off" spellcheck={false} onclick={event => event.currentTarget.select()} />
-      </label>
-      <p role="status">{copyStatus}</p>
-      <div class="dialog-actions">
-        <Button onclick={() => copyCapability(capabilityLink)}>Copy link</Button>
-        <Button variant="secondary" onclick={() => capabilityLink = ''}>Dismiss</Button>
-      </div>
-    </Modal>
-  {/if}
   {#if offerFailed}
-    <div role="alert">Could not receive the Powerbox offer.
-      <Button variant="secondary" onclick={() => viewOffers?.reconnect()}>Reconnect Powerbox offers</Button>
+    <div role="alert">Could not open the offered grain.
+      <Button variant="secondary" onclick={() => viewOffers?.reconnect()}>Reconnect grain links</Button>
     </div>
   {/if}
   {#if offerLink}

@@ -3,8 +3,8 @@
   import type { Snippet } from 'svelte';
   import ToolbarTip from './ToolbarTip.svelte';
   import Button from './Button.svelte';
-  let { open = $bindable(false), title, description, triggerLabel, triggerVariant = 'secondary', triggerContent, onTrigger, returnFocus, wide = false, busy = false, children }:
-    { open?: boolean; wide?: boolean; title: string; description: string; triggerLabel?: string; returnFocus?: HTMLElement; triggerContent?: Snippet; triggerVariant?: 'secondary' | 'chrome'; onTrigger?: () => void; busy?: boolean; children: Snippet } = $props();
+  let { open = $bindable(false), title, description, triggerLabel, triggerVariant = 'secondary', triggerContent, onTrigger, returnFocus, wide = false, compact = false, busy = false, children }:
+    { open?: boolean; wide?: boolean; compact?: boolean; title: string; description: string; triggerLabel?: string; returnFocus?: HTMLElement; triggerContent?: Snippet; triggerVariant?: 'secondary' | 'chrome'; onTrigger?: () => void; busy?: boolean; children: Snippet } = $props();
 </script>
 
 <Dialog.Root bind:open>
@@ -25,7 +25,7 @@
     </Dialog.Overlay>
     <Dialog.Content onCloseAutoFocus={event => { if (returnFocus?.isConnected) { event.preventDefault(); returnFocus.focus(); } }} escapeKeydownBehavior={busy ? 'ignore' : 'close'} interactOutsideBehavior="ignore">
       {#snippet child({ props })}
-        <div {...props} class="dialog" class:wide>
+        <div {...props} class="dialog" class:wide class:compact>
           <Dialog.Title>{#snippet child({ props })}<h2 {...props}>{title}</h2>{/snippet}</Dialog.Title>
           <Dialog.Description>{#snippet child({ props })}<p {...props}>{description}</p>{/snippet}</Dialog.Description>
           {@render children()}
@@ -61,6 +61,13 @@
   }
 
   .dialog.wide { width: min(44rem, calc(100vw - 2rem)); }
+
+  .dialog.compact {
+    padding: var(--ss-space-3);
+    box-shadow: 0 20px 52px #21132c50, 0 4px 14px #21132c30;
+  }
+  .compact h2 { margin-bottom: var(--ss-space-1); font-size: 1.125rem; padding-inline-end: 2rem; }
+  .compact p { margin-bottom: var(--ss-space-3); font-size: var(--ss-text-small); }
 
   h2 {
     margin: 0 0 var(--ss-space-3);

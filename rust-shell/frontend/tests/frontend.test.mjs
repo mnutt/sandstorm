@@ -640,14 +640,14 @@ test('cancel releases a late Powerbox begin without replacing the next request',
     return opening.promise;
   }})};
   const requests = new PowerboxRequests({run:p=>p});
-  const late = requests.call(session,'id','begin');
-  await requests.call(session,'id','cancel');
-  await requests.call(session,'id','begin');
+  const late = requests.call(session,'id',{type:'begin',query:[]});
+  await requests.call(session,'id',{type:'cancel'});
+  await requests.call(session,'id',{type:'begin',query:[]});
   opening.resolve(result);
   await assert.rejects(late,/closed/);
   await turn();
   assert.deepEqual([cancels,releases],[1,1]);
-  await requests.call(session,'id','cancel');
+  await requests.call(session,'id',{type:'cancel'});
   await turn();
   assert.deepEqual([cancels,releases],[2,2]);
 });
@@ -658,9 +658,9 @@ test('closing a parent disposes a nested begin that resolves after dismissal', a
   const parent = {...client('parent'),nested:()=>({promise:()=>opening.promise})};
   const session = {beginPowerbox:()=>({promise:async()=>({request:parent,...valueResult({_isWaiting:true})})})};
   const requests = new PowerboxRequests({run:p=>p});
-  await requests.call(session,'parent','begin');
-  const late = requests.call(session,'parent','select',{mode:'nested',nestedRequest:'child',nestedOperation:'begin'});
-  await requests.call(session,'parent','cancel');
+  await requests.call(session,'parent',{type:'begin',query:[]});
+  const late = requests.call(session,'child',{type:'begin',query:[],parent:'parent'});
+  await requests.call(session,'parent',{type:'cancel'});
   opening.resolve({request:client('child'),...valueResult({_isWaiting:true})});
   await assert.rejects(late,/closed/);
   await turn();
@@ -676,9 +676,9 @@ test('retrying a timed-out hosted wait joins the same request', async () => {
     return promise;
   }});
   const session = {beginPowerbox:()=>({promise:async()=>({request:client,...valueResult({_isWaiting:true})})})};
-  await requests.call(session,'host','begin');
-  await assert.rejects(requests.call(session,'host','poll'),/timed out/);
-  const retry = requests.call(session,'host','poll');
+  await requests.call(session,'host',{type:'begin',query:[]});
+  await assert.rejects(requests.call(session,'host',{type:'poll'}),/timed out/);
+  const retry = requests.call(session,'host',{type:'poll'});
   assert.equal(polls,1);
   delivery.resolve(valueResult({_isComplete:true,complete:{token:'same-delivery',descriptor:''}}));
   assert.equal((await retry).token,'same-delivery');
@@ -689,7 +689,7 @@ test('closed Powerbox results terminate rather than becoming a waiting loop', as
   const request={cancel:()=>({promise:async()=>{++canceled;}}),client:{close:()=>{++released;}}};
   const session={beginPowerbox:()=>({promise:async()=>({request,...valueResult({_isClosed:true})})})};
   const requests=new PowerboxRequests({run:promise=>promise});
-  await assert.rejects(requests.call(session,'id','begin'), /Connection request closed/);
+  await assert.rejects(requests.call(session,'id',{type:'begin',query:[]}), /Connection request closed/);
   await turn();
   assert.equal(canceled,1);
   assert.equal(released,1);
@@ -1020,27 +1020,6 @@ test('returning to a grain delivers the next click and preserves its original ta
   assert.equal(navigation.route.webkey,'share-key');
   assert.equal(waits.length,count,'closed lease never starts a new wait');
   workspace.reset();
-});
-
-test('capability links only reach the active copy dialog and never navigate', async t => {
-  browserGlobals(t);
-  const {session, waits} = viewOfferLease();
-  const watcher = new ViewOffers(session);
-  const paths = [], links = [];
-  const follow = () => watcher.follow(path => paths.push(path), () => {}, link => links.push(link));
-  const stop = follow();
-  const offer = valueResult({_isCapabilityLink:true, capabilityLink:'https://api.test/#example'});
-  waits[0].resolve(offer);
-  await turn();
-  stop();
-  waits[1].resolve(offer);
-  await turn();
-  follow();
-  waits[2].resolve(valueResult({_isGrainId:true, grainId:'next'}));
-  await turn();
-  assert.deepEqual(links, ['https://api.test/#example']);
-  assert.deepEqual(paths, ['/grain/next']);
-  watcher.close();
 });
 
 test('view offer wait failures require an explicit reconnect and closed leases stay quiet', async t => {

@@ -10,6 +10,7 @@ pixel comparisons. It records code coverage by inspection, not a successful run 
 * **Bridge** runs the legacy client or server assertion through Playwright on a dual-shell installation.
   It provides no evidence of native Rust implementation.
 * **Partial** identifies related coverage and the remaining assertion or flow.
+* **Unsupported** marks a legacy workflow deliberately omitted from the Rust shell.
 * **Gap** has no identified equivalent.
 
 Run `node --test tests/nightwatch-coverage.test.mjs` from `rust-shell/frontend` to check the
@@ -26,9 +27,9 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/collections.js | Test collections anonymous user | Rust | collections-click.mjs follows viewer and editor links anonymously, then reopens the editor link as Dave |
 | apps/ip-networking.js | Test Ip Networking | Rust | recovery.mjs outboundNetwork |
 | apps/ip-networking.js | Test Ip Interface | Rust | recovery.mjs inboundNetwork |
-| apps/powerbox.js | Test Powerbox | Rust | powerbox-offer.mjs copies and dismisses the native offer, pastes the link and checks footest |
-| apps/powerbox.js | Test PowerboxSave | Rust | powerbox-offer.mjs saves and restores the capability from the native offer link |
-| apps/powerbox.js | Test Powerbox with failing requirements | Rust | powerbox-offer.mjs checks the permission rejection for a native offer in the grain debug log |
+| apps/powerbox.js | Test Powerbox | Unsupported | Generic offer links and manual import are omitted. |
+| apps/powerbox.js | Test PowerboxSave | Unsupported | Saving a capability transferred by manual link is omitted. |
+| apps/powerbox.js | Test Powerbox with failing requirements | Unsupported | The manual offer flow for testing failed requirements is omitted. |
 | apps/powerbox.js | Test Powerbox embedded request flow | Rust | recovery.mjs verifyPowerboxQueries selects another grain as the embedded provider and checks its result |
 | apps/powerbox.js | Test Powerbox query | Rust | recovery.mjs verifyPowerboxQueries compares two candidates for exact, unmatched, wildcard and multi-descriptor queries |
 | apps/roundcube.js | Install | Gap | No Roundcube installation fixture |

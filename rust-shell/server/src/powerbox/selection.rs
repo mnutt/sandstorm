@@ -19,9 +19,6 @@ pub(super) enum Action<'a> {
     View {
         role: &'a str,
     },
-    Webkey {
-        url: &'a str,
-    },
     Url {
         url: &'a str,
     },
@@ -56,7 +53,11 @@ impl<'a> Selection<'a> {
             Which::Hosted(()) => Action::Hosted,
             Which::Identity(v) => Action::Identity { role: v?.to_str()? },
             Which::View(v) => Action::View { role: v?.to_str()? },
-            Which::Webkey(v) => Action::Webkey { url: v?.to_str()? },
+            Which::Reserved(()) => {
+                return Err(capnp::Error::failed(
+                    "Unsupported Powerbox selection".into(),
+                ))
+            }
             Which::Url(v) => Action::Url { url: v?.to_str()? },
             Which::SendEmail(v) => Action::SendEmail {
                 email: v?.to_str()?,
@@ -193,7 +194,7 @@ mod selection_tests {
     }
 
     #[test]
-    fn legacy_webkey_without_descriptor_writes_complete_union() {
+    fn completion_without_descriptor_writes_complete_union() {
         let outcome: Outcome =
             serde_json::from_value(json!({"status":"complete","token":"example"})).unwrap();
         let mut message = capnp::message::Builder::new_default();

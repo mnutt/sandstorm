@@ -2,7 +2,7 @@ import type { GrainSession$Client, PowerboxRequest$Client, PowerboxState as Wire
 import { unwrap, ApplicationError } from './results';
 import { FailureCode, HttpOAuthProvider } from '../generated/shell';
 import type { ShellConnection } from './connection';
-import type { PowerboxActions, PowerboxState } from './powerbox-native';
+import type { PowerboxOperation, PowerboxState } from './powerbox-native';
 
 function state(value: WireState): PowerboxState {
   if (value._isChoices) return {status:'choices',limited:value.choices.limited,hasMore:value.choices.hasMore,legacy:value.choices.legacy,
@@ -37,19 +37,15 @@ export class PowerboxRequests {
     if (!entry) return;
     this.requests.delete(id);
     for (const [child,request] of this.requests) if (request.parent===id) this.cancel(child);
-    if (entry.client) this.release(entry.client);
+    if (entry.client) return this.release(entry.client);
   }
   private release(client:PowerboxRequest$Client) {
-    void this.connection.run(client.cancel().promise(),'Cancel connection request').catch(()=>{}).finally(()=>client.client.close());
+    return this.connection.run(client.cancel().promise(),'Cancel connection request').catch(()=>{}).finally(()=>client.client.close());
   }
-  async call(session:GrainSession$Client,id:string,operation:Parameters<PowerboxActions['call']>[1],input:Record<string,unknown>={},parent?:string):Promise<PowerboxState> {
-    if (operation==='select' && input.mode==='nested') {
-      const view=await this.call(session,String(input.nestedRequest),input.nestedOperation as Parameters<PowerboxActions['call']>[1],input.nestedInput as Record<string,unknown>,id);
-      return {status:'nested',view};
-    }
-    if (operation==='begin') {
+  async call(session:GrainSession$Client, id:string, operation:PowerboxOperation):Promise<PowerboxState> {
+    if (operation.type === 'begin') {
       if (this.requests.has(id)) throw new Error('Connection request is already open.');
-      const query=(input.query || []) as string[];
+      const {query, parent} = operation;
       const fill=(p:{_initQuery:(length:number)=>{set:(index:number,value:string)=>void}})=>{const list=p._initQuery(query.length);query.forEach((v,i)=>list.set(i,v));};
       const parentRequest=parent ? this.requests.get(parent)?.client : undefined;
       if (parent && !parentRequest) throw new Error('Provider request closed.');
@@ -74,17 +70,16 @@ export class PowerboxRequests {
       }
     }
     const current=this.requests.get(id);
-    if (!current) {if(operation==='cancel') return {status:'waiting'};throw new Error('Connection request closed.');}
-    if (current.parent!==parent) throw new Error('Connection request belongs to another provider.');
-    if (operation==='cancel') {this.cancel(id);return {status:'waiting'};}
+    if (!current) {if(operation.type === 'cancel') return {status:'waiting'};throw new Error('Connection request closed.');}
+    if (operation.type === 'cancel') {await this.cancel(id);return {status:'waiting'};}
     const client=current.client;
     if (!client) throw new Error('Connection request is still opening.');
-    if (operation==='acknowledge') {
-      await this.connection.run(client.acknowledge(p=>{p.token=String(input.token);}).promise(),'Confirm connection result');
+    if (operation.type === 'acknowledge') {
+      await this.connection.run(client.acknowledge(p=>{p.token=operation.token;}).promise(),'Confirm connection result');
       if (this.requests.get(id)!==current) throw new Error('Connection request closed.');
       return {status:'waiting'};
     }
-    if (operation==='poll') {
+    if (operation.type === 'poll') {
       // A local timeout leaves the server wait running. An explicit retry joins it.
       current.poll ??= Promise.resolve(client.poll().promise())
         .then(reply=>state(unwrap(reply.result)))
@@ -93,29 +88,34 @@ export class PowerboxRequests {
       if (this.requests.get(id)!==current) throw new Error('Connection request closed.');
       return value;
     }
-    const request=operation==='more' ? client.more(p=>{
-      p.page=Number(input.page || 0);
-      p.search=String(input.search || '');
+    const request=operation.type === 'more' ? client.more(p=>{
+      p.page=operation.page;
+      p.search=operation.search;
     }) : client.select(p=>{
-      const selection=p._initSelection();selection.key=String(input.key || '');
+      const selection = p._initSelection();
+      selection.key = operation.key;
+      const input = operation.selection;
       switch(input.mode) {
         case 'acceptPayments': {
           const invoice = selection._initAcceptPayments();
-          invoice.sender = String(input.sender || '');
-          invoice.returnAddress = String(input.returnAddress || '');
-          invoice.settingsUrl = String(input.settingsUrl || '');
+          invoice.sender = input.sender;
+          invoice.returnAddress = input.returnAddress;
+          invoice.settingsUrl = input.settingsUrl;
           break;
         }
-        case 'identity':selection.identity=String(input.role || '');break;
-        case 'view':selection.view=String(input.role || '');break;
+        case 'identity':selection.identity=input.role;break;
+        case 'view':selection.view=input.role;break;
         case 'hosted':selection.hosted=true;break;
-        case 'webkey':selection.webkey=String(input.url || '');break;
-        case 'url':selection.url=String(input.url || '');break;
-        case 'sendEmail':selection.sendEmail=String(input.email || '');break;
-        case 'verifyEmail':selection.verifyEmail=String(input.code || '');break;
+        case 'url':selection.url=input.url;break;
+        case 'sendEmail':selection.sendEmail=input.email;break;
+        case 'verifyEmail':selection.verifyEmail=input.code;break;
         case 'oauthStart':selection.startOAuth=true;break;
         case 'oauthFinish':selection.finishOAuth=true;break;
-        default: selection.direct=true;
+        case 'direct':selection.direct=true;break;
+        default: {
+          input satisfies never;
+          throw new Error('Unknown Powerbox selection.');
+        }
       }
     });
     const result=await this.connection.run(request.promise(),'Connection request');

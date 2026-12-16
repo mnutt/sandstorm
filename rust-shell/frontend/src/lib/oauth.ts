@@ -22,12 +22,15 @@ export function providerRequest(provider: SignInProviderName, stage: 'Start' | '
   };
 }
 
+export class PopupBlocked extends Error {}
+export class AuthorizationCanceled extends Error {}
+
 // OAuth credentials stay server-side. The popup only visits the provider and
 // callback; the opener polls with its existing authenticated/flow cookie.
 export async function authorizePopup<T>(begin: (signal:AbortSignal) => Promise<{request:string;url:string}>,
   poll: (request:string, signal:AbortSignal) => Promise<T | null>, cancel: (request:string, signal:AbortSignal) => Promise<unknown>, lifetime:AbortSignal, provider:SignInProviderName): Promise<T> {
   const popup = window.open('about:blank','_blank','popup,width=680,height=760');
-  if (!popup) throw new Error('Allow popups to authorize your account.');
+  if (!popup) throw new PopupBlocked('Allow popups to authorize your account.');
   popup.opener = null;
   const signal = AbortSignal.any([lifetime,AbortSignal.timeout(300000)]);
   let request = '';
@@ -52,7 +55,7 @@ export async function authorizePopup<T>(begin: (signal:AbortSignal) => Promise<{
       const result = await runOperation(poll(request,signal),'Finish authorization',{signal,timeoutMs:300000});
       signal.throwIfAborted();
       if (result !== null) { request = ''; return result; }
-      if (closedBeforePoll) throw new Error('Authorization was canceled.');
+      if (closedBeforePoll) throw new AuthorizationCanceled('Authorization was canceled.');
       // The callback can close the popup while an earlier pending reply is in flight.
       if (popup.closed) continue;
       await new Promise<void>((resolve,reject) => {

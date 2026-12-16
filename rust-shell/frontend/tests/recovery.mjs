@@ -1,5 +1,5 @@
 // Installed-server recovery gate. Each scenario owns its installation.
-import {assertTestInstallation} from './installed-fixture.mjs';
+import {assertTestInstallation, encryptFixtureValue, fixtureTokenId as idOf, seedRequestGrant} from './installed-fixture.mjs';
 import assert from 'node:assert/strict';
 import recoveryCases from './recovery-cases.cjs';
 import {execFile, spawn} from 'node:child_process';
@@ -10,7 +10,7 @@ import {createRequire} from 'node:module';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, unlink, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {randomBytes, createCipheriv, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
+import {randomBytes, generateKeyPairSync, createHash, createPrivateKey, createPublicKey, sign, verify, X509Certificate} from 'node:crypto';
 import {connect as connectTls,createServer as tlsServer} from 'node:tls';
 import {createServer as tcpServer, connect as tcpConnect} from 'node:net';
 import {createSocket} from 'node:dgram';
@@ -19,7 +19,6 @@ import {createServer} from 'node:http';
 import {createServer as httpsServer} from 'node:https';
 import {checkPublishedFiles} from './published-files.mjs';
 import {collectionsClick} from './collections-click.mjs';
-import {powerboxOffer} from './powerbox-offer.mjs';
 import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
 import {rpcSession, serveProbe, viewAllNotifications } from './harness.mjs';
@@ -2957,7 +2956,7 @@ async function checkHttpConsent(directory,page,button,chooser) {
     const denied=await page.request.get(params.get('redirect_uri')+'?'+new URLSearchParams({state:params.get('state'),error:'access_denied'}),{maxRedirects:0});
     assert.equal(denied.status(),303);
     await expect(chooser.getByRole('alert')).toBeVisible();
-    await chooser.getByRole('button',{name:'Cancel request'}).click();
+    await chooser.getByRole('button',{name:'Close request'}).click();
   } finally {
     await context.unroute(pattern,intercept);
     await mongo(directory,`db.settings.deleteOne({_id:'github'});db.meteor_accounts_loginServiceConfiguration.deleteMany({service:'github'});
@@ -2987,7 +2986,7 @@ async function outboundNetwork(directory, page, grainId) {
   await page.goto(origin+'/grain/'+grainId);
   const button = page.frameLocator('.frame-stage iframe').locator('#do-powerbox-request');
   await button.waitFor();
-  const chooser = page.getByRole('dialog',{name:'Connect an app'});
+  const chooser = page.getByRole('dialog',{name:'Capability request'});
   const call = async (path,data) => {
     const base = await page.locator('.frame-stage iframe').getAttribute('src');
     return page.request.post(new URL('/'+path,base).href,{data,timeout:10000});
@@ -3107,7 +3106,7 @@ async function inboundNetwork(directory,page,grainId) {
   process.kill(meteor,'SIGSTOP');
   try {
     await button.evaluate(()=>{window.interfaceGrant=sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH/+tY+6W5QLOMAAAA=']});});
-    const chooser=page.getByRole('dialog',{name:'Connect an app'});
+    const chooser=page.getByRole('dialog',{name:'Capability request'});
     await chooser.getByRole('button',{name:'Accept incoming network connections',exact:true}).click();
     await chooser.getByRole('button',{name:'Allow connection'}).click();
     await ok('claim-interface',await button.evaluate(async()=>(await window.interfaceGrant).token));
@@ -3153,7 +3152,7 @@ async function verifyPowerboxQueries(directory, page, grainId) {
       title:${JSON.stringify(other)},cachedViewInfo:{matchRequests:[]}});`);
   await page.goto(origin + '/grain/' + grainId);
   const app = page.frameLocator('.frame-stage iframe');
-  const chooser = page.getByRole('dialog', {name:'Connect an app'});
+  const chooser = page.getByRole('dialog', {name:'Capability request'});
   const title = await page.locator('.frame-stage iframe').getAttribute('title');
   for (const [suffix, provider, view] of [
     ['', true, false],
@@ -3165,7 +3164,7 @@ async function verifyPowerboxQueries(directory, page, grainId) {
     if (!provider) await expect(chooser.getByText('No matching options.')).toBeVisible();
     await expect(chooser.getByRole('button', {name:title, exact:true})).toHaveCount(Number(provider));
     await expect(chooser.getByRole('button', {name:other, exact:true})).toHaveCount(Number(view));
-    await chooser.getByRole('button', {name:'Cancel request'}).click();
+    await chooser.getByRole('button', {name:'Close request'}).click();
     await expect(chooser).toHaveCount(0);
   }
 
@@ -3189,7 +3188,7 @@ async function verifyPowerboxQueries(directory, page, grainId) {
   await expect(chooser.getByText('Searching options…')).toHaveCount(0);
   await search.press('Enter');
   await expect(chooser.getByRole('button', {name:'Connect grain'})).toBeVisible();
-  await chooser.getByRole('button', {name:'Cancel request'}).click();
+  await chooser.getByRole('button', {name:'Close request'}).click();
   await expect(chooser).toHaveCount(0);
 
   // Nightwatch requests from a second grain, so selecting the requester's own
@@ -3204,7 +3203,6 @@ async function verifyPowerboxQueries(directory, page, grainId) {
   const requester = page.frameLocator('.frame-stage iframe:visible');
   await requester.locator('#do-powerbox-request').click();
   await chooser.getByRole('button', {name:title, exact:true}).click();
-  await chooser.getByRole('button', {name:'Choose from app'}).click();
   const provider = chooser.frameLocator('iframe');
   await provider.locator('#cap-text').fill('foo bar baz');
   await provider.locator('#do-fulfill').click();
@@ -3215,10 +3213,10 @@ async function verifyPowerboxQueries(directory, page, grainId) {
 async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
-  const chooser = page.getByRole('dialog', {name:'Connect an app'});
+  const chooser = page.getByRole('dialog', {name:'Capability request'});
   await requester.locator('#do-powerbox-request-no-match').click();
   await expect(chooser.getByText('No matching options.')).toBeVisible();
-  await chooser.getByRole('button', {name:'Cancel request'}).click();
+  await chooser.getByRole('button', {name:'Close request'}).click();
   await expect(chooser).toHaveCount(0);
   // A canceled request can render its own result in the sample app. Reopen
   // its page before checking the result of the next request.
@@ -3228,8 +3226,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     const title = await page.locator('.frame-stage iframe').getAttribute('title');
     await chooser.getByRole('button', {name:title, exact:true}).click();
   }
-  async function openProvider() {
-    await chooser.getByRole('button', {name:'Choose from app'}).click();
+  async function providerLease() {
     const frame = chooser.locator('iframe');
     await expect(frame).toHaveAttribute('src', /sessionid=ro-/);
     return new URL(await frame.getAttribute('src')).searchParams.get('sessionid');
@@ -3275,8 +3272,9 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.ok((await postIdentity('/restore-session-identity', child)).status() >= 400);
     await chooseCandidate('#do-powerbox-request-multi-descriptor');
     await expect(chooser.getByRole('button', {name:'Connect grain'})).toBeVisible();
-    const lease = await openProvider();
-    await chooser.getByRole('button', {name:'Cancel request'}).click();
+    await chooser.getByRole('button', {name:'Choose from app'}).click();
+    const lease = await providerLease();
+    await chooser.getByRole('button', {name:'Close request'}).click();
     await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(lease)}})`)).toBe(0);
   } finally {
     process.kill(meteor, 'SIGCONT');
@@ -3305,27 +3303,17 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.ok((await postIdentity('/held-view', '')).status() >= 400);
     assert.ok((await postIdentity('/restore-view', rawSaved)).status() >= 400);
     for (const mode of ['direct-view', 'webkey']) {
-      await requester.locator('#do-powerbox-request').evaluate((_, rpcId) => {
-        function receive(event) {
-          if (event.source === window.parent && event.data?.rpcId === rpcId && event.data.token) {
-            window.claimedViewToken = event.data.token;
-            document.body.dataset.viewReceived = rpcId;
-            window.removeEventListener('message', receive);
-          }
-        }
-        window.addEventListener('message', receive);
-        window.parent.postMessage({powerboxRequest:{rpcId,query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']}}, '*');
-      }, mode);
+      let token;
       if (mode === 'direct-view') {
+        await requester.locator('#do-powerbox-request').evaluate(() => {
+          window.pendingView = sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']});
+        });
         await chooser.getByRole('button', {name:await page.locator('.frame-stage iframe').getAttribute('title'), exact:true}).click();
         await chooser.getByRole('button', {name:'Connect grain'}).click();
+        token = await requester.locator('body').evaluate(async () => (await window.pendingView).token);
       } else {
-        await chooser.getByRole('button', {name:'Paste capability link'}).click();
-        await chooser.getByLabel('API capability link').fill('https://api.local.sandstorm.io:9443/#' + source);
-        await chooser.getByRole('button', {name:'Connect using link'}).click();
+        token = await seedRequestGrant(directory, mongo, page, source);
       }
-      await expect(requester.locator('body')).toHaveAttribute('data-view-received',mode);
-      const token = await requester.locator('body').evaluate(() => window.claimedViewToken);
       assert.equal(await identityCall('/accept-view', token), mode === 'webkey' ? 'restricted' : 'full');
       const saved = await identityCall('/save-view', '');
       const savedId = createHash('sha256').update(saved).digest('base64');
@@ -3352,7 +3340,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     process.kill(meteor, 'SIGCONT');
   }
   await chooseCandidate();
-  const parentLease = await openProvider();
+  const parentLease = await providerLease();
   const provider = chooser.frameLocator('iframe');
   const title = await page.locator('.frame-stage iframe').getAttribute('title');
   await provider.locator('#cap-text').evaluate(() => {
@@ -3361,12 +3349,11 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   const nested = page.getByRole('dialog').last();
   await expect(nested.getByRole('button', {name:'Connect to a URL'})).toBeVisible();
   await nested.getByRole('button', {name:title, exact:true}).click();
-  await nested.getByRole('button', {name:'Choose from app'}).click();
   const childFrame = nested.locator('iframe');
   await expect(childFrame).toHaveAttribute('src', /sessionid=ro-/);
   const childLease = new URL(await childFrame.getAttribute('src')).searchParams.get('sessionid');
   assert.equal(await mongoValue(directory, `db.sessions.findOne({_id:${JSON.stringify(childLease)}}).powerboxRequest.requestingSession`), parentLease);
-  await nested.getByRole('button', {name:'Cancel request'}).click();
+  await nested.getByRole('button', {name:'Close request'}).click();
   await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(childLease)}})`)).toBe(0);
   await serveProbe(page,'./notification-probe.ts','notification-probe.js');
   const dismiss = key => page.evaluate(async key => (await import('/notification-probe.js')).dismiss(key), key);
@@ -3633,7 +3620,6 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   const proofSource = randomBytes(32).toString('base64url');
   const verifierSource = randomBytes(32).toString('base64url');
   const identitySource = randomBytes(32).toString('base64url');
-  const idOf = token => createHash('sha256').update(token).digest('base64');
   await mongo(directory, `
     const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
     const saved = db.apiTokens.findOne({grainId:grain._id,"objectId.appRef":{$exists:true}});
@@ -3650,31 +3636,12 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   const button = requester.locator('#do-powerbox-request');
   await expect(button).toBeVisible();
   async function checkGrant(source, endpoint, expected, checkObjectSave = false, beforeRestore) {
-    const readGrant = (path = endpoint) => button.evaluate(async (_, path) => {
-      delete document.body.dataset.grantReady;
-      const token = await window.pendingGrant;
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', path);
-        xhr.timeout = 10000;
-        xhr.onload = () => xhr.status === 200 ? resolve(xhr.responseText) : reject(new Error('Claim failed on ' + path + ' (HTTP ' + xhr.status + ')'));
-        xhr.ontimeout = xhr.onerror = () => reject(new Error('Claim did not complete'));
-        xhr.send(token);
-      });
-    },path);
     process.kill(meteor, 'SIGSTOP');
     try {
-      await button.evaluate(() => {
-        window.pendingGrant = sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH_5-Jn6pjXtNsAAAA']})
-          .then(result => { document.body.dataset.grantReady = 'yes'; return result.token; });
-      });
-      await chooser.getByRole('button',{name:'Paste capability link'}).click();
-      await chooser.getByLabel('API capability link').fill('https://api.local.sandstorm.io:9443/#' + source);
-      await chooser.getByRole('button',{name:'Connect using link'}).click();
-      await expect(requester.locator('body')).toHaveAttribute('data-grant-ready','yes');
+      const leaf = await seedRequestGrant(directory, mongo, page, source);
+      const readGrant = (path = endpoint) => identityCall(path, leaf);
       assert.equal(await readGrant(), endpoint === '/accept-verifier' ? 'claimed' : expected);
       if (endpoint === '/accept-verifier' || endpoint === '/accept-email-proof' || endpoint === '/accept-identity' || checkObjectSave) {
-        const leaf = await button.evaluate(() => window.pendingGrant);
         await mongo(directory, `if (db.apiTokens.deleteOne({_id:${JSON.stringify(idOf(leaf))}}).deletedCount !== 1) throw new Error("Missing claimed grant")`);
       }
       if (endpoint === '/accept-verifier') {
@@ -3748,8 +3715,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
 
   const httpSource = randomBytes(32).toString('base64url');
   const bearer = randomBytes(24).toString('hex');
-  const cipher = createCipheriv('chacha20', Buffer.from(httpSource, 'base64url'), Buffer.alloc(16));
-  const encrypted = Buffer.concat([cipher.update(bearer), cipher.final()]).toString('base64');
+  const encrypted = encryptFixtureValue(httpSource, bearer);
   const received = [];
   const sockets = new Set();
   const compressed = gzipSync('{"powerbox":true}');
@@ -3888,7 +3854,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
         } else {
           await expect(chooser.getByText(billing ? 'Choose a saved payment card or add a new one in the main shell.' : 'No matching options.')).toBeVisible();
           await expect(chooser.getByRole('button',{name:'Choose payment card in main shell'})).toHaveCount(billing ? 1 : 0);
-          await chooser.getByRole('button',{name:'Cancel request'}).click();
+          await chooser.getByRole('button',{name:'Close request'}).click();
           await expect(chooser).toHaveCount(0);
         }
       }
@@ -3998,7 +3964,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await openQuery([excluded, compound]);
     await expect(chooser.getByRole('button',{name:'Verify a new email address'})).toBeVisible();
     await expect(chooser.getByRole('button',{name:address,exact:true})).toHaveCount(0);
-    await chooser.getByRole('button',{name:'Cancel request'}).click();
+    await chooser.getByRole('button',{name:'Close request'}).click();
     await mongo(directory, `const user=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
       const c=db.users.findOne({"services.email.email":${JSON.stringify(address)}});
       if (!user.nonloginCredentials.some(x=>x.id===c._id)||user.loginCredentials.some(x=>x.id===c._id)||c.services.email.tokens.length) throw new Error("Incorrect Powerbox credential link");`);
@@ -4795,10 +4761,6 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken);
       console.log('Verified authenticated API sessions, WebSession fallback, and cached-session revocation');
       if (recoveryCase) return;
-    }
-    if (recoveryCase === 'powerbox-offer') {
-      await powerboxOffer({page, origin, isolatedProcess, directory});
-      return;
     }
     if (recoveryCase === 'collections-click') {
       await collectionsClick({page, origin, mainOrigin, meteorToken, mongoValue, isolatedProcess, directory});

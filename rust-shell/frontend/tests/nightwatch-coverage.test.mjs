@@ -25,7 +25,7 @@ test('each exported Nightwatch case has one Rust coverage assessment', () => {
   const rows = report.split('\n').filter(line => /^\| (apps|tests)\//.test(line));
   const actual = rows.map(row => {
     const [, file, name, status, evidence] = row.split('|').map(field => field.trim());
-    assert.match(status, /^(Rust|Bridge|Partial|Gap)$/);
+    assert.match(status, /^(Rust|Bridge|Partial|Gap|Unsupported)$/);
     assert.ok(evidence, row);
     return file + ' | ' + name;
   });

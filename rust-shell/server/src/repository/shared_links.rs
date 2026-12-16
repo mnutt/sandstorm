@@ -583,6 +583,7 @@ impl Repository {
         Ok((until > DateTime::now().timestamp_millis()).then_some(until))
     }
 
+    #[cfg(test)]
     pub(super) async fn authorize_object_webkey(
         &self,
         tx: &mut mongodb::ClientSession,

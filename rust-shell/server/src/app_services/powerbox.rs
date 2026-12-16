@@ -126,7 +126,7 @@ impl Services {
                 PowerboxDelivery::OfferView
             }
         } else {
-            PowerboxDelivery::Offer
+            return Err(error("Generic Powerbox offers are unsupported"));
         };
         // The app controls the capability and therefore also the result of save.
         // Bind this specific call to the Mongo token it actually created.

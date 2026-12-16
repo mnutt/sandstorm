@@ -44,7 +44,6 @@ fn visible_view_grants(account: &str) -> Document {
 }
 
 pub enum PowerboxDelivery<'a> {
-    Offer,
     OfferView,
     SaveView(&'a str),
     Fulfill {
@@ -143,10 +142,6 @@ impl Repository {
             PowerboxDelivery::OfferView => (
                 Some(doc! {"clientPowerboxOffer":{"sessionId":session}}),
                 doc! {"offer":{"uiView":{"token":token}}},
-            ),
-            PowerboxDelivery::Offer => (
-                Some(doc! {"clientPowerboxOffer":{"sessionId":session}}),
-                doc! {"offer":{"token":token}},
             ),
         };
         if let Some(owner) = owner {

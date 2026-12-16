@@ -95,7 +95,6 @@ struct ViewOffer {
   union {
     grainId @0 :Text;     # A grain view saved to the viewer's account.
     sharedToken @1 :Text; # A shared grain view accepted by an anonymous viewer.
-    capabilityLink @2 :Text; # Display for copying only. Never navigate to this URL.
   }
 }
 interface GrainSession {
@@ -114,7 +113,7 @@ interface GrainSession {
   # Sensitive result for the trusted shell only. Apps receive an opaque frame URL.
   # Explicit close, release, or browser disconnect ends the UI session lease.
   waitForViewOffer @7 () -> (result :Result(ViewOffer));
-  # Wait for and consume one navigation or capability link offered to this lease.
+  # Wait for and consume one grain navigation offered to this lease.
 }
 struct AppAction {
   key @0 :Text;
@@ -627,7 +626,7 @@ struct PowerboxSelection {
     view @2 :Text;
     # Permission role key supplied by the selected candidate; "all" grants all access.
     hosted @3 :Void;
-    webkey @4 :Text;
+    reserved @4 :Void; # Retired manual capability link selection.
     url @5 :Text;
     sendEmail @6 :Text;
     verifyEmail @7 :Text;

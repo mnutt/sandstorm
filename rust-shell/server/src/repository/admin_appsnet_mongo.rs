@@ -230,7 +230,8 @@ async fn check_network(repo: &Repository, admin: &str, member: &str) {
         (Kind::Inbound, NetworkChoice::Interface),
     ] {
         let link = repo.create_network_grant(admin, kind).await.unwrap();
-        let hash = token_hash(link.strip_prefix("https://api.example.test/#").unwrap());
+        let source = link.strip_prefix("https://api.example.test/#").unwrap();
+        let hash = token_hash(source);
         let (grants, _) = repo.resource_grants_page(admin, "").await.unwrap();
         let root = grants.iter().find(|g| g.id == hash).unwrap();
         assert!(!root.revoked);
@@ -241,7 +242,7 @@ async fn check_network(repo: &Repository, admin: &str, member: &str) {
             Err(Error::AdminRequired)
         );
         let child = new_sturdy_ref().unwrap();
-        Box::pin(repo.redeem_powerbox_webkey(member, &chain, &link, &child))
+        Box::pin(repo.seed_powerbox_grant(member, &chain, source, &child))
             .await
             .unwrap();
         let requirement =
@@ -323,7 +324,7 @@ async fn check_network(repo: &Repository, admin: &str, member: &str) {
         );
         let denied_child = new_sturdy_ref().unwrap();
         assert_eq!(
-            Box::pin(repo.redeem_powerbox_webkey(member, &chain, &link, &denied_child)).await,
+            Box::pin(repo.seed_powerbox_grant(member, &chain, source, &denied_child)).await,
             Err(Error::SharedLinkUnavailable)
         );
         assert!(repo

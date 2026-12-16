@@ -935,8 +935,8 @@ An embedded app's `powerboxRequest` opens a native Bits UI dialog after exact
 iframe origin/source validation. It offers a searchable list of matching grains
 and built-in capabilities. Users can grant a UiView with selected permissions,
 open a provider app inside the dialog to choose an object, use an existing
-verified email/network capability, enter an HTTP(S) URL, or paste a local API
-capability link. New email verification and GitHub/Google OAuth authorization are also native. Provider
+verified email/network capability, or enter an HTTP(S) URL. New email verification
+and GitHub/Google OAuth authorization are also native. Provider
 iframes can request nested native Powerbox choosers.
 Each child is bound to its provider session, not the outer requesting grain;
 closing a parent closes its children. Payment source requests on billing-enabled servers offer **Choose payment card in main shell** to select or add a card. Disabled OAuth
@@ -967,9 +967,12 @@ ID. The picker loads more options as you scroll. Preferred matches come first.
 Owned and shared grains appear together in order of the viewer’s last use.
 Search matches all words across the option title, app name and details. After
 a short pause in typing, the picker searches beyond the first page, continuing
-through empty batches. With one confirmed result, Enter opens its options.
+through empty batches. With one confirmed result, Enter selects it.
 Rust loads package icons in batches and combines direct UiView and hosted
-choices on one card per matching grain.
+choices on one card per matching grain. Selecting a grain that can only provide
+an object opens its picker immediately. If the request also allows sharing the
+whole grain, the user can choose between **Connect grain** with selected
+permissions and **Choose from app**.
 When the user selects a card, Rust rechecks the offered role or provider
 advertisement before issuing the grant or opening the provider. Rust offers IP network and interface cards only to
 administrators. It rechecks administrator status when issuing the grant and
@@ -1019,12 +1022,8 @@ view, the shell opens the target in the same workspace. An identified viewer
 opens the saved grain, and an anonymous viewer follows a sharing link with
 the offered permissions. The original grain stays open in the sidebar.
 
-For a generic `SessionContext.offer()`, the active grain shows a **Capability link**
-dialog. Choose **Copy link** or select the read-only URL and copy it manually.
-In the receiving grain’s Powerbox chooser, select **Paste capability link**.
-Anyone with the link can use the offered capability. Dismissing the dialog
-leaves the link valid, subject to the original grant’s permissions and revocation.
-The installed `powerbox-offer` recovery case exercises this handoff with Meteor paused.
+Rust rejects generic offers outside a provider request before saving the capability.
+The chooser omits manual capability link entry.
 
 The native HTTP chooser can issue a grant for a
 suggested or user-entered URL. GitHub and Google cards bind the requested API
@@ -1060,14 +1059,6 @@ capabilities do not expose Powerbox authority.
 
 Run `make -C rust-shell RUST_RECOVERY_CASE=powerbox test-recovery` against a fast
 bundle to exercise the hosted provider and read its capability in the requesting app.
-
-Pasted API capability links are exchanged with the canonical restore/save path;
-the input URL is never fetched. Only local API hosts with matching token-specific
-hostnames are accepted. The derived token is bound to the authenticated requesting
-session and grain; the app never receives the original webkey. Raw links stay in
-component memory, are cleared on submission/back/close, and are not persisted.
-External webkeys and ordinary `/shared/` grain links are not accepted. The same
-helper backs the legacy method and derives its receiving grain from the session.
 
 The fallback retains its exact origin/window/nonce checks. Tests cover native
 UiView and hosted-provider selection, cancellation, duplicate requests, forged

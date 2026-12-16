@@ -8530,13 +8530,13 @@ async fn check_powerbox_webkeys(repo: &Repository, login: &str, lease: &str) {
     let parent = token_hash("powerbox-webkey-parent");
     let child_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let child = token_hash(child_key);
-    let link = "https://api.example.test/#powerbox-webkey-parent";
+    let source = "powerbox-webkey-parent";
     let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000);
     tokens.insert_many([
         doc! {"_id":&root,"accountId":"alice","grainId":"owned","roleAssignment":{"none":null},"expiresIfUnused":expires},
         doc! {"_id":&parent,"accountId":"alice","grainId":"owned","parentToken":&root,"expiresIfUnused":expires,"owner":{"webkey":null}},
     ]).await.unwrap();
-    let redeem = || repo.redeem_powerbox_webkey(login, &chain, link, child_key);
+    let redeem = || repo.seed_powerbox_grant(login, &chain, source, child_key);
     Box::pin(redeem()).await.unwrap();
     let requirement =
         doc! {"permissionsHeld":{"grainId":"owned","accountId":"alice","permissions":[]}};
