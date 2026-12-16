@@ -1,45 +1,23 @@
 import { Meteor } from "meteor/meteor";
-import { check } from "meteor/check";
+import { spawn } from "node:child_process";
 
-// Staged alongside Node, using the same native module as the Sandstorm shell.
-const capnp = Npm.require("/node_modules/capnp.js");
-const { PersistentCallback, TestAppAppHooks } = capnp.importSystem("meteor-testapp.capnp");
-const { SandstormHttpBridge } = capnp.importSystem("sandstorm/sandstorm-http-bridge.capnp");
-
-function makeCallback(objectId) {
-  return new capnp.Capability({
-    save() {
-      console.log("saving:", objectId);
-      return { objectId };
-    },
-    run() {
-      console.log("Running callback:", objectId);
-      return { cancelFutureRuns: true };
-    },
-  }, PersistentCallback);
+// The bridge needs the hooks connection on every start, including when a
+// persisted job starts this grain without a browser session.
+const hooks = process.env.SANDSTORM && spawn("/bin/app-hooks", [], {
+  stdio: ["pipe", "inherit", "inherit"],
+});
+if (hooks) {
+  hooks.on("exit", () => { throw new Error("AppHooks helper exited"); });
 }
-
-const connection = capnp.connect("unix:/tmp/sandstorm-api", new capnp.Capability({
-  restore(objectId) {
-    console.log("restoring:", objectId);
-    return { cap: makeCallback(objectId) };
-  },
-}, TestAppAppHooks));
-const bridge = connection.restore(null, SandstormHttpBridge);
-const api = bridge.getSandstormApi().api;
 
 Meteor.methods({
   getServerRuntime() {
     return process.env.SERVER_RUNTIME;
   },
-  async schedule(objectId) {
-    check(objectId, String);
-    const callback = makeCallback(objectId);
-    try {
-      // The test must not shut down the grain until the callback has been saved.
-      await api.schedule({ defaultText: "AppHooks test job" }, callback, { periodic: "hourly" });
-    } finally {
-      callback.close();
+  schedule(objectId) {
+    if (!hooks || typeof objectId !== "string" || !/^[a-zA-Z0-9_-]{1,127}$/.test(objectId)) {
+      throw new Meteor.Error(400, "Invalid callback ID.");
     }
+    hooks.stdin.write(objectId + "\n");
   },
 });

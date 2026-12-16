@@ -1,5 +1,5 @@
 // Installed-server recovery gate. Each scenario owns its installation.
-import {assertTestInstallation, encryptFixtureValue, fixtureTokenId as idOf, seedRequestGrant} from './installed-fixture.mjs';
+import {assertTestInstallation, encryptFixtureValue, fixtureTokenId as idOf, seedRequestGrant, seedTestPackage} from './installed-fixture.mjs';
 import assert from 'node:assert/strict';
 import recoveryCases from './recovery-cases.cjs';
 import {execFile, spawn} from 'node:child_process';
@@ -1248,21 +1248,26 @@ async function uploadTestAvatar(page) {
   return {image, uploadUrl};
 }
 
+const meteorTestApp = process.env.SANDSTORM_METEOR_TESTAPP_PATH ||
+  fileURLToPath(new URL('../../../build/dev/packages/meteor-testapp.spk', import.meta.url));
+
+async function createMeteorGrain(page, title) {
+  await page.getByRole('button', {name:'Install app', exact:true}).click({timeout:90000});
+  await page.getByRole('button', {name:'Open app', exact:true}).click();
+  await page.getByRole('button', {name:'New grain', exact:true}).click();
+  await page.getByLabel('Grain title').fill(title);
+  await page.getByRole('button', {name:'Create grain', exact:true}).click();
+  return page.frameLocator('.frame-stage iframe:visible');
+}
+
 async function verifyProfileInApp(page) {
   await saveTestProfile(page);
   await uploadTestAvatar(page);
   await page.goto(origin + '/apps');
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', {name:'Upload an SPK', exact:true}).click();
-  const fixture = process.env.SANDSTORM_METEOR_TESTAPP_PATH ||
-    fileURLToPath(new URL('../../../build/dev/packages/meteor-testapp.spk', import.meta.url));
-  await (await chooser).setFiles(fixture);
-  await page.getByRole('button', {name:'Install app', exact:true}).click({timeout:90000});
-  await page.getByRole('button', {name:'Open app', exact:true}).click();
-  await page.getByRole('button', {name:'New grain', exact:true}).click();
-  await page.getByLabel('Grain title').fill('Profile test');
-  await page.getByRole('button', {name:'Create grain', exact:true}).click();
-  const app = page.frameLocator('.frame-stage iframe:visible');
+  await (await chooser).setFiles(meteorTestApp);
+  const app = await createMeteorGrain(page, 'Profile test');
   await expect(app.locator('#name')).toHaveText('name: Alice Native', {timeout:60000});
   await expect(app.locator('#preferredHandle')).toHaveText('preferredHandle: alice_native');
   await expect(app.locator('#pronouns')).toHaveText('pronouns: robot');
@@ -1397,6 +1402,44 @@ async function verifyScheduledJobs(directory, page, grainId) {
   }
 }
 
+async function stopGrain(directory, page, grainId) {
+  await page.goto('about:blank');
+  const pid = await isolatedProcess(directory, 'grain', grainId);
+  process.kill(pid, 'SIGTERM');
+  await expect.poll(async () => {
+    try { await isolatedProcess(directory, 'grain', grainId, 0); return true; }
+    catch { return false; }
+  }, {timeout:30000}).toBe(true);
+}
+
+async function verifyAppHooks(directory, page) {
+  const {packageId} = await seedTestPackage(directory, mongoValue, meteorTestApp);
+  await page.goto(mainOrigin + '/login');
+  await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+  await expect(page.locator('.account-name')).toHaveText(/Alice/);
+  await page.goto(mainOrigin + '/install/' + packageId);
+  const app = await createMeteorGrain(page, 'AppHooks test');
+  await expect(app.locator('#serverRuntime')).toHaveText(
+    'serverRuntime: ' + (process.env.EXPECTED_SERVER_RUNTIME ?? 'classic'), {timeout:60000});
+  const grainId = new URL(page.url()).pathname.split('/')[2];
+  const objectId = 'someObjectId-' + randomBytes(8).toString('hex');
+  await app.locator('body').evaluate((_, id) => Meteor.callAsync('schedule', id), objectId);
+  const row = `{grainId:${JSON.stringify(grainId)},"name.defaultText":"test job"}`;
+  const count = () => mongoValue(directory, `db.scheduledJobs.countDocuments(${row})`);
+  await expect.poll(count, {timeout:30000}).toBe(1);
+
+  // Let the scheduler start a new grain process with only the saved capability.
+  await stopGrain(directory, page, grainId);
+  assert.equal(await mongoValue(directory, `db.scheduledJobs.updateOne(
+    {...${row},rustJobLease:{$exists:false}},
+    {$set:{nextPeriodStart:new Date(0),rustClaimableAt:new Date(0)}}).modifiedCount`), 1);
+  await expect.poll(count, {timeout:90000}).toBe(0);
+  await page.goto(mainOrigin + '/grainlog/' + grainId);
+  const log = page.getByRole('region', {name:'Grain debug log'});
+  await expect(log).toContainText('Restoring callback: ' + objectId, {timeout:30000});
+  await expect(log).toContainText('Running callback: ' + objectId);
+}
+
 // The first app action after this simulated upgrade comes from a restored
 // scheduler capability. No browser opens a view to populate the new schema.
 async function verifyColdScheduledActivity(directory, page, grainId) {
@@ -1407,15 +1450,9 @@ async function verifyColdScheduledActivity(directory, page, grainId) {
     shouldCancel:true, refStr:'cold-activity',
   }));
   await expect(frame.locator('#sched-response')).toContainText('Success: true');
-  await page.goto('about:blank');
+  await stopGrain(directory, page, grainId);
   const grain = JSON.stringify(grainId);
   const row = `{grainId:${grain},"name.defaultText":"cold-activity"}`;
-  const pid = await isolatedProcess(directory, 'grain', grainId);
-  process.kill(pid, 'SIGTERM');
-  await expect.poll(async () => {
-    try { await isolatedProcess(directory, 'grain', grainId, 0); return true; }
-    catch { return false; }
-  }, {timeout:30000}).toBe(true);
   const generation = await mongoValue(directory, `Number(db.grains.findOneAndUpdate(
     {_id:${grain}}, {$inc:{rustUpgradeGeneration:NumberInt(1)}, $unset:{cachedViewInfo:1}},
     {returnDocument:"after"}).rustUpgradeGeneration)`);
@@ -4524,7 +4561,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
-    if (['rust-only','managed-dns','dev-mounts','roundcube','account-suspension'].includes(process.env.RUST_RECOVERY_CASE)) {
+    if (['rust-only','managed-dns','dev-mounts','roundcube','app-hooks','account-suspension'].includes(process.env.RUST_RECOVERY_CASE)) {
       const bundleRoot = await realpath(join(directory,'latest'));
       assert.ok(bundleRoot.startsWith(directory+'/'));
       if(process.env.RUST_RECOVERY_CASE==='managed-dns') managedDns=await managedDnsFixture(directory,bundleRoot,keys);
@@ -4537,6 +4574,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
       },{timeout:90000}).toBe(200);
       await isolatedProcess(directory,'meteor',undefined,0);
+      if (process.env.RUST_RECOVERY_CASE === 'app-hooks') {
+        page = await context.newPage();
+        await verifyAppHooks(directory, page);
+        return;
+      }
       if (process.env.RUST_RECOVERY_CASE === 'account-suspension') {
         const {verifyAccountSuspension} = await import('./account-suspension.mjs');
         page = await context.newPage();

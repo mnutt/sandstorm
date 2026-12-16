@@ -138,6 +138,8 @@ target_link_libraries(app-index PRIVATE
 
 sandstorm_add_executable(test-app test-app/test-app.c++)
 sandstorm_make_static(test-app)
+sandstorm_add_executable(meteor-testapp-hooks "${PROJECT_SOURCE_DIR}/meteor-testapp/app-hooks.c++")
+sandstorm_make_static(meteor-testapp-hooks)
 
 if(BUILD_TESTING)
   add_executable(sandstorm-maildir-fixture maildir-fixture.c++)

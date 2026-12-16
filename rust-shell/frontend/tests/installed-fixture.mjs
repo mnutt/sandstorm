@@ -12,13 +12,13 @@ export async function assertTestInstallation(directory) {
   assert.match(await readFile(join(path, 'sandstorm.conf'), 'utf8'), /^IS_TESTING=true$/m);
 }
 
-export async function seedTestPackage(directory, mongoValue) {
+export async function seedTestPackage(directory, mongoValue, fixturePath) {
   await assertTestInstallation(directory);
   const apps = join(directory, 'var/sandstorm/apps');
   const bundleBin = join(directory, 'latest/bin');
   const spk = join(bundleBin, 'spk');
   const source = process.env.SANDSTORM_SOURCE_DIR || fileURLToPath(new URL('../../../', import.meta.url));
-  const fixture = process.env.SANDSTORM_TESTAPP_PATH || join(source, 'build/dev/packages/test-app.spk');
+  const fixture = fixturePath || process.env.SANDSTORM_TESTAPP_PATH || join(source, 'build/dev/packages/test-app.spk');
   const {appId, packageId} = JSON.parse(execFileSync(spk, ['verify', fixture]));
   const installed = join(apps, packageId);
   try {

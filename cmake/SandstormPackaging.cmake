@@ -144,7 +144,13 @@ function(sandstorm_add_packaging_targets)
       ${_meteor_testapp_sources}
     COMMENT "Staging the Meteor system-test application"
     VERBATIM)
-  add_custom_target(meteor-testapp-stage DEPENDS "${_meteor_testapp_stage_stamp}")
+  set(_hooks "${_meteor_testapp_stage}/runtime/bin/app-hooks")
+  add_custom_command(
+    OUTPUT "${_hooks}"
+    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:meteor-testapp-hooks>" "${_hooks}"
+    DEPENDS meteor-testapp-hooks "${_meteor_testapp_stage_stamp}"
+    VERBATIM)
+  add_custom_target(meteor-testapp-stage DEPENDS "${_hooks}")
 
   set(_meteor_testapp_spk "${_package_dir}/meteor-testapp.spk")
   add_custom_command(
@@ -157,7 +163,7 @@ function(sandstorm_add_packaging_targets)
     DEPENDS
       spk
       sandstorm-http-bridge
-      "${_meteor_testapp_stage_stamp}"
+      "${_hooks}"
       "${_meteor_testapp_source}/meteor-testapp.key"
     COMMENT "Packing meteor-testapp.spk"
     VERBATIM)
@@ -168,7 +174,7 @@ function(sandstorm_add_packaging_targets)
       -I "${PROJECT_SOURCE_DIR}/src"
       -I "${_spk_stage}"
       -s /opt/sandstorm
-    DEPENDS spk "${_meteor_testapp_stage_stamp}"
+    DEPENDS spk "${_hooks}"
     WORKING_DIRECTORY "${_meteor_testapp_work}"
     USES_TERMINAL
     COMMENT "Running the Meteor test application in development mode"

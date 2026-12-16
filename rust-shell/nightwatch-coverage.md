@@ -53,7 +53,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/admin.js | Test admin pages | Rust | standalone-admin.mjs checks navigation to every legacy section. The standalone setup and admin tests exercise the controls on each page. |
 | tests/apihost.js | Install and launch test app | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
 | tests/apihost.js | Test renderTemplate with static host info | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
-| tests/appHooks.js | Test saving and restoring capabilities via AppHooks | Partial | hostedPowerbox saves capabilities. Missing the AppHooks callback log after restart |
+| tests/appHooks.js | Test saving and restoring capabilities via AppHooks | Rust | recovery.mjs app-hooks schedules a Meteor callback, stops the grain, and verifies restoration and execution of the saved ID in the debug log |
 | tests/appdemo.js | Test appdemo link | Gap | No Rust app demo launcher |
 | tests/autoupdate.js | Test autoupdates | Partial | auth.test.mjs checks update review. Missing the full notification and version transition |
 | tests/backend-restore.js | Backend restores clean up failures and serialize deletion | Bridge | installed.mjs testBackupRestoreLifecycle |
