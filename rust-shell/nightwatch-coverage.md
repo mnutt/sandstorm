@@ -22,8 +22,8 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/backgrounding.js | Test Notification | Rust | recovery.mjs verifyBackgrounding checks the badge, user cancellation and supervisor log |
 | apps/backgrounding.js | Install Wakelock Dropper | Rust | standalone-grain.mjs installs the local app with timed wake lock release |
 | apps/backgrounding.js | Test Notification Wakelock Dropper | Rust | recovery.mjs verifyBackgrounding checks timed release without cancellation |
-| apps/collections.js | Test Collections | Partial | collections-click.mjs covers linked collections. Missing the three-level access chain |
-| apps/collections.js | Test collections anonymous user | Rust | collections-click.mjs opens a linked read-only collection as a visitor |
+| apps/collections.js | Test Collections | Rust | collections-click.mjs checks editor and viewer roles, a cycle, Bob sharing with Carol and Carol losing access after unlinking |
+| apps/collections.js | Test collections anonymous user | Rust | collections-click.mjs follows viewer and editor links anonymously, then reopens the editor link as Dave |
 | apps/ip-networking.js | Test Ip Networking | Rust | recovery.mjs outboundNetwork |
 | apps/ip-networking.js | Test Ip Interface | Rust | recovery.mjs inboundNetwork |
 | apps/powerbox.js | Test Powerbox | Partial | hostedPowerbox covers a hosted provider. Missing the legacy offer URL flow |

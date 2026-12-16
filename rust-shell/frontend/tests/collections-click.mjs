@@ -1,4 +1,4 @@
-// Open viewer-only Collections entries saved through both Powerbox choosers in the native shell.
+// Exercise Collections sharing, cycles and revocation through the native shell.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -7,7 +7,8 @@ import {expect} from '@playwright/test';
 const appId = 's3u2xgmqwznz2n3apf30sm3gw1d85y029enw5pymx734cnk5n78h';
 const packageId = 'e9408a7c077f7a9baeb9c02f0437ae40';
 const fixtureUrl = 'https://dl.sandstorm.org/testapps/collections3.spk';
-const sourceTitle = 'Collections click source';
+const sourceCollection = {title:'Collections click source', description:'Original shared collection'};
+const editable = {title:'Collections editable target', description:'Editor destination with a link back'};
 const legacyTarget = {title:'Collections legacy target', description:'Viewer-only destination saved through Meteor'};
 const nativeTarget = {title:'Collections native target', description:'Viewer-only destination saved through the native chooser'};
 const entry = 'table.grain-list-table tr.grain';
@@ -35,6 +36,35 @@ async function createTarget(page, origin, {title, description}) {
   return id;
 }
 
+async function login(context, origin, name) {
+  await context.request.get(origin + '/auth/options');
+  const response = await context.request.post(origin + '/auth/native', {
+    headers:{Origin:origin}, data:{operation:'dev', data:{name}},
+  });
+  assert.equal(response.status(), 200);
+}
+
+async function verifyEditor(frame, description) {
+  await expect(frame.locator('.description-row p')).toHaveText(description, {timeout:60000});
+  await expect(frame.locator(editor)).toBeVisible();
+}
+
+const collectionRow = (page, title) => nativeFrame(page).locator(entry).filter({hasText:title});
+
+async function addEntry(page, title, role) {
+  await nativeFrame(page).locator('tr.add-grain button').click({timeout:60000});
+  const chooser = page.getByRole('dialog', {name:'Connect an app'});
+  await chooser.getByRole('button', {name:new RegExp(title)}).click();
+  await chooser.getByLabel('Connection permissions').selectOption(role);
+  await chooser.getByRole('button', {name:'Connect grain', exact:true}).click();
+  await expect(collectionRow(page, title)).toHaveCount(1, {timeout:30000});
+}
+
+async function follow(page, title, url) {
+  await collectionRow(page, title).locator('.click-to-go').first().click();
+  await expect(page).toHaveURL(url, {timeout:30000});
+}
+
 async function verifyViewer(frame, description) {
   await expect(frame.locator('.description-row p')).toHaveText(description, {timeout:60000});
   await expect(frame.locator(editor)).toHaveCount(0);
@@ -46,19 +76,19 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
   await page.getByRole('button', {name:'Download app', exact:true}).click();
   await page.getByRole('button', {name:'Install app', exact:true}).click({timeout:60000});
   await expect(page.getByRole('button', {name:'Open app'})).toBeVisible();
-  const sourceId = await createCollection(page, origin, sourceTitle);
+  const sourceId = await createTarget(page, origin, sourceCollection);
   const legacyId = await createTarget(page, origin, legacyTarget);
 
   const recipient = await page.context().browser().newContext({ignoreHTTPSErrors:true});
+  const downstream = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   const guest = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   const legacy = await page.context().newPage();
   let pausedMeteor;
   try {
-    await recipient.request.get(origin + '/auth/options');
-    const login = await recipient.request.post(origin + '/auth/native', {
-      headers:{Origin:origin}, data:{operation:'dev', data:{name:'Bob'}},
-    });
-    assert.equal(login.status(), 200);
+    await login(recipient, origin, 'Bob');
+    await login(downstream, origin, 'Carol');
+    const carol = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
+      db.users.findOne({"services.dev.name":"Carol Dev User"})._id})._id`);
     const bob = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
       db.users.findOne({"services.dev.name":"Bob Dev User"})._id})._id`);
     await legacy.goto(mainOrigin);
@@ -75,39 +105,47 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
     await expect(source.locator(entry)).toContainText(legacyTarget.title, {timeout:30000});
     await legacy.evaluate(({sourceId, bob, sourceTitle}) =>
       Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, sourceId, 'Collections source',
-        {allAccess:null}, {user:{accountId:bob, title:sourceTitle}}), {sourceId, bob, sourceTitle});
+        {allAccess:null}, {user:{accountId:bob, title:sourceTitle}}), {sourceId, bob, sourceTitle:sourceCollection.title});
 
     const webkey = await legacy.evaluate(async sourceId =>
       (await Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, sourceId, 'Collections guest source',
         {allAccess:null}, {webkey:{forSharing:true}})).token, sourceId);
     assert.ok(typeof webkey === 'string' && webkey.length > 0);
     const meteor = await isolatedProcess(directory);
-    process.kill(meteor, 'SIGSTOP');
-    pausedMeteor = meteor;
-    await expect.poll(async () => /^State:\s+T\b/m.test(await readFile(`/proc/${meteor}/status`, 'utf8')))
-      .toBe(true);
+    async function pauseMeteor() {
+      process.kill(meteor, 'SIGSTOP');
+      pausedMeteor = meteor;
+      await expect.poll(async () => /^State:\s+T\b/m.test(await readFile(`/proc/${meteor}/status`, 'utf8')))
+        .toBe(true);
+    }
+    await pauseMeteor();
 
+    const editableId = await createTarget(page, origin, editable);
     const nativeId = await createTarget(page, origin, nativeTarget);
-    await page.goto(origin + '/grain/' + sourceId);
-    const ownerSource = nativeFrame(page);
-    await ownerSource.locator('tr.add-grain button').click({timeout:60000});
-    const chooser = page.getByRole('dialog', {name:'Connect an app'});
-    await chooser.getByRole('button', {name:new RegExp(nativeTarget.title)}).click();
-    await chooser.getByLabel('Connection permissions').selectOption('1');
-    await chooser.getByRole('button', {name:'Connect grain', exact:true}).click();
-    await expect(ownerSource.locator(entry).filter({hasText:nativeTarget.title})).toHaveCount(1, {timeout:30000});
+    const sourcePath = origin + '/grain/' + sourceId;
+    const editablePath = origin + '/grain/' + editableId;
+    await page.goto(sourcePath);
+    await addEntry(page, editable.title, '0');
+    await addEntry(page, nativeTarget.title, '1');
+    await follow(page, nativeTarget.title, origin + '/grain/' + nativeId);
+    await verifyEditor(nativeFrame(page), nativeTarget.description);
 
     await expect.poll(() => mongoValue(directory, `db.apiTokens.countDocuments({
       grainId:${JSON.stringify(nativeId)}, "owner.grain.grainId":${JSON.stringify(sourceId)}})`),
       {timeout:30000}).toBeGreaterThan(0);
 
     const visitor = await recipient.newPage();
-    const anonymous = await guest.newPage();
-    const sourceUrl = origin + '/shared/' + webkey;
-    for (const {id:targetId, title:targetTitle, description} of [
-      {...legacyTarget, id:legacyId}, {...nativeTarget, id:nativeId},
-    ]) {
-      await visitor.goto(origin + '/grain/' + sourceId);
+    await visitor.goto(sourcePath);
+    await verifyEditor(nativeFrame(visitor), sourceCollection.description);
+    await follow(visitor, editable.title, editablePath);
+    await verifyEditor(nativeFrame(visitor), editable.description);
+    await addEntry(visitor, sourceCollection.title, '1');
+    await follow(visitor, sourceCollection.title, sourcePath);
+    await verifyEditor(nativeFrame(visitor), sourceCollection.description);
+
+    const viewers = [{...nativeTarget, id:nativeId}, {...legacyTarget, id:legacyId}];
+    for (const {id:targetId, title:targetTitle, description} of viewers) {
+      if (targetId === legacyId) await visitor.goto(sourcePath);
       const active = nativeFrame(visitor);
       await expect(active.locator('tr.add-grain button')).toBeVisible({timeout:60000});
       const row = active.locator(entry).filter({hasText:targetTitle});
@@ -130,11 +168,18 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
           sourceLogErrors:log.split('\n').filter(line => /error|exception|failed/i.test(line)).length});
         throw error;
       }
+    }
+
+    const anonymous = await guest.newPage();
+    const sourceUrl = origin + '/shared/' + webkey;
+    // Sign in only after checking every anonymous link.
+    for (const {id:targetId, title:targetTitle, description} of [...viewers, {...editable, id:editableId}]) {
       // Browser navigation exceptions can include the webkey. Report only the failed step.
       let step = 'open guest source';
       try {
         await anonymous.goto(sourceUrl);
         const frame = nativeFrame(anonymous);
+        await verifyEditor(frame, sourceCollection.description);
         const targetRow = frame.locator(entry).filter({hasText:targetTitle});
         await expect(targetRow).toBeVisible({timeout:60000});
         step = 'click guest Collections row';
@@ -145,8 +190,17 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
           return url.origin === origin && /^\/shared\/[^/]+$/.test(url.pathname) &&
             url.pathname !== new URL(sourceUrl).pathname;
         }, {timeout:30000}).toBe(true);
-        step = 'verify anonymous target content and viewer permissions';
-        await verifyViewer(frame, description);
+        step = 'verify anonymous target content and permissions';
+        if (targetId === editableId) {
+          await verifyEditor(frame, description);
+          step = 'reopen the target link with a revealed identity';
+          await login(guest, origin, 'Dave');
+          await anonymous.reload();
+          await anonymous.getByRole('button', {name:/Open as Dave/}).click();
+          await verifyEditor(frame, description);
+        } else {
+          await verifyViewer(frame, description);
+        }
       } catch {
         const frames = await Promise.all(anonymous.frames().map(f => f.evaluate(() => ({
           ready:document.readyState, rows:document.querySelectorAll('tr.grain').length,
@@ -160,10 +214,42 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
         console.log('Anonymous Collections diagnostics', JSON.stringify({frames, sessions, grants}));
         throw new Error('Anonymous Collections failed to ' + step);
       }
-      console.log('Verified signed-in and guest viewer access to', targetTitle, 'while Meteor was paused.');
+      console.log('Verified signed-in and guest access to', targetTitle, 'while Meteor was paused.');
     }
+
+    // The native sharing dialog only creates links. Use the same direct account
+    // grant as Nightwatch, then stop Meteor again before Carol opens the grain.
+    process.kill(meteor, 'SIGCONT');
+    pausedMeteor = undefined;
+    const bobLegacy = await recipient.newPage();
+    await bobLegacy.goto(mainOrigin);
+    await bobLegacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
+    await bobLegacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
+    await bobLegacy.waitForFunction(id => Meteor.userId() === id, bob);
+    await bobLegacy.evaluate(({editableId, carol, title}) =>
+      Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, editableId, 'Collections downstream',
+        {allAccess:null}, {user:{accountId:carol, title}}), {editableId, carol, title:editable.title});
+    await bobLegacy.close();
+    await pauseMeteor();
+
+    const viewer = await downstream.newPage();
+    await viewer.goto(editablePath);
+    await verifyEditor(nativeFrame(viewer), editable.description);
+    await follow(viewer, sourceCollection.title, sourcePath);
+    await verifyViewer(nativeFrame(viewer), sourceCollection.description);
+
+    await page.goto(sourcePath);
+    const linked = collectionRow(page, editable.title);
+    await linked.locator('input[type=checkbox]').check();
+    await nativeFrame(page).locator('button[title="unlink selected grains"]').click();
+    await expect(linked).toHaveCount(0);
+    await expect(collectionRow(page, nativeTarget.title)).toBeVisible();
+    await viewer.reload();
+    await expect(viewer.getByRole('alert')).toContainText('This grain is no longer in your list.', {timeout:30000});
+    await expect(viewer.locator('.frame-stage iframe:visible')).toHaveCount(0);
   } finally {
     if (pausedMeteor) process.kill(pausedMeteor, 'SIGCONT');
+    await downstream.close();
     await guest.close();
     await legacy.close();
     await recipient.close();
