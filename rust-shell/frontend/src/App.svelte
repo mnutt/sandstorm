@@ -148,13 +148,13 @@
     service.start();
     return () => service.stop();
   });
-  async function saveLink(webkey: string, path: string) {
-    const account = model.accountKey;
-    const id = await saveSharedGrain(service.connection, webkey);
-    if (account === model.accountKey && route.page === 'shared' && route.webkey === webkey) {
-      sharedTabs = sharedTabs.filter(tab => tab.webkey !== webkey);
-      navigate(grainRoute(id, path));
-    }
+  function openAccountGrain(webkey: string, id: string) {
+    if (route.page !== 'shared' || route.webkey !== webkey) return;
+    sharedTabs = sharedTabs.filter(tab => tab.webkey !== webkey);
+    // Back should return to the previous page without redeeming the link again.
+    const path = grainRoute(id, route.path);
+    history.replaceState(null, '', path);
+    navigation.navigate(path, true);
   }
   async function copyGrain(id: string) {
     const account = model.accountKey;
@@ -285,7 +285,8 @@
       {@const active = route.page==='shared' && route.webkey===tab.webkey}
       <LazyPage module={import('./SharedGrain.svelte')} {active}>
         {#snippet children(SharedGrain)}
-          <SharedGrain saveLink={() => saveLink(tab.webkey, tab.path)} unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} {active}
+          <SharedGrain redeem={() => saveSharedGrain(service.connection, tab.webkey)}
+            openAccountGrain={id => openAccountGrain(tab.webkey, id)} unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} {active}
             openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
             toolbarTarget={toolbar} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
             metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />

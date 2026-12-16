@@ -205,6 +205,8 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   const app = 'https://app.example.test';
   const opened = [], closed = [], loads = [];
   const firstReadiness = Promise.withResolvers();
+  const clone = Promise.withResolvers();
+  let cloneCalls = 0;
   const snapshot = Promise.withResolvers();
   const lifetime = () => new Promise(()=>{});
   await page.addInitScript(() => sessionStorage.setItem('sandstorm.workspace.grains.alice',
@@ -233,7 +235,14 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
       }).promise();
     },
     async grain(_,results) {
-      results.handle = new GrainHandle.Server({async read(_,out) {out._initResult()._initValue();}}).client();
+      results.handle = new GrainHandle.Server({
+        async read(_,out) {out._initResult()._initValue();},
+        async cloneGrain(_,out) {
+          ++cloneCalls;
+          await clone.promise;
+          out._initResult()._initValue().grainId = 'copy';
+        },
+      }).client();
     },
     async grainView({grainId},results) {
       results.view = new ViewReference.Server({async open(params,out) {
@@ -250,7 +259,7 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
         }
         const value = result._initValue();
         value.resumeKey = 'key-' + lease;
-        Object.assign(value._initView(),{grainId,origin:app,title:grainId,url:app+'/init?sessionid='+lease,mainHref:origin});
+        Object.assign(value._initView(),{grainId,owned:true,origin:app,title:grainId,url:app+'/init?sessionid='+lease,mainHref:origin});
         value.session = new GrainSession.Server({
           async close() {closed.push(lease);}, whenClosed:lifetime, waitForViewOffer:lifetime,
           async whenReady(_,ready) {
@@ -324,6 +333,16 @@ test('account deep link opens before the snapshot and saved tabs recover on dema
   assert.equal(await hidden.evaluate(el => el.value), 'hidden draft');
   assert.equal(loads.length, count);
   assert.ok(!await page.evaluate(() => JSON.stringify(sessionStorage).includes('key-foreground3')));
+
+  await page.getByRole('button',{name:'Clone grain',exact:true}).click();
+  await expect.poll(() => cloneCalls).toBe(1);
+  await page.getByRole('link',{name:'Switch to foreground'}).click();
+  await expect(page.getByRole('button',{name:'Clone grain',exact:true})).toBeEnabled();
+  await page.getByRole('link',{name:'Switch to background'}).click();
+  await expect(page.getByRole('button',{name:'Cloning grain…'})).toBeDisabled();
+  clone.resolve();
+  await expect(page).toHaveURL(origin+'/grain/copy');
+  assert.equal(cloneCalls, 1);
 });
 
 test('account chooser pages matches, corrects rejected selections and reports interrupted sharing', {timeout:60000}, async t => {

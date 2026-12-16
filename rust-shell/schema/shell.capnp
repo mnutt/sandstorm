@@ -144,7 +144,7 @@ struct AccountProfile {
 
 interface Shell {
   saveSharedGrain @15 (webkey :Text) -> (result :Result(CreatedGrain));
-  # Explicitly save a sharing link to the signed-in account.
+  # Redeem a sharing link before opening the identified account session.
   watchGrains @0 (query :GrainQuery, observer :GrainObserver) -> (subscription :Subscription);
   watchNotifications @1 (page :UInt32, observer :NotificationObserver, unreadOnly :Bool) -> (subscription :Subscription);
 
@@ -170,7 +170,8 @@ interface Shell {
 
 # Separate public bootstrap. Possession of a shared webkey never exposes Shell.
 struct SharedInfo {
-  saved @5 :Bool;
+  saved @5 :Bool; # Compatibility with the original two-step viewer.
+  existingGrainId @7 :Text; # Already redeemed, or the viewer owns the grain or issued the link.
   canSave @6 :Bool;
   title @0 :Text;
   guestsAllowed @1 :Bool;

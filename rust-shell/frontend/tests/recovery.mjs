@@ -1405,7 +1405,7 @@ async function verifyBackgrounding(page, grainId) {
   }
 }
 
-async function verifyResharing(browser, owner, grainId, withRole) {
+async function verifyResharing(directory, browser, owner, grainId, withRole) {
   const url = origin + '/grain/' + grainId;
   const bob = await browser.newPage({ignoreHTTPSErrors:true});
   const carol = await browser.newPage({ignoreHTTPSErrors:true});
@@ -1421,10 +1421,10 @@ async function verifyResharing(browser, owner, grainId, withRole) {
     await popup.getByRole('button', {name:'Create link'}).click();
     return popup.getByLabel('New sharing link').inputValue();
   }
+  const identity = page => app(page).locator('body').evaluate(async () =>
+    (await doPost('/session-identity-id', '')).responseText);
   async function accept(page, name) {
     await page.getByRole('button', {name:new RegExp('Open as ' + name)}).click();
-    await loaded(page);
-    await page.getByRole('button', {name:'Add to my grains'}).click();
     await expect(page).toHaveURL(url);
     await loaded(page);
     await expect(page.getByRole('button', {name:'Clone grain'})).toHaveCount(0);
@@ -1432,44 +1432,62 @@ async function verifyResharing(browser, owner, grainId, withRole) {
     assert.ok(profile.startsWith(name));
     const permission = await app(page).locator('body').evaluate(async () => (await doGet('/editing-permission')).responseText);
     assert.equal(permission, withRole ? 'editor' : 'viewer');
+    const id = await identity(page);
+    assert.match(id, /^[a-f0-9]{64}$/);
+    return id;
   }
   try {
     await owner.goto(url);
     await loaded(owner);
     const first = await share(owner, 'For Bob');
-    async function signInAtLink() {
+    await owner.goto(first);
+    await expect(owner).toHaveURL(url);
+    await loaded(owner);
+    const parent = idOf(new URL(first).pathname.split('/')[2]);
+    const grants = () => mongoValue(directory, `db.apiTokens.find({parentToken:${JSON.stringify(parent)},
+      "owner.user":{$exists:true}}).toArray().map(t => t.owner.user.identityId)`);
+    assert.deepEqual(await grants(), []);
+    async function signInAtLink(destination) {
       await bob.goto(first);
       await loaded(bob);
       await bob.getByRole('button', {name:'Account: Account'}).click();
       await bob.getByRole('link', {name:'Sign in with Sandstorm'}).click();
       await bob.getByRole('button', {name:'Bob', exact:true}).click();
-      await expect(bob).toHaveURL(first);
+      await expect(bob).toHaveURL(destination);
     }
-    await signInAtLink();
+    await signInAtLink(first);
     await bob.getByRole('button', {name:'Open anonymously'}).click();
     await loaded(bob);
-    await expect(bob.getByRole('button', {name:'Add to my grains'})).toHaveCount(0);
+    assert.equal(await app(bob).locator('body').evaluate(async () =>
+      (await doGet('/visitor')).responseText), 'Anonymous User');
+    assert.deepEqual(await grants(), []);
     await bob.getByRole('button', {name:'Reveal identity'}).click();
-    await accept(bob, 'Bob');
+    const bobId = await accept(bob, 'Bob');
+    assert.deepEqual(await grants(), [bobId]);
     await bob.getByRole('button', {name:/^Account: Bob/}).click();
     await bob.getByRole('button', {name:'Sign out', exact:true}).click();
     await expect(bob).toHaveURL(origin + '/login');
-    await signInAtLink();
+    await signInAtLink(url);
     await loaded(bob);
-    await bob.getByRole('button', {name:'Open saved grain'}).click();
+    assert.equal(await identity(bob), bobId);
+    assert.deepEqual(await grants(), [bobId]);
+    const second = await share(bob, 'For Carol');
+    await bob.goto(second);
     await expect(bob).toHaveURL(url);
     await loaded(bob);
-    const second = await share(bob, 'For Carol');
+    assert.equal(await identity(bob), bobId);
     await carol.goto(origin + '/login');
     await carol.getByRole('button', {name:'Carol', exact:true}).click();
     await expect(carol.locator('.account-name')).toHaveText(/Carol/);
+    const carolLink = JSON.stringify({_id:idOf(new URL(second).pathname.split('/')[2])});
+    await mongo(directory, `db.apiTokens.updateOne(${carolLink}, {$set:{expiresIfUnused:new Date(Date.now()+60000)}})`);
     await carol.goto(second);
     await accept(carol, 'Carol');
+    assert.equal(await mongoValue(directory, `db.apiTokens.findOne(${carolLink}).expiresIfUnused == null`), true);
     const third = await share(carol, 'From Carol');
     await owner.goto(third);
-    await owner.getByRole('button', {name:/Open as Alice/}).click();
+    await expect(owner).toHaveURL(url);
     await loaded(owner);
-    await owner.goto(url);
     await owner.getByRole('button', {name:'Who has access', exact:true}).click();
     await expect(dialog(owner).getByRole('table')).toContainText('Bob');
     await expect(dialog(owner).getByRole('table')).toContainText('Carol');
@@ -1477,6 +1495,11 @@ async function verifyResharing(browser, owner, grainId, withRole) {
     await row.getByRole('button', {name:'Revoke'}).click();
     await dialog(owner).getByRole('button', {name:'Confirm revoke'}).click();
     await expect(row).toHaveCount(0);
+    for (const recipient of [bob, carol]) {
+      await recipient.goto(url);
+      await expect(recipient.getByRole('alert')).toContainText('This grain is no longer in your list.');
+      await expect(recipient.locator('.frame-stage iframe')).toHaveCount(0);
+    }
     await carol.goto(second);
     await expect(carol.getByRole('alert')).toContainText('This sharing link is no longer available.');
   } finally {
@@ -1563,8 +1586,8 @@ async function verifyGrainLinks(directory, browser, owner, grainId) {
       await expect(page.getByRole('alert')).toContainText('This sharing link is no longer available.');
       await expect(page.locator('.frame-stage iframe')).toHaveCount(0);
     }
-    await verifyResharing(browser, owner, grainId, false);
-    await verifyResharing(browser, owner, copy, true);
+    await verifyResharing(directory, browser, owner, grainId, false);
+    await verifyResharing(directory, browser, owner, copy, true);
   } finally {
     await Promise.all([guest.close(), visitor.close()]);
   }
@@ -2540,14 +2563,15 @@ async function recipientListOpen(directory, browser, grainId, alice) {
     });
     assert.equal(login.status(),200);
     const viewer = await carol.newPage();
-    const openAsCarol = async () => {
+    const openAsCarol = async (firstVisit) => {
       await viewer.goto(shareUrl);
-      await viewer.getByRole('button',{name:/Open as Carol/}).click();
+      if (firstVisit) await viewer.getByRole('button',{name:/Open as Carol/}).click();
+      await expect(viewer).toHaveURL(origin + '/grain/' + grainId);
       await expect(viewer.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
       const frame = viewer.frames().find(f => f.url().startsWith('https://ui-'));
       return frame.evaluate(async () => (await doGet('/editing-permission')).responseText);
     };
-    assert.equal(await openAsCarol(),'editor');
+    assert.equal(await openAsCarol(true),'editor');
     await alice.goto(origin + '/grain/' + grainId);
     await alice.getByRole('button',{name:'Who has access',exact:true}).click();
     const access = alice.getByRole('dialog',{name:'Sharing'});
@@ -2566,7 +2590,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await expect.poll(bobPermission,{timeout:15000}).toBe('viewer');
     } finally { process.kill(meteor,'SIGCONT'); }
     await viewer.goto('about:blank');
-    assert.equal(await openAsCarol(),'viewer');
+    assert.equal(await openAsCarol(false),'viewer');
     process.kill(meteor,'SIGSTOP');
     try {
       await upstream.getByRole('button',{name:'Revoke'}).click();
@@ -2576,7 +2600,7 @@ async function recipientListOpen(directory, browser, grainId, alice) {
     } finally { process.kill(meteor,'SIGCONT'); }
     await access.getByRole('button',{name:'Done'}).click();
     await viewer.reload();
-    await expect(viewer.locator('.shared-message [role=alert]')).toBeVisible();
+    await expect(viewer.getByRole('alert')).toContainText('This grain is no longer in your list.');
     await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(sessionId)}})`), {timeout:20000}).toBe(0);
   } finally {
     await carol.close();
@@ -2861,9 +2885,8 @@ async function coldOwnerOpen(directory, page, grainId) {
     const preview = await page.context().newPage();
     try {
       await preview.goto(shareUrl);
-      await expect(preview.getByRole('button', {name:'Open anonymously'})).toBeVisible();
-      await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
-      await expect(preview.locator('iframe')).toHaveCount(0);
+      await expect(preview).toHaveURL(origin + '/grain/' + grainId);
+      await expect(preview.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible();
       await serveProbe(preview, './shared-probe.ts', 'shared-probe.js');
       assert.ok(await preview.evaluate(async () => (await import('/shared-probe.js')).probe()));
       assert.ok(await preview.evaluate(async key => (await import('/shared-probe.js')).checkResults(key),
@@ -2883,7 +2906,7 @@ async function coldOwnerOpen(directory, page, grainId) {
       await expect(preview.getByRole('button', {name:/Open as Alice/})).toBeVisible();
       assert.equal(await mongoValue(directory,`db.apiTokens.findOne(${JSON.stringify(firstUse)}).expiresIfUnused instanceof Date`),true);
       await preview.getByRole('button', {name:/Open as Alice/}).click();
-      const revealed = preview.locator('.frame-stage iframe');
+      const revealed = preview.locator('.shared-view:not([hidden]) iframe');
       await expect(revealed).toBeAttached();
       const revealedId = new URL(await revealed.getAttribute('src')).searchParams.get('sessionid');
       const restricted = await mongoValue(directory, `(() => {
@@ -2895,7 +2918,7 @@ async function coldOwnerOpen(directory, page, grainId) {
       assert.equal(restricted, true);
       assert.match(revealedId, /^rs-/);
       const revealedOrigin = new URL(await revealed.getAttribute('src')).origin;
-      await expect(preview.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible();
+      await expect(preview.frameLocator('.shared-view:not([hidden]) iframe').getByRole('heading',{name:'Test App'})).toBeVisible();
       assert.equal(await mongoValue(directory,`db.apiTokens.findOne(${JSON.stringify(firstUse)}).expiresIfUnused == null`),true);
       assert.match(await (await preview.request.get(revealedOrigin + '/visitor')).text(), /^Alice.*\/id\/cap$/);
       assert.equal(await (await preview.request.get(revealedOrigin + '/editing-permission')).text(),'viewer');

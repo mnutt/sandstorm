@@ -108,6 +108,16 @@
     return pendingBackup ??= prepareBackup!().finally(() => { pendingBackup = undefined; });
   }
 
+  let cloning = $state(false);
+  let cloneError = $state('');
+  async function copy() {
+    if (!clone || cloning) return;
+    cloning = true;
+    try { await clone(); }
+    catch (error) { cloneError = applicationErrorMessage(error, 'Could not confirm the copy. Check your grain list before trying again.'); }
+    finally { cloning = false; }
+  }
+
   const titles = new GrainTitleSubscriptions(untrack(() => grain.ownerTitle),
     result => frame?.contentWindow?.postMessage(result, grain.origin));
   $effect(() => titles.update(grain.ownerTitle));
@@ -249,7 +259,10 @@
     </div>
     {#if active && !suspended}{@render sharedActions?.()}{/if}
     {#if active && canManage && !suspended}
-      <GrainToolbar bind:this={toolbar} {grain} {clone} {trash} {scheduledTasks} {sharingActions}
+      <Modal bind:open={() => !!cloneError, open => { if (!open) cloneError = ''; }} title="Clone grain" description={cloneError}>
+        <Button onclick={() => cloneError = ''}>Close</Button>
+      </Modal>
+      <GrainToolbar bind:this={toolbar} {grain} clone={clone && copy} {cloning} {trash} {scheduledTasks} {sharingActions}
         prepareBackup={prepareBackup && prepareOnce}
         restart={restart && restartApp} restartDisabled={restarting || reloadState === 'loading'} />
     {/if}

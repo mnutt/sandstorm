@@ -316,7 +316,10 @@ impl api::grain_handle::Server for GrainHandle {
         _: api::grain_handle::CloneGrainParams,
         mut results: api::grain_handle::CloneGrainResults,
     ) -> capnp::Result<()> {
-        let copy = crate::restore::clone_grain(self.session.clone(), self.grain_id.clone());
+        let copy = crate::restore::restore(
+            self.session.clone(),
+            crate::restore::RestoreSource::Clone(self.grain_id.clone()),
+        );
         match tokio::task::spawn_local(copy)
             .await
             .unwrap_or_else(|_| Err(crate::backend::uncertain().into()))

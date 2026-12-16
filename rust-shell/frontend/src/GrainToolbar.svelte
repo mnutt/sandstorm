@@ -14,9 +14,10 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import type { ActiveGrain } from './lib/shell';
 
-  let { grain, clone, trash, scheduledTasks, prepareBackup, restart, restartDisabled, sharingActions }: {
+  let { grain, clone, cloning, trash, scheduledTasks, prepareBackup, restart, restartDisabled, sharingActions }: {
     grain: ActiveGrain;
     clone?: () => Promise<void>;
+    cloning: boolean;
     trash?: () => Promise<void>;
     scheduledTasks?: (after: string) => ReturnType<typeof listScheduledTasks>;
     prepareBackup?: () => Promise<string>;
@@ -27,20 +28,11 @@
 
   type Tool = SharingRequest | { mode: 'log' | 'tasks' | 'backup' | 'menu' };
   let pinning = $state(false);
-  let cloning = $state(false);
-  let cloneError = $state('');
-  async function copy() {
-    if (!clone || cloning) return;
-    cloning = true;
-    try { await clone(); }
-    catch (error) { cloneError = applicationErrorMessage(error, 'Could not confirm the copy. Check your grain list before trying again.'); }
-    finally { cloning = false; }
-  }
   let trashPending = $state(false);
   const available = $derived(([
     {mode: 'log', label: 'Open debug log', icon: 'terminal', enabled: grain.owned},
     {mode: 'tasks', label: 'Scheduled tasks', icon: 'calendar-clock', enabled: grain.owned && scheduledTasks},
-    {mode: 'clone', label: cloning ? 'Cloning grain…' : 'Clone grain', icon: 'copy', enabled: grain.owned && clone, run: copy, disabled: cloning},
+    {mode: 'clone', label: cloning ? 'Cloning grain…' : 'Clone grain', icon: 'copy', enabled: grain.owned && clone, run: () => clone?.(), disabled: cloning},
     {mode: 'backup', label: 'Download backup', icon: 'download', enabled: grain.owned && prepareBackup},
     {mode: 'restart', label: 'Restart app', icon: 'restart', enabled: grain.owned && restart, run: () => restart?.(), disabled: restartDisabled},
     {mode: 'pin', label: 'Pin to home screen', icon: 'pin', enabled: 'serviceWorker' in navigator, run: pin, disabled: pinning},
@@ -177,10 +169,6 @@
     </div>
   </div>
 {/if}
-
-<Modal bind:open={() => !!cloneError, open => { if (!open) cloneError = ''; }} title="Clone grain" description={cloneError}>
-  <Button onclick={() => cloneError = ''}>Close</Button>
-</Modal>
 
 <Modal bind:open={confirmingTrash} title="Move to Trash?" busy={trashPending}
   description={grain.owned ? `Move “${grain.title}” to Trash? People you shared it with will lose access until you restore it.`

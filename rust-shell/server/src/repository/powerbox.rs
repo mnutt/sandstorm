@@ -135,7 +135,7 @@ impl Repository {
             PowerboxDelivery::SaveView(title) => {
                 let account = authority.account.as_ref().ok_or(Error::Unauthorized)?;
                 let (owner, view_id) = self
-                    .save_offered_view(&mut tx, &staged, &account.user, title, true)
+                    .prepare_recipient_grant(&mut tx, &staged, &account.user, title, true)
                     .await?;
                 (owner, doc! {"offer":{"uiView":{"tokenId":view_id}}})
             }
@@ -170,7 +170,7 @@ impl Repository {
         writes::commit_once_more_if_unknown(&mut tx).await
     }
 
-    pub(super) async fn save_offered_view(
+    pub(super) async fn prepare_recipient_grant(
         &self,
         tx: &mut ClientSession,
         staged: &Document,
@@ -178,9 +178,8 @@ impl Repository {
         title: &str,
         allow_new_grant: bool,
     ) -> Result<(Option<Document>, String), Error> {
-        // A descriptor is supplied by the app. Only an actual persistent UiView
-        // grant can be promoted to an account-owned entry in the grain list.
-        let invalid = || Error::Invalid("The offered capability is not a grain view.");
+        // Only persistent UiView grants belong in the recipient's grain list.
+        let invalid = || Error::Invalid("The capability is not a grain view.");
         let grain_id = staged.get_str("grainId").map_err(|_| invalid())?;
         let source = staged.get_str("accountId").map_err(|_| invalid())?;
         if ["objectId", "frontendRef", "hasApiHost"]
@@ -189,7 +188,7 @@ impl Repository {
         {
             return Err(invalid());
         }
-        // Two sessions may offer the same view at once. Serialize identity
+        // Two sessions may save the same view at once. Serialize identity
         // assignment and duplicate detection with the other native sharing writes.
         let grain = self
             .db

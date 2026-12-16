@@ -11,16 +11,6 @@ use std::{
     time::Duration,
 };
 
-struct LinkInfo {
-    can_save: bool,
-    saved: bool,
-    title: String,
-    guests_allowed: bool,
-    signed_in: bool,
-    account_name: String,
-    account_picture_url: String,
-}
-
 #[derive(Clone)]
 pub(crate) struct StandaloneBinding {
     pub domain: String,
@@ -68,14 +58,14 @@ impl SharedRow {
         repo: &Repository,
         login_key: Option<&str>,
     ) -> Result<(), crate::application_error::Error> {
-        let (_, guests_allowed, _) = repo
-            .inspect_shared_link_hash(&self.webkey_hash)
+        let preview = repo
+            .inspect_shared_link_hash(&self.webkey_hash, None)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
         if self.reveal_identity {
             repo.session_by_key(login_key.ok_or(Error::Unauthorized)?)
                 .await?;
-        } else if !guests_allowed {
+        } else if !preview.guests_allowed {
             return Err(crate::repository::Error::SharedLinkUnavailable.into());
         }
         Ok(())
@@ -161,36 +151,6 @@ impl SharedShell {
             }
         }
         Ok(Some(login))
-    }
-
-    async fn inspect_link(
-        &self,
-        webkey: &str,
-    ) -> Result<LinkInfo, crate::application_error::Error> {
-        let (title, guests_allowed, can_save) = self
-            .repository
-            .inspect_shared_link(webkey)
-            .await?
-            .ok_or(Error::SharedLinkUnavailable)?;
-        let account = match self.available_login(webkey).await? {
-            Some(key) => match self.repository.shared_visitor(key, webkey).await {
-                Ok(info) => Some(info),
-                Err(Error::Unauthorized) => None,
-                Err(error) => return Err(error.into()),
-            },
-            None => None,
-        };
-        let signed_in = account.is_some();
-        let (account_name, account_picture_url, saved) = account.unwrap_or_default();
-        Ok(LinkInfo {
-            can_save,
-            saved: saved && can_save,
-            title,
-            guests_allowed,
-            signed_in,
-            account_name,
-            account_picture_url,
-        })
     }
 
     fn revealed_login(&self, reveal: bool) -> Result<Option<&str>, Error> {
@@ -371,24 +331,36 @@ impl shared_shell::Server for SharedShell {
         let webkey = params.get()?.get_webkey()?.to_str()?;
         let info = match async {
             let key = self.webkey(webkey).await?;
-            self.inspect_link(&key).await
+            let login = self.available_login(&key).await?;
+            self.repository
+                .preview_shared_link(&key, login)
+                .await?
+                .ok_or(Error::SharedLinkUnavailable)
         }
         .await
         {
             Ok(value) => value,
             Err(error) => {
-                return crate::workflow::failure(error, results.get().init_result().init_failure())
+                return crate::workflow::failure(
+                    error.into(),
+                    results.get().init_result().init_failure(),
+                )
             }
         };
-        self.signed_in.set(info.signed_in);
+        self.signed_in.set(info.visitor.is_some());
         let mut out = results.get().init_result().init_value();
         out.set_title(&info.title);
-        out.set_saved(info.saved);
         out.set_can_save(info.can_save);
         out.set_guests_allowed(info.guests_allowed);
-        out.set_signed_in(info.signed_in);
-        out.set_account_picture_url(info.account_picture_url.as_str());
-        out.set_account_name(info.account_name.as_str());
+        if let Some(visitor) = info.visitor {
+            out.set_signed_in(true);
+            out.set_account_picture_url(visitor.picture.as_str());
+            out.set_account_name(visitor.name.as_str());
+            if let Some(id) = visitor.existing_grain_id {
+                out.set_saved(true);
+                out.set_existing_grain_id(id);
+            }
+        }
         Ok(())
     }
     async fn open(

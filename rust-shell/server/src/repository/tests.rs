@@ -555,12 +555,25 @@ async fn exercise_native_repository() {
     );
     assert!(record.get_bool("forSharing").unwrap());
     let link = doc! {"_id":token_hash(&secret)};
-    assert!(repo.inspect_shared_link(&secret).await.unwrap().unwrap().1);
+    assert!(
+        repo.inspect_shared_link(&secret)
+            .await
+            .unwrap()
+            .unwrap()
+            .guests_allowed
+    );
     tokens
         .update_one(link.clone(), doc! {"$set":{"forSharing":false}})
         .await
         .unwrap();
-    assert!(!repo.inspect_shared_link(&secret).await.unwrap().unwrap().2);
+    assert!(
+        !repo
+            .inspect_shared_link(&secret)
+            .await
+            .unwrap()
+            .unwrap()
+            .can_save
+    );
     assert!(matches!(
         repo.save_shared_grain(&cookie, &secret).await,
         Err(Error::SharedLinkUnavailable)
@@ -596,7 +609,14 @@ async fn exercise_native_repository() {
         .insert_one(doc! {"_id":"organizationSettings","value":{"disallowGuests":true}})
         .await
         .unwrap();
-    assert!(!repo.inspect_shared_link(&secret).await.unwrap().unwrap().1);
+    assert!(
+        !repo
+            .inspect_shared_link(&secret)
+            .await
+            .unwrap()
+            .unwrap()
+            .guests_allowed
+    );
     assert!(matches!(
         guest_repo
             .issue_shared_session(&secret, &scope, primary_mount, None)
@@ -2354,7 +2374,12 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
     ]).await.unwrap();
     assert_eq!(
         repo.inspect_shared_link(key).await.unwrap(),
-        Some(("Personal alias".into(), true, true))
+        Some(shared_links::LinkPreview {
+            title: "Personal alias".into(),
+            guests_allowed: true,
+            can_save: true,
+            visitor: None
+        })
     );
     assert!(users
         .find_one(doc! {"_id":"resharer","referredBy":"resharer-referrer"})

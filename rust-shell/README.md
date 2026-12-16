@@ -874,18 +874,22 @@ The user also confirmed the Powerbox handoff and Davros API templates on yertle.
 
 The shell has `/notifications`, `/grains`, `/apps`, and `/grain/<id>/<app-path>` routes.
 Shared links (`/shared/<token>/<app-path>`) use a separate public SharedShell RPC
-bootstrap. Anonymous visitors can open the link when guest policy permits it;
-signed-in visitors explicitly choose anonymous viewing or revealing their identity.
-Both choices use the webkey permission vertex, never broader account permissions.
-The shared interface exposes only inspection, opening and closing its own session;
-it cannot read account notifications/profile/grains or create API tokens. Shared
-views retain the app path and can stay mounted in background sidebar tabs.
-Signed-in visitors can switch from anonymous viewing to the identity chooser.
-After opening with their identity, visitors can select **Add to my grains**.
-The authenticated shell saves a child grant tied to the link and opens the
-account view, where recipients can reshare. Upstream permissions and revocation
-continue to apply. Saving remembers the identity choice for that account and
-link. Other links to the same grain still ask before revealing the visitor.
+bootstrap. Anonymous visitors can open the link when guest policy permits it.
+Signed-in recipients of a new sharing link can open anonymously or reveal their
+identity. They can also return to this choice from an anonymous session.
+
+Choosing **Open as** redeems an attributed sharing link through the authenticated
+shell before starting the app. The recipient grant records the app identity and
+retains the parent link so upstream restrictions and revocation still apply.
+The shell replaces the shared URL with the account grain URL, preserving the app
+path. The owner, the link creator and anyone who already redeemed this exact
+link go straight to the account view. Other links still ask for a choice.
+
+Anonymous sessions, standalone domains and links that cannot be redeemed stay
+in the shared viewer with the link's permissions. Shared views can stay mounted
+in background sidebar tabs. The shared interface can inspect links and manage
+its own session. It cannot read account notifications, profile or grains, or
+create API tokens.
 Rename, sharing management, Powerbox and API-template issuance remain unavailable
 through the guest interface.
 Shared viewers have no connection-count quota. Unopened

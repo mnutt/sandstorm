@@ -14,11 +14,11 @@
   import GrainFrame from './GrainFrame.svelte';
   import Panel from './components/ui/Panel.svelte';
   import Button from './components/ui/Button.svelte';
-  let { saveLink, openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
-    {saveLink?:()=>Promise<void>;unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
+  let { redeem, openAccountGrain, openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
+    {redeem?:()=>Promise<string>;openAccountGrain?:(id:string)=>void;unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
       pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string)=>void} = $props();
   let phase = $state<'loading'|'choice'|'opening'|'open'|'error'>('loading');
-  let info = $state({title:'Shared grain',saved:false,canSave:false,signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
+  let info = $state({title:'Shared grain',existingGrainId:'',canSave:false,signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
   let grain = $state<ActiveGrain|null>(null);
   let error = $state('');
   let connection: Conn | undefined;
@@ -130,7 +130,7 @@
       const response = await runOperation(client.inspect(params => {params.webkey=webkey;}).promise(), 'Check sharing link', {signal:lifetime.signal});
       if (current !== generation) return;
       const result = unwrap(response.result);
-      info = {title:result.title,saved:result.saved,canSave:result.canSave,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
+      info = {title:result.title,existingGrainId:result.existingGrainId,canSave:result.canSave,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
       accountChanged?.(info.signedIn);
       metadataChanged(info.title, '');
       phase = 'choice';
@@ -142,23 +142,13 @@
   }
   $effect(() => {
     if (!active || phase !== 'choice') return;
-    if ((standalone || info.saved) && info.signedIn) void open(true);
+    if (standalone && info.signedIn) void open(true);
+    else if (info.existingGrainId && openAccountGrain) untrack(() => openAccountGrain?.(info.existingGrainId));
     else if (!info.signedIn && info.guestsAllowed) void open(false);
   });
   function chooseIdentity() {
     clear();
-    initialDocument = true;
     void start();
-  }
-  let saving = $state(false);
-  let saveError = $state('');
-  async function save() {
-    if (!saveLink || saving || !revealedIdentity) return;
-    saving = true;
-    saveError = '';
-    try { await saveLink(); }
-    catch (err) { saveError = applicationErrorMessage(err, 'Could not save this grain.'); }
-    finally { saving = false; }
   }
   let revealedIdentity = $state(false);
   async function open(revealIdentity:boolean) {
@@ -166,6 +156,16 @@
     phase = 'opening';
     const current = generation;
     try {
+      // Redeem before starting the app so its first identified session uses
+      // the same identity as every subsequent account session.
+      if (revealIdentity && !standalone && info.canSave && redeem && !grain) {
+        const id = await redeem();
+        if (current === generation) {
+          info.existingGrainId = id;
+          phase = 'choice';
+        }
+        return;
+      }
       const response = await runOperation(client.open(params => {
         params.webkey = webkey;
         params.revealIdentity = revealIdentity;
@@ -209,13 +209,8 @@
   {#if grain}
     {#key frameRevision}
       {#snippet sharedActions()}
-        {#if !standalone && info.signedIn && saveLink}
-          {#if revealedIdentity && info.canSave}
-            <Button variant="secondary" title="Saved links reopen with your identity" disabled={saving} onclick={save}>{saving ? 'Saving…' : info.saved ? 'Open saved grain' : 'Add to my grains'}</Button>
-            {#if saveError}<span role="alert">{saveError}</span>{/if}
-          {:else if !revealedIdentity}
-            <Button variant="secondary" onclick={chooseIdentity}>Reveal identity</Button>
-          {/if}
+        {#if !standalone && info.signedIn && !revealedIdentity}
+          <Button variant="secondary" onclick={chooseIdentity}>Reveal identity</Button>
         {/if}
       {/snippet}
       <GrainFrame {sharedActions} {grain} {active} suspended={phase !== 'open'} activityReady={phase === 'open'} unread={revealedIdentity ? unreadFor?.(grain.grainId) : false}
@@ -229,11 +224,12 @@
   {:else}
     <div class="shared-message"><Panel>
       <h2>{info.title}</h2>
-      {#if phase === 'loading' || phase === 'opening'}<LoadingStatus label={phase === 'loading' ? 'Checking sharing link…' : 'Opening shared grain…'} />
+      {#if phase === 'loading' || phase === 'opening' || (phase === 'choice' && !!info.existingGrainId)}<LoadingStatus label={phase === 'loading' ? 'Checking sharing link…' : 'Opening shared grain…'} />
       {:else if phase === 'error'}<p role="alert">{error}</p><Button onclick={start}>Reopen sharing link</Button>
       {:else}
         {#if info.signedIn}
-          <p>Choose whether this app can see your Sandstorm identity. Access remains limited to this sharing link.</p>
+          <p>Choose whether this app can see your Sandstorm identity.
+            {#if info.canSave}Opening with your identity adds this grain to your list and remembers your choice for this link.{/if}</p>
           <div class="choices"><Button onclick={() => open(true)}><Avatar name={info.accountName} src={info.accountPictureUrl} /> Open as {info.accountName}</Button>
             {#if info.guestsAllowed}<Button variant="secondary" onclick={() => open(false)}>Open anonymously</Button>{/if}</div>
         {:else}<p>This server requires you to sign in before viewing shared grains.</p>{#if !standalone}<a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a>{/if}{/if}

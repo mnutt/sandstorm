@@ -465,7 +465,7 @@ impl Repository {
                     .ok_or(Error::GrainUnavailable)?;
                 let mut share = doc! {"_id":token_hash(&super::super::new_sturdy_ref()?),"accountId":&account.account_id,"grainId":&grain,"roleAssignment":selected.assignment,"created":DateTime::now(),"petname":"selected via Powerbox"};
                 let (user, _) = self
-                    .save_offered_view(
+                    .prepare_recipient_grant(
                         tx,
                         &share,
                         &person,

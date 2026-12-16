@@ -44,7 +44,7 @@ impl api::backup_restore::Server for Restore {
         // Keep the claimed mutation alive if the browser drops its connection.
         let session = self.session.clone();
         let id = self.id.clone();
-        let result = tokio::task::spawn_local(async move { restore(&session, &id, false).await })
+        let result = tokio::task::spawn_local(restore(session, RestoreSource::Upload(id)))
             .await
             .unwrap_or_else(|_| Err(backend::uncertain().into()));
         match result {
@@ -82,39 +82,41 @@ impl api::backup_restore::Server for Restore {
         }
     }
 }
-pub async fn clone_grain(session: Session, grain: String) -> Result<String, Error> {
-    let repo = session
-        .repository
-        .as_ref()
-        .ok_or_else(backend::unavailable)?;
-    let id = session.prepare_backup(&grain).await?;
-    let result = restore(&session, &id, true).await;
-    if result.is_err() {
-        // Also retire the archive if quota or authorization failed before claim.
-        let _ = repo.abandon_backup(&id).await;
-    }
-    result
+
+pub(crate) enum RestoreSource {
+    Upload(String),
+    Clone(String),
 }
 
-async fn restore(session: &Session, id: &str, cloning: bool) -> Result<String, Error> {
+pub(crate) async fn restore(session: Session, source: RestoreSource) -> Result<String, Error> {
     let repo = session
         .repository
         .as_ref()
         .ok_or_else(backend::unavailable)?;
     let backend = session.backend.as_ref().ok_or_else(backend::unavailable)?;
-    refresh_ldap_quota(session).await?;
-    let _guard = session.file_jobs.lock(id).await;
-    let plan = if cloning {
-        repo.claim_clone(&session.token, id).await?
-    } else {
-        repo.claim_restore(&session.token, id).await?
+    refresh_ldap_quota(&session).await?;
+    let id = match &source {
+        RestoreSource::Upload(id) => id.clone(),
+        RestoreSource::Clone(grain) => session.prepare_backup(grain).await?,
+    };
+    let _guard = session.file_jobs.lock(&id).await;
+    let plan = match source {
+        RestoreSource::Upload(_) => repo.claim_restore(&session.token, &id).await?,
+        RestoreSource::Clone(_) => match repo.claim_clone(&session.token, &id).await {
+            Ok(plan) => plan,
+            Err(error) => {
+                // Unlike an upload, a private clone archive cannot be retried.
+                let _ = repo.abandon_backup(&id).await;
+                return Err(error.into());
+            }
+        },
     };
     let result = async {
         let mut info = backend.restore_backup(&plan).await?;
-        if cloning {
+        if matches!(source, RestoreSource::Clone(_)) {
             info.title = format!("Copy of {}", info.title);
         }
-        refresh_ldap_quota(session).await?;
+        refresh_ldap_quota(&session).await?;
         repo.publish_restore(&session.token, &plan, &info).await?;
         Ok(plan.grain_id.clone())
     }
