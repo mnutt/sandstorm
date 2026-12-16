@@ -42,12 +42,12 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/web-publishing.js | Web publishing with grain shutdown | Rust | recovery.mjs web-publishing opens the public page in new browser contexts |
 | tests/account-settings.js | Test profile changes passing to testapp | Rust | recovery.mjs verifyProfileInApp checks name, picture, handle, pronouns and runtime in the Meteor app |
 | tests/account-suspension.js | Test account suspension and deletion | Partial | account-suspension.mjs checks non-admin denial, billing refusal, admin and voluntary deletion notices, feedback, organization restrictions, suspension and reactivation of linked resources, cancellation by signing in, and overdue cleanup. installed.mjs retains the legacy bridge for payment callbacks. |
-| tests/account.js | Test link credentials | Partial | recovery.mjs nativeCredentialLink lacks the demo upgrade |
+| tests/account.js | Test link credentials | Partial | account-linking.mjs checks an existing login conflict, demotion and sharing a non-login email between accounts. The installed Rust shell lacks the demo upgrade and its profile defaults. |
 | tests/account.js | Test try login with non-login credential | Rust | standalone-setup.mjs verifyCredentialLink checks the refusal message and signed-out session |
 | tests/account.js | Test link credential from unused account | Rust | standalone-setup.mjs verifyCredentialLink checks reassignment, old session closure and login into the destination account |
-| tests/account.js | Test LDAP quota lookup returns current value | Bridge | installed.mjs LdapQuotaReturnValue |
-| tests/account.js | Test email credential link waits for link result | Bridge | installed.mjs EmailCredentialLinkAwaitsFailure |
-| tests/account.js | Test email token creation and login behavior | Bridge | installed.mjs EmailTokenCreationAndLogin |
+| tests/account.js | Test LDAP quota lookup returns current value | Rust | recovery.mjs nativeDirectoryLogin checks quota refresh and cache retention without a directory lookup when the primary address loses verification |
+| tests/account.js | Test email credential link waits for link result | Rust | account-linking.mjs checks link failure, expiration and one successful submission across two tabs. recovery.mjs hostedPowerbox checks correction of a mistyped verification code. |
+| tests/account.js | Test email token creation and login behavior | Rust | account-linking.mjs and recovery.mjs nativeEmailDelivery check SMTP content, origin validation, standalone confirmation, pending-code limits, correction, whitespace and one-use sign-in |
 | tests/admin.js | Test admin methods | Bridge | installed.mjs AdminMethods |
 | tests/admin.js | Test admin cannot remove own admin permission | Rust | standalone-setup.mjs checks the read-only role and rejection of self-demotion via RPC |
 | tests/admin.js | Test admin pages | Partial | standalone-admin.mjs checks native pages. Legacy page list and snapshots differ |

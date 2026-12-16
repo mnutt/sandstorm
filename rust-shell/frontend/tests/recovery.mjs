@@ -575,6 +575,12 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
       await mongo(directory,`db.rustShellStandaloneLogins.deleteOne({_id:'${attempt}'});
         db.standaloneDomains.deleteOne({_id:'${domain}',token:'${token}'})`);
     }
+    if (process.env.RUST_RECOVERY_CASE === 'login-providers') {
+      const {verifyAccountLinking} = await import('./account-linking.mjs');
+      await verifyAccountLinking(viewer, origin, smtp, email, address => mongo(directory,
+        `db.users.updateOne({'services.email.email':${JSON.stringify(address)}},
+          {$set:{'services.email.tokens.0.createdAt':new Date(Date.now()-7200000)}})`));
+    }
     console.log('Verified Meteor stopped: native email sign-in, existing-account selection, new-account creation, CSRF admission, fragment confirmation and replay rejection');
   } finally {
     if(viewer)await viewer.close();await smtp.close();
@@ -1117,12 +1123,27 @@ async function nativeDirectoryLogin(directory, context) {
     assert.equal((await record()).admin,false);
     assert.equal((await record()).invited,false);
     assert.ok(!Object.hasOwn((await record()).attrs,'userPassword'));
+    fixture.directory.storage='23456';
+    assert.equal((await login('directory-password')).status(),200);
+    assert.equal((await record()).quota,23456);
     fixture.directory.storage='invalid';
     assert.equal((await login('directory-password')).status(),200);
     assert.equal((await rpcSession(browser, origin)).account.key,first.key);
-    assert.equal((await record()).quota,12345);
+    assert.equal((await record()).quota,23456);
+    // Keep the same address, but stop treating it as verified by the directory.
+    const quotaLookups = () => fixture.searches.filter(filter => filter.includes('alice@directory.test')).length;
+    const verifiedLookups = quotaLookups();
+    assert.ok(verifiedLookups > 0);
+    await mongo(directory, `db.users.updateOne({'services.ldap.dn':'uid=alice,dc=test'},
+      {$set:{unverifiedEmail:'alice@directory.test'}});
+      db.settings.updateOne({_id:'ldapEmailField'},{$set:{value:'missingMail'}});`);
+    fixture.directory.storage='99999';
+    assert.equal((await login('directory-password')).status(),200);
+    assert.equal(quotaLookups(), verifiedLookups);
+    assert.equal((await record()).quota,23456);
+    await mongo(directory, "db.settings.updateOne({_id:'ldapEmailField'},{$set:{value:'mail'}})");
     assert.ok(fixture.binds.includes('cn=reader') && fixture.binds.includes('uid=alice,dc=test'));
-    assert.ok(fixture.searches.some(filter=>filter.includes('alice@directory.test')));
+
     await mongo(directory,"db.settings.updateOne({_id:'ldapNamespace'},{$set:{value:'link-directory-fixture'}});");
     const account = (await rpcSession(context, origin)).account;
     const page = await context.newPage();
@@ -3948,8 +3969,12 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
         assert.match(code, /^[a-zA-Z0-9]{12}$/);
         const loginDigest = createHash('sha256').update(code).digest('hex');
         assert.equal(await mongoValue(directory,`db.users.countDocuments({"services.email.email":${JSON.stringify(address)},"services.email.tokens.digest":${JSON.stringify(loginDigest)}})`),0);
+        const verify = chooser.getByRole('button',{name:'Verify and connect'});
+        await input.fill('incorrect');
+        await verify.click();
+        await expect(chooser.getByRole('alert')).toContainText('Invalid verification code');
         await input.fill(code);
-        await chooser.getByRole('button',{name:'Verify and connect'}).click();
+        await verify.click();
       } else {
         await chooser.getByRole('button',{name:'Allow connection'}).click();
       }
