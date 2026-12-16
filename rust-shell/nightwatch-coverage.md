@@ -79,11 +79,11 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/grain.js | Dev Account- Test grain frame | Rust | standalone-grain.mjs verifyGrainCreation downloads the package, creates a grain and checks the app heading |
 | tests/grain.js | Dev Account- Test grain restart | Rust | auth.test.mjs Grain management restarts and checks the new frame |
 | tests/grain.js | Dev Account- Test grain debug | Rust | recovery.mjs verifyGrainDebugLog |
-| tests/grain.js | Test grain not found | Gap | Check missing grain navigation before and after sign-in |
+| tests/grain.js | Test grain not found | Rust | recovery.mjs verifyGrainLinks checks sign-in first, then the missing grain message |
 | tests/grain.js | Test clone grain title | Gap | No clone action with a default copy title |
-| tests/grain.js | Sign in at grain URL | Partial | shared-workspace.test.mjs checks account deep links. Check return after sign-in |
-| tests/grain.js | Logging out closes grain | Rust | auth.test.mjs Recovery and revocation checks logout and frame cleanup |
-| tests/grain.js | Test grain anonymous user | Rust | recovery.mjs coldOwnerOpen checks anonymous shared access |
+| tests/grain.js | Sign in at grain URL | Partial | verifyGrainLinks checks direct sign-in. Shared link redemption after sign-in differs |
+| tests/grain.js | Logging out closes grain | Rust | recovery.mjs verifyGrainLinks checks logout and frame cleanup |
+| tests/grain.js | Test grain anonymous user | Rust | recovery.mjs verifyGrainLinks opens a shared app while signed out |
 | tests/grain.js | Test roleless sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
 | tests/grain.js | Test role sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
 | tests/grain.js | Test grain reveal identity interstitial | Partial | recovery.mjs coldOwnerOpen checks identity choices. Verify remembered choice and anonymous-to-identified switch |
@@ -105,8 +105,8 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/restore-open-grains.js | Test restore open grains | Rust | auth.test.mjs workspace restoration and shared-workspace.test.mjs saved tabs |
 | tests/scheduled-jobs.js | Test scheduled jobs publication authorization | Bridge | installed.mjs ScheduledJobsPublication |
 | tests/sharing.js | Test open direct share link | Partial | recovery.mjs recipientListOpen covers recipient navigation. Check personal title on repeat sign-in |
-| tests/sharing.js | Test revoked share link | Partial | recovery.mjs checks revoked live access. Check a fresh visit to a revoked link |
-| tests/sharing.js | Test share popup no permission | Partial | auth.test.mjs denies link creation. Check absence of sharing tools without access |
+| tests/sharing.js | Test revoked share link | Rust | recovery.mjs verifyGrainLinks checks the revoked link message as guest and member |
+| tests/sharing.js | Test share popup no permission | Rust | recovery.mjs verifyGrainLinks checks missing controls before and after sign-in |
 | tests/system-api.js | Test system api | Rust | recovery.mjs verifyGrainDebugLog checks testSystemApi success |
 | tests/transfers.js | Test transfer methods | Bridge | installed.mjs TransferMethods |
 | tests/transfers.js | Test transfer routes | Bridge | installed.mjs TransferRoutes |

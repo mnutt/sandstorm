@@ -1203,6 +1203,69 @@ async function nativeProviderLogins(directory, context, page) {
   await nativeDirectoryLogin(directory,context);
 }
 
+async function verifyGrainLinks(browser, owner, grainId) {
+  const url = origin + '/grain/' + grainId;
+  const share = {name:'Share', exact:true};
+  const visitor = await browser.newPage({ignoreHTTPSErrors:true});
+  const guest = await browser.newPage({ignoreHTTPSErrors:true});
+  const app = visitor.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'});
+  try {
+    await visitor.goto(url);
+    await expect(visitor.getByText('Sign in to open this grain.')).toBeVisible();
+    await expect(visitor.getByRole('button', share)).toHaveCount(0);
+    await expect(visitor.getByRole('dialog', {name:'Sharing'})).toHaveCount(0);
+    await visitor.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+    await expect(app).toBeVisible({timeout:30000});
+    await expect(visitor).toHaveURL(url);
+    await visitor.getByRole('button', {name:/^Account: Alice/}).click();
+    await visitor.getByRole('button', {name:'Sign out', exact:true}).click();
+    await expect(visitor.locator('.frame-stage iframe')).toHaveCount(0);
+
+    // Signed-out navigation should not disclose whether a grain exists.
+    const missing = origin + '/grain/BogusGrainId';
+    await visitor.goto(missing);
+    await expect(visitor.getByText('Sign in to open this grain.')).toBeVisible();
+    await visitor.getByRole('button', {name:'Bob', exact:true}).click();
+    async function verifyNoAccess() {
+      await expect(visitor.getByRole('alert')).toContainText('This grain is no longer in your list.');
+      await expect(visitor.locator('.frame-stage iframe')).toHaveCount(0);
+      await expect(visitor.getByRole('button', share)).toHaveCount(0);
+      await expect(visitor.getByRole('dialog', {name:'Sharing'})).toHaveCount(0);
+    }
+
+    await verifyNoAccess();
+    await visitor.goto(url);
+    await verifyNoAccess();
+
+    await owner.goto(url);
+    await owner.getByRole('button', share).click();
+    const dialog = owner.getByRole('dialog', {name:'Sharing'});
+    await dialog.getByLabel('Link label').fill('Temporary visitor');
+    await dialog.getByRole('button', {name:'Create link'}).click();
+    const link = await dialog.getByLabel('New sharing link').inputValue();
+    await guest.goto(link);
+    await expect(guest.frameLocator('.frame-stage iframe').getByRole('heading', {name:'Test App'}))
+      .toBeVisible({timeout:30000});
+    await guest.goto('about:blank');
+    await visitor.goto(link);
+    await visitor.getByRole('button', {name:'Open anonymously'}).click();
+    await expect(app).toBeVisible({timeout:30000});
+    await visitor.goto('about:blank');
+    await dialog.getByRole('tab', {name:'Who has access'}).click();
+    const row = dialog.getByRole('row').filter({hasText:'Temporary visitor'});
+    await row.getByRole('button', {name:'Revoke'}).click();
+    await dialog.getByRole('button', {name:'Confirm revoke'}).click();
+    await expect(row).toHaveCount(0);
+    for (const page of [guest, visitor]) {
+      await page.goto(link);
+      await expect(page.getByRole('alert')).toContainText('This sharing link is no longer available.');
+      await expect(page.locator('.frame-stage iframe')).toHaveCount(0);
+    }
+  } finally {
+    await Promise.all([guest.close(), visitor.close()]);
+  }
+}
+
 async function verifyScheduledJobs(directory, page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const app = page.frameLocator('.frame-stage iframe');
@@ -4510,6 +4573,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         if (recoveryCase === 'scheduled-jobs') await verifyScheduledJobs(directory, page, grainId);
         else await verifyColdScheduledActivity(directory, page, grainId);
       } finally { process.kill(meteor, 'SIGCONT'); }
+      return;
+    }
+    if (recoveryCase === 'grain-links') {
+      await verifyGrainLinks(browser, page, grainId);
       return;
     }
     if (recoveryCase === 'web-publishing') {
