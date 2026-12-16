@@ -464,6 +464,9 @@ interface AdminIdentity {
   save @1 (edit :Edit) -> (result :Result(Empty));
   disable @2 (kind :Kind) -> (result :Result(Empty));
   testSend @3 (edit :Edit, recipient :Text) -> (result :Result(Empty));
+  # Match login credentials, regardless of which provider started each session.
+  # SMTP is not a sign-in method and is rejected if the caller omits kind.
+  signOutProvider @4 (kind :Kind = smtp) -> (result :Result(Empty));
 }
 
 interface AdminCertificates {

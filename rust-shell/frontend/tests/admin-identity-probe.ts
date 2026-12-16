@@ -42,6 +42,7 @@ export function deniedIdentity(port: number) {
       () => identity.read(),
       () => identity.save(p => { p._initEdit()._initConfig().kind = Kind.EMAIL_TOKEN; }),
       () => identity.disable(p => { p.kind = Kind.GITHUB; }),
+      () => identity.signOutProvider(p => { p.kind = Kind.EMAIL_TOKEN; }),
       () => identity.testSend(p => {
         p.recipient = 'forbidden@example.test';
         const config = p._initEdit()._initConfig();

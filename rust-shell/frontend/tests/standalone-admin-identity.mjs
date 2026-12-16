@@ -40,7 +40,7 @@ async function verifyNonAdmin(page, origin, smtp) {
     const beforeSend = smtp.messages.length;
     const denied = await guest.evaluate(async port =>
       (await import('/admin-identity-probe.js')).deniedIdentity(port), smtp.port);
-    assert.deepEqual(denied, [true, true, true, true], 'read, save, disable and testSend must each return permissionDenied');
+    assert.deepEqual(denied, [true, true, true, true, true], 'read, save, disable, signOutProvider and testSend must each return permissionDenied');
     assert.equal(smtp.messages.length, beforeSend);
   } finally {
     await guest.close();
@@ -54,7 +54,7 @@ async function verifyProviders(page, providers) {
   const secret = page.getByLabel('Client secret', {exact:true});
   const alert = page.getByRole('alert');
 
-  await github.getByRole('button').click();
+  await github.getByRole('button', {name:'Configure GitHub'}).click();
   await client.fill('github-fixture');
   const enable = page.getByRole('button', {name:'Enable GitHub'});
   await enable.click();
@@ -65,13 +65,18 @@ async function verifyProviders(page, providers) {
   await expect(github).toContainText('Enabled');
   await page.reload();
   await expect(github).toContainText('Enabled');
-  await github.getByRole('button').click();
+  await github.getByRole('button', {name:'Configure GitHub'}).click();
   await expect(client).toHaveValue('github-fixture');
   await expect(secret).toHaveValue('');
   await page.getByRole('button', {name:'Disable GitHub'}).click();
   await expect(github).toContainText('Disabled');
 
-  await oidc.getByRole('button').click();
+  await github.getByRole('button', {name:'Sign out GitHub users'}).click();
+  const confirm = page.getByRole('dialog', {name:'Sign out GitHub users?'});
+  await confirm.getByRole('button', {name:'Sign out users'}).click();
+  await expect(page.getByRole('status').filter({hasText:'Signed out all accounts that can sign in with GitHub.'})).toBeVisible();
+
+  await oidc.getByRole('button', {name:'Configure OpenID Connect'}).click();
   await client.fill('oidc-fixture');
   await secret.fill(randomUUID());
   await page.getByLabel('Issuer URL').fill('incomplete-issuer');

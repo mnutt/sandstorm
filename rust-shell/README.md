@@ -276,6 +276,12 @@ seven days. Reactivating the account cancels a pending deletion until the
 cleanup worker claims it. Cleanup waits for the backend to delete owned grains
 before removing the account. Credentials shared with another account survive.
 
+Under **Administration → Sign-in methods**, **Sign out users** ends all Sandstorm
+sessions for accounts with that login method, including the administrator’s
+own account if it matches. This works even for disabled providers. A credential
+linked only for identification does not qualify. Users stay signed in at the
+external provider and can sign back in through any enabled login method.
+
 An administrator can open **Account → Manage users** to search accounts by name,
 handle or exact ID and change another active account’s direct grant. Removing a
 direct grant preserves independent organization and server-wide access.

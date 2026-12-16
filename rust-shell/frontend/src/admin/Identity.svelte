@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import Modal from '../components/ui/Modal.svelte';
   import Button from '../components/ui/Button.svelte';
   import Panel from '../components/ui/Panel.svelte';
   import LoadingStatus from '../components/ui/LoadingStatus.svelte';
@@ -47,6 +48,8 @@
   let refreshDiscovery = $state(false);
   let recipient = $state('');
   let pending = $state(false);
+  let signOutKind = $state<Kind>();
+  let signOutTrigger = $state<HTMLElement>();
   let loading = $state(true);
   let error = $state('');
   let notice = $state('');
@@ -73,7 +76,7 @@
     const version = ++generation;
     let client:AdminIdentity$Client | undefined;
     untrack(()=>{
-      draft=null; rows=[]; secret=''; recipient=''; loading=true; pending=false; notice=''; error='';
+      signOutKind=undefined; draft=null; rows=[]; secret=''; recipient=''; loading=true; pending=false; notice=''; error='';
       void (async()=>{
         try {
           client = service = conn.account.adminIdentity().getService(AdminIdentity);
@@ -97,6 +100,21 @@
     }
     if (clearSecret || secret) out.replaceSecret=clearSecret?'':secret;
     else out.keepSecret=true;
+  }
+  async function signOutProvider() {
+    const kind = signOutKind, client = service, version = generation;
+    if (kind === undefined || !client || pending) return;
+    pending = true;
+    notice = ''; error = '';
+    try {
+      const request = client.signOutProvider(p => { p.kind = kind; });
+      unwrap((await connection.run(request.promise(), 'Sign out users', {timeoutMs:null})).result);
+      if (version === generation) notice = 'Signed out all accounts that can sign in with ' + titles[kind] + '.';
+    } catch (e) {
+      if (version === generation) error = applicationErrorMessage(e, 'Could not confirm whether users were signed out.');
+    } finally {
+      if (version === generation) { pending = false; signOutKind = undefined; }
+    }
   }
   async function submit(action:'save'|'disable'|'test') {
     const item=draft, client=service, version=generation;
@@ -133,9 +151,23 @@
       <ul aria-label="Login providers">
         {#each rows.filter(r=>r.kind!==Kind.SMTP) as item (item.kind)}
           <li><div><strong>{titles[item.kind]}</strong><small>{item.enabled?'Enabled':'Disabled'}</small></div>
-            <Button variant="secondary" disabled={pending} aria-label={'Configure '+titles[item.kind]} onclick={()=>select(item)}>Configure</Button></li>
+            <div class="actions">
+              <Button variant="secondary" disabled={pending} aria-label={'Configure '+titles[item.kind]} onclick={()=>select(item)}>Configure</Button>
+              <Button variant="secondary" disabled={pending} aria-label={'Sign out '+titles[item.kind]+' users'}
+                onclick={event => { signOutTrigger = event.currentTarget; signOutKind = item.kind; }}>Sign out users…</Button>
+            </div>
+          </li>
         {/each}
       </ul>
+      {#if signOutKind !== undefined}
+        {@const provider = titles[signOutKind]}
+        <Modal bind:open={() => signOutKind !== undefined, open => { if (!open) signOutKind = undefined; }}
+          title={'Sign out ' + provider + ' users?'} returnFocus={signOutTrigger} busy={pending}
+          description={'This ends all Sandstorm sessions for accounts that have ' + provider + ' as a sign-in method, even if they signed in another way. This includes your account if you use this method. Users can sign in again.'}>
+          <Button variant="secondary" disabled={pending} onclick={() => signOutKind = undefined}>Cancel</Button>
+          <Button variant="danger" disabled={pending} onclick={signOutProvider}>Sign out users</Button>
+        </Modal>
+      {/if}
     {/if}
     {#if draft}
       <form bind:this={form} onsubmit={e=>{e.preventDefault();void submit('save');}}>
@@ -214,7 +246,7 @@
 </Panel>
 <style>
   ul {padding:0; margin:0; list-style:none;}
-  li {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.5rem 0;border-bottom:1px solid var(--ss-control-border);}
+  li {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;padding:.5rem 0;border-bottom:1px solid var(--ss-control-border);}
   small {display:block;margin-top:.2rem;}
   form {max-width:42rem; margin:1rem 0;}
   fieldset {padding:0;border:0;min-width:0;}

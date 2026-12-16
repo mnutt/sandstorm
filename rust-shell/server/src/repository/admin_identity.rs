@@ -11,6 +11,10 @@ use mongodb::{
 };
 use std::time::Duration;
 
+mod sign_out;
+#[cfg(test)]
+mod sign_out_tests;
+
 const KINDS: [Kind; 7] = [
     Kind::EmailToken,
     Kind::Google,

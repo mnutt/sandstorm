@@ -160,6 +160,17 @@ impl api::Server for Service {
             results.get().init_result(),
         )
     }
+    async fn sign_out_provider(
+        self: Rc<Self>,
+        params: api::SignOutProviderParams,
+        mut results: api::SignOutProviderResults,
+    ) -> capnp::Result<()> {
+        let kind = params.get()?.get_kind()?;
+        complete(
+            async { Ok(self.repo()?.sign_out_provider(&self.0.token, kind).await?) }.await,
+            results.get().init_result(),
+        )
+    }
     async fn test_send(
         self: Rc<Self>,
         params: api::TestSendParams,

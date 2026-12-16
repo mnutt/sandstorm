@@ -36,6 +36,33 @@ async function signIn(page, smtp, address) {
   await page.getByRole('button', {name:'Sign in', exact:true}).click();
 }
 
+async function verifyProviderSignOut(page, smtp) {
+  const member = await browser.newPage();
+  try {
+    await member.goto(origin + '/login');
+    await signIn(member, smtp, 'invitee@example.test');
+    await expect(member).toHaveURL(origin + '/grains');
+    await page.goto(origin + '/admin/login');
+    const trigger = page.getByRole('button', {name:'Sign out Passwordless email users'});
+    const dialog = page.getByRole('dialog', {name:'Sign out Passwordless email users?'});
+    await trigger.click();
+    await expect(dialog).toContainText('includes your account');
+    await dialog.getByRole('button', {name:'Cancel'}).click();
+    for (const client of [member, page]) {
+      assert.ok((await rpcSession(client.context(), origin)).account);
+    }
+
+    await trigger.click();
+    await dialog.getByRole('button', {name:'Sign out users'}).click();
+    await expect(page.getByRole('link', {name:'Sign in to administer Sandstorm'})).toBeVisible({timeout:15000});
+    for (const client of [member, page]) {
+      assert.equal((await rpcSession(client.context(), origin)).account, null);
+    }
+  } finally {
+    await member.close();
+  }
+}
+
 async function verifyCredentialLink(page, smtp) {
   const address = 'unused@example.test';
   const unused = await browser.newPage();
@@ -254,6 +281,7 @@ try {
     }
     await verifyCredentialLink(page, smtp);
     await verifyAdmin(page, origin, smtp, certificate);
+    await verifyProviderSignOut(page, smtp);
     console.log('Verified administrator invitation creation, signed-out return, redemption and rejection of reuse.');
   } finally { await smtp.close(); }
 } finally { await browser.close(); }
