@@ -1392,9 +1392,11 @@ The shared backend validates backup/restore path IDs, removes partial grain dire
 failure, and waits for the extractor to exit successfully before returning
 metadata. Extraction stays tracked after caller disconnection; grain deletion
 waits for it to finish. Rollback only owns a newly created directory, so a failed
-restore cannot remove an existing grain. The isolated `tests/backend-restore.js`
-gate covers invalid IDs, malformed archives, existing-directory preservation,
-successful extraction, and deletion during restore.
+restore cannot remove an existing grain. The `backend-restore` recovery
+case creates a grain through the Rust UI with Meteor disabled. A separate test
+process uses the build’s Node and Cap’n Proto addon to check invalid IDs,
+malformed archives, existing-directory preservation, successful extraction,
+and deletion during restore through the disposable server’s backend socket.
 
 Owned grains have a native **Restart app** toolbar control that acts immediately,
 matching the legacy shell.

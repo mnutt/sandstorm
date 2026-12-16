@@ -226,6 +226,20 @@ async function deleteRestoredGrain(page, id) {
   assert.equal(failure, null, failure);
 }
 
+async function verifyBackendRestore(directory, page) {
+  const app = await createSeededGrain(directory, page, 'Restore source');
+  await expect(app.getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+  const grainId = new URL(page.url()).pathname.split('/')[2];
+  const grain = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}},
+    {_id:0,userId:1,appId:1,appVersion:1})`);
+  const build = process.env.SANDSTORM_NATIVE_BUILD_DIR ||
+    fileURLToPath(new URL('../../../build/dev/', import.meta.url));
+  await exec(join(build, 'bundle/bin/node'), [
+    fileURLToPath(new URL('./backend-restore.mjs', import.meta.url)),
+    JSON.stringify({grainId, ...grain}),
+  ], {cwd:directory, timeout:60000});
+}
+
 async function nativeRestores(directory, page, context, grainId) {
   await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
   const prepare = () => page.evaluate(async () => (await import('/grain-management-probe.js')).beginRestore());
@@ -1314,7 +1328,16 @@ async function uploadTestAvatar(page) {
 const meteorTestApp = process.env.SANDSTORM_METEOR_TESTAPP_PATH ||
   fileURLToPath(new URL('../../../build/dev/packages/meteor-testapp.spk', import.meta.url));
 
-async function createMeteorGrain(page, title) {
+async function createSeededGrain(directory, page, title, fixture) {
+  const {packageId} = await seedTestPackage(directory, mongoValue, fixture);
+  await page.goto(mainOrigin + '/login');
+  await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+  await expect(page.locator('.account-name')).toHaveText(/Alice/);
+  await page.goto(mainOrigin + '/install/' + packageId);
+  return installAndCreateGrain(page, title);
+}
+
+async function installAndCreateGrain(page, title) {
   await page.getByRole('button', {name:'Install app', exact:true}).click({timeout:90000});
   await page.getByRole('button', {name:'Open app', exact:true}).click();
   await page.getByRole('button', {name:'New grain', exact:true}).click();
@@ -1330,7 +1353,7 @@ async function verifyProfileInApp(page) {
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', {name:'Upload an SPK', exact:true}).click();
   await (await chooser).setFiles(meteorTestApp);
-  const app = await createMeteorGrain(page, 'Profile test');
+  const app = await installAndCreateGrain(page, 'Profile test');
   await expect(app.locator('#name')).toHaveText('name: Alice Native', {timeout:60000});
   await expect(app.locator('#preferredHandle')).toHaveText('preferredHandle: alice_native');
   await expect(app.locator('#pronouns')).toHaveText('pronouns: robot');
@@ -1476,12 +1499,7 @@ async function stopGrain(directory, page, grainId) {
 }
 
 async function verifyAppHooks(directory, page) {
-  const {packageId} = await seedTestPackage(directory, mongoValue, meteorTestApp);
-  await page.goto(mainOrigin + '/login');
-  await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
-  await expect(page.locator('.account-name')).toHaveText(/Alice/);
-  await page.goto(mainOrigin + '/install/' + packageId);
-  const app = await createMeteorGrain(page, 'AppHooks test');
+  const app = await createSeededGrain(directory, page, 'AppHooks test', meteorTestApp);
   await expect(app.locator('#serverRuntime')).toHaveText(
     'serverRuntime: ' + (process.env.EXPECTED_SERVER_RUNTIME ?? 'classic'), {timeout:60000});
   const grainId = new URL(page.url()).pathname.split('/')[2];
@@ -4624,7 +4642,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
-    if (['rust-only','managed-dns','dev-mounts','roundcube','autoupdate','app-hooks','account-suspension'].includes(process.env.RUST_RECOVERY_CASE)) {
+    if (['rust-only','managed-dns','dev-mounts','roundcube','backend-restore','autoupdate','app-hooks','account-suspension'].includes(process.env.RUST_RECOVERY_CASE)) {
       const bundleRoot = await realpath(join(directory,'latest'));
       assert.ok(bundleRoot.startsWith(directory+'/'));
       if(process.env.RUST_RECOVERY_CASE==='managed-dns') managedDns=await managedDnsFixture(directory,bundleRoot,keys);
@@ -4637,6 +4655,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
       },{timeout:90000}).toBe(200);
       await isolatedProcess(directory,'meteor',undefined,0);
+      if (process.env.RUST_RECOVERY_CASE === 'backend-restore') {
+        page = await context.newPage();
+        await verifyBackendRestore(directory, page);
+        return;
+      }
       if (process.env.RUST_RECOVERY_CASE === 'autoupdate') {
         page = await context.newPage();
         await verifyAutoupdate(directory, page);
