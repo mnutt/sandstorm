@@ -22,6 +22,19 @@
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
+  let capabilityLink = $state('');
+  let copyStatus = $state('');
+  async function copyCapability(link: string) {
+    try {
+      await navigator.clipboard.writeText(link);
+      if (link === capabilityLink) copyStatus = 'Link copied.';
+    } catch {
+      if (link === capabilityLink) copyStatus = 'Select the link and copy it manually.';
+    }
+  }
+  $effect(() => {
+    if (!active || suspended || !viewOffers) capabilityLink = '';
+  });
   $effect(() => {
     const watcher = viewOffers;
     offerLink = '';
@@ -31,7 +44,12 @@
       if (active && watcher === viewOffers && document.visibilityState === 'visible') {
         offerLink = openOffer?.(path, grain.mainHref) || '';
       }
-    }, failed => { offerFailed = failed; });
+    }, failed => { offerFailed = failed; }, link => {
+      if (active && watcher === viewOffers && document.visibilityState === 'visible') {
+        copyStatus = '';
+        capabilityLink = link;
+      }
+    });
   });
   let frame = $state<HTMLIFrameElement>();
   let restarting = $state(false);
@@ -182,6 +200,7 @@
   $effect(() => { if (!active || suspended) cancelPowerbox(); });
   let documentLifetime = new AbortController();
   function retireDocument() {
+    capabilityLink = '';
     documentLifetime.abort();
     documentLifetime = new AbortController();
     titles.clear();
@@ -268,9 +287,22 @@
   {#if choosing}<div role="status"><p>This app wants you to choose a capability.</p>
     <Button onclick={() => pending?.chooser?.open()}>Choose in Sandstorm</Button>
     <Button onclick={() => cancelPowerbox()}>Cancel request</Button></div>{/if}
+  {#if capabilityLink}
+    <Modal bind:open={() => !!capabilityLink, open => { if (!open) capabilityLink = ''; }}
+      title="Capability link" description={grain.title + ' offered a capability. Anyone with this link can use it. Paste it only into an app you trust.'}>
+      <label>API capability link
+        <TextInput readonly value={capabilityLink} autocomplete="off" spellcheck={false} onclick={event => event.currentTarget.select()} />
+      </label>
+      <p role="status">{copyStatus}</p>
+      <div class="dialog-actions">
+        <Button onclick={() => copyCapability(capabilityLink)}>Copy link</Button>
+        <Button variant="secondary" onclick={() => capabilityLink = ''}>Dismiss</Button>
+      </div>
+    </Modal>
+  {/if}
   {#if offerFailed}
-    <div role="alert">Could not open the offered grain.
-      <Button variant="secondary" onclick={() => viewOffers?.reconnect()}>Reconnect grain links</Button>
+    <div role="alert">Could not receive the Powerbox offer.
+      <Button variant="secondary" onclick={() => viewOffers?.reconnect()}>Reconnect Powerbox offers</Button>
     </div>
   {/if}
   {#if offerLink}

@@ -1022,6 +1022,27 @@ test('returning to a grain delivers the next click and preserves its original ta
   workspace.reset();
 });
 
+test('capability links only reach the active copy dialog and never navigate', async t => {
+  browserGlobals(t);
+  const {session, waits} = viewOfferLease();
+  const watcher = new ViewOffers(session);
+  const paths = [], links = [];
+  const follow = () => watcher.follow(path => paths.push(path), () => {}, link => links.push(link));
+  const stop = follow();
+  const offer = valueResult({_isCapabilityLink:true, capabilityLink:'https://api.test/#example'});
+  waits[0].resolve(offer);
+  await turn();
+  stop();
+  waits[1].resolve(offer);
+  await turn();
+  follow();
+  waits[2].resolve(valueResult({_isGrainId:true, grainId:'next'}));
+  await turn();
+  assert.deepEqual(links, ['https://api.test/#example']);
+  assert.deepEqual(paths, ['/grain/next']);
+  watcher.close();
+});
+
 test('view offer wait failures require an explicit reconnect and closed leases stay quiet', async t => {
   browserGlobals(t);
   const {session,waits}=viewOfferLease();

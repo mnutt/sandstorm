@@ -4774,7 +4774,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       if (recoveryCase) return;
     }
     if (recoveryCase === 'powerbox-offer') {
-      await powerboxOffer({page, origin, mainOrigin, meteorToken, isolatedProcess, directory});
+      await powerboxOffer({page, origin, isolatedProcess, directory});
       return;
     }
     if (recoveryCase === 'collections-click') {

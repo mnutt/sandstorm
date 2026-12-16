@@ -19,7 +19,7 @@ function offerPath(offer: ViewOffer) {
 // changes never replace the consuming call or leave old offers queued for later.
 export class ViewOffers {
   private lease?: Lease;
-  private listener?: {navigate: (path: string) => void; failed: (failed: boolean) => void};
+  private listener?: {showLink?: (link: string) => void; navigate: (path: string) => void; failed: (failed: boolean) => void};
   private failed = false;
 
   constructor(lease: Lease) {
@@ -27,8 +27,8 @@ export class ViewOffers {
     void this.listen();
   }
 
-  follow(navigate: (path: string) => void, failed: (failed: boolean) => void) {
-    const listener = {navigate, failed};
+  follow(navigate: (path: string) => void, failed: (failed: boolean) => void, showLink?: (link: string) => void) {
+    const listener = {navigate, failed, showLink};
     if (this.lease) {
       this.listener = listener;
       failed(this.failed);
@@ -53,7 +53,11 @@ export class ViewOffers {
       while (this.lease) {
         const response = await this.lease.waitForViewOffer().promise();
         const offer = unwrap(response.result);
-        this.listener?.navigate(offerPath(offer));
+        if (offer._isCapabilityLink) {
+          this.listener?.showLink?.(offer.capabilityLink);
+        } else {
+          this.listener?.navigate(offerPath(offer));
+        }
       }
     } catch {
       // The wait might already have consumed its offer. Only the user can

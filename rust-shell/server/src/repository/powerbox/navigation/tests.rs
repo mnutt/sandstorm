@@ -18,7 +18,7 @@ async fn publish(repo: &Repository, lease: &str, offer: Document) {
             .collection::<Document>("sessions")
             .update_one(
                 doc! {"_id":lease},
-                doc! {"$set":{"powerboxView.offer":offer}}
+                doc! {"$set":{"powerboxView":{"offer":offer}}}
             )
             .await
             .unwrap()
@@ -64,7 +64,7 @@ async fn saved_offer_wakes_only_bound_lease_and_is_taken_once() {
     let sessions = repo.db.collection::<Document>("sessions");
     sessions.insert_one(doc! {"_id":lease,"grainId":"collection","rustShellSession":true,
         "userId":&account,"identityId":"identity","rustOwnerLogin":hash(&login),"rustShellLeaseExpires":DateTime::now().timestamp_millis()+60_000,
-        "powerboxView":{"offer":{"token":"generic"}}}).await.unwrap();
+        "powerboxView":{"fulfill":{"token":"result"}}}).await.unwrap();
     let tokens = repo.db.collection::<Document>("apiTokens");
     let saved = doc! {"_id":"saved","owner":{"user":{"accountId":&account,"title":"Legacy title","denormalizedGrainMetadata":{}}},
     "grainId":"target","accountId":"sharer","requirements":[{"permissionsHeld":{"grainId":"collection","accountId":&account,"permissions":[]}}]};
@@ -88,9 +88,9 @@ async fn saved_offer_wakes_only_bound_lease_and_is_taken_once() {
                 .await
                 .unwrap()
                 .unwrap(),
-            "powerboxView.offer.token"
+            "powerboxView.fulfill.token"
         ),
-        Some(&Bson::String("generic".into()))
+        Some(&Bson::String("result".into()))
     );
     publish(&repo, lease, doc! {"uiView":{"tokenId":"saved"}}).await;
     assert!(wait(
@@ -146,6 +146,59 @@ async fn saved_offer_wakes_only_bound_lease_and_is_taken_once() {
             "powerboxView.offer.uiView"
         )
         .is_none());
+    }
+    // A generic offer must belong to this lease and still be live. The
+    // accepted link gets its own key, independent of the temporary seal.
+    let staged = "offered-object";
+    let id = token_hash(staged);
+    let object = doc! {"appRef":mongodb::bson::Binary {
+    subtype:mongodb::bson::spec::BinarySubtype::Generic, bytes:vec![1,2,3]}};
+    for (owner, revoked) in [("other", false), (lease, true), (lease, false)] {
+        tokens
+            .replace_one(
+                doc! {"_id":&id},
+                doc! {
+                    "_id":&id, "owner":{"clientPowerboxOffer":{"sessionId":owner}},
+                    "created":DateTime::now(), "grainId":"collection", "objectId":&object,
+                    "revoked":revoked
+                },
+            )
+            .upsert(true)
+            .await
+            .unwrap();
+        publish(&repo, lease, doc! {"token":staged}).await;
+        let result = wait(&repo, lease, binding).await;
+        if owner != lease || revoked {
+            assert!(result.is_err());
+            assert_eq!(
+                tokens
+                    .count_documents(doc! {"owner.webkey":{"$exists":true}})
+                    .await
+                    .unwrap(),
+                0
+            );
+            continue;
+        }
+        let ViewOffer::Link(link) = result.unwrap() else {
+            panic!("expected capability link")
+        };
+        let secret = link.split_once('#').unwrap().1;
+        assert_ne!(secret, staged);
+        assert!(link.starts_with(&format!(
+            "https://api-{}.example.org/#",
+            &hash(&format!("x{secret}"))[..32]
+        )));
+        assert!(tokens.find_one(doc! {"_id":&id}).await.unwrap().is_none());
+        let grant = tokens
+            .find_one(doc! {"_id":token_hash(secret)})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(grant.get_document("objectId").unwrap(), &object);
+        assert_eq!(
+            grant.get_document("owner").unwrap(),
+            &doc! {"webkey":Bson::Null}
+        );
     }
     sessions.delete_one(doc! {"_id":lease}).await.unwrap();
     assert!(timeout(Duration::from_secs(5), other)

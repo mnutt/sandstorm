@@ -1850,8 +1850,8 @@ async function runWorkflow(name) {
     await expect.poll(() => page.getByRole('link',{name:'Switch to Zebra shared'}).locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
     // This bridge fixture has no native offer storage. Reconnecting reports
     // the failure again and leaves the existing app session available.
-    const offerAlert = page.getByRole('alert').filter({hasText:'Could not open the offered grain'});
-    await offerAlert.getByRole('button', {name:'Reconnect grain links'}).click();
+    const offerAlert = page.getByRole('alert').filter({hasText:'Could not receive the Powerbox offer'});
+    await offerAlert.getByRole('button', {name:'Reconnect Powerbox offers'}).click();
     await expect(offerAlert).toBeVisible();
     const frameBox = await page.locator('iframe:visible').boundingBox();
     const headerBox = await page.locator('header').boundingBox();

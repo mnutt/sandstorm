@@ -1014,6 +1014,14 @@ when a human opens the grain. When an app such as Collections offers a grain
 view, the shell opens the target in the same workspace. An identified viewer
 opens the saved grain, and an anonymous viewer follows a sharing link with
 the offered permissions. The original grain stays open in the sidebar.
+
+For a generic `SessionContext.offer()`, the active grain shows a **Capability link**
+dialog. Choose **Copy link** or select the read-only URL and copy it manually.
+In the receiving grain’s Powerbox chooser, select **Paste capability link**.
+Anyone with the link can use the offered capability. Dismissing the dialog
+leaves the link valid, subject to the original grant’s permissions and revocation.
+The installed `powerbox-offer` recovery case exercises this handoff with Meteor paused.
+
 The native HTTP chooser can issue a grant for a
 suggested or user-entered URL. GitHub and Google cards bind the requested API
 scopes and the OAuth attempt to the selected option. The callback exchanges the
