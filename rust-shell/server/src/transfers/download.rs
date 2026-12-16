@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::body::Body;
 use reqwest::{Method, Url};
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
 
 async fn request(
     repo: &Repository,
@@ -97,62 +97,79 @@ pub(super) async fn list(repo: &Repository, source: &str, token: &str) -> Result
     .await
     .map_err(|_| invalid("Timed out listing grains."))?
 }
-pub(super) fn revoke(repo: Arc<Repository>, input: &Incoming) {
-    let source = input.source.clone();
-    let token = input.token.clone();
-    tokio::task::spawn_local(async move {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(15),
-            request(
-                &repo,
-                &source,
-                Method::DELETE,
-                "/transfers/cancel",
-                Some(&token),
-            ),
-        )
-        .await;
-    });
-}
-
 impl Registry {
-    pub(super) async fn copy_queue(self: Rc<Self>, id: String, entry: Entry, session: Session) {
-        let Some(repo) = session.repository.as_ref() else {
-            return;
-        };
-        while self.active(&id, &entry) {
-            let (index, source, token, grain, stop) = {
-                let mut state = entry.borrow_mut();
-                let Direction::Receive(input) = &mut state.direction else {
-                    return;
-                };
-                if !input.running || input.current.is_some() {
-                    return;
-                }
-                let Some(index) = input
-                    .items
-                    .iter()
-                    .position(|i| i.selected && i.local_id.is_none() && i.error.is_none())
-                else {
-                    input.running = false;
-                    return;
-                };
-                input.current = Some(index);
-                (
-                    index,
-                    input.source.clone(),
-                    input.token.clone(),
-                    input.items[index].grain.id.clone(),
-                    input.stop.clone(),
+    pub(super) async fn revoke(
+        &self,
+        account: &str,
+        id: &str,
+        source: &str,
+        token: &str,
+    ) -> Result<bool> {
+        // Fence publication before stopping the worker. Keep the grant until
+        // the peer acknowledges DELETE, so a failed request can be retried.
+        self.repo.revoke_transfer(account, id, false).await?;
+        self.stop(id);
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(15),
+                request(
+                    &self.repo,
+                    source,
+                    Method::DELETE,
+                    "/transfers/cancel",
+                    Some(token)
                 )
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            return Ok(false);
+        }
+        self.repo.revoke_transfer(account, id, true).await?;
+        Ok(true)
+    }
+
+    pub(super) async fn copy_queue(
+        &self,
+        account: &str,
+        id: &str,
+        session: Session,
+        stop: CancellationToken,
+    ) -> Result<()> {
+        let repo = &self.repo;
+        while !stop.is_cancelled() {
+            let Some(record) = repo.transfer(account).await?.filter(|t| t.id == id) else {
+                break;
             };
+            let TransferData::Receive {
+                source,
+                token,
+                items,
+                revoking: false,
+                ..
+            } = record.data
+            else {
+                break;
+            };
+            if items.iter().all(|i| i.local_id.is_some()) {
+                self.revoke(account, id, &source, &token).await?;
+                break;
+            }
+            let Some(item) = items
+                .into_iter()
+                .find(|i| i.selected && i.local_id.is_none() && i.error.is_none())
+            else {
+                break;
+            };
+            let grain = item.grain.id.clone();
+            self.workers.borrow_mut().get_mut(id).unwrap().current = Some(grain.clone());
             // Pause network activity immediately. Once submitted, a restore must
             // run to completion so resuming cannot duplicate a committed grain.
             let result = async {
                 let response = tokio::select! {
                     biased;
                     _ = stop.cancelled() => return Ok(None),
-                    response = self.fetch_archive(&session,&entry,&source,&token,&grain)=>response?,
+                    response = self.fetch_archive(&session,&source,&token,&grain)=>response?,
                 };
                 let upload = restore::prepare(&session).await?;
                 let body = Body::from_stream(response.bytes_stream());
@@ -166,53 +183,70 @@ impl Registry {
                     &stop,
                 )
                 .await;
-                if stop.is_cancelled() || !self.active(&id, &entry) || received.is_err() {
+                if stop.is_cancelled() || received.is_err() {
                     let _ = repo.cancel_restore_upload(&session.token, &upload).await;
-                    if stop.is_cancelled() || !self.active(&id, &entry) {
+                    if stop.is_cancelled() {
                         return Ok(None);
                     }
                     received?;
                 }
-                restore::restore(session.clone(), RestoreSource::Upload(upload))
-                    .await
-                    .map(Some)
+                restore::restore(
+                    session.clone(),
+                    RestoreSource::Transfer(
+                        upload,
+                        TransferCopy {
+                            id: id.to_owned(),
+                            grain: item.grain,
+                        },
+                    ),
+                )
+                .await
+                .map(Some)
             }
             .await;
-            let mut state = entry.borrow_mut();
-            let Direction::Receive(input) = &mut state.direction else {
-                return;
-            };
-            input.current = None;
-            match result {
-                Ok(None) => return,
-                Ok(Some(local)) => input.items[index].local_id = Some(local),
-                Err((status, message)) => {
-                    input.items[index].error = Some(message);
-                    if status == StatusCode::UNAUTHORIZED || status == StatusCode::PAYMENT_REQUIRED
-                    {
-                        input.running = false;
-                    }
+            self.workers.borrow_mut().get_mut(id).unwrap().current = None;
+            if let Err((status, message)) = result {
+                let current = repo.transfer(account).await?.filter(|t| t.id == id);
+                let Some(Transfer {
+                    data:
+                        TransferData::Receive {
+                            items,
+                            revoking: false,
+                            ..
+                        },
+                    ..
+                }) = current
+                else {
+                    break;
+                };
+                if items
+                    .iter()
+                    .any(|i| i.grain.id == grain && i.local_id.is_some())
+                {
+                    continue;
+                }
+                repo.transfer_error(account, id, &grain, &message).await?;
+                if matches!(
+                    status,
+                    StatusCode::UNAUTHORIZED | StatusCode::PAYMENT_REQUIRED
+                ) {
+                    break;
                 }
             }
-            if input.items.iter().all(|i| i.local_id.is_some()) {
-                input.running = false;
-                revoke(repo.clone(), input);
-                return;
-            }
         }
+        Ok(())
     }
 
     async fn fetch_archive(
         &self,
         session: &Session,
-        entry: &Entry,
         source: &str,
         token: &str,
         grain: &str,
     ) -> Result<reqwest::Response> {
         let repo = session.repository.as_ref().ok_or_else(unavailable)?;
         restore::refresh_ldap_quota(session).await?;
-        let id = repo.transfer_account(&session.token, true).await?;
+        repo.transfer_account(&session.token, true).await?;
         let response = request(
             repo,
             source,
@@ -226,9 +260,6 @@ impl Registry {
             .as_str()
             .filter(|s| s.len() <= 256 && crate::backup::valid_id(s))
             .ok_or_else(|| invalid("Invalid backup reference."))?;
-        if !self.active(&id, entry) {
-            return Err(forbidden());
-        }
         let path = format!("/downloadBackup/{file}");
         let mut retries = 0;
         let response = loop {
@@ -236,9 +267,6 @@ impl Registry {
                 Err((StatusCode::TOO_EARLY, _)) if retries < 60 => {
                     retries += 1;
                     tokio::time::sleep(Duration::from_secs(1)).await;
-                    if !self.active(&id, entry) {
-                        return Err(forbidden());
-                    }
                 }
                 result => break result?,
             }

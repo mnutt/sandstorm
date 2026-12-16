@@ -85,6 +85,7 @@ impl api::backup_restore::Server for Restore {
 
 pub(crate) enum RestoreSource {
     Upload(String),
+    Transfer(String, crate::repository::TransferCopy),
     Clone(String),
 }
 
@@ -96,12 +97,14 @@ pub(crate) async fn restore(session: Session, source: RestoreSource) -> Result<S
     let backend = session.backend.as_ref().ok_or_else(backend::unavailable)?;
     refresh_ldap_quota(&session).await?;
     let id = match &source {
-        RestoreSource::Upload(id) => id.clone(),
+        RestoreSource::Upload(id) | RestoreSource::Transfer(id, _) => id.clone(),
         RestoreSource::Clone(grain) => session.prepare_backup(grain).await?,
     };
     let _guard = session.file_jobs.lock(&id).await;
-    let plan = match source {
-        RestoreSource::Upload(_) => repo.claim_restore(&session.token, &id).await?,
+    let plan = match &source {
+        RestoreSource::Upload(_) | RestoreSource::Transfer(_, _) => {
+            repo.claim_restore(&session.token, &id).await?
+        }
         RestoreSource::Clone(_) => match repo.claim_clone(&session.token, &id).await {
             Ok(plan) => plan,
             Err(error) => {
@@ -117,7 +120,12 @@ pub(crate) async fn restore(session: Session, source: RestoreSource) -> Result<S
             info.title = format!("Copy of {}", info.title);
         }
         refresh_ldap_quota(&session).await?;
-        repo.publish_restore(&session.token, &plan, &info).await?;
+        let copy = match &source {
+            RestoreSource::Transfer(_, copy) => Some(copy),
+            _ => None,
+        };
+        repo.publish_restore(&session.token, &plan, &info, copy)
+            .await?;
         Ok(plan.grain_id.clone())
     }
     .await;

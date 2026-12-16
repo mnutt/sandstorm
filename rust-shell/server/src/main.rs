@@ -536,6 +536,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .zip(state.auth.backend.clone());
     let transfer_dir = state.backup_dir.clone();
+    let transfer_repo = state.auth.repository.clone();
     let app = frontend
         .merge(transfers::routes(&state.auth, transfer_requests))
         // Keep the isolated offer-template document out of Vite's HTML transforms.
@@ -637,7 +638,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tokio::task::spawn_local(template::expire_unused(repo.clone()));
                 tokio::task::spawn_local(auth::expire_resume_tokens(repo));
             }
-            tokio::task::spawn_local(transfers::run(transfer_inbox, transfer_dir));
+            tokio::task::spawn_local(transfers::run(transfer_inbox, transfer_dir, transfer_repo));
             tokio::task::spawn_local(package_install::uploads(package_requests));
             let storage_usage = package_worker.clone().map(|(repo, backend)| storage_usage::StorageUsage::new(repo, backend));
             if let Some((repo, backend)) = package_worker {

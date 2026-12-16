@@ -44,6 +44,7 @@ mod scheduled_jobs;
 mod scheduled_task_list;
 pub(crate) use scheduled_task_list::TaskPage;
 mod transfers;
+pub(crate) use transfers::{Transfer, TransferCopy, TransferData};
 mod trash_expiry;
 pub(crate) use scheduled_jobs::{JobOutcome, JobRegistration, JobRun};
 mod shared_links;
@@ -416,6 +417,7 @@ impl Repository {
             ),
             ("rustShellSamlAttempts", "expires", Duration::ZERO),
             ("rustShellLoginGrants", "expires", Duration::ZERO),
+            ("rustShellTransfers", "expires", Duration::ZERO),
             ("rustShellLinkedSessions", "expiresAt", Duration::ZERO),
             ("rustShellStandaloneLogins", "expires", Duration::ZERO),
             ("sessions", "rustNativeExpiresAt", Duration::ZERO),
@@ -478,6 +480,8 @@ impl Repository {
             ("rustShellLinkedSessions", "saml.subject"),
             ("rustShellLinkedSessions", "accountId"),
             ("rustShellLoginGrants", "accountId"),
+            ("rustShellTransfers", "id"),
+            ("rustShellTransfers", "data.hash"),
             ("sessions", "userId"),
             ("rustShellSamlAttempts", "samlSubject"),
             ("sessions", "rustSharedLogin"),

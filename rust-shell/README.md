@@ -1350,12 +1350,14 @@ The source keeps the originals. Sharing links and permissions do not move.
 
 One transfer per account can run at a time. The server processes grains one at a
 time and keeps working if you close the tab. Return to `/transfers` to pause,
-retry failed copies or cancel. A restore already submitted to the backend can
-finish after cancellation. Review the destination grain list before retrying an
-uncertain restore. Transfer state lives in memory for up to two hours and ends on
-shell restart. Completed grains remain. Keep both accounts signed in. The
-destination requests revocation on completion or cancellation, and the sender
-can revoke access directly. The source lists up to 10,000 grains per transfer.
+retry failed copies or cancel. A restore already submitted can finish during a
+pause. MongoDB records each copied grain and its progress together. Queues
+expire after two hours. The destination stores the source grant until revocation
+or expiry. After a restart, reopen this page on the source in the original
+signed-in browser and resume on the destination. Completed grains remain.
+The destination requests revocation on completion or cancellation. If the
+source is unreachable, retry revocation or revoke access directly on the
+source. The source lists up to 10,000 grains per transfer.
 
 Owners can use **Clone grain** to open an independent copy named “Copy of …”.
 The server creates and restores an archive using the usual ownership and quota

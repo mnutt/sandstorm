@@ -1,5 +1,6 @@
 // Exercise both ends against an isolated HTTP peer. Use the real archive from
 // the outgoing transfer to verify that the downloader restores a working grain.
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
@@ -31,7 +32,10 @@ export async function verifyTransfers(page, origin, title) {
   await expect(page.getByLabel('Destination server')).toBeVisible();
   await page.getByLabel('Destination server').fill('https://destination.example.test');
   await button('Review transfer').click();
+  const offered = page.waitForResponse(res=>res.url()===origin+'/transfers/control' && res.request().postDataJSON().action==='offer');
   await page.getByRole('dialog').getByRole('button',{name:'Authorize transfer'}).click();
+  const oldId = (await (await offered).json()).id;
+  assert.ok(oldId);
   const link = page.getByRole('link',{name:'Continue on destination server'});
   await expect(link).toBeVisible();
   const invitation = new URL(await link.getAttribute('href'));
@@ -69,7 +73,7 @@ export async function verifyTransfers(page, origin, title) {
   assert.equal((await remote('GET','/transfers/list')).status,403);
 
   console.log('Verified source authorization and one-use backup delivery.');
-  let attempts=0, downloads=0, revoked=false;
+  let attempts=0, downloads=0, revocations=0;
   const server=createServer((req,res)=>{
     if (req.url==='/downloadBackup/expired') return res.writeHead(403).end();
     if (req.url==='/downloadBackup/fixture') {
@@ -87,7 +91,7 @@ export async function verifyTransfers(page, origin, title) {
       res.writeHead(200);
       res.flushHeaders();
     } else if (req.url==='/transfers/cancel' && req.method==='DELETE') {
-      revoked=true;
+      if (++revocations===1) return res.writeHead(503).end();
       res.end();
     } else res.writeHead(404).end();
   });
@@ -100,6 +104,8 @@ export async function verifyTransfers(page, origin, title) {
     await expect(button('Review grains')).toBeVisible();
     await button('Review grains').click();
     await expect(button('Deselect all')).toBeVisible();
+    assert.equal(await control({action:'cancel',transferId:oldId},account),400);
+    assert.equal(await control({action:'start'},account),400);
     await button('Deselect all').click();
     const first=page.getByRole('checkbox',{name:title});
     await expect(first).not.toBeChecked();
@@ -122,8 +128,28 @@ export async function verifyTransfers(page, origin, title) {
     await button('Pause transfer').click();
     await expect(button('Copy selected grains')).toBeEnabled({timeout:10000});
     await expect(page.getByRole('alert')).toHaveCount(0);
+    // Discard all worker state. The destination must recover the original
+    // mapping from MongoDB without issuing another backup request.
+    await page.goto('about:blank');
+    const instance = process.env.SANDSTORM_TEST_CONTROL;
+    execFileSync(instance,['stop']);
+    execFileSync(instance,['start']);
+    await expect.poll(async () => {
+      try { return (await page.goto(origin+'/auth/options',{timeout:3000})).ok(); }
+      catch { return false; }
+    },{timeout:30000}).toBe(true);
+    await page.goto(origin+'/transfers');
+    await expect(copied).toHaveAttribute('href',restored);
+    await expect(button('Copy selected grains')).toBeEnabled();
     await button('Cancel transfer').click();
-    await expect.poll(()=>revoked).toBe(true);
+    await expect(page.getByRole('alert')).toContainText('Could not confirm revocation');
+    await page.reload();
+    await expect(button('Retry revocation')).toBeEnabled();
+    await expect(button('Copy selected grains')).toHaveCount(0);
+    await button('Retry revocation').click();
+    await expect(button('Review transfer')).toBeVisible();
+    assert.equal(revocations,2);
+    assert.equal(attempts,2);
     await page.goto(origin+restored);
     await expect(page.frameLocator('.frame-stage iframe:visible').getByRole('heading',{name:'Test Two'})).toBeVisible({timeout:60000});
     console.log('Verified transfer authorization, backup delivery, selection, retry, restore and revocation.');

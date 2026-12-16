@@ -41,7 +41,7 @@ impl Repository {
         ];
         let mut pipeline = vec![
             doc! {"$match":{"userId":account,"trashed":{"$exists":trash},"suspended":{"$exists":false}}},
-            doc! {"$project":{"title":1,"packageId":1,"appId":1,"size":1,"seen":"$ownerSeenAllActivity","lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
+            doc! {"$project":{"title":1,"packageId":1,"appId":1,"size":{"$ifNull":["$size","$transferSize"]},"seen":"$ownerSeenAllActivity","lastUsed":{"$ifNull":["$lastUsed","$created"]},"owned":{"$literal":true}}},
             doc! {"$lookup":{"from":"devpackages","localField":"appId","foreignField":"appId",
             "pipeline":[{"$sort":{"_id":1}},{"$limit":1},{"$project":grain_package_projection()}],"as":"dev"}},
             doc! {"$lookup":{"from":"packages","localField":"packageId","foreignField":"_id",

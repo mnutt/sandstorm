@@ -259,6 +259,7 @@ impl Repository {
             ("activitySubscriptions", doc! {"accountId":id}),
             ("rustShellLinkedSessions", doc! {"accountId":id}),
             ("rustShellLoginGrants", doc! {"accountId":id}),
+            ("rustShellTransfers", doc! {"_id":super::hash(id)}),
             ("contacts", doc! {"$or":[{"ownerId":id},{"accountId":id}]}),
         ] {
             self.db

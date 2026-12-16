@@ -97,8 +97,9 @@ impl Repository {
         token: &str,
         plan: &RestorePlan,
         info: &BackupInfo,
+        copy: Option<&super::TransferCopy>,
     ) -> Result<(), Error> {
-        super::writes::retry_aborted(|| self.try_publish_restore(token, plan, info)).await
+        super::writes::retry_aborted(|| self.try_publish_restore(token, plan, info, copy)).await
     }
 
     async fn try_publish_restore(
@@ -106,6 +107,7 @@ impl Repository {
         token: &str,
         plan: &RestorePlan,
         info: &BackupInfo,
+        copy: Option<&super::TransferCopy>,
     ) -> Result<(), Error> {
         if info.app_id.is_empty() {
             return Err(Error::Invalid("The backup has no app identifier."));
@@ -150,11 +152,25 @@ impl Repository {
                     .map(|(locale,text)| doc! {"locale":locale,"text":text}).collect::<Vec<_>>()},
                     "preferredHandle": &user.handle, "pronouns": &user.pronouns},
             }).collect::<Vec<_>>();
-            self.db.collection::<Document>("grains").insert_one(doc! {
+            let mut grain = doc! {
                 "_id": &plan.grain_id, "userId": &account.account_id, "appId": &info.app_id,
                 "packageId": package, "appVersion": i64::from(version), "title": &info.title,
                 "identityId": identity, "private": true, "lastUsed": DateTime::now(), "oldUsers": users,
-            }).session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
+            };
+            if let Some(copy) = copy {
+                if copy.grain.app_id != info.app_id {
+                    return Err(Error::Invalid("The backup belongs to a different app."));
+                }
+                self.commit_copy(tx, plan, copy).await?;
+                if copy.grain.last_used > 0 {
+                    grain.insert("lastUsed", DateTime::from_millis(copy.grain.last_used));
+                }
+                // Display only. Local storage accounting supplies the authoritative size.
+                if copy.grain.size > 0 {
+                    grain.insert("transferSize", copy.grain.size);
+                }
+            }
+            self.db.collection::<Document>("grains").insert_one(grain).session(&mut *tx).await.map_err(storage_error("restores.publish_restore"))?;
             Ok(())
         }.await;
         write.finish(result).await

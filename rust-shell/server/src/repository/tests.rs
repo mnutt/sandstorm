@@ -4818,7 +4818,8 @@ async fn exercise_restores(
     let plan = repo.claim_restore(&session.token, &id).await.unwrap();
     assert!(repo.claim_restore(&session.token, &id).await.is_err());
     assert!(matches!(
-        repo.publish_restore(&session.token, &plan, info).await,
+        repo.publish_restore(&session.token, &plan, info, None)
+            .await,
         Err(Error::Invalid(_))
     ));
     // Cancellation from an old UI may race the already claimed extraction.
@@ -4828,7 +4829,8 @@ async fn exercise_restores(
     let actions = repo.db.collection::<Document>("userActions");
     actions.insert_one(doc! {"_id":"restore-action","userId":"alice","appId":&info.app_id,"packageId":"restore-package","appVersion":0}).await.unwrap();
     assert!(matches!(
-        repo.publish_restore(&session.token, &plan, info).await,
+        repo.publish_restore(&session.token, &plan, info, None)
+            .await,
         Err(Error::Invalid(_))
     ));
     actions
@@ -4843,7 +4845,7 @@ async fn exercise_restores(
         "configureFailPoint":"failCommand","mode":{"times":1},
         "data":{"failCommands":["findAndModify"],"errorCode":112,"errorLabels":["TransientTransactionError"]}
     }).await.unwrap();
-    repo.publish_restore(&session.token, &plan, info)
+    repo.publish_restore(&session.token, &plan, info, None)
         .await
         .unwrap();
     let grain = repo
@@ -4855,7 +4857,7 @@ async fn exercise_restores(
     assert_eq!(grain.get_str("packageId").unwrap(), "restore-package");
     assert_eq!(grain.get_array("oldUsers").unwrap().len(), info.users.len());
     assert!(repo
-        .publish_restore(&session.token, &plan, info)
+        .publish_restore(&session.token, &plan, info, None)
         .await
         .is_err());
     repo.abandon_restore_claim(&plan).await.unwrap();
@@ -4889,7 +4891,7 @@ async fn exercise_restores(
         .await
         .unwrap();
     assert!(repo
-        .publish_restore(&session.token, &plan, info)
+        .publish_restore(&session.token, &plan, info, None)
         .await
         .is_err());
     assert!(repo.backup_cleanup().await.unwrap().0.contains(&abandoned));
@@ -5003,7 +5005,7 @@ async fn exercise_restore_policy(repo: &Repository) {
     };
     repo.db.collection::<Document>("userActions").insert_one(doc! {"_id":"policy-action","userId":"policy","appId":"policy-app","appVersion":1,"packageId":"policy-package"}).await.unwrap();
     assert_eq!(
-        repo.publish_restore(&token, &plan, &info)
+        repo.publish_restore(&token, &plan, &info, None)
             .await
             .unwrap_err(),
         Error::RestoreQuotaExceeded
@@ -5013,7 +5015,7 @@ async fn exercise_restore_policy(repo: &Repository) {
         .await
         .unwrap();
     assert_eq!(
-        repo.publish_restore(&token, &plan, &info)
+        repo.publish_restore(&token, &plan, &info, None)
             .await
             .unwrap_err(),
         Error::RestoreInvitationRequired
@@ -5063,7 +5065,9 @@ async fn exercise_restore_policy(repo: &Repository) {
         )
         .await
         .unwrap();
-    repo.publish_restore(&token, &plan, &info).await.unwrap();
+    repo.publish_restore(&token, &plan, &info, None)
+        .await
+        .unwrap();
     mounts
         .delete_one(doc! {"_id":"dev-policy-package"})
         .await

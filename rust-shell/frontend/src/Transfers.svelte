@@ -8,7 +8,7 @@
   import Modal from './components/ui/Modal.svelte';
 
   type Item = {grain:{_id:string;title:string}; selected:boolean; localId:string|null; error:string|null};
-  type State = {destination?:string; source?:string; running?:boolean; current?:number|null; items?:Item[]};
+  type State = {id?:string; active?:boolean; revoking?:boolean; revoked?:boolean; destination?:string; source?:string; running?:boolean; current?:string|null; items?:Item[]};
   let {model}:{model:ShellState} = $props();
   let transfer = $state.raw<State>();
   let destination = $state('');
@@ -50,16 +50,20 @@
       const response = await fetch('/transfers/control', {
         method:'POST', credentials:'same-origin', redirect:'error', signal:lifetime.signal,
         headers:{'Content-Type':'application/json','X-Sandstorm-Account':model.accountKey ?? ''},
-        body:JSON.stringify({action,...data}),
+        body:JSON.stringify({action,transferId:transfer?.id,...data}),
       });
       const result = await response.json();
       if (request !== sequence || lifetime.signal.aborted) return;
-      if (!response.ok) { error = result.error || 'Transfer request failed.'; return; }
+      if (!response.ok) {
+        error = result.error || 'Transfer request failed.';
+        return;
+      }
+      if (transfer?.id !== result.id) link = '';
       if (action === 'offer') link = result.destination + '/transfers#initiate:' + result.token + ':' + location.origin;
       if (!result.destination) link = '';
       if (action === 'accept' || action === 'cancel') incoming = '';
       transfer = result;
-      if (result.destination || result.source) timer = setTimeout(() => command('status'), 2000);
+      if (result.active || result.destination) timer = setTimeout(() => command('status'), result.active ? 2000 : 10000);
     } catch {
       if (request === sequence && !lifetime.signal.aborted) error = 'Could not confirm transfer status. Refresh before trying again.';
     } finally {
@@ -78,7 +82,7 @@
   {:else}
     {#if error}<p role="alert">{error}</p><Button variant="secondary" onclick={() => command('status')}>Refresh status</Button>{/if}
     {#if transfer?.destination}
-      <p>You authorized <strong>{transfer.destination}</strong> to copy your grains. Keep this account signed in until the transfer finishes.</p>
+      <p>You authorized <strong>{transfer.destination}</strong> to copy your grains. Keep this account signed in until the transfer finishes. If this server restarts, reopen this page in the same browser.</p>
       <div class="actions">
         {#if link}<a href={link} target="_blank" rel="noreferrer noopener">Continue on destination server</a>
         {:else}<p>To get a new link, revoke access and start again.</p>{/if}
@@ -87,30 +91,36 @@
     {:else if transfer?.source}
       <p>Copying from <strong>{transfer.source}</strong>. Install the corresponding apps here before starting. Originals stay on the source server.</p>
       <p role="status">{items.length - remaining.length} of {items.length} copied. {transfer.current != null && !transfer.running ? 'Pausing. A restore already in progress will finish.' : ''}</p>
-      {#if remaining.length}
+      {#if transfer.revoking && !transfer.revoked}
+        {#if transfer.active}<p>Revoking access…</p>
+        {:else}<p role="alert">Could not confirm revocation. Retry or revoke access on the source server.</p>{/if}
+      {:else if remaining.length && !transfer.revoking}
         <div class="actions">
           <Button disabled={busy} variant="secondary" onclick={() => command('select',{selected:selected.length !== remaining.length})}>{selected.length === remaining.length ? 'Deselect all' : 'Select all'}</Button>
           {#if transfer.running}
             <Button disabled={busy} onclick={() => command('pause')}>Pause transfer</Button>
           {:else}
-            <Button disabled={busy || transfer.current != null || !selected.some(i=>!i.error)} onclick={() => command('start')}>Copy selected grains</Button>
+            <Button disabled={busy || transfer.active || !selected.some(i=>!i.error)} onclick={() => command('start')}>Copy selected grains</Button>
             {#if remaining.some(i=>i.error)}<Button disabled={busy} variant="secondary" onclick={() => command('retry')}>Clear errors</Button>{/if}
           {/if}
         </div>
       {/if}
       <ul>
-        {#each items as item,i (item.grain._id)}
+        {#each items as item (item.grain._id)}
           <li>
             {#if item.localId}<a href={grainRoute(item.localId)}>{item.grain.title}</a><span>Copied</span>
             {:else}
-              <label><input type="checkbox" checked={item.selected} disabled={busy || transfer.current===i}
+              <label><input type="checkbox" checked={item.selected} disabled={busy || transfer.revoking || transfer.current===item.grain._id}
                 onchange={event => command('select',{id:item.grain._id, selected:event.currentTarget.checked})} /> {item.grain.title}</label>
-              {#if item.error}<span role="alert">{item.error}</span>{:else if transfer.current===i}<span>Copying…</span>{/if}
+              {#if item.error}<span role="alert">{item.error}</span>{:else if transfer.current===item.grain._id}<span>Copying…</span>{/if}
             {/if}
           </li>
         {/each}
       </ul>
-      <Button disabled={busy} variant="secondary" onclick={() => command('cancel')}>{remaining.length ? 'Cancel transfer' : 'Done'}</Button>
+      <Button disabled={busy || (transfer.revoking && transfer.active)} variant="secondary" onclick={() => command('cancel')}>
+        {transfer.revoking && !transfer.revoked ? 'Retry revocation' : remaining.length ? 'Cancel transfer' : 'Done'}
+      </Button>
+      {#if !transfer.active && !error}<Button disabled={busy} variant="secondary" onclick={() => command('status')}>Refresh status</Button>{/if}
     {:else if transfer && invitation}
       <p>Review grains offered by <strong>{invitation[2]}</strong> before choosing which to copy to this server.</p>
       <Button disabled={busy} onclick={() => command('accept',{source:invitation?.[2],token:invitation?.[1]})}>Review grains</Button>

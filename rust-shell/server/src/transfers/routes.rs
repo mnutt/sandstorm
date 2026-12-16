@@ -30,7 +30,7 @@ async fn dispatch(sender: Sender, operation: Operation) -> Result<Response> {
 async fn control(
     State((auth, sender)): State<(auth::Auth, Sender)>,
     headers: HeaderMap,
-    Json(action): Json<Action>,
+    Json(action): Json<Command>,
 ) -> Result<Response> {
     if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(auth.origin.as_str()) {
         return Err(forbidden());
