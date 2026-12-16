@@ -1,10 +1,35 @@
-import {createServer} from 'node:net';
+import {connect, createServer} from 'node:net';
+import {createRequire} from 'node:module';
 import {TLSSocket,createSecureContext} from 'node:tls';
 import {once} from 'node:events';
 import {execFileSync} from 'node:child_process';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+
+export function incomingMailFixture(certChain) {
+  const nodemailer = createRequire(new URL('../../../shell/package.json',import.meta.url))('nodemailer');
+  // Nodemailer ends its side of STARTTLS but the sockets can keep Node
+  // alive until the peer's idle timeout. Own them through test teardown.
+  const sockets = [];
+  const incoming = nodemailer.createTransport({host:'127.0.0.1',port:Number(process.env.SMTP_LISTEN_PORT),
+    getSocket({host, port}, callback) {
+      const socket = connect(port, host, () => {
+        socket.off('error', callback);
+        callback(null, {connection: socket});
+      });
+      socket.once('error', callback);
+      sockets.push(socket);
+    },
+    requireTLS:true,tls:{ca:certChain,servername:'local.sandstorm.io'}});
+  return {
+    sendMail: message => incoming.sendMail(message),
+    close() {
+      incoming.close();
+      for (const socket of sockets) socket.destroy();
+    },
+  };
+}
 
 export async function signedSmtpFixture(caPath, caKeyPath) {
   const directory = await mkdtemp(join(tmpdir(), 'sandstorm-smtp-fixture-'));

@@ -32,9 +32,9 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/powerbox.js | Test Powerbox with failing requirements | Unsupported | The manual offer flow for testing failed requirements is omitted. |
 | apps/powerbox.js | Test Powerbox embedded request flow | Rust | recovery.mjs verifyPowerboxQueries selects another grain as the embedded provider and checks its result |
 | apps/powerbox.js | Test Powerbox query | Rust | recovery.mjs verifyPowerboxQueries compares two candidates for exact, unmatched, wildcard and multi-descriptor queries |
-| apps/roundcube.js | Install | Gap | No Roundcube installation fixture |
-| apps/roundcube.js | Incoming Mail | Partial | recovery.mjs verifySessionMail exercises mail transport without the Roundcube UI |
-| apps/roundcube.js | Sending Mail | Partial | recovery.mjs verifySessionMail exercises mail transport without the Roundcube UI |
+| apps/roundcube.js | Install | Rust | roundcube.mjs installs the same package, creates a mailbox and checks the Rust default title “New Roundcube Mailbox” |
+| apps/roundcube.js | Incoming Mail | Rust | roundcube.mjs reads the mailbox identity, delivers a message over SMTP and checks the first inbox subject |
+| apps/roundcube.js | Sending Mail | Rust | roundcube.mjs sends from the mailbox identity and checks sender, recipient, subject and exact text at a local SMTP sink |
 | apps/schedule.js | Test periodic tasks | Rust | recovery.mjs verifyScheduledJobs checks two periods in the debug log |
 | apps/schedule.js | Test canceling tasks | Rust | recovery.mjs verifyScheduledJobs checks two periods in the debug log |
 | apps/schedule.js | Test one-shot tasks | Rust | recovery.mjs verifyScheduledJobs checks two periods in the debug log |

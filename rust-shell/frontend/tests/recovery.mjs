@@ -22,7 +22,7 @@ import {collectionsClick} from './collections-click.mjs';
 import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
 import {rpcSession, serveProbe, viewAllNotifications } from './harness.mjs';
-import {signedSmtpFixture,smtpFixture,textBody} from './smtp-harness.mjs';
+import {incomingMailFixture,signedSmtpFixture,smtpFixture,textBody} from './smtp-harness.mjs';
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
 const mainOrigin = 'https://local.sandstorm.io:9443';
@@ -4499,7 +4499,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
-    if (['rust-only','managed-dns','dev-mounts'].includes(process.env.RUST_RECOVERY_CASE)) {
+    if (['rust-only','managed-dns','dev-mounts','roundcube'].includes(process.env.RUST_RECOVERY_CASE)) {
       const bundleRoot = await realpath(join(directory,'latest'));
       assert.ok(bundleRoot.startsWith(directory+'/'));
       if(process.env.RUST_RECOVERY_CASE==='managed-dns') managedDns=await managedDnsFixture(directory,bundleRoot,keys);
@@ -4512,6 +4512,12 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
       },{timeout:90000}).toBe(200);
       await isolatedProcess(directory,'meteor',undefined,0);
+      if (process.env.RUST_RECOVERY_CASE === 'roundcube') {
+        const {verifyRoundcube} = await import('./roundcube.mjs');
+        page = await context.newPage();
+        await verifyRoundcube(page, mainOrigin, directory, mongo, keys.certChain);
+        return;
+      }
       if (process.env.RUST_RECOVERY_CASE === 'dev-mounts') {
         const {verifyDevMountLifecycle} = await import('./dev-mount-lifecycle.mjs');
         page = await context.newPage();
@@ -4554,20 +4560,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await isolatedProcess(directory,'meteor',undefined,0);
       const publicId = 'recoverymailbox';
       await mongo(directory,`db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$set:{publicId:${JSON.stringify(publicId)}}})`);
-      const nodemailer = createRequire(new URL('../../../shell/package.json',import.meta.url))('nodemailer');
-      // Nodemailer ends its side of STARTTLS but the sockets can keep Node
-      // alive until the peer's idle timeout. Own them through test teardown.
-      const sockets = [];
-      const incoming = nodemailer.createTransport({host:'127.0.0.1',port:Number(process.env.SMTP_LISTEN_PORT),
-        getSocket({host, port}, callback) {
-          const socket = tcpConnect(port, host, () => {
-            socket.off('error', callback);
-            callback(null, {connection: socket});
-          });
-          socket.once('error', callback);
-          sockets.push(socket);
-        },
-        requireTLS:true,tls:{ca:keys.certChain,servername:'local.sandstorm.io'}});
+      const incoming = incomingMailFixture(keys.certChain);
       const message = {from:'sender@example.test',to:publicId+'@local.sandstorm.io',subject:'Incoming mail',
         text:'.First line',attachments:[{filename:'example.bin',content:Buffer.from('attachment contents')}]};
       try {
@@ -4588,7 +4581,6 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
           e=>e.responseCode===552);
       } finally {
         incoming.close();
-        for (const socket of sockets) socket.destroy();
       }
       // SMTP can acknowledge durable receipt before the app has accepted delivery.
       const delivered = join(directory, 'var/sandstorm/grains', grainId, 'sandbox/delivered-mail');

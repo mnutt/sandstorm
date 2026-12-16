@@ -5,7 +5,7 @@ const withTestGrain = [
   'powerbox', 'powerbox-query', 'inbound-network', 'outbound-network',
   'grain-debug-log', 'cold-activity', 'scheduled-jobs', 'web-publishing', 'grain-links', 'backgrounding',
 ];
-const withoutTestGrain = ['account-profile', 'collections-click', 'login-providers', 'dev-mounts'];
+const withoutTestGrain = ['account-profile', 'collections-click', 'roundcube', 'login-providers', 'dev-mounts'];
 
 function needsTestGrain(name) {
   // The default run includes cold owner open and billing-disabled Powerbox.

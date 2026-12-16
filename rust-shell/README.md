@@ -1604,6 +1604,8 @@ recovery case after building the package, use
 `make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
 The `account-profile` case also needs `make meteor-testapp-spk` at the repository root.
 It opens the packaged Meteor fixture through the Rust UI and checks the profile the app receives.
+The `roundcube` case downloads the pinned Roundcube test package from dl.sandstorm.org.
+It runs the mailbox with Meteor disabled and uses loopback SMTP for both delivery directions.
 List the available cases with `node rust-shell/frontend/tests/recovery-cases.cjs`.
 The repository-wide native CTest suite is separate.
 
