@@ -7,7 +7,7 @@
     "generate": "capnpc-ts --browser --lazy-interface=shell.ts#AdminConfiguration --lazy-interface=shell.ts#AdminIdentity --lazy-interface=shell.ts#AdminCertificates --lazy-interface=shell.ts#AdminMonitoring --lazy-interface=shell.ts#AdminResources -ots:src/generated -I../schema --src-prefix=../schema ../schema/shell.capnp ../schema/fixture.capnp",
     "check": "npm run generate && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.public.json",
     "build": "npm run generate && vite build && vite build --mode standalone",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test --test-reporter=spec tests/*.test.mjs",
     "dev": "npm run generate && vite"
   },
   "dependencies": {
