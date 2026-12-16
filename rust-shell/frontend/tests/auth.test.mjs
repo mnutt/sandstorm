@@ -1381,7 +1381,7 @@ async function runWorkflow(name) {
     await grainMenu.click();
     const actionPanel = management.getByRole('dialog',{name:'Grain actions'});
     await expect(actionPanel.getByRole('button')).toHaveText([
-      'Open debug log', 'Scheduled tasks', 'Download backup', 'Restart app', 'Pin to home screen', 'Share', 'Who has access',
+      'Open debug log', 'Scheduled tasks', 'Download backup', 'Restart app', 'Pin to home screen', 'Share', 'Who has access', 'Move to Trash',
     ]);
     await context.addInitScript(emulateIPhone, true);
     const mobileInstallation = context.waitForEvent('page');
@@ -1679,6 +1679,24 @@ async function runWorkflow(name) {
     await management.reload();
     await management.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
     await expect(management.locator('iframe')).toHaveCount(0);
+    await management.getByRole('link', {name:'Zebra shared', exact:true}).click();
+    const toolbarTrash = management.locator('header').getByRole('button', {name:'Move to Trash', exact:true});
+    await toolbarTrash.click();
+    const confirmTrash = management.getByRole('dialog', {name:'Move to Trash?'});
+    await expect(confirmTrash).toContainText('Zebra shared');
+    await confirmTrash.getByRole('button', {name:'Cancel'}).click();
+    await expect(confirmTrash).toHaveCount(0);
+    await expect(management.locator('iframe')).toHaveCount(1);
+    await toolbarTrash.click();
+    managementFailure = true;
+    await confirmTrash.getByRole('button', {name:'Move to Trash'}).click();
+    await expect(confirmTrash.getByRole('alert')).toContainText('You cannot change this grain');
+    managementFailure = false;
+    await confirmTrash.getByRole('button', {name:'Move to Trash'}).click();
+    await expect(management).toHaveURL(proxy.origin + '/grains');
+    await expect(management.locator('iframe')).toHaveCount(0);
+    await trashLink.click();
+    await expect(management.getByRole('checkbox', {name:'Select Zebra shared'})).toBeVisible();
     await management.close();
   }
 
@@ -1884,8 +1902,11 @@ async function runWorkflow(name) {
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-workspace-mobile.png'});
     await page.getByRole('button',{name:'Grain actions',exact:true}).click();
     const sharedActions = page.getByRole('dialog',{name:'Grain actions'});
-    await expect(sharedActions.getByRole('button')).toHaveText(['Pin to home screen', 'Share', 'Who has access']);
-    await page.keyboard.press('Escape');
+    await expect(sharedActions.getByRole('button')).toHaveText(['Pin to home screen', 'Share', 'Who has access', 'Move to Trash']);
+    await sharedActions.getByRole('button', {name:'Move to Trash'}).click();
+    const trashDialog = page.getByRole('dialog', {name:'Move to Trash?'});
+    await expect(trashDialog).toContainText('Zebra shared');
+    await trashDialog.getByRole('button', {name:'Cancel'}).click();
     await expect(sharedActions).toBeHidden();
     await page.setViewportSize({width:1280,height:720});
     await page.getByRole('button',{name:'Expand sidebar',exact:true}).click();

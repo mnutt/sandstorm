@@ -111,5 +111,5 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/transfers.js | Test transfer methods | Bridge | installed.mjs TransferMethods |
 | tests/transfers.js | Test transfer routes | Bridge | installed.mjs TransferRoutes |
 | tests/transfers.js | Test transfer downloader | Bridge | installed.mjs TransferDownloader |
-| tests/trash.js | Test grain trash | Partial | auth.test.mjs Grain management covers trash, restore and permanent deletion. Check shared recipient behavior |
-| tests/trash.js | Test topbar trash button | Partial | auth.test.mjs Grain management covers bulk trash. Check the open grain action |
+| tests/trash.js | Test grain trash | Partial | recovery.mjs withoutMeteor checks recipient-only trash, restore and removal. Missing distinct owner-trash messages |
+| tests/trash.js | Test topbar trash button | Partial | auth.test.mjs Grain management checks shared toolbar trash, cancellation, denial and retry. Missing regrant after trash |

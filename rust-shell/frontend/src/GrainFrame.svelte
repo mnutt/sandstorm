@@ -18,7 +18,7 @@
   import { powerboxRequest, rpcId, type PowerboxRequest } from './lib/protocol';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, unread, suspended = false, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; suspended?:boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, trash, unread, suspended = false, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; trash?: () => Promise<void>; suspended?:boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -247,7 +247,7 @@
       </div>{/if}
     </div>
     {#if active && canManage && !suspended}
-      <GrainToolbar bind:this={toolbar} {grain} {scheduledTasks} {sharingActions}
+      <GrainToolbar bind:this={toolbar} {grain} {trash} {scheduledTasks} {sharingActions}
         prepareBackup={prepareBackup && prepareOnce}
         restart={restart && restartApp} restartDisabled={restarting || reloadState === 'loading'} />
     {/if}

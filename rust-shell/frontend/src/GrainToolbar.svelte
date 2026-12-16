@@ -2,6 +2,8 @@
   import ToolbarTip from './components/ui/ToolbarTip.svelte';
   import ToolbarPopover from './components/ui/ToolbarPopover.svelte';
   import LazyPage from './components/LazyPage.svelte';
+  import Button from './components/ui/Button.svelte';
+  import { applicationErrorMessage } from './lib/results';
   import Modal from './components/ui/Modal.svelte';
   import { installedWindow } from './lib/pwa';
   import { prepareGrainPin } from './lib/grain-pin';
@@ -12,8 +14,9 @@
   import { sharingRequest, type SharingRequest, type SharingActions } from './lib/sharing';
   import type { ActiveGrain } from './lib/shell';
 
-  let { grain, scheduledTasks, prepareBackup, restart, restartDisabled, sharingActions }: {
+  let { grain, trash, scheduledTasks, prepareBackup, restart, restartDisabled, sharingActions }: {
     grain: ActiveGrain;
+    trash?: () => Promise<void>;
     scheduledTasks?: (after: string) => ReturnType<typeof listScheduledTasks>;
     prepareBackup?: () => Promise<string>;
     restart?: () => void;
@@ -22,16 +25,36 @@
   } = $props();
 
   type Tool = SharingRequest | { mode: 'log' | 'tasks' | 'backup' | 'menu' };
+  let pinning = $state(false);
+  let trashPending = $state(false);
   const available = $derived(([
     {mode: 'log', label: 'Open debug log', icon: 'terminal', enabled: grain.owned},
     {mode: 'tasks', label: 'Scheduled tasks', icon: 'calendar-clock', enabled: grain.owned && scheduledTasks},
     {mode: 'backup', label: 'Download backup', icon: 'download', enabled: grain.owned && prepareBackup},
-    {mode: 'restart', label: 'Restart app', icon: 'restart', enabled: grain.owned && restart},
-    {mode: 'pin', label: 'Pin to home screen', icon: 'pin', enabled: 'serviceWorker' in navigator},
+    {mode: 'restart', label: 'Restart app', icon: 'restart', enabled: grain.owned && restart, run: () => restart?.(), disabled: restartDisabled},
+    {mode: 'pin', label: 'Pin to home screen', icon: 'pin', enabled: 'serviceWorker' in navigator, run: pin, disabled: pinning},
     {mode: 'share', label: 'Share', icon: 'share', enabled: sharingActions},
     {mode: 'access', label: 'Who has access', icon: 'users', enabled: sharingActions},
+    {mode: 'trash', label: 'Move to Trash', icon: 'trash', enabled: trash, run: confirmTrash, disabled: trashPending},
   ] as const).filter(action => action.enabled));
-  let pinning = $state(false);
+  let confirmingTrash = $state(false);
+  let trashError = $state('');
+  function confirmTrash() {
+    trashError = '';
+    confirmingTrash = true;
+  }
+  async function moveToTrash() {
+    if (!trash || trashPending) return;
+    trashPending = true;
+    try {
+      await trash();
+      confirmingTrash = false;
+    } catch (error) {
+      trashError = applicationErrorMessage(error, 'Could not confirm the move. Check your grain list before trying again.');
+    } finally {
+      trashPending = false;
+    }
+  }
   let pinHelp = $state('');
   async function pin() {
     if (installedWindow()) {
@@ -92,14 +115,14 @@
         bind:open={() => panel?.mode === 'menu', open => togglePanel('menu', open)}>
         {#snippet children(onclose)}
           <div class="options">
-            {#each available as {mode, label, icon} (mode)}
-              <button disabled={mode === 'pin' ? pinning : mode === 'restart' && restartDisabled} onclick={() => {
-                if (mode === 'restart' || mode === 'pin') {
+            {#each available as action (action.mode)}
+              {@const {label, icon} = action}
+              <button disabled={'run' in action && action.disabled} onclick={() => {
+                if ('run' in action) {
                   onclose();
-                  if (mode === 'pin') void pin();
-                  else restart?.();
+                  void action.run();
                 } else {
-                  togglePanel(mode, true);
+                  togglePanel(action.mode, true);
                 }
               }}><ShellIcon name={icon} toolbar />{label}</button>
             {/each}
@@ -108,15 +131,16 @@
       </ToolbarPopover>
     </div>
     <div class="inline">
-      {#each available as {mode, label, icon} (mode)}
-        {#if mode === 'restart' || mode === 'pin'}
-          <ToolbarTip {label} disabled={mode === 'pin' ? pinning : restartDisabled} onclick={mode === 'pin' ? pin : restart}>
+      {#each available as action (action.mode)}
+        {@const {mode, label, icon} = action}
+        {#if 'run' in action}
+          <ToolbarTip {label} disabled={action.disabled} onclick={action.run}>
             <ShellIcon name={icon} toolbar />
           </ToolbarTip>
         {:else}
           <ToolbarPopover {switching} {anchor} {label} {icon} compact={mode === 'backup'}
             dialogLabel={mode === 'log' ? 'Grain debug log' : mode === 'share' || mode === 'access' ? 'Sharing' : label}
-            bind:open={() => panel?.mode === mode, open => togglePanel(mode, open)}>
+            bind:open={() => panel?.mode === mode, open => togglePanel(action.mode, open)}>
             {#snippet children(onclose)}
               {#if mode === 'log'}
                 <LazyPage module={import('./GrainLog.svelte')}>
@@ -142,6 +166,14 @@
     </div>
   </div>
 {/if}
+
+<Modal bind:open={confirmingTrash} title="Move to Trash?" busy={trashPending}
+  description={grain.owned ? `Move “${grain.title}” to Trash? People you shared it with will lose access until you restore it.`
+    : `Move “${grain.title}” to your Trash? Other people will keep their access.`}>
+  {#if trashError}<p role="alert">{trashError}</p>{/if}
+  <Button variant="secondary" disabled={trashPending} onclick={() => confirmingTrash = false}>Cancel</Button>
+  <Button variant="danger" disabled={trashPending} onclick={moveToTrash}>Move to Trash</Button>
+</Modal>
 
 <Modal bind:open={() => !!pinHelp, open => { if (!open) pinHelp = ''; }} title="Pin to home screen" description={pinHelp}>
   {#if installedWindow()}

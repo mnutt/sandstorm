@@ -148,6 +148,11 @@
     service.start();
     return () => service.stop();
   });
+  async function trashGrain(id: string) {
+    const account = model.accountKey;
+    await service.manageGrain(id, 'trash');
+    if (account === model.accountKey && route.page === 'grain' && route.grainId === id) navigate('/grains');
+  }
   function closeTab(id: string) {
     service.closeGrain(id);
     if (route.page === 'grain' && route.grainId === id) navigate('/grains');
@@ -276,7 +281,7 @@
     {/each}
     {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
       {@const active = route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
-      <GrainFrame {toolbarTarget} {active}
+      <GrainFrame {toolbarTarget} {active} trash={() => trashGrain(grain.grainId)}
         suspended={!!held || grain.suspended} activityReady={!held && !grain.suspended && model.status === 'ready'} unread={menuById.get(grain.grainId)?.unread}
         acknowledgeActivity={() => service.acknowledgeActivity(grain)}
         onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}
