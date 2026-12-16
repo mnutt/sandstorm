@@ -259,6 +259,7 @@ pub struct Statistics {
 pub enum GrainState {
     Active,
     Trashed,
+    OwnerTrashed,
     Unavailable,
 }
 

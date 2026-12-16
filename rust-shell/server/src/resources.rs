@@ -235,6 +235,9 @@ impl api::grain_handle::Server for GrainHandle {
                 let state = match value {
                     crate::read_model::GrainState::Active => api::GrainDisposition::Active,
                     crate::read_model::GrainState::Trashed => api::GrainDisposition::Trashed,
+                    crate::read_model::GrainState::OwnerTrashed => {
+                        api::GrainDisposition::OwnerTrashed
+                    }
                     crate::read_model::GrainState::Unavailable => {
                         api::GrainDisposition::Unavailable
                     }

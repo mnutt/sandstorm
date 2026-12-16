@@ -74,6 +74,7 @@ export interface ShellState {
   connectionError: string;
   notificationError: string;
   grainError: string;
+  grainTrash?: 'personal' | 'owner';
   pending: boolean;
   isAdmin: boolean;
   hasMainShell: boolean;

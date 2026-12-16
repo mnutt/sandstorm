@@ -849,7 +849,12 @@ interface ViewReference {
 }
 
 # Account-owned management selector; never requires opening a grain session.
-enum GrainDisposition { active @0; trashed @1; unavailable @2; }
+enum GrainDisposition {
+  active @0;
+  trashed @1;
+  unavailable @2;
+  ownerTrashed @3; # Still in the recipient's list. Only the owner can restore access.
+}
 struct GrainManagementState { disposition @0 :GrainDisposition; }
 struct BackupDownload { url @0 :Text; }
 struct ScheduledTaskInfo {

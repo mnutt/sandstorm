@@ -916,8 +916,9 @@ test('a superseded disposition check cannot retire a later saved-tab retry', asy
   await workspace.restore([]);
   await workspace.open('a','/draft',[]);
   assert.equal(checks.length,2);
-  checks[0].resolve(valueResult({disposition:2}));
+  checks[0].resolve(valueResult({disposition:1}));
   await turn();
+  assert.equal(state.grainTrash, undefined);
   assert.deepEqual(state.retryTabs,[{grainId:'a',path:'/draft'}]);
   checks[1].resolve(valueResult({disposition:2}));
   await turn();

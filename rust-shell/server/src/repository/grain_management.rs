@@ -46,32 +46,54 @@ impl Repository {
     ) -> Result<GrainState, Error> {
         let grains = self.db.collection::<Document>("grains");
         let query = grains
-            .find_one(doc! {"_id":id,"userId":account})
-            .projection(doc! {"trashed":1});
-        let owned = match transaction.as_deref_mut() {
+            .find_one(doc! {"_id":id})
+            .projection(doc! {"userId":1, "trashed":1, "suspended":1});
+        let grain = match transaction.as_deref_mut() {
             Some(tx) => query.session(tx).await,
             None => query.await,
         }
         .map_err(storage_error("grain_management.grain_state_for"))?;
-        let item = match owned {
-            Some(owned) => Some(owned),
-            None => {
-                // Match the legacy menu-state lookup: an active recipient token
-                // sorts before a trashed one. Revocation/suspension are not grants
-                // of access and restoration never clears either restriction.
-                let tokens = self.db.collection::<Document>("apiTokens");
-                let query = tokens.find_one(doc! {"grainId":id,"owner.user.accountId":account,"objectId":{"$exists":false}})
-                    .sort(doc! {"trashed":1}).projection(doc! {"trashed":1});
-                match transaction {
-                    Some(tx) => query.session(tx).await,
-                    None => query.await,
-                }
-                .map_err(storage_error("grain_management.grain_state_for"))?
+        if let Some(row) = grain
+            .as_ref()
+            .filter(|g| g.get_str("userId").ok() == Some(account))
+        {
+            return Ok(if truth(row.get("trashed")) {
+                GrainState::Trashed
+            } else {
+                GrainState::Active
+            });
+        }
+        // A fresh grant takes precedence over earlier trashed entries.
+        // Only report owner trash to a recipient with a current list entry.
+        let tokens = self.db.collection::<Document>("apiTokens");
+        if grain.is_some_and(|g| truth(g.get("trashed")) && !truth(g.get("suspended"))) {
+            let mut filter = Self::active_share_filter(id, DateTime::now());
+            filter.insert("owner.user.accountId", account);
+            let query = tokens.find_one(filter).projection(doc! {"_id":1});
+            let active = match transaction.as_deref_mut() {
+                Some(tx) => query.session(tx).await,
+                None => query.await,
             }
-        };
-        Ok(match item {
+            .map_err(storage_error("grain_management.active_recipient"))?;
+            if active.is_some() {
+                return Ok(GrainState::OwnerTrashed);
+            }
+        }
+        // Revoked entries still belong to the list until explicitly removed.
+        let query = tokens
+            .find_one(
+                doc! {"grainId":id,"owner.user.accountId":account,"objectId":{"$exists":false}},
+            )
+            .sort(doc! {"trashed":1})
+            .projection(doc! {"trashed":1});
+        let entry = match transaction {
+            Some(tx) => query.session(tx).await,
+            None => query.await,
+        }
+        .map_err(storage_error("grain_management.grain_state_for"))?;
+        Ok(match entry {
             None => GrainState::Unavailable,
-            Some(item) if truth(item.get("trashed")) => GrainState::Trashed,
+            Some(row) if truth(row.get("trashed")) => GrainState::Trashed,
             Some(_) => GrainState::Active,
         })
     }

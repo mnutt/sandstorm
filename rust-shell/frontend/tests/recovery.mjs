@@ -1507,20 +1507,25 @@ async function verifyResharing(directory, browser, owner, grainId, withRole) {
   }
 }
 
-// A direct link identifies a grant already in Bob's list. It must never open
-// an anonymous frame or add another copy of the grain on sign-in.
-async function verifyDirectShare(directory, page, grainId) {
+async function grantToBob(directory, grainId, title) {
   const key = randomBytes(32).toString('base64url');
   const link = origin + '/shared/' + key;
-  const title = 'Bob’s personal title';
-  const id = JSON.stringify(idOf(key));
+  const id = idOf(key);
   const recipient = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
     db.users.findOne({"services.dev.name":"Bob Dev User"})._id})._id`);
   await mongo(directory, `const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
-    db.apiTokens.insertOne({_id:${id}, grainId:grain._id, accountId:grain.userId, created:new Date(),
+    db.apiTokens.insertOne({_id:${JSON.stringify(id)}, grainId:grain._id, accountId:grain.userId, created:new Date(),
       roleAssignment:{allAccess:null}, owner:{user:{accountId:${JSON.stringify(recipient)},
       identityId:${JSON.stringify(randomBytes(32).toString('hex'))}, title:${JSON.stringify(title)},
       denormalizedGrainMetadata:{appId:grain.appId, appTitle:{defaultText:'Test App'}}}}})`);
+  return {link, id, recipient};
+}
+
+// A direct link identifies a grant already in Bob's list. It must never open
+// an anonymous frame or add another copy of the grain on sign-in.
+async function verifyDirectShare(directory, page, grainId) {
+  const title = 'Bob’s personal title';
+  const {link, id, recipient} = await grantToBob(directory, grainId, title);
   const frame = page.frameLocator('.frame-stage iframe:visible');
   async function checkOpen(path = '') {
     await expect(page).toHaveURL(origin + '/grain/' + grainId + path);
@@ -1545,7 +1550,7 @@ async function verifyDirectShare(directory, page, grainId) {
   async function loginAsCarol() {
     await page.getByRole('button', {name:'Carol', exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Carol/);
-    await expect(page.locator(`a[href^="/shared/${key}"]`)).toHaveCount(0);
+    await expect(page.locator(`a[href^="${new URL(link).pathname}"]`)).toHaveCount(0);
   }
   const switchAccount = page.getByRole('button', {name:'Sign out and switch accounts'});
   async function checkFailedSwitch() {
@@ -1585,13 +1590,77 @@ async function verifyDirectShare(directory, page, grainId) {
     await signOut();
     await loginAsCarol();
     assert.deepEqual(await mongoValue(directory, `db.apiTokens.distinct("_id", {
-      grainId:${JSON.stringify(grainId)}, "owner.user.accountId":${JSON.stringify(recipient)}})`), [idOf(key)]);
-    await mongo(directory, `db.apiTokens.updateOne({_id:${id}}, {$set:{revoked:true}})`);
+      grainId:${JSON.stringify(grainId)}, "owner.user.accountId":${JSON.stringify(recipient)}})`), [id]);
+    await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(id)}}, {$set:{revoked:true}})`);
     await page.goto(link);
     await expect(page.getByRole('alert')).toContainText('This sharing link is no longer available.');
   } finally {
-    await mongo(directory, `db.apiTokens.deleteOne({_id:${id}})`);
+    await mongo(directory, `db.apiTokens.deleteOne({_id:${JSON.stringify(id)}})`);
   }
+}
+
+async function verifyGrainTrash(directory, owner, bob, source) {
+  // Use a fresh grain so earlier resharing grants cannot affect the list.
+  const owned = 'Copy of Copy of Installed test grain';
+  const toolbarTrash = page => page.locator('header').getByRole('button', {name:'Move to Trash', exact:true});
+  const restore = page => page.getByRole('button', {name:'Restore from Trash'});
+  const select = (page, title) => page.getByRole('checkbox', {name:'Select ' + title, exact:true});
+  const loaded = page => expect(page.frameLocator('.frame-stage iframe:visible')
+    .getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+  await owner.goto(origin + '/grain/' + source);
+  await loaded(owner);
+  await owner.getByRole('button', {name:'Clone grain', exact:true}).click();
+  await expect(owner.getByRole('heading', {name:owned, exact:true})).toBeVisible({timeout:30000});
+  const url = owner.url();
+  const grain = new URL(url).pathname.split('/')[2];
+  async function openGrant(title) {
+    const {link} = await grantToBob(directory, grain, title);
+    await bob.goto(link);
+    await expect(bob).toHaveURL(url);
+    await expect(bob.getByRole('heading', {name:title, exact:true})).toBeVisible();
+    await loaded(bob);
+    await expect(toolbarTrash(bob)).toBeVisible();
+  }
+  async function inTrash(page) {
+    await page.goto(url);
+    await expect(page.getByText('This grain is in your Trash.')).toBeVisible();
+    await expect(toolbarTrash(page)).toHaveCount(0);
+    await expect(restore(page)).toBeVisible();
+  }
+  async function move(page, title) {
+    await page.goto(origin + '/grains');
+    await select(page, title).check();
+    await page.getByRole('main').getByRole('button', {name:'Move to Trash', exact:true}).click();
+    await expect(page.getByText('1 grain moved to Trash.')).toBeVisible();
+    await expect(select(page, title)).toHaveCount(0);
+    await page.goto(origin + '/trash');
+    await expect(select(page, title)).toBeVisible();
+  }
+  await bob.goto(origin + '/login');
+  await bob.getByRole('button', {name:'Bob', exact:true}).click();
+  await expect(bob.locator('.account-name')).toHaveText(/Bob/);
+  await openGrant('First grant');
+  await move(bob, 'First grant');
+  await inTrash(bob);
+  await restore(bob).click();
+  await loaded(bob);
+  await toolbarTrash(bob).click();
+  await bob.getByRole('dialog').getByRole('button', {name:'Move to Trash'}).click();
+  await expect(bob).toHaveURL(origin + '/grains');
+  await bob.goto(origin + '/trash');
+  await expect(select(bob, 'First grant')).toBeVisible();
+  await inTrash(bob);
+  await openGrant('New grant');
+  await move(owner, owned);
+  await inTrash(owner);
+  await bob.goto(url);
+  await expect(bob.getByText(/The owner moved this grain to the Trash/)).toBeVisible();
+  await expect(restore(bob)).toHaveCount(0);
+  await expect(toolbarTrash(bob)).toHaveCount(0);
+  await restore(owner).click();
+  await loaded(owner);
+  await bob.getByRole('button', {name:'Reopen grain'}).click();
+  await loaded(bob);
 }
 
 async function verifyGrainLinks(directory, browser, owner, grainId) {
@@ -1676,6 +1745,7 @@ async function verifyGrainLinks(directory, browser, owner, grainId) {
     await verifyDirectShare(directory, visitor, grainId);
     await verifyResharing(directory, browser, owner, grainId, false);
     await verifyResharing(directory, browser, owner, copy, true);
+    await verifyGrainTrash(directory, owner, guest, copy);
   } finally {
     await Promise.all([guest.close(), visitor.close()]);
   }
@@ -1979,7 +2049,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     for(const title of ['Native owned restore','Native shared restore']) await page.getByRole('checkbox',{name:'Select '+title,exact:true}).check();
     await page.getByRole('button',{name:'Restore',exact:true}).click();
     await expect(page.getByText('2 grains restored.',{exact:true})).toBeVisible();
-    assert.deepEqual(await states(),{'native-restore-owned':'active','native-restore-shared':'active','missing-grain':'unavailable'});
+    assert.deepEqual(await states(),{'native-restore-owned':'active','native-restore-shared':'ownerTrashed','missing-grain':'unavailable'});
     await mongo(directory, "if(db.grains.findOne({_id:'native-restore-owned'}).trashed || db.apiTokens.findOne({_id:'native-restore-mine'}).trashed || !db.grains.findOne({_id:'native-restore-shared'}).trashed || !db.apiTokens.findOne({_id:'native-restore-other'}).trashed) throw new Error('Restore crossed owner or recipient scope')");
     await page.getByRole('link',{name:'Grains',exact:true}).click();
     await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toBeVisible();

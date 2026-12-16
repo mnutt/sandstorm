@@ -3800,6 +3800,38 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
         session.grain_state("restore-shared").await.unwrap(),
         GrainState::Active
     );
+    // A recipient can distinguish the owner's Trash from their own, but
+    // an expired grant or a stranger's grain conveys no owner status.
+    grains
+        .update_one(
+            doc! {"_id":"restore-shared"},
+            doc! {"$unset":{"suspended":1}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        session.grain_state("restore-shared").await.unwrap(),
+        GrainState::OwnerTrashed
+    );
+    tokens
+        .update_one(doc! {"_id":"restore-share2"}, doc! {"$set":{"expires":now}})
+        .await
+        .unwrap();
+    assert_eq!(
+        session.grain_state("restore-shared").await.unwrap(),
+        GrainState::Active
+    );
+    tokens
+        .update_one(doc! {"_id":"restore-share2"}, doc! {"$unset":{"expires":1}})
+        .await
+        .unwrap();
+    grains
+        .update_one(
+            doc! {"_id":"restore-shared"},
+            doc! {"$set":{"suspended":true}},
+        )
+        .await
+        .unwrap();
     for id in ["restore-private", "object-only", "missing"] {
         assert_eq!(
             session.grain_state(id).await.unwrap(),

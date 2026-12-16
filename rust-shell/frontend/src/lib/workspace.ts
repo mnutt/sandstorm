@@ -46,7 +46,7 @@ export class GrainWorkspace {
       openGrains: [...this.saved.keys()].flatMap(id => { const grain=this.tabs.get(id)?.grain; return grain ? [grain] : []; }) });
   }
   select(id: string | null) {
-    if (this.selected !== id) this.changed({grainError:''});
+    if (this.selected !== id) this.changed({grainError:'', grainTrash:undefined});
     this.selected = id;
     // An unfinished open is canceled on navigation; established tabs stay live.
     for (const [key, tab] of this.tabs) if (key !== id && tab.opening && !tab.grain && !tab.background) {
@@ -57,6 +57,7 @@ export class GrainWorkspace {
   }
   reset(suspend = false) {
     ++this.generation;
+    this.changed({grainTrash:undefined});
     this.dispositionChecks.clear();
     for (const [id, tab] of [...this.tabs]) {
       // Remove first to suppress callbacks from discarded capabilities.
@@ -90,6 +91,7 @@ export class GrainWorkspace {
       return;
     }
     this.dispositionChecks.delete(id);
+    if (this.selected === id) this.changed({grainTrash:undefined});
     const tab: Tab = { grain: null, opening: true, background, service: undefined! };
     tab.service = new GrainService(this.connection, patch => {
       if (this.tabs.get(id) !== tab) return;
@@ -99,7 +101,7 @@ export class GrainWorkspace {
       if (tab.grain && this.saved.get(id) !== tab.grain.path) { this.saved.set(id,tab.grain.path); this.persist(); }
       if (!tab.grain && !tab.opening) {
         this.tabs.delete(id);
-        if (this.saved.has(id) && !this.connection.signal?.aborted) void this.checkDisposition(id);
+        if ((this.selected === id || this.saved.has(id)) && !this.connection.signal?.aborted) void this.checkDisposition(id);
       }
       this.publish();
     });
@@ -112,8 +114,11 @@ export class GrainWorkspace {
     this.dispositionChecks.set(id, check);
     try {
       const state = await grainDisposition(this.connection, id);
-      if (this.dispositionChecks.get(id) === check && state !== GrainDisposition.ACTIVE) {
-        this.saved.delete(id);
+      if (this.dispositionChecks.get(id) !== check) return;
+      if (this.selected === id && (state === GrainDisposition.TRASHED || state === GrainDisposition.OWNER_TRASHED)) {
+        this.changed({grainError:'', grainTrash:state === GrainDisposition.TRASHED ? 'personal' : 'owner'});
+      }
+      if (state !== GrainDisposition.ACTIVE && this.saved.delete(id)) {
         this.persist();
         this.publish();
       }

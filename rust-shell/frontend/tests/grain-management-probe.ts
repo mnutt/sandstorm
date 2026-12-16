@@ -16,7 +16,8 @@ export async function states(ids: string[]) {
       try {
         const state = unwrap((await handle.read().promise()).result).disposition;
         result[id] = state === GrainDisposition.ACTIVE ? 'active'
-          : state === GrainDisposition.TRASHED ? 'trashed' : 'unavailable';
+          : state === GrainDisposition.TRASHED ? 'trashed'
+          : state === GrainDisposition.OWNER_TRASHED ? 'ownerTrashed' : 'unavailable';
       } finally { handle.client.close(); }
     }
     return result;
