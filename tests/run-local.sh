@@ -37,7 +37,6 @@ cleanExit () {
   fi
 
   "$SANDSTORM_DIR/sandstorm" stop
-  sleep 1
 
   if "$RUST_PLAYWRIGHT" || [ $rc -eq 0 ]; then
     # Playwright has a fresh directory per run and reports failures above.
