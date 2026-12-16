@@ -65,8 +65,7 @@ function(sandstorm_add_packaging_targets)
   file(GLOB_RECURSE _meteor_testapp_sources CONFIGURE_DEPENDS
     "${_meteor_testapp_source}/client/*"
     "${_meteor_testapp_source}/server/*"
-    "${_meteor_testapp_source}/scripts/*"
-    "${PROJECT_SOURCE_DIR}/shell/packages/accounts-sandstorm/*")
+    "${_meteor_testapp_source}/scripts/*")
   list(APPEND _meteor_testapp_sources
     "${_meteor_testapp_source}/.meteor/packages"
     "${_meteor_testapp_source}/.meteor/platforms"

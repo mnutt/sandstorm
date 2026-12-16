@@ -11,5 +11,5 @@ standard-minifier-css@1.10.1
 standard-minifier-js@3.2.0
 ecmascript@0.19.0
 
-kenton:accounts-sandstorm
+sandstormorg:accounts-sandstorm@0.10.0
 rspack@1.2.0
