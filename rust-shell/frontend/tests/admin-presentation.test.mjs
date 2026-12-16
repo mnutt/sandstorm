@@ -14,8 +14,18 @@ test('public settings reach login, home, invitations, the banner and account men
       const chunks = bundle.output.filter(item => item.type === 'chunk' &&
         item.code.includes(`shell.capnp:Admin${screen}`));
       assert.equal(chunks.length, 1, screen);
-      assert.ok(chunks[0].isDynamicEntry && chunks[0].facadeModuleId?.endsWith(`/admin/${screen}.svelte`),
-        `Admin${screen} loaded in ${chunks[0].fileName}`);
+      const [binding] = chunks;
+      // Monitoring and Scheduled Tasks share a service. Both must load it
+      // lazily, and no unrelated screen should import it.
+      const consumers = screen === 'Monitoring'
+        ? bundle.output.filter(item => item.type === 'chunk' && item.imports.includes(binding.fileName))
+        : [binding];
+      const screens = consumers.map(chunk => {
+        assert.ok(chunk.isDynamicEntry, `Admin${screen} loaded in ${chunk.fileName}`);
+        return chunk.facadeModuleId?.split('/admin/').pop();
+      });
+      assert.deepEqual(screens.sort(), screen === 'Monitoring'
+        ? ['Monitoring.svelte', 'Tasks.svelte'] : [`${screen}.svelte`]);
     }
   });
   const files=new Map(bundle.output.map(item=>['/'+item.fileName,item]));
