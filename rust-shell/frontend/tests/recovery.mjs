@@ -1203,6 +1203,52 @@ async function nativeProviderLogins(directory, context, page) {
   await nativeDirectoryLogin(directory,context);
 }
 
+async function saveTestProfile(page) {
+  await page.goto(origin + '/account');
+  await expect(page.getByLabel('Display name', {exact:true})).toHaveValue(/Alice/);
+  await page.getByLabel('Display name', {exact:true}).fill('Alice Native');
+  await page.getByLabel('Handle', {exact:true}).fill('alice_native');
+  await page.getByLabel('Pronouns', {exact:true}).selectOption('robot');
+  await page.getByRole('button', {name:'Save profile', exact:true}).click();
+  await page.getByText('Profile saved.', {exact:true}).waitFor();
+}
+
+async function uploadTestAvatar(page) {
+  const image = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width=canvas.height=32;
+    const ctx=canvas.getContext('2d'); ctx.fillStyle='#1286ab'; ctx.fillRect(0,0,32,32);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }), 'base64');
+  await page.getByLabel('Choose an image', {exact:true}).setInputFiles({name:'native.png',mimeType:'image/png',buffer:image});
+  const uploadRequest = page.waitForRequest(request => new URL(request.url()).pathname==='/profile-picture' && request.method()==='POST');
+  await page.getByRole('button', {name:'Upload picture', exact:true}).click();
+  const uploadUrl = (await uploadRequest).url();
+  await page.getByText('Profile picture updated.', {exact:true}).waitFor();
+  return {image, uploadUrl};
+}
+
+async function verifyProfileInApp(page) {
+  await saveTestProfile(page);
+  await uploadTestAvatar(page);
+  await page.goto(origin + '/apps');
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', {name:'Upload an SPK', exact:true}).click();
+  const fixture = process.env.SANDSTORM_METEOR_TESTAPP_PATH ||
+    fileURLToPath(new URL('../../../build/dev/packages/meteor-testapp.spk', import.meta.url));
+  await (await chooser).setFiles(fixture);
+  await page.getByRole('button', {name:'Install app', exact:true}).click({timeout:90000});
+  await page.getByRole('button', {name:'Open app', exact:true}).click();
+  await page.getByRole('button', {name:'New grain', exact:true}).click();
+  await page.getByLabel('Grain title').fill('Profile test');
+  await page.getByRole('button', {name:'Create grain', exact:true}).click();
+  const app = page.frameLocator('.frame-stage iframe:visible');
+  await expect(app.locator('#name')).toHaveText('name: Alice Native', {timeout:60000});
+  await expect(app.locator('#preferredHandle')).toHaveText('preferredHandle: alice_native');
+  await expect(app.locator('#pronouns')).toHaveText('pronouns: robot');
+  await expect(app.locator('#picture')).toContainText('local.sandstorm.io');
+  await expect(app.locator('#serverRuntime')).toHaveText('serverRuntime: ' + (process.env.EXPECTED_SERVER_RUNTIME ?? 'classic'));
+}
+
 async function verifyBackgrounding(page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const app = page.frameLocator('.frame-stage iframe');
@@ -1583,28 +1629,13 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     }
 
     // Native profile reads and writes must remain usable with Meteor stopped.
-    await page.goto(origin + '/account');
-    await expect(page.getByLabel('Display name', {exact:true})).toHaveValue(/Alice/);
-    await page.getByLabel('Display name', {exact:true}).fill('Alice Native');
-    await page.getByLabel('Handle', {exact:true}).fill('alice_native');
-    await page.getByLabel('Pronouns', {exact:true}).selectOption('robot');
-    await page.getByRole('button', {name:'Save profile', exact:true}).click();
-    await page.getByText('Profile saved.', {exact:true}).waitFor();
+    await saveTestProfile(page);
     await mongo(directory, `const user=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId}); if(user.profile.name!=='Alice Native'||user.profile.handle!=='alice_native'||user.profile.pronoun!=='robot'||!user.hasCompletedSignup) throw new Error('Native profile not persisted'); db.users.updateOne({_id:user._id},{$set:{'profile.name':'Alice External'}})`);
     await page.getByText('The profile was updated by someone else.', {exact:true}).waitFor();
     await expect(page.getByLabel('Display name', {exact:true})).toHaveValue('Alice Native');
     await page.locator('.profile-update').getByRole('button', {name:'Refresh', exact:true}).click();
     await expect(page.getByLabel('Display name', {exact:true})).toHaveValue('Alice External');
-    const image = Buffer.from(await page.evaluate(() => {
-      const canvas = document.createElement('canvas'); canvas.width=canvas.height=32;
-      const ctx=canvas.getContext('2d'); ctx.fillStyle='#1286ab'; ctx.fillRect(0,0,32,32);
-      return canvas.toDataURL('image/png').split(',')[1];
-    }), 'base64');
-    await page.getByLabel('Choose an image', {exact:true}).setInputFiles({name:'native.png',mimeType:'image/png',buffer:image});
-    const uploadRequest = page.waitForRequest(request => new URL(request.url()).pathname==='/profile-picture' && request.method()==='POST');
-    await page.getByRole('button', {name:'Upload picture', exact:true}).click();
-    const uploadUrl = (await uploadRequest).url();
-    await page.getByText('Profile picture updated.', {exact:true}).waitFor();
+    const {image, uploadUrl} = await uploadTestAvatar(page);
     const avatar = page.getByAltText('Current avatar', {exact:true});
     const src = await avatar.getAttribute('src');
     assert.ok(src.startsWith('/profile-picture/'));
@@ -4640,6 +4671,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     }
     if (recoveryCase === 'powerbox-query') {
       await verifyPowerboxQueries(directory, page, grainId);
+      return;
+    }
+    if (recoveryCase === 'account-profile') {
+      await verifyProfileInApp(page);
       return;
     }
     if (recoveryCase === 'backgrounding') {

@@ -138,7 +138,7 @@ jobs:
           # Local integration fixtures resolve the packaged Mongo and SPK under build/dev.
           cmake --preset ci -B build/dev -DSANDSTORM_BUILD_RUST_SHELL=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/dev --parallel 2
-          aa-exec -p sandstorm-ci -- cmake --build build/dev --parallel 2 --target package-fast test-app-spk
+          aa-exec -p sandstorm-ci -- cmake --build build/dev --parallel 2 --target package-fast test-app-spk meteor-testapp-spk
 
       - name: Save C++ compiler cache
         if: steps.ccache.outputs.cache-hit != 'true'

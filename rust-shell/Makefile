@@ -32,7 +32,7 @@ RUST_TEST_THREADS ?= 2
 
 # The installed suites bind fixed ports and must run one at a time.
 test-all:
-	$(MAKE) -j1 -C .. fast test-app.spk CMAKE_PRESET=dev BUILD=0
+	$(MAKE) -j1 -C .. fast test-app.spk meteor-testapp-spk CMAKE_PRESET=dev BUILD=0
 	$(MAKE) test-all-built
 
 # CI builds the same artifacts with its own compiler settings.

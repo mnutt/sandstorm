@@ -39,7 +39,7 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/schedule.js | Test one-shot tasks | Rust | recovery.mjs verifyScheduledJobs checks two periods in the debug log |
 | apps/web-publishing.js | Basic web publishing | Rust | recovery.mjs web-publishing opens the public page in new browser contexts |
 | apps/web-publishing.js | Web publishing with grain shutdown | Rust | recovery.mjs web-publishing opens the public page in new browser contexts |
-| tests/account-settings.js | Test profile changes passing to testapp | Partial | auth.test.mjs profile edits and recovery.mjs nativeImages. Check all profile fields in the app |
+| tests/account-settings.js | Test profile changes passing to testapp | Rust | recovery.mjs verifyProfileInApp checks name, picture, handle, pronouns and runtime in the Meteor app |
 | tests/account-suspension.js | Test account suspension and deletion | Bridge | installed.mjs AccountSuspensionAndDeletion |
 | tests/account.js | Test link credentials | Partial | recovery.mjs nativeCredentialLink lacks the demo upgrade |
 | tests/account.js | Test try login with non-login credential | Partial | recovery.mjs nativeCredentialLink covers credential roles. Check a sign-in attempt after demotion |

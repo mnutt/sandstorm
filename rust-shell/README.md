@@ -1599,6 +1599,8 @@ grain workflows, with a fresh browser context for each. To select one workflow,
 set `PACKAGE_TEST=auth`, `server`, `observation`, or `grain`. To rerun a single installed
 recovery case after building the package, use
 `make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
+The `account-profile` case also needs `make meteor-testapp-spk` at the repository root.
+It opens the packaged Meteor fixture through the Rust UI and checks the profile the app receives.
 List the available cases with `node rust-shell/frontend/tests/recovery-cases.cjs`.
 The repository-wide native CTest suite is separate.
 
