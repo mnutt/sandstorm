@@ -106,6 +106,10 @@ if (process.env.RUN_RUST_RECOVERY === '1') {
     test('Installed server method ' + method, {timeout:60000}, () =>
       withPage(null, page => checkMethods(page, [method])));
   }
+  test('Installed Meteor translation helpers', () => withPage(null, async page => {
+    const result = await page.evaluate(() => window.testI18nHelpers.runTapi18nRegression());
+    assert.equal(result.success, true, result.failures.join('\n'));
+  }));
   test('Installed backend restore lifecycle', {timeout:120000}, () =>
     withPage(account(), async page => {
       const grain = await openTestGrain(page);

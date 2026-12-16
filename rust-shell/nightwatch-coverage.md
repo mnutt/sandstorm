@@ -7,7 +7,7 @@ is acceptable when the observable behavior is the same. This table assesses beha
 pixel comparisons. It records code coverage by inspection, not a successful run of every suite.
 
 * **Rust** exercises the behavior through the Rust UI or its installed gateway.
-* **Bridge** runs the legacy server assertion through Playwright on a dual-shell installation.
+* **Bridge** runs the legacy client or server assertion through Playwright on a dual-shell installation.
   It provides no evidence of native Rust implementation.
 * **Partial** identifies related coverage and the remaining assertion or flow.
 * **Gap** has no identified equivalent.
@@ -87,7 +87,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/grain.js | Test roleless sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
 | tests/grain.js | Test role sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
 | tests/grain.js | Test grain reveal identity interstitial | Partial | recovery.mjs coldOwnerOpen checks identity choices. Verify remembered choice and anonymous-to-identified switch |
-| tests/i18n.js | Test TAPi18n replacement behavior | Gap | TAPi18n is specific to the Meteor client |
+| tests/i18n.js | Test TAPi18n replacement behavior | Bridge | installed.mjs runs the Meteor client TAPi18n regression helper |
 | tests/notifications.js | Test notification server behavior | Bridge | installed.mjs Notifications |
 | tests/organization.js | Test organization membership and login validation | Bridge | installed.mjs OrganizationMembershipAndLoginValidation |
 | tests/payments.js | Test payment customer, card, and subscription methods | Bridge | installed.mjs PaymentMethods |
