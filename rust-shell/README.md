@@ -377,8 +377,10 @@ Installed mode reads up to 100 of the account's newest real notifications, with 
 total count. The shared Mongo change stream wakes native reads when notifications,
 owned/shared grain titles, referenced sender names, or account authority change. Rust pushes changed snapshots
 over Cap'n Proto. Ordinary dismissal and mark-read operations use native Mongo
-transactions. Ongoing activity and app-update dismissals retain the existing
-Meteor capability/package cleanup functions.
+transactions. Dismissing ongoing activity queues wake lock cancellation.
+Dismissing an app update schedules unused package cleanup for each app in
+the notice. Run `make -C rust-shell test-recovery RUST_RECOVERY_CASE=notifications`
+to verify account scope, sender names and multi-app cleanup with Meteor paused.
 Dismiss and mark-as-read use the scoped `NotificationHandle`, returning typed
 `Result(Empty)` failures. The root `Shell.markAllRead` explicitly marks the whole
 account; an empty notice selector cannot select all notices. Foreign/missing

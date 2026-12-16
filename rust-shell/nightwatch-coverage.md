@@ -88,8 +88,8 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/grain.js | Test roleless sharing | Rust | recovery.mjs verifyResharing creates and follows a three-person chain with no app roles, checks that revoking the source removes both recipients’ account access |
 | tests/grain.js | Test role sharing | Rust | recovery.mjs verifyResharing checks the default editor role and effective edit permission for both recipients before revocation |
 | tests/grain.js | Test grain reveal identity interstitial | Rust | recovery.mjs verifyResharing checks anonymous access, automatic redemption on identity reveal, stable identity after login, and direct opening for owners and link creators |
-| tests/i18n.js | Test TAPi18n replacement behavior | Bridge | installed.mjs runs the Meteor client TAPi18n regression helper |
-| tests/notifications.js | Test notification server behavior | Bridge | installed.mjs Notifications |
+| tests/i18n.js | Test TAPi18n replacement behavior | Bridge | installed.mjs runs the exact TAPi18n lookup, interpolation, locale fallback and Blaze wrapper checks. The Svelte shell has no equivalent translation helper |
+| tests/notifications.js | Test notification server behavior | Rust | recovery.mjs verifyNotifications checks sender visibility, account-wide read scope, foreign and owned dismissal, and cleanup of both apps in an update notice with Meteor paused |
 | tests/organization.js | Test organization membership and login validation | Bridge | installed.mjs OrganizationMembershipAndLoginValidation |
 | tests/payments.js | Test payment customer, card, and subscription methods | Bridge | installed.mjs PaymentMethods |
 | tests/payments.js | Test payment webhooks and Mailchimp refresh | Bridge | installed.mjs PaymentWebhooksAndMailchimp |

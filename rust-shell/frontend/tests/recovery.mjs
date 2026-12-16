@@ -1593,6 +1593,58 @@ async function verifyGrainLinks(directory, browser, owner, grainId) {
   }
 }
 
+async function verifyNotifications(directory, page, grainId) {
+  // Both packages are held solely by the same update notice. Dismissing it
+  // must release both, even when the Meteor cleanup worker is paused.
+  const updates = {
+    'notice-writer': {name:'Notice Writer', packageId:'a'.repeat(32)},
+    'notice-reader': {name:'Notice Reader', packageId:'b'.repeat(32)},
+  };
+  const packages = Object.entries(updates).map(([appId, {packageId}]) =>
+    ({_id:packageId, appId, status:'ready', manifest:{}}));
+  const paths = packages.map(pkg => join(directory, 'var/sandstorm/apps', pkg._id));
+  for (const path of paths) await mkdir(path);
+  await mongo(directory, `
+    const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+    const notice = {userId:grain.userId, isUnread:true, timestamp:new Date()};
+    db.users.insertMany([
+      {_id:'notice-sender', type:'account', profile:{name:'Activity sender'}},
+      {_id:'notice-other', type:'account', profile:{name:'Other sender'}}
+    ]);
+    db.packages.insertMany(${JSON.stringify(packages)});
+    db.notifications.insertMany([
+      {...notice, _id:'notice-normal', referral:true},
+      {...notice, _id:'notice-updates', appUpdates:${JSON.stringify(updates)}},
+      {...notice, _id:'notice-activity', grainId:grain._id, initiatingAccount:'notice-sender'},
+      {...notice, _id:'notice-foreign', userId:'notice-other', grainId:grain._id, initiatingAccount:'notice-other'}
+    ]);`);
+  await page.goto(origin + '/notifications');
+  const table = page.getByRole('table', {name:'Notifications'});
+  await expect(table.getByText('From Activity sender')).toBeVisible();
+  await expect(table.getByText('From Other sender')).toHaveCount(0);
+  const update = table.getByRole('row').filter({hasText:'Notice Writer'});
+  await expect(update).toContainText('Notice Reader');
+
+  await serveProbe(page, './notification-probe.ts', 'notification-probe.js');
+  assert.deepEqual(await page.evaluate(async () =>
+    (await import('/notification-probe.js')).checkNotificationScope('notice-foreign')),
+    {denied:true, marked:true});
+  await expect(table.getByLabel('Unread', {exact:true})).toHaveCount(0);
+  assert.deepEqual(await mongoValue(directory, `db.notifications.find({_id:/^notice-/}).sort({_id:1})
+    .toArray().map(n => [n._id, n.isUnread])`), [
+    ['notice-activity', false], ['notice-foreign', true], ['notice-normal', false], ['notice-updates', false],
+  ]);
+
+  await table.getByRole('button', {name:'Dismiss Referral update'}).click();
+  await expect(table.getByRole('button', {name:'Dismiss Referral update'})).toHaveCount(0);
+  assert.equal(await mongoValue(directory, "db.notifications.countDocuments({_id:'notice-normal'})"), 0);
+  await update.getByRole('button', {name:'Dismiss App updates available'}).click();
+  await expect(update).toHaveCount(0);
+  await expect.poll(() => mongoValue(directory, `db.packages.countDocuments({appId:{$in:${JSON.stringify(Object.keys(updates))}}})
+    + db.notifications.countDocuments({_id:'notice-updates'})`), {timeout:30000}).toBe(0);
+  for (const path of paths) await assert.rejects(stat(path), {code:'ENOENT'});
+}
+
 async function verifyScheduledJobs(directory, page, grainId) {
   await page.goto(origin + '/grain/' + grainId);
   const app = page.frameLocator('.frame-stage iframe');
@@ -4973,11 +5025,12 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
-    if (recoveryCase === 'cold-activity' || recoveryCase === 'scheduled-jobs') {
+    if (['cold-activity', 'scheduled-jobs', 'notifications'].includes(recoveryCase)) {
       const meteor = await isolatedProcess(directory);
       process.kill(meteor, 'SIGSTOP');
       try {
-        if (recoveryCase === 'scheduled-jobs') await verifyScheduledJobs(directory, page, grainId);
+        if (recoveryCase === 'notifications') await verifyNotifications(directory, page, grainId);
+        else if (recoveryCase === 'scheduled-jobs') await verifyScheduledJobs(directory, page, grainId);
         else await verifyColdScheduledActivity(directory, page, grainId);
       } finally { process.kill(meteor, 'SIGCONT'); }
       return;

@@ -3,7 +3,7 @@
 const withTestGrain = [
   'managed-dns', 'rust-only', 'api-sessions',
   'powerbox', 'powerbox-query', 'inbound-network', 'outbound-network',
-  'grain-debug-log', 'cold-activity', 'scheduled-jobs', 'web-publishing', 'grain-links', 'backgrounding',
+  'grain-debug-log', 'cold-activity', 'scheduled-jobs', 'web-publishing', 'grain-links', 'notifications', 'backgrounding',
 ];
 const withoutTestGrain = ['backend-restore', 'autoupdate', 'app-hooks', 'account-profile', 'account-suspension', 'collections-click', 'roundcube', 'login-providers', 'dev-mounts'];
 
