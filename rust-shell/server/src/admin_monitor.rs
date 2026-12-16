@@ -60,6 +60,19 @@ impl Service {
     }
 }
 impl api::Server for Service {
+    async fn list_scheduled_tasks(
+        self: Rc<Self>,
+        params: api::ListScheduledTasksParams,
+        mut results: api::ListScheduledTasksResults,
+    ) -> capnp::Result<()> {
+        let after = params.get()?.get_after()?.to_str()?;
+        let page = self
+            .repo()?
+            .admin_scheduled_tasks(&self.0.token, after)
+            .await;
+        crate::resources::write_task_page(page, results.get().init_result())
+    }
+
     async fn status(
         self: Rc<Self>,
         _: api::StatusParams,

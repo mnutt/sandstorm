@@ -42,6 +42,7 @@ mod grain_storage;
 pub(crate) mod inbound_mail;
 mod scheduled_jobs;
 mod scheduled_task_list;
+pub(crate) use scheduled_task_list::TaskPage;
 mod trash_expiry;
 pub(crate) use scheduled_jobs::{JobOutcome, JobRegistration, JobRun};
 mod shared_links;

@@ -6,6 +6,7 @@ export const adminPages = {
   networking: ['Networking', 'Configuration'],
   certificates: ['TLS certificates', 'Certificates'],
   maintenance: ['Maintenance message', 'Configuration'],
+  'scheduled-tasks': ['Scheduled tasks', 'Tasks'],
   status: ['System status', 'Monitoring'],
   personalization: ['Personalization', 'Configuration'],
   'network-capabilities': ['Network capabilities', 'Resources'],

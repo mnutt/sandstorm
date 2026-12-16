@@ -14,7 +14,7 @@ export async function verifyAdmin(page, origin, smtp, certificate) {
   expect(destinations).toEqual(expect.arrayContaining([
     'users', 'users/invite', 'login', 'email', 'organization', 'app-sources', 'preinstalled-apps',
     'certificates', 'personalization', 'networking', 'maintenance', 'network-capabilities',
-    'stats', 'hosting-management', 'status',
+    'stats', 'scheduled-tasks', 'hosting-management', 'status',
   ].map(section => '/admin/' + section)));
   await index.getByRole('link', {name:'Preinstalled apps', exact:true}).click();
   await expect(page.getByText('Selected apps are installed automatically for new users.')).toBeVisible();

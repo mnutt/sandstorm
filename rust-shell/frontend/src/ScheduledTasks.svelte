@@ -3,7 +3,7 @@
   import type { listScheduledTasks } from './lib/grain-management';
 
   type Page = Awaited<ReturnType<typeof listScheduledTasks>>;
-  let { load, onclose }: { load: (after:string) => Promise<Page>; onclose: () => void } = $props();
+  let { load, onclose }: { load: (after:string) => Promise<Page>; onclose?: () => void } = $props();
   let cursors = $state(['']);
   let page = $state<Page>();
   let error = $state('');
@@ -33,16 +33,17 @@
   function localDate(value:string) { return value ? new Date(value).toLocaleString() : 'Unknown'; }
 </script>
 
-<ToolbarHeading label="Scheduled tasks" icon="calendar-clock" {onclose} />
+{#if onclose}<ToolbarHeading label="Scheduled tasks" icon="calendar-clock" {onclose} />{/if}
+<div class:admin={!onclose} class="list">
 <div class="content">
   {#if error}<p role="alert">{error}</p>
   {:else if !page}<p role="status">Loading scheduled tasks…</p>
   {:else if !page.tasks.length}<p>No scheduled tasks on this page.</p>
   {:else}
     <table>
-      <thead><tr><th>Description</th><th>Period</th><th>Runs next at</th><th>Created at</th></tr></thead>
+      <thead><tr>{#if !onclose}<th>Grain ID</th>{/if}<th>Description</th><th>Period</th><th>Runs next at</th><th>Created at</th></tr></thead>
       <tbody>{#each page.tasks as task}
-        <tr><td>{task.description}</td><td>{task.period}</td><td>{task.stopped ? 'Stopped' : localDate(task.next)}</td><td>{localDate(task.created)}</td></tr>
+        <tr>{#if !onclose}<td>{task.grainId}</td>{/if}<td>{task.description}</td><td>{task.period}</td><td>{task.stopped ? 'Stopped' : localDate(task.next)}</td><td>{localDate(task.created)}</td></tr>
       {/each}</tbody>
     </table>
   {/if}
@@ -53,7 +54,14 @@
   <button class="refresh" disabled={!page && !error} onclick={() => revision++}>{error ? 'Retry' : 'Refresh'}</button>
 </div>
 
+</div>
 <style>
+  .list { display: contents; }
+  .admin { display: block; }
+  .admin th { background: var(--ss-surface); color: inherit; }
+  .admin td { border-color: var(--ss-border); overflow-wrap: anywhere; }
+  .admin p { color: inherit; }
+  .admin button { border-color: var(--ss-border); }
   .content { overflow: auto; scrollbar-width: thin; }
   p { margin: 1rem; color: #bebec9; }
   p[role="alert"] { color: #ffbdb7; }

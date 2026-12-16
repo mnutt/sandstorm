@@ -169,6 +169,15 @@ export async function verifyGrainCreation(page, origin) {
     await expect(row.getByRole('cell').nth(2)).not.toHaveText('Unknown');
     await tasks.getByRole('button',{name:'Close',exact:true}).click();
     await expect(heading).toBeVisible();
+    const admin = await page.context().newPage();
+    try {
+      await admin.goto(origin + '/admin/scheduled-tasks');
+      const id = new URL(destination).pathname.split('/').pop();
+      const task = admin.getByRole('row').filter({has:admin.getByRole('cell',{name:id,exact:true})});
+      await expect(task).toContainText('hourly');
+    } finally {
+      await admin.close();
+    }
     await verifyClientOffer(page, origin);
     await verifyUploadedUpgrade(page, origin, packageId, title);
     console.log('Verified an uploaded replacement SPK upgrades the existing grain and serves the new app.');

@@ -33,12 +33,15 @@ export async function listScheduledTasks(connection: ShellConnection, id: string
   const handle = connection.shell.grain(params => { params.grainId = id; }).getHandle();
   try {
     const response = await connection.run(handle.listScheduledTasks(params => { params.after = after; }).promise(), 'Load scheduled tasks');
-    const page = unwrap(response.result);
-    return {
-      tasks: [...page.tasks].map(task => ({
-        description: task.description, period: task.period, next: task.next, created: task.created, stopped: task.stopped,
-      })),
-      nextCursor: page.nextCursor,
-    };
+    return taskPage(unwrap(response.result));
   } finally { handle.client.close(); }
+}
+
+export function taskPage(page: import('../generated/shell').ScheduledTaskPage) {
+  return {
+    tasks: [...page.tasks].map(task => ({
+      grainId: task.grainId, description: task.description, period: task.period, next: task.next, created: task.created, stopped: task.stopped,
+    })),
+    nextCursor: page.nextCursor,
+  };
 }

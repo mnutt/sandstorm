@@ -203,27 +203,7 @@ impl api::grain_handle::Server for GrainHandle {
             }
             None => Err(crate::repository::Error::Unavailable),
         };
-        let page = match result {
-            Ok(page) => page,
-            Err(error) => {
-                return crate::workflow::failure(
-                    error.into(),
-                    results.get().init_result().init_failure(),
-                )
-            }
-        };
-        let mut output = results.get().init_result().init_value();
-        output.set_next_cursor(page.next_cursor);
-        let mut rows = output.init_tasks(page.tasks.len() as u32);
-        for (index, task) in page.tasks.into_iter().enumerate() {
-            let mut row = rows.reborrow().get(index as u32);
-            row.set_description(task.description);
-            row.set_period(task.period);
-            row.set_next(task.next);
-            row.set_created(task.created);
-            row.set_stopped(task.stopped);
-        }
-        Ok(())
+        write_task_page(result, results.get().init_result())
     }
     async fn read(
         self: Rc<Self>,
@@ -355,4 +335,27 @@ impl api::grain_handle::Server for GrainHandle {
             }
         }
     }
+}
+
+pub(crate) fn write_task_page(
+    result: Result<crate::repository::TaskPage, crate::repository::Error>,
+    out: api::result::Builder<'_, api::scheduled_task_page::Owned>,
+) -> capnp::Result<()> {
+    let page = match result {
+        Ok(page) => page,
+        Err(error) => return crate::workflow::failure(error.into(), out.init_failure()),
+    };
+    let mut output = out.init_value();
+    output.set_next_cursor(page.next_cursor);
+    let mut rows = output.init_tasks(page.tasks.len() as u32);
+    for (index, task) in page.tasks.into_iter().enumerate() {
+        let mut row = rows.reborrow().get(index as u32);
+        row.set_grain_id(task.grain_id);
+        row.set_description(task.description);
+        row.set_period(task.period);
+        row.set_next(task.next);
+        row.set_created(task.created);
+        row.set_stopped(task.stopped);
+    }
+    Ok(())
 }

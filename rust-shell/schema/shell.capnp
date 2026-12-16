@@ -506,6 +506,7 @@ interface AdminMonitoring {
   apps @3 (sampleId :Text) -> (result :Result(Apps));
   setReporting @4 (enabled :Bool) -> (result :Result(Empty));
   rotateStatsToken @5 () -> (result :Result(Empty));
+  listScheduledTasks @6 (after :Text) -> (result :Result(ScheduledTaskPage));
 }
 
 interface AdminResources {
@@ -866,6 +867,7 @@ struct ScheduledTaskInfo {
   next @2 :Text;
   created @3 :Text;
   stopped @4 :Bool;
+  grainId @5 :Text;
 }
 struct ScheduledTaskPage { tasks @0 :List(ScheduledTaskInfo); nextCursor @1 :Text; }
 interface GrainHandle {

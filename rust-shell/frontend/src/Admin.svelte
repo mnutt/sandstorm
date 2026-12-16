@@ -14,6 +14,7 @@
     Configuration: () => import('./admin/Configuration.svelte'),
     Identity: () => import('./admin/Identity.svelte'),
     Resources: () => import('./admin/Resources.svelte'),
+    Tasks: () => import('./admin/Tasks.svelte'),
     Monitoring: () => import('./admin/Monitoring.svelte'),
     Certificates: () => import('./admin/Certificates.svelte'),
   };

@@ -13,12 +13,11 @@ use mongodb::{
 };
 
 impl Repository {
-    pub(super) async fn owner_grain(
+    pub(super) async fn snapshot_account(
         &self,
         tx: &mut ClientSession,
         key: &str,
-        id: &str,
-    ) -> Result<(Document, i64), Error> {
+    ) -> Result<super::sessions::Account, Error> {
         network_read("rustShellLinkedSessions", key);
         let link = self
             .db
@@ -36,7 +35,8 @@ impl Repository {
             "_id":owner, "suspended":{"$exists":false},
             "loginCredentials":{"$exists":true}, "services.resume.loginTokens.hashedToken":login,
         };
-        let login_fields = doc! {"loginCredentials":1,"expires":1,"services.resume.loginTokens":1};
+        let login_fields =
+            doc! {"isAdmin":1,"loginCredentials":1,"expires":1,"services.resume.loginTokens":1};
         let user = self
             .db
             .collection::<Document>("users")
@@ -46,7 +46,17 @@ impl Repository {
             .await
             .map_err(storage_error("grain_log.owner"))?
             .ok_or_else(denied)?;
-        let account = self.account_from_documents(&link, user)?;
+        self.account_from_documents(&link, user)
+    }
+
+    pub(super) async fn owner_grain(
+        &self,
+        tx: &mut ClientSession,
+        key: &str,
+        id: &str,
+    ) -> Result<(Document, i64), Error> {
+        let account = self.snapshot_account(tx, key).await?;
+        let owner = &account.account_id;
         network_read("grains", id);
         let grain_filter =
             doc! {"_id":id,"userId":owner,"trashed":{"$exists":false},"suspended":{"$ne":true}};
