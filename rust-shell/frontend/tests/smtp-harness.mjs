@@ -58,6 +58,7 @@ export async function smtpFixture(tls) {
     if (!secure) state.connections++;
     sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.on('error',()=>{});
     let buffer='',data=null,authenticated=false,authChallenge=false;
+    let sender, recipients=[];
     const authenticate=value=>{
       if(!secure || Buffer.from(value,'base64').toString()!=='\0fixture\0password') {
         state.errors.push('Unexpected SMTP authentication');socket.write('535 Authentication failed\r\n');
@@ -69,7 +70,7 @@ export async function smtpFixture(tls) {
         const end=buffer.indexOf('\r\n'),line=buffer.slice(0,end);buffer=buffer.slice(end+2);
         if(data!==null) {
           if(line==='.') {
-            state.messages.push({raw:data.join('\r\n'),accepted:!state.reject});
+            state.messages.push({raw:data.join('\r\n'),accepted:!state.reject,sender,recipients});
             data=null;
             if (state.disconnectAfterData) { socket.destroy(); return; }
             socket.write(state.reject?'550 Test rejection\r\n':'250 Queued\r\n');
@@ -85,8 +86,13 @@ export async function smtpFixture(tls) {
         } else if(line==='RCPT TO:<unavailable@example.test>') {
           state.rejectedRecipients++;
           socket.write('550 Unknown recipient\r\n');
-        } else if(line.startsWith('MAIL FROM:')||line.startsWith('RCPT TO:')) socket.write(state.startTls&&!authenticated?'530 Authentication required\r\n':'250 OK\r\n');
-        else if(line==='DATA') {data=[];socket.write('354 End with dot\r\n');}
+        } else if(line.startsWith('MAIL FROM:')||line.startsWith('RCPT TO:')) {
+          if (state.startTls && !authenticated) { socket.write('530 Authentication required\r\n'); continue; }
+          const address = line.match(/<([^>]*)>/)?.[1];
+          if (line.startsWith('MAIL FROM:')) { sender=address; recipients=[]; }
+          else recipients.push(address);
+          socket.write('250 OK\r\n');
+        } else if(line==='DATA') {data=[];socket.write('354 End with dot\r\n');}
         else if(line==='QUIT') socket.end('221 Bye\r\n');
         else if(line==='RSET'||line==='NOOP') socket.write('250 OK\r\n');
         else {state.errors.push('Unexpected SMTP command');socket.write('500 Unknown command\r\n');}

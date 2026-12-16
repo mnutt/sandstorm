@@ -126,21 +126,28 @@ try {
     await expect(page.getByText('2 invitations accepted by the mail relay.')).toBeVisible();
     assert.equal(smtp.messages.length, count + 2);
     assert.equal(smtp.rejectedRecipients, 1);
-    const mail = smtp.messages[count].raw;
-    const extra = smtp.messages[count + 1].raw;
-    assert.match(extra, /To: extra@example.test/);
-    assert.match(extra, /Subject: Join our server/);
-    assert.match(mail, /Subject: Join our server/);
-    assert.match(mail, /To: mail-invitee@example.test/);
-    const emailedLink = textBody(mail).trim().split(' ').at(-1);
-    assert.equal(new URL(emailedLink).origin, origin);
-    assert.notEqual(emailedLink, invitation);
-    const extraLink = textBody(extra).trim().split(' ').at(-1);
-    assert.ok(extraLink.startsWith(origin + '/signup/'));
-    assert.notEqual(extraLink, emailedLink);
-    for (const [address, accepted] of [['invitee@example.test', true], ['second@example.test', false], ['mail-invitee@example.test', true]]) {
+    const links = ['mail-invitee@example.test', 'extra@example.test'].map((address, i) => {
+      const {raw, sender, recipients} = smtp.messages[count + i];
+      assert.equal(sender, 'sandstorm@example.test');
+      assert.deepEqual(recipients, [address]);
+      const headers = raw.split('\r\n\r\n')[0].split('\r\n');
+      assert.ok(headers.includes('To: ' + address));
+      assert.ok(headers.includes('Subject: Join our server'));
+      assert.match(raw, /^From: .*<sandstorm@example\.test>\r?$/m);
+      const body = textBody(raw).trim();
+      const link = body.split(' ').at(-1);
+      assert.equal(body, 'Your personal invitation is ' + link);
+      assert.ok(link.startsWith(origin + '/signup/'));
+      return link;
+    });
+    assert.equal(new Set([invitation, ...links]).size, 3);
+    for (const [address, target, accepted] of [
+      ['invitee@example.test', invitation, true],
+      ['second@example.test', invitation, false],
+      ['mail-invitee@example.test', links[0], true],
+      ['extra@example.test', links[1], true],
+    ]) {
       const guest = await browser.newPage();
-      const target = address === 'mail-invitee@example.test' ? emailedLink : invitation;
       await guest.goto(target);
       await guest.getByRole('link', {name:'Sign in to accept this invitation'}).click();
       await signIn(guest, smtp, address);

@@ -1,4 +1,6 @@
 //! Server invitations use the existing signupKeys collection so previously issued links work.
+#[cfg(test)]
+mod rpc_tests;
 use super::{error::storage_error, login, presentation::truth, Error, Repository};
 use mongodb::bson::{doc, Document};
 
