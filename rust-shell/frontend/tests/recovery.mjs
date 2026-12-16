@@ -4185,7 +4185,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
 
   const expectedText = 'Hosted Powerbox capability round trip';
   await checkGrant(objectSource, '/accept', expectedText, true);
-  const sourceGrain = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}},{appId:1,userId:1})`);
+  const sourceGrain = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}},{appId:1,userId:1,title:1,identityId:1})`);
   await checkGrant(identitySource, '/accept-identity', 'Powerbox Contact');
   await checkGrant(verifierSource, '/accept-verifier', 'verifier');
   await checkGrant(proofSource, '/accept-email-proof', 'claimed');
@@ -4232,13 +4232,34 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       await expect(chooser).toHaveCount(0);
       return button.evaluate(()=>window.pendingGrant);
     };
-    await mongo(directory,`db.contacts.insertOne({ownerId:${JSON.stringify(sourceGrain.userId)},accountId:"powerbox-contact"})`);
-    await openQuery(['EAZQAQEAABEBF1EEAQH_GN1RqXqYhMAAAAA']);
-    await chooser.getByRole('button',{name:/Powerbox Contact/}).click();
-    await chooser.getByRole('button',{name:'Share with person'}).click();
-    const contactToken=await selectedToken();
-    assert.equal(await identityCall('/accept-identity',contactToken),'Powerbox Contact');
-    assert.equal(await mongoValue(directory,`db.apiTokens.countDocuments({grainId:${JSON.stringify(grainId)},"owner.user.accountId":"powerbox-contact","roleAssignment.allAccess":{$exists:true}})`),1);
+    const recipient = await page.context().browser().newPage({ignoreHTTPSErrors:true});
+    try {
+      await recipient.request.get(origin + '/auth/options');
+      const signedIn = await recipient.request.post(origin + '/auth/native', {
+        headers:{Origin:origin}, data:{operation:'dev',data:{name:'Dave'}},
+      });
+      assert.equal(signedIn.status(), 200);
+      const account = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
+        db.users.findOne({"services.dev.name":"Dave Dev User"})._id})._id`);
+      await mongo(directory, `db.contacts.insertOne({ownerId:${JSON.stringify(sourceGrain.userId)},accountId:${JSON.stringify(account)}})`);
+      await openQuery(['EAZQAQEAABEBF1EEAQH_GN1RqXqYhMAAAAA']);
+      await chooser.getByRole('button', {name:/Dave/}).click();
+      await chooser.getByRole('button', {name:'Share with person'}).click();
+      assert.equal(await identityCall('/accept-identity', await selectedToken()), 'Dave Dev User');
+      assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({grainId:${JSON.stringify(grainId)},
+        "owner.user.accountId":${JSON.stringify(account)},"roleAssignment.allAccess":{$exists:true}})`), 1);
+      const saved = await identityCall('/save-claimed-identity', '');
+      assert.equal(await identityCall('/restore-session-identity', saved), 'Dave Dev User');
+
+      await recipient.goto(origin + '/grains');
+      await recipient.getByRole('checkbox', {name:'Select ' + sourceGrain.title, exact:true}).check();
+      await recipient.getByRole('button', {name:'Move to Trash', exact:true}).click();
+      await expect(recipient.getByText('1 grain moved to Trash.', {exact:true})).toBeVisible();
+      assert.ok((await postIdentity('/restore-session-identity', saved)).status() >= 400);
+      assert.equal(await identityCall('/session-identity-id', ''), sourceGrain.identityId);
+    } finally {
+      await recipient.close();
+    }
 
     await openQuery(['EAZQAQEAABEBF1EEAQH__6kbncr3WNQAAAA']);
     await chooser.getByRole('button',{name:/Verify email addresses email$/}).click();
