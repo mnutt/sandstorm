@@ -160,13 +160,12 @@ export async function verifyGrainCreation(page, origin) {
     await page.getByRole('button',{name:'Scheduled tasks',exact:true}).click();
     const tasks = page.getByRole('dialog',{name:'Scheduled tasks'});
     await expect(tasks.getByText('No scheduled tasks on this page.')).toBeVisible();
-    await tasks.getByRole('button',{name:'Close',exact:true}).click();
+    // Schedule from the app while its owner keeps the task list open.
     const app = page.frameLocator('.frame-stage iframe:visible');
-    await app.locator('#do-schedule-hourly').click();
+    await app.locator('#do-schedule-hourly').evaluate(button => button.click());
     await expect(app.locator('#sched-response')).toContainText('Success: true');
-    await page.getByRole('button',{name:'Scheduled tasks',exact:true}).click();
     const row = tasks.getByRole('row').filter({has:page.getByRole('cell',{name:'hourly',exact:true})});
-    await expect(row.getByRole('cell')).toHaveCount(4);
+    await expect(row.getByRole('cell')).toHaveCount(4, {timeout:10000});
     await expect(row.getByRole('cell').nth(2)).not.toHaveText('Unknown');
     await tasks.getByRole('button',{name:'Close',exact:true}).click();
     await expect(heading).toBeVisible();

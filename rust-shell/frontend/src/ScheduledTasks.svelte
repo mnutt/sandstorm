@@ -14,10 +14,21 @@
     let active = true;
     page = undefined;
     error = '';
-    load(cursor).then(value => { if (active) page = value; }, reason => {
-      if (active) error = reason instanceof Error ? reason.message : 'Could not load scheduled tasks.';
-    });
-    return () => { active = false; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refresh() {
+      try {
+        const value = await load(cursor);
+        if (!active) return;
+        page = value;
+        timer = setTimeout(refresh, 3000);
+      } catch (reason) {
+        if (!active) return;
+        page = undefined;
+        error = reason instanceof Error ? reason.message : 'Could not load scheduled tasks.';
+      }
+    }
+    void refresh();
+    return () => { active = false; clearTimeout(timer); };
   });
   function localDate(value:string) { return value ? new Date(value).toLocaleString() : 'Unknown'; }
 </script>
