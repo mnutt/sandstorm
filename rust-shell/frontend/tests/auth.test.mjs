@@ -852,9 +852,6 @@ async function runWorkflow(name) {
     await page.getByRole('button',{name:'Close',exact:true}).click();
     await serveProbe(page, './result-probe.ts', 'result-probe.js');
     assert.equal(await page.evaluate(async ()=>(await import('/result-probe.js')).checkResults()),true,'catalog, factory validation and query denials are typed');
-    await serveProbe(page, './notification-probe.ts', 'notification-probe.js');
-    assert.deepEqual(await page.evaluate(() => import('/notification-probe.js').then(probe => probe.checkAuthority())),
-      {referrals:true,wrongKind:true,missing:true,otherAccount:true,foreignDismiss:true,foreignRead:true,emptyRead:true,missingDismiss:true});
     await page.getByRole('button',{name:'Referral update',exact:true}).click();
     await page.getByText('Completed person',{exact:true}).waitFor();
     await expect.poll(() => rows.get('referrals').unread).toBe(false);

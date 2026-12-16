@@ -1,12 +1,14 @@
-# Nightwatch coverage in Rust shell Playwright tests
+# Nightwatch coverage in Rust shell tests
 
 Each row describes a legacy case, including conditional demo variants and the disabled upgrade gate.
 Paths in the first column are relative to the repository's tests directory.
-Playwright files are in [frontend/tests](frontend/tests). A different fixture app or accessible label
+Playwright files are in [frontend/tests](frontend/tests). Rust RPC tests are in [server/src/repository](server/src/repository). A different fixture app or accessible label
 is acceptable when the observable behavior is the same. This table assesses behavior, excluding
 pixel comparisons. It records code coverage by inspection, not a successful run of every suite.
 
 * **Rust** exercises the behavior through the Rust UI or its installed gateway.
+* **Rust RPC** exercises public Cap’n Proto methods through an authenticated, in-process
+  shell client. The evidence column lists any complementary Playwright or worker checks.
 * **Bridge** runs the legacy client or server assertion through Playwright on a dual-shell installation.
   It provides no evidence of native Rust implementation.
 * **Partial** identifies related coverage and the remaining assertion or flow.
@@ -17,7 +19,7 @@ Run `node --test tests/nightwatch-coverage.test.mjs` from `rust-shell/frontend` 
 inventory against both values of RUN_XFAIL. The check catches missing and stale rows.
 Reviewers still need to compare the assertions when a case changes.
 
-| Legacy file | Nightwatch export | Coverage | Playwright evidence or remaining work |
+| Legacy file | Nightwatch export | Coverage | Evidence or remaining work |
 | --- | --- | --- | --- |
 | apps/backgrounding.js | Install | Rust | standalone-grain.mjs installs the same local app used in verifyBackgrounding |
 | apps/backgrounding.js | Test Notification | Rust | recovery.mjs verifyBackgrounding checks the badge, user cancellation and supervisor log |
@@ -89,7 +91,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/grain.js | Test role sharing | Rust | recovery.mjs verifyResharing checks the default editor role and effective edit permission for both recipients before revocation |
 | tests/grain.js | Test grain reveal identity interstitial | Rust | recovery.mjs verifyResharing checks anonymous access, automatic redemption on identity reveal, stable identity after login, and direct opening for owners and link creators |
 | tests/i18n.js | Test TAPi18n replacement behavior | Bridge | installed.mjs runs the exact TAPi18n lookup, interpolation, locale fallback and Blaze wrapper checks. The Svelte shell has no equivalent translation helper |
-| tests/notifications.js | Test notification server behavior | Rust | recovery.mjs verifyNotifications checks sender visibility, account-wide read scope, foreign and owned dismissal, and cleanup of both apps in an update notice with Meteor paused |
+| tests/notifications.js | Test notification server behavior | Rust RPC | notifications/rpc_tests.rs notification_account_scope checks ownership, typed failures and account-wide reads. recovery.mjs verifyNotifications checks sender visibility, dismissal and two-app package cleanup with Meteor paused |
 | tests/organization.js | Test organization membership and login validation | Bridge | installed.mjs OrganizationMembershipAndLoginValidation |
 | tests/payments.js | Test payment customer, card, and subscription methods | Bridge | installed.mjs PaymentMethods |
 | tests/payments.js | Test payment webhooks and Mailchimp refresh | Bridge | installed.mjs PaymentWebhooksAndMailchimp |

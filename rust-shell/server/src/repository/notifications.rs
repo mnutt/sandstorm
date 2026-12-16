@@ -1,4 +1,6 @@
 mod lifecycle;
+#[cfg(test)]
+mod rpc_tests;
 pub(crate) mod wake_queue;
 
 use super::error::storage_error;

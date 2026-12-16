@@ -380,7 +380,7 @@ over Cap'n Proto. Ordinary dismissal and mark-read operations use native Mongo
 transactions. Dismissing ongoing activity queues wake lock cancellation.
 Dismissing an app update schedules unused package cleanup for each app in
 the notice. Run `make -C rust-shell test-recovery RUST_RECOVERY_CASE=notifications`
-to verify account scope, sender names and multi-app cleanup with Meteor paused.
+to verify sender visibility, dismissal and multi-app cleanup with Meteor paused.
 Dismiss and mark-as-read use the scoped `NotificationHandle`, returning typed
 `Result(Empty)` failures. The root `Shell.markAllRead` explicitly marks the whole
 account; an empty notice selector cannot select all notices. Foreign/missing
@@ -1619,8 +1619,16 @@ The installed suites bind fixed ports, so run one suite at a time. In the full
 suite, the package tests and each recovery scenario get private copies of an
 unstarted installation, with separate configuration and data directories.
 
-See the [Nightwatch coverage table](nightwatch-coverage.md) for equivalent Playwright
-workflows, dual-shell regressions and outstanding gaps.
+See the [Nightwatch coverage table](nightwatch-coverage.md) for native coverage,
+dual-shell regressions and outstanding gaps. Use repository tests for business
+logic and persistence. For public methods, permissions, subscriptions and typed
+failures, use [test_rpc](server/src/repository/test_rpc.rs). Its `run` helper
+owns a disposable MongoDB replica set and a Tokio local task set. Use `login`
+to obtain a test account ID and a real in-process `shell::Client` for each user.
+These tests run with `make -C rust-shell test-mongo`. For a focused example, run
+`cargo test --manifest-path rust-shell/Cargo.toml notification_account_scope -- --ignored`.
+Use Playwright for rendering, navigation and user actions. Keep installed tests
+for behavior that depends on the transport, gateway or background workers.
 
 Run the installed compatibility tests with `make -C rust-shell test-package`.
 Playwright shares one disposable server across auth, server regressions, Mongo observation, and real

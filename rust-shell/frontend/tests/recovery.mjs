@@ -1625,16 +1625,6 @@ async function verifyNotifications(directory, page, grainId) {
   const update = table.getByRole('row').filter({hasText:'Notice Writer'});
   await expect(update).toContainText('Notice Reader');
 
-  await serveProbe(page, './notification-probe.ts', 'notification-probe.js');
-  assert.deepEqual(await page.evaluate(async () =>
-    (await import('/notification-probe.js')).checkNotificationScope('notice-foreign')),
-    {denied:true, marked:true});
-  await expect(table.getByLabel('Unread', {exact:true})).toHaveCount(0);
-  assert.deepEqual(await mongoValue(directory, `db.notifications.find({_id:/^notice-/}).sort({_id:1})
-    .toArray().map(n => [n._id, n.isUnread])`), [
-    ['notice-activity', false], ['notice-foreign', true], ['notice-normal', false], ['notice-updates', false],
-  ]);
-
   await table.getByRole('button', {name:'Dismiss Referral update'}).click();
   await expect(table.getByRole('button', {name:'Dismiss Referral update'})).toHaveCount(0);
   assert.equal(await mongoValue(directory, "db.notifications.countDocuments({_id:'notice-normal'})"), 0);

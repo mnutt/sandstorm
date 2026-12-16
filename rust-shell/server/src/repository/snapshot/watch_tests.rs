@@ -280,7 +280,7 @@ enum NoticeUpdate {
 }
 
 async fn verify_notification_callbacks(session: crate::session::Session, db: &mongodb::Database) {
-    use crate::shell_capnp::{notification_observer, result, shell, FailureCode};
+    use crate::shell_capnp::{notification_observer, result, FailureCode};
     use std::rc::Rc;
     use tokio::sync::mpsc;
 
@@ -311,14 +311,7 @@ async fn verify_notification_callbacks(session: crate::session::Session, db: &mo
         }
     }
 
-    let shell: shell::Client = capnp_rpc::new_client(
-        crate::service::Shell::new(
-            Rc::new(crate::interop::Link::new(None)),
-            Some(session),
-            None,
-        )
-        .unwrap(),
-    );
+    let shell = crate::repository::test_rpc::client(session);
     let (send, mut updates) = mpsc::unbounded_channel();
     let mut request = shell.watch_notifications_request();
     request

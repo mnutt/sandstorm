@@ -77,6 +77,8 @@ mod installations;
 mod invitations;
 #[cfg(test)]
 mod test_replica;
+#[cfg(test)]
+mod test_rpc;
 mod user_directory;
 pub(crate) use user_directory::DirectoryOptions;
 mod account_purge;
