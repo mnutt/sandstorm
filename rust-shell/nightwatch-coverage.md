@@ -55,7 +55,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/apihost.js | Test renderTemplate with static host info | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
 | tests/appHooks.js | Test saving and restoring capabilities via AppHooks | Rust | recovery.mjs app-hooks schedules a Meteor callback, stops the grain, and verifies restoration and execution of the saved ID in the debug log |
 | tests/appdemo.js | Test appdemo link | Gap | No Rust app demo launcher |
-| tests/autoupdate.js | Test autoupdates | Partial | auth.test.mjs checks update review. Missing the full notification and version transition |
+| tests/autoupdate.js | Test autoupdates | Rust | recovery.mjs verifyAutoupdate refreshes a local app index, opens the update notification, installs the release, and verifies the persisted version and cleared notification |
 | tests/backend-restore.js | Backend restores clean up failures and serialize deletion | Bridge | installed.mjs testBackupRestoreLifecycle |
 | tests/backup-restore.js | Test backup and restore | Rust | recovery.mjs web-publishing checks metadata and changed data in the downloaded ZIP and the independently restored app |
 | tests/basic.js | Test title | Rust | auth.test.mjs signInAccountAndApps |

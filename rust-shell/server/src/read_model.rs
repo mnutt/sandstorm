@@ -8,6 +8,8 @@ pub struct AppAction {
     pub grain_count: u32,
     #[serde(default, rename = "shortDescription")]
     pub short_description: String,
+    #[serde(default)]
+    pub version: String,
     pub key: String,
     pub title: String,
     #[serde(rename = "appTitle")]

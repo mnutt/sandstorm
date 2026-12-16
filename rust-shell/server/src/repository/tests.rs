@@ -5393,7 +5393,25 @@ async fn exercise_confirmation(repo: &Repository) {
         doc! {"_id":"confirmation-foreign","userId":"alice","packageId":&old,"appId":"confirm-test","appVersion":99},
     ]).await.unwrap();
     let mine = doc! {"userId":"confirmation","appId":"confirm-test"};
+    let notices = repo.db.collection::<Document>("notifications");
+    let other = doc! {"other-app":{"packageId":"another-release"}};
+    let mut updates = other.clone();
+    updates.insert("confirm-test", doc! {"packageId":&id});
+    notices
+        .insert_one(doc! {"_id":"combined-update","userId":"confirmation","appUpdates":updates})
+        .await
+        .unwrap();
     repo.confirm_installation(&token, &id).await.unwrap();
+    let notice = notices
+        .find_one(doc! {"_id":"combined-update"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notice.get_document("appUpdates").unwrap(), &other);
+    notices
+        .delete_one(doc! {"_id":"combined-update"})
+        .await
+        .unwrap();
     assert_eq!(actions.count_documents(mine.clone()).await.unwrap(), 1);
     let action = actions.find_one(mine.clone()).await.unwrap().unwrap();
     assert_eq!(action.get_str("packageId").unwrap(), id);

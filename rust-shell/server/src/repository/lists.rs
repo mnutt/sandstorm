@@ -237,7 +237,7 @@ impl Repository {
         let packages = self
             .aggregate(
                 "packages",
-                vec![doc! {"$match":{"_id":{"$in":package_ids}}}, doc!{"$project":{"appId":1,"manifest.metadata.icons.appGrid":1,"manifest.metadata.shortDescription.defaultText":1}}],
+                vec![doc! {"$match":{"_id":{"$in":package_ids}}}, doc!{"$project":{"appId":1,"manifest.metadata.icons.appGrid":1,"manifest.appMarketingVersion.defaultText":1,"manifest.metadata.shortDescription.defaultText":1}}],
             )
             .await?;
         let packages: HashMap<_, _> = packages
@@ -271,6 +271,15 @@ impl Repository {
                     title: clipped(&string(row, "title.defaultText"), 160, "New grain"),
                     app_title: clipped(&string(row, "appTitle.defaultText"), 160, "Installed app"),
                     icon_src: self.package_icon(package, true),
+                    version: package
+                        .map(|p| {
+                            clipped(
+                                &string(p, "manifest.appMarketingVersion.defaultText"),
+                                256,
+                                "",
+                            )
+                        })
+                        .unwrap_or_default(),
                     short_description: package
                         .map(|p| {
                             clipped(
@@ -356,7 +365,7 @@ fn app_actions_pipeline(account: &str, app_ids: Option<&[&str]>) -> Vec<Document
         doc! {"$match":mount_query},
         doc! {"$project":{"appId":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
         "manifest.actions.input.none":1,"manifest.actions.title":1,"manifest.appTitle":1,
-        "manifest.metadata.shortDescription.defaultText":1,"manifest.metadata.icons.appGrid":1}},
+        "manifest.appMarketingVersion.defaultText":1,"manifest.metadata.shortDescription.defaultText":1,"manifest.metadata.icons.appGrid":1}},
         doc! {"$sort":{"appId":1,"_id":1}},
         doc! {"$group":{"_id":"$appId","mount":{"$first":"$$ROOT"}}},
         doc! {"$replaceWith":"$mount"},
@@ -370,7 +379,7 @@ fn app_actions_pipeline(account: &str, app_ids: Option<&[&str]>) -> Vec<Document
         doc! {"$match":{"$or":[{"actionIndex":null},{"manifest.actions.input.none":{"$exists":true}}]}},
         doc! {"$project":{"appId":1,"actionIndex":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
         "development":{"$literal":true},"title":"$manifest.actions.title","appTitle":"$manifest.appTitle",
-        "manifest.metadata":1}},
+        "manifest.metadata":1,"manifest.appMarketingVersion":1}},
     ];
     vec![
         doc! {"$match":query},

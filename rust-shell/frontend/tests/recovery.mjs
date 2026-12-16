@@ -312,6 +312,69 @@ export async function mongoValue(directory,expression) {
   assert.ok(marker>=0,'Isolated Mongo returned a result');
   return JSON.parse(output.slice(marker+'__NATIVE_RESULT__'.length).split('\n')[0].trim());
 }
+async function verifyAutoupdate(directory, page) {
+  const oldId = '8'.repeat(32);
+  const release = {appId:'jekyll', name:'Jekyll', packageId:'9'.repeat(32),
+    versionNumber:9, version:'2015-06-29'};
+  // Cache both releases. The separate nativeMaintenance case covers SPK download.
+  const manifest = {appTitle:{defaultText:release.name}, actions:[
+    {input:{none:null}, title:{defaultText:'New site'}, command:{argv:['/site']}},
+  ]};
+  await mongo(directory, `db.packages.insertMany(${JSON.stringify([
+    {_id:oldId, appId:release.appId, status:'ready', manifest:{...manifest, appVersion:8}},
+    {_id:release.packageId, appId:release.appId, status:'ready', manifest:{...manifest,
+      appVersion:release.versionNumber, appMarketingVersion:{defaultText:release.version}}},
+  ])})`);
+  await page.goto(mainOrigin + '/login');
+  await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+  await expect(page.locator('.account-name')).toHaveText(/Alice/);
+  const install = page.getByRole('button', {name:'Install app', exact:true});
+  const open = page.getByRole('button', {name:'Open app', exact:true});
+  await page.goto(mainOrigin + '/install/' + oldId);
+  await install.click();
+  await open.click();
+  const appUrl = mainOrigin + '/apps/' + release.appId;
+  await expect(page).toHaveURL(appUrl);
+  const unknown = page.getByText('Version unknown', {exact:true});
+  await expect(unknown).toBeVisible();
+  const bell = page.getByRole('button', {name:'Notifications', exact:true});
+  const unread = bell.getByLabel('Unread notifications');
+  await expect(unread).toHaveCount(0);
+
+  const index = createServer((req, res) => {
+    if (req.url !== '/apps/index.json') return res.writeHead(404).end();
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({apps:[release]}));
+  });
+  await new Promise(resolve => index.listen(0, '127.0.0.1', resolve));
+  try {
+    await mongo(directory, `
+      db.settings.updateOne({_id:'appIndexUrl'},{$set:{value:'http://127.0.0.1:${index.address().port}'}},{upsert:true});
+      db.settings.updateOne({_id:'ipBlacklist'},{$set:{value:''}},{upsert:true});
+      db.rustShellMaintenance.updateOne({_id:'appIndex'},{$inc:{revision:1},$set:{nextRun:new Date(0)}},{upsert:true});
+      db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:true}},{upsert:true});`);
+    await expect(unread).toBeVisible({timeout:30000});
+    await expect(unknown).toBeVisible();
+    await bell.click();
+    const preview = page.getByRole('dialog', {name:'Notifications'});
+    await expect(preview.getByRole('heading', {name:'Review updates'})).toHaveCount(1);
+    await expect(preview).toContainText(release.name);
+    await preview.getByRole('link', {name:'Review updates'}).click();
+    await page.getByRole('listitem').filter({hasText:release.name})
+      .getByRole('button', {name:'Review update'}).click();
+    await expect(page.getByText('Version ' + release.version, {exact:true})).toBeVisible();
+    await install.click();
+    await open.click();
+    await expect(page).toHaveURL(appUrl);
+    await page.reload();
+    await expect(page.getByText('Version ' + release.version, {exact:true})).toBeVisible();
+    await viewAllNotifications(page);
+    await expect(page.getByText('You have no notifications.')).toBeVisible();
+  } finally {
+    await new Promise(resolve => index.close(resolve));
+  }
+}
+
 async function nativeMaintenance(directory,page,context,grainId) {
   const bytes=await readFile(fileURLToPath(new URL('../../../build/dev/packages/test-app.spk',import.meta.url)));
   const id=createHash('sha256').update(bytes).digest('hex').slice(0,32);
@@ -4561,7 +4624,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
-    if (['rust-only','managed-dns','dev-mounts','roundcube','app-hooks','account-suspension'].includes(process.env.RUST_RECOVERY_CASE)) {
+    if (['rust-only','managed-dns','dev-mounts','roundcube','autoupdate','app-hooks','account-suspension'].includes(process.env.RUST_RECOVERY_CASE)) {
       const bundleRoot = await realpath(join(directory,'latest'));
       assert.ok(bundleRoot.startsWith(directory+'/'));
       if(process.env.RUST_RECOVERY_CASE==='managed-dns') managedDns=await managedDnsFixture(directory,bundleRoot,keys);
@@ -4574,6 +4637,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
       },{timeout:90000}).toBe(200);
       await isolatedProcess(directory,'meteor',undefined,0);
+      if (process.env.RUST_RECOVERY_CASE === 'autoupdate') {
+        page = await context.newPage();
+        await verifyAutoupdate(directory, page);
+        return;
+      }
       if (process.env.RUST_RECOVERY_CASE === 'app-hooks') {
         page = await context.newPage();
         await verifyAppHooks(directory, page);

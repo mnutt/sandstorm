@@ -32,6 +32,7 @@ export interface AppAction {
   development: boolean;
   grainCount: number;
   shortDescription: string;
+  version: string;
   appId: string;
   iconSrc: string;
   lastUsed: string;

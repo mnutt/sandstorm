@@ -63,6 +63,27 @@ impl Repository {
                     .await
                     .map_err(storage_error("installation.insert_actions"))?;
             }
+            // One notification can contain updates for several apps. Only
+            // consume the release this account actually installed.
+            if removed.deleted_count > 0 && !app_id.contains('.') && !app_id.starts_with('$') {
+                let notices = self.db.collection::<Document>("notifications");
+                let path = format!("appUpdates.{app_id}");
+                let updated = notices
+                    .update_one(
+                        doc! {"userId":&account.account_id,format!("{path}.packageId"):id},
+                        doc! {"$unset":{path:""}},
+                    )
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("installation.consume_update"))?;
+                if updated.modified_count > 0 {
+                    notices
+                        .delete_one(doc! {"userId":&account.account_id,"appUpdates":{}})
+                        .session(&mut *tx)
+                        .await
+                        .map_err(storage_error("installation.clear_updates"))?;
+                }
+            }
             if removed.deleted_count > 0 {
                 // The newly referenced package was protected above; only obsolete
                 // versions need the existing installer's durable cleanup queue.

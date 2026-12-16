@@ -717,6 +717,7 @@ fn write_apps(
         out.set_title(&action.title);
         out.set_app_title(&action.app_title);
         out.set_short_description(&action.short_description);
+        out.set_version(&action.version);
         out.set_app_id(&action.app_id);
         out.set_icon_src(&action.icon_src);
         out.set_last_used(&action.last_used);

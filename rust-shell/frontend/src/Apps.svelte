@@ -188,7 +188,8 @@
       </section>
       {:else if selectedApp}
         <div class="app-detail-heading" class:dev-background={selectedApp.development}>
-          <div class="app-summary"><AppIcon src={selectedApp.iconSrc} /><div><h2>{selectedApp.appTitle}</h2><p>{selectedApp.shortDescription}</p></div></div>
+          <div class="app-summary"><AppIcon src={selectedApp.iconSrc} /><div><h2>{selectedApp.appTitle}</h2><p>{selectedApp.shortDescription}</p>
+            <small>Version {selectedApp.version || 'unknown'}</small></div></div>
           {#if selectedApp.key}<Button disabled={loading || creation.status !== 'idle'} onclick={() => choose(selectedApp)}>New grain</Button>{/if}
         </div>
       {:else}<p>This app is not in the loaded installed-app list.</p><Button variant="secondary" onclick={() => navigate('/apps')}>Back to apps</Button>{/if}
