@@ -1772,7 +1772,7 @@ subscriptions, and popup blocking in addition to the browser integration suite.
 | Fixture notifications | Connection-local memory; no account authority | Rust fixture service | Browser/Rust tests; stop Rust |
 | C++ fixture capabilities | In-memory counters/streams; optional local socket | Separate C++ fixture; Rust owns connections | Three-language integration tests; unset fixture socket |
 | Real notifications | Account-scoped Mongo records | Rust reads, details, read markers and ordinary/update dismissal; ongoing capabilities retain their existing owner | Mongo and installed recovery with Meteor stopped |
-| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions and native SAML assertion verification | Provider verification unit tests, Mongo authorization tests, installed account RPC with Meteor stopped |
+| Account settings | Account and linked credentials in Mongo | Rust account reads, primary email and credential linking/permissions and native SAML assertion verification | Provider verification unit tests, Mongo authorization tests, in-process account RPC and installed email delivery |
 | Packages | Verified C++ packages and Mongo metadata | Rust installer, maintenance and collector; C++ verification/unpacking | Native install, maintenance and restart recovery tests |
 | Sharing and Powerbox | Existing permission and capability authority | Existing shell/backend | Dedicated bridge/browser tests; full legacy baseline remains separate |
 | HTTPS and certificate renewal | Native private TLS key source; existing issuance/renewal | Shared gateway TLS context; Mongo change stream | Installed gateway restart, rotation, removal/restoration with Meteor suspended |
@@ -2028,9 +2028,10 @@ ownership, retain at least one login method, and reject login through credential
 shared with another account. Concurrent native edits serialize through the account
 and credential records; existing nontransactional Meteor credential linking remains
 a separate migration task. Removing a link preserves the credential document and
-existing account sessions, matching the previous Rust-shell behavior. The installed
-recovery gate exercises reads, primary selection, credential promotion/demotion and
-unlinking through browser RPC, including last-login and foreign-credential rejection.
+existing account sessions, matching the previous Rust-shell behavior. The
+in-process account RPC test covers reads, primary email selection, credential
+promotion, demotion and unlinking. It checks distinct failures for removing the
+last login and attempting to unlink a credential belonging to another account.
 
 ### Native credential linking
 
@@ -2049,8 +2050,9 @@ credential non-login and durable in the same transaction. Native credential writ
 share a credential lock; legacy main-shell linking and Powerbox still use their
 existing implementation and are separate migration work.
 
-The installed recovery test verifies a real email code through browser RPC with
-Meteor stopped, rejects invalid/replayed codes, then unlinks natively. Provider tests separately verify the
+The account RPC test verifies a scoped email code, rejects invalid and replayed
+codes, and checks the saved link changes. The installed recovery test checks
+SMTP delivery and the verification link with Meteor stopped. Provider tests verify the
 OAuth/SAML private handoff and confirm it does not publish an account link. Mongo
 tests cover account binding, duplicates, shared credentials, unused-account
 retirement, and demo policy/conversion.

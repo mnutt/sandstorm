@@ -530,26 +530,6 @@ async function nativeInstaller(directory,page,context) {
   }
 }
 
-async function nativeCredentialLink(directory,page,grainId) {
-  const saved=await mongoValue(directory,'db.settings.findOne({_id:"emailToken"})');
-  const email='native-link@example.test',code='native-credential-link-test';
-  const digest=createHash('sha256').update(code).digest('hex');
-  await mongo(directory,`db.settings.updateOne({_id:'emailToken'},{$set:{value:true}},{upsert:true});
-    db.users.insertOne({_id:'native-link-email',type:'credential',profile:{name:'Native link'},services:{email:{email:${JSON.stringify(email)},tokens:[{algorithm:'sha-256-scoped-v1',purpose:{kind:'link',account:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId,allowLogin:true},digest:${JSON.stringify(digest)},createdAt:new Date()}]}}});`);
-  try {
-    await serveProbe(page,'./account-probe.ts','account-probe.js');
-    assert.deepEqual(await page.evaluate(async ({email,code})=>(await import('/account-probe.js')).linkEmail(email,code),{email,code}),
-      {invalid:true,linked:true,replay:true,unlinked:true});
-    await mongo(directory,`const account=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
-      if(account.loginCredentials.some(c=>c.id==='native-link-email')) throw new Error('Unlink was not persisted');
-      if(db.users.findOne({_id:'native-link-email'}).services.email.tokens.length) throw new Error('Email code was not consumed');`);
-    console.log('Verified Meteor stopped: native one-use email code verification, transactional link, replay rejection and unlink through browser RPC');
-  } finally {
-    await mongo(directory,`db.users.deleteOne({_id:'native-link-email'});db.settings.deleteOne({_id:'emailToken'});`);
-    if(saved) await mongo(directory,`db.settings.insertOne(${JSON.stringify(saved)});`);
-  }
-}
-
 async function nativeEmailDelivery(directory,page,context,ownerId) {
   const ids=['smtpConfig','serverTitle','emailToken'];
   const saved=await mongoValue(directory,`db.settings.find({_id:{$in:${JSON.stringify(ids)}}}).toArray()`);
@@ -1907,7 +1887,6 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await nativeLoginOptions(directory,context);
     await nativeDevLogin(directory,context,grainId);
     await nativeProviderLogins(directory, context, page);
-    await nativeCredentialLink(directory,page,grainId);
     await nativeEmailDelivery(directory,page,context,await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`));
     await serveProbe(page,'./installation-probe.ts','installation-probe.js');
     const packageProbeId = 'e'.repeat(32);
@@ -2084,28 +2063,6 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     assert.deepEqual(await states(),{'native-restore-owned':'unavailable','native-restore-shared':'unavailable','missing-grain':'unavailable'});
     await mongo(directory, "if(db.grains.findOne({_id:'native-restore-owned'}) || !db.grains.findOne({_id:'native-restore-shared'}) || db.apiTokens.findOne({_id:'native-restore-mine'}) || !db.apiTokens.findOne({_id:'native-restore-other'})) throw new Error('Permanent removal crossed account scope')");
     console.log('Verified Meteor stopped: native permanent deletion and recipient-only forgetting');
-
-
-
-
-    // Account display and verified primary-email selection also run without Meteor.
-    await mongo(directory, `const user=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
-      db.users.insertOne({_id:'native-account-email',services:{email:{email:'native@example.test'}}});
-      db.users.updateOne({_id:user},{$push:{nonloginCredentials:{id:'native-account-email'}}});`);
-    try {
-      await serveProbe(page, './account-probe.ts', 'account-probe.js');
-      assert.deepEqual(await page.evaluate(async () => {
-        const probe = await import('/account-probe.js');
-        return probe.checkSettings('native@example.test');
-      }), {read:true,rejected:true,updated:true,promoted:true,demoted:true,lastLogin:true,foreign:true,unlinked:true});
-      await mongo(directory, `const user=db.users.findOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId});
-        if(user.primaryEmail!=='native@example.test') throw new Error('Native primary email not persisted');`);
-      console.log('Verified Meteor stopped: native account settings, primary email, credential promotion/demotion/unlink, last-login and foreign-credential rejection');
-    } finally {
-      await mongo(directory, `const user=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
-        db.users.updateOne({_id:user},{$pull:{nonloginCredentials:{id:'native-account-email'}},$unset:{primaryEmail:1}});
-        db.users.deleteOne({_id:'native-account-email'});`);
-    }
 
     // Native profile reads and writes must remain usable with Meteor stopped.
     await saveTestProfile(page);
