@@ -83,3 +83,8 @@ test-mongo:
 test-standalone-bootstrap:
 	$(MAKE) -C .. test-app.spk CMAKE_PRESET=dev BUILD=0
 	bash server/tests/standalone-bootstrap.sh
+
+# Opt-in historical upgrade. Uses the same prebuilt packages as test-recovery.
+.PHONY: test-upgrade-308
+test-upgrade-308: frontend/node_modules/.sandstorm-dependencies.stamp
+	cd .. && SANDSTORM_UPGRADE_GATE_BUNDLE="$(abspath ../build/dev/packages/sandstorm-0-fast.tar.xz)" tests/release-gates/upgrade-from-308.sh --rust-ui

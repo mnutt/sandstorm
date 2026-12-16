@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Exercises a real build-308 installation through the MongoDB 2.6 -> 7.0 and
-# Meteor 2.16 -> current shell upgrade, including a deterministic migration
-# failure and restart recovery.
+# shell upgrade. By default, test Meteor migration failure and restart recovery.
+# With --rust-ui, reopen the upgraded grain in standalone Rust instead.
 
 set -euo pipefail
 
@@ -16,8 +16,18 @@ CACHE_DIR="$REPO_ROOT/tmp/release-gates"
 OLD_BUNDLE="$CACHE_DIR/sandstorm-308.tar.xz"
 CURRENT_BUNDLE=${SANDSTORM_UPGRADE_GATE_BUNDLE:-"$REPO_ROOT/sandstorm-0-fast.tar.xz"}
 mkdir -p "$CACHE_DIR"
-WORK_DIR=$(mktemp -d "$CACHE_DIR/upgrade-308.XXXXXXXX")
-INSTALL_DIR="$WORK_DIR/sandstorm"
+case ${1:-} in
+  --rust-ui)
+    GATE_HTTPS_PORT=$((GATE_PORT + 3))
+    WORK_DIR=$(mktemp -d "$REPO_ROOT/tests/tmp-sandstorm.XXXXXXXX")
+    INSTALL_DIR="$WORK_DIR"
+    ;;
+  "")
+    WORK_DIR=$(mktemp -d "$CACHE_DIR/upgrade-308.XXXXXXXX")
+    INSTALL_DIR="$WORK_DIR/sandstorm"
+    ;;
+  *) echo "Usage: $0 [--rust-ui]" >&2; exit 1 ;;
+esac
 STATE_FILE="$WORK_DIR/build-308-state.json"
 LOG_FILE="$INSTALL_DIR/var/log/sandstorm.log"
 TARGET_METEOR_RELEASE=$(<"$REPO_ROOT/shell/.meteor/release")
@@ -85,6 +95,10 @@ json_field() {
     "$STATE_FILE" "$1"
 }
 
+rust_test() {
+  node "$REPO_ROOT/rust-shell/frontend/tests/upgrade-from-308.mjs" "$1" "$INSTALL_DIR" "$2"
+}
+
 run_old_profile_test() {
   (
     cd "$REPO_ROOT/tests"
@@ -113,6 +127,7 @@ run_upgraded_grain_test() {
 assert_port_free "$GATE_PORT"
 assert_port_free "$GATE_MONGO_PORT"
 assert_port_free "$GATE_SMTP_PORT"
+if [[ ${1:-} == --rust-ui ]]; then assert_port_free "$GATE_HTTPS_PORT"; fi
 test -f "$CURRENT_BUNDLE" || fail "current bundle not found: $CURRENT_BUNDLE"
 
 if [ ! -f "$OLD_BUNDLE" ]; then
@@ -143,7 +158,13 @@ test ! -e "$INSTALL_DIR/var/mongo/version" ||
 
 "$INSTALL_DIR/sandstorm" start
 wait_for_shell
-run_old_profile_test
+if [[ ${1:-} == --rust-ui ]]; then
+  rust_test prepare "$GATE_PORT"
+  (cd "$WORK_DIR" && old_mongo_eval 'db.getSiblingDB("meteor").packages.insert(JSON.parse(cat("fixture.json")))')
+  rust_test create "$GATE_PORT"
+else
+  run_old_profile_test
+fi
 
 old_mongo_eval '
   var d = db.getSiblingDB("meteor");
@@ -209,6 +230,28 @@ current_mongo_eval '
     throw new Error(`post-upgrade database validation failed: ${JSON.stringify(state)}`);
   }
 '
+if [[ ${1:-} == --rust-ui ]]; then
+  # Build 308 is at revision 41. Standalone Rust needs Meteor to run migration 42 first.
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=local.sandstorm.io \
+    -addext 'subjectAltName=DNS:local.sandstorm.io,DNS:*.local.sandstorm.io' \
+    -keyout "$WORK_DIR/key.pem" -out "$WORK_DIR/cert.pem" 2>/dev/null
+  (cd "$WORK_DIR" && current_mongo_eval '
+    const read = file => require("fs").readFileSync(file, "utf8");
+    db.getSiblingDB("meteor").settings.updateOne({_id:"tlsKeys"},
+      {$set:{value:{key:read("key.pem"),certChain:read("cert.pem")}}}, {upsert:true})')
+  "$INSTALL_DIR/sandstorm" stop
+  cat >> "$INSTALL_DIR/sandstorm.conf" <<EOF
+RUST_SHELL_ONLY=yes
+BIND_IP=127.0.0.1
+HTTPS_PORT=$GATE_HTTPS_PORT
+BASE_URL=https://local.sandstorm.io:$GATE_HTTPS_PORT
+WILDCARD_HOST=*.local.sandstorm.io:$GATE_HTTPS_PORT
+EOF
+  "$INSTALL_DIR/sandstorm" start
+  rust_test verify "$GATE_HTTPS_PORT"
+  echo "Rust upgrade gate passed in ${SECONDS}s."
+  exit 0
+fi
 run_upgraded_grain_test
 
 echo "Forcing migration 42 to fail before it mutates the database"

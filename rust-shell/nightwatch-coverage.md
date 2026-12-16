@@ -104,7 +104,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/postmessage-api.js | Test showConnectionGraph | Rust | auth.test.mjs Workspace and Powerbox exercises frame messages and native sharing |
 | tests/postmessage-api.js | Test renderTemplate | Rust | auth.test.mjs template rendering and standalone-grain.mjs verifyClientOffer exercise issued API credentials |
 | tests/powerbox-contacts.js | Test powerbox request contact | Rust | recovery.mjs hostedPowerbox shares with a contact through the picker and checks that the app can restore the saved identity until the recipient trashes the grain |
-| tests/release-gate-upgrade.js | Existing build-308 grain survives the platform upgrade | Gap | Requires the build-308 upgrade fixture and a prior installation |
+| tests/release-gate-upgrade.js | Existing build-308 grain survives the platform upgrade | Rust | Opt-in test-upgrade-308 runs upgrade-from-308.mjs to reopen the original grain in standalone Rust and check its URL, profile and classic runtime after migration |
 | tests/restore-open-grains.js | Test restore open grains | Rust | auth.test.mjs workspace restoration and shared-workspace.test.mjs saved tabs |
 | tests/scheduled-jobs.js | Test scheduled jobs publication authorization | Bridge | installed.mjs ScheduledJobsPublication |
 | tests/sharing.js | Test open direct share link | Partial | recovery.mjs recipientListOpen covers recipient navigation. Check personal title on repeat sign-in |

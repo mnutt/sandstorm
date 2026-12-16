@@ -80,6 +80,12 @@ only the isolated installation’s Meteor process and verifies authenticated rel
 live grain/app writes, native profile edits and avatars, live suspension, and
 durable native logout.
 
+For the optional build-308 upgrade gate, run `make fast meteor-testapp-spk` and
+then `make -C rust-shell test-upgrade-308`. The first run caches a checksum-verified
+build-308 bundle. The gate creates a grain in a disposable 308 installation,
+migrates MongoDB and runs the current Meteor migrations, then reopens the grain
+in standalone Rust. This gate runs separately from `test-all`.
+
 
 ## Run alongside Sandstorm
 

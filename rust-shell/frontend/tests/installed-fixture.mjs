@@ -13,6 +13,15 @@ export async function assertTestInstallation(directory) {
 }
 
 export async function seedTestPackage(directory, mongoValue, fixturePath) {
+  const fixture = await unpackTestPackage(directory, fixturePath);
+  const {packageId, appId, manifest} = fixture;
+  await mongoValue(directory, `db.packages.updateOne({_id:${JSON.stringify(packageId)}},
+    {$setOnInsert:${JSON.stringify({appId,manifest,status:'ready'})}}, {upsert:true}).acknowledged`);
+  return fixture;
+}
+
+// Build 308 uses MongoDB 2.6, which predates updateOne.
+export async function unpackTestPackage(directory, fixturePath) {
   await assertTestInstallation(directory);
   const apps = join(directory, 'var/sandstorm/apps');
   const bundleBin = join(directory, 'latest/bin');
@@ -31,8 +40,6 @@ export async function seedTestPackage(directory, mongoValue, fixturePath) {
   const manifest = JSON.parse(execFileSync('capnp', ['convert', 'binary:json', '-I'+join(source,'src'),
     '-I'+join(source,'deps/capnproto/c++/src'), join(source,'src/sandstorm/package.capnp'), 'Manifest'],
     {input:manifestBytes}));
-  await mongoValue(directory, `db.packages.updateOne({_id:${JSON.stringify(packageId)}},
-    {$setOnInsert:${JSON.stringify({appId,manifest,status:'ready'})}}, {upsert:true}).acknowledged`);
   return {installed, packageId, appId, manifestBytes, manifest};
 }
 
