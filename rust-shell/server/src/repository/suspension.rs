@@ -16,24 +16,92 @@ impl Repository {
     ) -> Result<(ManagedUser, String), Error> {
         let mut write = self.begin_admin_write(token).await?;
         let (tx, admin) = write.parts();
-        let outcome = self.apply_user_state(tx, admin, id, expected, change).await;
+        let outcome = async {
+            if id == admin.account_id {
+                return Err(Error::Invalid(
+                    "You cannot suspend or delete your own account here.",
+                ));
+            }
+            self.apply_user_state(tx, Some(&admin.account_id), id, expected, change)
+                .await?;
+            let row = self.directory_detail(id, &admin.account_id, tx).await?;
+            Ok((row, admin.account_id.clone()))
+        }
+        .await;
         write.finish(outcome).await
+    }
+
+    pub(crate) async fn delete_own_account(&self, token: &str) -> Result<String, Error> {
+        use AccountStateChange::*;
+        let mut write = self.begin_write(token).await?;
+        let (tx, account) = write.parts();
+        let outcome = async {
+            // Serialize the policy check with membership changes, as for sign-in.
+            let membership = self
+                .db
+                .collection::<Document>("settings")
+                .find_one_and_update(
+                    doc! {"_id":"organizationMembership"},
+                    doc! {"$inc":{"rustShellRevision":1}},
+                )
+                .session(&mut *tx)
+                .await
+                .map_err(storage_error("suspend.membership"))?;
+            let credentials = self.ordered_credentials(&account.user, tx).await?;
+            if super::account_settings::organization_member(
+                membership.as_ref().and_then(|m| m.get("value")),
+                &credential_ids(&account.user, "loginCredentials"),
+                &credentials,
+            ) {
+                return Err(Error::OrganizationDeletionDenied);
+            }
+            self.apply_user_state(tx, None, &account.account_id, Activate, ScheduleDeletion)
+                .await?;
+            Ok(account.account_id.clone())
+        }
+        .await;
+        write.finish(outcome).await
+    }
+
+    pub(super) async fn cancel_voluntary_deletion(
+        &self,
+        tx: &mut mongodb::ClientSession,
+        account: &Document,
+        now: DateTime,
+    ) -> Result<(), Error> {
+        use AccountStateChange::*;
+        let eligible = account.get_document("suspended").is_ok_and(|s| {
+            s.get_bool("voluntary").unwrap_or(false)
+                && !s.contains_key("admin")
+                && s.get_bool("willDelete").unwrap_or(false)
+                && s.get_datetime("timestamp").is_ok_and(|date| {
+                    date.timestamp_millis() > now.timestamp_millis() - super::account_purge::WEEK_MS
+                })
+        });
+        if !eligible {
+            return Err(Error::Invalid(
+                "This account has been suspended. Contact the server administrator.",
+            ));
+        }
+        self.apply_user_state(
+            tx,
+            None,
+            &super::presentation::string(account, "_id"),
+            ScheduleDeletion,
+            Activate,
+        )
+        .await
     }
 
     async fn apply_user_state(
         &self,
         tx: &mut mongodb::ClientSession,
-        admin: &super::sessions::Account,
+        admin: Option<&str>,
         id: &str,
         expected: AccountStateChange,
         change: AccountStateChange,
-    ) -> Result<(ManagedUser, String), Error> {
+    ) -> Result<(), Error> {
         use AccountStateChange::*;
-        if id == admin.account_id {
-            return Err(Error::Invalid(
-                "You cannot suspend or delete your own account here.",
-            ));
-        }
         let users = self.db.collection::<Document>("users");
         let target = users
             .find_one(doc! {"_id":id,"type":"account"})
@@ -66,7 +134,12 @@ impl Repository {
                 "Retire this account's billing relationship before suspending it.",
             ));
         }
-        let stamp = doc! {"timestamp":DateTime::now(),"admin":&admin.account_id,"accountId":id};
+        let mut stamp = doc! {"timestamp":DateTime::now(),"accountId":id};
+        if let Some(admin) = admin {
+            stamp.insert("admin", admin);
+        } else {
+            stamp.insert("voluntary", true);
+        }
         let mut suspension = stamp.clone();
         suspension.insert("willDelete", change == ScheduleDeletion);
         let account_change = if activate {
@@ -166,7 +239,6 @@ impl Repository {
                 .await
                 .map_err(storage_error("suspend.credential_sessions"))?;
         }
-        let result = self.directory_detail(id, &admin.account_id, tx).await?;
-        Ok((result, admin.account_id.clone()))
+        Ok(())
     }
 }

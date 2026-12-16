@@ -295,9 +295,8 @@ impl Repository {
             }
         };
         if account.contains_key("suspended") {
-            return Err(Error::Invalid(
-                "This account has been suspended. Contact the server administrator.",
-            ));
+            // Only a fresh credential proof can cancel a voluntary deletion.
+            self.cancel_voluntary_deletion(tx, &account, now).await?;
         }
         let expires = (now.timestamp_millis() + super::sessions::RESUME_LIFETIME_MS)
             .min(provider_deadline)

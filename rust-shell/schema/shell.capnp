@@ -287,6 +287,7 @@ struct AccountState {
   oidcEnabled @6 :Bool;
   samlEnabled @7 :Bool;
   canInvite @8 :Bool;
+  canDeleteOwnAccount @10 :Bool;
   ldapEnabled @9 :Bool;
 }
 enum DirectAccess { none @0; member @1; administrator @2; }
@@ -549,6 +550,7 @@ struct LinkProgress {
 }
 
 interface Account {
+  deleteOwnAccount @31 (feedback :Text) -> (result :Result(Empty));
   linkLdap @28 (username :Text, password :Text) -> (result :Result(AccountState));
   pollOAuth @29 (provider :OAuthProvider, request :Text) -> (result :Result(LinkProgress));
   pollSaml @30 (request :Text) -> (result :Result(LinkProgress));

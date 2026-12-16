@@ -41,7 +41,7 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/web-publishing.js | Basic web publishing | Rust | recovery.mjs web-publishing opens the public page in new browser contexts |
 | apps/web-publishing.js | Web publishing with grain shutdown | Rust | recovery.mjs web-publishing opens the public page in new browser contexts |
 | tests/account-settings.js | Test profile changes passing to testapp | Rust | recovery.mjs verifyProfileInApp checks name, picture, handle, pronouns and runtime in the Meteor app |
-| tests/account-suspension.js | Test account suspension and deletion | Partial | account-suspension.mjs checks non-admin denial, billing refusal, admin deletion notice, suspension and reactivation of linked resources, and overdue cleanup. installed.mjs retains the legacy bridge for self-deletion, organization restrictions and payment callbacks. |
+| tests/account-suspension.js | Test account suspension and deletion | Partial | account-suspension.mjs checks non-admin denial, billing refusal, admin and voluntary deletion notices, feedback, organization restrictions, suspension and reactivation of linked resources, cancellation by signing in, and overdue cleanup. installed.mjs retains the legacy bridge for payment callbacks. |
 | tests/account.js | Test link credentials | Partial | recovery.mjs nativeCredentialLink lacks the demo upgrade |
 | tests/account.js | Test try login with non-login credential | Rust | standalone-setup.mjs verifyCredentialLink checks the refusal message and signed-out session |
 | tests/account.js | Test link credential from unused account | Rust | standalone-setup.mjs verifyCredentialLink checks reassignment, old session closure and login into the destination account |

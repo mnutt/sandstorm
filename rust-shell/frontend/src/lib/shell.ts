@@ -52,7 +52,10 @@ export class ShellService {
       session: session => {
         const key = session.account?.key ?? null;
         if (key !== this.accountKey) {
-          if (key) setPresentation(null);
+          if (key) {
+            setPresentation(null);
+            this.update({ deletionScheduled: false });
+          }
           this.accountKey = key;
           this.profile.reset(true);
           this.accountSettings.reset();
@@ -130,6 +133,14 @@ export class ShellService {
   createGrain(action: string, title: string) { return this.apps.create(action, title); }
   acknowledgeCreation() { this.apps.acknowledge(); }
   clearErrors() { this.update({ notificationError: '', grainError: '' }); }
+  async deleteOwnAccount(feedback: string) {
+    const key = this.accountKey;
+    await this.accountSettings.deleteOwnAccount(feedback);
+    if (this.accountKey && this.accountKey !== key) return;
+    // Logout recreates the account page, so keep the confirmation in shell state.
+    this.update({ deletionScheduled: true });
+    await this.logout();
+  }
   async logout() {
     try { return await this.connection.logout(); }
     catch (error) { this.update({ connectionError: errorMessage(error) }); }

@@ -126,6 +126,7 @@ fn write_account(
     mut out: api::account_state::Builder<'_>,
 ) -> capnp::Result<()> {
     out.set_can_invite(value.can_invite);
+    out.set_can_delete_own_account(value.can_delete_own_account);
     out.set_email_enabled(value.email_enabled);
     out.set_ldap_enabled(value.ldap_enabled);
     out.set_github_enabled(value.github_enabled);
@@ -417,6 +418,38 @@ impl api::account::Server for Account {
             Err(e) => failure(e.into(), results.get().init_result().init_failure()),
         }
     }
+    async fn delete_own_account(
+        self: Rc<Self>,
+        params: api::account::DeleteOwnAccountParams,
+        mut results: api::account::DeleteOwnAccountResults,
+    ) -> capnp::Result<()> {
+        let feedback = params.get()?.get_feedback()?.to_str()?.trim();
+        if feedback.chars().count() > 2000 {
+            return failure(
+                crate::repository::Error::Invalid("Please limit feedback to 2000 characters.")
+                    .into(),
+                results.get().init_result().init_failure(),
+            );
+        }
+        let repo = self
+            .0
+            .repository
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("Account unavailable.".into()))?;
+        match repo.delete_own_account(&self.0.token).await {
+            Ok(id) => {
+                let (repo, origin, feedback) =
+                    (repo.clone(), self.0.origin.clone(), feedback.to_owned());
+                tokio::task::spawn_local(async move {
+                    crate::account_purge::notify_deletion(&repo, &id, None, &feedback, &origin)
+                        .await;
+                });
+                results.get().init_result().init_value();
+                Ok(())
+            }
+            Err(e) => failure(e.into(), results.get().init_result().init_failure()),
+        }
+    }
     async fn change_user_state(
         self: Rc<Self>,
         params: api::account::ChangeUserStateParams,
@@ -441,7 +474,14 @@ impl api::account::Server for Account {
                 if row.deletion_pending {
                     let (repo, origin, id) = (repo.clone(), self.0.origin.clone(), row.id.clone());
                     tokio::task::spawn_local(async move {
-                        crate::account_purge::notify_admins(&repo, &id, &admin, &origin).await;
+                        crate::account_purge::notify_deletion(
+                            &repo,
+                            &id,
+                            Some(&admin),
+                            "",
+                            &origin,
+                        )
+                        .await;
                     });
                 }
                 write_managed_user(row, results.get().init_result().init_value());

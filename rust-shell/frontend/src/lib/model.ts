@@ -79,6 +79,7 @@ export interface ShellState {
   fixture: boolean;
   account: string | null;
   accountKey: string | null;
+  deletionScheduled: boolean;
   accountPictureUrl: string;
   total: number;
   creation: CreationState;
@@ -90,6 +91,6 @@ export function initialShellState(): ShellState {
     updateAvailable: false, accountSettings: emptyAccount(), profile: emptyProfile(), hasUnread:false, status: 'connecting', entries: [], grains: [], grainsLimited: false,
     activeGrain: null, openGrains: [], retryTabs: [], openingGrain: false, rpcReady: false, revision: 0, appsVersion: '',
     connectionError: '', notificationError: '', grainError: '', pending: false,
-    isAdmin: false, hasMainShell: false, fixture: true, accountPictureUrl: '', account: null, accountKey:null, total: 0, creation: { status: 'idle' },
+    isAdmin: false, hasMainShell: false, fixture: true, accountPictureUrl: '', account: null, accountKey:null, deletionScheduled:false, total: 0, creation: { status: 'idle' },
   };
 }

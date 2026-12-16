@@ -73,8 +73,8 @@ pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
 }
 
 pub(crate) struct DeletionMail {
-    pub target_name: String,
-    pub admin_name: String,
+    pub target_email: Option<String>,
+    pub admin_name: Option<String>,
     pub recipients: Vec<(String, String)>,
 }
 
@@ -85,6 +85,7 @@ impl DeletionMail {
         to: &str,
         origin: &str,
         target: &str,
+        feedback: &str,
     ) -> Option<Message> {
         let mut link = reqwest::Url::parse(origin).ok()?;
         link.set_path("/admin/users");
@@ -92,25 +93,53 @@ impl DeletionMail {
         link.set_query(None);
         link.set_fragment(None);
         let title = &settings.server_title;
-        let admin = &self.admin_name;
-        let user = &self.target_name;
+        let user = self
+            .target_email
+            .clone()
+            .unwrap_or_else(|| format!("userId={target}"));
         let subject = format!("Account for {user} on {title} will be deleted in 7 days");
-        if subject.chars().any(char::is_control) {
-            return None;
+        let mut body = match &self.admin_name {
+            Some(admin) => format!("{admin} has requested that the Sandstorm account held by {user} on {title} be deleted."),
+            None => format!("{user} has requested that their account be deleted on {title}."),
+        };
+        body.push_str(&format!(" The account has been suspended and will be fully deleted in seven days. To cancel the deletion, go to: {link}"));
+        if !feedback.is_empty() {
+            body.push_str("\nUser gave the following feedback: ");
+            body.push_str(feedback);
         }
-        Message::builder()
-            .from(lettre::message::Mailbox::new(None, settings.return_address.parse().ok()?))
-            .to(lettre::message::Mailbox::new(None, to.parse().ok()?))
-            .subject(subject)
-            .header(ContentType::TEXT_PLAIN)
-            .body(format!("{admin} has requested that the Sandstorm account held by {user} on {title} be deleted. The account has been suspended and will be fully deleted in seven days. To cancel the deletion, go to: {link}"))
-            .ok()
+        deletion_message(settings, to, subject, body)
     }
 }
 
+fn deletion_message(
+    settings: &MailSettings,
+    to: &str,
+    subject: String,
+    body: String,
+) -> Option<Message> {
+    if subject.chars().any(char::is_control) {
+        return None;
+    }
+    Message::builder()
+        .from(lettre::message::Mailbox::new(
+            None,
+            settings.return_address.parse().ok()?,
+        ))
+        .to(lettre::message::Mailbox::new(None, to.parse().ok()?))
+        .subject(subject)
+        .header(ContentType::TEXT_PLAIN)
+        .body(body)
+        .ok()
+}
+
 // A committed suspension remains successful even when an address or relay fails.
-// Admin-initiated deletion sends one private message per administrator.
-pub(crate) async fn notify_admins(repo: &Repository, target: &str, admin: &str, origin: &str) {
+pub(crate) async fn notify_deletion(
+    repo: &Repository,
+    target: &str,
+    admin: Option<&str>,
+    feedback: &str,
+    origin: &str,
+) {
     let (settings, notice) = match repo.deletion_mail(target, admin).await {
         Ok(plan) => plan,
         Err(error) => {
@@ -122,12 +151,27 @@ pub(crate) async fn notify_admins(repo: &Repository, target: &str, admin: &str, 
         eprintln!("Could not prepare the mail relay for account deletion notices");
         return;
     };
+    if admin.is_none() {
+        if let Some(to) = &notice.target_email {
+            let title = &settings.server_title;
+            let subject = format!("Your account on {title} will be deleted in 7 days.");
+            let body = format!("You requested deletion of your Sandstorm account on {title}. Your account is suspended and will be fully deleted in seven days. Sign in again at {origin} within seven days to cancel deletion.\n\nIf you did not request this, contact the server administrator immediately.");
+            if let Some(message) = deletion_message(&settings, to, subject, body) {
+                if crate::mail::send_grain(&relay, message.envelope(), &message.formatted())
+                    .await
+                    .is_err()
+                {
+                    eprintln!("Could not deliver account deletion confirmation");
+                }
+            }
+        }
+    }
     for (id, to) in &notice.recipients {
         if !matches!(repo.current_deletion_recipient(id).await, Ok(Some(current)) if &current == to)
         {
             continue;
         }
-        let Some(message) = notice.message(&settings, to, origin, target) else {
+        let Some(message) = notice.message(&settings, to, origin, target, feedback) else {
             eprintln!("Could not construct admin account deletion notice");
             continue;
         };
@@ -146,8 +190,8 @@ mod tests {
     #[test]
     fn admin_notice_matches_legacy_subject_sender_recipient_and_cancel_link() {
         let notice = DeletionMail {
-            admin_name: "Alice".into(),
-            target_name: "userId=123".into(),
+            admin_name: Some("Alice".into()),
+            target_email: None,
             recipients: vec![
                 ("alice".into(), "alice@example.org".into()),
                 ("bob".into(), "bob@example.org".into()),
@@ -163,7 +207,7 @@ mod tests {
         };
         for (_, to) in &notice.recipients {
             let message = notice
-                .message(&settings, to, "https://example.org/", "123")
+                .message(&settings, to, "https://example.org/", "123", "")
                 .unwrap();
             assert_eq!(message.envelope().to().len(), 1);
             assert_eq!(message.envelope().to()[0].to_string(), *to);

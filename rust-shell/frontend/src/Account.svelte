@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { presentation } from './lib/shell-configuration';
   import PolicyLinks from './components/configuration/PolicyLinks.svelte';
+  import AccountDeletion from './AccountDeletion.svelte';
   import AccountCredentials from './AccountCredentials.svelte';
   import ProfilePicture from './ProfilePicture.svelte';
   import Button from './components/ui/Button.svelte';
@@ -77,7 +78,10 @@
     <Button variant="secondary" onclick={checkAccount}>Check sign-in</Button>
   {/if}
   {#if model.status === 'signed-out'}
-    {#if !verification}
+    {#if model.deletionScheduled}
+      <p role="status">Your account is scheduled for deletion. Sign in again within seven days to cancel.</p>
+      <a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a>
+    {:else if !verification}
       <p><a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a> to edit your profile.</p>
     {/if}
   {:else if model.fixture}
@@ -114,7 +118,11 @@
       <Button variant="secondary" disabled={profile.loading} onclick={() => service.loadProfile()}>Reload profile</Button>
     {/if}
     {#key model.accountKey}<AccountCredentials verification={verification?.get('account') === model.accountKey ? verification : null}
-      clearVerification={() => verification = null} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />{/key}
+      clearVerification={() => verification = null} state={model.accountSettings} settings={service.accountSettings} ready={model.status === 'ready'} />
+      {#if model.accountSettings.value?.canDeleteOwnAccount}
+        <AccountDeletion scheduleDeletion={feedback => service.deleteOwnAccount(feedback)} />
+      {/if}
+    {/key}
   {/if}
   {#if profile.error}<p class="error" role="alert">{profile.error}</p>{/if}
   {#if profile.notice}<p role="status">{profile.notice}</p>{/if}

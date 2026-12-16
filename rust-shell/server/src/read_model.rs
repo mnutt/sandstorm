@@ -332,6 +332,8 @@ pub struct AccountSettings {
     pub ldap_enabled: bool,
     #[serde(default)]
     pub can_invite: bool,
+    #[serde(default)]
+    pub can_delete_own_account: bool,
     pub email_enabled: bool,
     pub github_enabled: bool,
     pub google_enabled: bool,

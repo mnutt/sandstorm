@@ -19,6 +19,7 @@ export type UserRow = ReturnType<typeof userRow>;
 
 export interface AccountSettings {
   canInvite?: boolean;
+  canDeleteOwnAccount?: boolean;
   emailEnabled: boolean;
   ldapEnabled?: boolean;
   githubEnabled?: boolean;
@@ -30,6 +31,7 @@ export interface AccountSettings {
 }
 function accountSettings(data: WireAccount): AccountSettings {
   return {
+    canDeleteOwnAccount:data.canDeleteOwnAccount,
     canInvite:data.canInvite, emailEnabled:data.emailEnabled, ldapEnabled:data.ldapEnabled,
     githubEnabled:data.githubEnabled, googleEnabled:data.googleEnabled,
     oidcEnabled:data.oidcEnabled, samlEnabled:data.samlEnabled,
@@ -54,6 +56,10 @@ export class AccountService {
   constructor(private connection: ShellConnection, private changed: (state: AccountState) => void) {}
   private update(patch: Partial<AccountState>) { this.state = {...this.state, ...patch}; this.changed(this.state); }
   reset() { ++this.generation; this.state = emptyAccount(); this.changed(this.state); }
+  async deleteOwnAccount(feedback: string): Promise<void> {
+    const request = this.connection.account.deleteOwnAccount(p => { p.feedback = feedback; });
+    unwrap((await this.connection.run(request.promise(), 'Schedule account deletion')).result);
+  }
   async logoutOtherSessions(): Promise<void> {
     const request = this.connection.account.logoutOtherSessions();
     const response = await this.connection.run(request.promise(), 'Log out all other sessions');

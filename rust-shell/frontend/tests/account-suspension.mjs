@@ -109,7 +109,76 @@ export async function verifyAccountSuspension({page, origin, directory, mongo, m
     await page.getByRole('button', {name:'Cancel deletion and reactivate'}).click();
     await expect(suspend).toBeVisible();
     assert.deepEqual(await state(), {logins:[0,0]});
+    await verifyVoluntaryDeletion(page, origin, run, read, smtp);
   } finally {
     await smtp.close();
+  }
+}
+
+async function verifyVoluntaryDeletion(page, origin, run, read, smtp) {
+  const member = await page.context().browser().newPage({ignoreHTTPSErrors:true});
+  try {
+    const id = await read(`db.users.findOne({'loginCredentials.id':
+      db.users.findOne({'services.dev.name':'Bob Dev User'})._id})._id`);
+    await run(`
+      db.users.insertOne({_id:'bobEmail',type:'credential',services:{email:{email:'bob@example.test'}}});
+      db.users.updateOne({_id:'${id}'},{$push:{loginCredentials:{id:'bobEmail'}},
+        $set:{primaryEmail:'bob@example.test'}});
+    `);
+    const login = async () => {
+      await member.goto(origin + '/login');
+      await member.getByRole('button', {name:'Bob', exact:true}).click();
+      await expect(member.locator('.account-name')).toHaveText(/Bob/);
+    };
+    await login();
+    await member.goto(origin + '/account');
+    const start = member.getByRole('button', {name:'Delete my account', exact:true});
+    const confirm = member.getByLabel('Type “delete my account” to confirm');
+    const submit = member.getByRole('button', {name:'Schedule deletion', exact:true});
+    const before = smtp.messages.length;
+    await start.click();
+    await expect(submit).toBeDisabled();
+    await confirm.fill('delete my account');
+
+    // A new organization rule must also apply to a form that was already open.
+    await run(`db.settings.updateOne({_id:'organizationMembership'},
+      {$set:{value:{emailToken:{enabled:true,domain:'example.test'}}}},{upsert:true})`);
+    await submit.click();
+    await expect(member.getByRole('alert')).toHaveText(/Organization members must ask an administrator/);
+    await member.reload();
+    await expect(member.getByRole('button', {name:'Log out all other sessions'})).toBeVisible();
+    await expect(member.getByText('bob@example.test', {exact:false}).first()).toBeVisible();
+    await expect(start).toHaveCount(0);
+    assert.equal(smtp.messages.length, before);
+
+    // An address used only for contact does not confer membership.
+    await run(`db.users.updateOne({_id:'${id}'},{$pull:{loginCredentials:{id:'bobEmail'}},
+      $push:{nonloginCredentials:{id:'bobEmail'}}})`);
+    await member.reload();
+    await start.click();
+    await confirm.fill('DELETE MY ACCOUNT');
+    await member.getByLabel(/Feedback for the server administrators/).fill('No longer needed.');
+    await submit.click();
+    await expect(member.getByRole('link', {name:'Sign in with Sandstorm'}).last()).toBeVisible();
+    await expect(member.getByText(/Your account is scheduled for deletion/)).toBeVisible();
+    const suspension = await read(`db.users.findOne({_id:'${id}'}).suspended`);
+    assert.equal(suspension.voluntary, true);
+    assert.equal(suspension.willDelete, true);
+    assert.equal(suspension.admin, undefined);
+    await expect.poll(() => smtp.messages.length).toBe(before + 2);
+    const messages = smtp.messages.slice(before).map(message => message.raw);
+    const user = messages.find(raw => /^To: bob@example\.test\r?$/m.test(raw));
+    const admin = messages.find(raw => /^To: operator@example\.test\r?$/m.test(raw));
+    assert.ok(user && admin);
+    assert.match(textBody(user), /Sign in again .* within seven days to cancel deletion/);
+    assert.doesNotMatch(textBody(user), /No longer needed/);
+    assert.match(textBody(admin), /No longer needed/);
+    assert.ok(textBody(admin).includes(origin + '/admin/users/' + id));
+
+    await login();
+    assert.equal(await read(`db.users.countDocuments({_id:{$in:['${id}','bobEmail']},
+      suspended:{$exists:false}})`), 2);
+  } finally {
+    await member.close();
   }
 }

@@ -257,6 +257,14 @@ owner-authorized response includes the percent-encoded title in
 shell preserves a healthy log stream and its scroll position. Losing ownership
 or signing out ends the stream.
 
+Users can select **Account → Delete my account** and type “delete my account”
+to schedule deletion. Sandstorm signs them out immediately. Signing in again
+within seven days cancels voluntary deletion. The server sends confirmation
+to the user's verified primary address when available and includes optional
+feedback only in the notices to administrators. Organization members must ask
+an administrator to delete their account. Membership uses login credentials
+only. An active billing relationship must be retired before suspension.
+
 Administrators can suspend an account immediately or schedule deletion after
 seven days. Reactivating the account cancels a pending deletion until the
 cleanup worker claims it. Cleanup waits for the backend to delete owned grains

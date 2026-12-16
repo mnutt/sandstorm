@@ -22,6 +22,7 @@ impl From<crate::repository::Error> for Error {
             | crate::repository::Error::GrainOwnerRequired
             | crate::repository::Error::InvalidEmailCode
             | crate::repository::Error::CredentialNotOwned
+            | crate::repository::Error::OrganizationDeletionDenied
             | crate::repository::Error::AdminRequired
             | crate::repository::Error::Forbidden => StatusCode::FORBIDDEN,
             crate::repository::Error::GrainNotTrashed | crate::repository::Error::GrantChanged => {

@@ -323,7 +323,7 @@ impl Repository {
     pub(crate) async fn deletion_mail(
         &self,
         target: &str,
-        admin: &str,
+        admin: Option<&str>,
     ) -> Result<(MailSettings, DeletionMail), Error> {
         let mut tx = self.db.client().start_session().await.map_err(db_error)?;
         let settings = self.mail_settings(&mut tx).await?;
@@ -337,15 +337,19 @@ impl Repository {
             .await
             .map_err(db_error)?
             .ok_or(Error::NotFound)?;
-        let target_name = self
+        let target_email = self
             .deletion_email_address(&account, &ldap, &mut tx)
-            .await?
-            .unwrap_or_else(|| format!("userId={target}"));
-        let initiator = users
-            .find_one(doc! {"_id":admin})
-            .await
-            .map_err(db_error)?
-            .ok_or(Error::NotFound)?;
+            .await?;
+        let admin_name = if let Some(admin) = admin {
+            let initiator = users
+                .find_one(doc! {"_id":admin})
+                .await
+                .map_err(db_error)?
+                .ok_or(Error::NotFound)?;
+            Some(string(&initiator, "profile.name"))
+        } else {
+            None
+        };
         let mut admins = users.find(doc! {"isAdmin":true,"suspended":{"$exists":false},"loginCredentials":{"$type":"array"}}).await.map_err(db_error)?;
         let mut recipients = Vec::new();
         while let Some(account) = admins.try_next().await.map_err(db_error)? {
@@ -361,8 +365,8 @@ impl Repository {
         Ok((
             settings,
             DeletionMail {
-                target_name,
-                admin_name: string(&initiator, "profile.name"),
+                target_email,
+                admin_name,
                 recipients,
             },
         ))
@@ -373,6 +377,36 @@ impl Repository {
 mod tests {
     use super::super::{test_replica::fixture, token_hash};
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires bundled mongod7; owns a temporary replica set"]
+    async fn sign_in_cannot_reverse_admin_expired_or_claimed_deletions() {
+        let (_dir, _process, repo) = fixture().await;
+        let login = || repo.login_with_dev_account("Bob", true, None);
+        let session = login().await.unwrap();
+        let id = repo.delete_own_account(&session.token).await.unwrap();
+        let users = repo.db.collection::<Document>("users");
+        let now = DateTime::now();
+        let expired = DateTime::from_millis(now.timestamp_millis() - WEEK_MS);
+        for suspension in [
+            doc! {"admin":"operator","timestamp":now,"willDelete":true},
+            doc! {"voluntary":true,"timestamp":expired,"willDelete":true},
+            doc! {"voluntary":true,"timestamp":now,"willDelete":true,"purging":true},
+        ] {
+            users
+                .update_one(doc! {"_id":&id}, doc! {"$set":{"suspended":&suspension}})
+                .await
+                .unwrap();
+            assert!(matches!(login().await, Err(Error::Invalid(_))));
+            assert_eq!(
+                users
+                    .count_documents(doc! {"_id":&id,"suspended":suspension})
+                    .await
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled mongod7; owns a temporary replica set"]
     async fn purge_claims_one_page_and_continues_past_pending_accounts() {
@@ -539,9 +573,9 @@ mod tests {
             doc!{"_id":"unverified","unverifiedEmail":"unverified@example.org"},
             doc!{"_id":"suspended-admin","isAdmin":true,"suspended":{"timestamp":old},"loginCredentials":[{"id":"shared"}]}
         ]).await.unwrap();
-        let (_, mail) = repo.deletion_mail("doomed", "other").await.unwrap();
-        assert_eq!(mail.target_name, "doomed@example.org");
-        assert_eq!(mail.admin_name, "Alice");
+        let (_, mail) = repo.deletion_mail("doomed", Some("other")).await.unwrap();
+        assert_eq!(mail.target_email.as_deref(), Some("doomed@example.org"));
+        assert_eq!(mail.admin_name.as_deref(), Some("Alice"));
         assert_eq!(
             mail.recipients,
             [("other".into(), "admin@example.org".into())]

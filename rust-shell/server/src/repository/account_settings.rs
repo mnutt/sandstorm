@@ -94,6 +94,19 @@ pub(super) fn account_emails(
     }
     emails
 }
+pub(super) fn organization_member(
+    membership: Option<&Bson>,
+    login: &[String],
+    credentials: &[Document],
+) -> bool {
+    membership.and_then(Bson::as_document).is_some_and(|rules| {
+        credentials.iter().any(|credential| {
+            login.contains(&string(credential, "_id"))
+                && super::grain_policy::credential_in_organization(rules, credential)
+        })
+    })
+}
+
 impl Repository {
     pub(super) async fn ordered_credentials(
         &self,
@@ -151,6 +164,9 @@ impl Repository {
         };
         let login = credential_ids(user, "loginCredentials");
         let credentials = self.ordered_credentials(user, tx).await?;
+        let membership = self.policy_setting(tx, "organizationMembership").await?;
+        result.can_delete_own_account =
+            !organization_member(membership.as_ref(), &login, &credentials);
         result.emails = account_emails(
             &credentials,
             &string(user, "primaryEmail"),
