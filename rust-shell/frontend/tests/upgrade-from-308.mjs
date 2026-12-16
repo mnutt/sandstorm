@@ -20,7 +20,7 @@ if (phase === 'prepare') {
     executablePath:process.env.CHROMIUM || '/usr/bin/chromium',
     args:['--host-resolver-rules=MAP local.sandstorm.io 127.0.0.1,MAP *.local.sandstorm.io 127.0.0.1'],
   });
-  const page = await browser.newPage({ignoreHTTPSErrors:true});
+  const page = await browser.newPage();
   try {
     if (phase === 'create') {
       const origin = 'http://local.sandstorm.io:' + port;
@@ -50,9 +50,14 @@ if (phase === 'prepare') {
       const {grainId, profileName, devName} = await load(join(directory, 'build-308-state.json'));
       expect(devName).toBe('Bob Dev User');
       expect(profileName).toBe('Upgrade Bob');
-      const origin = 'https://local.sandstorm.io:' + port;
+      const origin = 'http://sandstorm.localhost:' + port;
       await expect.poll(async () => {
-        try { return (await page.request.get(origin + '/healthz')).ok(); } catch { return false; }
+        try {
+          const response = await page.request.get('http://127.0.0.1:' + port + '/healthz', {
+            headers:{Host:new URL(origin).host},
+          });
+          return response.ok();
+        } catch { return false; }
       }, {timeout:60000}).toBe(true);
       await page.goto(origin + '/login');
       await page.getByRole('button', {name:'Bob', exact:true}).click();

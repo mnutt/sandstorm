@@ -581,10 +581,25 @@ kj::String WildcardMatcher::makeHost(kj::StringPtr hostId) {
   return kj::str(prefix, hostId, suffix);
 }
 
+void GatewayService::setRustShellService(kj::HttpService& service, bool primary) {
+  rustShellHttp = service;
+  rustShellOnly = primary;
+
+  // HTTP can serve the shell before the TLS subscription connects the app router.
+  // Queue early calls on a promised capability, bounded in case startup fails.
+  auto pending = kj::newPromiseAndFulfiller<GatewayRouter::Client>();
+  appRouter = GatewayRouter::Client(timer.timeoutAfter(30 * kj::SECONDS, kj::mv(pending.promise)));
+  initialAppRouter = kj::mv(pending.fulfiller);
+}
+
 void GatewayService::connectAppRouter(TlsKeySource::Client source) {
   auto req = source.appRouterRequest();
   req.setLegacy(router);
   appRouter = req.send().getRouter();
+  if (initialAppRouter.get() != nullptr) {
+    initialAppRouter->fulfill(kj::cp(appRouter));
+    initialAppRouter = nullptr;
+  }
 }
 
 kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(

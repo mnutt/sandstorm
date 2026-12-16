@@ -193,6 +193,37 @@ KJ_TEST("WebSocket proxy abort and upstream EOF half-close the TLS writer only o
   KJ_EXPECT(writer.shutdowns == 1);
 }
 
+KJ_TEST("a grain can open before the gateway connects to the Rust app router") {
+  class Source final: public TlsKeySource::Server {
+  public:
+    class Apps final: public GatewayRouter::Server {
+    public:
+      kj::Promise<void> openUiSession(OpenUiSessionContext ctx) override {
+        KJ_EXPECT(ctx.getParams().getSessionCookie() == "ro-current");
+        ctx.getResults().setParentOrigin("https://example.org");
+        ctx.getResults().setSession(kj::heap<Api>());
+        return kj::READY_NOW;
+      }
+    };
+    kj::Promise<void> appRouter(AppRouterContext ctx) override {
+      ctx.getResults().setRouter(kj::heap<Apps>());
+      return kj::READY_NOW;
+    }
+  };
+
+  Fixture f;
+  f.gateway.setRustShellService(f.shell, true);
+  f.headers.set(kj::HttpHeaderId::HOST, "ui-test.example.org");
+  f.headers.set(f.cookie, "sandstorm-sid=ro-current");
+  Input empty;
+  Response response(*f.table);
+  auto first = f.gateway.request(kj::HttpMethod::GET, "/", f.headers, empty, response);
+  KJ_EXPECT(!first.poll(f.io.waitScope));
+  f.gateway.connectAppRouter(kj::heap<Source>());
+  first.wait(f.io.waitScope);
+  KJ_EXPECT(response.code == 204);
+}
+
 KJ_TEST("Rust-only cutover retires old UI sessions without contacting Meteor") {
   Fixture f;
   f.gateway.setRustShellService(f.shell, true);
