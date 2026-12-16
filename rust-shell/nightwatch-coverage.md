@@ -60,9 +60,9 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/backup-restore.js | Test backup and restore | Rust | recovery.mjs web-publishing checks metadata and changed data in the downloaded ZIP and the independently restored app |
 | tests/basic.js | Test title | Rust | auth.test.mjs signInAccountAndApps |
 | tests/basic.js | Test login command | Rust | auth.test.mjs signInAccountAndApps |
-| tests/basic.js | Test setup session clear invalidates token | Bridge | installed.mjs SetupSessionClear |
-| tests/basic.js | Test OIDC signin URL and index migration coverage | Bridge | installed.mjs OidcSigninAndIndexMigration |
-| tests/basic.js | Test replica migration coordination | Bridge | installed.mjs ReplicaMigrationCoordination |
+| tests/basic.js | Test setup session clear invalidates token | Rust | recovery.mjs verifyBrowserSetup checks authorized configuration, session removal after promotion, and denial with the old cookie |
+| tests/basic.js | Test OIDC signin URL and index migration coverage | Rust | recovery.mjs nativeOidcLogin and rust-only check the authorization URL, missing configuration and index upgrade. oidc_tests.rs checks email claims and bootstrap_tests.rs checks duplicate IDs |
+| tests/basic.js | Test replica migration coordination | Rust | recovery.mjs rust-only checks pending initialization at startup. bootstrap_tests.rs concurrent_standalone_migrations checks both callers, restart and read failure. Rust runs migrations directly without Meteor observers |
 | tests/basic.js | Test demo login command | Gap | No Rust demo account workflow |
 | tests/grain.js | Demo: Test local install | Gap | No Rust demo account workflow |
 | tests/grain.js | Demo: Test upgrade | Gap | No Rust demo account workflow |

@@ -38,7 +38,6 @@ impl Repository {
             "services.google.id",
             "services.github.id",
             "services.ldap.id",
-            "services.oidc.id",
             "services.sandstorm.id",
         ]
         .into_iter()
@@ -153,6 +152,62 @@ impl Repository {
                 .await
                 .map_err(storage_error("standalone.indexes"))?;
         }
+        self.oidc_index().await
+    }
+
+    async fn oidc_index(&self) -> Result<(), Error> {
+        use futures::TryStreamExt;
+        const FIELD: &str = "services.oidc.id";
+        const NAME: &str = "services.oidc.id_1";
+        let users = self.db.collection::<Document>("users");
+        let mut indexes = users
+            .list_indexes()
+            .await
+            .map_err(storage_error("oidc.indexes"))?;
+        while let Some(index) = indexes
+            .try_next()
+            .await
+            .map_err(storage_error("oidc.indexes"))?
+        {
+            let options = index.options.unwrap_or_default();
+            if options.name.as_deref() != Some(NAME) {
+                continue;
+            }
+            if index.keys != doc! {(FIELD):1} || options.sparse != Some(true) {
+                return Err(Error::Invalid("Unexpected OIDC identity index definition."));
+            }
+            if options.unique == Some(true) {
+                return Ok(());
+            }
+            // Older shells used a non-unique sparse index. Leave it untouched
+            // if existing identities conflict, then convert in place so a
+            // concurrent writer cannot insert duplicates during conversion.
+            let duplicates = self
+                .aggregate(
+                    "users",
+                    vec![
+                        doc! {"$match":{(FIELD):{"$exists":true}}},
+                        doc! {"$group":{"_id":"$services.oidc.id","count":{"$sum":1}}},
+                        doc! {"$match":{"count":{"$gt":1}}},
+                        doc! {"$limit":1},
+                    ],
+                )
+                .await?;
+            if !duplicates.is_empty() {
+                return Err(Error::Invalid("Cannot migrate duplicate OIDC IDs."));
+            }
+            for option in ["prepareUnique", "unique"] {
+                self.db
+                    .run_command(doc! {"collMod":"users","index":{"name":NAME,(option):true}})
+                    .await
+                    .map_err(storage_error("oidc.convert_index"))?;
+            }
+            return Ok(());
+        }
+        users
+            .create_index(sparse(FIELD, true))
+            .await
+            .map_err(storage_error("oidc.create_index"))?;
         Ok(())
     }
 }

@@ -868,7 +868,10 @@ async function nativeOidcLogin(directory, context, page) {
     return popup.request.get(destination.href,{maxRedirects:0});
   };
   const prepare=value=>{
-    const url=new URL(value.url);assert.equal(url.origin,issuer);
+    const url=new URL(value.url);
+    assert.equal(url.origin + url.pathname, issuer + '/authorize');
+    assert.equal(url.searchParams.get('client_id'), 'native-test');
+    assert.equal(url.searchParams.get('scope'), 'openid email profile groups');
     assert.equal(url.searchParams.get('redirect_uri'),mainOrigin+'/_oauth/oidc');
     assert.equal(url.searchParams.get('state'),value.request);
     assert.equal(url.searchParams.get('code_challenge_method'),'S256');
@@ -877,7 +880,7 @@ async function nativeOidcLogin(directory, context, page) {
   try {
     const metadata={issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',userinfo_endpoint:issuer+'/userinfo',jwks_uri:issuer+'/keys',response_types_supported:['code'],subject_types_supported:['public'],id_token_signing_alg_values_supported:['RS256']};
     await mongo(directory,`db.settings.updateOne({_id:'oidc'},{$set:{value:true}},{upsert:true});db.meteor_accounts_loginServiceConfiguration.deleteMany({service:'oidc'});
-      db.meteor_accounts_loginServiceConfiguration.insertOne({service:'oidc',clientId:'native-test',secret:'private-test-secret',issuer:${JSON.stringify(metadata)}});`);
+      db.meteor_accounts_loginServiceConfiguration.insertOne({service:'oidc',clientId:'native-test',secret:'private-test-secret',requestPermissions:['email','profile','groups'],issuer:${JSON.stringify(metadata)}});`);
     await anonymous.request.get(origin+'/auth/options');
     const start=await post('oauthStart');assert.equal(start.status(),200);const attempt=await start.json();prepare(attempt);
     assert.equal((await confirmed(attempt.request,anonymous)).status(),303);
@@ -905,6 +908,11 @@ async function nativeOidcLogin(directory, context, page) {
     assert.deepEqual(await (await post('oauthFinish',disabled.request)).json(),{pending:true});
     assert.equal((await callback(disabled.request)).status(),303);
     assert.equal((await post('oauthFinish',disabled.request)).status(),424);assert.equal(exchanges,4);assert.deepEqual(errors,[]);
+    await mongo(directory, `db.meteor_accounts_loginServiceConfiguration.deleteMany({service:'oidc'});
+      db.settings.updateOne({_id:'oidc'},{$set:{value:true}});`);
+    const missing = await post('oauthStart');
+    assert.equal(missing.status(), 400);
+    assert.match(await missing.text(), /not configured/i);
     console.log('Verified Meteor stopped: signed OIDC login via original gateway callback, native cookie/session, one-use exchange, account-link RPC, existing-account reuse, and provider disablement');
   } finally {
     await anonymous.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
@@ -4219,6 +4227,8 @@ async function verifyBrowserSetup(browser, directory, control) {
     await page.getByRole('button', {name:'Begin setup'}).click();
     await expect(page.getByRole('heading', {name:'Sign-in methods'})).toBeVisible();
     const options = {headers:{Origin:mainOrigin}};
+    const sessions = () => mongoValue(directory, "db.setupSession.countDocuments({_id:'current-session'})");
+    assert.equal(await sessions(), 1);
     const used = await context.request.post(mainOrigin+'/setup/redeem', {...options, data:{token}});
     assert.equal(used.status(),401);
     await page.getByLabel('Client ID').fill('setup-client');
@@ -4241,6 +4251,7 @@ async function verifyBrowserSetup(browser, directory, control) {
     await grant.click();
     await expect(page).toHaveURL(mainOrigin+'/account');
     assert.equal(await mongoValue(directory,'db.users.findOne({_id:'+account+'}).isAdmin'),true);
+    assert.equal(await sessions(), 0);
     // Restoring the old cookie must not restore setup authority.
     await context.addCookies(cookies);
     assert.equal((await context.request.post(mainOrigin+'/setup/status', options)).status(),401);
@@ -4646,6 +4657,13 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       const bundleRoot = await realpath(join(directory,'latest'));
       assert.ok(bundleRoot.startsWith(directory+'/'));
       if(process.env.RUST_RECOVERY_CASE==='managed-dns') managedDns=await managedDnsFixture(directory,bundleRoot,keys);
+      if (process.env.RUST_RECOVERY_CASE === 'rust-only') {
+        // Simulate an older installation with new-server work still pending.
+        await mongo(directory, `
+          db.users.dropIndex('services.oidc.id_1');
+          db.users.createIndex({'services.oidc.id':1},{sparse:true});
+          db.migrations.updateOne({_id:'new_server_migrations_applied'},{$set:{value:false}});`);
+      }
       const node = join(bundleRoot,'bin/node');
       await rename(node,node+'.disabled');
       disabledNode = node;
@@ -4698,6 +4716,11 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         return;
       }
       page = await context.newPage();
+      const oidcIndex = await mongoValue(directory, "db.users.getIndexes().find(i => i.name === 'services.oidc.id_1')");
+      assert.deepEqual(oidcIndex.key, {'services.oidc.id':1});
+      assert.equal(oidcIndex.sparse, true);
+      assert.equal(oidcIndex.unique, true);
+      assert.equal(await mongoValue(directory, "db.migrations.findOne({_id:'new_server_migrations_applied'}).value"), true);
       await verifyBrowserSetup(browser, directory, control);
       console.log('Verified single-use browser setup, provider configuration and promotion of the confirmed account');
       const alias = await context.request.get(origin+'/login',{maxRedirects:0});
