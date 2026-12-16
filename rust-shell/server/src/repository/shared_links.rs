@@ -23,6 +23,7 @@ pub enum SharedRenewal {
 }
 
 struct SharedLink {
+    can_save: bool,
     sharer: Option<String>,
     owner: String,
     grain_id: String,
@@ -228,7 +229,7 @@ pub(crate) struct SharedMount<'a> {
 impl Repository {
     pub(super) fn sharing_token_fields() -> Document {
         doc! {
-            "grainId":1, "accountId":1, "owner":1, "revoked":1,
+            "grainId":1, "accountId":1, "owner":1, "revoked":1, "forSharing":1,
             "trashed":1, "suspended":1, "objectType":{"$type":"$objectId"}, "appRefType":{"$type":"$objectId.appRef"}, "wakeLockType":{"$type":"$objectId.wakeLockNotification"}, "objectId.wakeLockNotification":1, "frontendRef":1, "parentToken":1, "parentTokenKey":1,
             "roleAssignment":1, "requirements":1, "expires":1, "expiresIfUnused":1
         }
@@ -374,15 +375,78 @@ impl Repository {
             .ok_or(Error::GrainUnavailable)
     }
 
+    pub async fn save_shared_grain(&self, login: &str, webkey: &str) -> Result<String, Error> {
+        super::writes::retry_aborted(|| self.try_save_shared_grain(login, webkey)).await
+    }
+
+    async fn try_save_shared_grain(&self, login: &str, webkey: &str) -> Result<String, Error> {
+        let parent = link_hash(webkey)?;
+        let mut write = self.begin_write(login).await?;
+        let (tx, account) = write.parts();
+        let result = async {
+            let link = self
+                .shared_link(tx, &parent)
+                .await?
+                .ok_or(Error::SharedLinkUnavailable)?;
+            if !link.can_save {
+                return Err(Error::SharedLinkUnavailable);
+            }
+            let source = link.sharer.ok_or(Error::SharedLinkUnavailable)?;
+            if account.account_id == link.owner || account.account_id == source {
+                return Ok(link.grain_id);
+            }
+            // Keep the parent in the permission graph. Revocation and role
+            // changes must still apply after the recipient adds the grain.
+            let tokens = self.db.collection::<Document>("apiTokens");
+            let mut grant = doc! {
+                "_id": token_hash(&super::login::secret()?), "grainId": &link.grain_id,
+                "accountId":source, "parentToken":parent, "rustSavedLink":true, "roleAssignment":{"allAccess":null},
+                "created":DateTime::now(),
+            };
+            let (owner, _) = self
+                .save_offered_view(tx, &grant, &account.user, &link.title, true)
+                .await?;
+            if let Some(owner) = owner {
+                grant.insert("owner", owner);
+                tokens
+                    .insert_one(grant)
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("shared_links.save"))?;
+            }
+            Ok(link.grain_id)
+        }
+        .await;
+        write.finish(result).await
+    }
+
+    // Only an explicit save of this exact link remembers the identity choice.
+    // Access through a different link to the same grain is not consent.
+    pub(crate) async fn shared_visitor(
+        &self,
+        key: &str,
+        webkey: &str,
+    ) -> Result<(String, String, bool), Error> {
+        let account = self.authorize_key(key).await?;
+        let saved = self.db.collection::<Document>("apiTokens")
+            .find_one(doc! {"parentToken": link_hash(webkey)?, "owner.user.accountId":&account.account_id,
+                "rustSavedLink":true, "revoked":{"$ne":true},"suspended":{"$ne":true},"trashed":{"$exists":false}})
+            .projection(doc! {"_id":1}).await.map_err(storage_error("shared_links.saved"))?;
+        Ok((account.name, account.picture, saved.is_some()))
+    }
+
     /// Reveal a bearer link’s title only after proving the sharer has access.
-    pub async fn inspect_shared_link(&self, webkey: &str) -> Result<Option<(String, bool)>, Error> {
+    pub async fn inspect_shared_link(
+        &self,
+        webkey: &str,
+    ) -> Result<Option<(String, bool, bool)>, Error> {
         self.inspect_shared_link_hash(&link_hash(webkey)?).await
     }
 
     pub async fn inspect_shared_link_hash(
         &self,
         hash: &str,
-    ) -> Result<Option<(String, bool)>, Error> {
+    ) -> Result<Option<(String, bool, bool)>, Error> {
         let mut snapshot = self
             .db
             .client()
@@ -393,7 +457,7 @@ impl Repository {
         Ok(self
             .shared_link(&mut snapshot, hash)
             .await?
-            .map(|link| (link.title, link.guests_allowed)))
+            .map(|link| (link.title, link.guests_allowed, link.can_save)))
     }
 
     async fn read_link_chain(
@@ -717,6 +781,7 @@ impl Repository {
         hash: &str,
     ) -> Result<Option<SharedLink>, Error> {
         let token = self.sharing_token(snapshot, hash).await?;
+        let for_sharing = token.get_bool("forSharing").unwrap_or(false);
         let Some((grain, grain_id, sharer)) =
             Box::pin(self.authorize_bearer_view(snapshot, hash, token, |_| {})).await?
         else {
@@ -748,6 +813,7 @@ impl Repository {
             "shared grain".into()
         };
         Ok(Some(SharedLink {
+            can_save: for_sharing && sharer.is_some(),
             sharer,
             owner: owner.to_owned(),
             owner_identity: grain.get_str("identityId").ok().map(str::to_owned),

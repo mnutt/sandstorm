@@ -1392,7 +1392,7 @@ async function runWorkflow(name) {
     await grainMenu.click();
     const actionPanel = management.getByRole('dialog',{name:'Grain actions'});
     await expect(actionPanel.getByRole('button')).toHaveText([
-      'Open debug log', 'Scheduled tasks', 'Download backup', 'Restart app', 'Pin to home screen', 'Share', 'Who has access', 'Move to Trash',
+      'Open debug log', 'Scheduled tasks', 'Clone grain', 'Download backup', 'Restart app', 'Pin to home screen', 'Share', 'Who has access', 'Move to Trash',
     ]);
     await context.addInitScript(emulateIPhone, true);
     const mobileInstallation = context.waitForEvent('page');

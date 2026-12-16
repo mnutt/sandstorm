@@ -879,9 +879,15 @@ signed-in visitors explicitly choose anonymous viewing or revealing their identi
 Both choices use the webkey permission vertex, never broader account permissions.
 The shared interface exposes only inspection, opening and closing its own session;
 it cannot read account notifications/profile/grains or create API tokens. Shared
-views retain the app path and can stay mounted in background sidebar tabs. They do
-not redeem the token into permanent account access. Rename, sharing management,
-Powerbox and API-template issuance are not exposed through this guest interface.
+views retain the app path and can stay mounted in background sidebar tabs.
+Signed-in visitors can switch from anonymous viewing to the identity chooser.
+After opening with their identity, visitors can select **Add to my grains**.
+The authenticated shell saves a child grant tied to the link and opens the
+account view, where recipients can reshare. Upstream permissions and revocation
+continue to apply. Saving remembers the identity choice for that account and
+link. Other links to the same grain still ask before revealing the visitor.
+Rename, sharing management, Powerbox and API-template issuance remain unavailable
+through the guest interface.
 Shared viewers have no connection-count quota. Unopened
 connections expire after 30 seconds for guests or 120 seconds after a validated
 sign-in. Active sessions renew their 45-second lease every ten seconds.
@@ -1311,6 +1317,10 @@ checks. `make fast` produced the update bundle. `make -C rust-shell test-package
 passed 100 assertions, and the packaged authentication suite passed 18 account/profile/list assertions.
 
 ## Grain management
+
+Owners can use **Clone grain** to open an independent copy named “Copy of …”.
+The server creates and restores an archive using the usual ownership and quota
+checks. The temporary archive stays on the server and is queued for cleanup.
 
 Owners can prepare and download ZIP backups from the **Download backup**
 panel in the grain toolbar. Reopening the panel during preparation reuses the

@@ -170,7 +170,7 @@ impl Repository {
         writes::commit_once_more_if_unknown(&mut tx).await
     }
 
-    async fn save_offered_view(
+    pub(super) async fn save_offered_view(
         &self,
         tx: &mut ClientSession,
         staged: &Document,

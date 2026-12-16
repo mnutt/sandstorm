@@ -556,6 +556,19 @@ async fn exercise_native_repository() {
     assert!(record.get_bool("forSharing").unwrap());
     let link = doc! {"_id":token_hash(&secret)};
     assert!(repo.inspect_shared_link(&secret).await.unwrap().unwrap().1);
+    tokens
+        .update_one(link.clone(), doc! {"$set":{"forSharing":false}})
+        .await
+        .unwrap();
+    assert!(!repo.inspect_shared_link(&secret).await.unwrap().unwrap().2);
+    assert!(matches!(
+        repo.save_shared_grain(&cookie, &secret).await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    tokens
+        .update_one(link.clone(), doc! {"$set":{"forSharing":true}})
+        .await
+        .unwrap();
     let late_id = Box::pin(crate::shared::check_disconnect_during_open(
         repo.clone(),
         &secret,
@@ -2341,7 +2354,7 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
     ]).await.unwrap();
     assert_eq!(
         repo.inspect_shared_link(key).await.unwrap(),
-        Some(("Personal alias".into(), true))
+        Some(("Personal alias".into(), true, true))
     );
     assert!(users
         .find_one(doc! {"_id":"resharer","referredBy":"resharer-referrer"})

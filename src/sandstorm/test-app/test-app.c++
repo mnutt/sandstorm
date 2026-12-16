@@ -963,6 +963,13 @@ public:
     edit.setName("edit");
     edit.initTitle().setDefaultText("Edit");
 
+    if (access("/var/enable-sharing-roles", F_OK) == 0) {
+      auto editor = viewInfo.initRoles(1)[0];
+      editor.initTitle().setDefaultText("Can read and write");
+      editor.initPermissions(1).set(0, true);
+      editor.setDefault(true);
+    }
+
     auto events = viewInfo.initEventTypes(4);
     events[0].setName("backgroundMessage");
     events[0].initVerbPhrase().setDefaultText("posted a message");

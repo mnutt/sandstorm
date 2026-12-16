@@ -42,6 +42,19 @@ impl Repository {
         write.finish(result).await
     }
     pub async fn claim_restore(&self, token: &str, id: &str) -> Result<RestorePlan, Error> {
+        super::writes::retry_aborted(|| self.claim_archive(token, id, BackupState::Uploaded)).await
+    }
+
+    pub(crate) async fn claim_clone(&self, token: &str, id: &str) -> Result<RestorePlan, Error> {
+        super::writes::retry_aborted(|| self.claim_archive(token, id, BackupState::Ready)).await
+    }
+
+    async fn claim_archive(
+        &self,
+        token: &str,
+        id: &str,
+        state: BackupState,
+    ) -> Result<RestorePlan, Error> {
         let grain_id = random_id()?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
@@ -52,7 +65,7 @@ impl Repository {
                 .collection::<Document>("rustShellBackups")
                 .update_one(
                     doc! {
-                        "_id": id, "accountId": &account.account_id, "state": BackupState::Uploaded,
+                        "_id": id, "accountId": &account.account_id, "state": state,
                         "expires": {"$gt": DateTime::now()},
                     },
                     doc! {"$set": {"state": BackupState::Restoring, "restoreGrainId": &grain_id}},

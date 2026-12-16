@@ -23,7 +23,7 @@
   import Apps from './Apps.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import Grains from './Grains.svelte';
-  import { listScheduledTasks } from './lib/grain-management';
+  import { cloneGrain, listScheduledTasks, saveSharedGrain } from './lib/grain-management';
   import Notifications from './Notifications.svelte';
   import './styles.css';
 
@@ -148,6 +148,19 @@
     service.start();
     return () => service.stop();
   });
+  async function saveLink(webkey: string, path: string) {
+    const account = model.accountKey;
+    const id = await saveSharedGrain(service.connection, webkey);
+    if (account === model.accountKey && route.page === 'shared' && route.webkey === webkey) {
+      sharedTabs = sharedTabs.filter(tab => tab.webkey !== webkey);
+      navigate(grainRoute(id, path));
+    }
+  }
+  async function copyGrain(id: string) {
+    const account = model.accountKey;
+    const copy = await cloneGrain(service.connection, id);
+    if (account === model.accountKey && route.page === 'grain' && route.grainId === id) navigate(grainRoute(copy));
+  }
   async function trashGrain(id: string) {
     const account = model.accountKey;
     await service.manageGrain(id, 'trash');
@@ -272,7 +285,7 @@
       {@const active = route.page==='shared' && route.webkey===tab.webkey}
       <LazyPage module={import('./SharedGrain.svelte')} {active}>
         {#snippet children(SharedGrain)}
-          <SharedGrain unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} {active}
+          <SharedGrain saveLink={() => saveLink(tab.webkey, tab.path)} unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} {active}
             openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
             toolbarTarget={toolbar} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}
             metadataChanged={(title,iconSrc)=>{sharedTabs=sharedTabs.map(item=>item.webkey===tab.webkey?{...item,title,iconSrc}:item);}} />
@@ -281,7 +294,7 @@
     {/each}
     {#each model.openGrains as grain (grain.url + ":" + (grain.frameRevision ?? 0))}
       {@const active = route.page === 'grain' && route.grainId === grain.grainId && model.activeGrain?.grainId === grain.grainId}
-      <GrainFrame {toolbarTarget} {active} trash={() => trashGrain(grain.grainId)}
+      <GrainFrame {toolbarTarget} {active} clone={() => copyGrain(grain.grainId)} trash={() => trashGrain(grain.grainId)}
         suspended={!!held || grain.suspended} activityReady={!held && !grain.suspended && model.status === 'ready'} unread={menuById.get(grain.grainId)?.unread}
         acknowledgeActivity={() => service.acknowledgeActivity(grain)}
         onFrameReload={() => service.frameReloaded(grain.grainId)} viewOffers={service.viewOffers(grain.grainId)}

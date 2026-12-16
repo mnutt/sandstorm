@@ -311,6 +311,25 @@ impl api::grain_handle::Server for GrainHandle {
             }
         }
     }
+    async fn clone_grain(
+        self: Rc<Self>,
+        _: api::grain_handle::CloneGrainParams,
+        mut results: api::grain_handle::CloneGrainResults,
+    ) -> capnp::Result<()> {
+        let copy = crate::restore::clone_grain(self.session.clone(), self.grain_id.clone());
+        match tokio::task::spawn_local(copy)
+            .await
+            .unwrap_or_else(|_| Err(crate::backend::uncertain().into()))
+        {
+            Ok(id) => {
+                results.get().init_result().init_value().set_grain_id(id);
+                Ok(())
+            }
+            Err(error) => {
+                crate::workflow::failure(error, results.get().init_result().init_failure())
+            }
+        }
+    }
     async fn prepare_backup(
         self: Rc<Self>,
         _: api::grain_handle::PrepareBackupParams,

@@ -12,6 +12,17 @@ export async function grainDisposition(connection:ShellConnection,id:string) {
   finally { handle.client.close(); }
 }
 
+export async function saveSharedGrain(connection: ShellConnection, webkey: string) {
+  const request = connection.shell.saveSharedGrain(p => { p.webkey = webkey; });
+  return unwrap((await connection.run(request.promise(), 'Save shared grain')).result).grainId;
+}
+
+export async function cloneGrain(connection: ShellConnection, id: string) {
+  const handle = connection.shell.grain(p => { p.grainId = id; }).getHandle();
+  try { return unwrap((await connection.run(handle.cloneGrain().promise(), 'Clone grain', {timeoutMs:null})).result).grainId; }
+  finally { handle.client.close(); }
+}
+
 export async function prepareBackup(connection: ShellConnection, id: string) {
   const handle = connection.shell.grain(p => { p.grainId = id; }).getHandle();
   try { return unwrap((await connection.run(handle.prepareBackup().promise(), 'Prepare backup', {timeoutMs:null})).result).url; }

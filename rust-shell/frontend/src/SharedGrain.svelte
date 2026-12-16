@@ -14,11 +14,11 @@
   import GrainFrame from './GrainFrame.svelte';
   import Panel from './components/ui/Panel.svelte';
   import Button from './components/ui/Button.svelte';
-  let { openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
-    {unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
+  let { saveLink, openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
+    {saveLink?:()=>Promise<void>;unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
       pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string)=>void} = $props();
   let phase = $state<'loading'|'choice'|'opening'|'open'|'error'>('loading');
-  let info = $state({title:'Shared grain',signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
+  let info = $state({title:'Shared grain',saved:false,canSave:false,signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
   let grain = $state<ActiveGrain|null>(null);
   let error = $state('');
   let connection: Conn | undefined;
@@ -130,7 +130,7 @@
       const response = await runOperation(client.inspect(params => {params.webkey=webkey;}).promise(), 'Check sharing link', {signal:lifetime.signal});
       if (current !== generation) return;
       const result = unwrap(response.result);
-      info = {title:result.title,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
+      info = {title:result.title,saved:result.saved,canSave:result.canSave,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
       accountChanged?.(info.signedIn);
       metadataChanged(info.title, '');
       phase = 'choice';
@@ -142,9 +142,24 @@
   }
   $effect(() => {
     if (!active || phase !== 'choice') return;
-    if (standalone && info.signedIn) void open(true);
+    if ((standalone || info.saved) && info.signedIn) void open(true);
     else if (!info.signedIn && info.guestsAllowed) void open(false);
   });
+  function chooseIdentity() {
+    clear();
+    initialDocument = true;
+    void start();
+  }
+  let saving = $state(false);
+  let saveError = $state('');
+  async function save() {
+    if (!saveLink || saving || !revealedIdentity) return;
+    saving = true;
+    saveError = '';
+    try { await saveLink(); }
+    catch (err) { saveError = applicationErrorMessage(err, 'Could not save this grain.'); }
+    finally { saving = false; }
+  }
   let revealedIdentity = $state(false);
   async function open(revealIdentity:boolean) {
     if (phase !== 'choice' || !client) return;
@@ -193,7 +208,17 @@
 <div class="shared-view" hidden={!active}>
   {#if grain}
     {#key frameRevision}
-      <GrainFrame {grain} {active} suspended={phase !== 'open'} activityReady={phase === 'open'} unread={revealedIdentity ? unreadFor?.(grain.grainId) : false}
+      {#snippet sharedActions()}
+        {#if !standalone && info.signedIn && saveLink}
+          {#if revealedIdentity && info.canSave}
+            <Button variant="secondary" title="Saved links reopen with your identity" disabled={saving} onclick={save}>{saving ? 'Saving…' : info.saved ? 'Open saved grain' : 'Add to my grains'}</Button>
+            {#if saveError}<span role="alert">{saveError}</span>{/if}
+          {:else if !revealedIdentity}
+            <Button variant="secondary" onclick={chooseIdentity}>Reveal identity</Button>
+          {/if}
+        {/if}
+      {/snippet}
+      <GrainFrame {sharedActions} {grain} {active} suspended={phase !== 'open'} activityReady={phase === 'open'} unread={revealedIdentity ? unreadFor?.(grain.grainId) : false}
         acknowledgeActivity={revealedIdentity ? async () => {
           if (session && active) unwrap((await session.acknowledgeActivity().promise()).result);
         } : undefined} {toolbarTarget} pathChanged={appPathChanged} onFrameReload={() => { initialDocument = false; }} canManage={false} {viewOffers}

@@ -12,6 +12,8 @@ use std::{
 };
 
 struct LinkInfo {
+    can_save: bool,
+    saved: bool,
     title: String,
     guests_allowed: bool,
     signed_in: bool,
@@ -66,7 +68,7 @@ impl SharedRow {
         repo: &Repository,
         login_key: Option<&str>,
     ) -> Result<(), crate::application_error::Error> {
-        let (_, guests_allowed) = repo
+        let (_, guests_allowed, _) = repo
             .inspect_shared_link_hash(&self.webkey_hash)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
@@ -165,23 +167,24 @@ impl SharedShell {
         &self,
         webkey: &str,
     ) -> Result<LinkInfo, crate::application_error::Error> {
-        let (title, guests_allowed) = self
+        let (title, guests_allowed, can_save) = self
             .repository
             .inspect_shared_link(webkey)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
         let account = match self.available_login(webkey).await? {
-            Some(key) => match self.repository.session_by_key(key).await {
-                Ok(info) => Some(info.account),
+            Some(key) => match self.repository.shared_visitor(key, webkey).await {
+                Ok(info) => Some(info),
                 Err(Error::Unauthorized) => None,
                 Err(error) => return Err(error.into()),
             },
             None => None,
         };
         let signed_in = account.is_some();
-        let (account_name, account_picture_url) =
-            account.map(|a| (a.name, a.picture_url)).unwrap_or_default();
+        let (account_name, account_picture_url, saved) = account.unwrap_or_default();
         Ok(LinkInfo {
+            can_save,
+            saved: saved && can_save,
             title,
             guests_allowed,
             signed_in,
@@ -380,6 +383,8 @@ impl shared_shell::Server for SharedShell {
         self.signed_in.set(info.signed_in);
         let mut out = results.get().init_result().init_value();
         out.set_title(&info.title);
+        out.set_saved(info.saved);
+        out.set_can_save(info.can_save);
         out.set_guests_allowed(info.guests_allowed);
         out.set_signed_in(info.signed_in);
         out.set_account_picture_url(info.account_picture_url.as_str());

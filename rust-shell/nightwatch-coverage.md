@@ -81,13 +81,13 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/grain.js | Dev Account- Test grain restart | Rust | auth.test.mjs Grain management restarts and checks the new frame |
 | tests/grain.js | Dev Account- Test grain debug | Rust | recovery.mjs verifyGrainDebugLog |
 | tests/grain.js | Test grain not found | Rust | recovery.mjs verifyGrainLinks checks sign-in first, then the missing grain message |
-| tests/grain.js | Test clone grain title | Gap | No clone action with a default copy title |
-| tests/grain.js | Sign in at grain URL | Partial | verifyGrainLinks checks direct sign-in. Shared link redemption after sign-in differs |
+| tests/grain.js | Test clone grain title | Rust | recovery.mjs verifyGrainLinks checks a distinct copy, persisted title, independent app data and unchanged source title |
+| tests/grain.js | Sign in at grain URL | Rust | recovery.mjs verifyGrainLinks and verifyResharing sign in at direct and shared URLs, save access and repeat after logout |
 | tests/grain.js | Logging out closes grain | Rust | recovery.mjs verifyGrainLinks checks logout and frame cleanup |
 | tests/grain.js | Test grain anonymous user | Rust | recovery.mjs verifyGrainLinks opens a shared app while signed out |
-| tests/grain.js | Test roleless sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
-| tests/grain.js | Test role sharing | Partial | recovery.mjs recipientListOpen covers grants. Check recipient resharing with and without roles |
-| tests/grain.js | Test grain reveal identity interstitial | Partial | recovery.mjs coldOwnerOpen checks identity choices. Verify remembered choice and anonymous-to-identified switch |
+| tests/grain.js | Test roleless sharing | Rust | recovery.mjs verifyResharing creates and follows a three-person chain with no app roles, checks access and revokes the source |
+| tests/grain.js | Test role sharing | Rust | recovery.mjs verifyResharing checks the default editor role and effective edit permission for both recipients before revocation |
+| tests/grain.js | Test grain reveal identity interstitial | Rust | recovery.mjs verifyResharing switches from anonymous to identified and remembers explicitly saved links. Unsaved links still ask even for owners |
 | tests/i18n.js | Test TAPi18n replacement behavior | Bridge | installed.mjs runs the Meteor client TAPi18n regression helper |
 | tests/notifications.js | Test notification server behavior | Bridge | installed.mjs Notifications |
 | tests/organization.js | Test organization membership and login validation | Bridge | installed.mjs OrganizationMembershipAndLoginValidation |

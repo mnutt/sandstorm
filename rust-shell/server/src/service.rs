@@ -162,6 +162,30 @@ impl Shell {
 }
 
 impl shell::Server for Shell {
+    async fn save_shared_grain(
+        self: Rc<Self>,
+        params: shell::SaveSharedGrainParams,
+        mut results: shell::SaveSharedGrainResults,
+    ) -> capnp::Result<()> {
+        let key = params.get()?.get_webkey()?.to_str()?;
+        let result = match self
+            .session
+            .as_ref()
+            .and_then(|s| Some((s.repository.as_ref()?, &s.token)))
+        {
+            Some((repo, token)) => repo.save_shared_grain(token, key).await,
+            None => Err(crate::repository::Error::Unauthorized),
+        };
+        match result {
+            Ok(id) => {
+                results.get().init_result().init_value().set_grain_id(id);
+                Ok(())
+            }
+            Err(error) => {
+                crate::workflow::failure(error.into(), results.get().init_result().init_failure())
+            }
+        }
+    }
     async fn begin_backup_restore(
         self: Rc<Self>,
         _: shell::BeginBackupRestoreParams,

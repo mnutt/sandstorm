@@ -143,6 +143,8 @@ struct AccountProfile {
 }
 
 interface Shell {
+  saveSharedGrain @15 (webkey :Text) -> (result :Result(CreatedGrain));
+  # Explicitly save a sharing link to the signed-in account.
   watchGrains @0 (query :GrainQuery, observer :GrainObserver) -> (subscription :Subscription);
   watchNotifications @1 (page :UInt32, observer :NotificationObserver, unreadOnly :Bool) -> (subscription :Subscription);
 
@@ -168,6 +170,8 @@ interface Shell {
 
 # Separate public bootstrap. Possession of a shared webkey never exposes Shell.
 struct SharedInfo {
+  saved @5 :Bool;
+  canSave @6 :Bool;
   title @0 :Text;
   guestsAllowed @1 :Bool;
   signedIn @2 :Bool;
@@ -855,6 +859,7 @@ struct ScheduledTaskInfo {
 }
 struct ScheduledTaskPage { tasks @0 :List(ScheduledTaskInfo); nextCursor @1 :Text; }
 interface GrainHandle {
+  cloneGrain @8 () -> (result :Result(CreatedGrain));
   acknowledgeActivity @6 (lease :Text) -> (result :Result(Empty));
   listScheduledTasks @7 (after :Text) -> (result :Result(ScheduledTaskPage));
   read @0 () -> (result :Result(GrainManagementState));

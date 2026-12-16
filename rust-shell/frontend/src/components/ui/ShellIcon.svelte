@@ -1,9 +1,11 @@
 <script lang="ts">
-  let { name, toolbar = false }: { toolbar?: boolean; name: 'pin' | 'menu' | 'account' | 'shield' | 'logout' | 'terminal' | 'calendar-clock' | 'download' | 'restart' | 'trash' | 'apps' | 'folder' | 'grains' | 'external' | 'sidebar' | 'pencil' | 'close' | 'share' | 'users' | 'bell' } = $props();
+  let { name, toolbar = false }: { toolbar?: boolean; name: 'copy' | 'pin' | 'menu' | 'account' | 'shield' | 'logout' | 'terminal' | 'calendar-clock' | 'download' | 'restart' | 'trash' | 'apps' | 'folder' | 'grains' | 'external' | 'sidebar' | 'pencil' | 'close' | 'share' | 'users' | 'bell' } = $props();
 </script>
 <svg aria-hidden="true" width={toolbar ? 18 : 20} height={toolbar ? 18 : 20} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={toolbar ? 1.8 : 1.6} stroke-linecap={toolbar ? 'round' : 'square'} stroke-linejoin={toolbar ? 'round' : 'miter'}>
   {#if name === 'apps'}
     <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+  {:else if name === 'copy'}
+    <rect x="8" y="8" width="13" height="13" rx="2" /><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1" />
   {:else if name === 'pin'}
     <path d="M14 3l7 7-3 1-4 5-1 4-9-9 4-1 5-4zM8.5 15.5 3 21" />
   {:else if name === 'menu'}

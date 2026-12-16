@@ -1405,7 +1405,86 @@ async function verifyBackgrounding(page, grainId) {
   }
 }
 
-async function verifyGrainLinks(browser, owner, grainId) {
+async function verifyResharing(browser, owner, grainId, withRole) {
+  const url = origin + '/grain/' + grainId;
+  const bob = await browser.newPage({ignoreHTTPSErrors:true});
+  const carol = await browser.newPage({ignoreHTTPSErrors:true});
+  const dialog = page => page.getByRole('dialog', {name:'Sharing'});
+  const app = page => page.frameLocator('.frame-stage iframe:visible');
+  const loaded = page => expect(app(page).getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+  async function share(page, label) {
+    await page.getByRole('button', {name:'Share', exact:true}).click();
+    const popup = dialog(page);
+    await expect(popup.getByLabel('Permissions', {exact:true})).toHaveValue(withRole ? '0' : 'none');
+    if (withRole) await expect(popup.getByRole('option', {name:'Can read and write'})).toHaveCount(1);
+    await popup.getByLabel('Link label').fill(label);
+    await popup.getByRole('button', {name:'Create link'}).click();
+    return popup.getByLabel('New sharing link').inputValue();
+  }
+  async function accept(page, name) {
+    await page.getByRole('button', {name:new RegExp('Open as ' + name)}).click();
+    await loaded(page);
+    await page.getByRole('button', {name:'Add to my grains'}).click();
+    await expect(page).toHaveURL(url);
+    await loaded(page);
+    await expect(page.getByRole('button', {name:'Clone grain'})).toHaveCount(0);
+    const profile = await app(page).locator('body').evaluate(async () => (await doGet('/identity-profile')).responseText);
+    assert.ok(profile.startsWith(name));
+    const permission = await app(page).locator('body').evaluate(async () => (await doGet('/editing-permission')).responseText);
+    assert.equal(permission, withRole ? 'editor' : 'viewer');
+  }
+  try {
+    await owner.goto(url);
+    await loaded(owner);
+    const first = await share(owner, 'For Bob');
+    async function signInAtLink() {
+      await bob.goto(first);
+      await loaded(bob);
+      await bob.getByRole('button', {name:'Account: Account'}).click();
+      await bob.getByRole('link', {name:'Sign in with Sandstorm'}).click();
+      await bob.getByRole('button', {name:'Bob', exact:true}).click();
+      await expect(bob).toHaveURL(first);
+    }
+    await signInAtLink();
+    await bob.getByRole('button', {name:'Open anonymously'}).click();
+    await loaded(bob);
+    await expect(bob.getByRole('button', {name:'Add to my grains'})).toHaveCount(0);
+    await bob.getByRole('button', {name:'Reveal identity'}).click();
+    await accept(bob, 'Bob');
+    await bob.getByRole('button', {name:/^Account: Bob/}).click();
+    await bob.getByRole('button', {name:'Sign out', exact:true}).click();
+    await expect(bob).toHaveURL(origin + '/login');
+    await signInAtLink();
+    await loaded(bob);
+    await bob.getByRole('button', {name:'Open saved grain'}).click();
+    await expect(bob).toHaveURL(url);
+    await loaded(bob);
+    const second = await share(bob, 'For Carol');
+    await carol.goto(origin + '/login');
+    await carol.getByRole('button', {name:'Carol', exact:true}).click();
+    await expect(carol.locator('.account-name')).toHaveText(/Carol/);
+    await carol.goto(second);
+    await accept(carol, 'Carol');
+    const third = await share(carol, 'From Carol');
+    await owner.goto(third);
+    await owner.getByRole('button', {name:/Open as Alice/}).click();
+    await loaded(owner);
+    await owner.goto(url);
+    await owner.getByRole('button', {name:'Who has access', exact:true}).click();
+    await expect(dialog(owner).getByRole('table')).toContainText('Bob');
+    await expect(dialog(owner).getByRole('table')).toContainText('Carol');
+    const row = dialog(owner).getByRole('row').filter({hasText:'For Bob'});
+    await row.getByRole('button', {name:'Revoke'}).click();
+    await dialog(owner).getByRole('button', {name:'Confirm revoke'}).click();
+    await expect(row).toHaveCount(0);
+    await carol.goto(second);
+    await expect(carol.getByRole('alert')).toContainText('This sharing link is no longer available.');
+  } finally {
+    await Promise.all([bob.close(), carol.close()]);
+  }
+}
+
+async function verifyGrainLinks(directory, browser, owner, grainId) {
   const url = origin + '/grain/' + grainId;
   const share = {name:'Share', exact:true};
   const visitor = await browser.newPage({ignoreHTTPSErrors:true});
@@ -1440,6 +1519,27 @@ async function verifyGrainLinks(browser, owner, grainId) {
     await verifyNoAccess();
 
     await owner.goto(url);
+    const original = 'Installed test grain';
+    await expect(owner.frameLocator('.frame-stage iframe:visible').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+    await expect(owner.getByRole('heading', {name:original, exact:true})).toBeVisible();
+    // The copy starts with a named role, while the original stays roleless.
+    // This also verifies that the clone has its own copy of the app's files.
+    const marker = join(directory, 'var/sandstorm/grains', grainId, 'sandbox/enable-sharing-roles');
+    await writeFile(marker, '', {flag:'wx'});
+    try {
+      await owner.getByRole('button', {name:'Clone grain', exact:true}).click();
+      await expect(owner.getByRole('heading', {name:'Copy of ' + original, exact:true})).toBeVisible({timeout:30000});
+    } finally {
+      await unlink(marker);
+    }
+    const copy = new URL(owner.url()).pathname.split('/')[2];
+    assert.ok(copy && copy !== grainId);
+    await expect(owner.frameLocator('.frame-stage iframe:visible').getByRole('heading', {name:'Test App'}))
+      .toBeVisible({timeout:30000});
+    await owner.reload();
+    await expect(owner.getByRole('heading', {name:'Copy of ' + original, exact:true})).toBeVisible();
+    await owner.goto(url);
+    await expect(owner.getByRole('heading', {name:original, exact:true})).toBeVisible();
     await owner.getByRole('button', share).click();
     const dialog = owner.getByRole('dialog', {name:'Sharing'});
     await dialog.getByLabel('Link label').fill('Temporary visitor');
@@ -1463,6 +1563,8 @@ async function verifyGrainLinks(browser, owner, grainId) {
       await expect(page.getByRole('alert')).toContainText('This sharing link is no longer available.');
       await expect(page.locator('.frame-stage iframe')).toHaveCount(0);
     }
+    await verifyResharing(browser, owner, grainId, false);
+    await verifyResharing(browser, owner, copy, true);
   } finally {
     await Promise.all([guest.close(), visitor.close()]);
   }
@@ -4870,7 +4972,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       return;
     }
     if (recoveryCase === 'grain-links') {
-      await verifyGrainLinks(browser, page, grainId);
+      await verifyGrainLinks(directory, browser, page, grainId);
       return;
     }
     if (recoveryCase === 'web-publishing') {

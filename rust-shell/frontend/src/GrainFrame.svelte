@@ -19,7 +19,7 @@
   import { powerboxRequest, rpcId, type PowerboxRequest } from './lib/protocol';
   import { record, GrainTitleSubscriptions } from './lib/protocol';
   import type { ActiveGrain } from './lib/shell';
-  let { grain, active, trash, unread, suspended = false, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; trash?: () => Promise<void>; suspended?:boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
+  let { grain, active, sharedActions, clone, trash, unread, suspended = false, activityReady = true, acknowledgeActivity, toolbarTarget, viewOffers, openOffer, canManage = true, sharingActions, powerboxActions, renderTemplate, pathChanged, rename, restart, onFrameReload, prepareBackup, scheduledTasks }: { grain: ActiveGrain; active: boolean; sharedActions?: import('svelte').Snippet; clone?: () => Promise<void>; trash?: () => Promise<void>; suspended?:boolean; unread?:boolean; activityReady?:boolean; acknowledgeActivity?:()=>Promise<void>; toolbarTarget: HTMLElement; canManage?:boolean; viewOffers?:ViewOffers; openOffer?:(path:string,mainHref:string)=>string|void; restart?: () => Promise<void>; onFrameReload?: () => void; prepareBackup?: () => Promise<string>; scheduledTasks?: (after:string) => ReturnType<typeof listScheduledTasks>; sharingActions?: SharingActions; powerboxActions?: PowerboxActions; renderTemplate: (input: unknown, document: AbortSignal) => Promise<string>; pathChanged: (path: string) => void; rename: (title: string) => Promise<void> } = $props();
   let visible = $state(document.visibilityState === 'visible');
   let offerLink = $state('');
   let offerFailed = $state(false);
@@ -247,8 +247,9 @@
   </Modal>
       </div>{/if}
     </div>
+    {#if active && !suspended}{@render sharedActions?.()}{/if}
     {#if active && canManage && !suspended}
-      <GrainToolbar bind:this={toolbar} {grain} {trash} {scheduledTasks} {sharingActions}
+      <GrainToolbar bind:this={toolbar} {grain} {clone} {trash} {scheduledTasks} {sharingActions}
         prepareBackup={prepareBackup && prepareOnce}
         restart={restart && restartApp} restartDisabled={restarting || reloadState === 'loading'} />
     {/if}
@@ -364,7 +365,7 @@
   .toolbar[hidden], .grain-view[hidden] { display: none; }
   h2, .grain-title p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title-text { min-width: 0; }
-  @container grain-bar (width < 16rem) {
+  @container grain-bar (width < 28rem) {
     .grain-title { gap: var(--ss-space-1); }
   }
   .rename-action { flex: none; opacity: 0; }

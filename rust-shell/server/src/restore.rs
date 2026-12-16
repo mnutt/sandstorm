@@ -44,7 +44,7 @@ impl api::backup_restore::Server for Restore {
         // Keep the claimed mutation alive if the browser drops its connection.
         let session = self.session.clone();
         let id = self.id.clone();
-        let result = tokio::task::spawn_local(async move { restore(session, id).await })
+        let result = tokio::task::spawn_local(async move { restore(&session, &id, false).await })
             .await
             .unwrap_or_else(|_| Err(backend::uncertain().into()));
         match result {
@@ -82,18 +82,39 @@ impl api::backup_restore::Server for Restore {
         }
     }
 }
-async fn restore(session: Session, id: String) -> Result<String, Error> {
+pub async fn clone_grain(session: Session, grain: String) -> Result<String, Error> {
+    let repo = session
+        .repository
+        .as_ref()
+        .ok_or_else(backend::unavailable)?;
+    let id = session.prepare_backup(&grain).await?;
+    let result = restore(&session, &id, true).await;
+    if result.is_err() {
+        // Also retire the archive if quota or authorization failed before claim.
+        let _ = repo.abandon_backup(&id).await;
+    }
+    result
+}
+
+async fn restore(session: &Session, id: &str, cloning: bool) -> Result<String, Error> {
     let repo = session
         .repository
         .as_ref()
         .ok_or_else(backend::unavailable)?;
     let backend = session.backend.as_ref().ok_or_else(backend::unavailable)?;
-    refresh_ldap_quota(&session).await?;
-    let _guard = session.file_jobs.lock(&id).await;
-    let plan = repo.claim_restore(&session.token, &id).await?;
+    refresh_ldap_quota(session).await?;
+    let _guard = session.file_jobs.lock(id).await;
+    let plan = if cloning {
+        repo.claim_clone(&session.token, id).await?
+    } else {
+        repo.claim_restore(&session.token, id).await?
+    };
     let result = async {
-        let info = backend.restore_backup(&plan).await?;
-        refresh_ldap_quota(&session).await?;
+        let mut info = backend.restore_backup(&plan).await?;
+        if cloning {
+            info.title = format!("Copy of {}", info.title);
+        }
+        refresh_ldap_quota(session).await?;
         repo.publish_restore(&session.token, &plan, &info).await?;
         Ok(plan.grain_id.clone())
     }
