@@ -65,15 +65,15 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/basic.js | Test setup session clear invalidates token | Rust | recovery.mjs verifyBrowserSetup checks authorized configuration, session removal after promotion, and denial with the old cookie |
 | tests/basic.js | Test OIDC signin URL and index migration coverage | Rust | recovery.mjs nativeOidcLogin and rust-only check the authorization URL, missing configuration and index upgrade. oidc_tests.rs checks email claims and bootstrap_tests.rs checks duplicate IDs |
 | tests/basic.js | Test replica migration coordination | Rust | recovery.mjs rust-only checks pending initialization at startup. bootstrap_tests.rs concurrent_standalone_migrations checks both callers, restart and read failure. Rust runs migrations directly without Meteor observers |
-| tests/basic.js | Test demo login command | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test local install | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test upgrade | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test downgrade | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test remote install | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test new grain | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test grain frame | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test grain restart | Gap | No Rust demo account workflow |
-| tests/grain.js | Demo: Test grain debug | Gap | No Rust demo account workflow |
+| tests/basic.js | Test demo login command | Unsupported | Rust omits temporary account sign-in through `/demo`. |
+| tests/grain.js | Demo: Test local install | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
+| tests/grain.js | Demo: Test upgrade | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
+| tests/grain.js | Demo: Test downgrade | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
+| tests/grain.js | Demo: Test remote install | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
+| tests/grain.js | Demo: Test new grain | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
+| tests/grain.js | Demo: Test grain frame | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
+| tests/grain.js | Demo: Test grain restart | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
+| tests/grain.js | Demo: Test grain debug | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
 | tests/grain.js | Dev Account- Test local install | Rust | standalone-grain.mjs verifyUploadedUpgrade installs a local SPK |
 | tests/grain.js | Dev Account- Test upgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement and downgrade refusal |
 | tests/grain.js | Dev Account- Test downgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement and downgrade refusal |
