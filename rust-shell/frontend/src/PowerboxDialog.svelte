@@ -22,7 +22,7 @@
   let error = $state('');
   let validationError = $state('');
   let sharingPending = $state(false);
-  let initial: Extract<PowerboxState,{status:'choices'}> | undefined;
+  let initial = $state.raw<Extract<PowerboxState,{status:'choices'}>>();
   const seenChoices = new Set<string>();
   let preferredChoices = $state<PowerboxCandidate[]>([]);
   let otherChoices = $state<PowerboxCandidate[]>([]);
@@ -375,20 +375,21 @@
         <TextInput aria-label="Search connection options" bind:value={search} maxlength={256}
           onkeydown={selectSoleMatch} placeholder="Search apps and capabilities" />
       </div>
-      <ul class="candidates" bind:this={list} aria-busy={searching}>
-        {#if !debouncing}
-          {#each visibleChoices as item (item.key)}
-            <li><button class="candidate" onclick={() => selectChoice(item)}>
-              {#if item.identity}<Avatar src={item.iconSrc || ''} name={item.title} size={32} />{:else}<GrainIcon src={item.iconSrc || ''} />{/if}<span><strong>{item.title}</strong>{#if item.detail}<small>{item.detail}</small>{/if}</span>
-            </button></li>
-          {:else}
-            {#if !hasMore && !pageError && !limited && (!hasLegacy || query)}<li class="empty">No matching options.</li>{/if}
-          {/each}
-          {#if hasMore && !pageError}<li class="sentinel" aria-hidden="true" use:watchEnd></li>{/if}
-        {/if}
+      <!-- Size the scroll area from the unfiltered choices. Keep the previous
+           rows in place during debounce, but prevent stale selections. -->
+      <ul class="candidates" bind:this={list} aria-busy={searching} inert={debouncing}
+        style:--rows={initial?.hasMore ? 6 : Math.max(1, initial?.candidates.length ?? 0)}>
+        {#each visibleChoices as item (item.key)}
+          <li><button class="candidate" onclick={() => selectChoice(item)}>
+            {#if item.identity}<Avatar src={item.iconSrc || ''} name={item.title} size={32} />{:else}<GrainIcon src={item.iconSrc || ''} />{/if}<span><strong>{item.title}</strong>{#if item.detail}<small>{item.detail}</small>{/if}</span>
+          </button></li>
+        {:else}
+          {#if !hasMore && !pageError && !limited && (!hasLegacy || query)}<li class="empty">No matching options.</li>{/if}
+        {/each}
+        {#if hasMore && !pageError}<li class="sentinel" aria-hidden="true" use:watchEnd></li>{/if}
+        {#if pageError}<li role="alert">{pageError}</li>
+        {:else if searching && !debouncing}<li><LoadingStatus label={query ? 'Searching options…' : 'Loading more options…'} /></li>{/if}
       </ul>
-      {#if pageError}<p role="alert">{pageError}</p>
-      {:else if searching}<LoadingStatus label={query || debouncing ? 'Searching options…' : 'Loading more options…'} />{/if}
       <div><Button variant="secondary" onclick={() => { pasting = true; }}>Paste capability link</Button></div>
       {#if limited}<p class="hint">Showing the first 64 options.</p>{/if}
       {#if hasLegacy}<p class="hint">Choose a saved payment card or add a new one in the main shell.</p>{/if}
@@ -412,7 +413,7 @@
   form { display: grid; gap: var(--ss-space-3); }
   label { display: grid; gap: var(--ss-space-1); font-size: var(--ss-text-small); font-weight: 600; }
   .hint, small, .empty { color: var(--ss-muted); font-size: var(--ss-text-small); }
-  .candidates { list-style: none; padding: 0; margin: 0; max-height: 45dvh; overflow: auto; }
+  .candidates { list-style: none; padding: 0; margin: 0; height: min(45dvh, 24rem, calc(var(--rows) * 4rem)); overflow: auto; scrollbar-gutter: stable; }
   .sentinel { height: 1px; }
   li + li:not(.sentinel) { border-top: 1px solid var(--ss-border); }
   .candidate { display: flex; align-items: center; gap: var(--ss-space-3); width: 100%; border: 0; padding: var(--ss-space-3); text-align: left; background: transparent; color: var(--ss-text); cursor: pointer; font: inherit; }

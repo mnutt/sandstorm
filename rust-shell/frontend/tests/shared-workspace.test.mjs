@@ -408,17 +408,27 @@ test('account chooser pages matches, corrects rejected selections and reports in
   const search = dialog.getByRole('textbox',{name:'Search connection options'});
   await expect(search).toBeFocused();
   await expect(dialog.getByRole('button',{name:'Load more options'})).toHaveCount(0);
+  const pickerLayout = async () => ({
+    modal:await dialog.boundingBox(),
+    search:await search.boundingBox(),
+    footer:await dialog.getByRole('button',{name:'Cancel request'}).boundingBox(),
+  });
+  const initialLayout = await pickerLayout();
   await search.fill('First');
+  assert.deepEqual(await pickerLayout(),initialLayout);
   await expect.poll(()=>pages.length).toBe(1);
   await expect(dialog.getByText('Searching options…')).toBeVisible();
+  assert.deepEqual(await pickerLayout(),initialLayout);
   await search.press('Enter');
   await expect(search).toBeFocused();
   await search.fill('Another');
   slowPage.resolve();
   await expect(dialog.getByRole('button',{name:'Another option'})).toBeVisible();
+  assert.deepEqual(await pickerLayout(),initialLayout);
   assert.deepEqual(pages.slice(-2),[['Another',1],['Another',2]]);
   await search.fill('absent');
   await expect(dialog.getByText('No matching options.')).toBeVisible();
+  assert.deepEqual(await pickerLayout(),initialLayout);
   await search.fill('NOTEbook  first');
   await expect(dialog.getByRole('button',{name:'First option'})).toBeVisible();
   await expect(dialog.getByText('Searching options…')).toHaveCount(0);
@@ -428,10 +438,19 @@ test('account chooser pages matches, corrects rejected selections and reports in
   await dialog.getByRole('button',{name:'Back'}).click();
   await search.fill('');
   await expect(dialog.getByRole('button',{name:'Entry 29'})).toBeVisible();
+  assert.deepEqual(await pickerLayout(),initialLayout);
   await expect(dialog.getByRole('button',{name:'Another option'})).toHaveCount(0);
   await dialog.getByRole('button',{name:'Entry 29'}).scrollIntoViewIfNeeded();
   await expect(dialog.locator('li button').first()).toHaveText('Another option');
   assert.deepEqual(pages.slice(-2),[['',1],['',2]]);
+
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width:375,height:667});
+  const mobileLayout = await pickerLayout();
+  await search.fill('absent');
+  await expect(dialog.getByText('No matching options.')).toBeVisible();
+  assert.deepEqual(await pickerLayout(),mobileLayout);
+  await page.setViewportSize(desktop);
   const input = dialog.getByLabel('API capability link');
   const submit = dialog.getByRole('button',{name:'Connect using link'});
   await dialog.getByRole('button',{name:'Paste capability link'}).press('Enter');
