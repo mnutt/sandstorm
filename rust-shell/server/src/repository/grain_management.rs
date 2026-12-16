@@ -2,6 +2,7 @@
 mod activity_read;
 mod creation;
 use super::error::storage_error;
+use super::shared_links::{Principal, ProofRows};
 use super::{presentation::truth, Error, Repository};
 use crate::read_model::GrainState;
 use mongodb::{
@@ -38,69 +39,84 @@ impl Repository {
         Ok(account.account_id)
     }
 
-    async fn grain_state_for(
+    // Mutations operate on list membership, including revoked entries that
+    // the recipient can still remove. They never need a permission proof.
+    async fn list_state(
         &self,
         account: &str,
         id: &str,
-        mut transaction: Option<&mut ClientSession>,
+        tx: &mut ClientSession,
     ) -> Result<GrainState, Error> {
-        let grains = self.db.collection::<Document>("grains");
-        let query = grains
-            .find_one(doc! {"_id":id})
-            .projection(doc! {"userId":1, "trashed":1, "suspended":1});
-        let grain = match transaction.as_deref_mut() {
-            Some(tx) => query.session(tx).await,
-            None => query.await,
-        }
-        .map_err(storage_error("grain_management.grain_state_for"))?;
-        if let Some(row) = grain
-            .as_ref()
-            .filter(|g| g.get_str("userId").ok() == Some(account))
-        {
-            return Ok(if truth(row.get("trashed")) {
-                GrainState::Trashed
-            } else {
-                GrainState::Active
-            });
-        }
-        // A fresh grant takes precedence over earlier trashed entries.
-        // Only report owner trash to a recipient with a current list entry.
-        let tokens = self.db.collection::<Document>("apiTokens");
-        if grain.is_some_and(|g| truth(g.get("trashed")) && !truth(g.get("suspended"))) {
-            let mut filter = Self::active_share_filter(id, DateTime::now());
-            filter.insert("owner.user.accountId", account);
-            let query = tokens.find_one(filter).projection(doc! {"_id":1});
-            let active = match transaction.as_deref_mut() {
-                Some(tx) => query.session(tx).await,
-                None => query.await,
-            }
-            .map_err(storage_error("grain_management.active_recipient"))?;
-            if active.is_some() {
-                return Ok(GrainState::OwnerTrashed);
-            }
-        }
-        // Revoked entries still belong to the list until explicitly removed.
-        let query = tokens
-            .find_one(
-                doc! {"grainId":id,"owner.user.accountId":account,"objectId":{"$exists":false}},
-            )
-            .sort(doc! {"trashed":1})
-            .projection(doc! {"trashed":1});
-        let entry = match transaction {
-            Some(tx) => query.session(tx).await,
-            None => query.await,
-        }
-        .map_err(storage_error("grain_management.grain_state_for"))?;
+        let owned = self
+            .db
+            .collection::<Document>("grains")
+            .find_one(doc! {"_id":id, "userId":account})
+            .projection(doc! {"trashed":1})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("grain_management.owned"))?;
+        let entry = match owned {
+            Some(row) => Some(row),
+            // A fresh grant takes precedence over earlier trashed entries.
+            None => self
+                .db
+                .collection::<Document>("apiTokens")
+                .find_one(
+                    doc! {"grainId":id,"owner.user.accountId":account,"objectId":{"$exists":false}},
+                )
+                .sort(doc! {"trashed":1})
+                .projection(doc! {"trashed":1})
+                .session(tx)
+                .await
+                .map_err(storage_error("grain_management.recipient"))?,
+        };
         Ok(match entry {
             None => GrainState::Unavailable,
             Some(row) if truth(row.get("trashed")) => GrainState::Trashed,
             Some(_) => GrainState::Active,
         })
     }
+
+    async fn owner_trash_applies(
+        &self,
+        account: &str,
+        id: &str,
+        snapshot: &mut ClientSession,
+    ) -> Result<bool, Error> {
+        let Some(mut grain) = self.db.collection::<Document>("grains")
+            .find_one(doc! {"_id":id,"trashed":{"$exists":true},"suspended":{"$ne":true},"userId":{"$type":"string","$ne":account}})
+            .projection(doc! {"userId":1,"cachedViewInfo.permissions":1,"cachedViewInfo.roles":1})
+            .session(&mut *snapshot).await.map_err(storage_error("grain_management.owner_trash"))?
+        else { return Ok(false); };
+
+        // For this explanation only, ask whether an explicit grant would
+        // still reach the owner after restore. Require a real grant even on
+        // legacy public grains. Never reuse these rows for opening a session.
+        grain.insert("private", true);
+        let mut rows = ProofRows::default();
+        rows.set_grain(id, grain);
+        rows.permits(
+            self,
+            snapshot,
+            id,
+            Principal::Account(account.to_owned()),
+            Default::default(),
+        )
+        .await
+    }
+
     pub async fn grain_state(&self, token: &str, id: &str) -> Result<GrainState, Error> {
         validate_id(id)?;
-        let account = self.authorize(token).await?;
-        let state = self.grain_state_for(&account.account_id, id, None).await?;
+        let account = self.authorize(token).await?.account_id;
+        let mut snapshot = self.gateway_snapshot().await?;
+        let mut state = self.list_state(&account, id, &mut snapshot).await?;
+        if state == GrainState::Active
+            && self
+                .owner_trash_applies(&account, id, &mut snapshot)
+                .await?
+        {
+            state = GrainState::OwnerTrashed;
+        }
         self.authorize(token).await?;
         Ok(state)
     }
@@ -114,7 +130,7 @@ impl Repository {
         let mut write = self.begin_write(token).await?;
         let (transaction, account) = write.parts();
         let outcome = async {
-            if self.grain_state_for(&account.account_id, id, Some(&mut *transaction)).await?
+            if self.list_state(&account.account_id, id, transaction).await?
                 == GrainState::Unavailable {
                 return Err(Error::GrainUnavailable);
             }
@@ -156,7 +172,7 @@ impl Repository {
         let mut write = self.begin_write(token).await?;
         let (transaction, account) = write.parts();
         let outcome = async {
-            if self.grain_state_for(&account.account_id, id, Some(&mut *transaction)).await? == GrainState::Unavailable {
+            if self.list_state(&account.account_id, id, transaction).await? == GrainState::Unavailable {
                 return Err(Error::GrainUnavailable);
             }
             // Keep the shutdown marker across restore. Launches wait for cleanup to

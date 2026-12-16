@@ -13,6 +13,7 @@ interface Tab { service: GrainService; grain: ActiveGrain | null; opening: boole
 export class GrainWorkspace {
   private tabs = new Map<string, Tab>();
   private dispositionChecks = new Map<string, symbol>();
+  private failedOpen?: { id: string; error: string; trash?: ShellState['grainTrash']; recheck?: boolean };
   private selected: string | null = null;
   private account: string | null = null;
   private saved = new Map<string,string>();
@@ -41,12 +42,17 @@ export class GrainWorkspace {
   constructor(private connection: ShellConnection, private changed: (patch: Partial<ShellState>) => void) {}
   private publish() {
     const tab = this.selected ? this.tabs.get(this.selected) : undefined;
-    this.changed({ activeGrain: tab?.grain ?? null, openingGrain: tab?.opening ?? false,
+    const failure = this.failedOpen;
+    this.changed({ activeGrain: tab?.grain ?? null, grainTrash:failure?.trash,
+      openingGrain: !!tab?.opening || (!!failure && !failure.trash),
       retryTabs: [...this.saved].filter(([id]) => !this.tabs.has(id)).map(([grainId,path]) => ({grainId,path})),
       openGrains: [...this.saved.keys()].flatMap(id => { const grain=this.tabs.get(id)?.grain; return grain ? [grain] : []; }) });
   }
   select(id: string | null) {
-    if (this.selected !== id) this.changed({grainError:'', grainTrash:undefined});
+    if (this.selected !== id) {
+      this.failedOpen = undefined;
+      this.changed({grainError:''});
+    }
     this.selected = id;
     // An unfinished open is canceled on navigation; established tabs stay live.
     for (const [key, tab] of this.tabs) if (key !== id && tab.opening && !tab.grain && !tab.background) {
@@ -57,7 +63,8 @@ export class GrainWorkspace {
   }
   reset(suspend = false) {
     ++this.generation;
-    this.changed({grainTrash:undefined});
+    if (!suspend) this.failedOpen = undefined;
+    else if (this.failedOpen) this.failedOpen.recheck = true;
     this.dispositionChecks.clear();
     for (const [id, tab] of [...this.tabs]) {
       // Remove first to suppress callbacks from discarded capabilities.
@@ -72,18 +79,24 @@ export class GrainWorkspace {
     this.publish();
   }
   resume(menu: Grain[]) {
+    // Reconnect refreshes the explanation without replaying the open.
+    if (this.failedOpen?.recheck) {
+      this.failedOpen.recheck = false;
+      void this.checkDisposition(this.failedOpen.id);
+    }
     for (const [id, tab] of this.tabs) {
       if (tab.grain?.suspended && !tab.opening) void tab.service.open(id, tab.grain.path, menu);
     }
   }
   close(id = this.selected) {
     const tab = id ? this.tabs.get(id) : undefined;
+    if (this.failedOpen?.id === id) this.failedOpen = undefined;
     if (id) { this.tabs.delete(id); this.saved.delete(id); this.dispositionChecks.delete(id); this.persist(); }
     tab?.service.close();
     this.publish();
   }
   async open(id: string, path: string, menu: Grain[], background = false) {
-    if (!background) this.selected = id;
+    if (!background) { this.selected = id; this.failedOpen = undefined; }
     const existing = this.tabs.get(id);
     if (existing) {
       if (!background) existing.service.navigate(path);
@@ -91,17 +104,21 @@ export class GrainWorkspace {
       return;
     }
     this.dispositionChecks.delete(id);
-    if (this.selected === id) this.changed({grainTrash:undefined});
+    let openError = '';
     const tab: Tab = { grain: null, opening: true, background, service: undefined! };
     tab.service = new GrainService(this.connection, patch => {
       if (this.tabs.get(id) !== tab) return;
       if ('activeGrain' in patch) tab.grain = patch.activeGrain ?? null;
       if ('openingGrain' in patch) tab.opening = !!patch.openingGrain;
-      if (patch.grainError !== undefined && this.selected === id) this.changed({grainError:patch.grainError});
+      if (patch.grainError !== undefined) {
+        if (!tab.grain && patch.grainError) openError = patch.grainError;
+        else if (this.selected === id) this.changed({grainError:patch.grainError});
+      }
       if (tab.grain && this.saved.get(id) !== tab.grain.path) { this.saved.set(id,tab.grain.path); this.persist(); }
       if (!tab.grain && !tab.opening) {
         this.tabs.delete(id);
-        if ((this.selected === id || this.saved.has(id)) && !this.connection.signal?.aborted) void this.checkDisposition(id);
+        if (this.selected === id) this.failedOpen = {id, error:openError};
+        if (this.selected === id || this.saved.has(id)) void this.checkDisposition(id);
       }
       this.publish();
     });
@@ -112,18 +129,23 @@ export class GrainWorkspace {
   private async checkDisposition(id: string) {
     const check = Symbol();
     this.dispositionChecks.set(id, check);
-    try {
-      const state = await grainDisposition(this.connection, id);
-      if (this.dispositionChecks.get(id) !== check) return;
-      if (this.selected === id && (state === GrainDisposition.TRASHED || state === GrainDisposition.OWNER_TRASHED)) {
-        this.changed({grainError:'', grainTrash:state === GrainDisposition.TRASHED ? 'personal' : 'owner'});
+    let state;
+    try { state = await grainDisposition(this.connection, id); }
+    catch { /* Keep the original error and saved path if the status is unknown. */ }
+    if (this.dispositionChecks.get(id) !== check) return;
+    this.dispositionChecks.delete(id);
+    const failure = this.failedOpen;
+    if (failure?.id === id) {
+      if (state === GrainDisposition.TRASHED) failure.trash = 'personal';
+      else if (state === GrainDisposition.OWNER_TRASHED) failure.trash = 'owner';
+      else if (state !== undefined || !failure.trash) {
+        this.failedOpen = undefined;
+        // A restore in another tab can make the original error obsolete.
+        this.changed({grainError:failure.trash && state === GrainDisposition.ACTIVE ? '' : failure.error});
       }
-      if (state !== GrainDisposition.ACTIVE && this.saved.delete(id)) {
-        this.persist();
-        this.publish();
-      }
-    } catch { /* A failed check leaves the saved path available for retry. */ }
-    finally { if (this.dispositionChecks.get(id) === check) this.dispositionChecks.delete(id); }
+    }
+    if (state !== undefined && state !== GrainDisposition.ACTIVE && this.saved.delete(id)) this.persist();
+    this.publish();
   }
   applyMenu(menu: Grain[]) { for (const tab of this.tabs.values()) tab.service.applyMenu(menu); }
   pathChanged(id: string, path: string) {

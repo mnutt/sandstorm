@@ -10,7 +10,7 @@ const bundle = await build({ configFile: false, logLevel: 'silent', build: {
 const code = bundle[0].output.find(item => item.type === 'chunk').code;
 const { AccountService, InstallationView, ViewOffers, openStandaloneOffer, readTabs, saveTabs, authorizePopup, providerRequest, authorizationUrl, ListCache, watchGrains, PowerboxRequests, ShellConnection, notificationDestination, runOperation, OperationTimeout, AppService, GrainService, GrainWorkspace, NavigationController,
   isPlainNavigation, templateRequest, powerboxRequest, shareData, GrainTitleSubscriptions,
-  tokenOptions, ProfilePronoun, FailureCode, TemplateOffers, clearStoredTemplateOffers, sharingRequest, sharingUrl, ShellService, ProfileService, initialShellState } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+  tokenOptions, ProfilePronoun, FailureCode, GrainDisposition, TemplateOffers, clearStoredTemplateOffers, sharingRequest, sharingUrl, ShellService, ProfileService, initialShellState } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const valueResult = value => ({result:{_isValue:true,_isFailure:false,value}});
 const emptyDelta = () => ({revision:1n,reset:true,removed:[],order:[]});
 const actionFactory = create => ({action: () => ({getAction: () => ({create, client:{close(){}}})})});
@@ -897,6 +897,81 @@ test('workspace reload restores account-scoped tabs with fresh sessions without 
   storage.set('sandstorm.workspace.grains.bad','invalid');assert.deepEqual(readTabs('bad','grains'),[]);
 });
 
+test('failed grain opens wait for status and refresh Trash after reconnect without replaying the open', async t => {
+  browserGlobals(t);
+  const checks = [];
+  let opens = 0;
+  const shell = {
+    ...viewFactory(() => ({promise:async () => {
+      opens++;
+      return {result:{_isFailure:true, failure:{code:FailureCode.NOT_FOUND, message:'Original open failure'}}};
+    }})),
+    grain:() => ({getHandle:() => ({client:{close(){}}, read:() => {
+      const check = deferred();
+      checks.push(check);
+      return {promise:() => check.promise};
+    }})}),
+  };
+  let state = initialShellState();
+  const workspace = new GrainWorkspace({shell,run:p=>p}, patch => { state = {...state,...patch}; });
+  async function respond(disposition) {
+    assert.equal(checks.length, 1);
+    checks.shift().resolve(valueResult({disposition}));
+    await turn();
+  }
+  workspace.selectAccount('alice');
+  await workspace.open('a','/',[]);
+  assert.equal(state.openingGrain,true);
+  assert.equal(state.grainError,'');
+  await respond(GrainDisposition.TRASHED);
+  assert.equal(state.openingGrain,false);
+  assert.equal(state.grainTrash,'personal');
+  assert.equal(state.grainError,'');
+
+  workspace.reset(true);
+  workspace.selectAccount('alice');
+  workspace.resume([]);
+  workspace.resume([]);
+  assert.equal(opens,1);
+  assert.equal(state.grainTrash,'personal');
+  await respond(GrainDisposition.OWNER_TRASHED);
+  assert.equal(state.grainTrash,'owner');
+
+  workspace.reset(true);
+  workspace.resume([]);
+  checks.shift().reject(new Error('Temporary disconnect'));
+  await turn();
+  assert.equal(state.grainTrash,'owner');
+  workspace.reset(true);
+  workspace.resume([]);
+  await respond(GrainDisposition.ACTIVE);
+  assert.equal(state.grainTrash,undefined);
+  assert.equal(state.grainError,'');
+  assert.equal(state.openingGrain,false);
+  assert.equal(opens,1);
+
+  await workspace.open('a','/',[]);
+  await respond(GrainDisposition.TRASHED);
+  workspace.reset(true);
+  workspace.resume([]);
+  workspace.selectAccount('bob');
+  assert.equal(state.grainTrash,undefined);
+  await respond(GrainDisposition.TRASHED);
+  assert.equal(state.grainTrash,undefined);
+  await workspace.open('a','/',[]);
+  // Interrupt the initial status read before the first answer arrives.
+  workspace.reset(true);
+  workspace.resume([]);
+  checks.shift().resolve(valueResult({disposition:GrainDisposition.TRASHED}));
+  await turn();
+  assert.equal(state.openingGrain,true);
+  assert.equal(state.grainTrash,undefined);
+  checks.shift().reject(new Error('Status unavailable'));
+  await turn();
+  assert.equal(state.openingGrain,false);
+  assert.equal(state.grainError,'Original open failure');
+});
+
 test('a superseded disposition check cannot retire a later saved-tab retry', async t => {
   browserGlobals(t);
   const storage = new Map(), checks = [];
@@ -916,11 +991,11 @@ test('a superseded disposition check cannot retire a later saved-tab retry', asy
   await workspace.restore([]);
   await workspace.open('a','/draft',[]);
   assert.equal(checks.length,2);
-  checks[0].resolve(valueResult({disposition:1}));
+  checks[0].resolve(valueResult({disposition:GrainDisposition.TRASHED}));
   await turn();
   assert.equal(state.grainTrash, undefined);
   assert.deepEqual(state.retryTabs,[{grainId:'a',path:'/draft'}]);
-  checks[1].resolve(valueResult({disposition:2}));
+  checks[1].resolve(valueResult({disposition:GrainDisposition.UNAVAILABLE}));
   await turn();
   assert.deepEqual(state.retryTabs,[]);
   assert.deepEqual(readTabs('alice','grains'),[]);

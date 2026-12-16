@@ -352,13 +352,6 @@ impl Repository {
         write.finish(outcome).await
     }
 
-    pub(super) fn active_share_filter(grain: &str, now: mongodb::bson::DateTime) -> Document {
-        doc! {"grainId":grain, "revoked":{"$ne":true},"suspended":{"$ne":true},
-        "trashed":{"$exists":false},"objectId":{"$exists":false},"frontendRef":{"$exists":false},
-        "$and":[{"$or":[{"expires":null},{"expires":{"$gt":now}}]},
-                {"$or":[{"expiresIfUnused":null},{"expiresIfUnused":{"$gt":now}}]}]}
-    }
-
     async fn active_share_rows(
         &self,
         tx: &mut mongodb::ClientSession,
@@ -366,7 +359,10 @@ impl Repository {
         now: mongodb::bson::DateTime,
         mut selector: Document,
     ) -> Result<Vec<Document>, Error> {
-        selector.extend(Self::active_share_filter(grain, now));
+        selector.extend(doc! {"grainId":grain, "revoked":{"$ne":true},"suspended":{"$ne":true},
+            "trashed":{"$exists":false},"objectId":{"$exists":false},"frontendRef":{"$exists":false},
+            "$and":[{"$or":[{"expires":null},{"expires":{"$gt":now}}]},
+                    {"$or":[{"expiresIfUnused":null},{"expiresIfUnused":{"$gt":now}}]}]});
         let mut cursor = self
             .db
             .collection::<Document>("apiTokens")

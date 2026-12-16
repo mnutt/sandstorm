@@ -1514,9 +1514,11 @@ async function grantToBob(directory, grainId, title) {
   const recipient = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
     db.users.findOne({"services.dev.name":"Bob Dev User"})._id})._id`);
   await mongo(directory, `const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+    const existing = db.apiTokens.findOne({grainId:grain._id, "owner.user.accountId":${JSON.stringify(recipient)},
+      "owner.user.identityId":{$exists:true}});
     db.apiTokens.insertOne({_id:${JSON.stringify(id)}, grainId:grain._id, accountId:grain.userId, created:new Date(),
       roleAssignment:{allAccess:null}, owner:{user:{accountId:${JSON.stringify(recipient)},
-      identityId:${JSON.stringify(randomBytes(32).toString('hex'))}, title:${JSON.stringify(title)},
+      identityId:existing ? existing.owner.user.identityId : ${JSON.stringify(randomBytes(32).toString('hex'))}, title:${JSON.stringify(title)},
       denormalizedGrainMetadata:{appId:grain.appId, appTitle:{defaultText:'Test App'}}}}})`);
   return {link, id, recipient};
 }
@@ -1639,7 +1641,11 @@ async function verifyGrainTrash(directory, owner, bob, source) {
   await bob.goto(origin + '/login');
   await bob.getByRole('button', {name:'Bob', exact:true}).click();
   await expect(bob.locator('.account-name')).toHaveText(/Bob/);
+  const identity = () => bob.frameLocator('.frame-stage iframe:visible').locator('body').evaluate(async () =>
+    (await doPost('/session-identity-id', '')).responseText);
   await openGrant('First grant');
+  const originalIdentity = await identity();
+  assert.match(originalIdentity, /^[a-f0-9]{64}$/);
   await move(bob, 'First grant');
   await inTrash(bob);
   await restore(bob).click();
@@ -1651,6 +1657,7 @@ async function verifyGrainTrash(directory, owner, bob, source) {
   await expect(select(bob, 'First grant')).toBeVisible();
   await inTrash(bob);
   await openGrant('New grant');
+  assert.equal(await identity(), originalIdentity);
   await move(owner, owned);
   await inTrash(owner);
   await bob.goto(url);
@@ -2040,7 +2047,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
         {_id:'native-restore-shared',userId:'other-test-account',title:'Owner title',trashed:new Date()}
       ]);
       for(const [id,recipient] of [['native-restore-mine',account],['native-restore-other','another-test-account']])
-        db.apiTokens.insertOne({_id:id,grainId:'native-restore-shared',trashed:new Date(),created:new Date(),owner:{user:{accountId:recipient,title:'Native shared restore',denormalizedGrainMetadata:{appId:'test',appTitle:{defaultText:'Test'}}}}});
+        db.apiTokens.insertOne({_id:id,grainId:'native-restore-shared',accountId:'other-test-account',trashed:new Date(),created:new Date(),owner:{user:{accountId:recipient,title:'Native shared restore',denormalizedGrainMetadata:{appId:'test',appTitle:{defaultText:'Test'}}}}});
     `);
     await page.goto(origin+'/trash');
     await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');

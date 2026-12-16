@@ -3785,7 +3785,7 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
         ("restore-share2", "restore-shared", "alice", false),
         ("restore-share-other", "restore-shared", "charlie", true),
     ] {
-        let mut token = doc! {"_id":id,"grainId":grain,"created":now,"owner":{"user":{"accountId":account,"title":"Personal restore title","denormalizedGrainMetadata":{"appId":"app"}}}};
+        let mut token = doc! {"_id":id,"grainId":grain,"accountId":"bob","created":now,"owner":{"user":{"accountId":account,"title":"Personal restore title","denormalizedGrainMetadata":{"appId":"app"}}}};
         if trashed {
             token.insert("trashed", now);
         }
@@ -3825,6 +3825,36 @@ async fn exercise_grain_management(repo: &Repository, session: &crate::session::
         .update_one(doc! {"_id":"restore-share2"}, doc! {"$unset":{"expires":1}})
         .await
         .unwrap();
+    // A saved link can outlive its parent without conveying access.
+    tokens
+        .insert_one(
+            doc! {"_id":"restore-parent","grainId":"restore-shared","accountId":"bob",
+            "owner":{"webkey":null},"roleAssignment":{"allAccess":null}},
+        )
+        .await
+        .unwrap();
+    tokens
+        .update_one(
+            doc! {"_id":"restore-share2"},
+            doc! {"$set":{"parentToken":"restore-parent"}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        session.grain_state("restore-shared").await.unwrap(),
+        GrainState::OwnerTrashed
+    );
+    tokens
+        .update_one(
+            doc! {"_id":"restore-parent"},
+            doc! {"$set":{"revoked":true}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        session.grain_state("restore-shared").await.unwrap(),
+        GrainState::Active
+    );
     grains
         .update_one(
             doc! {"_id":"restore-shared"},

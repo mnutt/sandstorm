@@ -17,7 +17,7 @@
   import Panel from './components/ui/Panel.svelte';
   import { onMount, setContext, tick, untrack } from 'svelte';
   import { grainRoute, sharedRoute, rememberRoute } from './lib/router';
-  import { applicationErrorMessage } from './lib/results';
+  import RestoreGrain from './RestoreGrain.svelte';
   import { NavigationController } from './lib/navigation';
   import { ShellService, initialShellState, type ShellState } from './lib/shell';
   import GrainFrame from './GrainFrame.svelte';
@@ -170,24 +170,6 @@
     await service.manageGrain(id, 'trash');
     if (account === model.accountKey && route.page === 'grain' && route.grainId === id) navigate('/grains');
   }
-  let restoring = $state(false);
-  let restoreError = $state('');
-  async function restoreGrain() {
-    if (restoring || route.page !== 'grain' || model.grainTrash !== 'personal') return;
-    const current = route;
-    const account = model.accountKey;
-    restoring = true;
-    restoreError = '';
-    try {
-      await service.manageGrain(current.grainId, 'restore');
-      if (current === route && account === model.accountKey) navigation.reopen();
-    } catch (error) {
-      if (current === route && account === model.accountKey) {
-        restoreError = applicationErrorMessage(error, 'Could not confirm the restore. Check your grain list.');
-      }
-    } finally { restoring = false; }
-  }
-  $effect(() => { if (!model.grainTrash) restoreError = ''; });
   function closeTab(id: string) {
     service.closeGrain(id);
     if (route.page === 'grain' && route.grainId === id) navigate('/grains');
@@ -390,9 +372,10 @@
         <LoadingStatus label="Waiting for Sandstorm…" detail="Your login will be checked when the server returns." />
       {:else if !model.rpcReady || model.openingGrain}<LoadingStatus label="Opening grain…" detail="Starting the app and establishing its session." />
       {:else if model.grainTrash === 'personal'}
-        <p>This grain is in your Trash.</p>
-        {#if restoreError}<p role="alert">{restoreError}</p>{/if}
-        <Button disabled={restoring} onclick={restoreGrain}>Restore from Trash</Button>
+        {@const id = route.grainId}
+        {#key JSON.stringify([model.accountKey, id])}
+          <RestoreGrain restore={() => service.manageGrain(id, 'restore')} reopen={() => navigation.reopen()} />
+        {/key}
       {:else}
         {#if model.grainTrash === 'owner'}<p>The owner moved this grain to the Trash. You can open it again if they restore it.</p>{/if}
         <Button onclick={() => navigation.reopen()}>Reopen grain</Button>

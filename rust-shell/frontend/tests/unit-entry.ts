@@ -15,7 +15,7 @@ export { notificationDestination } from '../src/lib/router';
 
 export { ShellConnection } from '../src/lib/connection';
 
-export { ProfilePronoun, FailureCode } from '../src/generated/shell';
+export { ProfilePronoun, FailureCode, GrainDisposition } from '../src/generated/shell';
 
 export * from '../src/lib/template-options';
 
