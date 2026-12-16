@@ -19,6 +19,7 @@ import {createServer} from 'node:http';
 import {createServer as httpsServer} from 'node:https';
 import {checkPublishedFiles} from './published-files.mjs';
 import {collectionsClick} from './collections-click.mjs';
+import {powerboxOffer} from './powerbox-offer.mjs';
 import {acmeFixture} from './acme-harness.mjs';
 import {ldapFixture} from './ldap-harness.mjs';
 import {rpcSession, serveProbe, viewAllNotifications } from './harness.mjs';
@@ -3167,6 +3168,25 @@ async function verifyPowerboxQueries(directory, page, grainId) {
     await chooser.getByRole('button', {name:'Cancel request'}).click();
     await expect(chooser).toHaveCount(0);
   }
+
+  // Nightwatch requests from a second grain, so selecting the requester's own
+  // card (as in the nested provider test) would miss a cross-grain failure.
+  const appId = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).appId`);
+  await page.goto(origin + '/apps/' + appId);
+  await page.getByRole('button', {name:'New grain', exact:true}).click();
+  await page.getByLabel('Grain title').fill('Powerbox requester');
+  await page.getByRole('button', {name:'Create grain', exact:true}).click();
+  await page.waitForURL(/\/grain\/[^/]+$/);
+  assert.notEqual(new URL(page.url()).pathname.split('/')[2], grainId);
+  const requester = page.frameLocator('.frame-stage iframe:visible');
+  await requester.locator('#do-powerbox-request').click();
+  await chooser.getByRole('button', {name:title, exact:true}).click();
+  await chooser.getByRole('button', {name:'Choose from app'}).click();
+  const provider = chooser.frameLocator('iframe');
+  await provider.locator('#cap-text').fill('foo bar baz');
+  await provider.locator('#do-fulfill').click();
+  await expect(requester.locator('#result-text')).toHaveText('foo bar baz', {timeout:30000});
+  await expect(chooser).toHaveCount(0);
 }
 
 async function hostedPowerbox(directory, page, grainId, meteorToken) {
@@ -4752,6 +4772,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await verifyApiSessions(directory, context, grainId, meteorToken);
       console.log('Verified authenticated API sessions, WebSession fallback, and cached-session revocation');
       if (recoveryCase) return;
+    }
+    if (recoveryCase === 'powerbox-offer') {
+      await powerboxOffer({page, origin, mainOrigin, meteorToken, isolatedProcess, directory});
+      return;
     }
     if (recoveryCase === 'collections-click') {
       await collectionsClick({page, origin, mainOrigin, meteorToken, mongoValue, isolatedProcess, directory});

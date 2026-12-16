@@ -26,10 +26,10 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/collections.js | Test collections anonymous user | Rust | collections-click.mjs follows viewer and editor links anonymously, then reopens the editor link as Dave |
 | apps/ip-networking.js | Test Ip Networking | Rust | recovery.mjs outboundNetwork |
 | apps/ip-networking.js | Test Ip Interface | Rust | recovery.mjs inboundNetwork |
-| apps/powerbox.js | Test Powerbox | Partial | hostedPowerbox covers a hosted provider. Missing the legacy offer URL flow |
-| apps/powerbox.js | Test PowerboxSave | Partial | hostedPowerbox restores grants. Missing persistence across an offer URL handoff |
-| apps/powerbox.js | Test Powerbox with failing requirements | Partial | hostedPowerbox tests revocation. Missing the app log assertion for lost permissions |
-| apps/powerbox.js | Test Powerbox embedded request flow | Rust | recovery.mjs hostedPowerbox selects an embedded provider and reads its result |
+| apps/powerbox.js | Test Powerbox | Partial | powerbox-offer.mjs pastes a real offer link and checks footest in Rust. Only Meteor displays the offer link |
+| apps/powerbox.js | Test PowerboxSave | Partial | powerbox-offer.mjs saves and restores the pasted capability in Rust. Only Meteor displays the offer link |
+| apps/powerbox.js | Test Powerbox with failing requirements | Partial | powerbox-offer.mjs checks the rejected claim in the Rust debug log. Only Meteor displays the offer link |
+| apps/powerbox.js | Test Powerbox embedded request flow | Rust | recovery.mjs verifyPowerboxQueries selects another grain as the embedded provider and checks its result |
 | apps/powerbox.js | Test Powerbox query | Rust | recovery.mjs verifyPowerboxQueries compares two candidates for exact, unmatched, wildcard and multi-descriptor queries |
 | apps/roundcube.js | Install | Gap | No Roundcube installation fixture |
 | apps/roundcube.js | Incoming Mail | Partial | recovery.mjs verifySessionMail exercises mail transport without the Roundcube UI |
