@@ -48,7 +48,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/account.js | Test email credential link waits for link result | Bridge | installed.mjs EmailCredentialLinkAwaitsFailure |
 | tests/account.js | Test email token creation and login behavior | Bridge | installed.mjs EmailTokenCreationAndLogin |
 | tests/admin.js | Test admin methods | Bridge | installed.mjs AdminMethods |
-| tests/admin.js | Test admin cannot remove own admin permission | Gap | Verify rejection of self-demotion as administrator |
+| tests/admin.js | Test admin cannot remove own admin permission | Rust | standalone-setup.mjs checks the read-only role and rejection of self-demotion via RPC |
 | tests/admin.js | Test admin pages | Partial | standalone-admin.mjs checks native pages. Legacy page list and snapshots differ |
 | tests/apihost.js | Install and launch test app | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
 | tests/apihost.js | Test renderTemplate with static host info | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
