@@ -3111,6 +3111,33 @@ async function inboundNetwork(directory,page,grainId) {
   }
 }
 
+async function verifyPowerboxQueries(directory, page, grainId) {
+  // A second list entry advertises only the implicit UiView. No app needs
+  // to run for that card since these checks stop before choosing a provider.
+  const other = 'View only fixture';
+  await mongo(directory, `
+    const {userId, packageId, appId} = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+    db.grains.insertOne({_id:'view-only-fixture',userId,packageId,appId,
+      title:${JSON.stringify(other)},cachedViewInfo:{matchRequests:[]}});`);
+  await page.goto(origin + '/grain/' + grainId);
+  const app = page.frameLocator('.frame-stage iframe');
+  const chooser = page.getByRole('dialog', {name:'Connect an app'});
+  const title = await page.locator('.frame-stage iframe').getAttribute('title');
+  for (const [suffix, provider, view] of [
+    ['', true, false],
+    ['-no-match', false, false],
+    ['-wildcard', true, false],
+    ['-multi-descriptor', true, true],
+  ]) {
+    await app.locator('#do-powerbox-request' + suffix).click();
+    if (!provider) await expect(chooser.getByText('No matching options.')).toBeVisible();
+    await expect(chooser.getByRole('button', {name:title, exact:true})).toHaveCount(Number(provider));
+    await expect(chooser.getByRole('button', {name:other, exact:true})).toHaveCount(Number(view));
+    await chooser.getByRole('button', {name:'Cancel request'}).click();
+    await expect(chooser).toHaveCount(0);
+  }
+}
+
 async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await page.goto(origin + '/grain/' + grainId);
   const requester = page.frameLocator('.frame-stage iframe');
@@ -4609,6 +4636,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         if (recoveryCase === 'scheduled-jobs') await verifyScheduledJobs(directory, page, grainId);
         else await verifyColdScheduledActivity(directory, page, grainId);
       } finally { process.kill(meteor, 'SIGCONT'); }
+      return;
+    }
+    if (recoveryCase === 'powerbox-query') {
+      await verifyPowerboxQueries(directory, page, grainId);
       return;
     }
     if (recoveryCase === 'backgrounding') {

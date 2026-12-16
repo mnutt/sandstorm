@@ -2,7 +2,7 @@
 // the default recovery flow and starts with an open test grain.
 const withTestGrain = [
   'managed-dns', 'rust-only', 'api-sessions',
-  'powerbox', 'inbound-network', 'outbound-network',
+  'powerbox', 'powerbox-query', 'inbound-network', 'outbound-network',
   'grain-debug-log', 'cold-activity', 'scheduled-jobs', 'web-publishing', 'grain-links', 'backgrounding',
 ];
 const withoutTestGrain = ['collections-click', 'login-providers', 'dev-mounts'];

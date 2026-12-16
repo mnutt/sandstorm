@@ -30,7 +30,7 @@ Reviewers still need to compare the assertions when a case changes.
 | apps/powerbox.js | Test PowerboxSave | Partial | hostedPowerbox restores grants. Missing persistence across an offer URL handoff |
 | apps/powerbox.js | Test Powerbox with failing requirements | Partial | hostedPowerbox tests revocation. Missing the app log assertion for lost permissions |
 | apps/powerbox.js | Test Powerbox embedded request flow | Rust | recovery.mjs hostedPowerbox selects an embedded provider and reads its result |
-| apps/powerbox.js | Test Powerbox query | Partial | hostedPowerbox covers no match and multiple descriptors. Check the wildcard candidate matrix |
+| apps/powerbox.js | Test Powerbox query | Rust | recovery.mjs verifyPowerboxQueries compares two candidates for exact, unmatched, wildcard and multi-descriptor queries |
 | apps/roundcube.js | Install | Gap | No Roundcube installation fixture |
 | apps/roundcube.js | Incoming Mail | Partial | recovery.mjs verifySessionMail exercises mail transport without the Roundcube UI |
 | apps/roundcube.js | Sending Mail | Partial | recovery.mjs verifySessionMail exercises mail transport without the Roundcube UI |
