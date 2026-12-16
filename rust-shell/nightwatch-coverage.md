@@ -56,7 +56,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/appdemo.js | Test appdemo link | Gap | No Rust app demo launcher |
 | tests/autoupdate.js | Test autoupdates | Partial | auth.test.mjs checks update review. Missing the full notification and version transition |
 | tests/backend-restore.js | Backend restores clean up failures and serialize deletion | Bridge | installed.mjs testBackupRestoreLifecycle |
-| tests/backup-restore.js | Test backup and restore | Partial | recovery.mjs nativeBackups and nativeRestores. Verify a changed app data file in the ZIP and restored grain |
+| tests/backup-restore.js | Test backup and restore | Rust | recovery.mjs web-publishing checks metadata and changed data in the downloaded ZIP and the independently restored app |
 | tests/basic.js | Test title | Rust | auth.test.mjs signInAccountAndApps |
 | tests/basic.js | Test login command | Rust | auth.test.mjs signInAccountAndApps |
 | tests/basic.js | Test setup session clear invalidates token | Bridge | installed.mjs SetupSessionClear |

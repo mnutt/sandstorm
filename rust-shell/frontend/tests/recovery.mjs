@@ -4588,17 +4588,41 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       const id = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).publicId`);
       assert.equal(url, mainOrigin.replace('local.sandstorm.io', id + '.local.sandstorm.io'));
       // A fresh visitor for each read excludes both owner cookies and cached responses.
-      async function visit(expected) {
+      async function visit(url, expected) {
         const visitor = await browser.newPage({ignoreHTTPSErrors:true});
         try {
           await visitor.goto(url);
           await expect(visitor.locator('#result')).toHaveText(expected);
         } finally { await visitor.close(); }
       }
-      await visit('Success');
+      await visit(url, 'Success');
       await app.locator('#shutdown').click();
       await expect(app.locator('#shutdown')).toHaveCount(0);
-      await visit('Shutdown success');
+      await visit(url, 'Shutdown success');
+
+      // Shutdown changed a file that the app preserves across restarts. Verify
+      // both the downloaded archive and the restored app's independent copy.
+      await page.getByRole('button', {name:'Download backup', exact:true}).click();
+      const pending = page.waitForEvent('download');
+      await page.getByRole('link', {name:'Download ZIP'}).click();
+      const download = await pending;
+      const zip = await download.path();
+      assert.match(download.suggestedFilename(), /\.zip$/);
+      assert.ok((await exec('unzip', ['-p', zip, 'metadata'], {encoding:'buffer'})).stdout.length);
+      assert.match((await exec('unzip', ['-p', zip, 'data/www/index.html'])).stdout, /Shutdown success/);
+      await page.goto(origin + '/grains');
+      await page.getByRole('button', {name:'Restore backup', exact:true}).click();
+      await page.locator('#backup-file').setInputFiles({
+        name:'backup.zip', mimeType:'application/zip', buffer:await readFile(zip),
+      });
+      await page.getByRole('button', {name:'Restore', exact:true}).click();
+      await page.waitForURL(/\/grain\/[^/]+$/);
+      assert.notEqual(page.url(), origin + '/grain/' + grainId);
+      const restored = page.frameLocator('.frame-stage iframe:visible').locator('#public-address');
+      await expect(restored).toHaveText(/^https:\/\//, {timeout:30000});
+      const restoredUrl = await restored.innerText();
+      assert.notEqual(restoredUrl, url);
+      await visit(restoredUrl, 'Shutdown success');
       return;
     }
     if (recoveryCase === 'login-providers') {
