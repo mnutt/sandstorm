@@ -18,10 +18,10 @@ Reviewers still need to compare the assertions when a case changes.
 
 | Legacy file | Nightwatch export | Coverage | Playwright evidence or remaining work |
 | --- | --- | --- | --- |
-| apps/backgrounding.js | Install | Partial | recovery.mjs hostedPowerbox uses the local wake lock fixture |
-| apps/backgrounding.js | Test Notification | Partial | hostedPowerbox dismisses a wake lock via RPC. Check the badge and log through the UI |
-| apps/backgrounding.js | Install Wakelock Dropper | Gap | Missing the app that drops its wake lock without user action |
-| apps/backgrounding.js | Test Notification Wakelock Dropper | Gap | Missing the app that drops its wake lock without user action |
+| apps/backgrounding.js | Install | Rust | standalone-grain.mjs installs the same local app used in verifyBackgrounding |
+| apps/backgrounding.js | Test Notification | Rust | recovery.mjs verifyBackgrounding checks the badge, user cancellation and supervisor log |
+| apps/backgrounding.js | Install Wakelock Dropper | Rust | standalone-grain.mjs installs the local app with timed wake lock release |
+| apps/backgrounding.js | Test Notification Wakelock Dropper | Rust | recovery.mjs verifyBackgrounding checks timed release without cancellation |
 | apps/collections.js | Test Collections | Partial | collections-click.mjs covers linked collections. Missing the three-level access chain |
 | apps/collections.js | Test collections anonymous user | Rust | collections-click.mjs opens a linked read-only collection as a visitor |
 | apps/ip-networking.js | Test Ip Networking | Rust | recovery.mjs outboundNetwork |

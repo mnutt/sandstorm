@@ -1203,6 +1203,42 @@ async function nativeProviderLogins(directory, context, page) {
   await nativeDirectoryLogin(directory,context);
 }
 
+async function verifyBackgrounding(page, grainId) {
+  await page.goto(origin + '/grain/' + grainId);
+  const app = page.frameLocator('.frame-stage iframe');
+  await expect(app.getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+  const post = path => app.locator('body').evaluate(async (_, path) =>
+    (await doPost(path, '')).responseText, path);
+  const bell = page.getByRole('button', {name:'Notifications', exact:true});
+  const unread = bell.getByLabel('Unread notifications');
+  const log = page.getByRole('region', {name:'Grain debug log'});
+  for (const release of ['dismiss', 'drop']) {
+    await expect(unread).toHaveCount(0);
+    await post('/hold-wake-lock');
+    await expect(unread).toBeVisible({timeout:15000});
+    if (release === 'dismiss') {
+      await bell.click();
+      const preview = page.getByRole('dialog', {name:'Notifications'});
+      page.once('dialog', dialog => dialog.accept());
+      await preview.getByRole('button', {name:/Cancel activity for/}).click();
+      await expect(preview.getByText('No unread notifications.')).toBeVisible();
+      await preview.getByRole('button', {name:'Close notifications'}).click();
+    } else {
+      await post('/schedule-wake-release');
+    }
+    await expect(unread).toHaveCount(0, {timeout:15000});
+    await page.getByRole('button', {name:'Open debug log'}).click();
+    const runs = release === 'dismiss' ? 1 : 2;
+    await expect.poll(() => log.evaluate(el => [
+      el.textContent.split('Grain has enabled backgrounding').length - 1,
+      el.textContent.split("Grain's backgrounding has been disabled").length - 1,
+    ]), {timeout:15000}).toEqual([runs, runs]);
+    await page.getByRole('button', {name:'Close debug log'}).click();
+    // Only an explicit dismissal should invoke the cancellation callback.
+    await expect.poll(() => post('/wake-cancellations')).toBe('1');
+  }
+}
+
 async function verifyGrainLinks(browser, owner, grainId) {
   const url = origin + '/grain/' + grainId;
   const share = {name:'Share', exact:true};
@@ -4573,6 +4609,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
         if (recoveryCase === 'scheduled-jobs') await verifyScheduledJobs(directory, page, grainId);
         else await verifyColdScheduledActivity(directory, page, grainId);
       } finally { process.kill(meteor, 'SIGCONT'); }
+      return;
+    }
+    if (recoveryCase === 'backgrounding') {
+      await verifyBackgrounding(page, grainId);
       return;
     }
     if (recoveryCase === 'grain-links') {
