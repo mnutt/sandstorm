@@ -7,7 +7,7 @@
     "start_process": true,
     "server_path": "",
     "host": "127.0.0.1",
-    "port": 4444
+    "port": 0
   },
 
   "test_settings": {
@@ -18,8 +18,7 @@
       },
       "webdriver": {
         "start_process": true,
-        "server_path": "${NIGHTWATCH_CHROMEDRIVER_BINARY}",
-        "port": 4444
+        "server_path": "${NIGHTWATCH_CHROMEDRIVER_BINARY}"
       },
       "backwards_compatibility_mode": true,
       "disable_colors": true,
