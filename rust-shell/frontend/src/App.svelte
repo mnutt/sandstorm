@@ -120,7 +120,7 @@
   const loginPage = $derived(route.page === 'login' || ((landingPage || route.page === 'grain') && model.status === 'signed-out'));
   const hideNavigation = $derived(loginPage || (landingPage && connecting && !model.account));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
-  const pageTitle = $derived(loginPage ? 'Sign in' : model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
+  const pageTitle = $derived(loginPage ? 'Sign in' : model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users',transfers:'Transfer grains','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
   $effect(() => {
     const current = route;
     if (held) return;
@@ -340,6 +340,12 @@
     {#key [model.accountKey, id].join(':')}
       <LazyPage module={import('./Users.svelte')}>
         {#snippet children(Users)}<Users {id} settings={service.accountSettings} ready={model.status === 'ready' && !model.fixture} signedOut={model.status === 'signed-out'} link={(event,path)=>navigation.link(event,path)} />{/snippet}
+      </LazyPage>
+    {/key}
+  {:else if route.page === 'transfers'}
+    {#key model.accountKey}
+      <LazyPage module={import('./Transfers.svelte')}>
+        {#snippet children(Transfers)}<Transfers {model} />{/snippet}
       </LazyPage>
     {/key}
   {:else if route.page === 'invite-users'}

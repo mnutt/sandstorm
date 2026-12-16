@@ -1336,6 +1336,27 @@ passed 100 assertions, and the packaged authentication suite passed 18 account/p
 
 ## Grain management
 
+Owners can open **Scheduled tasks** from the grain toolbar. Administrators can see
+the same task fields across grains under **Administration → Scheduled tasks**.
+Both lists refresh every three seconds while open. The server checks access on
+every page read and keeps scheduler callbacks private.
+
+Use **Grains → Transfer grains** to copy grains to another Sandstorm server.
+Enter its HTTPS origin, authorize access, and follow the link to choose grains
+on the destination. Only authorize a trusted server. The invitation permits it
+to download all active grains you owned at authorization time, including those
+you leave unchecked. Install the corresponding apps on the destination first.
+The source keeps the originals. Sharing links and permissions do not move.
+
+One transfer per account can run at a time. The server processes grains one at a
+time and keeps working if you close the tab. Return to `/transfers` to pause,
+retry failed copies or cancel. A restore already submitted to the backend can
+finish after cancellation. Review the destination grain list before retrying an
+uncertain restore. Transfer state lives in memory for up to two hours and ends on
+shell restart. Completed grains remain. Keep both accounts signed in. The
+destination requests revocation on completion or cancellation, and the sender
+can revoke access directly. The source lists up to 10,000 grains per transfer.
+
 Owners can use **Clone grain** to open an independent copy named “Copy of …”.
 The server creates and restores an archive using the usual ownership and quota
 checks. The temporary archive stays on the server and is queued for cleanup.

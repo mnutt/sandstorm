@@ -142,6 +142,7 @@
               <Button variant="danger" disabled={working || !selected.length} onclick={event => {deleteTrigger=event.currentTarget;deletionAccount=accountKey;deletion=visibleGrains.filter(grain=>selected.includes(grain.key));confirming=true;}}>Delete permanently</Button>
             {:else}<Button variant="secondary" disabled={working || !selected.length} onclick={() => change('trash')}>Move to Trash</Button>{/if}
             {#if !appId && !trash}
+              <Button variant="secondary" onclick={() => navigate('/transfers')}>Transfer grains</Button>
               <div class="restore-backup">{#key accountKey}<BackupRestore {service} {navigate} />{/key}</div>
             {/if}
           </div>

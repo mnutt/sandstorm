@@ -13,42 +13,6 @@ use mongodb::{
 };
 
 impl Repository {
-    pub(super) async fn snapshot_account(
-        &self,
-        tx: &mut ClientSession,
-        key: &str,
-    ) -> Result<super::sessions::Account, Error> {
-        network_read("rustShellLinkedSessions", key);
-        let link = self
-            .db
-            .collection::<Document>("rustShellLinkedSessions")
-            .find_one(doc! {"_id":key})
-            .projection(doc! {"accountId":1,"loginHash":1,"expires":1})
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("grain_log.link"))?
-            .ok_or_else(denied)?;
-        let owner = link.get_str("accountId").map_err(|_| denied())?;
-        let login = link.get_str("loginHash").map_err(|_| denied())?;
-        network_read("users", owner);
-        let user_filter = doc! {
-            "_id":owner, "suspended":{"$exists":false},
-            "loginCredentials":{"$exists":true}, "services.resume.loginTokens.hashedToken":login,
-        };
-        let login_fields =
-            doc! {"isAdmin":1,"loginCredentials":1,"expires":1,"services.resume.loginTokens":1};
-        let user = self
-            .db
-            .collection::<Document>("users")
-            .find_one(user_filter)
-            .projection(login_fields)
-            .session(&mut *tx)
-            .await
-            .map_err(storage_error("grain_log.owner"))?
-            .ok_or_else(denied)?;
-        self.account_from_documents(&link, user)
-    }
-
     pub(super) async fn owner_grain(
         &self,
         tx: &mut ClientSession,

@@ -111,8 +111,8 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/sharing.js | Test revoked share link | Rust | recovery.mjs verifyGrainLinks checks the revoked link message as guest and member |
 | tests/sharing.js | Test share popup no permission | Rust | recovery.mjs verifyGrainLinks checks missing controls before and after sign-in |
 | tests/system-api.js | Test system api | Rust | recovery.mjs verifyGrainDebugLog checks testSystemApi success |
-| tests/transfers.js | Test transfer methods | Bridge | installed.mjs TransferMethods |
-| tests/transfers.js | Test transfer routes | Bridge | installed.mjs TransferRoutes |
-| tests/transfers.js | Test transfer downloader | Bridge | installed.mjs TransferDownloader |
+| tests/transfers.js | Test transfer methods | Rust | standalone-transfers.mjs checks authorization, invalid invitations, concurrent offers, grain selection, start, pause, retry and cancellation. repository/transfers.rs checks membership and ownership. |
+| tests/transfers.js | Test transfer routes | Rust | standalone-transfers.mjs checks listing, preparing an owned grain, rejection of an unknown grain, one-use backup delivery and revocation. |
+| tests/transfers.js | Test transfer downloader | Rust | standalone-transfers.mjs uses a loopback peer and a real grain backup to check fresh preparation after HTTP 403, retry of the same file after HTTP 425, restore, queue advancement and pause without error. |
 | tests/trash.js | Test grain trash | Rust | recovery.mjs verifyGrainTrash checks separate owner and recipient messages, list actions, restoration from the grain URL and reopening. withoutMeteor checks permanent deletion and recipient-only removal. |
 | tests/trash.js | Test topbar trash button | Rust | recovery.mjs verifyGrainTrash opens a new direct grant after toolbar trash and checks the new title and available actions. auth.test.mjs Grain management checks cancellation, denial and retry. |

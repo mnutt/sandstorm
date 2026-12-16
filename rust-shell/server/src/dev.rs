@@ -56,6 +56,7 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
             | "/notifications"
             | "/setup"
             | "/grains"
+            | "/transfers"
             | "/trash"
             | "/apps"
             | "/account"

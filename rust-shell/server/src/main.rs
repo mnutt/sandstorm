@@ -51,6 +51,7 @@ mod static_host;
 mod storage_usage;
 mod template;
 mod tls;
+mod transfers;
 mod transport;
 mod workflow;
 
@@ -414,6 +415,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let (transfer_requests, transfer_inbox) = mpsc::channel(32);
     let (log_requests, mut log_watches) = mpsc::channel::<grain_log::Watch>(16);
     let (package_uploads, package_requests) = mpsc::channel(package_install::UPLOAD_QUEUE);
     let package_worker = repository.clone().zip(backend.clone());
@@ -490,6 +492,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Router::new()
             .route_service("/notifications", index.clone())
             .route_service("/grains", index.clone())
+            .route_service("/transfers", index.clone())
             .route_service("/trash", index.clone())
             .route_service("/install", index.clone())
             .route_service("/install/{id}", index.clone())
@@ -532,7 +535,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .repository
         .clone()
         .zip(state.auth.backend.clone());
+    let transfer_dir = state.backup_dir.clone();
     let app = frontend
+        .merge(transfers::routes(&state.auth, transfer_requests))
         // Keep the isolated offer-template document out of Vite's HTML transforms.
         .route_service("/offer-template.html", ServeFile::new(assets.join("offer-template.html")))
         .route_service("/offer-template.js", ServeFile::new(assets.join("offer-template.js")))
@@ -632,6 +637,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tokio::task::spawn_local(template::expire_unused(repo.clone()));
                 tokio::task::spawn_local(auth::expire_resume_tokens(repo));
             }
+            tokio::task::spawn_local(transfers::run(transfer_inbox, transfer_dir));
             tokio::task::spawn_local(package_install::uploads(package_requests));
             let storage_usage = package_worker.clone().map(|(repo, backend)| storage_usage::StorageUsage::new(repo, backend));
             if let Some((repo, backend)) = package_worker {

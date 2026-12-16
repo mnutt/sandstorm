@@ -1,4 +1,5 @@
 // Download the locally built test app through the normal installer on the disposable Node-free site.
+import {verifyTransfers} from "./standalone-transfers.mjs";
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {cp, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
@@ -180,6 +181,7 @@ export async function verifyGrainCreation(page, origin) {
     }
     await verifyClientOffer(page, origin);
     await verifyUploadedUpgrade(page, origin, packageId, title);
+    await verifyTransfers(page, origin, title);
     console.log('Verified an uploaded replacement SPK upgrades the existing grain and serves the new app.');
     console.log('Verified signed-in client offer, discovery, renewal and scoped API access.');
     console.log('Verified app action creation, first start and reopening on a Node-free installation.');
