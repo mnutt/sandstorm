@@ -1319,9 +1319,15 @@ async function runWorkflow(name) {
     await pin.locator('main').getByRole('button',{name:'Install',exact:true}).click({timeout:5000});
     await expect.poll(() => pin.evaluate(() => window.installArgs)).toEqual([]);
     await expect(pin.getByRole('status')).toHaveText('Shortcut installed.');
-    const closed = pin.waitForEvent('close');
-    await pin.getByRole('link', {name:'Back to grain'}).click();
-    await closed;
+    // The handler calls window.close() before Chromium may acknowledge the click.
+    const back = pin.getByRole('link', {name:'Back to grain'});
+    await expect(back).toBeVisible();
+    await Promise.all([
+      pin.waitForEvent('close', {timeout:5000}),
+      back.click({noWaitAfter:true, timeout:5000}).catch(error => {
+        if (!pin.isClosed() || !error.message.includes('Target page, context or browser has been closed')) throw error;
+      }),
+    ]);
     await expect(management.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'})).toBeVisible();
 
     // Model an installed app with copied cookies and no other browser storage.
