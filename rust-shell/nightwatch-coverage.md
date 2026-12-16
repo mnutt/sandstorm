@@ -42,8 +42,8 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/account-settings.js | Test profile changes passing to testapp | Rust | recovery.mjs verifyProfileInApp checks name, picture, handle, pronouns and runtime in the Meteor app |
 | tests/account-suspension.js | Test account suspension and deletion | Bridge | installed.mjs AccountSuspensionAndDeletion |
 | tests/account.js | Test link credentials | Partial | recovery.mjs nativeCredentialLink lacks the demo upgrade |
-| tests/account.js | Test try login with non-login credential | Partial | recovery.mjs nativeCredentialLink covers credential roles. Check a sign-in attempt after demotion |
-| tests/account.js | Test link credential from unused account | Partial | dual-shell-credentials.mjs tests competing links. Check takeover of an unused account |
+| tests/account.js | Test try login with non-login credential | Rust | standalone-setup.mjs verifyCredentialLink checks the refusal message and signed-out session |
+| tests/account.js | Test link credential from unused account | Rust | standalone-setup.mjs verifyCredentialLink checks reassignment, old session closure and login into the destination account |
 | tests/account.js | Test LDAP quota lookup returns current value | Bridge | installed.mjs LdapQuotaReturnValue |
 | tests/account.js | Test email credential link waits for link result | Bridge | installed.mjs EmailCredentialLinkAwaitsFailure |
 | tests/account.js | Test email token creation and login behavior | Bridge | installed.mjs EmailTokenCreationAndLogin |

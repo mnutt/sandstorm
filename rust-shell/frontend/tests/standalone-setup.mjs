@@ -16,6 +16,14 @@ const browser = await chromium.launch({
   executablePath:process.env.CHROMIUM || '/usr/bin/chromium',
   args:['--no-sandbox', `--host-resolver-rules=MAP ${new URL(origin).hostname} 127.0.0.1, MAP *.${new URL(origin).hostname} 127.0.0.1`, '--ignore-certificate-errors-spki-list='+pin],
 });
+function latestCode(smtp) {
+  const link = new URL(textBody(smtp.messages.at(-1).raw).match(/https:\/\/[^\s]+/)[0]);
+  const code = new URLSearchParams(link.hash.slice(1)).get('code');
+  assert.equal(link.origin, origin);
+  assert.match(code, /^[a-zA-Z0-9]{12}$/);
+  return code;
+}
+
 async function signIn(page, smtp, address) {
   const before = smtp.messages.length;
   await page.getByLabel('Email address').fill(address);
@@ -23,12 +31,50 @@ async function signIn(page, smtp, address) {
   const input = page.getByLabel('One-time code');
   await expect(input).toBeVisible();
   assert.equal(smtp.messages.length, before + 1);
-  const link = new URL(textBody(smtp.messages.at(-1).raw).match(/https:\/\/[^\s]+/)[0]);
-  const code = new URLSearchParams(link.hash.slice(1)).get('code');
-  assert.equal(link.origin, origin);
-  assert.match(code, /^[a-zA-Z0-9]{12}$/);
+  const code = latestCode(smtp);
   await input.fill(code);
   await page.getByRole('button', {name:'Sign in', exact:true}).click();
+}
+
+async function verifyCredentialLink(page, smtp) {
+  const address = 'unused@example.test';
+  const unused = await browser.newPage();
+  try {
+    await unused.goto(origin + '/login');
+    await signIn(unused, smtp, address);
+    await expect(unused).toHaveURL(origin + '/grains');
+    const original = (await rpcSession(unused.context(), origin)).account.key;
+    const owner = (await rpcSession(page.context(), origin)).account.key;
+    assert.notEqual(owner, original);
+
+    await page.goto(origin + '/account');
+    await page.getByLabel('Add an email address').fill(address);
+    await page.getByLabel('Allow this email to log in').check();
+    const before = smtp.messages.length;
+    await page.getByRole('button', {name:'Send verification code'}).click();
+    const field = page.getByLabel('Verification code for ' + address);
+    await expect(field).toBeVisible();
+    assert.equal(smtp.messages.length, before + 1);
+    await field.fill(latestCode(smtp));
+    await page.getByRole('button', {name:'Verify email', exact:true}).click();
+    const login = page.getByRole('listitem').filter({hasText:'unused'}).getByLabel('Allow login');
+    await expect(login).toBeChecked();
+    assert.equal((await rpcSession(unused.context(), origin)).account, null);
+
+    await unused.goto(origin + '/login');
+    await signIn(unused, smtp, address);
+    await expect(unused).toHaveURL(origin + '/grains');
+    assert.equal((await rpcSession(unused.context(), origin)).account.key, owner);
+    await login.click();
+    await expect(login).not.toBeChecked();
+    const denied = await browser.newPage();
+    try {
+      await denied.goto(origin + '/login');
+      await signIn(denied, smtp, address);
+      await expect(denied.getByRole('alert')).toContainText('not allowed to sign in');
+      assert.equal((await rpcSession(denied.context(), origin)).account, null);
+    } finally { await denied.close(); }
+  } finally { await unused.close(); }
 }
 
 try {
@@ -190,6 +236,7 @@ try {
     } finally {
       await otherBrowser.close();
     }
+    await verifyCredentialLink(page, smtp);
     await verifyAdmin(page, origin, smtp, certificate);
     console.log('Verified administrator invitation creation, signed-out return, redemption and rejection of reuse.');
   } finally { await smtp.close(); }
