@@ -48,9 +48,9 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/account.js | Test LDAP quota lookup returns current value | Rust | recovery.mjs nativeDirectoryLogin checks quota refresh and cache retention without a directory lookup when the primary address loses verification |
 | tests/account.js | Test email credential link waits for link result | Rust | account-linking.mjs checks link failure, expiration and one successful submission across two tabs. recovery.mjs hostedPowerbox checks correction of a mistyped verification code. |
 | tests/account.js | Test email token creation and login behavior | Rust | account-linking.mjs and recovery.mjs nativeEmailDelivery check SMTP content, origin validation, standalone confirmation, pending-code limits, correction, whitespace and one-use sign-in |
-| tests/admin.js | Test admin methods | Bridge | installed.mjs AdminMethods |
+| tests/admin.js | Test admin methods | Partial | standalone-setup.mjs and standalone-admin.mjs check provider validation, SMTP, organization rules, invitations, TLS, monitoring, capabilities and access restrictions. Bulk quota edits, invitation quotas and signing out everyone using a provider remain in the AdminMethods bridge. |
 | tests/admin.js | Test admin cannot remove own admin permission | Rust | standalone-setup.mjs checks the read-only role and rejection of self-demotion via RPC |
-| tests/admin.js | Test admin pages | Partial | standalone-admin.mjs checks native pages. Legacy page list and snapshots differ |
+| tests/admin.js | Test admin pages | Rust | standalone-admin.mjs checks navigation to every legacy section. The standalone setup and admin tests exercise the controls on each page. |
 | tests/apihost.js | Install and launch test app | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
 | tests/apihost.js | Test renderTemplate with static host info | Rust | standalone-grain.mjs verifyGrainCreation and verifyClientOffer |
 | tests/appHooks.js | Test saving and restoring capabilities via AppHooks | Partial | hostedPowerbox saves capabilities. Missing the AppHooks callback log after restart |

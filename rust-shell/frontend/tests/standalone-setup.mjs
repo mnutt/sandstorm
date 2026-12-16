@@ -116,21 +116,28 @@ try {
     await expect(field).toBeVisible();
     const invitation = await field.inputValue();
     const addresses = page.getByLabel('Recipients (one address per line)');
-    await addresses.fill('mail-invitee@example.test\nunavailable@example.test\nlater@example.test');
+    await addresses.fill('mail-invitee@example.test\n\nextra@example.test\nunavailable@example.test\nlater@example.test');
     await page.getByLabel('Subject').fill('Join our server');
     await page.getByLabel('Message', {exact:true}).fill('Your personal invitation is $KEY');
     const count = smtp.messages.length;
     await page.getByRole('button', {name:'Send invitations'}).click();
     await expect(page.getByRole('alert')).toContainText('unavailable@example.test');
     await expect(addresses).toHaveValue('unavailable@example.test\nlater@example.test');
-    assert.equal(smtp.messages.length, count + 1);
+    await expect(page.getByText('2 invitations accepted by the mail relay.')).toBeVisible();
+    assert.equal(smtp.messages.length, count + 2);
     assert.equal(smtp.rejectedRecipients, 1);
-    const mail = smtp.messages.at(-1).raw;
+    const mail = smtp.messages[count].raw;
+    const extra = smtp.messages[count + 1].raw;
+    assert.match(extra, /To: extra@example.test/);
+    assert.match(extra, /Subject: Join our server/);
     assert.match(mail, /Subject: Join our server/);
     assert.match(mail, /To: mail-invitee@example.test/);
     const emailedLink = textBody(mail).trim().split(' ').at(-1);
     assert.equal(new URL(emailedLink).origin, origin);
     assert.notEqual(emailedLink, invitation);
+    const extraLink = textBody(extra).trim().split(' ').at(-1);
+    assert.ok(extraLink.startsWith(origin + '/signup/'));
+    assert.notEqual(extraLink, emailedLink);
     for (const [address, accepted] of [['invitee@example.test', true], ['second@example.test', false], ['mail-invitee@example.test', true]]) {
       const guest = await browser.newPage();
       const target = address === 'mail-invitee@example.test' ? emailedLink : invitation;
@@ -169,11 +176,13 @@ try {
         await expect(page.getByRole('heading',{name:'Credentials',exact:true})).toBeVisible();
         await expect(page.getByRole('link',{name:'second@example.test',exact:true})).toHaveAttribute('href','mailto:second@example.test');
         await expect(page.getByRole('cell',{name:'Login credential',exact:true})).toBeVisible();
+        await guest.goto(page.url());
+        await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
         const role = page.getByLabel('Direct access');
         await role.selectOption({label:'Administrator'});
         await page.getByRole('button',{name:'Save access'}).click();
         await expect(page.getByRole('status').filter({hasText:'Access updated.'})).toBeVisible();
-        await guest.reload();
+        await guest.goto(origin+'/admin/users');
         await expect(guest.getByRole('columnheader',{name:'Account',exact:true})).toBeVisible();
         // Both browsers inspect the same account. Only the other admin can edit it.
         await guest.goto(page.url());

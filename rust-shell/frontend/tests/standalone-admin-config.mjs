@@ -83,7 +83,20 @@ export async function verifyConfiguration(page, origin) {
     // Allow the loopback package fixture only during this disposable install test.
     return [...original.split('\n').filter(cidr => cidr && cidr !== '127.0.0.0/8'), '192.0.2.253/32'].join('\n');
   }, () => verifyGrainCreation(page, origin));
-  await roundTrip(page, origin, 'organization', 'emailDomain', () => id + '.example.test');
+  await roundTrip(page, origin, 'organization', 'emailDomain', () => 'example.test', async () => {
+    const membership = page.getByLabel('Email-token organization membership');
+    const guests = page.getByLabel('Disallow guests');
+    await expect(guests).not.toBeChecked();
+    await membership.check();
+    await guests.check();
+    await save(page, 'organization');
+    await page.reload();
+    await expect(membership).toBeChecked();
+    await expect(guests).toBeChecked();
+    await guests.uncheck();
+    await membership.uncheck();
+    await save(page, 'organization');
+  });
   await roundTrip(page, origin, 'hosting-management', 'billingPromptUrl', () => origin + '/fixture-quota/' + id);
 
   const viewer = await page.context().browser().newPage();

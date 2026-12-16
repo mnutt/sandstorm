@@ -31,6 +31,11 @@ async function verifyNonAdmin(page, origin, smtp) {
     await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
     await expect(guest.getByRole('list', {name:'Login providers'})).toHaveCount(0);
 
+    for (const section of ['stats', 'network-capabilities']) {
+      await guest.goto(origin + '/admin/' + section);
+      await expect(guest.getByRole('alert')).toHaveText('Administrator access is required.');
+    }
+
     await serveProbe(guest, './admin-identity-probe.ts', 'admin-identity-probe.js');
     const beforeSend = smtp.messages.length;
     const denied = await guest.evaluate(async port =>
@@ -42,20 +47,58 @@ async function verifyNonAdmin(page, origin, smtp) {
   }
 }
 
+async function verifyProviders(page, providers) {
+  const github = providers.getByRole('listitem').filter({hasText:'GitHub'});
+  const oidc = providers.getByRole('listitem').filter({hasText:'OpenID Connect'});
+  const client = page.getByLabel('Client ID', {exact:true});
+  const secret = page.getByLabel('Client secret', {exact:true});
+  const alert = page.getByRole('alert');
+
+  await github.getByRole('button').click();
+  await client.fill('github-fixture');
+  const enable = page.getByRole('button', {name:'Enable GitHub'});
+  await enable.click();
+  await expect(alert).toContainText('Complete the required provider fields');
+  await expect(github).toContainText('Disabled');
+  await secret.fill(randomUUID());
+  await enable.click();
+  await expect(github).toContainText('Enabled');
+  await page.reload();
+  await expect(github).toContainText('Enabled');
+  await github.getByRole('button').click();
+  await expect(client).toHaveValue('github-fixture');
+  await expect(secret).toHaveValue('');
+  await page.getByRole('button', {name:'Disable GitHub'}).click();
+  await expect(github).toContainText('Disabled');
+
+  await oidc.getByRole('button').click();
+  await client.fill('oidc-fixture');
+  await secret.fill(randomUUID());
+  await page.getByLabel('Issuer URL').fill('incomplete-issuer');
+  await page.getByRole('button', {name:'Enable OpenID Connect'}).click();
+  await expect(alert).toContainText('Could not discover a valid OpenID Connect provider');
+  await page.reload();
+  await expect(oidc).toContainText('Disabled');
+  await expect(github).toContainText('Disabled');
+}
+
 export async function verifyIdentity(page, origin, smtp) {
   await page.goto(origin + '/admin/login');
   const providers = page.getByRole('list', {name:'Login providers'});
   await expect(providers.getByRole('listitem')).toHaveCount(6);
   await expect(providers.getByRole('listitem').filter({hasText:'Passwordless email'})).toContainText('Enabled');
 
+  await verifyProviders(page, providers);
+
   await page.goto(origin + '/admin/email');
+  const host = page.getByLabel('SMTP hostname');
   const sender = page.getByLabel('Return email address');
   const username = page.getByLabel('SMTP username');
   const password = page.getByLabel('SMTP password');
   const remove = page.getByLabel('Remove saved password');
   const recipient = page.getByLabel('Test recipient');
   const save = page.getByRole('button', {name:'Save configuration', exact:true});
-  await expect(page.getByLabel('SMTP hostname')).toHaveValue('127.0.0.1');
+  await expect(host).toHaveValue('127.0.0.1');
   await expect(page.getByLabel('SMTP port')).toHaveValue(String(smtp.port));
   await expect(page.getByLabel('SMTP connection security')).toHaveValue('starttls');
   await expect(page.getByLabel('Additional trusted CA certificates')).toHaveValue(/BEGIN CERTIFICATE/);
@@ -105,9 +148,16 @@ export async function verifyIdentity(page, origin, smtp) {
     await expect(recipient).toHaveValue('');
     await expect(password).toHaveValue('');
     assert.deepEqual(await readSmtp(), expected);
+
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', {name:'Disable Outgoing email'}).click();
+    await expect(page.getByText('No outgoing SMTP relay is saved.')).toBeVisible();
+    await page.reload();
+    await expect(host).toHaveValue('');
   } finally {
     // Later checks sign in by email using the original setup credentials.
     await page.goto(origin + '/admin/email');
+    await host.fill('127.0.0.1');
     await expect(sender).toBeVisible();
     await username.fill('fixture');
     await password.fill('password');
