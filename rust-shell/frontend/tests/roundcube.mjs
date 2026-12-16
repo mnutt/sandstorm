@@ -1,11 +1,9 @@
 // Mail delivery through the same mailbox package as tests/apps/roundcube.js.
 import assert from 'node:assert/strict';
-import {createRequire} from 'node:module';
+import {simpleParser} from 'mailparser';
 import {expect} from '@playwright/test';
 import {incomingMailFixture, smtpFixture} from './smtp-harness.mjs';
 
-const requireShell = createRequire(new URL('../../../shell/package.json', import.meta.url));
-const {simpleParser} = requireShell('mailparser');
 const packageId = '373a821a7a9cde5b13258922046fe217';
 const appId = '0qhha1v9ne1p42s5jw7r6qq6rt5tcx80zpg1f5ptsg7ryr4hws1h';
 const fixtureUrl = 'https://dl.sandstorm.org/testapps/roundcube-6.spk';

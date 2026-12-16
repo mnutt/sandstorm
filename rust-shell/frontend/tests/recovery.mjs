@@ -6,7 +6,8 @@ import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createInterface} from 'node:readline';
 import {Readable} from 'node:stream';
-import {createRequire} from 'node:module';
+import {SignedXml} from 'xml-crypto';
+import {DOMParser} from '@xmldom/xmldom';
 import {readFile, appendFile, realpath, readdir, stat, rename, mkdir, unlink, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
@@ -906,7 +907,6 @@ async function nativeOidcLogin(directory, context, page) {
 }
 
 async function signedSamlLogin(directory, context) {
-  const {SignedXml} = createRequire(new URL('../../../shell/package.json', import.meta.url))('xml-crypto');
   const privateKey = await readFile(join(directory,'recovery-key.pem'));
   const otherKey = generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs8'});
   const cert = await readFile(join(directory,'recovery-cert.pem'),'utf8');
@@ -924,7 +924,6 @@ async function signedSamlLogin(directory, context) {
     const metadata = await browser.request.get(origin+'/auth/saml/metadata');
     assert.equal(metadata.status(),200);
     assert.equal(metadata.headers()['content-type'],'application/samlmetadata+xml');
-    const {DOMParser} = createRequire(new URL('../../../shell/package.json',import.meta.url))('@xmldom/xmldom');
     const xml = new DOMParser().parseFromString(await metadata.text(),'application/xml');
     const ns = 'urn:oasis:names:tc:SAML:2.0:metadata';
     assert.equal(xml.documentElement.namespaceURI,ns);

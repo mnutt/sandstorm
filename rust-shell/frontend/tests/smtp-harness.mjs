@@ -1,5 +1,5 @@
 import {connect, createServer} from 'node:net';
-import {createRequire} from 'node:module';
+import nodemailer from 'nodemailer';
 import {TLSSocket,createSecureContext} from 'node:tls';
 import {once} from 'node:events';
 import {execFileSync} from 'node:child_process';
@@ -8,7 +8,6 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 export function incomingMailFixture(certChain) {
-  const nodemailer = createRequire(new URL('../../../shell/package.json',import.meta.url))('nodemailer');
   // Nodemailer ends its side of STARTTLS but the sockets can keep Node
   // alive until the peer's idle timeout. Own them through test teardown.
   const sockets = [];
