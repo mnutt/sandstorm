@@ -16,7 +16,7 @@ pub struct Restore {
     pub session: Session,
     pub id: String,
 }
-async fn refresh_ldap_quota(session: &Session) -> Result<(), Error> {
+pub(crate) async fn refresh_ldap_quota(session: &Session) -> Result<(), Error> {
     let repo = session
         .repository
         .as_ref()
@@ -178,6 +178,27 @@ pub(crate) async fn store_upload(
     id: &str,
     body: Body,
 ) -> Result<(), Error> {
+    store_upload_until(
+        repo,
+        jobs,
+        directory,
+        session_token,
+        id,
+        body,
+        &Default::default(),
+    )
+    .await
+}
+
+pub(crate) async fn store_upload_until(
+    repo: &crate::repository::Repository,
+    jobs: &crate::file_jobs::FileJobs,
+    directory: &std::path::Path,
+    session_token: &str,
+    id: &str,
+    body: Body,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<(), Error> {
     use crate::repository::{BackupState, Error::BackupUnavailable};
     let guard = jobs.try_lock(id).ok_or(BackupUnavailable)?;
     let admission = repo
@@ -216,6 +237,7 @@ pub(crate) async fn store_upload(
         let remaining = admission.deadline.saturating_sub(now).max(0);
         tokio::select! {
             biased;
+            _ = stop.cancelled() => return Err(BackupUnavailable.into()),
             _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => return Err(BackupUnavailable.into()),
             reason = repo.wait_upload_end(session_token, id, &admission) => return Err(reason.into()),
             done = receive => done?,

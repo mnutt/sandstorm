@@ -87,6 +87,17 @@ impl Repository {
         from: BackupState,
         to: BackupState,
     ) -> Result<UploadAdmission, Error> {
+        crate::repository::writes::retry_aborted(|| self.advance_restore_once(token, id, from, to))
+            .await
+    }
+
+    async fn advance_restore_once(
+        &self,
+        token: &str,
+        id: &str,
+        from: BackupState,
+        to: BackupState,
+    ) -> Result<UploadAdmission, Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let result = async {

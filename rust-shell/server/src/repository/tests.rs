@@ -4542,6 +4542,11 @@ async fn claimed_backup_streams_while_cleanup_is_pending() {
     let archive = directory.path().join(id);
     let bytes = b"PK\x03\x04fixture";
     std::fs::write(&archive, bytes).unwrap();
+    // Simulate a conflicting account update during the first authorization.
+    repo.db.client().database("admin").run_command(doc! {
+        "configureFailPoint":"failCommand","mode":{"times":1},
+        "data":{"failCommands":["update"],"errorCode":112,"errorLabels":["TransientTransactionError"]}
+    }).await.unwrap();
     let response = crate::backup::download_for_session(&session, directory.path(), id).await;
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     assert_eq!(

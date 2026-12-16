@@ -29,17 +29,19 @@ async fn restore_upload_releases_a_stalled_body_on_cancel_expiry_and_logout() {
     let mut health = repo.grain_session_changes.subscribe();
     health.wait_for(|s| s.ready).await.unwrap();
     let jobs = crate::file_jobs::FileJobs::default();
-    for action in ["cancel", "expire", "logout"] {
+    for action in ["pause", "cancel", "expire", "logout"] {
         let id = repo.prepare_restore(&cookie).await.unwrap();
         let body = futures::stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"partial"))])
             .chain(futures::stream::pending());
-        let write = crate::restore::store_upload(
+        let pause = tokio_util::sync::CancellationToken::new();
+        let write = crate::restore::store_upload_until(
             &repo,
             &jobs,
             dir.path(),
             &cookie,
             &id,
             Body::from_stream(body),
+            &pause,
         );
         let stop = async {
             let path = dir.path().join(&id);
@@ -53,6 +55,7 @@ async fn restore_upload_releases_a_stalled_body_on_cancel_expiry_and_logout() {
             }
             assert!(jobs.try_lock(&id).is_none());
             match action {
+                "pause" => pause.cancel(),
                 "cancel" => repo.cancel_restore_upload(&cookie, &id).await.unwrap(),
                 "expire" => {
                     backups.update_one(doc!{"_id":&id},doc!{"$set":{"expires":DateTime::from_millis(DateTime::now().timestamp_millis()+100)}}).await.unwrap();

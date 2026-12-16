@@ -78,6 +78,10 @@ impl Repository {
     }
 
     pub async fn prepare_backup(&self, token: &str, grain_id: &str) -> Result<BackupPlan, Error> {
+        crate::repository::writes::retry_aborted(|| self.prepare_backup_once(token, grain_id)).await
+    }
+
+    async fn prepare_backup_once(&self, token: &str, grain_id: &str) -> Result<BackupPlan, Error> {
         validate_id(grain_id)?;
         let mut random = [0u8; 32];
         getrandom::fill(&mut random).map_err(|_| unavailable())?;
@@ -170,11 +174,11 @@ impl Repository {
     }
 
     pub(crate) async fn admit_backup(&self, token: &str, plan: &BackupPlan) -> Result<(), Error> {
-        self.check_preparing_backup(token, plan, false).await
+        super::writes::retry_aborted(|| self.check_preparing_backup(token, plan, false)).await
     }
 
     pub async fn ready_backup(&self, token: &str, plan: &BackupPlan) -> Result<(), Error> {
-        self.check_preparing_backup(token, plan, true).await
+        super::writes::retry_aborted(|| self.check_preparing_backup(token, plan, true)).await
     }
 
     async fn check_preparing_backup(
@@ -215,6 +219,16 @@ impl Repository {
     }
 
     pub async fn backup_download(
+        &self,
+        token: &str,
+        id: &str,
+        consume: bool,
+    ) -> Result<String, Error> {
+        crate::repository::writes::retry_aborted(|| self.backup_download_once(token, id, consume))
+            .await
+    }
+
+    async fn backup_download_once(
         &self,
         token: &str,
         id: &str,

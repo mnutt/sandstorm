@@ -199,23 +199,30 @@ impl Registry {
             }
             Operation::Download(file) => {
                 let hash = token_hash(&file);
-                let (session, backup) = self
+                let (entry, session, backup) = self
                     .accounts
                     .borrow()
                     .values()
                     .find_map(|entry| {
-                        if entry.borrow().expires <= Instant::now() {
+                        let state = entry.borrow();
+                        let Direction::Send(out) = &state.direction else {
                             return None;
-                        }
-                        if let Direction::Send(out) = &mut entry.borrow_mut().direction {
-                            if let Some(file) = out.file.take_if(|f| f.hash == hash) {
-                                return Some((out.session.clone(), file.backup));
-                            }
-                        }
-                        None
+                        };
+                        let file = out.file.as_ref()?;
+                        (state.expires > Instant::now() && file.hash == hash)
+                            .then(|| (entry.clone(), out.session.clone(), file.backup.clone()))
                     })
                     .ok_or_else(forbidden)?;
-                Ok(crate::backup::download_for_session(&session, &self.directory, &backup).await)
+                // Mongo atomically claims the archive. Keep the reference through
+                // transient failures and never remove a newer preparation.
+                let response =
+                    crate::backup::download_for_session(&session, &self.directory, &backup).await;
+                if response.status().is_success() {
+                    if let Direction::Send(out) = &mut entry.borrow_mut().direction {
+                        out.file.take_if(|file| file.hash == hash);
+                    }
+                }
+                Ok(response)
             }
             Operation::List(ref hash) | Operation::Prepare(ref hash, _) => {
                 let (id, entry) = self.offer(hash)?;
@@ -290,6 +297,9 @@ impl Registry {
         action: Action,
     ) -> Result<Value> {
         let repo = session.repository.as_ref().ok_or_else(unavailable)?;
+        if matches!(action, Action::Accept { .. }) {
+            crate::restore::refresh_ldap_quota(&session).await?;
+        }
         let id = repo
             .transfer_account(&session.token, matches!(action, Action::Accept { .. }))
             .await?;

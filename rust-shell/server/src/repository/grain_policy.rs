@@ -92,6 +92,11 @@ impl Repository {
     }
     /// Check invitation before asking the external directory about this user.
     pub async fn restore_needs_ldap_refresh(&self, token: &str) -> Result<bool, Error> {
+        crate::repository::writes::retry_aborted(|| self.restore_needs_ldap_refresh_once(token))
+            .await
+    }
+
+    async fn restore_needs_ldap_refresh_once(&self, token: &str) -> Result<bool, Error> {
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
         let result = async {

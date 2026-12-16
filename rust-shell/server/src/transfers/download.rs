@@ -148,27 +148,45 @@ impl Registry {
             };
             // Pause network activity immediately. Once submitted, a restore must
             // run to completion so resuming cannot duplicate a committed grain.
-            let result = tokio::select! {
-                biased;
-                _ = stop.cancelled() => None,
-                upload = self.fetch_archive(&session, &entry, &source, &token, &grain) => Some(upload),
-            };
-            let result = match result {
-                Some(Ok(upload)) => {
-                    Some(restore::restore(session.clone(), RestoreSource::Upload(upload)).await)
+            let result = async {
+                let response = tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => return Ok(None),
+                    response = self.fetch_archive(&session,&entry,&source,&token,&grain)=>response?,
+                };
+                let upload = restore::prepare(&session).await?;
+                let body = Body::from_stream(response.bytes_stream());
+                let received = restore::store_upload_until(
+                    repo,
+                    &session.file_jobs,
+                    &self.directory,
+                    &session.token,
+                    &upload,
+                    body,
+                    &stop,
+                )
+                .await;
+                if stop.is_cancelled() || !self.active(&id, &entry) || received.is_err() {
+                    let _ = repo.cancel_restore_upload(&session.token, &upload).await;
+                    if stop.is_cancelled() || !self.active(&id, &entry) {
+                        return Ok(None);
+                    }
+                    received?;
                 }
-                Some(Err(error)) => Some(Err(error)),
-                None => None,
-            };
+                restore::restore(session.clone(), RestoreSource::Upload(upload))
+                    .await
+                    .map(Some)
+            }
+            .await;
             let mut state = entry.borrow_mut();
             let Direction::Receive(input) = &mut state.direction else {
                 return;
             };
             input.current = None;
             match result {
-                None => return,
-                Some(Ok(local)) => input.items[index].local_id = Some(local),
-                Some(Err((status, message))) => {
+                Ok(None) => return,
+                Ok(Some(local)) => input.items[index].local_id = Some(local),
+                Err((status, message)) => {
                     input.items[index].error = Some(message);
                     if status == StatusCode::UNAUTHORIZED || status == StatusCode::PAYMENT_REQUIRED
                     {
@@ -191,8 +209,9 @@ impl Registry {
         source: &str,
         token: &str,
         grain: &str,
-    ) -> Result<String> {
+    ) -> Result<reqwest::Response> {
         let repo = session.repository.as_ref().ok_or_else(unavailable)?;
+        restore::refresh_ldap_quota(session).await?;
         let id = repo.transfer_account(&session.token, true).await?;
         let response = request(
             repo,
@@ -224,22 +243,7 @@ impl Registry {
                 result => break result?,
             }
         };
-        let upload = restore::prepare(session).await?;
-        let body = Body::from_stream(response.bytes_stream());
-        restore::store_upload(
-            repo,
-            &session.file_jobs,
-            &self.directory,
-            &session.token,
-            &upload,
-            body,
-        )
-        .await?;
-        if !self.active(&id, entry) {
-            repo.cancel_restore_upload(&session.token, &upload).await?;
-            return Err(forbidden());
-        }
-        Ok(upload)
+        Ok(response)
     }
 }
 

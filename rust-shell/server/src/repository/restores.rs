@@ -14,6 +14,10 @@ fn random_id() -> Result<String, Error> {
 }
 impl Repository {
     pub async fn prepare_restore(&self, token: &str) -> Result<String, Error> {
+        crate::repository::writes::retry_aborted(|| self.prepare_restore_once(token)).await
+    }
+
+    async fn prepare_restore_once(&self, token: &str) -> Result<String, Error> {
         let id = random_id()?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
