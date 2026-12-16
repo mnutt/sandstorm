@@ -285,7 +285,7 @@
       {@const active = route.page==='shared' && route.webkey===tab.webkey}
       <LazyPage module={import('./SharedGrain.svelte')} {active}>
         {#snippet children(SharedGrain)}
-          <SharedGrain redeem={() => saveSharedGrain(service.connection, tab.webkey)}
+          <SharedGrain switchAccount={signOut} redeem={() => saveSharedGrain(service.connection, tab.webkey)}
             openAccountGrain={id => openAccountGrain(tab.webkey, id)} unreadFor={id => menuById.get(id)?.unread} webkey={tab.webkey} path={tab.path} {active}
             openOffer={target => { if (navigation.route.page === 'shared' && navigation.route.webkey === tab.webkey) navigate(target); }}
             toolbarTarget={toolbar} accountKey={model.accountKey} pathChanged={path=>sharedPathChanged(tab.webkey,path)}

@@ -171,7 +171,8 @@ interface Shell {
 # Separate public bootstrap. Possession of a shared webkey never exposes Shell.
 struct SharedInfo {
   saved @5 :Bool; # Compatibility with the original two-step viewer.
-  existingGrainId @7 :Text; # Already redeemed, or the viewer owns the grain or issued the link.
+  existingGrainId @7 :Text; # Open through the signed-in account instead of the shared viewer.
+  recipientOnly @8 :Bool; # A direct share requires the intended recipient's account.
   canSave @6 :Bool;
   title @0 :Text;
   guestsAllowed @1 :Bool;

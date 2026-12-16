@@ -1507,6 +1507,61 @@ async function verifyResharing(directory, browser, owner, grainId, withRole) {
   }
 }
 
+// A direct link identifies a grant already in Bob's list. It must never open
+// an anonymous frame or add another copy of the grain on sign-in.
+async function verifyDirectShare(directory, page, grainId) {
+  const key = randomBytes(32).toString('base64url');
+  const link = origin + '/shared/' + key;
+  const title = 'Bob’s personal title';
+  const id = JSON.stringify(idOf(key));
+  const recipient = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
+    db.users.findOne({"services.dev.name":"Bob Dev User"})._id})._id`);
+  await mongo(directory, `const grain = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+    db.apiTokens.insertOne({_id:${id}, grainId:grain._id, accountId:grain.userId, created:new Date(),
+      roleAssignment:{allAccess:null}, owner:{user:{accountId:${JSON.stringify(recipient)},
+      identityId:${JSON.stringify(randomBytes(32).toString('hex'))}, title:${JSON.stringify(title)},
+      denormalizedGrainMetadata:{appId:grain.appId, appTitle:{defaultText:'Test App'}}}}})`);
+  const frame = page.frameLocator('.frame-stage iframe:visible');
+  async function checkOpen() {
+    await expect(page).toHaveURL(origin + '/grain/' + grainId);
+    await expect(page.getByRole('heading', {name:title, exact:true})).toBeVisible();
+    await expect(frame.getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
+    assert.equal(await frame.locator('body').evaluate(async () =>
+      (await doGet('/editing-permission')).responseText), 'editor');
+  }
+  async function signOut() {
+    await page.getByRole('button', {name:/^Account: Bob/}).click();
+    await page.getByRole('button', {name:'Sign out', exact:true}).click();
+    await expect(page).toHaveURL(origin + '/login');
+  }
+  try {
+    await page.goto(link);
+    await checkOpen();
+    for (const wrongAccount of [false, true]) {
+      await signOut();
+      if (wrongAccount) {
+        await page.getByRole('button', {name:'Carol', exact:true}).click();
+        await expect(page.locator('.account-name')).toHaveText(/Carol/);
+      }
+      await page.goto(link);
+      await expect(page.getByText('This grain was shared with a specific account.')).toBeVisible();
+      await expect(page.locator('.frame-stage iframe')).toHaveCount(0);
+      await expect(page.getByText(title, {exact:true})).toHaveCount(0);
+      if (wrongAccount) await page.getByRole('button', {name:'Sign out and switch accounts'}).click();
+      else await page.getByRole('link', {name:'Sign in with Sandstorm'}).click();
+      await page.getByRole('button', {name:'Bob', exact:true}).click();
+      await checkOpen();
+    }
+    assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({
+      grainId:${JSON.stringify(grainId)}, "owner.user.accountId":${JSON.stringify(recipient)}})`), 1);
+    await mongo(directory, `db.apiTokens.updateOne({_id:${id}}, {$set:{revoked:true}})`);
+    await page.goto(link);
+    await expect(page.getByRole('alert')).toContainText('This sharing link is no longer available.');
+  } finally {
+    await mongo(directory, `db.apiTokens.deleteOne({_id:${id}})`);
+  }
+}
+
 async function verifyGrainLinks(directory, browser, owner, grainId) {
   const url = origin + '/grain/' + grainId;
   const share = {name:'Share', exact:true};
@@ -1586,6 +1641,7 @@ async function verifyGrainLinks(directory, browser, owner, grainId) {
       await expect(page.getByRole('alert')).toContainText('This sharing link is no longer available.');
       await expect(page.locator('.frame-stage iframe')).toHaveCount(0);
     }
+    await verifyDirectShare(directory, visitor, grainId);
     await verifyResharing(directory, browser, owner, grainId, false);
     await verifyResharing(directory, browser, owner, copy, true);
   } finally {

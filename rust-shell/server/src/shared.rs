@@ -59,7 +59,7 @@ impl SharedRow {
         login_key: Option<&str>,
     ) -> Result<(), crate::application_error::Error> {
         let preview = repo
-            .inspect_shared_link_hash(&self.webkey_hash, None)
+            .inspect_shared_link_hash(&self.webkey_hash, None, false)
             .await?
             .ok_or(Error::SharedLinkUnavailable)?;
         if self.reveal_identity {
@@ -333,7 +333,7 @@ impl shared_shell::Server for SharedShell {
             let key = self.webkey(webkey).await?;
             let login = self.available_login(&key).await?;
             self.repository
-                .preview_shared_link(&key, login)
+                .preview_shared_link(&key, login, self.standalone.is_none())
                 .await?
                 .ok_or(Error::SharedLinkUnavailable)
         }
@@ -351,6 +351,7 @@ impl shared_shell::Server for SharedShell {
         let mut out = results.get().init_result().init_value();
         out.set_title(&info.title);
         out.set_can_save(info.can_save);
+        out.set_recipient_only(info.recipient_only);
         out.set_guests_allowed(info.guests_allowed);
         if let Some(visitor) = info.visitor {
             out.set_signed_in(true);

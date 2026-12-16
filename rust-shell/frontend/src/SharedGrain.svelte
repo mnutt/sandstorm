@@ -14,11 +14,11 @@
   import GrainFrame from './GrainFrame.svelte';
   import Panel from './components/ui/Panel.svelte';
   import Button from './components/ui/Button.svelte';
-  let { redeem, openAccountGrain, openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
-    {redeem?:()=>Promise<string>;openAccountGrain?:(id:string)=>void;unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
+  let { switchAccount, redeem, openAccountGrain, openOffer, unreadFor, accountChanged, standalone = false, webkey, path, active, toolbarTarget, accountKey, pathChanged, metadataChanged }:
+    {switchAccount?:()=>Promise<void>;redeem?:()=>Promise<string>;openAccountGrain?:(id:string)=>void;unreadFor?:(id:string)=>boolean|undefined;openOffer:(path:string,mainHref:string)=>string|void;accountChanged?:(signedIn:boolean)=>void;standalone?:boolean;webkey:string;path:string;active:boolean;toolbarTarget:HTMLElement;accountKey:string|null;
       pathChanged:(path:string)=>void;metadataChanged:(title:string,iconSrc:string)=>void} = $props();
   let phase = $state<'loading'|'choice'|'opening'|'open'|'error'>('loading');
-  let info = $state({title:'Shared grain',existingGrainId:'',canSave:false,signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
+  let info = $state({title:'Shared grain',recipientOnly:false,existingGrainId:'',canSave:false,signedIn:false,guestsAllowed:false,accountName:'',accountPictureUrl:''});
   let grain = $state<ActiveGrain|null>(null);
   let error = $state('');
   let connection: Conn | undefined;
@@ -130,7 +130,7 @@
       const response = await runOperation(client.inspect(params => {params.webkey=webkey;}).promise(), 'Check sharing link', {signal:lifetime.signal});
       if (current !== generation) return;
       const result = unwrap(response.result);
-      info = {title:result.title,existingGrainId:result.existingGrainId,canSave:result.canSave,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
+      info = {title:result.title,recipientOnly:result.recipientOnly,existingGrainId:result.existingGrainId,canSave:result.canSave,signedIn:result.signedIn,guestsAllowed:result.guestsAllowed,accountName:result.accountName,accountPictureUrl:result.accountPictureUrl};
       accountChanged?.(info.signedIn);
       metadataChanged(info.title, '');
       phase = 'choice';
@@ -226,6 +226,13 @@
       <h2>{info.title}</h2>
       {#if phase === 'loading' || phase === 'opening' || (phase === 'choice' && !!info.existingGrainId)}<LoadingStatus label={phase === 'loading' ? 'Checking sharing link…' : 'Opening shared grain…'} />
       {:else if phase === 'error'}<p role="alert">{error}</p><Button onclick={start}>Reopen sharing link</Button>
+      {:else if info.recipientOnly}
+        <p>This grain was shared with a specific account.</p>
+        {#if info.signedIn}
+          <Button onclick={() => { rememberRoute(); void switchAccount?.(); }}>Sign out and switch accounts</Button>
+        {:else}
+          <a href="/login" onclick={rememberRoute}>Sign in with Sandstorm</a>
+        {/if}
       {:else}
         {#if info.signedIn}
           <p>Choose whether this app can see your Sandstorm identity.

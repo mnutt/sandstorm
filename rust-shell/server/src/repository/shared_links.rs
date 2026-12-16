@@ -28,6 +28,7 @@ pub(crate) struct LinkPreview {
     pub guests_allowed: bool,
     pub can_save: bool,
     pub visitor: Option<SharedVisitor>,
+    pub recipient_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -446,15 +447,16 @@ impl Repository {
         &self,
         webkey: &str,
     ) -> Result<Option<LinkPreview>, Error> {
-        self.preview_shared_link(webkey, None).await
+        Box::pin(self.preview_shared_link(webkey, None, false)).await
     }
 
     pub(crate) async fn preview_shared_link(
         &self,
         webkey: &str,
         login: Option<&str>,
+        allow_direct: bool,
     ) -> Result<Option<LinkPreview>, Error> {
-        self.inspect_shared_link_hash(&link_hash(webkey)?, login)
+        self.inspect_shared_link_hash(&link_hash(webkey)?, login, allow_direct)
             .await
     }
 
@@ -462,17 +464,10 @@ impl Repository {
         &self,
         hash: &str,
         login: Option<&str>,
+        allow_direct: bool,
     ) -> Result<Option<LinkPreview>, Error> {
-        let mut snapshot = self
-            .db
-            .client()
-            .start_session()
-            .snapshot(true)
-            .await
-            .map_err(storage_error("shared_links.snapshot"))?;
-        let Some(link) = self.shared_link(&mut snapshot, hash).await? else {
-            return Ok(None);
-        };
+        let mut snapshot = self.gateway_snapshot().await?;
+        let token = self.sharing_token(&mut snapshot, hash).await?;
         let account = match login {
             Some(key) => match self.authorize_key(key).await {
                 Ok(account) => Some(account),
@@ -480,6 +475,53 @@ impl Repository {
                 Err(error) => return Err(error),
             },
             None => None,
+        };
+        let visitor = |account: Account, existing_grain_id| SharedVisitor {
+            name: account.name,
+            picture: account.picture,
+            existing_grain_id,
+        };
+        // Direct links are bookmarks for a recipient's existing grant. They
+        // cannot open a shared session or reveal the recipient to another viewer.
+        if allow_direct && !is_bearer_token(&token) {
+            let recipient = at(&token, "owner.user.accountId")
+                .and_then(Bson::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or(Error::SharedLinkUnavailable)?;
+            let grain = token
+                .get_str("grainId")
+                .map_err(|_| Error::SharedLinkUnavailable)?;
+            if !token
+                .get_document("owner")
+                .is_ok_and(|owner| owner.len() == 1)
+                || grain.is_empty()
+                || truth(token.get("revoked"))
+                || truth(token.get("suspended"))
+                || token.contains_key("trashed")
+                || token.get_str("objectType").ok() != Some("missing")
+                || token.contains_key("frontendRef")
+            {
+                return Err(Error::SharedLinkUnavailable);
+            }
+            check_token_expiration(&token)?;
+            let existing = account.as_ref().is_some_and(|a| a.account_id == recipient);
+            if existing {
+                self.require_account_grain_access(&mut snapshot, grain, recipient)
+                    .await?;
+            }
+            return Ok(Some(LinkPreview {
+                title: "Shared grain".into(),
+                guests_allowed: false,
+                can_save: false,
+                recipient_only: true,
+                visitor: account.map(|a| visitor(a, existing.then(|| grain.to_owned()))),
+            }));
+        }
+        let Some(link) = self
+            .shared_link_from_token(&mut snapshot, hash, token)
+            .await?
+        else {
+            return Ok(None);
         };
         let visitor = if let Some(account) = account {
             // Access via a different link to this grain isn't consent to reveal identity.
@@ -499,16 +541,13 @@ impl Repository {
                         .await
                         .map_err(storage_error("shared_links.saved"))?
                         .is_some());
-            Some(SharedVisitor {
-                name: account.name,
-                picture: account.picture,
-                existing_grain_id: existing.then_some(link.grain_id),
-            })
+            Some(visitor(account, existing.then_some(link.grain_id)))
         } else {
             None
         };
         Ok(Some(LinkPreview {
             title: link.title,
+            recipient_only: false,
             guests_allowed: link.guests_allowed,
             can_save: link.can_save,
             visitor,
@@ -836,6 +875,15 @@ impl Repository {
         hash: &str,
     ) -> Result<Option<SharedLink>, Error> {
         let token = self.sharing_token(snapshot, hash).await?;
+        self.shared_link_from_token(snapshot, hash, token).await
+    }
+
+    async fn shared_link_from_token(
+        &self,
+        snapshot: &mut mongodb::ClientSession,
+        hash: &str,
+        token: Document,
+    ) -> Result<Option<SharedLink>, Error> {
         let for_sharing = token.get_bool("forSharing").unwrap_or(false);
         let mut first_uses = Vec::new();
         let Some((grain, grain_id, sharer)) = Box::pin(self.authorize_bearer_view(

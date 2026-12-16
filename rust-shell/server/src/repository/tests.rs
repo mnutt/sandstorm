@@ -2348,6 +2348,79 @@ async fn exercise_standalone_login(repo: &Repository, webkey: &str, login: &str)
         .is_err());
 }
 
+#[tokio::test]
+#[ignore = "requires bundled mongod7; owns a temporary replica set"]
+async fn direct_link_previews_are_recipient_only() {
+    let (_dir, _mongo, repo) = test_replica::fixture().await;
+    let bob = repo
+        .login_with_dev_account("Bob", true, None)
+        .await
+        .unwrap();
+    let carol = repo
+        .login_with_dev_account("Carol", true, None)
+        .await
+        .unwrap();
+    let recipient = repo.authorize(&bob.token).await.unwrap().account_id;
+    let key = "direct-share";
+    let tokens = repo.db.collection::<Document>("apiTokens");
+    repo.db
+        .collection::<Document>("grains")
+        .insert_one(doc! {"_id":"direct","userId":"owner","private":true,"title":"Owner title"})
+        .await
+        .unwrap();
+    tokens.insert_one(doc! {
+        "_id":token_hash(key),"grainId":"direct","accountId":"owner","roleAssignment":{"allAccess":null},
+        "owner":{"user":{"accountId":recipient,"title":"Recipient title"}}
+    }).await.unwrap();
+    let bob_login = hash(&bob.token);
+    let carol_login = hash(&carol.token);
+    for (login, expected) in [
+        (None, None),
+        (Some(carol_login.as_str()), None),
+        (Some(bob_login.as_str()), Some("direct")),
+    ] {
+        let preview = repo
+            .preview_shared_link(key, login, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(preview.recipient_only && !preview.can_save && !preview.guests_allowed);
+        assert_eq!(preview.title, "Shared grain");
+        assert_eq!(preview.visitor.is_some(), login.is_some());
+        assert_eq!(
+            preview.visitor.and_then(|v| v.existing_grain_id).as_deref(),
+            expected
+        );
+    }
+    assert!(matches!(
+        repo.preview_shared_link(key, Some(&bob_login), false).await,
+        Err(Error::SharedLinkUnavailable)
+    ));
+    for change in [
+        doc! {"revoked":true},
+        doc! {"trashed":DateTime::now()},
+        doc! {"suspended":true},
+        doc! {"expires":DateTime::from_millis(0)},
+        doc! {"owner.webkey":null},
+        doc! {"objectId":"not a grain link"},
+        doc! {"frontendRef":{"identity":"other"}},
+    ] {
+        let original = tokens
+            .find_one_and_update(doc! {"_id":token_hash(key)}, doc! {"$set":change})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            repo.preview_shared_link(key, Some(&bob_login), true).await,
+            Err(Error::SharedLinkUnavailable)
+        ));
+        tokens
+            .replace_one(doc! {"_id":token_hash(key)}, original)
+            .await
+            .unwrap();
+    }
+}
+
 async fn exercise_recipient_link(repo: &Repository, origin: &str) {
     let primary_mount = SharedMount {
         origin,
@@ -2376,6 +2449,7 @@ async fn exercise_recipient_link(repo: &Repository, origin: &str) {
         repo.inspect_shared_link(key).await.unwrap(),
         Some(shared_links::LinkPreview {
             title: "Personal alias".into(),
+            recipient_only: false,
             guests_allowed: true,
             can_save: true,
             visitor: None
