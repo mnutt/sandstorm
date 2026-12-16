@@ -130,9 +130,9 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
     await follow(page, nativeTarget.title, origin + '/grain/' + nativeId);
     await verifyEditor(nativeFrame(page), nativeTarget.description);
 
-    await expect.poll(() => mongoValue(directory, `db.apiTokens.countDocuments({
-      grainId:${JSON.stringify(nativeId)}, "owner.grain.grainId":${JSON.stringify(sourceId)}})`),
-      {timeout:30000}).toBeGreaterThan(0);
+    const linksFromSource = id => mongoValue(directory, `db.apiTokens.countDocuments({
+      grainId:${JSON.stringify(id)}, "owner.grain.grainId":${JSON.stringify(sourceId)}})`);
+    await expect.poll(() => linksFromSource(nativeId), {timeout:30000}).toBeGreaterThan(0);
 
     const visitor = await recipient.newPage();
     await visitor.goto(sourcePath);
@@ -237,16 +237,22 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
     await verifyEditor(nativeFrame(viewer), editable.description);
     await follow(viewer, sourceCollection.title, sourcePath);
     await verifyViewer(nativeFrame(viewer), sourceCollection.description);
+    await viewer.close();
 
     await page.goto(sourcePath);
     const linked = collectionRow(page, editable.title);
+    expect(await linksFromSource(editableId)).toBeGreaterThan(0);
     await linked.locator('input[type=checkbox]').check();
     await nativeFrame(page).locator('button[title="unlink selected grains"]').click();
     await expect(linked).toHaveCount(0);
     await expect(collectionRow(page, nativeTarget.title)).toBeVisible();
-    await viewer.reload();
-    await expect(viewer.getByRole('alert')).toContainText('This grain is no longer in your list.', {timeout:30000});
-    await expect(viewer.locator('.frame-stage iframe:visible')).toHaveCount(0);
+    // Collections can remove the row before the saved capability is dropped.
+    await expect.poll(() => linksFromSource(editableId), {timeout:30000}).toBe(0);
+    // Keep Carol's login, but avoid restoring both sides of the cycle on reload.
+    const revisit = await downstream.newPage();
+    await revisit.goto(sourcePath);
+    await expect(revisit.getByRole('alert')).toContainText('This grain is no longer in your list.', {timeout:30000});
+    await expect(revisit.locator('.frame-stage iframe:visible')).toHaveCount(0);
   } finally {
     if (pausedMeteor) process.kill(pausedMeteor, 'SIGCONT');
     await downstream.close();
