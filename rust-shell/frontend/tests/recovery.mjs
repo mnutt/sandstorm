@@ -3169,6 +3169,29 @@ async function verifyPowerboxQueries(directory, page, grainId) {
     await expect(chooser).toHaveCount(0);
   }
 
+  // A recent grain sorts ahead of older matches, even when its ID sorts
+  // last. Search must also reach a sole match beyond two full batches.
+  await mongo(directory, `
+    const {userId, packageId, appId} = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+    db.grains.insertMany(Array.from({length:70}, (_,i) => ({
+      _id:'picker-fixture-'+i, userId, packageId, appId, cachedViewInfo:{matchRequests:[]},
+      title:i === 0 ? 'Archived project Orion' : 'Notebook '+i,
+      lastUsed:new Date(1700000000000+i*1000)
+    })));
+  `);
+  await app.locator('#do-powerbox-request-multi-descriptor').click();
+  const search = chooser.getByRole('textbox', {name:'Search connection options'});
+  await expect(search).toBeFocused();
+  await expect(chooser.getByRole('button', {name:'Notebook 69'})).toBeVisible();
+  await expect(chooser.getByRole('button', {name:'Archived project Orion'})).toHaveCount(0);
+  await search.fill('ORION  archived');
+  await expect(chooser.getByRole('button', {name:'Archived project Orion'})).toBeVisible();
+  await expect(chooser.getByText('Searching options…')).toHaveCount(0);
+  await search.press('Enter');
+  await expect(chooser.getByRole('button', {name:'Connect grain'})).toBeVisible();
+  await chooser.getByRole('button', {name:'Cancel request'}).click();
+  await expect(chooser).toHaveCount(0);
+
   // Nightwatch requests from a second grain, so selecting the requester's own
   // card (as in the nested provider test) would miss a cross-grain failure.
   const appId = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).appId`);

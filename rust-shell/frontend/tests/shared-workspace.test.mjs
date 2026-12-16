@@ -331,7 +331,9 @@ test('account chooser pages matches, corrects rejected selections and reports in
   const {Shell,Subscription,ViewReference,GrainSession,PowerboxRequest,FailureCode} = await vite.ssrLoadModule('/src/generated/shell.ts');
   const app = 'https://app.example.test';
   const shareResponse = Promise.withResolvers();
-  let pages = 0, selections = 0;
+  let selections = 0;
+  const pages = [];
+  const slowPage = Promise.withResolvers();
   const forever = () => new Promise(()=>{});
   const choices = (out,cards,hasMore) => {
     const view = out._initResult()._initValue()._initChoices();
@@ -356,13 +358,17 @@ test('account chooser pages matches, corrects rejected selections and reports in
           async close(){}, whenClosed:forever, waitForViewOffer:forever,
           async whenReady(_,ready) {ready._initResult()._initValue();},
           async beginPowerbox(_,begin) {
-            choices(begin,[{key:'ordinary',title:'First option'},{key:'person',identity:true,title:'Example recipient'},
-              {key:'email-new',emailInput:true,title:'Verify address'}],true);
+            choices(begin,[{key:'ordinary',title:'First option',appTitle:'Notebook'},{key:'person',identity:true,title:'Example recipient'},
+              {key:'email-new',emailInput:true,title:'Verify address'},
+              ...Array.from({length:30},(_,i)=>({key:'extra-'+i,title:'Entry '+i}))],true);
             begin.request = new PowerboxRequest.Server({
               async cancel(){},
-              async more(_,out) {
-                ++pages;
-                choices(out,[{key:'later',title:'Another option',preferred:true}],false);
+              async more({search,page},out) {
+                pages.push([search,page]);
+                if (search === 'First') await slowPage.promise;
+                if (page === 1) return choices(out,[],true);
+                const card = {key:'later',title:'Another option',preferred:true};
+                choices(out,'another option'.includes(search.toLowerCase()) ? [card] : [],false);
               },
               async select({selection},out) {
                 ++selections;
@@ -400,13 +406,32 @@ test('account chooser pages matches, corrects rejected selections and reports in
   },rpcId);
   await begin('paste');
   const search = dialog.getByRole('textbox',{name:'Search connection options'});
+  await expect(search).toBeFocused();
+  await expect(dialog.getByRole('button',{name:'Load more options'})).toHaveCount(0);
+  await search.fill('First');
+  await expect.poll(()=>pages.length).toBe(1);
+  await expect(dialog.getByText('Searching options…')).toBeVisible();
+  await search.press('Enter');
+  await expect(search).toBeFocused();
   await search.fill('Another');
-  await expect(dialog.getByText('No matches in the options loaded so far.')).toBeVisible();
-  await dialog.getByRole('button',{name:'Load more options'}).press('Enter');
+  slowPage.resolve();
   await expect(dialog.getByRole('button',{name:'Another option'})).toBeVisible();
+  assert.deepEqual(pages.slice(-2),[['Another',1],['Another',2]]);
+  await search.fill('absent');
+  await expect(dialog.getByText('No matching options.')).toBeVisible();
+  await search.fill('NOTEbook  first');
+  await expect(dialog.getByRole('button',{name:'First option'})).toBeVisible();
+  await expect(dialog.getByText('Searching options…')).toHaveCount(0);
+  await search.press('Enter');
+  await expect(dialog.getByRole('button',{name:'Allow connection'})).toBeVisible();
+  assert.equal(selections,0);
+  await dialog.getByRole('button',{name:'Back'}).click();
   await search.fill('');
-  assert.equal(await dialog.locator('li button').first().innerText(),'Another option');
-  assert.equal(pages,1);
+  await expect(dialog.getByRole('button',{name:'Entry 29'})).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Another option'})).toHaveCount(0);
+  await dialog.getByRole('button',{name:'Entry 29'}).scrollIntoViewIfNeeded();
+  await expect(dialog.locator('li button').first()).toHaveText('Another option');
+  assert.deepEqual(pages.slice(-2),[['',1],['',2]]);
   const input = dialog.getByLabel('API capability link');
   const submit = dialog.getByRole('button',{name:'Connect using link'});
   await dialog.getByRole('button',{name:'Paste capability link'}).press('Enter');

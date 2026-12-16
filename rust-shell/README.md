@@ -963,9 +963,13 @@ provider mismatch, and cancellation with synthetic OAuth responses.
 
 
 Each chooser request is bound to its account, grain lease, and random request
-ID. The browser can fetch more candidates on the same request capability. Rust
-pages through account-visible grains and contacts, loads package icons in batches,
-and combines direct UiView and hosted choices on one card per matching grain.
+ID. The picker loads more options as you scroll. Preferred matches come first.
+Owned and shared grains appear together in order of the viewer’s last use.
+Search matches all words across the option title, app name and details. After
+a short pause in typing, the picker searches beyond the first page, continuing
+through empty batches. With one confirmed result, Enter opens its options.
+Rust loads package icons in batches and combines direct UiView and hosted
+choices on one card per matching grain.
 When the user selects a card, Rust rechecks the offered role or provider
 advertisement before issuing the grant or opening the provider. Rust offers IP network and interface cards only to
 administrators. It rechecks administrator status when issuing the grant and

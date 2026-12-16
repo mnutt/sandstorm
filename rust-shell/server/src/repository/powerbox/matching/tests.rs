@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 #[tokio::test]
 #[ignore = "requires bundled mongod7"]
-async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
+async fn grain_pages_batch_package_reads_and_resume_in_recent_order() {
     let (_dir, _mongo, repo) = test_replica::fixture().await;
     let login = "a".repeat(64);
     let now = DateTime::now();
@@ -28,11 +28,11 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
     repo.db
         .collection::<Document>("packages")
         .insert_one(doc! {
-            "_id":"package", "appId":"app"
+            "_id":"package", "appId":"app", "manifest":{"appTitle":{"defaultText":"Notes"}}
         })
         .await
         .unwrap();
-    let ids: Vec<_> = (0..PAGE * 2 + 3)
+    let mut ids: Vec<_> = (0..PAGE * 2 + 3)
         .map(|i| format!("provider-{i:03}"))
         .collect();
     repo.db
@@ -45,6 +45,16 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
         }))
         .await
         .unwrap();
+    // Exercise both the timestamp tie breaker and the transition to missing dates.
+    repo.db
+        .collection::<Document>("grains")
+        .update_many(
+            doc! {"_id":{"$in":&ids[30..]}},
+            doc! {"$set":{"lastUsed":now}},
+        )
+        .await
+        .unwrap();
+    ids.rotate_left(30);
     let lease = repo
         .issue_account_session(&login, &ids[0], "https://example.org")
         .await
@@ -73,6 +83,7 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
         for (id, card) in matches.cards {
             assert!(matches.view_revisions.contains_key(&id));
             assert!(card.ui_view);
+            assert_eq!(card.app_title, "Notes");
             seen.push(id);
         }
         assert_eq!(next.has_more(), page < 2);
@@ -121,6 +132,11 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
 
     // More than a page of duplicate grants for an owned grain must not hide
     // the following received grain, even when the first page has no cards.
+    repo.db
+        .collection::<Document>("grains")
+        .update_many(doc! {"userId":"owner"}, doc! {"$set":{"lastUsed":now}})
+        .await
+        .unwrap();
     let tokens = repo.db.collection::<Document>("apiTokens");
     tokens
         .insert_many((0..PAGE + 2).map(|i| {
@@ -150,8 +166,7 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
     let received = CandidateCursor {
         first_page_read: true,
         people: Position::Done,
-        owned: Position::Done,
-        received: Position::Start,
+        grains: Position::After("zzz".into(), Some(now)),
     };
     let (empty, next) = repo
         .powerbox_page(&login, &chain, clauses.clone(), &received, cancel.clone())
@@ -165,6 +180,26 @@ async fn owned_grain_pages_batch_package_reads_and_resume_in_key_order() {
     assert_eq!(last.cards.len(), 1);
     assert_eq!(last.cards[0].0, shared);
     assert!(!done.has_more());
+
+    tokens
+        .update_one(
+            doc! {"_id":"shared-edge"},
+            doc! {"$set":{"lastUsed":DateTime::from_millis(now.timestamp_millis()+1000)}},
+        )
+        .await
+        .unwrap();
+    let (recent, _) = repo
+        .powerbox_page(
+            &login,
+            &chain,
+            clauses.clone(),
+            &CandidateCursor::default(),
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recent.cards[0].0, shared);
+    assert_eq!(recent.cards[0].1.title, "Received title");
 
     // A cursor cannot outlive its original requesting grain lease.
     repo.db

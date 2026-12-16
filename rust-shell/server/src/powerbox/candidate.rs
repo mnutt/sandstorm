@@ -12,6 +12,7 @@ pub(crate) struct Candidate {
     pub key: String,
     pub title: String,
     pub detail: String,
+    pub app_title: String,
     pub icon_src: String,
     pub disabled_reason: String,
     pub roles: Vec<Role>,
@@ -37,6 +38,7 @@ impl Candidate {
         out.set_key(&self.key);
         out.set_title(&self.title);
         out.set_detail(&self.detail);
+        out.set_app_title(&self.app_title);
         out.set_icon_src(&self.icon_src);
         out.set_disabled_reason(&self.disabled_reason);
         out.set_identity(self.identity);
@@ -86,6 +88,7 @@ impl Choices {
                 title: text("title"),
                 icon_src: text("iconSrc"),
                 detail: text("detail"),
+                app_title: text("appTitle"),
                 disabled_reason: text("disabledReason"),
                 preferred: flag("preferred"),
                 roles,

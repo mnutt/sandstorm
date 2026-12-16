@@ -604,6 +604,7 @@ struct PowerboxCandidate {
   disabledReason @11 :Text;
   paymentAcceptor @12 :Bool;
   preferred @13 :Bool;
+  appTitle @14 :Text;
 }
 struct PowerboxChoices { candidates @0 :List(PowerboxCandidate); limited @1 :Bool; legacy @2 :Bool; hasMore @3 :Bool; }
 struct PowerboxProvider { title @0 :Text; origin @1 :Text; url @2 :Text; }
@@ -647,7 +648,8 @@ interface PowerboxRequest {
   cancel @2 () -> ();
   nested @3 (query :List(Text)) -> (request :PowerboxRequest, result :Result(PowerboxState));
   acknowledge @4 (token :Text) -> ();
-  more @5 () -> (result :Result(PowerboxState));
+  # One-based continuation page. Zero advances the original unfiltered cursor.
+  more @5 (page :UInt32, search :Text) -> (result :Result(PowerboxState));
   # Child authority is derived from the active provider session, never a browser ID.
   # Explicit cancellation invalidates descendants. Release also cleans up when
   # there are no in-flight calls or child capabilities retaining this object.

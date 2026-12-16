@@ -1,5 +1,5 @@
 export interface PowerboxCandidate {
-  key: string; title: string; preferred?:boolean; disabledReason?: string; detail?: string; iconSrc?: string;
+  key: string; title: string; appTitle?: string; preferred?:boolean; disabledReason?: string; detail?: string; iconSrc?: string;
   paymentAcceptor?: boolean; identity?: boolean; uiView?: boolean; hostedObject?: boolean; urlInput?: boolean; emailInput?: boolean; oauthProvider?: 'github' | 'google';
   roles?: {key: string; title: string}[];
 }

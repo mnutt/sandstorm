@@ -22,6 +22,7 @@
   let error = $state('');
   let validationError = $state('');
   let sharingPending = $state(false);
+  let initial: Extract<PowerboxState,{status:'choices'}> | undefined;
   const seenChoices = new Set<string>();
   let preferredChoices = $state<PowerboxCandidate[]>([]);
   let otherChoices = $state<PowerboxCandidate[]>([]);
@@ -88,8 +89,48 @@
   let hasMore = $state(false);
   let paging = $state(false);
   let pageError = $state('');
-  const visibleChoices = $derived([...preferredChoices,...otherChoices].filter(item =>
-    (item.title + ' ' + (item.detail || '')).toLowerCase().includes(search.toLowerCase())));
+  let query = $state('');
+  let nextPage = $state(1);
+  let list = $state<HTMLUListElement>();
+  let nearEnd = $state(false);
+  const visibleChoices = $derived([...preferredChoices, ...otherChoices]);
+  const debouncing = $derived(search.trim() !== query);
+  const searching = $derived(debouncing || paging || (hasMore && !pageError && visibleChoices.length < 2));
+
+  function selectChoice(item:PowerboxCandidate) {
+    selected = item;
+    role = item.roles?.[0]?.key || 'all';
+    url = '';
+  }
+  function selectSoleMatch(event:KeyboardEvent) {
+    if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
+    event.preventDefault();
+    if (!searching && !hasMore && !limited && visibleChoices.length === 1) selectChoice(visibleChoices[0]);
+  }
+  function focusSearch(node:HTMLElement) {
+    node.querySelector('input')?.focus({preventScroll:true});
+  }
+  function watchEnd(node:HTMLElement) {
+    const observer = new IntersectionObserver(([entry]) => {
+      nearEnd = entry.isIntersecting;
+    }, {root:node.parentElement, rootMargin:'0px 0px 96px'});
+    observer.observe(node);
+    return {destroy() { observer.disconnect(); nearEnd = false; }};
+  }
+  $effect(() => {
+    const value = search.trim();
+    if (value === query) return;
+    const timer = setTimeout(() => {
+      query = value;
+      resetChoices();
+    }, value ? 180 : 0);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    if (list && !debouncing && !paging && hasMore && !pageError && (nearEnd || visibleChoices.length < 2)) {
+      void moreChoices(query, nextPage);
+    }
+  });
   let hasLegacy = $state(false);
   const lifetime = new AbortController();
   let alive = true;
@@ -144,10 +185,26 @@
     } else if (result.status === 'email') {
       email = result.address; verifyingEmail = true;
     } else if (result.status === 'choices') {
-      addChoices(result);
+      initial = result;
+      resetChoices();
       limited = result.limited;
       hasLegacy = result.legacy;
     }
+  }
+  function resetChoices() {
+    if (!initial) return;
+    nextPage = 1;
+    pageError = '';
+    seenChoices.clear();
+    preferredChoices = [];
+    otherChoices = [];
+    if (list) list.scrollTop = 0;
+    // The initial response also covers older servers with no paging support.
+    const words = query.toLowerCase().split(/\s+/);
+    addChoices({...initial, candidates:initial.candidates.filter(item => {
+      const label = [item.title, item.appTitle, item.detail].join(' ').toLowerCase();
+      return words.every(word => label.includes(word));
+    })});
   }
   function addChoices(page:Extract<PowerboxState,{status:'choices'}>) {
     for (const item of page.candidates) {
@@ -157,16 +214,17 @@
     }
     hasMore = page.hasMore;
   }
-  async function moreChoices() {
+  async function moreChoices(search:string, index:number) {
     if (paging || !hasMore) return;
     paging = true;
     try {
-      const page = await actions.call(id,'more');
-      if (!alive || completed) return;
+      const page = await actions.call(id,'more',{search,page:index});
+      if (!alive || completed || search !== query || index !== nextPage) return;
       if (page.status !== 'choices') throw new Error('Invalid connection options.');
+      nextPage++;
       addChoices(page);
     } catch (failure) {
-      if (alive && !completed) pageError = applicationErrorMessage(failure,'Could not load more options. Reopen the request to try again.');
+      if (alive && !completed && search === query && index === nextPage) pageError = applicationErrorMessage(failure,'Could not load more options. Reopen the request to try again.');
     } finally {
       paging = false;
     }
@@ -313,16 +371,24 @@
         <Button variant="secondary" disabled={!!error || verifyingEmail} onclick={() => { selected = undefined; validationError = ''; }}>Back</Button>
       </div>
     {:else if !error}
-      <TextInput aria-label="Search connection options" bind:value={search} placeholder="Search apps and capabilities" />
-      <ul class="candidates">
-        {#each visibleChoices as item (item.key)}
-          <li><button class="candidate" onclick={() => { selected = item; role = item.roles?.[0]?.key || 'all'; url = ''; }}>
-            {#if item.identity}<Avatar src={item.iconSrc || ''} name={item.title} size={32} />{:else}<GrainIcon src={item.iconSrc || ''} />{/if}<span><strong>{item.title}</strong>{#if item.detail}<small>{item.detail}</small>{/if}</span>
-          </button></li>
-        {:else}{#if !hasLegacy || search}<li class="empty">{hasMore ? 'No matches in the options loaded so far.' : 'No matching options.'}</li>{/if}{/each}
+      <div use:focusSearch>
+        <TextInput aria-label="Search connection options" bind:value={search} maxlength={256}
+          onkeydown={selectSoleMatch} placeholder="Search apps and capabilities" />
+      </div>
+      <ul class="candidates" bind:this={list} aria-busy={searching}>
+        {#if !debouncing}
+          {#each visibleChoices as item (item.key)}
+            <li><button class="candidate" onclick={() => selectChoice(item)}>
+              {#if item.identity}<Avatar src={item.iconSrc || ''} name={item.title} size={32} />{:else}<GrainIcon src={item.iconSrc || ''} />{/if}<span><strong>{item.title}</strong>{#if item.detail}<small>{item.detail}</small>{/if}</span>
+            </button></li>
+          {:else}
+            {#if !hasMore && !pageError && !limited && (!hasLegacy || query)}<li class="empty">No matching options.</li>{/if}
+          {/each}
+          {#if hasMore && !pageError}<li class="sentinel" aria-hidden="true" use:watchEnd></li>{/if}
+        {/if}
       </ul>
       {#if pageError}<p role="alert">{pageError}</p>
-      {:else if hasMore}<Button variant="secondary" disabled={paging} onclick={moreChoices}>{paging ? 'Loading more options…' : 'Load more options'}</Button>{/if}
+      {:else if searching}<LoadingStatus label={query || debouncing ? 'Searching options…' : 'Loading more options…'} />{/if}
       <div><Button variant="secondary" onclick={() => { pasting = true; }}>Paste capability link</Button></div>
       {#if limited}<p class="hint">Showing the first 64 options.</p>{/if}
       {#if hasLegacy}<p class="hint">Choose a saved payment card or add a new one in the main shell.</p>{/if}
@@ -347,7 +413,8 @@
   label { display: grid; gap: var(--ss-space-1); font-size: var(--ss-text-small); font-weight: 600; }
   .hint, small, .empty { color: var(--ss-muted); font-size: var(--ss-text-small); }
   .candidates { list-style: none; padding: 0; margin: 0; max-height: 45dvh; overflow: auto; }
-  li + li { border-top: 1px solid var(--ss-border); }
+  .sentinel { height: 1px; }
+  li + li:not(.sentinel) { border-top: 1px solid var(--ss-border); }
   .candidate { display: flex; align-items: center; gap: var(--ss-space-3); width: 100%; border: 0; padding: var(--ss-space-3); text-align: left; background: transparent; color: var(--ss-text); cursor: pointer; font: inherit; }
   .candidate:hover { background: var(--ss-canvas); }
   .candidate:focus-visible { outline: 2px solid var(--ss-focus); outline-offset: -2px; }

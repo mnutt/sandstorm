@@ -778,10 +778,18 @@ impl powerbox_request::Server for Request {
     }
     async fn more(
         self: Rc<Self>,
-        _: powerbox_request::MoreParams,
+        params: powerbox_request::MoreParams,
         mut results: powerbox_request::MoreResults,
     ) -> capnp::Result<()> {
-        match self.next_candidates().await {
+        let input = params.get()?;
+        let search = input.get_search()?.to_str()?;
+        if search.len() > 1024 {
+            return Err(capnp::Error::failed("Search text too long".into()));
+        }
+        match self
+            .next_candidates(input.get_page() as usize, search)
+            .await
+        {
             Ok(choices) => {
                 choices.write(results.get().init_result().init_value());
                 Ok(())

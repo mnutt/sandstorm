@@ -10,7 +10,7 @@ use crate::sandstorm_capnp::{grain_capnp::ui_view, payments_capnp};
 use capnp::traits::HasTypeId;
 use futures::TryStreamExt;
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{doc, Bson, DateTime, Document},
     ClientSession,
 };
 use std::{
@@ -27,14 +27,20 @@ const PAGE: usize = 32;
 enum Position {
     #[default]
     Start,
-    After(String),
+    After(String, Option<DateTime>),
     Done,
 }
 
 impl Position {
     fn filter(&self, field: &str, selector: &mut Document) {
-        if let Self::After(last) = self {
-            selector.insert(field, doc! {"$gt":last});
+        if let Self::After(last, used) = self {
+            // Mongo sorts dates before null/missing in descending order.
+            let mut after = vec![doc! {"lastUsed":used, (field):{"$gt":last}}];
+            if let Some(date) = used {
+                after.push(doc! {"lastUsed":{"$lt":date}});
+                after.push(doc! {"lastUsed":Bson::Null});
+            }
+            selector.insert("$or", after);
         }
     }
 }
@@ -43,14 +49,13 @@ impl Position {
 pub(crate) struct CandidateCursor {
     first_page_read: bool,
     people: Position,
-    owned: Position,
-    received: Position,
+    grains: Position,
 }
 impl CandidateCursor {
     pub(crate) fn has_more(&self) -> bool {
         !matches!(
-            (&self.people, &self.owned, &self.received),
-            (Position::Done, Position::Done, Position::Done)
+            (&self.people, &self.grains),
+            (Position::Done, Position::Done)
         )
     }
 }
@@ -67,21 +72,8 @@ pub(crate) struct GrainMatches {
     pub(crate) prefer_payment_acceptor: bool,
 }
 fn projection() -> Document {
-    doc! {"userId":1,"title":1,"packageId":1,"packageSalt":1,"rustUpgradeGeneration":1,
+    doc! {"lastUsed":1,"userId":1,"title":1,"packageId":1,"packageSalt":1,"rustUpgradeGeneration":1,
     "cachedViewInfo.matchRequests":1,"cachedViewInfo.roles":1,"cachedViewInfo.permissions":1}
-}
-
-fn end_page(rows: &mut Vec<Document>, limit: usize, field: &str) -> Result<Position, Error> {
-    if rows.len() <= limit {
-        return Ok(Position::Done);
-    }
-    rows.pop();
-    Ok(Position::After(
-        rows.last()
-            .and_then(|row| row.get_str(field).ok())
-            .ok_or(Error::GrainUnavailable)?
-            .to_owned(),
-    ))
 }
 
 impl Repository {
@@ -151,19 +143,18 @@ impl Repository {
         }
         if !matches!(cursor.people, Position::Done) {
             let after = match &cursor.people {
-                Position::After(id) => Some(id.as_str()),
+                Position::After(id, _) => Some(id.as_str()),
                 _ => None,
             };
             let (cards, after) = self
                 .service_choices(&mut tx, login, requesters, &account, &clauses, after)
                 .await?;
             result.services = cards;
-            cursor.people = after.map_or(Position::Done, Position::After);
+            cursor.people = after.map_or(Position::Done, |id| Position::After(id, None));
         }
         let mut filter = doc! {"trashed":{"$exists":false},"suspended":{"$ne":true}};
         if clauses.is_empty() {
-            cursor.owned = Position::Done;
-            cursor.received = Position::Done;
+            cursor.grains = Position::Done;
         } else if !clauses.iter().any(|c| c.tags.is_empty())
             && !descriptor::may_match_interface(&clauses, ui_view::Client::TYPE_ID)
         {
@@ -177,70 +168,93 @@ impl Repository {
                 doc! {"$in":ids.into_iter().collect::<Vec<_>>()},
             );
         }
+        if matches!(cursor.grains, Position::Done) {
+            return Ok((result, cursor));
+        }
+        // Merge the two sorted sources before matching. Use the recipient's
+        // own last use for shared grains, never the owner's activity.
         let grains = self.db.collection::<Document>("grains");
-        let mut batch = Vec::new();
-        if !matches!(cursor.owned, Position::Done) {
-            let mut owned = filter.clone();
-            owned.insert("userId", &account.account_id);
-            cursor.owned.filter("_id", &mut owned);
-            batch = grains
-                .find(owned)
-                .sort(doc! {"_id":1})
-                .limit((PAGE + 1) as i64)
+        let mut owned = filter.clone();
+        owned.insert("userId", &account.account_id);
+        cursor.grains.filter("_id", &mut owned);
+        let owned = grains
+            .find(owned)
+            .sort(doc! {"lastUsed":-1,"_id":1})
+            .limit((PAGE + 1) as i64)
+            .projection(projection())
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("powerbox.owned"))?
+            .stream(&mut tx)
+            .try_collect::<Vec<Document>>()
+            .await
+            .map_err(storage_error("powerbox.owned"))?;
+        let mut grants = super::visible_view_grants(&account.account_id);
+        grants.insert("grainId", doc! {"$type":"string"});
+        cursor.grains.filter("grainId", &mut grants);
+        let received = self
+            .db
+            .collection::<Document>("apiTokens")
+            .find(grants)
+            .sort(doc! {"lastUsed":-1,"grainId":1})
+            .limit((PAGE + 1) as i64)
+            .projection(doc! {"grainId":1,"lastUsed":1})
+            .session(&mut tx)
+            .await
+            .map_err(storage_error("powerbox.shared_ids"))?
+            .stream(&mut tx)
+            .try_collect::<Vec<Document>>()
+            .await
+            .map_err(storage_error("powerbox.shared_ids"))?;
+        let mut rows = Vec::new();
+        let mut by_id = HashMap::new();
+        for grain in owned {
+            let id = string(&grain, "_id");
+            rows.push((
+                std::cmp::Reverse(grain.get_datetime("lastUsed").ok().copied()),
+                id.clone(),
+                true,
+            ));
+            by_id.insert(id, grain);
+        }
+        for grant in received {
+            rows.push((
+                std::cmp::Reverse(grant.get_datetime("lastUsed").ok().copied()),
+                string(&grant, "grainId"),
+                false,
+            ));
+        }
+        rows.sort_unstable();
+        cursor.grains = if rows.len() > PAGE {
+            rows.truncate(PAGE);
+            let (date, id, _) = &rows[PAGE - 1];
+            Position::After(id.clone(), date.0)
+        } else {
+            Position::Done
+        };
+        let ids: Vec<_> = rows.iter().filter(|row| !row.2).map(|row| &row.1).collect();
+        if !ids.is_empty() {
+            filter.insert("_id", doc! {"$in":ids});
+            filter.insert("userId", doc! {"$ne":&account.account_id});
+            let mut shared = grains
+                .find(filter)
                 .projection(projection())
                 .session(&mut tx)
                 .await
-                .map_err(storage_error("powerbox.owned"))?
-                .stream(&mut tx)
-                .try_collect()
+                .map_err(storage_error("powerbox.shared"))?;
+            while let Some(row) = shared
+                .next(&mut tx)
                 .await
-                .map_err(storage_error("powerbox.owned"))?;
-            cursor.owned = end_page(&mut batch, PAGE, "_id")?;
-        }
-        let remaining = PAGE - batch.len();
-        if remaining > 0 && !matches!(cursor.received, Position::Done) {
-            let mut grants = super::visible_view_grants(&account.account_id);
-            grants.insert("grainId", doc! {"$type":"string"});
-            cursor.received.filter("grainId", &mut grants);
-            let mut ids: Vec<Document> = self
-                .db
-                .collection::<Document>("apiTokens")
-                .find(grants)
-                .sort(doc! {"grainId":1})
-                .limit((remaining + 1) as i64)
-                .projection(doc! {"_id":0,"grainId":1})
-                .session(&mut tx)
-                .await
-                .map_err(storage_error("powerbox.shared_ids"))?
-                .stream(&mut tx)
-                .try_collect()
-                .await
-                .map_err(storage_error("powerbox.shared_ids"))?;
-            cursor.received = end_page(&mut ids, remaining, "grainId")?;
-            if !ids.is_empty() {
-                let ids: Vec<_> = ids
-                    .iter()
-                    .filter_map(|row| row.get_str("grainId").ok())
-                    .collect();
-                filter.insert("_id", doc! {"$in":ids});
-                filter.insert("userId", doc! {"$ne":&account.account_id});
-                let mut rows = grains
-                    .find(filter)
-                    .sort(doc! {"_id":1})
-                    .projection(projection())
-                    .session(&mut tx)
-                    .await
-                    .map_err(storage_error("powerbox.shared"))?;
-                while let Some(row) = rows
-                    .next(&mut tx)
-                    .await
-                    .transpose()
-                    .map_err(storage_error("powerbox.shared"))?
-                {
-                    batch.push(row);
-                }
+                .transpose()
+                .map_err(storage_error("powerbox.shared"))?
+            {
+                by_id.insert(string(&row, "_id"), row);
             }
         }
+        let batch = rows
+            .into_iter()
+            .filter_map(|(_, id, _)| by_id.remove(&id))
+            .collect();
         self.match_grain_batch(
             &mut tx,
             &account.account_id,
@@ -270,13 +284,15 @@ impl Repository {
             .filter(|g| g.get_str("userId").ok() == Some(account))
             .filter_map(|g| g.get_str("packageId").ok())
             .collect();
-        let mut icons = HashMap::new();
+        let mut packages_by_id = HashMap::new();
         if !package_ids.is_empty() {
             let mut packages = self
                 .db
                 .collection::<Document>("packages")
                 .find(doc! {"_id":{"$in":package_ids.into_iter().collect::<Vec<_>>()}})
-                .projection(doc! {"appId":1,"manifest.metadata.icons":1})
+                .projection(
+                    doc! {"appId":1,"manifest.metadata.icons":1,"manifest.appTitle.defaultText":1},
+                )
                 .session(&mut *tx)
                 .await
                 .map_err(storage_error("powerbox.icons"))?;
@@ -286,7 +302,13 @@ impl Repository {
                 .transpose()
                 .map_err(storage_error("powerbox.icons"))?
             {
-                icons.insert(string(&pkg, "_id"), self.package_icon(Some(&pkg), false));
+                packages_by_id.insert(
+                    string(&pkg, "_id"),
+                    (
+                        self.package_icon(Some(&pkg), false),
+                        clipped(&string(&pkg, "manifest.appTitle.defaultText"), 160, ""),
+                    ),
+                );
             }
         }
         let mut candidates = Vec::new();
@@ -294,27 +316,27 @@ impl Repository {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::GrainUnavailable);
             }
-            let (title, icon) = if grain.get_str("userId").ok() == Some(account) {
+            let (title, (icon, app_title)) = if grain.get_str("userId").ok() == Some(account) {
                 (
                     clipped(&string(&grain, "title"), 256, "Untitled grain"),
-                    icons
+                    packages_by_id
                         .get(&string(&grain, "packageId"))
                         .cloned()
                         .unwrap_or_default(),
                 )
             } else {
                 match Box::pin(self.recipient_grain_display(tx, account, &grain)).await {
-                    Ok((title, _, icon)) => (title, icon),
+                    Ok((title, _, icon, app)) => (title, (icon, app)),
                     Err(Error::GrainUnavailable) => continue,
                     Err(error) => return Err(error),
                 }
             };
-            candidates.push((grain, title, icon));
+            candidates.push((grain, title, icon, app_title));
         }
         let cards = tokio::task::spawn_blocking(move || {
             let mut budget = MatchBudget::new(cancel);
             let mut cards = Vec::new();
-            for (grain, title, icon) in candidates {
+            for (grain, title, icon, app_title) in candidates {
                 let advertised = at(&grain, "cachedViewInfo.matchRequests")
                     .and_then(Bson::as_array)
                     .map(Vec::as_slice)
@@ -344,6 +366,7 @@ impl Repository {
                 let card = Candidate {
                     title: title.clone(),
                     icon_src: icon,
+                    app_title,
                     roles,
                     ui_view: view.is_some(),
                     hosted_object: hosted.is_some(),

@@ -351,9 +351,9 @@ impl Repository {
         if owned {
             self.check_grain_quota(tx, account, true).await?;
         }
-        let (title, owner_title, recipient_icon) = if owned {
+        let (title, owner_title, recipient_icon, _) = if owned {
             let title = clipped(&string(&grain, "title"), 256, "Untitled grain");
-            (title.clone(), title, String::new())
+            (title.clone(), title, String::new(), String::new())
         } else {
             self.recipient_grain_display(tx, &account.account_id, &grain)
                 .await?
@@ -444,7 +444,7 @@ impl Repository {
         tx: &mut mongodb::ClientSession,
         account: &str,
         grain: &Document,
-    ) -> Result<(String, String, String), Error> {
+    ) -> Result<(String, String, String, String), Error> {
         let grain_id = grain.get_str("_id").map_err(|_| Error::GrainUnavailable)?;
         let saved = self.recipient_grain_entry(tx, grain_id, account).await?;
         self.require_account_grain_access(tx, grain_id, account)
@@ -456,7 +456,16 @@ impl Repository {
             .ok()
             .map(|m| self.icon(&string(m, "appId"), m.get_document("icon").ok(), false))
             .unwrap_or_default();
-        Ok((title, upstream, icon))
+        Ok((
+            title,
+            upstream,
+            icon,
+            clipped(
+                &string(&saved, "denormalizedGrainMetadata.appTitle.defaultText"),
+                160,
+                "",
+            ),
+        ))
     }
 
     pub(super) async fn recipient_grain_entry(
