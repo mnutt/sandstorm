@@ -190,3 +190,6 @@ impl Repository {
         write.finish(outcome).await
     }
 }
+
+#[cfg(test)]
+mod rpc_tests;

@@ -107,12 +107,6 @@ mod tests {
     use mongodb::bson::{doc, DateTime, Document};
     use std::sync::Arc;
 
-    fn grain(account: &test_rpc::Account, id: &str) -> grain_handle::Client {
-        let mut request = account.shell.grain_request();
-        request.get().set_grain_id(id);
-        request.send().pipeline.get_handle()
-    }
-
     async fn check_tasks(handle: &grain_handle::Client, expected: &[&str]) -> capnp::Result<()> {
         let response = handle.list_scheduled_tasks_request().send().promise.await?;
         let page = test_rpc::outcome(response.get()?.get_result()?).unwrap();
@@ -192,13 +186,14 @@ mod tests {
             Some(FailureCode::PermissionDenied)
         );
 
-        let first = grain(&bob, "first");
-        let second = grain(&carol, "second");
+        let first = bob.grain("first");
+        let second = carol.grain("second");
         check_tasks(&first, &["first"]).await?;
         check_tasks(&second, &["second"]).await?;
         // The Rust toolbar is owner-only, including for administrators.
         for (account, foreign) in [(&bob, "second"), (&carol, "first"), (&admin, "first")] {
-            let response = grain(account, foreign)
+            let response = account
+                .grain(foreign)
                 .list_scheduled_tasks_request()
                 .send()
                 .promise

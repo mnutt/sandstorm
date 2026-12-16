@@ -1,28 +1,8 @@
 import { Conn } from 'capnp-es';
-import { Shell, GrainDisposition } from '../src/generated/shell';
+import { Shell } from '../src/generated/shell';
 import { unwrap } from '../src/lib/results';
 import { openRpcSocket } from './rpc-socket';
 import { WebSocketTransport } from '../src/lib/transport';
-
-export async function states(ids: string[]) {
-  const socket = await openRpcSocket();
-  const conn = new Conn(new WebSocketTransport(socket, error => conn.shutdown(error)));
-  conn.onError = () => {};
-  const shell = conn.bootstrap(Shell);
-  try {
-    const result: Record<string, string> = {};
-    for (const id of ids) {
-      const handle = shell.grain(p => { p.grainId = id; }).getHandle();
-      try {
-        const state = unwrap((await handle.read().promise()).result).disposition;
-        result[id] = state === GrainDisposition.ACTIVE ? 'active'
-          : state === GrainDisposition.TRASHED ? 'trashed'
-          : state === GrainDisposition.OWNER_TRASHED ? 'ownerTrashed' : 'unavailable';
-      } finally { handle.client.close(); }
-    }
-    return result;
-  } finally { conn.shutdown(); }
-}
 
 async function change(id: string, operation: 'restart' | 'trash' | 'restore' | 'remove') {
   const socket = await openRpcSocket();

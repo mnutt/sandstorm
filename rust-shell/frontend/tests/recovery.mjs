@@ -2029,18 +2029,14 @@ async function withoutMeteor(directory, page, context, grainId, login) {
         db.apiTokens.insertOne({_id:id,grainId:'native-restore-shared',accountId:'other-test-account',trashed:new Date(),created:new Date(),owner:{user:{accountId:recipient,title:'Native shared restore',denormalizedGrainMetadata:{appId:'test',appTitle:{defaultText:'Test'}}}}});
     `);
     await page.goto(origin+'/trash');
-    await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
-    const states = () => page.evaluate(async () => (await import('/grain-management-probe.js')).states(['native-restore-owned','native-restore-shared','missing-grain']));
-    assert.deepEqual(await states(),{'native-restore-owned':'trashed','native-restore-shared':'trashed','missing-grain':'unavailable'});
     for(const title of ['Native owned restore','Native shared restore']) await page.getByRole('checkbox',{name:'Select '+title,exact:true}).check();
     await page.getByRole('button',{name:'Restore',exact:true}).click();
     await expect(page.getByText('2 grains restored.',{exact:true})).toBeVisible();
-    assert.deepEqual(await states(),{'native-restore-owned':'active','native-restore-shared':'ownerTrashed','missing-grain':'unavailable'});
     await mongo(directory, "if(db.grains.findOne({_id:'native-restore-owned'}).trashed || db.apiTokens.findOne({_id:'native-restore-mine'}).trashed || !db.grains.findOne({_id:'native-restore-shared'}).trashed || !db.apiTokens.findOne({_id:'native-restore-other'}).trashed) throw new Error('Restore crossed owner or recipient scope')");
     await page.getByRole('link',{name:'Grains',exact:true}).click();
     await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toBeVisible();
     await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toBeVisible();
-    console.log('Verified Meteor stopped: grain state RPC, owned/shared restoration and live list updates');
+    console.log('Verified Meteor stopped: owned/shared restoration and live list updates');
     await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
       db.sessions.insertMany([
         {_id:'native-trash-mine',grainId:'native-restore-shared',userId:account,rustShellSession:true},
@@ -2050,7 +2046,6 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     for(const title of ['Native owned restore','Native shared restore']) await page.getByRole('checkbox',{name:'Select '+title,exact:true}).check();
     await page.getByRole('button',{name:'Move to Trash',exact:true}).click();
     await expect(page.getByText('2 grains moved to Trash.',{exact:true})).toBeVisible();
-    assert.deepEqual(await states(),{'native-restore-owned':'trashed','native-restore-shared':'trashed','missing-grain':'unavailable'});
     await mongo(directory, "if(db.sessions.findOne({_id:'native-trash-mine'}) || !db.sessions.findOne({_id:'native-trash-other'}) || !db.sessions.findOne({_id:'native-trash-legacy'}) || !db.apiTokens.findOne({_id:'native-restore-mine'}).trashed) throw new Error('Recipient trash crossed session scope'); db.sessions.deleteMany({_id:{$in:['native-trash-other','native-trash-legacy']}})");
     await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toHaveCount(0);
     await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toHaveCount(0);
@@ -2060,7 +2055,6 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await page.getByRole('button',{name:'Delete permanently',exact:true}).click();
     await page.getByRole('dialog').getByRole('button',{name:'Confirm permanent deletion',exact:true}).click();
     await expect(page.getByText('2 grains permanently removed.',{exact:true})).toBeVisible();
-    assert.deepEqual(await states(),{'native-restore-owned':'unavailable','native-restore-shared':'unavailable','missing-grain':'unavailable'});
     await mongo(directory, "if(db.grains.findOne({_id:'native-restore-owned'}) || !db.grains.findOne({_id:'native-restore-shared'}) || db.apiTokens.findOne({_id:'native-restore-mine'}) || !db.apiTokens.findOne({_id:'native-restore-other'})) throw new Error('Permanent removal crossed account scope')");
     console.log('Verified Meteor stopped: native permanent deletion and recipient-only forgetting');
 
@@ -2103,7 +2097,6 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     // Force an unconfirmed backend deletion, then restart Rust. The committed
     // cleanup record must survive and remove the real grain's data afterward.
     await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
-    await assert.rejects(page.evaluate(async id => (await import('/grain-management-probe.js')).remove(id), grainId), /Move the grain to Trash/);
     await page.evaluate(async id => (await import('/grain-management-probe.js')).trash(id), grainId);
     const backendSocket = join(directory,'var/sandstorm/socket/rust-shell-backend');
     const parkedSocket = backendSocket+'.recovery-test';

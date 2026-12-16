@@ -1507,8 +1507,9 @@ The production bridge state/restore/trash/remove branches are removed; the legac
 shell retains its own methods. Grain-list subscriptions include
 Trash, and both shells' trash operations close affected native sessions. Closed workspaces query authoritative management state
 before removing saved reload entries; absence from a paginated list is not proof
-that a grain was deleted. The installed recovery test exercises state RPC and
-owned/shared bulk restoration and trash with Meteor suspended, including live list
+that a grain was deleted. In-process RPC tests track owner and recipient states
+through sharing, trash, restore and removal. The installed recovery test exercises
+bulk restoration and trash with Meteor suspended, including live list
 updates, recipient session isolation, and shutdown of a running owned grain. It
 also tests permanent removal/forgetting and recovers a real grain's pending file
 deletion after a deliberately unavailable backend socket and Rust restart.

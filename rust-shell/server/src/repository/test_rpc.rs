@@ -3,13 +3,21 @@ use super::{test_replica, Repository};
 use crate::{
     oauth::{Provider, Service},
     session::Session,
-    shell_capnp::{result, shell, FailureCode},
+    shell_capnp::{grain_handle, result, shell, FailureCode},
 };
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 pub(super) struct Account {
     pub id: String,
     pub shell: shell::Client,
+}
+
+impl Account {
+    pub(super) fn grain(&self, id: &str) -> grain_handle::Client {
+        let mut request = self.shell.grain_request();
+        request.get().set_grain_id(id);
+        request.send().pipeline.get_handle()
+    }
 }
 
 pub(super) async fn run(test: impl AsyncFnOnce(Arc<Repository>) -> capnp::Result<()>) {
