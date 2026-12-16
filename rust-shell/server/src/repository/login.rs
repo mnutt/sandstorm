@@ -195,7 +195,7 @@ impl Repository {
                 .and_then(|m| m.get_document("value").ok())
                 .is_some_and(|m| credential_in_organization(m, &credential))
             {
-                return Err(Error::Invalid("User not in organization."));
+                return Err(Error::OrganizationMembershipRequired);
             }
         }
         let credential_id = string(&credential, "_id");

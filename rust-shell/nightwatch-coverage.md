@@ -8,7 +8,7 @@ pixel comparisons. It records code coverage by inspection, not a successful run 
 
 * **Rust** exercises the behavior through the Rust UI or its installed gateway.
 * **Rust RPC** exercises public Cap’n Proto methods through an authenticated, in-process
-  shell client. The evidence column lists any complementary Playwright or worker checks.
+  shell client. The evidence column lists complementary repository, Playwright or worker checks.
 * **Bridge** runs the legacy client or server assertion through Playwright on a dual-shell installation.
   It provides no evidence of native Rust implementation.
 * **Partial** identifies related coverage and the remaining assertion or flow.
@@ -92,7 +92,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/grain.js | Test grain reveal identity interstitial | Rust | recovery.mjs verifyResharing checks anonymous access, automatic redemption on identity reveal, stable identity after login, and direct opening for owners and link creators |
 | tests/i18n.js | Test TAPi18n replacement behavior | Bridge | installed.mjs runs the exact TAPi18n lookup, interpolation, locale fallback and Blaze wrapper checks. The Svelte shell has no equivalent translation helper |
 | tests/notifications.js | Test notification server behavior | Rust RPC | notifications/rpc_tests.rs notification_account_scope checks ownership, typed failures and account-wide reads. recovery.mjs verifyNotifications checks sender visibility, dismissal and two-app package cleanup with Meteor paused |
-| tests/organization.js | Test organization membership and login validation | Bridge | installed.mjs OrganizationMembershipAndLoginValidation |
+| tests/organization.js | Test organization membership and login validation | Rust RPC | organization_tests.rs compares all eight provider cases with Account.readUser and checks mixed login credentials. The repository login test covers member acceptance, nonmember rejection and disabled email sign-in |
 | tests/payments.js | Test payment customer, card, and subscription methods | Bridge | installed.mjs PaymentMethods |
 | tests/payments.js | Test payment webhooks and Mailchimp refresh | Bridge | installed.mjs PaymentWebhooksAndMailchimp |
 | tests/postmessage-api.js | Install and launch test app | Rust | standalone-grain.mjs verifyGrainCreation launches the local test app |

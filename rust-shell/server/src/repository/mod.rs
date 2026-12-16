@@ -76,6 +76,8 @@ mod admin_users;
 mod installations;
 mod invitations;
 #[cfg(test)]
+mod organization_tests;
+#[cfg(test)]
 mod test_replica;
 #[cfg(test)]
 mod test_rpc;
@@ -169,6 +171,7 @@ pub enum Error {
     NotFound,
     Forbidden,
     AdminRequired,
+    OrganizationMembershipRequired,
     OrganizationDeletionDenied,
     CredentialNotOwned,
     InvalidEmailCode,
@@ -221,6 +224,7 @@ impl std::fmt::Display for Error {
             Self::NotFound => "Notification id not found.",
             Self::InvalidEmailCode => "Invalid authentication code.",
             Self::CredentialNotOwned => "Credential does not belong to this account.",
+            Self::OrganizationMembershipRequired => "User not in organization.",
             Self::OrganizationDeletionDenied => "Organization members must ask an administrator to delete their account.",
             Self::AdminRequired => "Administrator access is required.",
             Self::Forbidden => "Notification does not belong to current user.",
