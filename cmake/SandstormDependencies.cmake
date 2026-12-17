@@ -67,24 +67,30 @@ target_compile_features(kj PUBLIC cxx_std_17)
 target_compile_definitions(kj PUBLIC KJ_STD_COMPAT KJ_HAS_LIBDL)
 target_compile_options(kj PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-include;cstdint>")
 
-# The pinned KJ WebSocket proxy can observe abort and EOF on the same writer.
-# Apply the half-close fix to the build copy, leaving the submodule untouched.
-set(_kj_compat_dir "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/kj/compat")
-set(_kj_http_patch "${CMAKE_CURRENT_LIST_DIR}/KjWebSocketShutdown.patch")
-set(_kj_patched_http "${CMAKE_CURRENT_BINARY_DIR}/kj-http-patched.c++")
+# Apply fixes to build copies, leaving the pinned Cap'n Proto submodule intact.
 find_program(SANDSTORM_PATCH_EXECUTABLE patch REQUIRED)
-add_custom_command(OUTPUT "${_kj_patched_http}"
-  COMMAND "${SANDSTORM_PATCH_EXECUTABLE}" --output "${_kj_patched_http}"
-    "${_kj_compat_dir}/http.c++" -i "${_kj_http_patch}"
-  DEPENDS "${_kj_compat_dir}/http.c++" "${_kj_http_patch}" VERBATIM)
-add_custom_target(sandstorm-patch-kj-http DEPENDS "${_kj_patched_http}")
-add_dependencies(kj-http sandstorm-patch-kj-http)
-set_source_files_properties("${_kj_patched_http}" TARGET_DIRECTORY kj-http PROPERTIES GENERATED TRUE)
-get_target_property(_kj_http_sources kj-http SOURCES)
-list(REMOVE_ITEM _kj_http_sources compat/http.c++)
-set_property(TARGET kj-http PROPERTY SOURCES "${_kj_http_sources}")
-target_sources(kj-http PRIVATE "${_kj_patched_http}")
-target_include_directories(kj-http PRIVATE "${_kj_compat_dir}")
+function(sandstorm_patch_capnp target dir source patch_file)
+  set(original "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/${dir}/${source}")
+  get_filename_component(source_dir "${original}" DIRECTORY)
+  set(patched "${CMAKE_CURRENT_BINARY_DIR}/${target}-patched.c++")
+  set(patch "${CMAKE_CURRENT_LIST_DIR}/${patch_file}")
+  add_custom_command(OUTPUT "${patched}"
+    COMMAND "${SANDSTORM_PATCH_EXECUTABLE}" --output "${patched}" "${original}" -i "${patch}"
+    DEPENDS "${original}" "${patch}" VERBATIM)
+  add_custom_target(sandstorm-patch-${target} DEPENDS "${patched}")
+  add_dependencies(${target} sandstorm-patch-${target})
+  set_source_files_properties("${patched}" TARGET_DIRECTORY ${target} PROPERTIES
+    GENERATED TRUE COMPILE_OPTIONS "-iquote${source_dir}")
+  get_target_property(sources ${target} SOURCES)
+  list(REMOVE_ITEM sources "${source}")
+  set_property(TARGET ${target} PROPERTY SOURCES "${sources}")
+  target_sources(${target} PRIVATE "${patched}")
+endfunction()
+
+sandstorm_patch_capnp(kj-http kj compat/http.c++ KjWebSocketShutdown.patch)
+# Multi-hop Powerbox claims can cross two outstanding disembargos. Adapt
+# upstream 9baffc6f without waiting for remote promises (see a5f9a565).
+sandstorm_patch_capnp(capnp-rpc capnp rpc.c++ CapnpRpcLoopback.patch)
 
 add_library(kj-tls STATIC
   "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/kj/compat/readiness-io.c++"

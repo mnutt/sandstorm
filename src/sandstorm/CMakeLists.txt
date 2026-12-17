@@ -149,7 +149,7 @@ if(BUILD_TESTING)
       --ro-bind / / --dev /dev --tmpfs /var --dir /var/sandstorm/grains
       --setenv SANDSTORM_UPGRADE_TEST_PRIVATE_VAR 1 -- "$<TARGET_FILE:sandstorm-backend-upgrade-test>")
   endif()
-  foreach(_test IN ITEMS appid-replacements backup-metadata bridge-powerbox config gateway-boundary release-signature native-upload id-to-text util)
+  foreach(_test IN ITEMS appid-replacements backup-metadata bridge-powerbox config gateway-boundary rpc-loopback release-signature native-upload id-to-text util)
     set(_target "sandstorm-${_test}-test")
     add_executable("${_target}" "${_test}-test.c++")
     target_link_libraries("${_target}" PRIVATE
