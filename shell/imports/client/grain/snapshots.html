@@ -1,0 +1,63 @@
+<template name="grainSnapshotsButton">
+  <button class="grain-button" title="{{_ "grains.snapshots.title"}}" id="grainSnapshots">{{_ "grains.snapshots.title"}}</button>
+</template>
+
+<template name="grainSnapshotsPopup">
+  <h4>{{_ "grains.snapshots.title"}}</h4>
+  {{#if state.busy}}
+    <p role="status">{{_ "grains.snapshots.busy"}}</p>
+  {{else if state.error}}
+    <p class="error" role="alert">{{state.error}}</p>
+    <button name="retry">{{_ "grains.snapshots.retry"}}</button>
+  {{else if state.confirm}}
+    <p><strong>{{_ "grains.snapshots.confirmRollback" state.confirm.version}}</strong></p>
+    <p>{{state.confirm.title}} · {{state.confirm.date}}</p>
+    <p>{{_ "grains.snapshots.rollbackWarning"}}</p>
+    <button name="cancelRollback">{{_ "grains.snapshots.cancel"}}</button>
+    <button name="confirmRollback">{{_ "grains.snapshots.restoreHere"}}</button>
+  {{else}}
+    {{#if state.undoVersion}}
+      <p role="status">{{_ "grains.snapshots.restored" state.undoVersion}}</p>
+    {{/if}}
+    <div class="snapshot-toolbar">
+      <span>{{_ "grains.snapshots.help"}}</span>
+      <button name="create">{{_ "grains.snapshots.create"}}</button>
+    </div>
+    {{#if state.snapshots.length}}
+      <div class="snapshot-history">
+        <table aria-label="{{_ "grains.snapshots.title"}}">
+          <thead>
+            <tr>
+              <th scope="col">{{_ "grains.snapshots.version"}}</th>
+              <th scope="col">{{_ "grains.snapshots.created"}}</th>
+              <th scope="col">{{_ "grains.snapshots.titleColumn"}}</th>
+              <th scope="col" class="added-size" title="{{_ "grains.snapshots.sizeHint"}}">{{_ "grains.snapshots.size"}}</th>
+              <th scope="col" class="snapshot-actions">{{_ "grains.snapshots.actions"}}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{#each state.snapshots}}
+              <tr class="snapshot">
+                <th scope="row" class="snapshot-version"><span>{{_ "grains.snapshots.version"}} </span>{{version}}</th>
+                <td class="snapshot-date">{{date}}</td>
+                <td class="snapshot-title" dir="auto">{{title}}</td>
+                <td class="added-size" title="{{_ "grains.snapshots.sizeHint"}}">
+                  {{added}} <span>{{_ "grains.snapshots.added"}}</span>
+                </td>
+                <td class="snapshot-actions">
+                  <button name="restore">{{_ "grains.snapshots.restore"}}</button>
+                  <button name="copy" class="snapshot-icon" title="{{_ "grains.snapshots.copy"}}"
+                          aria-label="{{_ "grains.snapshots.copy"}}"></button>
+                  <button name="delete" class="snapshot-icon" title="{{_ "grains.snapshots.delete"}}"
+                          aria-label="{{_ "grains.snapshots.delete"}}"></button>
+                </td>
+              </tr>
+            {{/each}}
+          </tbody>
+        </table>
+      </div>
+    {{else}}
+      <p>{{_ "grains.snapshots.empty"}}</p>
+    {{/if}}
+  {{/if}}
+</template>

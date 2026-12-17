@@ -36,7 +36,7 @@ import { makeAndDownloadBackup } from "/imports/client/backups";
 import { ContactProfiles } from "/imports/client/contacts";
 import { isDevelopmentServer } from "/imports/client/dev-mode";
 import { isStandalone } from "/imports/client/standalone";
-import { GrainView } from "/imports/client/grain/grainview";
+import { GrainView, reloadGrainFrame } from "/imports/client/grain/grainview";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 import { SandstormPowerboxRequest } from "/imports/sandstorm-ui-powerbox/powerbox-client";
@@ -290,17 +290,7 @@ Template.grainRestartButton.events({
       if (err) {
         alert("Restart failed: " + err); // TODO(someday): make this better UI
       } else {
-        const frames = document.getElementsByClassName("grain-frame");
-        for (let i = 0; i < frames.length; i++) {
-          const frame = frames[i];
-          if (frame.dataset.grainid == grainId) {
-            // Re-assign frame.src; this causes the browser to refresh the
-            // iframe's contents.
-            //
-            // eslint-disable-next-line no-self-assign
-            frame.src = frame.src;
-          }
-        }
+        reloadGrainFrame(grainId);
       }
     });
   },

@@ -935,3 +935,12 @@ const onceConditionIsTrue = (condition, continuation) => {
 };
 
 export { GrainView, onceConditionIsTrue };
+
+export function reloadGrainFrame(grainId) {
+  for (const frame of document.getElementsByClassName("grain-frame")) {
+    if (frame.dataset.grainid === grainId) {
+      // eslint-disable-next-line no-self-assign
+      frame.src = frame.src;
+    }
+  }
+}

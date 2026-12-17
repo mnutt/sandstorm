@@ -380,6 +380,16 @@ body>.topbar {
     >.delete>button    { background-image: url("/trash.svg"); }
     >.debug-log>button { background-image: url("/debug.svg"); }
     >.backup>button    { background-image: url("/download.svg"); }
+    >.snapshots>button.grain-button {
+      // The clock occupies only the middle half of the restore SVG.
+      background-image: url("/restore.svg");
+      background-size: 40px 40px;
+
+      @media #{geometry.$mobile} {
+        background-size: 52px 52px;
+        background-position: -2px center;
+      }
+    }
     >.clone>button     { background-image: url("/copy.svg"); }
     >.restart>button   { background-image: url("/restart.svg"); }
     >.settings>button  { background-image: url("/settings.svg"); }
@@ -1489,6 +1499,141 @@ body>.popup {
 
     .notification-title {
       margin-bottom: 14px;
+    }
+  }
+
+  &.snapshots {
+    >.frame-container {
+      // Center the wide history instead of anchoring it to a toolbar icon.
+      position: static;
+      margin: geometry.$topbar-height-desktop auto 0;
+      width: 840px;
+      max-width: calc(100% - 24px);
+      overflow-y: auto;
+      font-size: 14px;
+
+      &::before { display: none; }
+
+      @media #{geometry.$mobile} {
+        margin-top: geometry.$topbar-height-mobile;
+      }
+    }
+
+    button[name] { @extend %button-base; }
+    button[name=create], button[name=confirmRollback] { @extend %button-primary; }
+    button[name=delete] { @extend %button-danger; }
+    button[name=restore], button[name=copy], button[name=cancelRollback],
+    button[name=retry] { @extend %button-secondary; }
+
+    .snapshot-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+
+      button { flex-shrink: 0; }
+    }
+
+    .snapshot-history {
+      max-height: 55vh;
+      overflow: auto;
+
+      table {
+        width: 100%;
+        border-spacing: 0;
+        text-align: left;
+      }
+
+      th, td {
+        padding: 10px 8px;
+        border-bottom: 1px solid #ddd;
+        vertical-align: middle;
+      }
+
+      thead th {
+        position: sticky;
+        top: 0;
+        background: #f4f4f4;
+        color: #444;
+      }
+
+      .snapshot-version {
+        font-variant-numeric: tabular-nums;
+        span { display: none; }
+      }
+      tbody tr:hover { background: #faf8fb; }
+      .snapshot-title {
+        width: 32%;
+        overflow-wrap: anywhere;
+      }
+
+      .added-size {
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+        span { display: none; }
+      }
+      .snapshot-actions {
+        text-align: right;
+        white-space: nowrap;
+
+        button { vertical-align: middle; }
+        .snapshot-icon {
+          width: 32px;
+          padding: 4px;
+          &::before {
+            content: "";
+            display: block;
+            margin: auto;
+            width: 18px;
+            height: 18px;
+            background-color: currentColor;
+            mask: center / contain no-repeat;
+          }
+
+          &[name=copy]::before { mask-image: url("/copy.svg"); }
+          &[name=delete]::before { mask-image: url("/trash.svg"); }
+        }
+      }
+    }
+
+    @media (max-width: 780px) {
+      .snapshot-toolbar { flex-wrap: wrap; }
+
+      .snapshot-history {
+        thead {
+          position: absolute;
+          clip-path: inset(50%);
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+        }
+
+        table, tbody { display: block; }
+        .snapshot {
+          display: grid;
+          grid-template-columns: auto 1fr auto;
+          align-items: baseline;
+          gap: 6px;
+          padding: 12px 0;
+          border-top: 1px solid #ddd;
+        }
+
+        th, td { padding: 0; border: none; }
+        .snapshot-version span { display: inline; }
+        .snapshot-date { grid-column: 2 / -1; text-align: right; }
+        .snapshot-title { grid-column: 1 / 3; width: auto; min-width: 0; }
+        .added-size span { display: inline; }
+        .snapshot-actions {
+          grid-column: 1 / -1;
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          margin-top: 4px;
+          button { min-height: 36px; }
+          .snapshot-icon { width: 40px; }
+        }
+      }
     }
   }
 
