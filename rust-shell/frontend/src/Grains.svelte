@@ -261,7 +261,7 @@
     .selection-count { word-spacing: -.25em; }
     .selection-count span { position: absolute; clip-path: inset(50%); }
   }
-  @container (max-width: 23rem) {
+  @container (max-width: 26rem) {
     .controls-layout { column-gap: var(--ss-space-1); --ss-text-small: .8125rem; }
     .controls-layout :global(select), .list-link { padding-inline: var(--ss-space-1); }
     .bulk-actions { align-items: stretch; flex-wrap: nowrap; }

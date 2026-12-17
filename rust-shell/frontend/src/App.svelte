@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
+  import { horizontalSwipe } from './lib/horizontal-swipe';
+  import TabCountIcon from './components/ui/TabCountIcon.svelte';
   import sandstormLogo from './sandstorm-logo.svg?no-inline';
   import { presentation } from './lib/shell-configuration';
   import { readTabs, saveTabs } from './lib/workspace-storage';
@@ -92,13 +95,16 @@
     sharedTabs=sharedTabs.filter(tab=>tab.webkey!==webkey);
     if (route.page==='shared' && route.webkey===webkey) navigate('/grains');
   }
-  let sidebarCollapsed = $state(readSidebarCollapsed());
+  const mobile = new MediaQuery('(max-width: 600px)');
+  let desktopCollapsed = $state(readSidebarCollapsed());
+  const sidebarCollapsed = $derived(!mobile.current && desktopCollapsed);
+
   async function signOut(onSuccess?: () => void) {
     if (await service.logout(onSuccess)) navigation.navigate('/login');
   }
   function toggleSidebar() {
-    sidebarCollapsed = !sidebarCollapsed;
-    saveSidebarCollapsed(sidebarCollapsed);
+    desktopCollapsed = !desktopCollapsed;
+    saveSidebarCollapsed(desktopCollapsed);
   }
   const navigation = new NavigationController({
     close: () => service.selectGrain(null),
@@ -130,6 +136,37 @@
     }
   });
   const menuById = $derived(new Map(model.grains.map(grain => [grain.key,grain])));
+  let switcher = $state<HTMLDivElement>();
+  const tabs = $derived([
+    ...model.openGrains.map(grain => ({
+      key: grain.url, href: grainRoute(grain.grainId, grain.path),
+      title: grain.title, icon: grain.iconSrc, current: model.activeGrain?.grainId === grain.grainId,
+      unread: menuById.get(grain.grainId)?.unread, retry: false, close: () => closeTab(grain.grainId),
+    })),
+    ...model.retryTabs.map(tab => ({
+      key: 'retry:' + tab.grainId, href: grainRoute(tab.grainId, tab.path),
+      title: menuById.get(tab.grainId)?.title || tab.grainId, icon: menuById.get(tab.grainId)?.iconSrc || '',
+      current: false, unread: false, retry: true, close: () => closeTab(tab.grainId),
+    })),
+    ...sharedTabs.map(tab => ({
+      key: 'shared:' + tab.webkey, href: sharedRoute(tab.webkey, tab.path),
+      title: tab.title, icon: tab.iconSrc, current: route.page === 'shared' && route.webkey === tab.webkey,
+      unread: false, retry: false, close: () => closeShared(tab.webkey),
+    })),
+  ]);
+  function followLink(event: MouseEvent, path: string) {
+    switcher?.hidePopover();
+    navigation.link(event, path);
+  }
+
+  // Grain frames own their touch events. Keep tab gestures on the shell toolbar.
+  const tabSwipes = horizontalSwipe(direction => {
+    const current = tabs.findIndex(tab => tab.current);
+    if (current < 0) return;
+    const next = tabs[current + (direction === 'left' ? 1 : -1)];
+    if (next) navigate(next.href);
+  });
+
   let frameTitle = $state.raw<{title: string}>();
   setContext('activeFrameTitle', (title: string) => {
     const current = {title};
@@ -211,7 +248,7 @@
     <div class="update-notice"><span role="status">{live.updateAvailable ? 'Sandstorm was updated.' : 'Reconnecting to Sandstorm…'}</span>
       {#if live.updateAvailable}<Button variant="secondary" onclick={() => location.reload()}>Reload page</Button>{/if}</div>
   {/if}
-<header inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
+<header {@attach mobile.current ? tabSwipes : undefined} inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
   <div class="brand-group" class:compact={sidebarCollapsed && !loginPage}>
     <a class="brand" href="/grains" aria-label={homeLabel} onclick={event => navigation.link(event, '/grains')}>
       <img class="brand-logo" src={sandstormLogo} width="28" height="30" alt="" />
@@ -228,6 +265,12 @@
     {#if !hideNavigation}
     <!-- The portal lives outside the inert header. Close it when its connection goes away. -->
     {#key held ?? model.accountKey}
+      {#if mobile.current}
+        <Button variant="chrome" aria-haspopup="dialog" aria-label={`Open tabs (${tabs.length})`}
+          popovertarget="tab-switcher">
+          <TabCountIcon count={tabs.length} />
+        </Button>
+      {/if}
       <ToolbarPopover label="Notifications" icon="bell" compact
         unread={model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread}>
         {#snippet children(onclose)}
@@ -243,38 +286,45 @@
 </header>
 <main inert={!!held} class="shell-layout" class:login-page={loginPage} class:collapsed={sidebarCollapsed}>
   {#if !hideNavigation}
-  <aside id="shell-sidebar" aria-label="Shell navigation">
+  {#snippet shellLinks()}
     <nav aria-label="Shell pages">
-      <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => navigation.link(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
-      <a href="/grains" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => navigation.link(event, '/grains')}><ShellIcon name="folder" /><span>Grains</span></a>
+      <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => followLink(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
+      <a href="/grains" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => followLink(event, '/grains')}><ShellIcon name="folder" /><span>Grains</span></a>
       <ul class="open-grains" aria-label="Open grains">
-        {#each model.openGrains as grain (grain.url)}
-          <li class:current={model.activeGrain?.grainId === grain.grainId}><a href={grainRoute(grain.grainId, grain.path)} aria-label={`Switch to ${grain.title}${menuById.get(grain.grainId)?.unread ? ", unread activity" : ""}`} title={grain.title}
-            aria-current={model.activeGrain?.grainId === grain.grainId ? 'page' : undefined}
-            onclick={event => navigation.link(event, grainRoute(grain.grainId, grain.path))}>
-            <GrainIcon src={grain.iconSrc} /><span>{grain.title}</span>{#if menuById.get(grain.grainId)?.unread}<small aria-hidden="true">●</small>{/if}
-          </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${grain.title}`} title={`Close ${grain.title}`} onclick={() => closeTab(grain.grainId)}><ShellIcon name="close" /></Button></div></li>
-        {/each}
-        {#each model.retryTabs as tab (tab.grainId)}
-          {@const title = menuById.get(tab.grainId)?.title || tab.grainId}
-          <li><a href={grainRoute(tab.grainId, tab.path)} aria-label={`Reopen ${title}`}
-            onclick={event => navigation.link(event, grainRoute(tab.grainId, tab.path))}>
-            <GrainIcon src={menuById.get(tab.grainId)?.iconSrc || ''} /><span>{title}</span>
-          </a><div class="close-grain"><Button variant="chrome" aria-label={`Close ${title}`} onclick={() => closeTab(tab.grainId)}><ShellIcon name="close" /></Button></div></li>
-        {/each}
-        {#each sharedTabs as tab (tab.webkey)}
-          <li class:current={route.page === 'shared' && route.webkey === tab.webkey}>
-            <a href={sharedRoute(tab.webkey,tab.path)} aria-label={`Switch to ${tab.title}`} title={tab.title}
-              aria-current={route.page==='shared' && route.webkey===tab.webkey?'page':undefined}
-              onclick={event=>navigation.link(event,sharedRoute(tab.webkey,tab.path))}><GrainIcon src={tab.iconSrc} /><span>{tab.title}</span></a>
-            <div class="close-grain"><Button variant="chrome" aria-label={`Close ${tab.title}`} title={`Close ${tab.title}`} onclick={()=>closeShared(tab.webkey)}><ShellIcon name="close" /></Button></div>
+        {#each tabs as tab (tab.key)}
+          <li class:current={tab.current}>
+            <a href={tab.href} title={tab.title} aria-current={tab.current ? 'page' : undefined}
+              aria-label={`${tab.retry ? 'Reopen' : 'Switch to'} ${tab.title}${tab.unread ? ', unread activity' : ''}`}
+              onclick={event => followLink(event, tab.href)}>
+              <GrainIcon src={tab.icon} /><span>{tab.title}</span>
+              {#if tab.unread}<small aria-hidden="true">●</small>{/if}
+            </a>
+            <div class="close-grain"><Button variant="chrome" aria-label={`Close ${tab.title}`}
+              title={`Close ${tab.title}`} onclick={tab.close}><ShellIcon name="close" /></Button></div>
           </li>
         {/each}
       </ul>
     </nav>
-    <div class="shell-links">{#if model.hasMainShell}<a href="/main-shell" aria-label="Main shell" title="Main shell"><ShellIcon name="external" /><span>Main shell</span></a>{/if}<div class="sidebar-toggle"><Button variant="chrome" onclick={toggleSidebar} aria-controls="shell-sidebar" aria-expanded={!sidebarCollapsed}
-      aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}><ShellIcon name="sidebar" /></Button></div></div>
-  </aside>
+    <div class="shell-links">{#if model.hasMainShell}<a href="/main-shell" aria-label="Main shell" title="Main shell"><ShellIcon name="external" /><span>Main shell</span></a>{/if}
+      {#if !mobile.current}
+        <div class="sidebar-toggle"><Button variant="chrome" onclick={toggleSidebar} aria-controls="shell-sidebar" aria-expanded={!sidebarCollapsed}
+          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}><ShellIcon name="sidebar" /></Button></div>
+      {/if}
+    </div>
+  {/snippet}
+  {#if mobile.current}
+    {#key held ?? model.accountKey}
+      <div id="tab-switcher" popover="auto" role="dialog" bind:this={switcher} aria-label="Open tabs">
+        <div class="switcher-heading">
+          <h2>Open tabs ({tabs.length})</h2>
+          <Button variant="chrome" aria-label="Dismiss tab switcher" popovertarget="tab-switcher" popovertargetaction="hide"><ShellIcon name="close" /></Button>
+        </div>
+        {@render shellLinks()}
+      </div>
+    {/key}
+  {:else}
+    <aside id="shell-sidebar" aria-label="Shell navigation">{@render shellLinks()}</aside>
+  {/if}
   {/if}
   <div class="route-content" class:connecting class:workspace={!!model.activeGrain || route.page === 'shared'} bind:this={content} tabindex="-1">
   <p class="sr-only" aria-live="polite" aria-atomic="true">{pageTitle}</p>
@@ -598,7 +648,7 @@
     display: none;
   }
 
-  aside a:focus-visible {
+  aside a:focus-visible, #tab-switcher a:focus-visible {
     outline-color: var(--ss-chrome-focus);
   }
 
@@ -654,7 +704,7 @@
   .open-grains a { flex: 1; min-width: 0; font-weight: 400; font-size: .8125rem; padding-left: var(--ss-space-3); padding-right: 0; }
   .close-grain { flex: none; opacity: 0; }
   /* Inset the hover fill without shrinking the button's hit area. */
-  .shell-layout:not(.collapsed) .close-grain :global(button.chrome) {
+  .shell-layout:not(.collapsed) aside .close-grain :global(button.chrome) {
     padding: 0;
     border-width: 5px;
     border-radius: 9px;
@@ -694,6 +744,40 @@
   }
   .open-grains span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   header.has-grain .grain-toolbar { min-width: min(13rem, 55vw); }
+  #tab-switcher {
+    inset: var(--ss-header-height) 0 0;
+    margin: 0;
+    padding: 0 0 env(safe-area-inset-bottom);
+    border: none;
+    width: 100%;
+    height: auto;
+    max-width: none;
+    max-height: none;
+    background: var(--ss-chrome);
+    color: var(--ss-chrome-text);
+    overscroll-behavior: contain;
+    --ss-control-height: 3rem;
+  }
+  #tab-switcher:popover-open { display: flex; flex-direction: column; }
+  .switcher-heading {
+    --ss-control-height: 2.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: var(--ss-space-3);
+    background: var(--ss-chrome-header);
+  }
+  #tab-switcher .open-grains { border-top: 1px solid var(--ss-chrome-border); }
+  #tab-switcher .open-grains a { font-size: 1rem; }
+  #tab-switcher .close-grain { opacity: 1; }
+  .switcher-heading h2 { margin: 0; font-size: .875rem; font-weight: 600; }
+  #tab-switcher :global(button.chrome) {
+    width: var(--ss-control-height);
+    height: var(--ss-control-height);
+    border: none;
+    border-radius: 0;
+  }
+
   @media (max-width: 32rem) {
     header.has-grain .brand-group { max-width: 28px; }
     header.has-grain .wordmark-clip { display: none; }
@@ -705,24 +789,21 @@
     @media (width > 600px) {
       .shell-layout { transition: grid-template-columns var(--sidebar-transition); }
     }
-    @media (max-width: 600px) {
-      aside { transition: width var(--sidebar-transition); }
-    }
   }
   @media (max-width: 420px) {
-    header:has(.brand-group:not(.compact)):has(.page-title) { flex-wrap: wrap; }
-    .brand-group:not(.compact) + .grain-toolbar:has(.page-title) {
+    header:has(.page-title) { flex-wrap: wrap; }
+    .grain-toolbar:has(.page-title) {
       order: 3;
       flex-basis: 100%;
       padding: 0 0 var(--ss-space-2);
     }
   }
   @media (max-width: 600px) {
-    .shell-layout, .shell-layout.collapsed { grid-template-columns: var(--collapsed-width) minmax(0, 1fr); }
-    aside { position: fixed; width: 13rem; bottom: 0; z-index: var(--ss-layer-chrome); }
-    .collapsed aside { width: var(--collapsed-width); }
-    header { padding-right: var(--ss-space-2); }
-    header:not(.has-grain) .brand-group:not(.compact) { flex: 0 1 auto; max-width:40vw; }
+    .shell-layout { grid-template-columns: minmax(0, 1fr); }
+    .route-content { grid-column: 1; }
+    header { touch-action: pan-y pinch-zoom; padding-right: var(--ss-space-2); }
+    header.has-grain .grain-toolbar { min-width: 0; }
+    header:not(.has-grain) .brand-group { flex: 0 1 auto; max-width:40vw; }
     header:not(.has-grain) .wordmark { max-width: calc(40vw - 28px - var(--ss-space-2)); }
     header:not(.has-grain) .brand { font-size: 1rem; }
     .route-content:not(.workspace) { padding: var(--ss-space-2); }

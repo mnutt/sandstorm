@@ -38,7 +38,7 @@
 <Popover.Root bind:open>
   <Popover.Trigger disabled={checking} aria-label={`Account: ${label}`}>
     {#snippet child({ props })}
-      <button {...props} class="trigger" class:anonymous={!model.account}><Avatar name={model.account || ''} src={model.accountPictureUrl} /><span class="account-name">{label}</span><span aria-hidden="true">▾</span></button>
+      <button {...props} class="trigger"><Avatar name={model.account || ''} src={model.accountPictureUrl} /><span class="account-name">{label}</span><span class="caret" aria-hidden="true">▾</span></button>
     {/snippet}
   </Popover.Trigger>
   <Popover.Portal>
@@ -168,15 +168,12 @@
     .account-menu :is(a, button) { min-height: var(--ss-control-height); }
   }
 
-  @media (max-width: 32rem) {
-    :global(header.has-grain) .trigger { padding-inline: var(--ss-space-1); gap: var(--ss-space-1); }
-    :global(header.has-grain) .account-name { display: none; }
-  }
-
   @media (max-width: 600px) {
-    .trigger.anonymous { padding-inline: var(--ss-space-1); }
     .trigger {
-      max-width: 7rem;
+      padding-inline: var(--ss-space-1);
+      gap: var(--ss-space-1);
+      max-width: min(7rem, 24vw);
     }
+    .caret { display: none; }
   }
 </style>

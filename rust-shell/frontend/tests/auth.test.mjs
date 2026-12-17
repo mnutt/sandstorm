@@ -39,6 +39,52 @@ async function prefersDark(iframe) {
   return iframe.contentFrame().locator('body').evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
 }
 
+async function checkMobileTabSwitcher(page, firstSession, secondSession) {
+  await expect(page.locator('#shell-sidebar')).toHaveCount(0);
+  const switchTabs = page.getByRole('button',{name:'Open tabs (2)'});
+  await expect(switchTabs.locator('svg text')).toHaveText('2');
+  await switchTabs.click();
+  const tabs = page.getByRole('dialog',{name:'Open tabs'});
+  await page.screenshot({path:'/tmp/sandstorm-rust-ui-tab-switcher.png'});
+  const top = (await page.locator('header').boundingBox()).height;
+  assert.deepEqual(await tabs.boundingBox(), {x:0,y:top,width:390,height:844-top});
+  await expect(tabs.getByRole('heading')).toHaveCSS('font-size','14px');
+  for (const selector of ['.switcher-heading', '.open-grains li.current']) {
+    const row = tabs.locator(selector);
+    const close = row.getByRole('button');
+    await close.hover();
+    const box = await close.boundingBox();
+    const bounds = await row.boundingBox();
+    assert.equal(box.y, bounds.y);
+    assert.equal(box.height, bounds.height);
+    await expect(close).toHaveCSS('border-top-width','0px');
+    await expect(close).not.toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  }
+  await switchTabs.click();
+  await expect(tabs).toBeHidden();
+  await switchTabs.click();
+  await expect(tabs.getByRole('link',{name:'Switch to Zebra shared'})).toHaveAttribute('aria-current','page');
+  await expect(tabs.locator('.open-grains a img')).toHaveCount(2);
+  await tabs.getByRole('link',{name:'Switch to Alice grain'}).click();
+  await expect(tabs).toBeHidden();
+  await expect(page.locator('iframe:visible')).toHaveAttribute('src',firstSession);
+  const touch = await page.context().newCDPSession(page);
+  async function swipe(from, to) {
+    for (const [type,x] of [['touchStart',from],['touchMove',to],['touchEnd',null]]) {
+      await touch.send('Input.dispatchTouchEvent',{type,touchPoints:x === null ? [] : [{x,y:22}]});
+    }
+  }
+  await swipe(175,75);
+  await expect(page.locator('iframe:visible')).toHaveAttribute('src',secondSession);
+  await swipe(75,175);
+  await expect(page.locator('iframe:visible')).toHaveAttribute('src',firstSession);
+  const grainInput = page.frameLocator('iframe:visible').getByLabel('App state');
+  await expect(grainInput).toHaveValue('background draft');
+  await swipe(175,75);
+  await expect(grainInput).toHaveValue('second draft');
+  await touch.detach();
+}
+
 async function runWorkflow(name) {
   const started = performance.now();
   function progress(message) {
@@ -1372,6 +1418,8 @@ async function runWorkflow(name) {
     const grainMenu = management.getByRole('button',{name:'Grain actions',exact:true});
     async function checkToolbar(width, collapsed) {
       await management.setViewportSize({...viewport, width});
+      await expect(grainHeader.locator('.account-name')).toBeVisible();
+      await expect(grainHeader.locator('.caret')).toBeVisible({visible: width > 600});
       await expect.poll(() => grainHeader.evaluate(header => {
         const box = selector => header.querySelector(selector).getBoundingClientRect();
         const brand = box('.brand');
@@ -1395,9 +1443,11 @@ async function runWorkflow(name) {
       assert.deepEqual(await logo.boundingBox(), logoBox);
       await expect(grainIcon).toBeVisible({visible: width >= 600});
     }
+    await checkToolbar(601, true);
     await management.getByRole('button',{name:'Collapse sidebar'}).click();
     await checkToolbar(640, false);
     await checkToolbar(320, true);
+    await checkToolbar(640, false);
     await management.getByRole('button',{name:'Expand sidebar'}).click();
     await checkToolbar(375, true);
     await grainMenu.click();
@@ -1907,18 +1957,10 @@ async function runWorkflow(name) {
     await expect(grainInput).toBeFocused();
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-workspace.png'});
     await page.setViewportSize({width:390,height:844});
-    await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
-    await expect(page.locator('#shell-sidebar')).toHaveCSS('width','44px');
-    const toggleBox = await page.getByRole('button',{name:'Expand sidebar',exact:true}).boundingBox();
-    const railWidth = (await page.locator('#shell-sidebar').boundingBox()).width;
-    assert.ok(toggleBox.x >= 0 && toggleBox.x+toggleBox.width <= railWidth, 'Collapsed toggle stays fully visible');
+    await checkMobileTabSwitcher(page, firstSession, secondSession);
     const mobileFrame = await page.locator('iframe:visible').boundingBox();
-    assert.equal(mobileFrame.x,railWidth);
-    const logo = await page.locator('.brand img').boundingBox();
-    for (const icon of await page.locator('#shell-sidebar a > :is(svg,img)').all()) {
-      const box = await icon.boundingBox();
-      assert.equal(box.x, logo.x, "Align with the square portion of the Sandstorm logo");
-    }
+    assert.equal(mobileFrame.x,0);
+    assert.equal(mobileFrame.width,390);
     assert.equal(mobileFrame.y,(await page.locator('header').boundingBox()).height + (await offerAlert.boundingBox()).height);
     assert.equal(mobileFrame.y+mobileFrame.height,844);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
@@ -1932,7 +1974,7 @@ async function runWorkflow(name) {
     await trashDialog.getByRole('button', {name:'Cancel'}).click();
     await expect(sharedActions).toBeHidden();
     await page.setViewportSize({width:1280,height:720});
-    await page.getByRole('button',{name:'Expand sidebar',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Collapse sidebar',exact:true})).toBeVisible();
     // Losing one background lease must not discard another grain's iframe state.
     liveGrains.delete(Number(new URL(secondSession).searchParams.get('sessionid')));
     await expect(page.locator('iframe')).toHaveCount(1, {timeout:20000});

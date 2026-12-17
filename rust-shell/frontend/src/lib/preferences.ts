@@ -3,8 +3,7 @@ const sidebarKey = 'sandstorm.sidebar.collapsed';
 // Device-local presentation preference, independent of account/session authority.
 export function readSidebarCollapsed(): boolean {
   try {
-    const stored = localStorage.getItem(sidebarKey);
-    return stored === null ? matchMedia('(max-width: 600px)').matches : stored === 'true';
+    return localStorage.getItem(sidebarKey) === 'true';
   }
   catch { return false; }
 }

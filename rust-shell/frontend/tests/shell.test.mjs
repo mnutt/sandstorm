@@ -77,8 +77,8 @@ test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { 
       assert.equal(closed, true);
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
-    await expect(page.locator('#shell-sidebar')).toHaveCSS('width','44px');
+    await expect(page.locator('#shell-sidebar')).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Open tabs (0)'})).toBeVisible();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({path:'/tmp/sandstorm-rust-ui-mobile.png',fullPage:true});
     assert.ok((await table.boundingBox()).y < 200, 'Mobile content starts below the compact navigation');
