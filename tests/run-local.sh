@@ -22,11 +22,6 @@ RUST_PLAYWRIGHT=false
 BUNDLE_PATH=""
 SANDSTORM_TESTAPP_PATH=""
 THIS_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-METEOR_DEV_BUNDLE=$("$THIS_DIR/../find-meteor-dev-bundle.sh")
-NODEJS="$METEOR_DEV_BUNDLE/bin/node"
-NPM="$METEOR_DEV_BUNDLE/bin/npm"
-
-export PATH="$THIS_DIR/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH"
 
 cleanExit () {
   rc=$1
@@ -80,6 +75,18 @@ if [ -z "$SANDSTORM_TESTAPP_PATH" ] ; then
   exit 1
 fi
 
+STANDALONE=false
+if "$RUST_PLAYWRIGHT" && [[ ${RUN_RUST_RECOVERY:-} == 1 && ${RUST_TEST_INTEROP:-} != 1 ]]; then
+  STANDALONE=true
+  NODEJS=node
+else
+  METEOR_DEV_BUNDLE=$("$THIS_DIR/../find-meteor-dev-bundle.sh")
+  NODEJS="$METEOR_DEV_BUNDLE/bin/node"
+  NPM="$METEOR_DEV_BUNDLE/bin/npm"
+
+  export PATH="$THIS_DIR/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH"
+fi
+
 # We'll use this env var from the tests.
 export SANDSTORM_TESTAPP_PATH
 export SANDSTORM_TEST_BUNDLE="$BUNDLE_PATH"
@@ -125,14 +132,23 @@ else
 fi
 if "$RUST_PLAYWRIGHT" && [ -n "${RUST_TEST_TEMPLATE:-}" ]; then
   cp -a --reflink=auto "$RUST_TEST_TEMPLATE/." "$SANDSTORM_DIR/"
+elif "$STANDALONE"; then
+  ../install.sh -d -u -r 9443 "$BUNDLE_PATH"
 else
   ../install.sh -d -u "$BUNDLE_PATH"
 fi
 
+if "$STANDALONE"; then
+  echo 'RUST_SHELL_PORT=9444' >> "$SANDSTORM_DIR/sandstorm.conf"
+  LAUNCH_URL="https://$TEST_HOST:9443"
+  WILDCARD_HOST="*.$TEST_HOST:9443"
+else
+  WILDCARD_HOST="*.$TEST_HOST:$PORT"
+fi
 echo "IS_TESTING=true
 ALLOW_DEMO_ACCOUNTS=true
 BASE_URL=$LAUNCH_URL
-WILDCARD_HOST=*.$TEST_HOST:$PORT
+WILDCARD_HOST=$WILDCARD_HOST
 PORT=$PORT
 MONGO_PORT=$MONGO_PORT
 SMTP_LISTEN_PORT=${SMTP_LISTEN_PORT}
@@ -144,7 +160,15 @@ UPDATE_CHANNEL=none
 
 echo -n "Waiting for sandstorm to start."
 COUNT=0
-while ! curl -s localhost:$PORT > /dev/null; do
+ready() {
+  if "$STANDALONE"; then
+    curl -fs --max-time 2 --unix-socket "$SANDSTORM_DIR/var/sandstorm/socket/rust-shell-http" \
+      -H "Host: $TEST_HOST:9443" http://localhost/auth/options
+  else
+    curl -s localhost:$PORT
+  fi
+}
+while ! ready > /dev/null; do
   if [ "$COUNT" -gt 600 ]; then  # wait 60 seconds for server to start
     echo "Sandstorm failed to start"
     cleanExit 1
@@ -154,6 +178,12 @@ while ! curl -s localhost:$PORT > /dev/null; do
   sleep .1
 done;
 echo
+
+if "$STANDALONE"; then
+  status=0
+  "$NODEJS" --test ../rust-shell/frontend/tests/standalone-recovery.mjs || status=$?
+  cleanExit "$status"
+fi
 
 echo -n "Waiting for front-end runtime to be ready."
 COUNT=0

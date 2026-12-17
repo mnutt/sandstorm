@@ -15,6 +15,10 @@ pixel comparisons. It records code coverage by inspection, not a successful run 
 * **Unsupported** marks a legacy workflow deliberately omitted from the Rust shell.
 * **Gap** has no identified equivalent.
 
+Run `make -C rust-shell test-interop` for Bridge coverage and the two Meteor grain
+fixtures (profile propagation and AppHooks). A prebuilt `SANDSTORM_METEOR_TESTAPP_PATH`
+also enables those grain fixtures on the standalone server.
+
 Run `node --test tests/nightwatch-coverage.test.mjs` from `rust-shell/frontend` to check the
 inventory against both values of RUN_XFAIL. The check catches missing and stale rows.
 Reviewers still need to compare the assertions when a case changes.
@@ -58,7 +62,7 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/appHooks.js | Test saving and restoring capabilities via AppHooks | Rust | recovery.mjs app-hooks schedules a Meteor callback, stops the grain, and verifies restoration and execution of the saved ID in the debug log |
 | tests/appdemo.js | Test appdemo link | Unsupported | Rust omits the `/appdemo/:appId` flow that starts a temporary demo account and opens a new grain for the selected app. |
 | tests/autoupdate.js | Test autoupdates | Rust | recovery.mjs verifyAutoupdate refreshes a local app index, opens the update notification, installs the release, and verifies the persisted version and cleared notification |
-| tests/backend-restore.js | Backend restores clean up failures and serialize deletion | Rust | recovery.mjs creates a grain in the Rust UI. backend-restore.mjs checks ID rejection, failed extraction cleanup, existing files, metadata, and deletion during restore |
+| tests/backend-restore.js | Backend restores clean up failures and serialize deletion | Rust | recovery.mjs creates a grain in the Rust UI. fixture/backend-restore.c++ checks ID rejection, failed extraction cleanup, existing files, metadata, and deletion during restore |
 | tests/backup-restore.js | Test backup and restore | Rust | recovery.mjs web-publishing checks metadata and changed data in the downloaded ZIP and the independently restored app |
 | tests/basic.js | Test title | Rust | auth.test.mjs signInAccountAndApps |
 | tests/basic.js | Test login command | Rust | auth.test.mjs signInAccountAndApps |

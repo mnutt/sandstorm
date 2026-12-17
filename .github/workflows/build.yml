@@ -96,35 +96,6 @@ jobs:
           sudo ldconfig
           capnp --version
 
-      - name: Restore Meteor packaging toolchain
-        id: meteor-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~/.meteor/meteor
-            ~/.meteor/package-metadata
-            ~/.meteor/packages/meteor-tool
-          key: meteor-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release') }}
-
-      - name: Prepare compatibility runtime for the bundle
-        run: |
-          if [ ! -x "$HOME/.meteor/meteor" ]; then
-            curl -fsSL https://install.meteor.com/ | sh
-          fi
-          export PATH="$HOME/.meteor:$PATH"
-          echo "$HOME/.meteor" >> "$GITHUB_PATH"
-          (cd shell && meteor node --version)
-
-      - name: Save Meteor packaging toolchain
-        if: steps.meteor-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.meteor/meteor
-            ~/.meteor/package-metadata
-            ~/.meteor/packages/meteor-tool
-          key: ${{ steps.meteor-cache.outputs.cache-primary-key }}
-
       - name: Restore C++ compiler cache
         id: ccache
         uses: actions/cache/restore@v5
@@ -135,10 +106,11 @@ jobs:
 
       - name: Build native runtime, Rust shell bundle and test app
         run: |
-          # Local integration fixtures resolve the packaged Mongo and SPK under build/dev.
-          cmake --preset ci -B build/dev -DSANDSTORM_BUILD_RUST_SHELL=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/dev --parallel 2
-          aa-exec -p sandstorm-ci -- cmake --build build/dev --parallel 2 --target package-fast test-app-spk meteor-testapp-spk
+          cmake --preset ci -B build/rust -DCMAKE_BUILD_TYPE=Release \
+            -DSANDSTORM_BUILD_FRONTEND=OFF -DSANDSTORM_BUILD_NODE_CAPNP=OFF \
+            -DSANDSTORM_BUILD_RUST_SHELL=ON
+          cmake --build build/rust --parallel 2
+          aa-exec -p sandstorm-ci -- cmake --build build/rust --parallel 2 --target package-fast test-app-spk
 
       - name: Save C++ compiler cache
         if: steps.ccache.outputs.cache-hit != 'true'
@@ -148,7 +120,7 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Test native runtime
-        run: aa-exec -p sandstorm-ci -- ctest --test-dir build/dev -R '^sandstorm/' --no-tests=error --output-on-failure
+        run: aa-exec -p sandstorm-ci -- ctest --test-dir build/rust -R '^sandstorm/' --no-tests=error --output-on-failure
 
       - name: Test Rust shell
         run: aa-exec -p sandstorm-ci -- make -C rust-shell test-all-built 2>&1 | tee testlog.txt
@@ -167,5 +139,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: sandstorm-0-fast.tar.xz
-          path: build/dev/packages/sandstorm-0-fast.tar.xz
+          path: build/rust/packages/sandstorm-0-fast.tar.xz
           if-no-files-found: ignore

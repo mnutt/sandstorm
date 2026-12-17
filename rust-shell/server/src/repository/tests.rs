@@ -8,7 +8,7 @@ use mongodb::bson::{Bson, DateTime};
 use std::{
     net::TcpListener,
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
 };
 
 #[tokio::test]
@@ -318,28 +318,25 @@ async fn exercise_native_repository() {
     std::fs::create_dir(&directory).unwrap();
     drop(listener);
     let start = || {
-        Command::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../build/dev/bundle/bin/mongod7"
-        ))
-        .args([
-            "--setParameter",
-            "enableTestCommands=1",
-            "--bind_ip",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-            "--replSet",
-            "test",
-        ])
-        .arg("--dbpath")
-        .arg(&directory)
-        .arg("--logpath")
-        .arg(directory.join("mongo.log"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap()
+        super::test_replica::mongod()
+            .args([
+                "--setParameter",
+                "enableTestCommands=1",
+                "--bind_ip",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--replSet",
+                "test",
+            ])
+            .arg("--dbpath")
+            .arg(&directory)
+            .arg("--logpath")
+            .arg(directory.join("mongo.log"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
     };
     let mut mongo = Mongo {
         process: start(),

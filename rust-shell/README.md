@@ -75,8 +75,8 @@ Installations without the Rust shell continue using Meteor's key subscription.
 using the bundled `mongod7`. It exercises reads, live updates, account isolation,
 and session revocation without any Meteor process or bridge. It never accepts an
 installed database URI. It also checks idle expiry and Mongo restart recovery.
-The normal test suite covers the fixture bridge and RPC. `test-recovery` suspends
-only the isolated installation’s Meteor process and verifies authenticated reload,
+The normal test suite covers the fixture bridge and RPC. `test-recovery` starts
+a standalone Rust installation and verifies authenticated reload,
 live grain/app writes, native profile edits and avatars, live suspension, and
 durable native logout.
 
@@ -1446,9 +1446,9 @@ metadata. Extraction stays tracked after caller disconnection; grain deletion
 waits for it to finish. Rollback only owns a newly created directory, so a failed
 restore cannot remove an existing grain. The `backend-restore` recovery
 case creates a grain through the Rust UI with Meteor disabled. A separate test
-process uses the build’s Node and Cap’n Proto addon to check invalid IDs,
+C++ Cap’n Proto client uses the backend socket to check invalid IDs,
 malformed archives, existing-directory preservation, successful extraction,
-and deletion during restore through the disposable server’s backend socket.
+and deletion during restore.
 
 Owned grains have a native **Restart app** toolbar control that acts immediately,
 matching the legacy shell.
@@ -1554,19 +1554,18 @@ to restore the saved workspace. Storage being unavailable does not prevent use.
 
 ## Installed restart and update recovery
 
-After `make fast`, run `make -C rust-shell test-recovery`. This dedicated gate
+After `make -C rust-shell package-standalone`, run `make -C rust-shell test-recovery`. This dedicated gate
 uses `tests/run-local.sh` to install the bundle in a fresh `tests/tmp-sandstorm.XXXXXXXX` directory, creates
 a test account and grain, and enables the packaged HTTPS gateway and Rust shell
 with a short-lived test certificate. It refuses any other installation directory
 and runs separately from the ordinary packaged Playwright tests.
 
 A browser stays open through both `sandstorm restart` and `sandstorm update`.
-The gate checks that the HttpOnly login cookie survives, old grain iframes close,
-and the grain route offers an explicit **Reopen grain** after recovery. Reopening
-gets a fresh lease. A real Meteor rename must reach the existing Rust browser's
-title and grain-list subscriptions, and reloading must reopen without signing in
-again. With Meteor suspended, the test restarts the gateway with no cached keys,
-restarts Rust, rotates the certificate on both HTTPS listeners, removes it, and restores it.
+The gate checks that the login cookie, iframe and application state survive.
+A title change written to MongoDB must reach the open grain and the grain list.
+Reloading must reopen the grain without signing in again. The separate
+`maintenance` case restarts the gateway with no cached keys, restarts Rust,
+rotates the certificate on both HTTPS listeners, removes it, and restores it.
 Admin certificate uploads are validated before persistence even without a Meteor
 gateway callback, using the configured private-key password when present.
 
@@ -1646,15 +1645,22 @@ From the repository root:
 
 | Command | Use it for |
 | --- | --- |
-| `make test-rust-shell` | Full Rust shell suite. Builds the package and runs all Rust tests in one pass, including those that start temporary Mongo replica sets. Also runs the frontend checks, standalone bootstrap, installed-shell tests, and every registered recovery case. |
+| `make test-rust-shell` | Standalone CI suite. Builds the Rust-only package and test app, runs Rust and frontend checks, then tests fresh installation and recovery. |
+| `make -C rust-shell test-interop` | Builds both shells and runs the cross-runtime Mongo mail test, installed Meteor browser checks, mode switching and recovery with both shells. |
 | `make -C rust-shell test` | Day-to-day checks. Builds the shell and RPC fixture, checks formatting and types, runs Clippy, and runs the default Rust and frontend tests. |
 
 The full command also works under its original name, `make -C rust-shell test-all`.
+The standalone build lives in `build/rust`. It needs Node for Vite and Playwright.
+It requires no Meteor toolchain or npm install in `shell/`. The packaged server
+contains neither the Meteor shell nor its Node runtime. Install this tarball with
+`install.sh -r HTTPS_PORT` or update an installation already running with
+`RUST_SHELL_ONLY=yes`. The dual build stays in `build/dev`.
+
 Rust tests in the full suite and `test-mongo` use up to two threads by default.
 Set `RUST_TEST_THREADS=1` for a low-memory machine or a serial run.
-The installed suites bind fixed ports, so run one suite at a time. In the full
-suite, the package tests and each recovery scenario get private copies of an
-unstarted installation, with separate configuration and data directories.
+The installed suites bind fixed ports, so run one suite at a time. Each recovery
+scenario gets a private copy of an unstarted installation with separate
+configuration and data directories.
 
 See the [Nightwatch coverage table](nightwatch-coverage.md) for native coverage,
 dual-shell regressions and outstanding gaps. Use repository tests for business
@@ -1673,8 +1679,10 @@ grain workflows, with a fresh browser context for each. To select one workflow,
 set `PACKAGE_TEST=auth`, `server`, `observation`, or `grain`. To rerun a single installed
 recovery case after building the package, use
 `make -C rust-shell test-recovery RUST_RECOVERY_CASE=cold-activity`.
-The `account-profile` and `app-hooks` cases also need `make meteor-testapp-spk` at the repository root.
-It opens the packaged Meteor fixture through the Rust UI and checks the profile the app receives.
+The `account-profile` and `app-hooks` cases use a grain written in Meteor.
+They run under `test-interop`. To include them on the standalone server, set
+`SANDSTORM_METEOR_TESTAPP_PATH` to the absolute path of a prebuilt
+`meteor-testapp.spk`. All other registered cases run without it.
 The `roundcube` case downloads the pinned Roundcube test package from dl.sandstorm.org.
 It runs the mailbox with Meteor disabled and uses loopback SMTP for both delivery directions.
 List the available cases with `node rust-shell/frontend/tests/recovery-cases.cjs`.
@@ -1977,8 +1985,8 @@ the permissions of the presented webkey for both anonymous and identified visito
 Anonymous sessions omit the identity capability and grain identity ID.
 
 Run `RUST_RECOVERY_CASE=cold-owner-open make -C rust-shell test-recovery` after
-`make fast` to exercise this path in a disposable install. The test closes the
-warm tab, stops the supervisor, pauses Meteor, opens the grain, checks the
+`make -C rust-shell package-standalone` to exercise this path in a disposable install.
+The test closes the warm tab, stops the supervisor, opens the grain, checks the
 first response, makes another request, and reuses the cookie after close to
 verify that the app is inaccessible.
 

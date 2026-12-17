@@ -53,10 +53,21 @@ function(sandstorm_add_packaging_targets)
     COMMENT "Running the Sandstorm test app in development mode"
     VERBATIM)
 
-  if(NOT SANDSTORM_BUILD_FRONTEND OR NOT TARGET shell-build)
+  if(SANDSTORM_BUILD_RUST_SHELL)
+    add_executable(rust-backend-restore EXCLUDE_FROM_ALL
+      "${PROJECT_SOURCE_DIR}/rust-shell/fixture/backend-restore.c++")
+    target_link_libraries(rust-backend-restore PRIVATE sandstorm_schemas)
+    add_dependencies(test-app-spk rust-backend-restore)
+  endif()
+
+  if(NOT TARGET shell-build)
+    if(NOT SANDSTORM_BUILD_FRONTEND AND SANDSTORM_BUILD_RUST_SHELL)
+      _sandstorm_add_bundle()
+    endif()
     return()
   endif()
 
+  _sandstorm_add_bundle()
   set(_meteor_testapp_source "${PROJECT_SOURCE_DIR}/meteor-testapp")
   set(_meteor_testapp_root "${_package_dir}/meteor-testapp-root")
   set(_meteor_testapp_work "${_meteor_testapp_root}/app")
@@ -129,6 +140,44 @@ function(sandstorm_add_packaging_targets)
     COMMENT "Running the Meteor test application in development mode"
     VERBATIM)
 
+  set(_fast_package
+    "${_package_dir}/sandstorm-${SANDSTORM_BUILD}-fast.tar.xz")
+  add_custom_target(install-local
+    COMMAND "${PROJECT_SOURCE_DIR}/install.sh" "${_fast_package}"
+    DEPENDS package-fast
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    USES_TERMINAL
+    COMMENT "Installing the locally-built Sandstorm package"
+    VERBATIM)
+
+  add_custom_target(update-local
+    COMMAND sudo sandstorm update "${_fast_package}"
+    DEPENDS package-fast
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    USES_TERMINAL
+    COMMENT "Updating the local Sandstorm installation"
+    VERBATIM)
+
+  add_custom_target(system-test
+    COMMAND "${CMAKE_COMMAND}" -E env
+      "SANDSTORM_METEOR_TESTAPP_PATH=${_meteor_testapp_spk}"
+      "${PROJECT_SOURCE_DIR}/tests/run-local.sh"
+      "${_package_dir}/sandstorm-${SANDSTORM_BUILD}-fast.tar.xz"
+      "${_test_app_spk}"
+    DEPENDS package-fast test-app-spk meteor-testapp-spk
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    USES_TERMINAL
+    COMMENT "Running Sandstorm system tests"
+    VERBATIM)
+endfunction()
+
+function(_sandstorm_add_bundle)
+  if(TARGET shell-build)
+    set(_meteor_dependencies
+      "${SANDSTORM_SHELL_BUILD_STAMP}"
+      "${PROJECT_SOURCE_DIR}/find-meteor-dev-bundle.sh"
+      "${PROJECT_SOURCE_DIR}/meteor-bundle-main.js")
+  endif()
   find_program(SANDSTORM_TAR_EXECUTABLE NAMES tar REQUIRED)
   find_program(SANDSTORM_XZ_EXECUTABLE NAMES xz REQUIRED)
 
@@ -194,6 +243,7 @@ function(sandstorm_add_packaging_targets)
       "CC=${CMAKE_C_COMPILER}"
       "SANDSTORM_SOURCE_ROOT=${PROJECT_SOURCE_DIR}"
       "SANDSTORM_NATIVE_STAGE=${CMAKE_BINARY_DIR}/stage"
+      "SANDSTORM_BUILD_FRONTEND=$<BOOL:${SANDSTORM_BUILD_FRONTEND}>"
       "SANDSTORM_SHELL_BUILD_DIR=${CMAKE_BINARY_DIR}/shell-build"
       "SANDSTORM_BUNDLE_DIR=${_bundle_dir}"
       "SANDSTORM_WORK_DIR=${CMAKE_BINARY_DIR}/bundle-work"
@@ -202,13 +252,11 @@ function(sandstorm_add_packaging_targets)
     COMMAND "${CMAKE_COMMAND}" -E touch "${_bundle_stamp}"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     DEPENDS
-      "${SANDSTORM_SHELL_BUILD_STAMP}"
+      ${_meteor_dependencies}
       "${SANDSTORM_NATIVE_STAGE_STAMP}"
       "${PROJECT_SOURCE_DIR}/make-bundle.sh"
-      "${PROJECT_SOURCE_DIR}/find-meteor-dev-bundle.sh"
       "${PROJECT_SOURCE_DIR}/recover-sandcats.sh"
       "${PROJECT_SOURCE_DIR}/localedata-C"
-      "${PROJECT_SOURCE_DIR}/meteor-bundle-main.js"
       ${_bundle_capnp_schemas}
       ${_rust_shell_dependencies}
     COMMENT "Assembling the Sandstorm bundle"
@@ -235,34 +283,4 @@ function(sandstorm_add_packaging_targets)
 
   _sandstorm_add_tarball(package "" FALSE)
   _sandstorm_add_tarball(package-fast "-fast" TRUE)
-
-  set(_fast_package
-    "${_package_dir}/sandstorm-${SANDSTORM_BUILD}-fast.tar.xz")
-  add_custom_target(install-local
-    COMMAND "${PROJECT_SOURCE_DIR}/install.sh" "${_fast_package}"
-    DEPENDS package-fast
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    USES_TERMINAL
-    COMMENT "Installing the locally-built Sandstorm package"
-    VERBATIM)
-
-  add_custom_target(update-local
-    COMMAND sudo sandstorm update "${_fast_package}"
-    DEPENDS package-fast
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    USES_TERMINAL
-    COMMENT "Updating the local Sandstorm installation"
-    VERBATIM)
-
-  add_custom_target(system-test
-    COMMAND "${CMAKE_COMMAND}" -E env
-      "SANDSTORM_METEOR_TESTAPP_PATH=${_meteor_testapp_spk}"
-      "${PROJECT_SOURCE_DIR}/tests/run-local.sh"
-      "${_package_dir}/sandstorm-${SANDSTORM_BUILD}-fast.tar.xz"
-      "${_test_app_spk}"
-    DEPENDS package-fast test-app-spk meteor-testapp-spk
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    USES_TERMINAL
-    COMMENT "Running Sandstorm system tests"
-    VERBATIM)
 endfunction()

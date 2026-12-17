@@ -29,7 +29,8 @@ export async function verifyRoundcube(page, origin, directory, mongo, certChain)
   await expect.poll(() => mailbox.locator('body').evaluate(() => !!window.rcmail && !window.rcmail.busy)).toBe(true);
   await mailbox.locator('.button-settings').click();
   await mailbox.locator('#settings-tabs .identities > a').click();
-  const identity = await mailbox.locator('#identities-table #rcmrow2 .mail').innerText();
+  const identity = await mailbox.locator('#identities-table .mail')
+    .filter({hasText:/@local\.sandstorm\.io\b/i}).innerText();
   const address = identity.match(/[a-z0-9]+@local\.sandstorm\.io\b/i)?.[0];
   assert.ok(address, 'Expected a grain email address in the mailbox identity');
   const incoming = incomingMailFixture(certChain);

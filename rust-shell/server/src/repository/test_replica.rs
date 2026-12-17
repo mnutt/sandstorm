@@ -6,6 +6,15 @@ use std::{
     time::Duration,
 };
 
+pub(super) fn mongod() -> Command {
+    let build = std::env::var_os("SANDSTORM_NATIVE_BUILD_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/dev")
+        });
+    Command::new(build.join("bundle/bin/mongod7"))
+}
+
 pub(super) struct Fixture(Child);
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -27,27 +36,24 @@ pub(super) async fn fixture_with_signup(
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let process = Fixture(
-        Command::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../build/dev/bundle/bin/mongod7"
-        ))
-        .args([
-            "--setParameter",
-            "enableTestCommands=1",
-            "--replSet",
-            "fixture",
-            "--bind_ip",
-            "127.0.0.1",
-            "--nounixsocket",
-            "--port",
-            &port.to_string(),
-            "--dbpath",
-        ])
-        .arg(dir.path())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap(),
+        mongod()
+            .args([
+                "--setParameter",
+                "enableTestCommands=1",
+                "--replSet",
+                "fixture",
+                "--bind_ip",
+                "127.0.0.1",
+                "--nounixsocket",
+                "--port",
+                &port.to_string(),
+                "--dbpath",
+            ])
+            .arg(dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
     );
     let host = format!("127.0.0.1:{port}");
     let client = mongodb::Client::with_uri_str(format!(

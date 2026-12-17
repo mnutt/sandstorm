@@ -108,49 +108,53 @@ for CMD in bsdtar zip unzip xz gpg; do
   fi
 done
 
-METEOR_DEV_BUNDLE=$("$SOURCE_ROOT/find-meteor-dev-bundle.sh")
+if [[ ${SANDSTORM_BUILD_FRONTEND:-1} == 1 ]]; then
+  METEOR_DEV_BUNDLE=$("$SOURCE_ROOT/find-meteor-dev-bundle.sh")
 
-# Start with the meteor bundle.
-cp -r "$SHELL_BUILD_DIR/bundle" "$BUNDLE_DIR"
-rm -f "$BUNDLE_DIR/README"
-cp "$SOURCE_ROOT/meteor-bundle-main.js" "$BUNDLE_DIR/sandstorm-main.js"
-cp "$SOURCE_ROOT/recover-sandcats.sh" "$BUNDLE_DIR/recover-sandcats.sh"
+  # Start with the meteor bundle.
+  cp -r "$SHELL_BUILD_DIR/bundle" "$BUNDLE_DIR"
+  rm -f "$BUNDLE_DIR/README"
+  cp "$SOURCE_ROOT/meteor-bundle-main.js" "$BUNDLE_DIR/sandstorm-main.js"
 
-# Meteor wants us to do `npm install` in the bundle to prepare it. Its generated server manifest
-# pins build helpers that have since received security fixes, so update those pins before install.
-# Native extensions must use Meteor's Node and build helpers rather than whatever is first on the
-# host PATH.
-# node-gyp is needed only while rebuilding native modules, not at runtime. Keep
-# it in devDependencies and prune build helpers before auditing/shipping the bundle.
-(cd "$BUNDLE_DIR/programs/server" && \
- chmod u+w package.json npm-shrinkwrap.json && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" pkg set \
-     overrides.tar=8.0.5 \
-     dependencies.underscore=1.13.8 \
-     devDependencies.node-gyp=12.4.0 \
-     overrides.tar=8.0.5 \
-     dependencies.@mapbox/node-pre-gyp=2.0.3 && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" pkg delete dependencies.node-gyp && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" install --include=dev --no-audit && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" prune --omit=dev --ignore-scripts --no-audit && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
+  # Meteor wants us to do `npm install` in the bundle to prepare it. Its generated server manifest
+  # pins build helpers that have since received security fixes, so update those pins before install.
+  # Native extensions must use Meteor's Node and build helpers rather than whatever is first on the
+  # host PATH.
+  # node-gyp is needed only while rebuilding native modules, not at runtime. Keep
+  # it in devDependencies and prune build helpers before auditing/shipping the bundle.
+  (cd "$BUNDLE_DIR/programs/server" && \
+   chmod u+w package.json npm-shrinkwrap.json && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" pkg set \
+       overrides.tar=8.0.5 \
+       dependencies.underscore=1.13.8 \
+       devDependencies.node-gyp=12.4.0 \
+       overrides.tar=8.0.5 \
+       dependencies.@mapbox/node-pre-gyp=2.0.3 && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" pkg delete dependencies.node-gyp && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" install --include=dev --no-audit && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" prune --omit=dev --ignore-scripts --no-audit && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
 
-# Ensure node-capnp is present where server startup looks first
-# (process.cwd() starts at /programs/server in the runtime chroot).
-mkdir -p "$BUNDLE_DIR/programs/server/node_modules"
-cp "$NODE_MODULES_DIR/capnp.js" "$BUNDLE_DIR/programs/server/node_modules/capnp.js"
-cp "$NODE_MODULES_DIR/capnp.node" "$BUNDLE_DIR/programs/server/node_modules/capnp.node"
+  # Ensure node-capnp is present where server startup looks first
+  # (process.cwd() starts at /programs/server in the runtime chroot).
+  mkdir -p "$BUNDLE_DIR/programs/server/node_modules"
+  cp "$NODE_MODULES_DIR/capnp.js" "$BUNDLE_DIR/programs/server/node_modules/capnp.js"
+  cp "$NODE_MODULES_DIR/capnp.node" "$BUNDLE_DIR/programs/server/node_modules/capnp.node"
+  mkdir -p "$BUNDLE_DIR/bin"
+  cp "$METEOR_DEV_BUNDLE/bin/node" "$BUNDLE_DIR/bin"
+  cp -r "$NODE_MODULES_DIR" "$BUNDLE_DIR/node_modules"
+fi
 
 # Copy over key binaries.
 mkdir -p "$BUNDLE_DIR/bin"
 cp "$NATIVE_STAGE/bin/sandstorm-http-bridge" "$BUNDLE_DIR/bin/sandstorm-http-bridge"
 cp "$NATIVE_STAGE/bin/sandstorm" "$BUNDLE_DIR/sandstorm"
-cp "$METEOR_DEV_BUNDLE/bin/node" "$BUNDLE_DIR/bin"
+cp "$SOURCE_ROOT/recover-sandcats.sh" "$BUNDLE_DIR/recover-sandcats.sh"
 if [ -n "${SANDSTORM_RUST_SHELL_DIR:-}" ]; then
   cp "$SANDSTORM_RUST_SHELL_DIR/target/release/sandstorm-rust-shell" "$BUNDLE_DIR/bin/"
   mkdir -p "$BUNDLE_DIR/rust-shell"
@@ -303,9 +307,6 @@ chmod u+w "$BUNDLE_DIR"/bin/*
 mkdir -p "$BUNDLE_DIR/usr/include"/{capnp,sandstorm}
 cp "$SOURCE_ROOT"/src/capnp/!(*test*).capnp "$BUNDLE_DIR/usr/include/capnp"
 cp "$SOURCE_ROOT"/src/sandstorm/!(*-internal).capnp "$BUNDLE_DIR/usr/include/sandstorm"
-
-# Copy over node_modules.
-cp -r "$NODE_MODULES_DIR" "$BUNDLE_DIR/node_modules"
 
 # Copy over all necessary shared libraries.
 (ldd "$BUNDLE_DIR"/bin/* $(find "$BUNDLE_DIR" -name '*.node') || true) | \

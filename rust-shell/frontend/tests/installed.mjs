@@ -85,7 +85,7 @@ if (process.env.RUN_RUST_RECOVERY === '1') {
     });
     await browser.close();
     browser = undefined;
-    await runRecovery(directory, process.env.SANDSTORM_TEST_BUNDLE, setup.grain, setup.token, keys);
+    await runRecovery(directory, keys, setup);
   });
 } else {
   test('Installed authentication, credential linking and profile bridge', {timeout:120000}, () =>

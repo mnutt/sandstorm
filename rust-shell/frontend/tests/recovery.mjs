@@ -27,7 +27,9 @@ import {incomingMailFixture,signedSmtpFixture,smtpFixture,textBody} from './smtp
 import {chromium, expect} from '@playwright/test';
 const exec = promisify(execFile);
 const mainOrigin = 'https://local.sandstorm.io:9443';
-const origin = 'https://local.sandstorm.io:9444';
+const interop = process.env.RUST_TEST_INTEROP === '1';
+const aliasOrigin = 'https://local.sandstorm.io:9444';
+const origin = interop ? aliasOrigin : mainOrigin;
 
 async function isolated(directory) {
   assert.equal(process.env.RUN_RUST_RECOVERY, '1');
@@ -40,6 +42,11 @@ export async function prepareRecovery(directory) {
     '-addext','subjectAltName=DNS:local.sandstorm.io,DNS:*.local.sandstorm.io','-keyout',key,'-out',cert]);
   return {key:await readFile(key,'utf8'),certChain:await readFile(cert,'utf8')};
 }
+// Only the compatibility suite has a Meteor process to suspend.
+function meteorProcess(directory) {
+  return interop ? isolatedProcess(directory, 'meteor') : undefined;
+}
+
 // Select by ancestry under this installation's supervisor. Sandstorm's user
 // namespace may prevent /proc/<pid>/root inspection even for its owning user.
 async function isolatedProcess(directory, kind = 'meteor', grainId, expected = 1) {
@@ -175,7 +182,7 @@ async function nativeTls(directory, context) {
     await mongo(directory, `db.settings.updateOne({_id:'tlsKeys'},{$set:{value:${JSON.stringify(original)}}},{upsert:true})`);
     await check(fingerprint);
   }
-  console.log('Verified Meteor stopped: fresh gateway HTTPS, Rust restart, certificate rotation on both ports, removal and restoration');
+  console.log('Verified fresh gateway HTTPS, Rust restart, certificate rotation on both ports, removal and restoration');
 }
 
 async function nativeImages(directory, page, context, grainId) {
@@ -209,7 +216,7 @@ async function nativeImages(directory, page, context, grainId) {
       try { document.cookie; return 'accessible'; } catch(error) { return error.name; }
     }), 'SecurityError');
   } finally { await anonymous.close(); }
-  console.log('Verified Meteor stopped: app/grain icons, anonymous gzip images, sandboxed SVG documents, MIME rejection');
+  console.log('Verified app/grain icons, anonymous gzip images, sandboxed SVG documents, MIME rejection');
 }
 
 async function deleteRestoredGrain(page, id) {
@@ -231,13 +238,16 @@ async function verifyBackendRestore(directory, page) {
   const app = await createSeededGrain(directory, page, 'Restore source');
   await expect(app.getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
   const grainId = new URL(page.url()).pathname.split('/')[2];
-  const grain = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}},
-    {_id:0,userId:1,appId:1,appVersion:1})`);
+  const grain = await mongoValue(directory, `(() => {
+    const {userId, appId, appVersion} = db.grains.findOne({_id:${JSON.stringify(grainId)}});
+    return {userId, appId, appVersion:Number(appVersion)};
+  })()`);
+  assert.ok(Number.isInteger(grain.appVersion));
   const build = process.env.SANDSTORM_NATIVE_BUILD_DIR ||
     fileURLToPath(new URL('../../../build/dev/', import.meta.url));
-  await exec(join(build, 'bundle/bin/node'), [
-    fileURLToPath(new URL('./backend-restore.mjs', import.meta.url)),
-    JSON.stringify({grainId, ...grain}),
+  await exec(join(build, 'bin/rust-backend-restore'), [
+    grain.userId, grainId, grain.appId, String(grain.appVersion),
+    randomBytes(16).toString('hex'), randomBytes(16).toString('hex'),
   ], {cwd:directory, timeout:60000});
 }
 
@@ -318,7 +328,7 @@ async function nativeBackups(directory, page, context, grainId) {
     // A failed backup must not strand a BackingUpGrain entry in the C++ backend.
     await page.evaluate(async () => (await import('/grain-management-probe.js')).restart('native-backup-missing'));
   } finally { await mongo(directory, "db.grains.deleteOne({_id:'native-backup-missing'})"); }
-  console.log('Verified Meteor stopped: native backup and restore, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
+  console.log('Verified native backup and restore, one-use/HEAD/anonymous admission, expiry cleanup, failed-backup recovery');
 }
 
 export async function mongoValue(directory,expression) {
@@ -391,7 +401,7 @@ async function verifyAutoupdate(directory, page) {
 }
 
 async function nativeMaintenance(directory,page,context,grainId) {
-  const bytes=await readFile(fileURLToPath(new URL('../../../build/dev/packages/test-app.spk',import.meta.url)));
+  const bytes=await readFile(process.env.SANDSTORM_TESTAPP_PATH);
   const id=createHash('sha256').update(bytes).digest('hex').slice(0,32);
   const original=await mongoValue(directory,`(()=>{const pkg=db.packages.findOne({_id:${JSON.stringify(id)}});return {appId:pkg.appId,version:Number(pkg.manifest.appVersion)};})()`);
   let indexRequests=0, downloads=0;
@@ -455,7 +465,7 @@ async function nativeMaintenance(directory,page,context,grainId) {
         + db.staticAssets.countDocuments({_id:'native-maintenance-icon'})`),
     }), {timeout:30000}).toEqual({files:false, metadata:0});
     await expect.poll(() => rpcSession(context, origin).then(s => !!s.account, () => false), {timeout:30000}).toBe(true);
-    console.log('Verified Meteor stopped: automatic app-index download, update notification/dismissal, deduplication, and durable package/asset cleanup');
+    console.log('Verified automatic app-index download, update notification/dismissal, deduplication, and durable package/asset cleanup');
   } finally {
     await mongo(directory,`db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}});db.userActions.deleteOne({_id:'native-maintenance-action'});db.settings.deleteMany({_id:{$in:['appUpdatesEnabled','appIndexUrl','ipBlacklist']}});db.rustShellMaintenanceTestSettings.find().forEach(row=>db.settings.insertOne(row));db.rustShellMaintenanceTestSettings.drop();`);
     await new Promise(resolve=>server.close(resolve));
@@ -464,7 +474,7 @@ async function nativeMaintenance(directory,page,context,grainId) {
 }
 
 async function nativeInstaller(directory,page,context) {
-  const bytes=await readFile(fileURLToPath(new URL('../../../build/dev/packages/test-app.spk',import.meta.url)));
+  const bytes=await readFile(process.env.SANDSTORM_TESTAPP_PATH);
   const id=createHash('sha256').update(bytes).digest('hex').slice(0,32);
   const status=id=>page.evaluate(async id=>(await import('/installation-probe.js')).read(id),id);
   const request=(id,url,retry=true)=>page.evaluate(async ({id,url,retry})=>(await import('/installation-probe.js')).request(id,url,retry),{id,url,retry});
@@ -522,7 +532,7 @@ async function nativeInstaller(directory,page,context) {
     await request(id,base+'/redirect');
     await waitStage(id,6);
     await stat(path);
-    console.log('Verified Meteor stopped: native SPK upload, manifest publication, download restart recovery, hash validation, and redirect SSRF policy');
+    console.log('Verified native SPK upload, manifest publication, download restart recovery, hash validation, and redirect SSRF policy');
   } finally {
     await new Promise(resolve=>server.close(resolve));
     await mongo(directory,`db.settings.updateOne({_id:'ipBlacklist',nativeInstallerOriginal:{$exists:true}},[{$set:{value:'$nativeInstallerOriginal'}},{$unset:'nativeInstallerOriginal'}]); db.packages.deleteMany({_id:{$in:[${JSON.stringify(mismatch)},${JSON.stringify(blocked)}]}});`);
@@ -568,7 +578,7 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
     await mongo(directory,`const account=db.users.findOne({_id:${JSON.stringify(ownerId)}});
       const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
       if(!account.loginCredentials.some(c=>c.id===credential._id)||credential.services.email.tokens.length)throw new Error('Native mail link was not verified');`);
-    console.log('Verified Meteor stopped: SMTP delivery, STARTTLS/authentication, failure cleanup, native email link confirmation and wrong-account rejection');
+    console.log('Verified SMTP delivery, STARTTLS/authentication, failure cleanup, native email link confirmation and wrong-account rejection');
     smtp.reject=false;
     const original=(await rpcSession(context, origin)).account.key;
     for (const [address,existing] of [[email,true],['native-new-login@example.test',false]]) {
@@ -639,7 +649,7 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
         `db.users.updateOne({'services.email.email':${JSON.stringify(address)}},
           {$set:{'services.email.tokens.0.createdAt':new Date(Date.now()-7200000)}})`));
     }
-    console.log('Verified Meteor stopped: native email sign-in, existing-account selection, new-account creation, CSRF admission, fragment confirmation and replay rejection');
+    console.log('Verified native email sign-in, existing-account selection, new-account creation, CSRF admission, fragment confirmation and replay rejection');
   } finally {
     if(viewer)await viewer.close();await smtp.close();
     await mongo(directory,`const credential=db.users.findOne({'services.email.email':${JSON.stringify(email)}});
@@ -698,7 +708,7 @@ async function nativeLoginHandoff(directory, context, meteorToken) {
       await removeSource();
       assert.equal((await post(revoked)).status(),401);
       assert.equal((await rpcSession(client, origin)).account, null);
-      console.log('Verified native main-shell handoff with Meteor paused, single redemption, account switching and source revocation');
+      console.log('Verified native main-shell handoff without Meteor, single redemption, account switching and source revocation');
     } finally { process.kill(pid,'SIGCONT'); }
   } finally {
     await client.close();
@@ -715,7 +725,7 @@ async function nativeLoginOptions(directory,context) {
     const response=await anonymous.request.get(origin+'/auth/options');
     assert.equal(response.status(),200);
     assert.equal(response.headers()['cache-control'],'no-store');
-    assert.deepEqual(await response.json(),{hasMainShell:true,email:false,dev:true,ldap:false,github:false,google:false,oidc:false,saml:false});
+    assert.deepEqual(await response.json(),{hasMainShell:interop,email:false,dev:true,ldap:false,github:false,google:false,oidc:false,saml:false});
     const flow=(await anonymous.cookies()).find(cookie=>cookie.name==='__Host-sandstorm-rust-flow');
     assert.ok(flow && flow.secure && flow.httpOnly && flow.sameSite==='Lax');
     assert.match(flow.value,/^[a-f0-9]{64}$/);
@@ -729,9 +739,9 @@ async function nativeLoginOptions(directory,context) {
     }
     await mongo(directory,`db.settings.insertMany(${JSON.stringify(ids)}.map(id=>({_id:id,value:id!=='devAccounts',private:'not-public'})));`);
     const changed=await anonymous.request.get(origin+'/auth/options');
-    assert.deepEqual(await changed.json(),{hasMainShell:true,email:true,dev:false,ldap:true,github:true,google:true,oidc:true,saml:true});
+    assert.deepEqual(await changed.json(),{hasMainShell:interop,email:true,dev:false,ldap:true,github:true,google:true,oidc:true,saml:true});
     assert.equal((await anonymous.cookies()).find(cookie=>cookie.name===flow.name).value,flow.value);
-    console.log('Verified Meteor stopped: anonymous native login options, bundled dev-account fallback, live overrides and private flow cookie');
+    console.log('Verified anonymous native login options, bundled dev-account fallback, live overrides and private flow cookie');
   } finally {
     await anonymous.close();
     await mongo(directory,`db.settings.deleteMany({_id:{$in:${JSON.stringify(ids)}}});`);
@@ -793,7 +803,7 @@ async function nativeOAuthLogin(directory, context, page, provider) {
     assert.deepEqual(await (await post(browser,'oauthFinish',disabled)).json(),{pending:true});
     assert.equal((await callback(disabled,{code:'must-not-exchange'})).status(),303);
     assert.equal((await post(browser,'oauthFinish',disabled)).status(),424);
-    console.log(`Verified Meteor stopped: native ${provider} start, PKCE, original callback gateway routing, browser binding, cancellation, denial, replay and provider disablement`);
+    console.log(`Verified native ${provider} start, PKCE, original callback gateway routing, browser binding, cancellation, denial, replay and provider disablement`);
   } finally {
     await browser.close(); await stranger.close();
     await mongo(directory,`db.settings.deleteOne({_id:${JSON.stringify(provider)}}); db.meteor_accounts_loginServiceConfiguration.deleteMany({service:${JSON.stringify(provider)}});`);
@@ -894,7 +904,7 @@ async function nativeOidcLogin(directory, context, page) {
     const missing = await post('oauthStart');
     assert.equal(missing.status(), 400);
     assert.match(await missing.text(), /not configured/i);
-    console.log('Verified Meteor stopped: signed OIDC login via original gateway callback, native cookie/session, one-use exchange, account-link RPC, existing-account reuse, and provider disablement');
+    console.log('Verified signed OIDC login via original gateway callback, native cookie/session, one-use exchange, account-link RPC, existing-account reuse, and provider disablement');
   } finally {
     await anonymous.request.post(origin+'/auth/logout',{headers:{Origin:origin}});
     await anonymous.close();await new Promise(resolve=>provider.close(resolve));
@@ -930,7 +940,8 @@ async function signedSamlLogin(directory, context) {
     assert.equal(xml.documentElement.getAttribute('entityID'),settings.samlEntityId);
     const consumers = Array.from(xml.getElementsByTagNameNS(ns,'AssertionConsumerService'));
     assert.deepEqual(consumers.map(el=>[el.getAttribute('Location'),el.getAttribute('index')]),[
-      [mainOrigin+'/_saml/validate/default','1'],[origin+'/auth/saml/callback','2'],
+      ...(interop ? [[mainOrigin+'/_saml/validate/default','1']] : []),
+      [origin+'/auth/saml/callback','2'],
     ]);
     assert.equal(consumers[0].getAttribute('isDefault'),'true');
     const logoutServices = Array.from(xml.getElementsByTagNameNS(ns,'SingleLogoutService'));
@@ -1229,7 +1240,7 @@ async function nativeDirectoryLogin(directory, context) {
     await mongo(directory,"db.settings.updateOne({_id:'ldapCaCert'},{$set:{value:''}});");
     assert.notEqual((await login('directory-password')).status(),200);
     assert.deepEqual(fixture.errors,[]);
-    console.log('Verified native LDAPS bind, account reuse, custom CA verification and cached directory quota with Meteor paused');
+    console.log('Verified native LDAPS bind, account reuse, custom CA verification and cached directory quota without Meteor');
   } finally {
     await browser.close();await fixture.close();
     await mongo(directory,`db.settings.deleteMany({_id:{$in:${ids}}});`);
@@ -1273,7 +1284,7 @@ async function nativeDevLogin(directory, context, grainId) {
     assert.equal(alice.status(), 200);
     assert.deepEqual(await alice.json(), {signedIn:true}, 'Sign-in must keep session credentials private');
     assert.equal((await rpcSession(anonymous, origin)).account.key,original);
-    console.log('Verified Meteor stopped: native dev sign-in, existing Alice grains, all named dev accounts, server-owned privileges, enablement overrides and previous-session revocation');
+    console.log('Verified native dev sign-in, existing Alice grains, all named dev accounts, server-owned privileges, enablement overrides and previous-session revocation');
   } finally {
     await anonymous.close();
     await mongo(directory,'db.settings.deleteOne({_id:"devAccounts"});');
@@ -1872,21 +1883,19 @@ async function verifyColdScheduledActivity(directory, page, grainId) {
 
 async function withoutMeteor(directory, page, context, grainId, login) {
   await isolated(directory);
-  const pid = await isolatedProcess(directory);
+  const pid = await meteorProcess(directory);
   // Prepare the dialog while the grain lease is live, then prove the save does
   // not need Meteor. The lease's existing renewal/expiry rules still apply.
   await page.getByRole('button', {name:'Rename grain', exact:true}).click();
   await page.locator('#rename-grain-title').fill('Native rename with Meteor stopped');
-  process.kill(pid, 'SIGSTOP');
+  if (pid) process.kill(pid, 'SIGSTOP');
   try {
     await page.getByRole('dialog').getByRole('button', {name:'Save title', exact:true}).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await mongo(directory, `if(db.grains.findOne({_id:${JSON.stringify(grainId)}}).title !== 'Native rename with Meteor stopped') throw new Error('Rename did not persist');`);
-    console.log('Verified Meteor stopped: native grain rename through the live browser capability');
+    console.log('Verified native grain rename through the live browser capability');
     await nativeLoginOptions(directory,context);
     await nativeDevLogin(directory,context,grainId);
-    await nativeProviderLogins(directory, context, page);
-    await nativeEmailDelivery(directory,page,context,await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`));
     await serveProbe(page,'./installation-probe.ts','installation-probe.js');
     const packageProbeId = 'e'.repeat(32);
     await mongo(directory, `db.packages.insertOne({_id:${JSON.stringify(packageProbeId)},appId:'native-install-probe',status:'download',progress:0.2,manifest:{appVersion:1,appTitle:{defaultText:'Native progress'}}})`);
@@ -1896,12 +1905,12 @@ async function withoutMeteor(directory, page, context, grainId, login) {
       await expect.poll(() => page.evaluate(async () => (await import('/installation-probe.js')).status()?.progress)).toBe(0.2);
       await mongo(directory, `db.packages.updateOne({_id:${JSON.stringify(packageProbeId)}},{$set:{status:'verify',progress:0.8}})`);
       await expect.poll(() => page.evaluate(async () => (await import('/installation-probe.js')).status()?.progress)).toBe(0.8);
-      console.log('Verified Meteor stopped: native installation catalog, status, and live progress');
+      console.log('Verified native installation catalog, status, and live progress');
       await assert.rejects(page.evaluate(async id => (await import('/installation-probe.js')).confirm(id),packageProbeId), /not ready/);
       await mongo(directory, `db.packages.updateOne({_id:${JSON.stringify(packageProbeId)}},{$set:{status:'ready','manifest.actions':[{input:{none:null},title:{defaultText:'Create native'},command:{argv:['/test','--new']}}]}})`);
       assert.equal(await page.evaluate(async id => (await import('/installation-probe.js')).confirm(id),packageProbeId),true);
       await mongo(directory, `const owner=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; const action=db.userActions.findOne({userId:owner,packageId:${JSON.stringify(packageProbeId)}}); if(!action || action.command.argv[1]!=='--new' || action.title.defaultText!=='Create native') throw new Error('Native confirmation did not publish actions');`);
-      console.log('Verified Meteor stopped: native ready-package confirmation and action publication');
+      console.log('Verified native ready-package confirmation and action publication');
       await mongo(directory, `const owner=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId; db.grains.insertOne({_id:'nativeUpgradeProbe',userId:owner,appId:'native-install-probe',appVersion:0,packageId:'old-probe',packageSalt:'old'}); db.sessions.insertOne({_id:'nativeUpgradeProbeSession',grainId:'nativeUpgradeProbe'});`);
       const upgradePid = await isolatedProcess(directory, 'grain', grainId);
       // Temporarily put the running test grain in this app's upgrade selection.
@@ -1912,7 +1921,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
         try { await readFile(`/proc/${upgradePid}/status`); return false; } catch { return true; }
       }).toBe(true);
       await mongo(directory, `const grain=db.grains.findOne({_id:'nativeUpgradeProbe'}); if(grain.packageId!==${JSON.stringify(packageProbeId)} || grain.appVersion!==1 || grain.packageSalt==='old' || db.sessions.countDocuments({grainId:'nativeUpgradeProbe'})) throw new Error('Native upgrade failed');`);
-      console.log('Verified Meteor stopped: native grain upgrade, session invalidation, and running supervisor shutdown');
+      console.log('Verified native grain upgrade, session invalidation, and running supervisor shutdown');
 
     } finally {
       await page.evaluate(async () => (await import('/installation-probe.js')).close());
@@ -1922,10 +1931,12 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await nativeInstaller(directory,page,context);
     await nativeMaintenance(directory,page,context,grainId);
 
-    process.kill(pid, 'SIGCONT');
-    await page.reload();
+    // The upgrade deliberately invalidated the old session. Start a new one.
+    if (pid) process.kill(pid, 'SIGCONT');
+    await page.evaluate(() => sessionStorage.clear());
+    await page.goto(origin + '/grain/' + grainId);
     await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
-    process.kill(pid, 'SIGSTOP');
+    if (pid) process.kill(pid, 'SIGSTOP');
 
     assert.equal((await stat(join(directory, 'var/sandstorm/socket/rust-shell-backend'))).mode & 0o777, 0o600);
     await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
@@ -1939,13 +1950,13 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await restart(grainId); // Already stopped is success.
     await assert.rejects(restart('missing-grain'), /Only the owner/);
     await mongo(directory, `if(!db.sessions.countDocuments({nativeRestartGate:true})) throw new Error('Restart deleted sessions'); db.sessions.updateMany({nativeRestartGate:true},{$unset:{nativeRestartGate:''}});`);
-    console.log('Verified Meteor stopped: native restart, owner-only access, already-stopped success, preserved sessions');
+    console.log('Verified native restart, owner-only access, already-stopped success, preserved sessions');
     await nativeBackups(directory, page, context, grainId);
-    // Reopen while Meteor is available, then freeze it again before trashing.
-    process.kill(pid, 'SIGCONT');
+    // Reopen before trashing so we can verify the running supervisor exits.
+    if (pid) process.kill(pid, 'SIGCONT');
     await page.reload();
     await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
-    process.kill(pid, 'SIGSTOP');
+    if (pid) process.kill(pid, 'SIGSTOP');
     const trashPid = await isolatedProcess(directory, 'grain', grainId);
     await page.evaluate(async id => (await import('/grain-management-probe.js')).trash(id), grainId);
     await expect.poll(async () => {
@@ -1953,7 +1964,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     }).toBe(true);
     await mongo(directory, `if(!db.grains.findOne({_id:${JSON.stringify(grainId)}}).trashed || db.sessions.countDocuments({grainId:${JSON.stringify(grainId)}})) throw new Error('Owned trash failed to mark grain and remove sessions');`);
     await page.evaluate(async id => (await import('/grain-management-probe.js')).restore(id), grainId);
-    console.log('Verified Meteor stopped: native owner trash shuts down a running grain and removes its sessions');
+    console.log('Verified native owner trash shuts down a running grain and removes its sessions');
 
     // Start the following list tests with no restored tabs.
     await page.evaluate(() => sessionStorage.clear());
@@ -1993,7 +2004,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await page.getByRole('button',{name:'Dismiss',exact:true}).click();
     await expect(page.getByText('Native dismiss test',{exact:true})).toHaveCount(0);
     await mongo(directory, `if(db.notifications.findOne({_id:'native-dismiss-gate'})) throw new Error('Dismiss did not persist')`);
-    console.log('Verified Meteor stopped: account-scoped bulk read, individual read, ordinary dismiss');
+    console.log('Verified account-scoped bulk read, individual read, ordinary dismiss');
     await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
       if(!db.users.findOne({_id:account}).isAdmin) throw new Error('Admin fixture required');
       db.notifications.insertMany([
@@ -2018,7 +2029,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await expect(page.getByRole('dialog')).toContainText('Reporting preference saved.');
     await mongo(directory, "if(db.settings.findOne({_id:'reportStats'}).value!==false || db.notifications.countDocuments({'admin.type':'reportStats'})!==0) throw new Error('Reporting preference/notice cleanup failed')");
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
-    console.log('Verified Meteor stopped: referral/identity details, admin statistics preview and atomic reporting preference');
+    console.log('Verified referral/identity details, admin statistics preview and atomic reporting preference');
     await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
       db.grains.insertMany([
         {_id:'native-restore-owned',userId:account,title:'Native owned restore',trashed:new Date()},
@@ -2035,7 +2046,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await page.getByRole('link',{name:'Grains',exact:true}).click();
     await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toBeVisible();
     await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toBeVisible();
-    console.log('Verified Meteor stopped: owned/shared restoration and live list updates');
+    console.log('Verified owned/shared restoration and live list updates');
     await mongo(directory, `const account=db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId;
       db.sessions.insertMany([
         {_id:'native-trash-mine',grainId:'native-restore-shared',userId:account,rustShellSession:true},
@@ -2048,14 +2059,14 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await mongo(directory, "if(db.sessions.findOne({_id:'native-trash-mine'}) || !db.sessions.findOne({_id:'native-trash-other'}) || !db.sessions.findOne({_id:'native-trash-legacy'}) || !db.apiTokens.findOne({_id:'native-restore-mine'}).trashed) throw new Error('Recipient trash crossed session scope'); db.sessions.deleteMany({_id:{$in:['native-trash-other','native-trash-legacy']}})");
     await expect(page.getByRole('checkbox',{name:'Select Native owned restore',exact:true})).toHaveCount(0);
     await expect(page.getByRole('checkbox',{name:'Select Native shared restore',exact:true})).toHaveCount(0);
-    console.log('Verified Meteor stopped: bulk native trash, live list removal, recipient session isolation');
+    console.log('Verified bulk native trash, live list removal, recipient session isolation');
     await page.goto(origin+'/trash');
     for(const title of ['Native owned restore','Native shared restore']) await page.getByRole('checkbox',{name:'Select '+title,exact:true}).check();
     await page.getByRole('button',{name:'Delete permanently',exact:true}).click();
     await page.getByRole('dialog').getByRole('button',{name:'Confirm permanent deletion',exact:true}).click();
     await expect(page.getByText('2 grains permanently removed.',{exact:true})).toBeVisible();
     await mongo(directory, "if(db.grains.findOne({_id:'native-restore-owned'}) || !db.grains.findOne({_id:'native-restore-shared'}) || db.apiTokens.findOne({_id:'native-restore-mine'}) || !db.apiTokens.findOne({_id:'native-restore-other'})) throw new Error('Permanent removal crossed account scope')");
-    console.log('Verified Meteor stopped: native permanent deletion and recipient-only forgetting');
+    console.log('Verified native permanent deletion and recipient-only forgetting');
 
     // Native profile reads and writes must remain usable with Meteor stopped.
     await saveTestProfile(page);
@@ -2083,7 +2094,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await page.reload();
     await expect(page.getByLabel('Display name', {exact:true})).toHaveValue('Alice External');
     await expect.poll(() => page.getByAltText('Current avatar',{exact:true}).evaluate(img => img.naturalWidth)).toBe(512);
-    console.log('Verified Meteor stopped: native profile edits, external-change banner, cropped avatar upload/serving, upload admission');
+    console.log('Verified native profile edits, external-change banner, cropped avatar upload/serving, upload admission');
     // Invalidate an already-open root RPC, not just the next HTTP request.
     await mongo(directory, `db.users.updateOne({_id:db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId},{$set:{suspended:{reason:'isolated test'}}})`);
     await expect.poll(async () => (await rpcSession(context, origin)).account).toBeNull();
@@ -2115,7 +2126,7 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await mongo(directory, `if(db.rustShellPendingGrainDeletes.findOne({_id:${JSON.stringify(grainId)}})) throw new Error('Acknowledged deletion was not retired');`);
     await page.reload();
     await expect(page.locator('.account-name')).toHaveText(/Alice/);
-    console.log('Verified Meteor stopped: interrupted file deletion recovered after Rust restart');
+    console.log('Verified interrupted file deletion recovered after Rust restart');
     const sessionKey = createHash('sha256').update(login).digest('hex');
     const endpoint = 'https://idp.example.test/logout?tenant=one';
     await mongo(directory,`
@@ -2130,8 +2141,8 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     assert.equal((await rpcSession(context, origin)).account, null);
     // Replaying the old cookie must fail too: logout revoked durable authority.
     assert.equal((await rpcSession(context, origin, login)).account, null);
-    console.log('Verified Meteor stopped: authenticated reload, live grain/app reads, live suspension, native logout');
-  } finally { process.kill(pid, 'SIGCONT'); }
+    console.log('Verified authenticated reload, live grain/app reads, live suspension, native logout');
+  } finally { if (pid) process.kill(pid, 'SIGCONT'); }
 }
 
 async function verifyClaimedNotificationHandle(directory, context, appOrigin, grainId, recipient) {
@@ -2295,22 +2306,35 @@ async function verifyOfferRenewal(browser, url, token, revoke) {
   }
 }
 
+async function seedApiGrant(directory, grainId, forSharing) {
+  const token = randomBytes(32).toString('base64url');
+  const id = idOf(token);
+  const grant = { _id:id, grainId, forSharing, owner:{webkey:null},
+    roleAssignment:forSharing ? {allAccess:null} : {none:null} };
+  await mongo(directory, `const grant = ${JSON.stringify(grant)};
+    grant.accountId = db.grains.findOne({_id:grant.grainId}).userId;
+    db.apiTokens.insertOne(grant);`);
+  return {token, id};
+}
+
 async function verifyApiSessions(directory, context, grainId, meteorToken, shellOrigin = mainOrigin) {
-  const issuer = await context.newPage();
+  const issuer = interop ? await context.newPage() : undefined;
   try {
-    await issuer.goto(shellOrigin);
-    await issuer.waitForFunction(() => globalThis.Meteor?.status?.().connected);
-    await issuer.evaluate(token => new Promise((resolve, reject) =>
-      Meteor.loginWithToken(token, error => error ? reject(error) : resolve())), meteorToken);
-    if (shellOrigin === mainOrigin) {
-      await issuer.goto(shellOrigin + '/grain/' + grainId);
-      await issuer.frameLocator('iframe.grain-frame').getByRole('heading', {name:'Test App'}).waitFor();
+    if (interop) {
+      await issuer.goto(shellOrigin);
+      await issuer.waitForFunction(() => globalThis.Meteor?.status?.().connected);
+      await issuer.evaluate(token => new Promise((resolve, reject) =>
+        Meteor.loginWithToken(token, error => error ? reject(error) : resolve())), meteorToken);
+      if (shellOrigin === mainOrigin) {
+        await issuer.goto(shellOrigin + '/grain/' + grainId);
+        await issuer.frameLocator('iframe.grain-frame').getByRole('heading', {name:'Test App'}).waitFor();
+      }
     }
     for (const forSharing of [true, false]) {
-      const issued = await issuer.evaluate(({grainId, forSharing}) => Meteor.callAsync('newApiToken',
+      const issued = interop ? await issuer.evaluate(({grainId, forSharing}) => Meteor.callAsync('newApiToken',
         {accountId:Meteor.userId()}, grainId, 'API session test',
         forSharing ? {allAccess:null} : {none:null}, {webkey:{forSharing, expiresIfUnusedDuration:60000}}),
-        {grainId, forSharing});
+        {grainId, forSharing}) : await seedApiGrant(directory, grainId, forSharing);
       const host = forSharing ? 'api-' + createHash('sha256').update('x' + issued.token).digest('hex').slice(0,32) : 'api';
       const url = shellOrigin.replace('local.sandstorm.io', host + '.local.sandstorm.io');
       const headers = {Authorization:'Bearer ' + issued.token};
@@ -2325,19 +2349,19 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
       const row = `db.apiTokens.findOne({_id:${JSON.stringify(issued.id)}})`;
       const setTokenFields = fields => mongo(directory,
         `db.apiTokens.updateOne({_id:${JSON.stringify(issued.id)}},{$set:${fields}})`);
-      const meteor = shellOrigin === mainOrigin ? await isolatedProcess(directory) : undefined;
+      const meteor = shellOrigin === mainOrigin ? await meteorProcess(directory) : undefined;
       if (meteor) process.kill(meteor, 'SIGSTOP');
       try {
         await setTokenFields('{expiresIfUnused:new Date(1)}');
         assert.equal((await get('/visitor')).status(), 403);
         assert.equal(await mongoValue(directory, `Number(${row}.expiresIfUnused)`), 1);
-        if (meteor) {
+        if (shellOrigin === mainOrigin) {
           await setTokenFields('{expiresIfUnused:null,parentToken:"absent-api-session-parent"}');
-          assert.equal((await get('/visitor')).status(), 403, 'unprovable grant is denied with Meteor paused');
+          assert.equal((await get('/visitor')).status(), 403, 'unprovable grant is denied without Meteor');
           await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(issued.id)}},{$unset:{parentToken:1}})`);
         }
         await setTokenFields('{expiresIfUnused:new Date(Date.now()+60000),expires:new Date(Date.now()+30*86400000)}');
-        if (meteor) {
+        if (shellOrigin === mainOrigin) {
           const barrier = join(directory, 'var/sandstorm/grains', grainId, 'sandbox/stall-next-view-info');
           const unusedDeadline = await mongoValue(directory, `Number(${row}.expiresIfUnused)`);
           await writeFile(barrier, '', {flag:'wx'});
@@ -2361,7 +2385,7 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
           assert.equal((await get('/visitor')).status(), 403, 'fresh open must observe revocation');
           await setTokenFields('{revoked:false}');
           const native = await get('/visitor');
-          assert.equal(native.status(), 200, 'authorized session opens with Meteor paused');
+          assert.equal(native.status(), 200, 'authorized session opens without Meteor');
           assert.match(await native.text(), forSharing ? /^Anonymous User$/ : /^Alice.*\/id\/cap$/);
         }
       } finally {
@@ -2378,13 +2402,15 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
       const post = path => context.request.post(url + path, {headers});
       assert.ok((await post('/retain-session-context')).ok());
       assert.equal(await (await post('/check-retained-context')).text(), 'live');
-      await issuer.evaluate(id => Meteor.callAsync('updateApiToken', id, {revoked:true}), issued.id);
+      if (interop) await issuer.evaluate(id => Meteor.callAsync('updateApiToken', id, {revoked:true}), issued.id);
+      else await setTokenFields('{revoked:true}');
       await expect.poll(async () => (await get('/visitor')).status()).toBe(403);
       assert.equal((await websocket(headers.Authorization)).status(), 403);
-      await issuer.evaluate(id => Meteor.callAsync('updateApiToken', id, {revoked:false}), issued.id);
+      if (interop) await issuer.evaluate(id => Meteor.callAsync('updateApiToken', id, {revoked:false}), issued.id);
+      else await setTokenFields('{revoked:false}');
       assert.equal((await get('/visitor')).status(), 200);
       assert.equal(await (await post('/check-retained-context')).text(), 'revoked');
-      if (meteor) {
+      if (shellOrigin === mainOrigin) {
         assert.ok((await post('/retain-session-context')).ok());
         const rust = await isolatedProcess(directory, 'rust');
         process.kill(rust, 'SIGSTOP');
@@ -2398,7 +2424,7 @@ async function verifyApiSessions(directory, context, grainId, meteorToken, shell
       }
     }
   } finally {
-    await issuer.close();
+    await issuer?.close();
   }
 }
 
@@ -2429,8 +2455,8 @@ async function verifyIssuedDiscovery(directory, legacy, page, grainId) {
   const keepalive = duration => request('POST', '/', {
     Authorization:'Bearer ' + result.token, 'X-Sandstorm-Token-Keepalive':duration,
   });
-  const meteor = await isolatedProcess(directory);
-  process.kill(meteor, 'SIGSTOP');
+  const meteor = await meteorProcess(directory);
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     const invalid = await keepalive('4294967296');
     assert.equal(invalid.status(), 400);
@@ -2440,7 +2466,7 @@ async function verifyIssuedDiscovery(directory, legacy, page, grainId) {
       `db.apiTokens.findOne({_id:${JSON.stringify(result.id)}}).expiresIfUnused - Date.now()`);
     assert.ok(remaining > 240000 && remaining <= 300000);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
   await check(true);
   const head = await request('HEAD', path);
@@ -2580,9 +2606,9 @@ async function recipientListOpen(directory, browser, grainId, alice) {
         petname:'Access for Bob',roleAssignment:{allAccess:null},owner:{user:{accountId:${JSON.stringify(recipient)},identityId:${JSON.stringify(identity)},
         title:'Recipient list test',denormalizedGrainMetadata:{appId:grain.appId,appTitle:{defaultText:'Test App'}}}}})`);
     const page = await context.newPage();
-    const meteor = await isolatedProcess(directory);
+    const meteor = await meteorProcess(directory);
     let sessionId, shareUrl, appOrigin;
-    process.kill(meteor,'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       await page.goto(origin + '/grains');
       const recipientLink = page.getByRole('table').getByRole('link')
@@ -2685,29 +2711,31 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       await verifyApiHostDiscovery(directory, context);
       await verifySessionMail(directory, context, appOrigin, grainId);
     } finally {
-      process.kill(meteor,'SIGCONT');
+      if (meteor) process.kill(meteor, 'SIGCONT');
     }
     await expect(page.frameLocator('.frame-stage iframe').getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
-    // Bob's threaded native bell and his unthreaded Meteor bell must stay independent.
-    const legacy = await context.newPage();
-    try {
-      await legacy.goto(mainOrigin);
-      await legacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
-      await legacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
-      await legacy.waitForFunction(id => Meteor.userId() === id, recipient);
-      await verifyIssuedDiscovery(directory, legacy, page, grainId);
-      await legacy.goto(mainOrigin + '/grain/' + grainId);
-      const frame = legacy.frameLocator('iframe.grain-frame');
-      await expect(frame.getByRole('heading',{name:'Test App'})).toBeVisible();
-      const response = await frame.locator('body').evaluate(async () => (await doPost('/unthreaded-event', '')).status);
-      assert.ok(response >= 200 && response < 300);
-      const native = await context.request.post(appOrigin + '/unthreaded-event');
-      assert.ok(native.ok(), await native.text());
-      const counts = await mongoValue(directory, `db.notifications.find({grainId:${JSON.stringify(grainId)},
-        initiatingAccount:${JSON.stringify(recipient)},eventType:0,path:"messages/1"}).sort({threadPath:1}).toArray().map(n=>[n.threadPath || null,n.count])`);
-      assert.deepEqual(counts, [[null,2],['messages',3]]);
-    } finally {
-      await legacy.close();
+    if (interop) {
+      // Bob's threaded native bell and his unthreaded Meteor bell must stay independent.
+      const legacy = await context.newPage();
+      try {
+        await legacy.goto(mainOrigin);
+        await legacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
+        await legacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
+        await legacy.waitForFunction(id => Meteor.userId() === id, recipient);
+        await verifyIssuedDiscovery(directory, legacy, page, grainId);
+        await legacy.goto(mainOrigin + '/grain/' + grainId);
+        const frame = legacy.frameLocator('iframe.grain-frame');
+        await expect(frame.getByRole('heading',{name:'Test App'})).toBeVisible();
+        const response = await frame.locator('body').evaluate(async () => (await doPost('/unthreaded-event', '')).status);
+        assert.ok(response >= 200 && response < 300);
+        const native = await context.request.post(appOrigin + '/unthreaded-event');
+        assert.ok(native.ok(), await native.text());
+        const counts = await mongoValue(directory, `db.notifications.find({grainId:${JSON.stringify(grainId)},
+          initiatingAccount:${JSON.stringify(recipient)},eventType:0,path:"messages/1"}).sort({threadPath:1}).toArray().map(n=>[n.threadPath || null,n.count])`);
+        assert.deepEqual(counts, [[null,2],['messages',3]]);
+      } finally {
+        await legacy.close();
+      }
     }
     // getIdentityId unwraps a persistent identity through the platform core.
     const persisted = await context.request.get(appOrigin + '/identity-id');
@@ -2737,23 +2765,23 @@ async function recipientListOpen(directory, browser, grainId, alice) {
       const response = await context.request.get(appOrigin + '/editing-permission');
       return response.ok() ? response.text() : 'denied';
     };
-    process.kill(meteor,'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       await upstream.getByRole('button',{name:'Edit'}).click();
       await access.getByLabel('Edit permissions').selectOption('none');
       await access.getByRole('button',{name:'Save changes'}).click();
       await expect(upstream.getByText('App default',{exact:true})).toBeVisible();
       await expect.poll(bobPermission,{timeout:15000}).toBe('viewer');
-    } finally { process.kill(meteor,'SIGCONT'); }
+    } finally { if (meteor) process.kill(meteor, 'SIGCONT'); }
     await viewer.goto('about:blank');
     assert.equal(await openAsCarol(false),'viewer');
-    process.kill(meteor,'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       await upstream.getByRole('button',{name:'Revoke'}).click();
       await access.getByRole('button',{name:'Confirm revoke'}).click();
       await expect(upstream).toHaveCount(0);
       await expect.poll(bobPermission,{timeout:15000}).toBe('denied');
-    } finally { process.kill(meteor,'SIGCONT'); }
+    } finally { if (meteor) process.kill(meteor, 'SIGCONT'); }
     await access.getByRole('button',{name:'Done'}).click();
     await viewer.reload();
     await expect(viewer.getByRole('alert')).toContainText('This grain is no longer in your list.');
@@ -2781,8 +2809,8 @@ async function verifyGuestReferral(directory, browser, grainId) {
     db.apiTokens.insertMany(${JSON.stringify([{...grant,_id:parent},{...grant,_id:child,parentToken:parent}])});
   `);
   const guest = await browser.newContext({ignoreHTTPSErrors:true});
-  const meteor = await isolatedProcess(directory);
-  process.kill(meteor, 'SIGSTOP');
+  const meteor = await meteorProcess(directory);
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     const page = await guest.newPage();
     await page.goto(origin + '/shared/' + secret);
@@ -2790,7 +2818,7 @@ async function verifyGuestReferral(directory, browser, grainId) {
     assert.deepEqual(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(referrer)}}).referredAccountIds`), [owner]);
     assert.equal(await mongoValue(directory, `db.users.findOne({_id:${JSON.stringify(owner)}}).referredByComplete`), referrer);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
     await guest.close();
   }
 }
@@ -2847,10 +2875,10 @@ async function coldOwnerOpen(directory, page, grainId) {
     throw error;
   })).toBe(false);
 
-  let meteor = await isolatedProcess(directory);
+  let meteor = await meteorProcess(directory);
   let shareUrl;
   const editedLabel = 'Renamed access check';
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     await page.locator(`.grain-name[href="/grain/${grainId}"]`).click();
     await expect(iframe).toBeAttached({timeout:30000});
@@ -3147,7 +3175,7 @@ async function coldOwnerOpen(directory, page, grainId) {
     await expect.poll(async () => (await page.request.get(discoveryUrl('restart-check'))).status(),
       {timeout:30000}).toBe(401);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
   const guest = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   try {
@@ -3167,7 +3195,7 @@ async function coldOwnerOpen(directory, page, grainId) {
     }
     const previousQuota = await mongoValue(directory, "db.settings.findOne({_id:'quotaEnabled'})");
     await mongo(directory, "db.settings.updateOne({_id:'quotaEnabled'},{$set:{value:true}},{upsert:true})");
-    process.kill(meteor, 'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       await viewer.goto(shareUrl);
       const iframe = viewer.locator('.frame-stage iframe');
@@ -3186,7 +3214,7 @@ async function coldOwnerOpen(directory, page, grainId) {
       await expect.poll(() => mongoValue(directory, `Number(db.sessions.findOne({_id:${JSON.stringify(guestSessionId)}})?.rustShellLeaseExpires)`),
         {timeout:20000, intervals:[1000]}).toBeGreaterThan(row.expires);
     } finally {
-      process.kill(meteor, 'SIGCONT');
+      if (meteor) process.kill(meteor, 'SIGCONT');
       if (previousQuota) {
         await mongo(directory, `db.settings.replaceOne({_id:'quotaEnabled'},${JSON.stringify(previousQuota)})`);
       } else {
@@ -3222,14 +3250,16 @@ async function coldOwnerOpen(directory, page, grainId) {
     const siblingId = new URL(await siblingFrame.getAttribute('src')).searchParams.get('sessionid');
     const viewerId = new URL(await viewer.locator('.frame-stage iframe').getAttribute('src')).searchParams.get('sessionid');
     assert.ok(siblingId && viewerId && viewerId !== siblingId);
-    // Bridge startup removes its orphaned leases. The Rust viewer can still renew its own.
-    const orphan = randomBytes(32).toString('hex');
-    await mongo(directory, `db.sessions.insertOne({_id:${JSON.stringify(orphan)},grainId:${JSON.stringify(grainId)},
-      rustShellSession:true,timestamp:Date.now(),rustShellLeaseExpires:Date.now()+60000})`);
-    process.kill(meteor, 'SIGKILL');
-    await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(orphan)}})`),
-      {timeout:30000}).toBe(0);
-    meteor = await isolatedProcess(directory);
+    if (interop) {
+      // Bridge startup removes its orphaned leases. The Rust viewer can still renew its own.
+      const orphan = randomBytes(32).toString('hex');
+      await mongo(directory, `db.sessions.insertOne({_id:${JSON.stringify(orphan)},grainId:${JSON.stringify(grainId)},
+        rustShellSession:true,timestamp:Date.now(),rustShellLeaseExpires:Date.now()+60000})`);
+      process.kill(meteor, 'SIGKILL');
+      await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(orphan)}})`),
+        {timeout:30000}).toBe(0);
+      meteor = await isolatedProcess(directory);
+    }
     await expect.poll(() => guestFrame.evaluate(async () => (await fetch('/', {cache:'no-store'})).status),
       {timeout:30000}).toBe(200);
     assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(viewerId)},rustNativeExpiresAt:{$gt:new Date()}})`), 1);
@@ -3282,13 +3312,13 @@ async function coldOwnerOpen(directory, page, grainId) {
         const id = init.searchParams.get('sessionid');
         const getStatus = async () => (await guest.request.get(init.origin + '/')).status();
         assert.equal(await getStatus(), 200);
-        process.kill(meteor, 'SIGSTOP');
+        if (meteor) process.kill(meteor, 'SIGSTOP');
         try {
           await mongo(directory, revoke);
           if (expectStillOpen) assert.equal(await getStatus(), 200);
           await expect.poll(getStatus, {timeout:8000}).toBeGreaterThanOrEqual(400);
           assert.equal(await mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(id)},rustShellLeaseExpires:{$gt:Date.now()}})`),1);
-        } finally { process.kill(meteor, 'SIGCONT'); }
+        } finally { if (meteor) process.kill(meteor, 'SIGCONT'); }
         await gated.goto('about:blank');
       };
       await checkDenial(`db.users.updateOne({_id:${JSON.stringify(adminId)}},{$set:{isAdmin:false}})`);
@@ -3319,7 +3349,7 @@ async function coldOwnerOpen(directory, page, grainId) {
       await mongo(directory, `db.apiTokens.deleteMany({_id:{$in:${JSON.stringify([gateHash,recipientGrant,sourceLink,dependency,prerequisite,validityParent,objectRoot,objectChild,recipientHash,intermediateGrant])}}});
         db.users.deleteMany({_id:{$in:${JSON.stringify([adminId,sourceAdmin])}}})`);
     }
-    process.kill(meteor, 'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       // Losing the socket leaves the session resumable. Explicitly close the
       // shared tab to check that only its lease is released immediately.
@@ -3339,7 +3369,7 @@ async function coldOwnerOpen(directory, page, grainId) {
       await expect.poll(async () => (await guest.request.get(appOrigin + '/')).status()).toBeGreaterThanOrEqual(400);
       await expect(sharing.getByRole('table', {name:'Current access'})).toBeVisible();
     } finally {
-      process.kill(meteor, 'SIGCONT');
+      if (meteor) process.kill(meteor, 'SIGCONT');
     }
     const existingSession = await guest.newPage();
     await expect.poll(async () => {
@@ -3410,7 +3440,7 @@ async function outboundNetwork(directory, page, grainId) {
   const tls = tlsServer({key:await readFile(key),cert:await readFile(cert),allowHalfOpen:true},echo);
   const wrongName=tlsServer({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))},echo);
   const admin = await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
-  const meteor = await isolatedProcess(directory);
+  const meteor = await meteorProcess(directory);
   await page.goto(origin+'/grain/'+grainId);
   const button = page.frameLocator('.frame-stage iframe').locator('#do-powerbox-request');
   await button.waitFor();
@@ -3427,7 +3457,7 @@ async function outboundNetwork(directory, page, grainId) {
     return button.evaluate(async ()=>(await window.ipGrant).token);
   };
   const queryPlain='EAZQAQEAABEBF1EEAQH/QCAqemtXgqkAAAA=';
-  process.kill(meteor,'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     await new Promise(resolve=>udp.bind(0,'127.0.0.1',resolve));
     for(const server of [plain,tls,wrongName]) await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -3475,7 +3505,7 @@ async function outboundNetwork(directory, page, grainId) {
     assert.ok((await call('network-claim/'+plain.address().port,pending)).status()>=400);
     assert.ok((await call('network-restore/'+saved[1][0],saved[1][1])).status()>=400);
   } finally {
-    process.kill(meteor,'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
     plain.close();tls.close();wrongName.close();udp.close();
     await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:true}})`);
   }
@@ -3503,7 +3533,7 @@ async function inboundNetwork(directory,page,grainId) {
   await button.waitFor();
   await serveProbe(page,'./grain-management-probe.ts','grain-management-probe.js');
   const admin=await mongoValue(directory,`db.grains.findOne({_id:${JSON.stringify(grainId)}}).userId`);
-  const meteor=await isolatedProcess(directory);
+  const meteor = await meteorProcess(directory);
   const tcp=await probePort('tcp'), udp=await probePort('udp');
   const call=async(path,data='')=>page.request.post(new URL('/'+path,await frame.getAttribute('src')).href,{data,timeout:10000});
   const ok=async(path,data)=>{const r=await call(path,data);assert.ok(r.ok(),path+' '+await r.text());return r.text();};
@@ -3531,7 +3561,7 @@ async function inboundNetwork(directory,page,grainId) {
       assert.equal(await reply,'ok');
     } finally {datagram.close();}
   };
-  process.kill(meteor,'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     await button.evaluate(()=>{window.interfaceGrant=sendRpc('powerboxRequest',{query:['EAZQAQEAABEBF1EEAQH/+tY+6W5QLOMAAAA=']});});
     const chooser=page.getByRole('dialog',{name:'Capability request'});
@@ -3565,7 +3595,7 @@ async function inboundNetwork(directory,page,grainId) {
     assert.ok(!(await call('listen-tcp/'+tcp)).ok());
     assert.ok(!(await call('restore-interface',saved)).ok());
   } finally {
-    process.kill(meteor,'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
     await mongo(directory,`db.users.updateOne({_id:${JSON.stringify(admin)}},{$set:{isAdmin:true}})`);
   }
 }
@@ -3660,7 +3690,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     return new URL(await frame.getAttribute('src')).searchParams.get('sessionid');
   }
   await expect(requester.locator('#do-powerbox-request-multi-descriptor')).toBeVisible();
-  const meteor = await isolatedProcess(directory);
+  const meteor = await meteorProcess(directory);
   const postIdentity = async (path, data) => {
     const appOrigin = new URL(await page.locator('.frame-stage iframe').getAttribute('src')).origin;
     return page.request.post(appOrigin + path, {data, timeout:10000});
@@ -3670,7 +3700,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.equal(response.status(), 200, response.ok() ? path : path + ": " + await response.text());
     return response.text();
   };
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     const savedIdentity = await identityCall('/save-session-identity', '');
     const tokenId = createHash('sha256').update(savedIdentity).digest('base64');
@@ -3705,11 +3735,11 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await chooser.getByRole('button', {name:'Close request'}).click();
     await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(lease)}})`)).toBe(0);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
   await page.reload();
   await expect(requester.locator('#do-powerbox-request')).toBeVisible();
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     const source = randomBytes(32).toString('base64url');
     const hash = createHash('sha256').update(source).digest('base64');
@@ -3765,7 +3795,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     }
     assert.equal(await mongoValue(directory, `db.apiTokens.countDocuments({parentToken:${JSON.stringify(hash)},"owner.clientPowerboxRequest.grainId":${JSON.stringify(grainId)}})`), 1);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
   await chooseCandidate();
   const parentLease = await providerLease();
@@ -3785,7 +3815,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await expect.poll(() => mongoValue(directory, `db.sessions.countDocuments({_id:${JSON.stringify(childLease)}})`)).toBe(0);
   await serveProbe(page,'./notification-probe.ts','notification-probe.js');
   const dismiss = key => page.evaluate(async key => (await import('/notification-probe.js')).dismiss(key), key);
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     await provider.locator('#cap-text').fill('Hosted Powerbox capability round trip');
     await provider.locator('#do-fulfill').click();
@@ -3835,11 +3865,11 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await identityCall('/release-wake-lock', '');
     assert.equal(await identityCall('/wake-cancellations', ''), '1');
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
-  const legacy = await page.context().newPage();
+  const legacy = interop ? await page.context().newPage() : undefined;
   const publishedOngoing = new Map();
-  legacy.on('websocket', socket => socket.on('framereceived', ({payload}) => {
+  legacy?.on('websocket', socket => socket.on('framereceived', ({payload}) => {
     if (typeof payload !== 'string') return;
     const messages = payload.startsWith('a[') ? JSON.parse(payload.slice(1)) : [payload];
     for (const message of messages) {
@@ -3851,12 +3881,18 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     }
   }));
   try {
-    await legacy.goto(mainOrigin);
-    await legacy.waitForFunction(() => globalThis.Meteor?.loginWithToken);
-    await legacy.evaluate(token => new Promise((resolve,reject) => Meteor.loginWithToken(token, err => err ? reject(err) : resolve())), meteorToken);
+    const dismissNotice = async key => {
+      if (legacy) await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
+      else assert.equal(await dismiss(key), true);
+    };
+    if (legacy) {
+      await legacy.goto(mainOrigin);
+      await legacy.waitForFunction(() => globalThis.Meteor?.loginWithToken);
+      await legacy.evaluate(token => new Promise((resolve,reject) => Meteor.loginWithToken(token, err => err ? reject(err) : resolve())), meteorToken);
+    }
     await identityCall('/hold-wake-lock', '');
     const key = await mongoValue(directory, `db.notifications.findOne({grainId:${JSON.stringify(grainId)}, "text.defaultText":"Test wake lock"})._id`);
-    await expect.poll(() => publishedOngoing.get(key)).toBe(true);
+    if (legacy) await expect.poll(() => publishedOngoing.get(key)).toBe(true);
 
     const oldToken = randomBytes(32).toString('base64url');
     const oldHash = createHash('sha256').update(oldToken).digest('base64');
@@ -3873,7 +3909,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await mongo(directory, `db.apiTokens.insertOne({_id:${JSON.stringify(handleId)},
       owner:{grain:{grainId:${JSON.stringify(grainId)}}},frontendRef:{notificationHandle:${JSON.stringify(oldNotice)}},
       expiresIfUnused:new Date(Date.now()+60000)})`);
-    process.kill(meteor, 'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       const handleChild = await identityCall('/resave-grant', handle);
       const handleGrandchild = await identityCall('/resave-grant', handleChild);
@@ -3883,20 +3919,20 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       assert.ok((await postIdentity('/drop-grant', handleGrandchild)).ok());
       assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}})`), 1);
     } finally {
-      process.kill(meteor, 'SIGCONT');
+      if (meteor) process.kill(meteor, 'SIGCONT');
     }
-    await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), oldNotice);
+    await dismissNotice(oldNotice);
     assert.equal(await identityCall('/wake-cancellations', ''), '1');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(oldNotice)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(oldHash)}})`), 0);
     assert.ok((await postIdentity('/drop-grant', handle)).ok());
-    await legacy.evaluate(key => Meteor.callAsync('dismissNotification', key), key);
+    await dismissNotice(key);
     await expect.poll(() => identityCall('/wake-cancellations', '')).toBe('2');
     assert.equal(await mongoValue(directory, `db.notifications.countDocuments({_id:${JSON.stringify(key)}}) + db.apiTokens.countDocuments({_id:${JSON.stringify(key)}})`), 0);
     await identityCall('/release-wake-lock', '');
   } finally {
-    await legacy.close();
+    await legacy?.close();
   }
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     // An independently keyed notice for a live lock must deliver cancel to the app.
     await identityCall('/hold-wake-lock', '');
@@ -4040,7 +4076,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     assert.ok((await postIdentity('/restore-claimed-object', child)).status() >= 400);
     assert.ok((await postIdentity('/restore-claimed-object', token)).status() >= 400);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
   // Exercise supervisor and shell-hosted claims while Meteor is paused.
   const objectSource = randomBytes(32).toString('base64url');
@@ -4064,7 +4100,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   const button = requester.locator('#do-powerbox-request');
   await expect(button).toBeVisible();
   async function checkGrant(source, endpoint, expected, checkObjectSave = false, beforeRestore) {
-    process.kill(meteor, 'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       const leaf = await seedRequestGrant(directory, mongo, page, source);
       const readGrant = (path = endpoint) => identityCall(path, leaf);
@@ -4137,7 +4173,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
         assert.ok(denied.status() >= 400);
       }
     } finally {
-      process.kill(meteor, 'SIGCONT');
+      if (meteor) process.kill(meteor, 'SIGCONT');
     }
   }
 
@@ -4181,7 +4217,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       db.apiTokens.insertOne({_id:${JSON.stringify(idOf(httpSource))},owner:{webkey:null},frontendRef:{http:{
         url:'http://127.0.0.1:${http.address().port}/api',auth:{bearer:BinData(0,${JSON.stringify(encrypted)})}}}})`);
     await checkGrant(httpSource, '/accept-http', 'authenticated echo');
-    process.kill(meteor, 'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     let saved;
     try {
       assert.equal(await identityCall('/http-post-gzip', compressed), 'encoded POST');
@@ -4206,14 +4242,14 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       assert.ok((await postIdentity('/held-http', '')).status() >= 400);
       assert.ok((await postIdentity('/restore-http', child)).status() >= 400);
     } finally {
-      process.kill(meteor, 'SIGCONT');
+      if (meteor) process.kill(meteor, 'SIGCONT');
     }
     await checkGrant(httpSource, '/accept-http', 'authenticated echo');
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(httpSource))}},{$set:{revoked:true}})`);
     assert.ok((await postIdentity('/held-http', '')).status() >= 400);
     assert.ok((await postIdentity('/save-http', '')).status() >= 400);
     assert.equal(received.length, 8);
-    process.kill(meteor, 'SIGSTOP');
+    if (meteor) process.kill(meteor, 'SIGSTOP');
     try {
       await button.evaluate(() => {
         window.newHttpGrant = sendRpc('powerboxRequest', {query:['EAZQAQEAABEBF1EEAQH_x80lxnnjecgAAAA']});
@@ -4289,7 +4325,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       await checkHttpConsent(directory,page,button,chooser);
 
     } finally {
-      process.kill(meteor, 'SIGCONT');
+      if (meteor) process.kill(meteor, 'SIGCONT');
     }
   } finally {
     http.closeAllConnections();
@@ -4303,7 +4339,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await checkGrant(identitySource, '/accept-identity', 'Powerbox Contact');
   await checkGrant(verifierSource, '/accept-verifier', 'verifier');
   await checkGrant(proofSource, '/accept-email-proof', 'claimed');
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     const verify = tab => postIdentity('/verify-email-proof', tab);
     assert.equal(await identityCall('/verify-email-proof', 'tab'), 'proof@example.test');
@@ -4316,24 +4352,24 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(verifierSource))}},{$set:{revoked:true}})`);
     assert.ok((await postIdentity('/read-verifier', '')).status() >= 400);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
 
   await checkGrant(unrestrictedVerifier, '/accept-verifier', 'any');
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     assert.equal(await identityCall('/verify-email-proof', 'tab'), 'proof@example.test');
     assert.ok((await postIdentity('/verify-email-proof', 'other')).status() >= 400);
     await mongo(directory, `db.apiTokens.updateOne({_id:${JSON.stringify(idOf(proofSource))}},{$set:{revoked:true}})`);
     assert.ok((await postIdentity('/verify-email-proof', 'tab')).status() >= 400);
   } finally {
-    process.kill(meteor, 'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
   }
 
   const smtp = await smtpFixture({key:await readFile(join(directory,'recovery-key.pem')),cert:await readFile(join(directory,'recovery-cert.pem'))});
   const savedMail = await mongoValue(directory,'db.settings.find({_id:{$in:["emailToken","smtpConfig"]}}).toArray()');
   const address = 'powerbox-choice@example.test';
-  process.kill(meteor, 'SIGSTOP');
+  if (meteor) process.kill(meteor, 'SIGSTOP');
   try {
     await mongo(directory, `db.settings.deleteMany({_id:{$in:["emailToken","smtpConfig"]}});db.settings.insertMany([
       {_id:"emailToken",value:true},{_id:"smtpConfig",value:{hostname:"127.0.0.1",port:${smtp.port},returnAddress:"sandstorm@example.test"}}])`);
@@ -4422,7 +4458,7 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
       const c=db.users.findOne({"services.email.email":${JSON.stringify(address)}});
       if (!user.nonloginCredentials.some(x=>x.id===c._id)||user.loginCredentials.some(x=>x.id===c._id)||c.services.email.tokens.length) throw new Error("Incorrect Powerbox credential link");`);
   } finally {
-    process.kill(meteor,'SIGCONT');
+    if (meteor) process.kill(meteor, 'SIGCONT');
     await smtp.close();
     await mongo(directory,`db.settings.deleteMany({_id:{$in:["emailToken","smtpConfig"]}}); if (${savedMail.length}) db.settings.insertMany(${JSON.stringify(savedMail)});`);
   }
@@ -4841,7 +4877,7 @@ async function verifyGrainDebugLog(directory, page, grainId) {
   assert.deepEqual(owner, {status:200, marker:true}, 'owner GET must serve the live grain backlog');
   assert.deepEqual(anonymous, {status:401, marker:false}, 'anonymous GET must be denied');
   const url = origin + endpoint;
-  for (const headers of [{Origin:mainOrigin}, {'Sec-Fetch-Site':'same-site'}]) {
+  for (const headers of [{Origin:interop ? mainOrigin : aliasOrigin}, {'Sec-Fetch-Site':'same-site'}]) {
     assert.equal((await page.request.get(url, {headers, timeout:5000, maxRedirects:0})).status(),
       403, 'the owner cookie must not authorize a cross-origin or same-site subresource request');
   }
@@ -4923,17 +4959,18 @@ async function configureSamlSigner(directory) {
   return signing;
 }
 
-export async function runRecovery(directory, bundle, grainId, meteorToken, keys) {
+export async function runRecovery(directory, keys, {grain:grainId, token:meteorToken} = {}) {
+  const bundle = process.env.SANDSTORM_TEST_BUNDLE;
   await isolated(directory);
-  assert.ok(bundle && meteorToken);
-  if (recoveryCases.needsTestGrain(process.env.RUST_RECOVERY_CASE)) assert.ok(grainId);
+  assert.ok(bundle && (!interop || meteorToken));
+  const needsGrain = recoveryCases.needsTestGrain(process.env.RUST_RECOVERY_CASE);
   // Keep this disposable suite offline except for its explicitly hosted index fixture.
   await mongo(directory, `db.settings.updateOne({_id:'appUpdatesEnabled'},{$set:{value:false}},{upsert:true});`);
   const control = async (...args) => {
     if (['restart', 'update'].includes(args[0])) await closeMongo();
     return exec(join(directory,'sandstorm'),args,{timeout:120000});
   };
-  await appendFile(join(directory,'sandstorm.conf'),`\nHTTPS_PORT=9443\nBASE_URL=${mainOrigin}\nWILDCARD_HOST=*.local.sandstorm.io:9443\nRUST_SHELL_PORT=9444\nRUST_SHELL_BIND_IP=127.0.0.1\n`);
+  if (interop) await appendFile(join(directory,'sandstorm.conf'),`\nHTTPS_PORT=9443\nBASE_URL=${mainOrigin}\nWILDCARD_HOST=*.local.sandstorm.io:9443\nRUST_SHELL_PORT=9444\nRUST_SHELL_BIND_IP=127.0.0.1\n`);
   const testReferral = process.env.RUST_RECOVERY_CASE === 'guest-referral';
   if (testReferral || process.env.RUST_RECOVERY_CASE === 'powerbox') await appendFile(join(directory,'sandstorm.conf'), 'STRIPE_PUBLIC_KEY=pk_test_enabled\n');
   if (process.env.RUST_RECOVERY_CASE === 'outbound-network') {
@@ -4951,7 +4988,26 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
   let disabledNode, managedDns;
   try {
     const context=await browser.newContext({ignoreHTTPSErrors:true});
-    if (process.env.RUST_RECOVERY_CASE === 'api-sessions') {
+    if (!interop) {
+      await isolatedProcess(directory, 'meteor', undefined, 0);
+      await control('install-certificate', join(directory,'recovery-cert.pem'), join(directory,'recovery-key.pem'));
+      await expect.poll(async () => {
+        try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); }
+        catch { return 0; }
+      }, {timeout:60000}).toBe(200);
+      if (needsGrain) {
+        const setup = await browser.newPage({ignoreHTTPSErrors:true});
+        try {
+          const app = await createSeededGrain(directory, setup, 'Installed test grain');
+          await expect(app.getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
+          grainId = new URL(setup.url()).pathname.split('/')[2];
+        } finally {
+          await setup.close();
+        }
+      }
+    }
+    if (needsGrain) assert.ok(grainId);
+    if (interop && process.env.RUST_RECOVERY_CASE === 'api-sessions') {
       await verifyApiSessions(directory, context, grainId, meteorToken, process.env.LAUNCH_URL);
       console.log('Verified API-session authorization on the Meteor-only gateway');
     }
@@ -4966,10 +5022,12 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
           db.users.createIndex({'services.oidc.id':1},{sparse:true});
           db.migrations.updateOne({_id:'new_server_migrations_applied'},{$set:{value:false}});`);
       }
-      const node = join(bundleRoot,'bin/node');
-      await rename(node,node+'.disabled');
-      disabledNode = node;
-      await appendFile(join(directory,'sandstorm.conf'), 'RUST_SHELL_ONLY=yes\n');
+      if (interop) {
+        const node = join(bundleRoot,'bin/node');
+        await rename(node,node+'.disabled');
+        disabledNode = node;
+        await appendFile(join(directory,'sandstorm.conf'), 'RUST_SHELL_ONLY=yes\n');
+      }
       await control('restart');
       await expect.poll(async () => {
         try { return (await context.request.get(mainOrigin+'/auth/options',{timeout:2000})).status(); } catch { return 0; }
@@ -5025,9 +5083,9 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       assert.equal(await mongoValue(directory, "db.migrations.findOne({_id:'new_server_migrations_applied'}).value"), true);
       await verifyBrowserSetup(browser, directory, control);
       console.log('Verified single-use browser setup, provider configuration and promotion of the confirmed account');
-      const alias = await context.request.get(origin+'/login',{maxRedirects:0});
+      const alias = await context.request.get(aliasOrigin+'/login',{maxRedirects:0});
       assert.equal(alias.status(),307);
-      await page.goto(origin+'/login');
+      await page.goto(aliasOrigin+'/login');
       await expect(page).toHaveURL(mainOrigin+'/login');
       await expect(page.getByRole('link',{name:'Use main shell sign-in'})).toHaveCount(0);
       await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
@@ -5143,21 +5201,25 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     },{timeout:90000,intervals:[500,1000]}).toBe(200);
     await ready();
     page=await context.newPage();
-    // The warm control also exercises platform services supplied by Meteor.
-    await page.goto(mainOrigin);
-    await page.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
+    if (interop) {
+      // The warm control also exercises platform services supplied by Meteor.
+      await page.goto(mainOrigin);
+      await page.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
+    } else {
+      await isolatedProcess(directory, 'meteor', undefined, 0);
+    }
     await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
     await expect(page.locator('.account-name')).toHaveText(/Alice/,{timeout:30000});
     const recoveryCase = process.env.RUST_RECOVERY_CASE;
     if (['cold-activity', 'scheduled-jobs', 'notifications'].includes(recoveryCase)) {
-      const meteor = await isolatedProcess(directory);
-      process.kill(meteor, 'SIGSTOP');
+      const meteor = await meteorProcess(directory);
+      if (meteor) process.kill(meteor, 'SIGSTOP');
       try {
         if (recoveryCase === 'notifications') await verifyNotifications(directory, page, grainId);
         else if (recoveryCase === 'scheduled-jobs') await verifyScheduledJobs(directory, page, grainId);
         else await verifyColdScheduledActivity(directory, page, grainId);
-      } finally { process.kill(meteor, 'SIGCONT'); }
+      } finally { if (meteor) process.kill(meteor, 'SIGCONT'); }
       return;
     }
     if (recoveryCase === 'powerbox-query') {
@@ -5222,20 +5284,29 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await visit(restoredUrl, 'Shutdown success');
       return;
     }
+    if (recoveryCase === 'maintenance') {
+      await page.goto(origin + '/grain/' + grainId);
+      await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
+      const login = (await context.cookies(origin)).find(c => c.name === '__Host-sandstorm-rust-session');
+      await withoutMeteor(directory, page, context, grainId, login.value);
+      return;
+    }
     if (recoveryCase === 'login-providers') {
-      await nativeLoginHandoff(directory, context, meteorToken);
-      const source = createHash('sha256').update(meteorToken).digest('base64');
-      const owner = await mongoValue(directory,`db.users.findOne({"services.resume.loginTokens.hashedToken":${JSON.stringify(source)}})._id`);
-      const {dualShellCredentials} = await import('./dual-shell-credentials.mjs');
-      await dualShellCredentials({directory, page, context, mainOrigin, native: owner, mongo, mongoValue});
+      const owner = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
+        db.users.findOne({"services.dev.name":"Alice Dev Admin"})._id})._id`);
+      if (interop) {
+        await nativeLoginHandoff(directory, context, meteorToken);
+        const {dualShellCredentials} = await import('./dual-shell-credentials.mjs');
+        await dualShellCredentials({directory, page, context, mainOrigin, native: owner, mongo, mongoValue});
+      }
       await configureSamlSigner(directory);
-      const pid = await isolatedProcess(directory);
-      process.kill(pid, 'SIGSTOP');
+      const pid = await meteorProcess(directory);
+      if (pid) process.kill(pid, 'SIGSTOP');
       try {
         await nativeProviderLogins(directory, context, page);
         await nativeEmailDelivery(directory, page, context, owner);
       } finally {
-        process.kill(pid, 'SIGCONT');
+        if (pid) process.kill(pid, 'SIGCONT');
       }
       return;
     }
@@ -5249,16 +5320,16 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       return;
     }
     if (recoveryCase === 'grain-debug-log') {
-      const meteor = await isolatedProcess(directory);
-      process.kill(meteor, 'SIGSTOP');
+      const meteor = await meteorProcess(directory);
+      if (meteor) process.kill(meteor, 'SIGSTOP');
       try {
-        await expect.poll(async () => /^State:\s+T\b/m.test(await readFile(`/proc/${meteor}/status`, 'utf8')))
+        if (meteor) await expect.poll(async () => /^State:\s+T\b/m.test(await readFile(`/proc/${meteor}/status`, 'utf8')))
           .toBe(true);
         await verifyGrainDebugLog(directory, page, grainId);
       } finally {
-        process.kill(meteor, 'SIGCONT');
+        if (meteor) process.kill(meteor, 'SIGCONT');
       }
-      console.log('Verified owner grain log backlog, live output, admission checks and closure on session revocation with Meteor paused');
+      console.log('Verified owner grain log backlog, live output, admission checks and closure on session revocation without Meteor');
       return;
     }
     if (recoveryCase === 'inbound-network') {
@@ -5268,7 +5339,7 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     }
     if (recoveryCase === 'outbound-network') {
       await outboundNetwork(directory,page,grainId);
-      console.log('Verified outbound TCP, TLS, saved grants and admin demotion with Meteor paused');
+      console.log('Verified outbound TCP, TLS, saved grants and admin demotion without Meteor');
       return;
     }
     if (!recoveryCase || recoveryCase === 'powerbox' || recoveryCase === 'powerbox-disabled-billing') {
@@ -5278,15 +5349,15 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     }
     if (testReferral || recoveryCase === 'powerbox') {
       await verifyGuestReferral(directory, browser, grainId);
-      console.log('Verified anonymous sharing referral credit with Meteor paused');
+      console.log('Verified anonymous sharing referral credit without Meteor');
       return;
     }
     await coldOwnerOpen(directory, page, grainId);
-    console.log('Verified cold owner open, first response, app interaction and close with Meteor paused');
+    console.log('Verified cold owner open, first response, app interaction and close without Meteor');
     if (recoveryCase === 'cold-owner-open') return;
     await recipientListOpen(directory, browser, grainId, page);
     await verifyDiscoveryRestart(directory, context);
-    console.log('Verified native recipient sessions and sharing with Meteor paused, downstream app permissions and revocation');
+    console.log('Verified native recipient sessions and sharing without Meteor, downstream app permissions and revocation');
     const cookie=()=>context.cookies().then(cookies=>cookies.find(c=>c.name==='__Host-sandstorm-rust-session')?.value);
     const login=await cookie();assert.ok(login);
     await page.goto(origin+'/grain/'+grainId);
@@ -5299,8 +5370,10 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     const downloadUrl=new URL(await downloadLink.getAttribute('href'),origin).href;
     assert.equal(new URL(downloadUrl).origin,origin);
     const backupId = new URL(downloadUrl).pathname.split('/').pop();
-    assert.equal((await context.request.get(mainOrigin+'/downloadBackup/'+backupId)).status(),404);
-    assert.equal((await context.request.post(mainOrigin+'/uploadBackup/'+backupId,{data:'overwrite'})).status(),403);
+    if (interop) {
+      assert.equal((await context.request.get(mainOrigin+'/downloadBackup/'+backupId)).status(),404);
+      assert.equal((await context.request.post(mainOrigin+'/uploadBackup/'+backupId,{data:'overwrite'})).status(),403);
+    }
     const downloadEvent=page.waitForEvent('download');
     await downloadLink.click();
     const download=await downloadEvent;
@@ -5310,19 +5383,21 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     assert.equal((await context.request.get(downloadUrl)).status(),404);
     await app().waitFor();
     console.log('Verified installed Rust backup endpoint: ZIP download, one-use token, app session preserved');
-    const legacy=await context.newPage();
-    await legacy.goto(mainOrigin);
-    await legacy.waitForFunction(()=>globalThis.Meteor?.loginWithToken);
-    await legacy.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,error=>error?reject(error):resolve())),meteorToken);
-    for (const bad of [{key:'invalid',certChain:'invalid'}, {key:'',certChain:''}]) {
-      assert.equal(await legacy.evaluate(async keys => {
-        try { await Meteor.callAsync('setTlsKeys',null,keys); return 'accepted'; }
-        catch (error) { return error.error; }
-      }, bad), 400, 'invalid uploaded keys rejected before persistence');
-    }
-    await legacy.evaluate(keys => Meteor.callAsync('setTlsKeys',null,keys), keys);
+    if (interop) {
+      const legacy=await context.newPage();
+      await legacy.goto(mainOrigin);
+      await legacy.waitForFunction(()=>globalThis.Meteor?.loginWithToken);
+      await legacy.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,error=>error?reject(error):resolve())),meteorToken);
+      for (const bad of [{key:'invalid',certChain:'invalid'}, {key:'',certChain:''}]) {
+        assert.equal(await legacy.evaluate(async keys => {
+          try { await Meteor.callAsync('setTlsKeys',null,keys); return 'accepted'; }
+          catch (error) { return error.error; }
+        }, bad), 400, 'invalid uploaded keys rejected before persistence');
+      }
+      await legacy.evaluate(keys => Meteor.callAsync('setTlsKeys',null,keys), keys);
 
-    await legacy.close();
+      await legacy.close();
+    }
     for (const action of ['restart','update']) {
       const previous=await page.locator('iframe').getAttribute('src');
       await app().evaluate((el, value) => { el.dataset.recovery = value; }, action);
@@ -5340,17 +5415,21 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
       await expect(page.locator('.grain-view')).not.toHaveAttribute('inert');
       await expect(page.locator('iframe')).toHaveAttribute('src',previous);
       await expect(app()).toHaveAttribute('data-recovery',action);
-      // A live legacy write proves the restarted Mongo observer reached the
-      // existing Rust browser, rather than merely rendering a cached snapshot.
-      // This tab supplies an independent test write. Authenticate it after the
-      // restart so its DDP session has the current server's connection context.
-      const mainPage = await context.newPage();
-      await mainPage.goto(mainOrigin);
-      await mainPage.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
-      await mainPage.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,error=>error?reject(error):resolve())),meteorToken);
-      const title='Recovered after '+action;
-      await mainPage.evaluate(({grainId,title})=>Meteor.callAsync('updateGrainTitle',grainId,title),{grainId,title});
-      await mainPage.close();
+      const title = "Recovered after " + action;
+      if (interop) {
+        // A live legacy write proves the restarted Mongo observer reached the
+        // existing Rust browser, rather than merely rendering a cached snapshot.
+        // This tab supplies an independent test write. Authenticate it after the
+        // restart so its DDP session has the current server's connection context.
+        const mainPage = await context.newPage();
+        await mainPage.goto(mainOrigin);
+        await mainPage.waitForFunction(()=>globalThis.Meteor?.status?.().connected,{},{timeout:90000});
+        await mainPage.evaluate(token=>new Promise((resolve,reject)=>Meteor.loginWithToken(token,error=>error?reject(error):resolve())),meteorToken);
+        await mainPage.evaluate(({grainId,title})=>Meteor.callAsync('updateGrainTitle',grainId,title),{grainId,title});
+        await mainPage.close();
+      } else {
+        await mongo(directory, `db.grains.updateOne({_id:${JSON.stringify(grainId)}},{$set:{title:${JSON.stringify(title)}}})`);
+      }
       await expect(page.locator('.grain-title h2')).toHaveText(title);
       await page.getByRole('link',{name:'Grains',exact:true}).click();
       await expect(page.locator('.grain-name').filter({hasText:title})).toBeVisible();
@@ -5370,26 +5449,33 @@ export async function runRecovery(directory, bundle, grainId, meteorToken, keys)
     await app().waitFor({timeout:30000});
     console.log('Verified native Restart app: new supervisor and working app iframe');
     await nativeRestores(directory, page, context, grainId);
-    const metadata = await context.request.get(mainOrigin+'/_saml/config/default');
-    assert.equal(metadata.status(),200);
-    const descriptor = await metadata.text();
-    assert.ok(!descriptor.includes('Location="'+origin+'/auth/saml/logout"'));
-    const nativeSetup = await context.request.get(origin+'/auth/saml/metadata');
-    assert.equal(nativeSetup.status(),200);
-    const setupXml = await nativeSetup.text();
-    assert.ok(setupXml.includes('Location="'+origin+'/auth/saml/callback"'));
-    assert.ok(!setupXml.includes('Location="'+origin+'/auth/saml/logout"'));
-    const signing = await configureSamlSigner(directory);
-    const configured = await (await context.request.get(mainOrigin+'/_saml/config/default')).text();
-    assert.ok(configured.includes('Location="'+origin+'/auth/saml/logout"') && configured.includes('ResponseLocation="'+origin+'/auth/saml/logout/response"'));
-    assert.ok(configured.includes(signing.certificate.replace(/-----[^-]+-----|\s/g,'')));
-    assert.ok(!configured.includes('PRIVATE KEY'));
-    assert.ok(descriptor.includes('Location="'+origin+'/auth/saml/callback"'));
-    assert.ok(descriptor.includes('Location="'+mainOrigin+'/_saml/validate/default"'));
-    await nativeLoginHandoff(directory, context, meteorToken);
-    await withoutMeteor(directory, page, context, grainId, login);
+    if (interop) {
+      const metadata = await context.request.get(mainOrigin+'/_saml/config/default');
+      assert.equal(metadata.status(),200);
+      const descriptor = await metadata.text();
+      assert.ok(!descriptor.includes('Location="'+origin+'/auth/saml/logout"'));
+      const nativeSetup = await context.request.get(origin+'/auth/saml/metadata');
+      assert.equal(nativeSetup.status(),200);
+      const setupXml = await nativeSetup.text();
+      assert.ok(setupXml.includes('Location="'+origin+'/auth/saml/callback"'));
+      assert.ok(!setupXml.includes('Location="'+origin+'/auth/saml/logout"'));
+      const signing = await configureSamlSigner(directory);
+      const configured = await (await context.request.get(mainOrigin+'/_saml/config/default')).text();
+      assert.ok(configured.includes('Location="'+origin+'/auth/saml/logout"') && configured.includes('ResponseLocation="'+origin+'/auth/saml/logout/response"'));
+      assert.ok(configured.includes(signing.certificate.replace(/-----[^-]+-----|\s/g,'')));
+      assert.ok(!configured.includes('PRIVATE KEY'));
+      assert.ok(descriptor.includes('Location="'+origin+'/auth/saml/callback"'));
+      assert.ok(descriptor.includes('Location="'+mainOrigin+'/_saml/validate/default"'));
+      await nativeLoginHandoff(directory, context, meteorToken);
+      await withoutMeteor(directory, page, context, grainId, login);
+    }
   } catch (error) {
-    if (page) console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));
+    if (page) {
+      console.error('Recovery page:',await page.locator('body').innerText().catch(()=>'(unavailable)'));
+      for (const frame of page.frames().slice(1)) {
+        console.error('Recovery frame:', await frame.title().catch(()=>'(unavailable)'));
+      }
+    }
     throw error;
   } finally {
     managedDns?.close();

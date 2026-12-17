@@ -3,7 +3,7 @@
 set -euo pipefail
 if (( EUID == 0 )); then echo "Run the disposable installer test as an unprivileged user." >&2; exit 1; fi
 project=$(cd "$(dirname "$0")/../../.." && pwd)
-bundle=$project/build/dev/packages/sandstorm-0-fast.tar.xz
+bundle=${SANDSTORM_NATIVE_BUILD_DIR:-$project/build/dev}/packages/sandstorm-0-fast.tar.xz
 work=$(mktemp -d)
 instance=$work/sandstorm
 cleanup() {
@@ -35,8 +35,15 @@ MAIL_URL=invalid-initial-url
 ALLOW_DEV_ACCOUNTS=no
 UPDATE_CHANNEL=none
 CONF
-for tool in node mongosh; do mv "$instance/latest/bin/$tool" "$instance/latest/bin/$tool.disabled"; done
-mv "$instance/latest/programs" "$work/meteor-programs"
+if [[ ${RUST_TEST_INTEROP:-} == 1 ]]; then
+  mv "$instance/latest/bin/node" "$instance/latest/bin/node.disabled"
+  mv "$instance/latest/programs" "$work/meteor-programs"
+else
+  for path in bin/node programs node_modules sandstorm-main.js; do
+    test ! -e "$instance/latest/$path" || { echo "Unexpected Meteor artifact: $path" >&2; exit 1; }
+  done
+fi
+mv "$instance/latest/bin/mongosh" "$instance/latest/bin/mongosh.disabled"
 start() {
   "$instance/sandstorm" start
   for ((i=0; i<240; i++)); do
@@ -129,6 +136,9 @@ for missing in executable entrypoint; do
   grep -Fq 'Update lacks a required Rust shell component' "$work/update.log"
   test "$(readlink "$instance/latest")" = "$original_bundle"
 done
+
+echo "Verified incomplete update rejection."
+[[ ${RUST_TEST_INTEROP:-} == 1 ]] || exit 0
 
 # Switch mode at the same crash boundary. Secondary startup must use the
 # staged password and serve authenticated requests against the existing DB.

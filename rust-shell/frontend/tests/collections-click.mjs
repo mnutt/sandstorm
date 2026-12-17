@@ -44,6 +44,30 @@ async function login(context, origin, name) {
   assert.equal(response.status(), 200);
 }
 
+async function shareLink(page, label) {
+  await page.getByRole('button', {name:'Share', exact:true}).click();
+  const dialog = page.getByRole('dialog', {name:'Sharing'});
+  await dialog.getByRole('tab', {name:'Create link'}).click();
+  await dialog.getByLabel('Link label').fill(label);
+  await dialog.getByLabel('Permissions', {exact:true}).selectOption('all');
+  await dialog.getByRole('button', {name:'Create link'}).click();
+  const link = await dialog.getByLabel('New sharing link', {exact:true}).inputValue();
+  await dialog.getByRole('button', {name:'Done'}).click();
+  return link;
+}
+
+async function acceptLink(context, url, name, path) {
+  const page = await context.newPage();
+  try {
+    await page.goto(url);
+    await page.getByRole('button', {name:new RegExp('Open as ' + name)}).click();
+    await expect(page).toHaveURL(path);
+    await expect(nativeFrame(page).locator(editor)).toBeVisible({timeout:30000});
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyEditor(frame, description) {
   await expect(frame.locator('.description-row p')).toHaveText(description, {timeout:60000});
   await expect(frame.locator(editor)).toBeVisible();
@@ -77,52 +101,58 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
   await page.getByRole('button', {name:'Install app', exact:true}).click({timeout:60000});
   await expect(page.getByRole('button', {name:'Open app'})).toBeVisible();
   const sourceId = await createTarget(page, origin, sourceCollection);
-  const legacyId = await createTarget(page, origin, legacyTarget);
+  const legacyId = meteorToken && await createTarget(page, origin, legacyTarget);
 
   const recipient = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   const downstream = await page.context().browser().newContext({ignoreHTTPSErrors:true});
   const guest = await page.context().browser().newContext({ignoreHTTPSErrors:true});
-  const legacy = await page.context().newPage();
+  const legacy = meteorToken && await page.context().newPage();
   let pausedMeteor;
   try {
     await login(recipient, origin, 'Bob');
     await login(downstream, origin, 'Carol');
-    const carol = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
-      db.users.findOne({"services.dev.name":"Carol Dev User"})._id})._id`);
     const bob = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
       db.users.findOne({"services.dev.name":"Bob Dev User"})._id})._id`);
-    await legacy.goto(mainOrigin);
-    await legacy.waitForFunction(() => globalThis.Meteor?.loginWithToken);
-    await legacy.evaluate(token => new Promise((resolve, reject) =>
-      Meteor.loginWithToken(token, error => error ? reject(error) : resolve())), meteorToken);
-    await legacy.goto(mainOrigin + '/grain/' + sourceId);
-    const source = legacy.frameLocator('#grain-frame-' + sourceId);
-    await source.locator('tr.add-grain button').click({timeout:60000});
-    await legacy.locator('.topbar-popup.request button[data-card-id="grain-' + legacyId + '"]').click();
-    const form = legacy.locator('.topbar-popup.request .selected-card form');
-    await form.locator('input[value="1"]').check();
-    await form.locator('button.connect-button').click();
-    await expect(source.locator(entry)).toContainText(legacyTarget.title, {timeout:30000});
-    await legacy.evaluate(({sourceId, bob, sourceTitle}) =>
-      Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, sourceId, 'Collections source',
-        {allAccess:null}, {user:{accountId:bob, title:sourceTitle}}), {sourceId, bob, sourceTitle:sourceCollection.title});
+    const sourcePath = origin + '/grain/' + sourceId;
+    let webkey;
+    const meteor = legacy && await isolatedProcess(directory);
+    if (legacy) {
+      await legacy.goto(mainOrigin);
+      await legacy.waitForFunction(() => globalThis.Meteor?.loginWithToken);
+      await legacy.evaluate(token => new Promise((resolve, reject) =>
+        Meteor.loginWithToken(token, error => error ? reject(error) : resolve())), meteorToken);
+      await legacy.goto(mainOrigin + '/grain/' + sourceId);
+      const source = legacy.frameLocator('#grain-frame-' + sourceId);
+      await source.locator('tr.add-grain button').click({timeout:60000});
+      await legacy.locator('.topbar-popup.request button[data-card-id="grain-' + legacyId + '"]').click();
+      const form = legacy.locator('.topbar-popup.request .selected-card form');
+      await form.locator('input[value="1"]').check();
+      await form.locator('button.connect-button').click();
+      await expect(source.locator(entry)).toContainText(legacyTarget.title, {timeout:30000});
+      await legacy.evaluate(({sourceId, bob, sourceTitle}) =>
+        Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, sourceId, 'Collections source',
+          {allAccess:null}, {user:{accountId:bob, title:sourceTitle}}), {sourceId, bob, sourceTitle:sourceCollection.title});
 
-    const webkey = await legacy.evaluate(async sourceId =>
-      (await Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, sourceId, 'Collections guest source',
-        {allAccess:null}, {webkey:{forSharing:true}})).token, sourceId);
-    assert.ok(typeof webkey === 'string' && webkey.length > 0);
-    const meteor = await isolatedProcess(directory);
+      webkey = await legacy.evaluate(async sourceId =>
+        (await Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, sourceId, 'Collections guest source',
+          {allAccess:null}, {webkey:{forSharing:true}})).token, sourceId);
+      assert.ok(typeof webkey === 'string' && webkey.length > 0);
+    } else {
+      await page.goto(sourcePath);
+      await acceptLink(recipient, await shareLink(page, 'Collections source'), 'Bob', sourcePath);
+      webkey = new URL(await shareLink(page, 'Collections guest source')).pathname.split('/')[2];
+      assert.ok(webkey);
+    }
     async function pauseMeteor() {
       process.kill(meteor, 'SIGSTOP');
       pausedMeteor = meteor;
       await expect.poll(async () => /^State:\s+T\b/m.test(await readFile(`/proc/${meteor}/status`, 'utf8')))
         .toBe(true);
     }
-    await pauseMeteor();
+    if (meteor) await pauseMeteor();
 
     const editableId = await createTarget(page, origin, editable);
     const nativeId = await createTarget(page, origin, nativeTarget);
-    const sourcePath = origin + '/grain/' + sourceId;
     const editablePath = origin + '/grain/' + editableId;
     await page.goto(sourcePath);
     await addEntry(page, editable.title, '0');
@@ -143,7 +173,8 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
     await follow(visitor, sourceCollection.title, sourcePath);
     await verifyEditor(nativeFrame(visitor), sourceCollection.description);
 
-    const viewers = [{...nativeTarget, id:nativeId}, {...legacyTarget, id:legacyId}];
+    const viewers = [{...nativeTarget, id:nativeId}];
+    if (legacy) viewers.push({...legacyTarget, id:legacyId});
     for (const {id:targetId, title:targetTitle, description} of viewers) {
       if (targetId === legacyId) await visitor.goto(sourcePath);
       const active = nativeFrame(visitor);
@@ -214,23 +245,28 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
         console.log('Anonymous Collections diagnostics', JSON.stringify({frames, sessions, grants}));
         throw new Error('Anonymous Collections failed to ' + step);
       }
-      console.log('Verified signed-in and guest access to', targetTitle, 'while Meteor was paused.');
+      console.log('Verified signed-in and guest access to', targetTitle, 'without Meteor.');
     }
 
-    // The native sharing dialog only creates links. Use the same direct account
-    // grant as Nightwatch, then stop Meteor again before Carol opens the grain.
-    process.kill(meteor, 'SIGCONT');
-    pausedMeteor = undefined;
-    const bobLegacy = await recipient.newPage();
-    await bobLegacy.goto(mainOrigin);
-    await bobLegacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
-    await bobLegacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
-    await bobLegacy.waitForFunction(id => Meteor.userId() === id, bob);
-    await bobLegacy.evaluate(({editableId, carol, title}) =>
-      Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, editableId, 'Collections downstream',
-        {allAccess:null}, {user:{accountId:carol, title}}), {editableId, carol, title:editable.title});
-    await bobLegacy.close();
-    await pauseMeteor();
+    if (legacy) {
+      process.kill(meteor, 'SIGCONT');
+      pausedMeteor = undefined;
+      const carol = await mongoValue(directory, `db.users.findOne({"loginCredentials.id":
+        db.users.findOne({"services.dev.name":"Carol Dev User"})._id})._id`);
+      const bobLegacy = await recipient.newPage();
+      await bobLegacy.goto(mainOrigin);
+      await bobLegacy.waitForFunction(() => typeof window.loginDevAccountFast === 'function');
+      await bobLegacy.evaluate(() => window.loginDevAccountFast('Bob Dev User', false));
+      await bobLegacy.waitForFunction(id => Meteor.userId() === id, bob);
+      await bobLegacy.evaluate(({editableId, carol, title}) =>
+        Meteor.callAsync('newApiToken', {accountId:Meteor.userId()}, editableId, 'Collections downstream',
+          {allAccess:null}, {user:{accountId:carol, title}}), {editableId, carol, title:editable.title});
+      await bobLegacy.close();
+      await pauseMeteor();
+    } else {
+      await visitor.goto(editablePath);
+      await acceptLink(downstream, await shareLink(visitor, 'Collections downstream'), 'Carol', editablePath);
+    }
 
     const viewer = await downstream.newPage();
     await viewer.goto(editablePath);
@@ -257,7 +293,7 @@ export async function collectionsClick({page, origin, mainOrigin, meteorToken, m
     if (pausedMeteor) process.kill(pausedMeteor, 'SIGCONT');
     await downstream.close();
     await guest.close();
-    await legacy.close();
+    await legacy?.close();
     await recipient.close();
   }
 }

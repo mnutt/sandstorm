@@ -12,6 +12,9 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {expect} from '@playwright/test';
 
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const build = process.env.SANDSTORM_NATIVE_BUILD_DIR || join(root, 'build/dev');
+
 async function verifyClientOffer(page, origin) {
   const app = page.frameLocator('.frame-stage iframe:visible');
   await app.locator('body').evaluate((body, shellOrigin) => {
@@ -75,13 +78,12 @@ async function verifyClientOffer(page, origin) {
 
 async function verifyUploadedUpgrade(grain, origin, originalId, title) {
   const destination = grain.url();
-  const root = fileURLToPath(new URL('../../../', import.meta.url));
   const work = await mkdtemp(join(tmpdir(), 'sandstorm-upgrade-spk-'));
   const apps = await grain.context().newPage();
   try {
     // Sign version 1 with the same fixture key as the installed version 0.
     const stage = join(work, 'app');
-    await cp(join(root, 'build/dev/packages/spk-stage/sandstorm/test-app'), stage, {recursive:true});
+    await cp(join(build, 'packages/spk-stage/sandstorm/test-app'), stage, {recursive:true});
     const definition = join(stage, 'test-app.capnp');
     const source = await readFile(definition, 'utf8');
     assert.ok(source.includes('appVersion = 0,'));
@@ -89,7 +91,7 @@ async function verifyUploadedUpgrade(grain, origin, originalId, title) {
     const binary = join(stage, 'test-app');
     await writeTestAppVariant(await readFile(binary), binary, 'Test Two');
     const spk = join(work, 'replacement.spk');
-    execFileSync(join(root, 'build/dev/bin/spk'), ['pack',
+    execFileSync(join(build, 'bin/spk'), ['pack',
       '-k', join(root, 'src/sandstorm/test-app/test-app.key'), '-I', join(root, 'src'),
       '-p', definition + ':pkgdef', spk]);
     const id = createHash('sha256').update(await readFile(spk)).digest('hex').slice(0, 32);
@@ -113,7 +115,7 @@ async function verifyUploadedUpgrade(grain, origin, originalId, title) {
     await expect(apps.getByRole('button', {name:'Open app', exact:true})).toBeEnabled();
 
     // The original package can be collected once its last grain upgrades.
-    await upload(join(root, 'build/dev/packages/test-app.spk'), originalId);
+    await upload(join(build, 'packages/test-app.spk'), originalId);
     await expect(apps.getByLabel('App installation')).toContainText('A newer version is already installed.');
     await expect(apps.getByRole('button', {name:'Install app', exact:true})).toHaveCount(0);
 
@@ -130,7 +132,7 @@ async function verifyUploadedUpgrade(grain, origin, originalId, title) {
 }
 
 export async function verifyGrainCreation(page, origin) {
-  const bytes = await readFile(new URL('../../../build/dev/packages/test-app.spk', import.meta.url));
+  const bytes = await readFile(join(build, 'packages/test-app.spk'));
   const packageId = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
   const server = createServer((request, response) => {
     if (request.url !== '/test-app.spk') { response.writeHead(404).end(); return; }
