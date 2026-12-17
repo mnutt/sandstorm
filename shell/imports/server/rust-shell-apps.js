@@ -7,7 +7,7 @@ const text = value => Buffer.from(String(value || "")).subarray(0, 160).toString
 export async function rustAppActions(accountId, page = 0, appId = "") {
   const rows = await globalDb.collections.userActions.find({ userId: accountId, ...(appId ? {appId} : {}) },
     { sort: { appId: 1, _id: 1 }, skip: page * 100, limit: 101,
-      fields: { title: 1, appTitle: 1, appId: 1, packageId: 1 } }).fetchAsync();
+      fields: { title: 1, nounPhrase: 1, appTitle: 1, appId: 1, packageId: 1 } }).fetchAsync();
   const actions = rows.slice(0, 100);
   const appIds = [...new Set(actions.map(row => row.appId).filter(Boolean))];
   const packageIds = [...new Set(actions.map(row => row.packageId).filter(Boolean))];
@@ -41,7 +41,8 @@ export async function rustAppActions(accountId, page = 0, appId = "") {
   }
   const staticPrefix = "/image-assets";
   return { actions: actions.map(row => ({ key: row._id, appId: row.appId || row._id,
-    title: text(row.title?.defaultText || "New grain"), appTitle: text(row.appTitle?.defaultText || "Installed app"),
+    nounPhrase: text(row.nounPhrase?.defaultText),
+    title: text(row.title?.defaultText || "New grain"), appTitle: text(row.appTitle?.defaultText),
     iconSrc: byPackage.has(row.packageId) ? iconSrcForPackage(byPackage.get(row.packageId), "appGrid", staticPrefix) : "",
     shortDescription: text(byPackage.get(row.packageId)?.manifest?.metadata?.shortDescription?.defaultText),
     grainCount: counts.get(row.appId) || 0,

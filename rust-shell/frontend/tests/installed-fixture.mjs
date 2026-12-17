@@ -1,9 +1,20 @@
 import {createCipheriv, createHash, randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {access, readFile, realpath, rename, writeFile} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+
+export const testGrainTitle = 'Untitled Sandstorm Test App instance';
+
+// Give grains distinct names only where the test needs to tell them apart.
+export async function renameGrain(page, title) {
+  await page.getByRole('button', {name:'Rename grain', exact:true}).click();
+  await page.getByLabel('Grain title', {exact:true}).fill(title);
+  await page.getByRole('button', {name:'Save title', exact:true}).click();
+  await expect(page.getByRole('heading', {name:title, exact:true})).toBeVisible();
+}
 
 export async function assertTestInstallation(directory) {
   const path = await realpath(directory);

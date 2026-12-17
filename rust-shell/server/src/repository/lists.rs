@@ -269,7 +269,8 @@ impl Repository {
                     },
                     key,
                     title: clipped(&string(row, "title.defaultText"), 160, "New grain"),
-                    app_title: clipped(&string(row, "appTitle.defaultText"), 160, "Installed app"),
+                    noun_phrase: clipped(&string(row, "nounPhrase.defaultText"), 160, ""),
+                    app_title: clipped(&string(row, "appTitle.defaultText"), 160, ""),
                     icon_src: self.package_icon(package, true),
                     version: package
                         .map(|p| {
@@ -364,7 +365,7 @@ fn app_actions_pipeline(account: &str, app_ids: Option<&[&str]>) -> Vec<Document
     let mounted = vec![
         doc! {"$match":mount_query},
         doc! {"$project":{"appId":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
-        "manifest.actions.input.none":1,"manifest.actions.title":1,"manifest.appTitle":1,
+        "manifest.actions.input.none":1,"manifest.actions.title":1,"manifest.actions.nounPhrase":1,"manifest.appTitle":1,
         "manifest.appMarketingVersion.defaultText":1,"manifest.metadata.shortDescription.defaultText":1,"manifest.metadata.icons.appGrid":1}},
         doc! {"$sort":{"appId":1,"_id":1}},
         doc! {"$group":{"_id":"$appId","mount":{"$first":"$$ROOT"}}},
@@ -378,7 +379,7 @@ fn app_actions_pipeline(account: &str, app_ids: Option<&[&str]>) -> Vec<Document
         "preserveNullAndEmptyArrays":true}},
         doc! {"$match":{"$or":[{"actionIndex":null},{"manifest.actions.input.none":{"$exists":true}}]}},
         doc! {"$project":{"appId":1,"actionIndex":1,"rustMountId":1,"timestamp":1,"rustViewRevision":1,
-        "development":{"$literal":true},"title":"$manifest.actions.title","appTitle":"$manifest.appTitle",
+        "development":{"$literal":true},"title":"$manifest.actions.title","nounPhrase":"$manifest.actions.nounPhrase","appTitle":"$manifest.appTitle",
         "manifest.metadata":1,"manifest.appMarketingVersion":1}},
     ];
     vec![
@@ -386,7 +387,7 @@ fn app_actions_pipeline(account: &str, app_ids: Option<&[&str]>) -> Vec<Document
         doc! {"$lookup":{"from":"devpackages","localField":"appId","foreignField":"appId",
         "pipeline":[{"$limit":1},{"$project":{"_id":1}}],"as":"mounted"}},
         doc! {"$match":{"mounted.0":{"$exists":false}}},
-        doc! {"$project":{"appId":1,"packageId":1,"title":1,"appTitle":1}},
+        doc! {"$project":{"appId":1,"packageId":1,"title":1,"nounPhrase":1,"appTitle":1}},
         doc! {"$unionWith":{"coll":"devpackages","pipeline":mounted}},
         doc! {"$sort":{"appId":1,"_id":1,"actionIndex":1}},
     ]

@@ -12,6 +12,8 @@ pub struct AppAction {
     pub version: String,
     pub key: String,
     pub title: String,
+    #[serde(default, rename = "nounPhrase")]
+    pub noun_phrase: String,
     #[serde(rename = "appTitle")]
     pub app_title: String,
     #[serde(default, rename = "appId")]

@@ -739,6 +739,7 @@ fn write_apps(
         let mut out = actions.reborrow().get(i as u32);
         out.set_key(&action.key);
         out.set_title(&action.title);
+        out.set_noun_phrase(&action.noun_phrase);
         out.set_app_title(&action.app_title);
         out.set_short_description(&action.short_description);
         out.set_version(&action.version);

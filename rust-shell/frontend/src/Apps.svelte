@@ -7,9 +7,9 @@
   import AppIcon from './components/ui/AppIcon.svelte';
   import Button from './components/ui/Button.svelte';
   import TextInput from './components/ui/TextInput.svelte';
-  import NativeSelect from './components/ui/NativeSelect.svelte';
+  import { defaultGrainTitle } from './lib/apps';
   import Panel from './components/ui/Panel.svelte';
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { rememberRoute, appRoute, installRoute } from './lib/router';
   import { installationError, type InstallCatalog } from './lib/install';
   import type { ShellService, ShellState, AppAction } from './lib/shell';
@@ -70,7 +70,7 @@
     event.preventDefault();
     navigate(appRoute(id));
   }
-  $effect(() => { appId; selected = ''; page = 0; });
+  $effect(() => { appId; page = 0; });
   let actions: AppAction[] = $state([]);
   let tilesPage: AppAction[] = $state([]);
   let popular: AppAction[] = $state([]);
@@ -83,17 +83,9 @@
   const creating = $derived(creation.status === 'pending');
   let error = $state('');
   const uncertain = $derived(creation.status === 'unknown');
-  let selected = $state('');
-  let title = $state('New grain');
   let search = $state('');
-  let createForm = $state<HTMLFormElement>();
-  const selectedApp = $derived(actions.find(action => (action.appId || action.key) === appId));
-  function choose(app: AppAction) {
-    if (creation.status !== 'idle') return;
-    selected = app.key;
-    title = app.title || 'New grain';
-    void tick().then(() => createForm?.querySelector<HTMLInputElement>('input')?.focus());
-  }
+  const appActions = $derived(actions.filter(action => (action.appId || action.key) === appId));
+  const selectedApp = $derived(appActions[0]);
   let epoch = 0;
   let alive = true;
   async function load() {
@@ -128,15 +120,14 @@
     appsVersion;
     appId; page; search;
     if (status === 'ready' && !fixture) untrack(() => { void load(); });
-    else { ++epoch; loaded = false; actions = []; tilesPage = []; popular = []; total = 0; more = false; selected = ''; title = 'New grain'; loading = false; }
+    else { ++epoch; loaded = false; actions = []; tilesPage = []; popular = []; total = 0; more = false; loading = false; }
   });
   onDestroy(() => { alive = false; ++epoch; });
-  async function create(event: SubmitEvent) {
-    event.preventDefault();
-    if (creation.status !== 'idle' || !selected || !title.trim()) return;
+  async function create(action: AppAction) {
+    if (loading || creation.status !== 'idle' || !action.key) return;
     error = '';
     try {
-      const id = await service.createGrain(selected, title);
+      const id = await service.createGrain(action.key, defaultGrainTitle(action));
       if (alive) created(id);
     } catch (failure) {
       // The account-scoped service retains the outcome even after this page unmounts.
@@ -190,23 +181,15 @@
         <div class="app-detail-heading" class:dev-background={selectedApp.development}>
           <div class="app-summary"><AppIcon src={selectedApp.iconSrc} /><div><h2>{selectedApp.appTitle}</h2><p>{selectedApp.shortDescription}</p>
             <small>Version {selectedApp.version || 'unknown'}</small></div></div>
-          {#if selectedApp.key}<Button disabled={loading || creation.status !== 'idle'} onclick={() => choose(selectedApp)}>New grain</Button>{/if}
+          {#each appActions as action (action.key)}
+            {#if action.key}
+              <Button disabled={loading || creation.status !== 'idle'} onclick={() => create(action)}>
+                {appActions.length === 1 ? (creating ? 'Creating grain…' : 'New grain') : action.title}
+              </Button>
+            {/if}
+          {/each}
         </div>
       {:else}<p>This app is not in the loaded installed-app list.</p><Button variant="secondary" onclick={() => navigate('/apps')}>Back to apps</Button>{/if}
-      {#if appId && (selected || uncertain)}
-      <form bind:this={createForm} onsubmit={create} aria-label="Create a grain">
-        <h2>{selectedApp ? `Create with ${selectedApp.appTitle}` : 'Create a grain'}</h2>
-        <label for="app-action">Installed app action</label>
-        <NativeSelect id="app-action" bind:value={selected} disabled={creating || uncertain} required>
-          <option value="">Choose an action</option>
-          {#each actions as action (action.key)}<option value={action.key}>{action.title}</option>{/each}
-        </NativeSelect>
-        <label for="new-grain-title">Grain title</label>
-        <TextInput id="new-grain-title" bind:value={title} required disabled={creating || uncertain} />
-        <div class="form-actions"><Button type="submit" disabled={creation.status !== 'idle' || !selected || !title.trim()}>{creating ? 'Creating grain…' : 'Create grain'}</Button>
-        <Button variant="secondary" disabled={creating || uncertain} onclick={() => { selected = ''; }}>Cancel</Button></div>
-      </form>
-      {/if}
     {/if}
     {#if appId && selectedApp}<div class="app-grains"><Grains model={appGrains} {service} {navigate} {appId} /></div>{/if}
     {#if !appId}<Pagination page={displayedPage} {more} busy={loading} label="Apps" change={next => { if (page === next) void load(); else page = next; }} />{/if}
@@ -246,9 +229,6 @@
   .app-summary h2 { color: var(--ss-text); font-size: var(--ss-text-title); overflow-wrap: anywhere; }
   .app-summary p { color: var(--ss-muted); margin: 0; font-size: var(--ss-text-small); }
   .app-grains { margin-top: var(--ss-space-4); }
-  form { display: grid; gap: var(--ss-space-2); max-width: 32rem; margin-top: var(--ss-space-5); padding-top: var(--ss-space-4); border-top: 1px solid var(--ss-border); }
-  form h2 { color: var(--ss-text); font-size: 1rem; }
-  .form-actions { display: flex; flex-wrap: wrap; gap: var(--ss-space-2); margin-top: var(--ss-space-2); }
   label { font-weight: 600; font-size: var(--ss-text-small); }
   @media (max-width: 450px) { .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

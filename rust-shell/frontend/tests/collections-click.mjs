@@ -1,5 +1,6 @@
 // Exercise Collections sharing, cycles and revocation through the native shell.
 import assert from 'node:assert/strict';
+import {renameGrain} from './installed-fixture.mjs';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {expect} from '@playwright/test';
@@ -18,9 +19,8 @@ const nativeFrame = page => page.frameLocator('.frame-stage iframe:visible');
 async function createCollection(page, origin, title) {
   await page.goto(origin + '/apps/' + appId);
   await page.getByRole('button', {name:'New grain', exact:true}).click();
-  await page.getByLabel('Grain title').fill(title);
-  await page.getByRole('button', {name:'Create grain', exact:true}).click();
   await page.waitForURL(/\/grain\/[^/]+$/);
+  await renameGrain(page, title);
   await expect(nativeFrame(page).locator('button[title="add description"]')).toBeVisible({timeout:60000});
   return new URL(page.url()).pathname.split('/')[2];
 }

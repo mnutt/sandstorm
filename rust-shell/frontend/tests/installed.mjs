@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {test, before, after} from 'node:test';
 import {chromium, expect} from '@playwright/test';
 import recoveryCases from './recovery-cases.cjs';
-import {assertTestInstallation, seedTestPackage} from './installed-fixture.mjs';
+import {testGrainTitle, assertTestInstallation, seedTestPackage} from './installed-fixture.mjs';
 import {closeMongo, mongoValue, prepareRecovery, runRecovery} from './recovery.mjs';
 import {verifyGrainSessions} from './installed-grain.mjs';
 
@@ -46,7 +46,7 @@ async function withPage(account, run) {
 }
 const account = () => ({name: randomUUID().replaceAll('-', ''), admin: false});
 
-async function openTestGrain(page, title = "Installed test grain") {
+async function openTestGrain(page, title = testGrainTitle) {
   const {packageId, manifest} = await seedTestPackage(directory, mongoValue);
   const id = await page.evaluate(async ({packageId, command, title}) => {
     await Meteor.callAsync('addUserActions', packageId);

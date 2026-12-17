@@ -3,6 +3,27 @@ import { FailureCode, type AppActionHandle$Client } from '../generated/shell';
 import type { AppAction } from './model';
 import { ApplicationError, unwrap, applicationErrorMessage } from './results';
 
+// Older manifests describe the action ("New Etherpad Pad") without a noun phrase.
+function legacyAppTitle(title: string): string {
+  const name = title.trim().replace(/^New /, '').trim();
+  if (name.startsWith('Hacker CMS')) return 'Hacker CMS';
+  return name.split(' ')[0] || 'Installed app';
+}
+
+export function defaultGrainTitle({appTitle, title, nounPhrase}: AppAction): string {
+  const app = appTitle.trim();
+  let noun = nounPhrase.trim();
+  if (!noun) {
+    noun = title.trim();
+    if (noun.startsWith('New ')) {
+      noun = noun.slice(4).trim();
+      if (noun === app || noun.startsWith(app + ' ')) noun = noun.slice(app.length).trim();
+      noun = noun.toLowerCase();
+    }
+  }
+  return ['Untitled', app, noun || 'grain'].filter(Boolean).join(' ');
+}
+
 export type CreationState =
   | { status: 'idle' }
   | { status: 'pending' }
@@ -49,7 +70,7 @@ export class AppService {
     try {
       const response = await this.connection.run(this.connection.shell.listApps(params => { params.page=page; params.appId=appId; params.catalog=catalogSearch !== undefined; params.search=catalogSearch ?? ''; }).promise(), 'Load apps');
       const result = unwrap(response.result);
-      const decode = (items: typeof result.actions): AppAction[] => [...items].map(action => ({development:action.development,grainCount:action.grainCount,key:action.key,title:action.title,appTitle:action.appTitle,shortDescription:action.shortDescription,version:action.version,appId:action.appId,iconSrc:action.iconSrc,lastUsed:action.lastUsed}));
+      const decode = (items: typeof result.actions): AppAction[] => [...items].map(action => ({development:action.development,grainCount:action.grainCount,key:action.key,title:action.title,nounPhrase:action.nounPhrase,appTitle:action.appTitle || legacyAppTitle(action.title),shortDescription:action.shortDescription,version:action.version,appId:action.appId,iconSrc:action.iconSrc,lastUsed:action.lastUsed}));
       return {actions:decode(result.actions), limited:result.limited, total:result.total, mostUsed:catalogSearch === undefined ? [] : decode(result.mostUsed)};
     } catch (error) {
       throw new Error(applicationErrorMessage(error, 'Could not load installed apps. Please try again.'));

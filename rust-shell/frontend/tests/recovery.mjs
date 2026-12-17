@@ -1,5 +1,5 @@
 // Installed-server recovery gate. Each scenario owns its installation.
-import {assertTestInstallation, encryptFixtureValue, fixtureTokenId as idOf, seedRequestGrant, seedTestPackage} from './installed-fixture.mjs';
+import {renameGrain, testGrainTitle, assertTestInstallation, encryptFixtureValue, fixtureTokenId as idOf, seedRequestGrant, seedTestPackage} from './installed-fixture.mjs';
 import assert from 'node:assert/strict';
 import recoveryCases from './recovery-cases.cjs';
 import {execFile, spawn} from 'node:child_process';
@@ -235,7 +235,7 @@ async function deleteRestoredGrain(page, id) {
 }
 
 async function verifyBackendRestore(directory, page) {
-  const app = await createSeededGrain(directory, page, 'Restore source');
+  const app = await createSeededGrain(directory, page);
   await expect(app.getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
   const grainId = new URL(page.url()).pathname.split('/')[2];
   const grain = await mongoValue(directory, `(() => {
@@ -1326,21 +1326,19 @@ async function uploadTestAvatar(page) {
 const meteorTestApp = process.env.SANDSTORM_METEOR_TESTAPP_PATH ||
   fileURLToPath(new URL('../../../build/dev/packages/meteor-testapp.spk', import.meta.url));
 
-async function createSeededGrain(directory, page, title, fixture) {
+async function createSeededGrain(directory, page, fixture) {
   const {packageId} = await seedTestPackage(directory, mongoValue, fixture);
   await page.goto(mainOrigin + '/login');
   await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
   await expect(page.locator('.account-name')).toHaveText(/Alice/);
   await page.goto(mainOrigin + '/install/' + packageId);
-  return installAndCreateGrain(page, title);
+  return installAndCreateGrain(page);
 }
 
-async function installAndCreateGrain(page, title) {
+async function installAndCreateGrain(page) {
   await page.getByRole('button', {name:'Install app', exact:true}).click({timeout:90000});
   await page.getByRole('button', {name:'Open app', exact:true}).click();
   await page.getByRole('button', {name:'New grain', exact:true}).click();
-  await page.getByLabel('Grain title').fill(title);
-  await page.getByRole('button', {name:'Create grain', exact:true}).click();
   return page.frameLocator('.frame-stage iframe:visible');
 }
 
@@ -1351,7 +1349,7 @@ async function verifyProfileInApp(page) {
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', {name:'Upload an SPK', exact:true}).click();
   await (await chooser).setFiles(meteorTestApp);
-  const app = await installAndCreateGrain(page, 'Profile test');
+  const app = await installAndCreateGrain(page);
   await expect(app.locator('#name')).toHaveText('name: Alice Native', {timeout:60000});
   await expect(app.locator('#preferredHandle')).toHaveText('preferredHandle: alice_native');
   await expect(app.locator('#pronouns')).toHaveText('pronouns: robot');
@@ -1593,7 +1591,7 @@ async function verifyDirectShare(directory, page, grainId) {
 
 async function verifyGrainTrash(directory, owner, bob, source) {
   // Use a fresh grain so earlier resharing grants cannot affect the list.
-  const owned = 'Copy of Copy of Installed test grain';
+  const owned = 'Copy of Copy of ' + testGrainTitle;
   const toolbarTrash = page => page.locator('header').getByRole('button', {name:'Move to Trash', exact:true});
   const restore = page => page.getByRole('button', {name:'Restore from Trash'});
   const select = (page, title) => page.getByRole('checkbox', {name:'Select ' + title, exact:true});
@@ -1695,7 +1693,7 @@ async function verifyGrainLinks(directory, browser, owner, grainId) {
     await verifyNoAccess();
 
     await owner.goto(url);
-    const original = 'Installed test grain';
+    const original = testGrainTitle;
     await expect(owner.frameLocator('.frame-stage iframe:visible').getByRole('heading', {name:'Test App'})).toBeVisible({timeout:30000});
     await expect(owner.getByRole('heading', {name:original, exact:true})).toBeVisible();
     // The copy starts with a named role, while the original stays roleless.
@@ -1829,7 +1827,7 @@ async function stopGrain(directory, page, grainId) {
 }
 
 async function verifyAppHooks(directory, page) {
-  const app = await createSeededGrain(directory, page, 'AppHooks test', meteorTestApp);
+  const app = await createSeededGrain(directory, page, meteorTestApp);
   await expect(app.locator('#serverRuntime')).toHaveText(
     'serverRuntime: ' + (process.env.EXPECTED_SERVER_RUNTIME ?? 'classic'), {timeout:60000});
   const grainId = new URL(page.url()).pathname.split('/')[2];
@@ -3654,9 +3652,8 @@ async function verifyPowerboxQueries(directory, page, grainId) {
   const appId = await mongoValue(directory, `db.grains.findOne({_id:${JSON.stringify(grainId)}}).appId`);
   await page.goto(origin + '/apps/' + appId);
   await page.getByRole('button', {name:'New grain', exact:true}).click();
-  await page.getByLabel('Grain title').fill('Powerbox requester');
-  await page.getByRole('button', {name:'Create grain', exact:true}).click();
   await page.waitForURL(/\/grain\/[^/]+$/);
+  await renameGrain(page, 'Powerbox requester');
   assert.notEqual(new URL(page.url()).pathname.split('/')[2], grainId);
   const requester = page.frameLocator('.frame-stage iframe:visible');
   await requester.locator('#do-powerbox-request').click();
@@ -4467,9 +4464,8 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await page.evaluate(() => sessionStorage.clear());
   await page.goto(origin + '/apps/' + sourceGrain.appId);
   await page.getByRole('button',{name:'New grain',exact:true}).click();
-  await page.getByLabel('Grain title').fill('Powerbox requester');
-  await page.getByRole('button',{name:'Create grain',exact:true}).click();
   await page.waitForURL(/\/grain\/[^/]+$/);
+  await renameGrain(page, 'Powerbox requester');
   const secondId = new URL(page.url()).pathname.split('/')[2];
   assert.notEqual(secondId,grainId);
   await expect(button).toBeVisible();
@@ -4998,7 +4994,7 @@ export async function runRecovery(directory, keys, {grain:grainId, token:meteorT
       if (needsGrain) {
         const setup = await browser.newPage({ignoreHTTPSErrors:true});
         try {
-          const app = await createSeededGrain(directory, setup, 'Installed test grain');
+          const app = await createSeededGrain(directory, setup);
           await expect(app.getByRole('heading',{name:'Test App'})).toBeVisible({timeout:30000});
           grainId = new URL(setup.url()).pathname.split('/')[2];
         } finally {

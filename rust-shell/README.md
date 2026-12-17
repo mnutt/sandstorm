@@ -671,10 +671,11 @@ App-gallery search still applies to its displayed page. Concurrent writes may mo
 
 ### Installed apps and grain creation
 
-The **Apps** page lists installed account-owned actions in pages of 100. It refreshes
-on entry/reconnect and page changes. Choose an action and title to create and open
-a grain here. Installation and upgrades also have native UI; development-only app
-actions remain in the main shell.
+On the **Apps** page, open an app and click **New grain** to create and open
+a grain immediately. Apps with multiple creation actions show a button for each.
+The initial title combines “Untitled”, the app name and the action’s noun phrase,
+such as “Untitled Roundcube mailbox”. For older apps, the shell infers the noun
+from the action title. Use **Rename grain** to change the title later.
 
 The browser supplies only an action ID and title. Rust resolves the package and
 command from the signed-in account’s installed action, checks invitation and quota

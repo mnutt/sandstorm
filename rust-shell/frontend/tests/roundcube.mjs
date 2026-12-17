@@ -18,9 +18,7 @@ export async function verifyRoundcube(page, origin, directory, mongo, certChain)
   await page.getByRole('button', {name:'Open app', exact:true}).click();
   await expect(page).toHaveURL(origin + '/apps/' + appId);
   await page.getByRole('button', {name:'New grain', exact:true}).click();
-  const title = 'New Roundcube Mailbox';
-  await expect(page.getByLabel('Grain title')).toHaveValue(title);
-  await page.getByRole('button', {name:'Create grain', exact:true}).click();
+  const title = 'Untitled Roundcube mailbox';
   await page.waitForURL(/\/grain\/[^/]+$/);
   await expect(page.locator('.grain-title h2')).toHaveText(title);
   const mailbox = page.frameLocator('.frame-stage iframe:visible');

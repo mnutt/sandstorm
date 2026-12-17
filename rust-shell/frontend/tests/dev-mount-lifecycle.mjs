@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {chmod, cp, mkdtemp, readFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
-import {seedTestPackage, writeTestAppVariant} from './installed-fixture.mjs';
+import {testGrainTitle, seedTestPackage, writeTestAppVariant} from './installed-fixture.mjs';
 import {expect} from '@playwright/test';
 
 export async function verifyDevMountLifecycle(directory, page, origin, mongoValue, isolatedProcess) {
@@ -23,10 +23,8 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
   async function heading(p, name) {
     await expect(frame(p).getByRole('heading', {name,exact:true})).toBeVisible({timeout:45000});
   }
-  async function create(p, title) {
+  async function create(p) {
     await p.getByRole('button',{name:'New grain',exact:true}).click();
-    await p.getByLabel('Grain title').fill(title);
-    await p.getByRole('button',{name:'Create grain',exact:true}).click();
     await expect(p).toHaveURL(/\/grain\/[^/]+$/, {timeout:45000});
     return new URL(p.url()).pathname.split('/')[2];
   }
@@ -48,7 +46,7 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
   await expect(install.or(open)).toBeVisible();
   if (await install.isVisible()) await install.click();
   await open.click();
-  const grain = await create(page, 'Installed runtime');
+  const grain = await create(page);
   await heading(page,'Test App');
   const grainUrl = page.url();
   const devOnly = '0'.repeat(52);
@@ -69,9 +67,9 @@ export async function verifyDevMountLifecycle(directory, page, origin, mongoValu
     await expect(installedList.locator('.app-tile').first()).toHaveAttribute('href','/apps/'+devOnly);
     await devTile.click();
     await expect(other.locator('.app-detail-heading')).toHaveCSS('background-image', /devmode\.png/);
-    const unrelated = await create(other,'First dev grain');
+    const unrelated = await create(other);
     await heading(other,'Dev Only');
-    const tabIcon = other.getByRole('link',{name:'Switch to First dev grain'}).locator('img');
+    const tabIcon = other.getByRole('link',{name:'Switch to ' + testGrainTitle}).locator('img');
     await expect(tabIcon).toBeVisible();
     await expect.poll(() => tabIcon.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
     const pid = await isolatedProcess(directory,'grain',unrelated);

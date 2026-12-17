@@ -124,6 +124,7 @@ async function runWorkflow(name) {
   let uploadedPicture;
   const grainTitles = {};
   let creations = 0;
+  let denyCreation = true;
   let failCreation = false;
   let holdOpen = false;
   let releaseOpen;
@@ -237,7 +238,8 @@ async function runWorkflow(name) {
       if (appId === 'denied-test') throw Object.assign(new Error('App list denied.'),{status:403});
       const action = {key:id+'-action',title:'New document',appTitle:'Test app',appId:'test-app',grainCount:3,shortDescription:'A simple editor for notes and documents',iconSrc:'',lastUsed:'2026-01-01T00:00:00.000Z'};
       const late = {...action,key:'late',appId:'popular',appTitle:'Popular editor',grainCount:20};
-      if (appId) return {actions:appId === 'popular' ? [late] : [action], limited:false};
+      if (appId === 'popular') return {actions:[late, {...late,key:'sheet',title:'Start spreadsheet',nounPhrase:'workbook'}], limited:false};
+      if (appId) return {actions:[action], limited:false};
       if (page === 0) {
         const others = Array.from({length:99}, (_,index) => ({
           ...action, key:'fixture-action-'+index, appId:'fixture-'+index,
@@ -248,9 +250,10 @@ async function runWorkflow(name) {
       return {actions:[{...action,key:'extra-action'},late], limited:false};
     },
     createGrain: async (id, action, title, beforeCreate) => {
-      if (action !== id+'-action') throw Object.assign(new Error('Action not available to this account.'), {status:403});
-      if (title === 'Denied creation') throw Object.assign(new Error('You must be invited to create grains.'), {status:403});
-      assert.equal(title,'Created in Rust');
+      if (action !== id+'-action' && action !== 'sheet') throw Object.assign(new Error('Action not available to this account.'), {status:403});
+      if (denyCreation || title === 'Denied creation') throw Object.assign(new Error('You must be invited to create grains.'), {status:403});
+      assert.equal(action, failCreation ? 'sheet' : id+'-action');
+      assert.equal(title, failCreation ? 'Untitled Popular editor workbook' : 'Untitled Test app document');
       await beforeCreate(); ++creations;
       if (failCreation) throw new Error('Simulated lost creation result');
       return id+'-created';
@@ -1120,15 +1123,12 @@ async function runWorkflow(name) {
     await page.reload();
     await expect(page.locator('.grain-item')).toHaveCount(1);
     await page.getByRole('button', {name:'New grain',exact:true}).click();
-    await page.getByLabel('Installed app action').selectOption('alice-action');
-    await page.getByLabel('Grain title').fill('Denied creation');
-    await page.getByRole('button', {name:'Create grain',exact:true}).click();
     await expect(page.getByRole('alert')).toHaveText('You must be invited to create grains.');
     assert.equal(creations,0,'a policy denial must not create or replay a grain');
     await expect(page.getByText('The request was not retried. Check your grains before creating another.')).toHaveCount(0);
     await page.getByRole('button', {name:'Dismiss',exact:true}).click();
-    await page.getByLabel('Grain title').fill('Created in Rust');
-    await page.getByRole('button', {name:'Create grain',exact:true}).click();
+    denyCreation = false;
+    await page.getByRole('button', {name:'New grain',exact:true}).click();
     await expect.poll(() => new URL(page.url()).pathname).toBe('/grain/alice-created');
     await page.locator('.open-grains li.current button').waitFor();
     await expect.poll(()=>liveGrains.size).toBe(1);
@@ -1139,20 +1139,17 @@ async function runWorkflow(name) {
     await expect(page.getByText('Grain created.', {exact:true})).toHaveCount(0);
     await expect(page.getByRole('button', {name:'Open created grain',exact:true})).toHaveCount(0);
     await expect(page.getByRole('button', {name:'Create another grain',exact:true})).toHaveCount(0);
-    await page.getByRole('link', {name:'Open Test app',exact:true}).first().click();
-    await page.getByRole('button', {name:'New grain',exact:true}).click();
-    await page.getByLabel('Installed app action').selectOption('alice-action');
-    await page.getByLabel('Grain title').fill('Created in Rust');
-    await page.getByRole('button', {name:'Create grain',exact:true}).click();
+    await page.getByRole('link', {name:'Open Popular editor',exact:true}).first().click();
+    await page.getByRole('button', {name:'Start spreadsheet',exact:true}).click();
     await page.getByText('The request was not retried. Check your grains before creating another.').waitFor();
-    await expect(page.getByRole('button', {name:'Create grain',exact:true})).toBeDisabled();
+    await expect(page.getByRole('button', {name:'New document',exact:true})).toBeDisabled();
     assert.equal(creations,2);
     await page.getByRole('button', {name:'Check grains',exact:true}).click();
     assert.equal(creations,2);
     failCreation = false;
     await page.getByRole('link', {name:'Apps',exact:true}).click();
     await page.getByText('The request was not retried. Check your grains before creating another.').waitFor();
-    await expect(page.getByRole('button', {name:'Create grain',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name:'Start spreadsheet',exact:true})).toHaveCount(0);
     await page.getByRole('link', { name: 'Grains', exact: true }).click();
     await page.getByRole('link', { name: 'Alice grain', exact: true }).waitFor();
     sessionGate = Promise.withResolvers();
