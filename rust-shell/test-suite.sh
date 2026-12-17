@@ -3,6 +3,13 @@
 set -eu
 name=$1
 shift
+heading= pass= fail= reset=
+if [[ -z ${NO_COLOR:-} && ${FORCE_COLOR:-} != 0 && ( -t 1 || -n ${FORCE_COLOR:-} ) ]]; then
+  heading=$'\e[1;36m'
+  pass=$'\e[1;32m'
+  fail=$'\e[1;31m'
+  reset=$'\e[0m'
+fi
 rerun=
 if [[ $name == Recovery ]]; then
   name="Recovery · ${RUST_RECOVERY_CASE:-default}"
@@ -12,7 +19,7 @@ fi
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   echo "::group::$name"
 else
-  printf '\n== %s ==\n' "$name"
+  printf '\n%s== %s ==%s\n' "$heading" "$name" "$reset"
 fi
 
 SECONDS=0
@@ -20,7 +27,8 @@ rc=0
 "$@" || rc=$?
 elapsed=$SECONDS
 result=Passed
-if ((rc)); then result=Failed; fi
+color=$pass
+if ((rc)); then result=Failed; color=$fail; fi
 
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   echo '::endgroup::'
@@ -33,9 +41,10 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
       printf '\nRerun locally with `%s`\n' "$rerun" >> "$GITHUB_STEP_SUMMARY"
     fi
   fi
-  if ((rc)); then printf '::error::'; fi
+  # Actions renders errors in red. Keep escape codes out of the annotation.
+  if ((rc)); then color='::error::'; reset=; fi
 fi
-printf '%s  %s (%ds)\n' "$result" "$name" "$elapsed"
+printf '%s%s%s  %s (%ds)\n' "$color" "$result" "$reset" "$name" "$elapsed"
 if ((rc)) && [[ -n $rerun ]]; then
   echo "Rerun with $rerun"
 fi

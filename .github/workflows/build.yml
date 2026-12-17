@@ -123,7 +123,14 @@ jobs:
         run: aa-exec -p sandstorm-ci -- ctest --test-dir build/rust -R '^sandstorm/' --no-tests=error --output-on-failure
 
       - name: Test Rust shell
-        run: aa-exec -p sandstorm-ci -- make -C rust-shell test-all-built 2>&1 | tee testlog.txt
+        env:
+          TERM: ansi
+          CARGO_TERM_COLOR: always
+          FORCE_COLOR: '1'
+        run: |
+          # Keep color in Actions and plain text in the downloadable log.
+          aa-exec -p sandstorm-ci -- make -C rust-shell test-all-built 2>&1 |
+            tee >(sed -u -E 's/\x1B\[[0-9;]*m//g' > testlog.txt)
         shell: bash
 
       - name: Upload Rust shell test log

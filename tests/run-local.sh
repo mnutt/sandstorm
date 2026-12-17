@@ -181,7 +181,7 @@ echo
 
 if "$STANDALONE"; then
   status=0
-  "$NODEJS" --test ../rust-shell/frontend/tests/standalone-recovery.mjs || status=$?
+  "$NODEJS" --test --test-reporter=spec ../rust-shell/frontend/tests/standalone-recovery.mjs || status=$?
   cleanExit "$status"
 fi
 
@@ -202,7 +202,7 @@ set +e
 
 export RUN_XFAIL="${RUN_XFAIL:-false}"
 if "$RUST_PLAYWRIGHT"; then
-  "$NODEJS" --test "${PLAYWRIGHT_ARGS[@]}" ../rust-shell/frontend/tests/installed.mjs
+  "$NODEJS" --test --test-reporter=spec "${PLAYWRIGHT_ARGS[@]}" ../rust-shell/frontend/tests/installed.mjs
 else
   "$NPM" test
 fi

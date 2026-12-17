@@ -51,7 +51,7 @@ test-all: package-standalone
 # CI builds the same artifacts with its own compiler settings.
 test-all-built: export RUST_SHELL_TEST_PROFILE := release
 test-all-built:
-	@$(MAKE) --no-print-directory -j1 test-built RUST_TEST_ARGS="-- --include-ignored --skip $(INTEROP_TEST) --test-threads=$(RUST_TEST_THREADS)"
+	@$(MAKE) --no-print-directory -j1 test-built RUST_TEST_ARGS="-- --color=$(or $(CARGO_TERM_COLOR),auto) --include-ignored --skip $(INTEROP_TEST) --test-threads=$(RUST_TEST_THREADS)"
 	@bash test-suite.sh "Standalone bootstrap" bash server/tests/standalone-bootstrap.sh
 	@$(MAKE) --no-print-directory test-installed
 
