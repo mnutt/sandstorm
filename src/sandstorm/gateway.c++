@@ -584,21 +584,26 @@ kj::String WildcardMatcher::makeHost(kj::StringPtr hostId) {
 void GatewayService::setRustShellService(kj::HttpService& service, bool primary) {
   rustShellHttp = service;
   rustShellOnly = primary;
+  waitForAppRouter();
+}
 
-  // HTTP can serve the shell before the TLS subscription connects the app router.
-  // Queue early calls on a promised capability, bounded in case startup fails.
+void GatewayService::waitForAppRouter() {
+  // At startup and after a Rust restart, HTTP can serve the shell before the
+  // TLS subscription connects the app router. Keep the same queue and deadline
+  // across failed connection attempts.
+  if (pendingAppRouter.get() != nullptr) return;
   auto pending = kj::newPromiseAndFulfiller<GatewayRouter::Client>();
   appRouter = GatewayRouter::Client(timer.timeoutAfter(30 * kj::SECONDS, kj::mv(pending.promise)));
-  initialAppRouter = kj::mv(pending.fulfiller);
+  pendingAppRouter = kj::mv(pending.fulfiller);
 }
 
 void GatewayService::connectAppRouter(TlsKeySource::Client source) {
   auto req = source.appRouterRequest();
   req.setLegacy(router);
   appRouter = req.send().getRouter();
-  if (initialAppRouter.get() != nullptr) {
-    initialAppRouter->fulfill(kj::cp(appRouter));
-    initialAppRouter = nullptr;
+  if (pendingAppRouter.get() != nullptr) {
+    pendingAppRouter->fulfill(kj::cp(appRouter));
+    pendingAppRouter = nullptr;
   }
 }
 
@@ -1253,6 +1258,7 @@ kj::Promise<void> GatewayTlsManager::subscribeKeys(
   }).catch_([this, &source, &timer, &gateway, retryDelay](kj::Exception&&) {
     // Startup ordering, database outages and Rust restarts are all recoverable.
     // Retain the last context while disconnected; only an explicit removal clears it.
+    gateway.waitForAppRouter();
     return timer.afterDelay(retryDelay).then([this, &source, &timer, &gateway, retryDelay]() {
       return subscribeKeys(source, timer, gateway, kj::min(retryDelay * 2, kj::SECONDS));
     });

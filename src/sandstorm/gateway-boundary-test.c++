@@ -193,20 +193,24 @@ KJ_TEST("WebSocket proxy abort and upstream EOF half-close the TLS writer only o
   KJ_EXPECT(writer.shutdowns == 1);
 }
 
-KJ_TEST("a grain can open before the gateway connects to the Rust app router") {
+KJ_TEST("grain requests wait for the Rust app router at startup and across reconnect attempts") {
   class Source final: public TlsKeySource::Server {
   public:
+    explicit Source(kj::StringPtr cookie): cookie(cookie) {}
+    kj::StringPtr cookie;
     class Apps final: public GatewayRouter::Server {
     public:
+      explicit Apps(kj::StringPtr cookie): cookie(cookie) {}
+      kj::StringPtr cookie;
       kj::Promise<void> openUiSession(OpenUiSessionContext ctx) override {
-        KJ_EXPECT(ctx.getParams().getSessionCookie() == "ro-current");
+        KJ_EXPECT(ctx.getParams().getSessionCookie() == cookie);
         ctx.getResults().setParentOrigin("https://example.org");
         ctx.getResults().setSession(kj::heap<Api>());
         return kj::READY_NOW;
       }
     };
     kj::Promise<void> appRouter(AppRouterContext ctx) override {
-      ctx.getResults().setRouter(kj::heap<Apps>());
+      ctx.getResults().setRouter(kj::heap<Apps>(cookie));
       return kj::READY_NOW;
     }
   };
@@ -219,9 +223,20 @@ KJ_TEST("a grain can open before the gateway connects to the Rust app router") {
   Response response(*f.table);
   auto first = f.gateway.request(kj::HttpMethod::GET, "/", f.headers, empty, response);
   KJ_EXPECT(!first.poll(f.io.waitScope));
-  f.gateway.connectAppRouter(kj::heap<Source>());
+  f.gateway.connectAppRouter(kj::heap<Source>("ro-current"));
   first.wait(f.io.waitScope);
   KJ_EXPECT(response.code == 204);
+
+  f.gateway.waitForAppRouter();
+  f.headers.set(f.cookie, "sandstorm-sid=ro-after-restart");
+  Response afterRestart(*f.table);
+  auto next = f.gateway.request(kj::HttpMethod::GET, "/", f.headers, empty, afterRestart);
+  KJ_EXPECT(!next.poll(f.io.waitScope));
+  f.gateway.waitForAppRouter();  // A failed socket connection must preserve the queued open.
+  KJ_EXPECT(!next.poll(f.io.waitScope));
+  f.gateway.connectAppRouter(kj::heap<Source>("ro-after-restart"));
+  next.wait(f.io.waitScope);
+  KJ_EXPECT(afterRestart.code == 204);
 }
 
 KJ_TEST("Rust-only cutover retires old UI sessions without contacting Meteor") {

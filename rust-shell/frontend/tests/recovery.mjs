@@ -5288,6 +5288,11 @@ export async function runRecovery(directory, keys, {grain:grainId, token:meteorT
       return;
     }
     if (recoveryCase === 'maintenance') {
+      page.on('response', response => {
+        if (response.request().isNavigationRequest() && response.status() >= 400) {
+          console.error('Maintenance navigation failed:', response.status(), response.statusText());
+        }
+      });
       await page.goto(origin + '/grain/' + grainId);
       await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
       const login = (await context.cookies(origin)).find(c => c.name === '__Host-sandstorm-rust-session');

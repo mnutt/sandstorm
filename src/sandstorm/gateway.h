@@ -83,6 +83,7 @@ public:
                  Tables& tables, kj::StringPtr baseUrl, kj::StringPtr wildcardHost,
                  kj::Maybe<kj::StringPtr> termsPublicId, bool allowLegacyRelaxedCSP);
 
+  void waitForAppRouter();
   void connectAppRouter(TlsKeySource::Client source);
   void setRustShellService(kj::HttpService& service, bool primary);
 
@@ -100,7 +101,7 @@ private:
   bool rustShellOnly = false;
   GatewayRouter::Client router;
   GatewayRouter::Client appRouter = nullptr;
-  kj::Own<kj::PromiseFulfiller<GatewayRouter::Client>> initialAppRouter;
+  kj::Own<kj::PromiseFulfiller<GatewayRouter::Client>> pendingAppRouter;
   Tables& tables;
 
   kj::Url baseUrl;
