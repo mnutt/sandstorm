@@ -164,8 +164,7 @@ module.exports["Test topbar trash button"] = function (browser) {
       done(Meteor.userId());
     }, [], function (result) {
       var devAccountId2 = result.value;
-      browser.execute("window.Meteor.logout()")
-      browser
+      browser.logoutAndWait()
         .loginDevAccount(devName1)
         .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1",
                     hackerCmsAppId)
@@ -182,12 +181,11 @@ module.exports["Test topbar trash button"] = function (browser) {
                         grainId, "petname", { allAccess: null },
                         { user: { accountId: devAccountId2, title: "title 1", } },
                         function(error, result) {
-                          Meteor.logout();
                           done({ error: error, result: result, });
                         });
           }, [grainId, devAccountId2], function (result) {
             browser.assert.equal(!result.value.error, true);
-            browser
+            browser.logoutAndWait()
               .loginDevAccount(devName2)
               .url(browser.launch_url + "/shared/" + result.value.result.token)
               .waitForElementVisible('.grain-frame', medium_wait)
@@ -202,20 +200,18 @@ module.exports["Test topbar trash button"] = function (browser) {
               .assert.textContains(".grain-interstitial>p", "This grain is in your trash.")
               .assert.not.elementPresent("#deleteGrain")
 
-              .execute("window.Meteor.logout()")
-
+              .logoutAndWait()
               .loginDevAccount(devName1)
               .executeAsync(function (grainId, devAccountId2, done) {
                 Meteor.call("newApiToken", { accountId: Meteor.userId() },
                             grainId, "petname", { allAccess: null },
                             { user: { accountId: devAccountId2, title: "title 2", } },
                             function(error, result) {
-                              Meteor.logout();
                               done({ error: error, result: result, });
                             });
               }, [grainId, devAccountId2], function (result) {
                 browser.assert.equal(!result.value.error, true)
-                browser
+                browser.logoutAndWait()
                   .loginDevAccount(devName2)
                   .url(browser.launch_url + "/shared/" + result.value.result.token)
                   .waitForElementVisible('.grain-frame', medium_wait)
