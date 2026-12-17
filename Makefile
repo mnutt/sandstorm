@@ -168,6 +168,10 @@ fast: sandstorm-$(BUILD)-fast.tar.xz
 test: sandstorm-$(BUILD)-fast.tar.xz test-app.spk tests/assets/meteor-testapp.spk
 	tests/run-local.sh sandstorm-$(BUILD)-fast.tar.xz test-app.spk
 
+.PHONY: release-gate-update-signature
+release-gate-update-signature: bundle
+	tests/release-gates/update-signature.sh
+
 release-gate-upgrade-308: sandstorm-$(BUILD)-fast.tar.xz tests/assets/meteor-testapp.spk
 	tests/release-gates/upgrade-from-308.sh
 lint: shell-env

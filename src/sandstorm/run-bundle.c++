@@ -3050,8 +3050,15 @@ private:
       CurlRequest(kj::str(url, ".sig"), signatureFile);
 
       auto expectedFingerprint = trim(readAll("./keys/release-key-fingerprint"));
-      verifyReleaseSignature(signatureFile, file,
-          "./bin/gpg", "./keys/release-keyring.gpg", expectedFingerprint, "./usr/lib");
+      // Run GPG under the installed bundle's root so the ELF interpreter and absolute
+      // library symlinks resolve there. The parent still needs the host filesystem to install.
+      Subprocess verifier([&]() {
+        enterChroot(nullptr, false);
+        verifyReleaseSignature(signatureFile, file,
+            "/bin/gpg", "/keys/release-keyring.gpg", expectedFingerprint, "/usr/lib");
+        return 0;
+      });
+      verifier.waitForSuccess();
 
       context.warning(kj::str("Signature is valid (", expectedFingerprint, ")."));
     }
