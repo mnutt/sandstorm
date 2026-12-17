@@ -51,6 +51,7 @@ protected:
   kj::Promise<void> installPackage(InstallPackageContext context) override;
   kj::Promise<void> tryGetPackage(TryGetPackageContext context) override;
   kj::Promise<void> deletePackage(DeletePackageContext context) override;
+  kj::Promise<void> grainSnapshot(GrainSnapshotContext context) override;
   kj::Promise<void> backupGrain(BackupGrainContext context) override;
   kj::Promise<void> restoreGrain(RestoreGrainContext context) override;
   kj::Promise<void> uploadBackup(UploadBackupContext context) override;
@@ -94,16 +95,16 @@ private:
     kj::ForkedPromise<Supervisor::Client> promise;
   };
 
-  struct BackingUpGrain {
-    kj::ForkedPromise<void> promise;
-    // Promise will be fulfiled when the backup is complete.
-  };
+  std::map<kj::StringPtr, StartingGrain> supervisors;
 
-  std::map<kj::StringPtr, kj::OneOf<StartingGrain, BackingUpGrain>> supervisors;
-  // Map of possibly-running grains. StartingGrain means the grain is actually
-  // running, or in the process of booting. BackingUpGrain means the grain is
-  // *not* running, but there is an in-progress backup, and it should not be
-  // started until the backup is complete.
+  // Serialize disk operations on each grain. Only operations which need a
+  // stopped sandbox also hold off supervisor starts.
+  struct StorageOperation {
+    bool blocksStart;
+    kj::ForkedPromise<void> done;
+  };
+  std::map<kj::StringPtr, StorageOperation> storageOperations;
+  auto reserveStorage(kj::StringPtr grainId, bool blocksStart);
 
   class PackageUploadStreamImpl;
   class FileUploadStream;

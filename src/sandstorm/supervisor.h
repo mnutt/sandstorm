@@ -88,6 +88,7 @@ private:
   kj::String appName;
   kj::String grainId;
   kj::String pkgPath;
+  kj::AutoCloseFd snapshotLock;
   kj::String varPath;
   kj::Vector<kj::String> command;
   kj::Vector<kj::String> environment;

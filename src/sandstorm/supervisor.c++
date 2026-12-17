@@ -48,6 +48,7 @@
 #include <dirent.h>
 #include <pwd.h>
 #include <grp.h>
+#include <sys/file.h>
 #include <sys/inotify.h>
 #include <map>
 #include <unordered_map>
@@ -477,11 +478,11 @@ void logSafely(const char* text) {
 void killChild() {
   if (childPid != 0) {
     kill(childPid, SIGKILL);
+    // Keep the grain lock until the app's PID namespace has shut down.
+    // This also runs from signal handlers, so only use async-signal-safe calls.
+    while (waitpid(childPid, nullptr, 0) < 0 && errno == EINTR) {}
     childPid = 0;
   }
-
-  // We don't have to waitpid() because when we exit the child will be adopted by init which will
-  // automatically reap it.
 }
 
 [[noreturn]] void killChildAndExit(int status) {
@@ -880,6 +881,11 @@ void SupervisorMain::checkPaths() {
       }
     }
   }
+
+  // Multiple supervisors may race to reconnect. Only a snapshot writer
+  // needs exclusive access, and its lock survives a backend restart.
+  snapshotLock = raiiOpen(varPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  KJ_SYSCALL(flock(snapshotLock, LOCK_SH));
 
   // Create the temp directory if it doesn't exist.  We only need one tmpdir because we're just
   // going to bind it to a private mount anyway.

@@ -132,6 +132,8 @@ interface Backend {
   # ----------------------------------------------------------------------------
   # backups
 
+  grainSnapshot @16 (grainId :Text, request :SnapshotRequest) -> (result :SnapshotResult);
+
   backupGrain @6 (backupId :Text, ownerId :Text, grainId :Text, info :GrainInfo);
   # Makes a .zip of the contents of the given grain and stores it as a backup file.
 
