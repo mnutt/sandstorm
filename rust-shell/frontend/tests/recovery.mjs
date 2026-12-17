@@ -1894,6 +1894,13 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     console.log('Verified native grain rename through the live browser capability');
     await nativeLoginOptions(directory,context);
     await nativeDevLogin(directory,context,grainId);
+    // Keep the supervisor running for the upgrade check, but don't let the
+    // workspace reopen the grain while its package is being replaced and
+    // the installer and cleanup checks restart the shell.
+    await page.evaluate(() => sessionStorage.clear());
+    await page.goto(origin + '/apps');
+    await expect(page.getByRole('heading', {name:/^All apps/})).toBeVisible();
+    await expect(page.locator('iframe')).toHaveCount(0);
     await serveProbe(page,'./installation-probe.ts','installation-probe.js');
     const packageProbeId = 'e'.repeat(32);
     await mongo(directory, `db.packages.insertOne({_id:${JSON.stringify(packageProbeId)},appId:'native-install-probe',status:'download',progress:0.2,manifest:{appVersion:1,appTitle:{defaultText:'Native progress'}}})`);
@@ -1930,8 +1937,8 @@ async function withoutMeteor(directory, page, context, grainId, login) {
     await nativeMaintenance(directory,page,context,grainId);
 
     // The upgrade deliberately invalidated the old session. Start a new one.
+    assert.equal(await mongoValue(directory, `db.sessions.countDocuments({grainId:${JSON.stringify(grainId)}})`), 0);
     if (pid) process.kill(pid, 'SIGCONT');
-    await page.evaluate(() => sessionStorage.clear());
     await page.goto(origin + '/grain/' + grainId);
     await page.frameLocator('iframe').locator('#do-test-system-api').waitFor({timeout:30000});
     if (pid) process.kill(pid, 'SIGSTOP');
