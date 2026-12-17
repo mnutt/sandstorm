@@ -198,7 +198,6 @@ function(_sandstorm_add_bundle)
       WORKING_DIRECTORY "${_rust_shell_dir}/frontend"
       DEPENDS "${_rust_shell_dir}/frontend/package.json"
         "${_rust_shell_dir}/frontend/package-lock.json"
-      USES_TERMINAL
       COMMENT "Installing Rust shell frontend dependencies" VERBATIM)
     file(GLOB_RECURSE _rust_ui_sources CONFIGURE_DEPENDS
       "${_rust_shell_dir}/frontend/src/*.ts" "${_rust_shell_dir}/frontend/src/*.svelte"
@@ -214,10 +213,10 @@ function(_sandstorm_add_bundle)
       DEPENDS ${_rust_ui_sources} ${_rust_shell_schemas} "${_rust_dependencies}"
         "${_rust_shell_dir}/frontend/index.html" "${_rust_shell_dir}/frontend/setup.html" "${_rust_shell_dir}/frontend/standalone.html"
         "${_rust_shell_dir}/frontend/vite.config.ts" "${_rust_shell_dir}/frontend/tsconfig.json"
-      USES_TERMINAL
       COMMENT "Building the Rust shell frontend (Vite)" VERBATIM)
 
-    file(GLOB_RECURSE _rust_server_sources CONFIGURE_DEPENDS "${_rust_shell_dir}/server/src/*.rs")
+    file(GLOB_RECURSE _rust_server_sources CONFIGURE_DEPENDS
+      "${_rust_shell_dir}/schema/src/*.rs" "${_rust_shell_dir}/server/src/*.rs")
     file(GLOB _rust_backend_schemas CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/sandstorm/*.capnp")
     set(_cargo_progress "${PROJECT_SOURCE_DIR}/cmake/RunWithProgress.py")
     add_custom_command(OUTPUT "${_rust_server_stamp}"
@@ -228,7 +227,8 @@ function(_sandstorm_add_bundle)
       WORKING_DIRECTORY "${_rust_shell_dir}"
       DEPENDS "${_cargo_progress}" ${_rust_server_sources} ${_rust_shell_schemas} ${_rust_backend_schemas}
         "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/capnp/persistent.capnp"
-        "${_rust_shell_dir}/server/build.rs" "${_rust_shell_dir}/server/Cargo.toml"
+        "${_rust_shell_dir}/schema/build.rs"
+        "${_rust_shell_dir}/schema/Cargo.toml" "${_rust_shell_dir}/server/Cargo.toml"
         "${_rust_shell_dir}/Cargo.toml" "${_rust_shell_dir}/Cargo.lock"
       USES_TERMINAL
       COMMENT "Building the Rust shell server (Cargo release profile)" VERBATIM)

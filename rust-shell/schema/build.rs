@@ -80,12 +80,11 @@ fn main() {
         modules,
     )
     .unwrap();
-    println!("cargo:rerun-if-changed=../schema/shell.capnp");
-    println!("cargo:rerun-if-changed=../schema/fixture.capnp");
+    println!("cargo:rerun-if-changed=shell.capnp");
+    println!("cargo:rerun-if-changed=fixture.capnp");
     capnpc::CompilerCommand::new()
-        .src_prefix("../schema")
-        .file("../schema/shell.capnp")
-        .file("../schema/fixture.capnp")
+        .file("shell.capnp")
+        .file("fixture.capnp")
         .run()
         .expect("compile shell schema (install the capnp compiler)");
 }

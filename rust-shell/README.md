@@ -1533,7 +1533,9 @@ The production bridge's restart branch is removed; the legacy shell keeps its ow
 restart method. Opening grains and other execution operations still use their
 existing owners.
 
-The Rust bindings use the canonical backend schemas, with a guarded code-generator
+The `sandstorm-schema` crate builds the Rust bindings for the shell, fixture, and
+canonical backend schemas. Cargo reuses these bindings when only the server
+changes. The crate includes a guarded code-generator
 workaround for two annotation/type naming collisions in capnpc 0.25. Tests cover
 owner-only authorization, revoked sessions, backend disconnects without replay,
 and a real grain shutdown with Meteor suspended while preserving its sessions.

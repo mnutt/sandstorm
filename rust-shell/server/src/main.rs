@@ -5,6 +5,8 @@ mod admin_certs;
 mod admin_config;
 mod admin_identity;
 mod admin_monitor;
+mod app_router;
+mod app_services;
 mod application_error;
 mod auth;
 mod backend;
@@ -55,23 +57,7 @@ mod transfers;
 mod transport;
 mod workflow;
 
-// capnpc emits single-arm method dispatch for interfaces without own methods.
-#[allow(clippy::extra_unused_type_parameters, clippy::match_single_binding)]
-pub mod sandstorm_capnp {
-    include!(concat!(env!("OUT_DIR"), "/sandstorm_capnp.rs"));
-}
-
-mod app_router;
-mod app_services;
-
-// capnpc 0.25 emits an unused generic parameter in annotation introspection.
-#[allow(clippy::extra_unused_type_parameters)]
-pub mod shell_capnp {
-    include!(concat!(env!("OUT_DIR"), "/shell_capnp.rs"));
-}
-pub mod fixture_capnp {
-    include!(concat!(env!("OUT_DIR"), "/fixture_capnp.rs"));
-}
+pub use sandstorm_schema::{fixture_capnp, sandstorm_capnp, shell_capnp};
 
 use axum::{
     extract::{ws::WebSocketUpgrade, DefaultBodyLimit, State},

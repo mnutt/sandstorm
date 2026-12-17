@@ -1,5 +1,5 @@
 [workspace]
-members = ["server"]
+members = ["schema", "server"]
 resolver = "2"
 
 # Keep file and line numbers in backtraces for development and tests.
