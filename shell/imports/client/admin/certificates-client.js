@@ -66,6 +66,11 @@ Template.newAdminCertificates.helpers({
     return instance.formState.get().message;
   },
 
+  hstsHeader() {
+    const seconds = Meteor.settings.public.hstsMaxAge;
+    return seconds === undefined ? undefined : "Strict-Transport-Security: max-age=" + seconds;
+  },
+
   acmeAccount() {
     return globalDb.getSetting("acmeAccount");
   },

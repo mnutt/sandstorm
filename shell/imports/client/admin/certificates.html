@@ -91,6 +91,23 @@
       </table>
     </form>
 
+    <h2>HTTP Strict Transport Security (HSTS)</h2>
+
+    {{#if hstsHeader}}
+      <p>Sandstorm includes this header in HTTPS responses:</p>
+      <p><code>{{hstsHeader}}</code></p>
+    {{else}}
+      <p><code>HSTS_MAX_AGE</code> is unset. Sandstorm omits the HSTS header.</p>
+    {{/if}}
+
+    <p>HSTS tells browsers how long to require HTTPS for this host. To change the duration,
+      set <code>HSTS_MAX_AGE</code> in <code>sandstorm.conf</code> to a nonnegative number
+      of whole seconds and restart Sandstorm.</p>
+
+    <p><strong>Warning:</strong> A misconfigured HSTS value can make your site unreachable
+      for many clients. If HTTPS stops working, browsers may block access until the HSTS
+      policy expires or you restore HTTPS.</p>
+
     {{#with modal}}
       {{#modalDialogWithBackdrop onDismiss=onDismiss}}
         {{#with createAccount}}

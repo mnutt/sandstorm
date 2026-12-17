@@ -2933,6 +2933,9 @@ private:
           ", \"isTesting\":", config.isTesting ? "true" : "false",
           ", \"hideTroubleshooting\":", config.hideTroubleshooting ? "true" : "false",
           ", \"wildcardHost\":\"", config.wildcardHost, "\"",
+          config.hstsMaxAge.map([](uint seconds) {
+            return kj::str(", \"hstsMaxAge\":", seconds);
+          }).orDefault(kj::String(nullptr)),
           config.sandcatsHostname.size() > 0
               ? kj::str(", \"sandcatsHostname\":\"", config.sandcatsHostname, "\"")
               : kj::String(nullptr),
