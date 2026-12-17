@@ -101,6 +101,7 @@ private:
   bool rustShellOnly = false;
   GatewayRouter::Client router;
   GatewayRouter::Client appRouter = nullptr;
+  GatewayRouter::Client uiRouter = nullptr;
   kj::Own<kj::PromiseFulfiller<GatewayRouter::Client>> pendingAppRouter;
   Tables& tables;
 

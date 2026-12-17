@@ -585,6 +585,7 @@ void GatewayService::setRustShellService(kj::HttpService& service, bool primary)
   rustShellHttp = service;
   rustShellOnly = primary;
   waitForAppRouter();
+  appRouter = uiRouter;
 }
 
 void GatewayService::waitForAppRouter() {
@@ -593,7 +594,10 @@ void GatewayService::waitForAppRouter() {
   // across failed connection attempts.
   if (pendingAppRouter.get() != nullptr) return;
   auto pending = kj::newPromiseAndFulfiller<GatewayRouter::Client>();
-  appRouter = GatewayRouter::Client(timer.timeoutAfter(30 * kj::SECONDS, kj::mv(pending.promise)));
+  // During an outage, discovery and API calls must still report 503 promptly.
+  // Only new UI sessions should wait for the replacement connection.
+  appRouter = GatewayRouter::Client(KJ_EXCEPTION(DISCONNECTED, "Rust app router unavailable"));
+  uiRouter = GatewayRouter::Client(timer.timeoutAfter(30 * kj::SECONDS, kj::mv(pending.promise)));
   pendingAppRouter = kj::mv(pending.fulfiller);
 }
 
@@ -601,6 +605,7 @@ void GatewayService::connectAppRouter(TlsKeySource::Client source) {
   auto req = source.appRouterRequest();
   req.setLegacy(router);
   appRouter = req.send().getRouter();
+  uiRouter = appRouter;
   if (pendingAppRouter.get() != nullptr) {
     pendingAppRouter->fulfill(kj::cp(appRouter));
     pendingAppRouter = nullptr;
@@ -644,7 +649,7 @@ kj::Maybe<kj::Own<kj::HttpService>> GatewayService::getUiBridge(
     //   ClientHook-based library to Cap'n Proto implementing the CapRedirector pattern more
     //   efficiently.
     capnp::Capability::Client sessionRedirector = kj::heap<CapRedirector>(
-        [this,generation,router = nativeSession ? appRouter : this->router,KJ_MVCAP(ownParams),KJ_MVCAP(sessionId),KJ_MVCAP(basePath),
+        [this,generation,router = nativeSession ? uiRouter : this->router,KJ_MVCAP(ownParams),KJ_MVCAP(sessionId),KJ_MVCAP(basePath),
          loadingFulfiller = kj::mv(loadingPaf.fulfiller)]() mutable
         -> capnp::Capability::Client {
       auto req = router.openUiSessionRequest();

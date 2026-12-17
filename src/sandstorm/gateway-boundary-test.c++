@@ -234,6 +234,11 @@ KJ_TEST("grain requests wait for the Rust app router at startup and across recon
   KJ_EXPECT(!next.poll(f.io.waitScope));
   f.gateway.waitForAppRouter();  // A failed socket connection must preserve the queued open.
   KJ_EXPECT(!next.poll(f.io.waitScope));
+  f.headers.set(kj::HttpHeaderId::HOST, "api-16719a7fb79cf2ceff83a1ca7a7f9455.example.org");
+  KJ_EXPECT(f.send(f.gateway, kj::HttpMethod::GET, "/discovery").code == 503);
+  f.headers.set(f.auth, "Bearer example");
+  f.headers.set(f.keepalive, "1000");
+  KJ_EXPECT(f.send(f.gateway, kj::HttpMethod::POST, "/").code == 503);
   f.gateway.connectAppRouter(kj::heap<Source>("ro-after-restart"));
   next.wait(f.io.waitScope);
   KJ_EXPECT(afterRestart.code == 204);
