@@ -1,3 +1,6 @@
+### v0.313 (2026-12-17)
+- Fixed signature verification in automatic update tool. (Thanks @mnutt.)
+
 ### v0.312 (2026-12-17)
 - Meteor upgraded to 3.6, the latest point release, and numerous dependencies. (Thanks @mnutt.)
 - Updated BoringSSL to support post-quantum TLS key exchange. (Thanks @mnutt.)
