@@ -15,7 +15,9 @@
 // limitations under the License.
 
 import Crypto from "crypto";
+import { insertDiscovery } from "/imports/sandstorm-db/api-discovery.mjs";
 import { Meteor } from "meteor/meteor";
+import { MongoInternals } from "meteor/mongo";
 import { Match, check } from "meteor/check";
 import { Random } from "meteor/random";
 import { deepEqual } from "/imports/shared/collection-utils";
@@ -95,8 +97,8 @@ class PermissionSet {
 
     if (roleAssignment) {
       // Add or remove specific permissions. This is uncommon.
-      result.add(new PermissionSet(roleAssignment.addPermissionSet));
-      result.remove(new PermissionSet(roleAssignment.removePermissionSet));
+      result.add(new PermissionSet(roleAssignment.addPermissions));
+      result.remove(new PermissionSet(roleAssignment.removePermissions));
     }
 
     return result;
@@ -469,12 +471,36 @@ class ActiveToken {
   }
 }
 
+export function tokenDeadline(token) {
+  let deadline = Infinity;
+  for (const date of [token.expires, token.expiresIfUnused]) {
+    if (date != null) {
+      if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return -Infinity;
+      deadline = Math.min(deadline, date.getTime());
+    }
+  }
+  return deadline;
+}
+
+// Token validity depends on revocation, deadlines and membrane requirements.
+const activeToken = { revoked: { $ne: true }, suspended: { $ne: true }, trashed: { $exists: false } };
+const validityFields = { parentToken: 1, requirements: 1, expires: 1, expiresIfUnused: 1 };
+const grantFields = { ...validityFields, grainId: 1, accountId: 1, "owner.user.accountId": 1, roleAssignment: 1 };
+const activeGrain = { trashed: { $exists: false }, suspended: { $ne: true } };
+const grainFields = { userId: 1, private: 1, "cachedViewInfo.permissions": 1, "cachedViewInfo.roles": 1 };
+const activeAdmin = { isAdmin: true, suspended: { $exists: false } };
+
+function validityTokens(db, id) {
+  return db.collections.apiTokens.find({ _id: id, ...activeToken }, { fields: validityFields });
+}
+
 class Context {
   // An ongoing permissions computation, including cached database state.
 
   constructor() {
     this.grains = {};            // Map from grain ID to entry in Grains table.
-    this.adminUsers = {};        // Set of account IDs for admins.
+    this.adminUsers = new Set();
+    this.validityTokens = new Map();
     this.tokensById = {};        // Map from token ID to token.
     this.tokensByRecipient = {}; // Map from grain ID and account ID to token array.
 
@@ -487,7 +513,7 @@ class Context {
     this.userIsAdminVariables = {};
     // Account ID -> Variable
 
-    this.activeTokens = {};      // TokenId -> ActiveToken
+    this.activeTokens = {};      // Separate grant and validity edges for the same token.
 
     this.setToTrueStack = [];
     // Variables enqueued to be set to true.
@@ -506,12 +532,16 @@ class Context {
   }
 
   reset() {
-    // Resets all state except this.grains and this.adminUsers.
+    this.grains = {};
+    // Verification rebuilds every authority input from eligible rows.
+    this.adminUsers.clear();
+    this.validityTokens = new Map();
     this.tokensById = {};
     this.tokensByRecipient = {};
     this.unmetRequirements = new RequirementSet();
     this.setToTrueStack = [];
     this.variables = {};
+    this.userIsAdminVariables = {};
     this.activeTokens = {};
   }
 
@@ -521,7 +551,8 @@ class Context {
 
     const isUiView = token.grainId && !token.objectId;
 
-    if (this.tokensById[token._id]) return;
+    if (this.tokensById[token._id] || tokenDeadline(token) <= Date.now() ||
+        Object.hasOwn(token, "trashed") || token.revoked || token.suspended) return;
 
     this.tokensById[token._id] = token;
     if (isUiView && token.owner && token.owner.user) {
@@ -537,50 +568,41 @@ class Context {
     }
   }
 
-  addGrains(db, grainIds) {
+  addGrains(db, grainIds, includeTokens = true) {
     // Retrieves grains from the database.
 
     check(db, SandstormDb);
     check(grainIds, [String]);
     if (grainIds.length == 0) return; // Nothing to do.
 
-    db.collections.grains.find({
-      _id: { $in: grainIds },
-      trashed: { $exists: false },
-      suspended: { $ne: true },
-    }).forEach((grain) => {
-      this.grains[grain._id] = grain;
-    });
-
-    const query = { grainId: { $in: grainIds },
-                    revoked: { $ne: true },
-                    trashed: { $exists: false },
-                    suspended: { $ne: true },
-                    objectId: { $exists: false }, };
-    db.collections.apiTokens.find(query).forEach((token) => this.addToken(token));
+    proofGrains(db, grainIds).forEach(grain => { this.grains[grain._id] = grain; });
+    if (includeTokens) {
+      db.collections.apiTokens.find({ grainId: { $in: grainIds }, ...activeToken,
+        objectId: { $exists: false }, frontendRef: { $exists: false } }, { fields: grantFields })
+          .forEach(token => this.addToken(token));
+    }
   }
 
-  async addGrainsAsync(db, grainIds) {
-    check(db, SandstormDb);
-    check(grainIds, [String]);
-    if (grainIds.length == 0) return;
+  async addGrainsAsync(db, grainIds, includeTokens = true, initialVertex) {
+    if (!grainIds.length) return;
+    const grains = await proofGrains(db, grainIds).fetchAsync();
+    grains.forEach(grain => { this.grains[grain._id] = grain; });
+    if (!includeTokens || !grains.length ||
+        (initialVertex && grains.length === 1 && initialVertex === "i:" + grains[0].userId)) return;
+    const tokens = await db.collections.apiTokens.find({ grainId: { $in: grainIds }, ...activeToken,
+      objectId: { $exists: false }, frontendRef: { $exists: false } }, { fields: grantFields }).fetchAsync();
+    tokens.forEach(token => this.addToken(token));
+  }
 
-    const grains = await db.collections.grains.find({
-      _id: { $in: grainIds },
-      trashed: { $exists: false },
-      suspended: { $ne: true },
-    }).fetchAsync();
-    grains.forEach((grain) => {
-      this.grains[grain._id] = grain;
-    });
+  addValidityToken(token) {
+    if (tokenDeadline(token) > Date.now()) this.validityTokens.set(token._id, token);
+  }
 
-    const query = { grainId: { $in: grainIds },
-                    revoked: { $ne: true },
-                    trashed: { $exists: false },
-                    suspended: { $ne: true },
-                    objectId: { $exists: false }, };
-    const tokens = await db.collections.apiTokens.find(query).fetchAsync();
-    tokens.forEach((token) => this.addToken(token));
+  proofExpired(needed) {
+    const now = Date.now();
+    const expired = token => token && tokenDeadline(token) <= now;
+    return needed.tokenIds.some(id => expired(this.tokensById[id])) ||
+        needed.validityIds.some(id => expired(this.validityTokens.get(id)));
   }
 
   addTokensFromCursor(cursor) {
@@ -606,7 +628,7 @@ class Context {
     return edges.length > 0;
   }
 
-  registerInterestInRequirements(tokenId, requirements) {
+  registerInterestInRequirements(edgeKey, requirements) {
     // Add all requirements.
     let numUnmetRequirements = 0;
     if (requirements) {
@@ -624,7 +646,7 @@ class Context {
               // numUnmetRequirements to indicate how many notifications we need to get before we
               // know all requirements are satisfied.
               numUnmetRequirements += 1;
-              variable.requirementDependents.push(tokenId);
+              variable.requirementDependents.push(edgeKey);
             }
           });
         } else if (requirement.userIsAdmin) {
@@ -632,14 +654,14 @@ class Context {
           const variable = this.getUserIsAdminVariable(accountId);
           if (!variable.value) {
             numUnmetRequirements += 1;
-            variable.requirementDependents.push(tokenId);
+            variable.requirementDependents.push(edgeKey);
           }
         } else if (requirement.tokenValid) {
           const reqTokenId = requirement.tokenValid;
           const variable = this.getVariable("tokenValid", "t:" + reqTokenId, "canAccess");
           if (!variable.value) {
             numUnmetRequirements += 1;
-            variable.requirementDependents.push(tokenId);
+            variable.requirementDependents.push(edgeKey);
           }
         } else {
           throw new Error("unknown kind of requirement: " + JSON.stringify(requirement));
@@ -657,7 +679,8 @@ class Context {
     // onto `setToTrueStack`.
 
     check(tokenId, String);
-    if (tokenId in this.activeTokens) {
+    const key = "grant:" + tokenId;
+    if (key in this.activeTokens) {
       return false;
     }
 
@@ -669,7 +692,7 @@ class Context {
     const sharerId = token.parentToken ? "t:" + token.parentToken : "i:" + token.accountId;
     const recipientId = vertexIdOfTokenOwner(token);
 
-    const numUnmetRequirements = this.registerInterestInRequirements(tokenId, token.requirements);
+    const numUnmetRequirements = this.registerInterestInRequirements(key, token.requirements);
     const activeToken = new ActiveToken(tokenId, token.requirements, numUnmetRequirements,
                                         tokenPermissions.array, grainId, recipientId);
 
@@ -681,7 +704,7 @@ class Context {
         if (!sharerVariable.value) {
           // Not proven yet that the source has this permission, so add to its direct dependents so
           // that we get notified if that changes.
-          sharerVariable.directDependents.push(tokenId);
+          sharerVariable.directDependents.push(key);
         } else {
           // The source has already been proven.
           activeToken.setReceivesPermission(permissionId, this);
@@ -689,7 +712,7 @@ class Context {
       }
     });
 
-    this.activeTokens[tokenId] = activeToken;
+    this.activeTokens[key] = activeToken;
 
     return true;
   }
@@ -699,16 +722,17 @@ class Context {
     // Such tokens require some special handling to fit into our computation.
 
     check(tokenId, String);
-    if (tokenId in this.activeTokens) {
+    const key = "valid:" + tokenId;
+    if (key in this.activeTokens) {
       return false;
     }
 
-    const token = this.tokensById[tokenId];
+    const token = this.validityTokens.get(tokenId);
     if (!token) {
       return false;
     }
 
-    const numUnmetRequirements = this.registerInterestInRequirements(tokenId, token.requirements);
+    const numUnmetRequirements = this.registerInterestInRequirements(key, token.requirements);
     const activeToken = new ActiveToken(tokenId, token.requirements, numUnmetRequirements, [],
                                         "tokenValid", "t:" + tokenId);
 
@@ -724,11 +748,11 @@ class Context {
       } else {
         // Not proven yet that the source has this permission, so add to its direct dependents so
         // that we get notified if that changes.
-        sharerVariable.directDependents.push(tokenId);
+        sharerVariable.directDependents.push(key);
       }
     }
 
-    this.activeTokens[tokenId] = activeToken;
+    this.activeTokens[key] = activeToken;
 
     return true;
   }
@@ -761,6 +785,18 @@ class Context {
     }
 
     return this.userIsAdminVariables[accountId];
+  }
+
+  resolveAdminRequirement(accountId) {
+    if (!this.adminUsers.has(accountId)) return false;
+    const variable = this.getUserIsAdminVariable(accountId);
+    if (variable.value) return false;
+
+    variable.value = true;
+    variable.requirementDependents.forEach(edgeKey => {
+      this.activeTokens[edgeKey].decrementRequirements(this);
+    });
+    return variable.requirementDependents.length > 0;
   }
 
   getPermissions(grainId, vertexId) {
@@ -816,18 +852,18 @@ class Context {
       // For each edge (token) whose source is this vertex, mark that the input permission is
       // fulfilled.
       variable.responsibleTokenId = current.responsibleTokenId;
-      variable.directDependents.forEach((tokenId) => {
+      variable.directDependents.forEach((edgeKey) => {
         // We know this permission must be met now. We also know that the permission was not met
         // for this token previously becaues a token has exactly one source vertex for each
         // permission, and we're processing that vertex now.
 
-        this.activeTokens[tokenId].setReceivesPermission(current.permissionId, this);
+        this.activeTokens[edgeKey].setReceivesPermission(current.permissionId, this);
       });
 
       // For each token that has a requirement on this vertex, mark that one of its requirements
       // has ben fulfilled.
-      variable.requirementDependents.forEach((tokenId) => {
-        this.activeTokens[tokenId].decrementRequirements(this);
+      variable.requirementDependents.forEach((edgeKey) => {
+        this.activeTokens[edgeKey].decrementRequirements(this);
       });
     }
 
@@ -891,17 +927,14 @@ class Context {
       } else if (req.tokenValid) {
         // Active the token and all of its transitive parents.
         let currentTokenId = req.tokenValid;
-        for(;;) {
-          let currentToken = this.tokensById[currentTokenId];
+        const seen = new Set();
+        while (!seen.has(currentTokenId)) {
+          seen.add(currentTokenId);
+          let currentToken = this.validityTokens.get(currentTokenId);
           if (!currentToken && db) {
-            currentToken = db.collections.apiTokens.find({
-              _id: currentTokenId,
-              revoked: { $ne: true },
-              suspended: { $ne: true },
-            }, {
-              limit: 1,
-            }).fetch()[0];
-            this.tokensById[currentTokenId] = currentToken;
+            const row = validityTokens(db, currentTokenId).fetch()[0];
+            if (row) this.addValidityToken(row);
+            currentToken = this.validityTokens.get(currentTokenId);
           }
 
           if (!currentToken) {
@@ -920,23 +953,13 @@ class Context {
         }
       } else if (req.userIsAdmin) {
         let accountId = req.userIsAdmin;
-        if (!(accountId in this.adminUsers) && db) {
-          const usersCollection = (db.collections && db.collections.users) || Meteor.users;
-          usersCollection.find({ isAdmin: true }).forEach((user) => {
-            this.adminUsers[user._id] = true;
+        if (!this.adminUsers.has(accountId) && db) {
+          requiredAdminCursor(db, [accountId]).forEach((user) => {
+            this.adminUsers.add(user._id);
           });
         }
 
-        if (this.adminUsers[accountId]) {
-          const variable = this.getUserIsAdminVariable(accountId);
-          variable.value = true;
-
-          // Might have some requirement dependents. Cannot have any direct depependents.
-          variable.requirementDependents.forEach((tokenId) => {
-            result = true;
-            this.activeTokens[tokenId].decrementRequirements(this);
-          });
-        }
+        if (this.resolveAdminRequirement(accountId)) result = true;
       } else {
         throw new Error("unknown kind of requirement: " + JSON.stringify(req));
       }
@@ -969,15 +992,14 @@ class Context {
         }
       } else if (req.tokenValid) {
         let currentTokenId = req.tokenValid;
-        for (;;) {
-          let currentToken = this.tokensById[currentTokenId];
+        const seen = new Set();
+        while (!seen.has(currentTokenId)) {
+          seen.add(currentTokenId);
+          let currentToken = this.validityTokens.get(currentTokenId);
           if (!currentToken && db) {
-            currentToken = await db.collections.apiTokens.findOneAsync({
-              _id: currentTokenId,
-              revoked: { $ne: true },
-              suspended: { $ne: true },
-            });
-            this.tokensById[currentTokenId] = currentToken;
+            const [row] = await validityTokens(db, currentTokenId).fetchAsync();
+            if (row) this.addValidityToken(row);
+            currentToken = this.validityTokens.get(currentTokenId);
           }
 
           if (!currentToken) {
@@ -996,23 +1018,14 @@ class Context {
         }
       } else if (req.userIsAdmin) {
         const accountId = req.userIsAdmin;
-        if (!(accountId in this.adminUsers) && db) {
-          const usersCollection = (db.collections && db.collections.users) || Meteor.users;
-          const admins = await usersCollection.find({ isAdmin: true }).fetchAsync();
+        if (!this.adminUsers.has(accountId) && db) {
+          const admins = await requiredAdminCursor(db, [accountId]).fetchAsync();
           admins.forEach((user) => {
-            this.adminUsers[user._id] = true;
+            this.adminUsers.add(user._id);
           });
         }
 
-        if (this.adminUsers[accountId]) {
-          const variable = this.getUserIsAdminVariable(accountId);
-          variable.value = true;
-
-          variable.requirementDependents.forEach((tokenId) => {
-            result = true;
-            this.activeTokens[tokenId].decrementRequirements(this);
-          });
-        }
+        if (this.resolveAdminRequirement(accountId)) result = true;
       } else {
         throw new Error("unknown kind of requirement: " + JSON.stringify(req));
       }
@@ -1049,17 +1062,21 @@ class Context {
     }
   }
 
-  async tryToProveAsync(grainId, vertexId, permissionSet, db) {
+  async tryToProveAsync(grainId, vertexId, permissionSet, db, requirements) {
     check(grainId, String);
     check(vertexId, String);
     check(permissionSet, PermissionSet);
     check(db, Match.OneOf(undefined, SandstormDb));
 
-    if (db) {
-      await this.addGrainsAsync(db, [grainId]);
+    if (requirements) {
+      this.addValidityToken({ _id: vertexId.slice(2), requirements });
+      this.unmetRequirements.addRequirements([{ tokenValid: vertexId.slice(2) }]);
+    } else {
+      if (db && !this.grains[grainId]) {
+        await this.addGrainsAsync(db, [grainId], true, vertexId);
+      }
+      this.activateRelevantTokens(grainId, vertexId);
     }
-
-    this.activateRelevantTokens(grainId, vertexId);
     for (;;) {
       const result = this.runForwardChaining(grainId, vertexId, permissionSet);
       if (result && permissionSet.isSubsetOf(result)) {
@@ -1107,7 +1124,9 @@ class Context {
       }
     }
 
-    const neededTokens = {}; // TokenId -> bool
+    const neededTokens = new Set();
+    const neededValidity = new Set();
+    const adminIds = new Set();
 
     forEachPermission(this.getPermissions(grainId, vertexId).array, (permissionId) => {
       pushVertex(grainId, vertexId, permissionId);
@@ -1118,25 +1137,29 @@ class Context {
       const variable = this.getVariable(current.grainId, current.vertexId, current.permissionId);
       const tokenId = variable.responsibleTokenId;
       if (tokenId) {
-        const token = this.tokensById[tokenId];
+        const validity = current.grainId === "tokenValid";
+        const needed = validity ? neededValidity : neededTokens;
+        const token = validity ? this.validityTokens.get(tokenId) : this.tokensById[tokenId];
 
-        if (token.grainId && !token.objectId) {
-          let sharerId = token.parentToken ? "t:" + token.parentToken : "i:" + token.accountId;
+        if (!validity) {
+          const sharerId = token.parentToken ? "t:" + token.parentToken : "i:" + token.accountId;
           pushVertex(token.grainId, sharerId, current.permissionId);
         } else if (token.parentToken) {
           pushVertex("tokenValid", "t:" + token.parentToken, "canAccess");
         }
 
-        if (!neededTokens[tokenId]) {
-          neededTokens[tokenId] = true;
+        if (!needed.has(tokenId)) {
+          needed.add(tokenId);
           if (token.requirements) {
             token.requirements.forEach((requirement) => {
               if (requirement.permissionsHeld) {
                 const held = requirement.permissionsHeld;
                 const reqVertexId = held.accountId ? "i:" + held.accountId : "t:" + held.tokenId;
-                forEachPermission(requirement.permissionsHeld.permissions, (permissionId) => {
+                forEachPermission(held.permissions || [], (permissionId) => {
                   pushVertex(requirement.permissionsHeld.grainId, reqVertexId, permissionId);
                 });
+              } else if (requirement.userIsAdmin) {
+                adminIds.add(requirement.userIsAdmin);
               } else if (requirement.tokenValid) {
                 pushVertex("tokenValid", "t:" + requirement.tokenValid, "canAccess");
               }
@@ -1146,7 +1169,7 @@ class Context {
       }
     }
 
-    return { tokenIds: Object.keys(neededTokens), grainIds: Object.keys(visited) };
+    return { tokenIds: [...neededTokens], validityIds: [...neededValidity], grainIds: Object.keys(visited), adminIds: [...adminIds] };
   }
 }
 
@@ -1211,7 +1234,7 @@ function computeRelevantTokens(context, grainId, vertexId) {
     } else if (vertexId.slice(0, 2) === "t:") {
       // A webkey token. Extract it from the context (or ignore if it isn't present).
       const token = context.tokensById[vertexId.slice(2)];
-      if (token) {
+      if (token && token.grainId === grainId) {
         incomingEdges = [tokenToEdge(token)];
       }
     } else if (vertexId.slice(0, 2) === "i:") {
@@ -1269,7 +1292,7 @@ function computeRelevantTokens(context, grainId, vertexId) {
   const visitedSharers = {};
 
   const sharerStack = [];
-  sharerStack.push("i:" + grain.userId);
+  for (const edge of ownerEdges) sharerStack.push("i:" + edge.accountId);
   while (sharerStack.length > 0) {
     const sharerId = sharerStack.pop();
     for (const tokenId in visitedTokensBySharerId[sharerId]) {
@@ -1329,6 +1352,18 @@ SandstormPermissions.mayOpenGrainAsync = async function (db, vertex) {
   return !!(await context.tryToProveAsync(grainId, vertexId, emptyPermissions, db));
 };
 
+// Keep the admission reads for the first discovery attempt only. Verification
+// reloads the supporting rows after the app has returned its ViewInfo.
+SandstormPermissions.prepareGrainOpen = async function (db, vertex) {
+  check(vertex, vertexPattern);
+  const grainId = vertex.token ? vertex.token.grainId : vertex.grain._id;
+  const vertexId = vertex.token ? "t:" + vertex.token._id : "i:" + vertex.grain.accountId;
+  const context = new Context();
+  if (!await context.tryToProveAsync(grainId, vertexId, new PermissionSet([]), db)) return null;
+  return { grain: context.grains[grainId],
+    tokens: Object.values(context.tokensById).filter(token => token.grainId === grainId) };
+};
+
 class CompoundObserveHandle {
   constructor() {
     this._handles = [];
@@ -1355,6 +1390,98 @@ class CompoundObserveHandle {
     this._stopped = true;
     this._handles.forEach((handle) => this._stopHandle(handle));
   }
+}
+
+// Node timers accept signed 32-bit delays. Recheck the absolute deadline on each wake.
+export function atDeadline(deadline, callback) {
+  let timer;
+  function schedule() {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) callback();
+    else timer = setTimeout(schedule, Math.min(remaining, 0x7fffffff));
+  }
+  schedule();
+  return () => clearTimeout(timer);
+}
+
+// Mongo observers report document changes, but a deadline can pass without a write.
+function observeProofTokens(cursor, handles, invalidate, asyncObserver = false) {
+  const timers = new Map();
+  let stopped = false;
+  const stop = () => {
+    handles.stop();
+    invalidate();
+  };
+  function watchDeadline(token) {
+    if (stopped) return;
+    timers.get(token._id)?.();
+    timers.delete(token._id);
+    const deadline = tokenDeadline(token);
+    if (deadline !== Infinity) timers.set(token._id, atDeadline(deadline, stop));
+  }
+  handles.push(() => {
+    stopped = true;
+    timers.forEach(cancel => cancel());
+    timers.clear();
+  });
+  const callbacks = {
+    added: watchDeadline,
+    changed(token, old) {
+      if (token.grainId !== old.grainId || token.accountId !== old.accountId ||
+          !deepEqual(token.owner, old.owner) || token.parentToken !== old.parentToken ||
+          !deepEqual(token.requirements, old.requirements) || !deepEqual(token.roleAssignment, old.roleAssignment) ||
+          !deepEqual(token.suspended, old.suspended) || !deepEqual(token.revoked, old.revoked)) {
+        stop();
+      } else if (tokenDeadline(token) !== tokenDeadline(old)) {
+        watchDeadline(token);
+      }
+    },
+    removed: stop,
+  };
+  const observer = asyncObserver ? cursor.observeAsync(callbacks) : cursor.observe(callbacks);
+  handles.push(observer);
+  return observer;
+}
+
+// Observe only fields used by owner edges and role expansion. Eligibility
+// changes remove the grain from the cursor, including a concurrent trash.
+function proofGrains(db, ids) {
+  return db.collections.grains.find({ _id: { $in: ids }, ...activeGrain }, { fields: grainFields });
+}
+
+function requiredAdminCursor(db, ids) {
+  return db.collections.users.find({ _id: { $in: ids }, ...activeAdmin }, { fields: { _id: 1 } });
+}
+
+// Read every part of a discovered proof at one Mongo cluster time. Local
+// Minimongo collections can take the equivalent snapshot in a single JS turn.
+async function loadProofSnapshot(db, needed, context, restoreSession) {
+  const groups = [
+    [db.collections.grains, needed.grainIds.filter(id => id !== "tokenValid"), activeGrain,
+      grainFields, grain => { context.grains[grain._id] = grain; }],
+    [db.collections.apiTokens, needed.tokenIds, { ...activeToken, objectId: { $exists: false },
+      frontendRef: { $exists: false } }, grantFields, token => context.addToken(token)],
+    [db.collections.apiTokens, needed.validityIds, activeToken, validityFields, token => context.addValidityToken(token)],
+    [db.collections.users, needed.adminIds, activeAdmin, { _id: 1 }, user => context.adminUsers.add(user._id)],
+  ];
+  if (!Meteor.isServer || db.collections.grains._name === null) {
+    for (const [collection, ids, filter, fields, add] of groups) {
+      if (ids.length) collection.find({ _id: { $in: ids }, ...filter }, { fields }).forEach(add);
+    }
+    return;
+  }
+  async function readRows(session) {
+    const rows = [];
+    for (const [collection, ids, filter, projection] of groups) {
+      rows.push(ids.length ? await collection.rawCollection().find({ _id: { $in: ids }, ...filter },
+          { session, projection }).toArray() : []);
+    }
+    return rows;
+  }
+  const rows = restoreSession ? await readRows(restoreSession) :
+      await MongoInternals.defaultRemoteCollectionDriver().mongo.client.withSession(session =>
+        session.withTransaction(() => readRows(session), { readConcern: { level: "snapshot" }, readPreference: "primary" }));
+  rows.forEach((group, index) => group.forEach(groups[index][4]));
 }
 
 SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvalidated) {
@@ -1401,7 +1528,7 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
     const allPermissions = PermissionSet.fromRoleAssignment({ allAccess: null }, viewInfo);
     const firstPhasePermissions = context.tryToProve(grainId, vertexId, allPermissions, db);
 
-    if (!firstPhasePermissions) break; // No permissions; give up now.
+    if (!firstPhasePermissions) { resultPermissions = null; break; } // No permissions; give up now.
 
     const needed = context.getResponsibleTokens(grainId, vertexId);
     const neededTokens = needed.tokenIds;
@@ -1424,37 +1551,22 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
       _id: { $in: neededTokens },
       revoked: { $ne: true },
       suspended: { $ne: true },
-      objectId: { $exists: false },
-    });
+      trashed: { $exists: false },
+      objectId: { $exists: false }, frontendRef: { $exists: false },
+    }, { fields: grantFields });
+
+    const validityCursor = needed.validityIds.length ? validityTokens(db, { $in: needed.validityIds }) : null;
 
     if (onInvalidated) {
       observeHandle = new CompoundObserveHandle();
-      observeHandle.push(tokenCursor.observe({
-        changed(newApiToken, oldApiToken) {
-          if (newApiToken.trashed ||
-              !deepEqual(newApiToken.roleAssignment, oldApiToken.roleAssignment) ||
-              !deepEqual(newApiToken.suspended, oldApiToken.suspended) ||
-              !deepEqual(newApiToken.revoked, oldApiToken.revoked)) {
-            observeHandle.stop();
-            guardedOnInvalidated();
-          }
-        },
+      observeProofTokens(tokenCursor, observeHandle, guardedOnInvalidated);
+      if (validityCursor) observeProofTokens(validityCursor, observeHandle, guardedOnInvalidated);
 
-        removed(oldApiToken) {
+      const grainCursor = proofGrains(db, neededGrains);
+      observeHandle.push(grainCursor.observe({
+        changed() {
           observeHandle.stop();
           guardedOnInvalidated();
-        },
-      }));
-
-      const grainCursor = db.collections.grains.find({ _id: { $in: neededGrains } });
-      observeHandle.push(grainCursor.observe({
-        changed(newGrain, oldGrain) {
-          if (newGrain.trashed || newGrain.suspended ||
-              (!oldGrain.private && newGrain.private)
-             ) {
-            observeHandle.stop();
-            guardedOnInvalidated();
-          }
         },
 
         removed(oldGrain) {
@@ -1464,13 +1576,20 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
       }));
     }
 
+    if (needed.adminIds.length) {
+      const admins = requiredAdminCursor(db, needed.adminIds);
+      if (onInvalidated) {
+        observeHandle.push(admins.observeChanges({ removed: guardedOnInvalidated }));
+      }
+      admins.forEach(user => context.adminUsers.add(user._id));
+    }
+    context.addGrains(db, neededGrains.filter(id => id !== "tokenValid"), false);
     context.addTokensFromCursor(tokenCursor);
-
-    // TODO(someday): Also account for accounts losing admin privileges. Currently we do not call
-    //   `onInvalided()` on such events. We would need to set up more cursor observers.
+    if (validityCursor) validityCursor.forEach(token => context.addValidityToken(token));
 
     resultPermissions = context.tryToProve(grainId, vertexId, firstPhasePermissions);
 
+    if (invalidated || context.proofExpired(needed)) resultPermissions = null;
     if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
       // We've confirmed the permissions that we found the in the first phase. Done!
       break;
@@ -1485,7 +1604,23 @@ SandstormPermissions.grainPermissions = function (db, vertex, viewInfo, onInvali
   return result;
 };
 
-SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInfo, onInvalidated) {
+SandstormPermissions.grainPermissionsAsync = function (db, vertex, viewInfo, onInvalidated, admission, session) {
+  return verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admission, undefined, session);
+};
+
+SandstormPermissions.observeRequirements = function (db, requirements, onInvalidated, session) {
+  if (!Array.isArray(requirements)) throw new Meteor.Error(403, "Invalid capability requirements.");
+  const token = { _id: Random.secret(), grainId: "tokenValid" };
+  return verifyPermissionsAsync(db, { token }, {}, onInvalidated, undefined, requirements, session);
+};
+
+SandstormPermissions.requirementsSatisfied = async function (db, requirements, restoreSession) {
+  if (requirements == null || (Array.isArray(requirements) && !requirements.length)) return true;
+  const result = await SandstormPermissions.observeRequirements(db, requirements, undefined, restoreSession);
+  return result.permissions !== null;
+};
+
+async function verifyPermissionsAsync(db, vertex, viewInfo, onInvalidated, admission, requirements, restoreSession) {
   check(db, SandstormDb);
   check(vertex, vertexPattern);
   const grainId = vertex.token ? vertex.token.grainId : vertex.grain._id;
@@ -1493,6 +1628,7 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
 
   let resultPermissions;
   let observeHandle;
+  let recheck;
   let onInvalidatedActive = false;
 
   const startTime = new Date();
@@ -1511,12 +1647,21 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
     }
 
     const context = new Context();
+    if (attemptCount === 0 && admission) {
+      context.grains[grainId] = { ...admission.grain, cachedViewInfo: viewInfo };
+      for (const token of admission.tokens) context.addToken(token);
+    }
     const allPermissions = PermissionSet.fromRoleAssignment({ allAccess: null }, viewInfo);
-    const firstPhasePermissions = await context.tryToProveAsync(grainId, vertexId, allPermissions, db);
+    const firstPhasePermissions = await context.tryToProveAsync(grainId, vertexId, allPermissions, db, requirements);
 
-    if (!firstPhasePermissions) break;
+    if (!firstPhasePermissions) {
+      resultPermissions = null;
+      if (attemptCount === 0 && admission) continue;
+      break;
+    }
 
     const needed = context.getResponsibleTokens(grainId, vertexId);
+    if (requirements) needed.validityIds = needed.validityIds.filter(id => id !== vertex.token._id);
     const neededTokens = needed.tokenIds;
     const neededGrains = needed.grainIds;
 
@@ -1535,54 +1680,51 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
       _id: { $in: neededTokens },
       revoked: { $ne: true },
       suspended: { $ne: true },
-      objectId: { $exists: false },
-    });
+      trashed: { $exists: false },
+      objectId: { $exists: false }, frontendRef: { $exists: false },
+    }, { fields: grantFields });
 
-    if (onInvalidated) {
-      observeHandle = new CompoundObserveHandle();
-      observeHandle.push(tokenCursor.observe({
-        changed(newApiToken, oldApiToken) {
-          if (newApiToken.trashed ||
-              !deepEqual(newApiToken.roleAssignment, oldApiToken.roleAssignment) ||
-              !deepEqual(newApiToken.suspended, oldApiToken.suspended) ||
-              !deepEqual(newApiToken.revoked, oldApiToken.revoked)) {
+    const validityCursor = needed.validityIds.length ? validityTokens(db, { $in: needed.validityIds }) : null;
+
+    try {
+      if (onInvalidated) {
+        observeHandle = new CompoundObserveHandle();
+        await observeProofTokens(tokenCursor, observeHandle, guardedOnInvalidated, true);
+        if (validityCursor) await observeProofTokens(validityCursor, observeHandle, guardedOnInvalidated, true);
+
+        const grainCursor = proofGrains(db, neededGrains);
+        observeHandle.push(await grainCursor.observeAsync({
+          changed() {
             observeHandle.stop();
             guardedOnInvalidated();
-          }
-        },
+          },
 
-        removed(oldApiToken) {
-          observeHandle.stop();
-          guardedOnInvalidated();
-        },
-      }));
-
-      const grainCursor = db.collections.grains.find({ _id: { $in: neededGrains } });
-      observeHandle.push(grainCursor.observe({
-        changed(newGrain, oldGrain) {
-          if (newGrain.trashed || newGrain.suspended ||
-              (!oldGrain.private && newGrain.private)
-             ) {
+          removed(oldGrain) {
             observeHandle.stop();
             guardedOnInvalidated();
-          }
-        },
+          },
+        }));
+      }
 
-        removed(oldGrain) {
-          observeHandle.stop();
-          guardedOnInvalidated();
-        },
-      }));
+      if (needed.adminIds.length && onInvalidated) {
+        const admins = requiredAdminCursor(db, needed.adminIds);
+        observeHandle.push(await admins.observeChangesAsync({ removed: guardedOnInvalidated }));
+      }
+      await loadProofSnapshot(db, needed, context, restoreSession);
+
+      resultPermissions = await context.tryToProveAsync(
+          grainId, vertexId, firstPhasePermissions, undefined, requirements);
+
+    } catch (error) {
+      observeHandle?.stop();
+      throw error;
     }
 
-    const tokens = await tokenCursor.fetchAsync();
-    tokens.forEach((token) => context.addToken(token));
-    await context.addGrainsAsync(db, neededGrains.filter((id) => id !== "tokenValid"));
-
-    resultPermissions = await context.tryToProveAsync(
-        grainId, vertexId, firstPhasePermissions, undefined);
-
+    if (invalidated || context.proofExpired(needed)) resultPermissions = null;
     if (resultPermissions && firstPhasePermissions.isSubsetOf(resultPermissions)) {
+      if (onInvalidated && !requirements) {
+        recheck = permissionRecheck(db, grainId, vertexId, needed, resultPermissions);
+      }
       break;
     }
   }
@@ -1591,9 +1733,31 @@ SandstormPermissions.grainPermissionsAsync = async function (db, vertex, viewInf
   const result = {};
   result.permissions = (resultPermissions && resultPermissions.array) || null;
   result.observeHandle = observeHandle || new CompoundObserveHandle();
+  result.recheck = recheck;
   measureElapsedTime();
   return result;
-};
+}
+
+// A reverse capability keeps only the IDs supporting its original session.
+// Re-prove those grants inside the transaction that admits its effect.
+function permissionRecheck(db, grainId, vertexId, needed, expected) {
+  return async session => {
+    const context = new Context();
+    await loadProofSnapshot(db, needed, context, session);
+    const mask = await context.tryToProveAsync(grainId, vertexId, expected, undefined);
+    if (!mask || !expected.isSubsetOf(mask)) throw new Meteor.Error(403, "Session permissions changed.");
+    let deadline = Infinity;
+    for (const id of needed.tokenIds) {
+      const token = context.tokensById[id];
+      if (token) deadline = Math.min(deadline, tokenDeadline(token));
+    }
+    for (const id of needed.validityIds) {
+      const token = context.validityTokens.get(id);
+      if (token) deadline = Math.min(deadline, tokenDeadline(token));
+    }
+    return deadline;
+  };
+}
 
 SandstormPermissions.downstreamTokens = async function (db, root) {
   // Computes a list of the UiView tokens that are downstream in the sharing graph from a given
@@ -1878,11 +2042,12 @@ SandstormPermissions.createNewApiToken = async function (db, provider, grainId, 
       }
     }
 
-    await db.collections.apiHosts.insertAsync(apiHost);
     apiToken.hasApiHost = true;
+    await insertDiscovery(MongoInternals.defaultRemoteCollectionDriver().mongo.client,
+        db.collections.apiTokens.rawCollection(), db.collections.apiHosts.rawCollection(), apiToken, apiHost);
+  } else {
+    await db.collections.apiTokens.insertAsync(apiToken);
   }
-
-  await db.collections.apiTokens.insertAsync(apiToken);
 
   if (oldUserIdentityToRemove) {
     // Remove the oldUsers entry that is no longer relevant.
@@ -1921,43 +2086,13 @@ SandstormPermissions.cleanupClientPowerboxTokens = function (db) {
   };
 };
 
-async function resolveAccountIdForTokenOps(userId) {
-  if (!userId) {
-    throw new Meteor.Error(403, "Must be logged in.");
+export async function requireSharingAccount(db, id) {
+  if (!id || !await db.collections.users.findOneAsync({
+    _id: id, type: "account", suspended: { $exists: false },
+  }, { fields: { _id: 1 } })) {
+    throw new Meteor.Error(403, "Sign in to an active account to manage sharing.");
   }
-
-  // Prefer canonical account IDs whenever this user is a linked credential.
-  // Some legacy records may have missing/ambiguous `type`, so don't rely on `type` alone.
-  const linkedAccount = await Meteor.users.findOneAsync({
-    type: "account",
-    $or: [
-      { "loginCredentials.id": userId },
-      { "nonloginCredentials.id": userId },
-    ],
-  }, {
-    fields: { _id: 1 },
-  });
-  if (linkedAccount) return linkedAccount._id;
-
-  const user = await Meteor.users.findOneAsync({ _id: userId }, { fields: { type: 1 } });
-  if (!user || user.type === "account") return userId;
-  if (user.type !== "credential") return userId;
-
-  const account = await Meteor.users.findOneAsync({
-    type: "account",
-    $or: [
-      { "loginCredentials.id": userId },
-      { "nonloginCredentials.id": userId },
-    ],
-  }, {
-    fields: { _id: 1 },
-  });
-
-  if (!account) {
-    throw new Meteor.Error(403, "Credential is not linked to an account.");
-  }
-
-  return account._id;
+  return id;
 }
 
 Meteor.methods({
@@ -1965,8 +2100,8 @@ Meteor.methods({
     check(grainId, String);
     if (!this.userId) return;
 
-    const accountId = await resolveAccountIdForTokenOps(this.userId);
     const db = this.connection.sandstormDb;
+    const accountId = await requireSharingAccount(db, this.userId);
     return await SandstormPermissions.downstreamTokens(db,
         { grain: { _id: grainId, accountId } });
   },
@@ -1982,14 +2117,12 @@ Meteor.methods({
 
     // other check()s happen in SandstormPermissions.createNewApiToken().
     const db = this.connection.sandstormDb;
-    const accountId = await resolveAccountIdForTokenOps(this.userId);
+    const accountId = await requireSharingAccount(db, this.userId);
     if (provider.identityId) {
       provider.accountId = accountId;
       delete provider.identityId;
     } else if (provider.accountId) {
-      // Client code often passes Meteor.userId() here, which may be a credential ID.
-      // Accept either the raw current user id or the resolved account id, then normalize.
-      if (provider.accountId !== accountId && provider.accountId !== this.userId) {
+      if (provider.accountId !== accountId) {
         throw new Meteor.Error(403, "Not the current user: " + provider.accountId);
       }
 
@@ -1997,7 +2130,7 @@ Meteor.methods({
     }
 
     if (owner && owner.user && owner.user.accountId) {
-      owner.user.accountId = await resolveAccountIdForTokenOps(owner.user.accountId);
+      await requireSharingAccount(db, owner.user.accountId);
     }
 
     const result = await SandstormPermissions.createNewApiToken(
@@ -2013,27 +2146,26 @@ Meteor.methods({
   async updateApiToken(token, newFields) {
     const db = this.connection.sandstormDb;
 
-    check(token, String);
-    check(newFields, { petname: Match.Optional(String),
-                      roleAssignment: Match.Optional(db.roleAssignmentPattern),
-                      revoked: Match.Optional(Boolean),
-                      suspended: Match.Optional(Boolean), });
-
-    if (!this.userId) {
-      throw new Meteor.Error(403, "Must be logged in to modify a token");
-    }
-    const accountId = await resolveAccountIdForTokenOps(this.userId);
-
-    const apiToken = await db.collections.apiTokens.findOneAsync(token);
-    if (!apiToken) {
-      throw new Meteor.Error(404, "No such token found.");
-    }
-
-    if (apiToken.accountId === accountId) {
-      const modifier = { $set: newFields };
-      await db.collections.apiTokens.updateAsync(token, modifier);
-    } else {
-      throw new Meteor.Error(403, "User not authorized to modify this token.");
-    }
+    if (!this.userId) throw new Meteor.Error(403, "Must be logged in to modify a token");
+    const accountId = await requireSharingAccount(db, this.userId);
+    return updateApiTokenForAccount(db, accountId, token, newFields);
   },
 });
+
+// Shared by the Meteor method and grain-scoped Rust shell adapter.
+export async function updateApiTokenForAccount(db, accountId, token, newFields, beforeWrite = async () => {}) {
+  check(token, String);
+  check(newFields, { petname: Match.Optional(String),
+    roleAssignment: Match.Optional(db.roleAssignmentPattern),
+    revoked: Match.Optional(Boolean), suspended: Match.Optional(Boolean) });
+  if (!accountId) throw new Meteor.Error(403, "Must be logged in to modify a token");
+  const apiToken = await db.collections.apiTokens.findOneAsync(token);
+  if (!apiToken) throw new Meteor.Error(404, "No such token found.");
+  if (apiToken.accountId !== accountId) throw new Meteor.Error(403, "User not authorized to modify this token.");
+  await beforeWrite();
+  if (Meteor.isServer) {
+    await db.setApiTokenFields({ _id: token, accountId }, newFields);
+  } else {
+    await db.collections.apiTokens.updateAsync({ _id: token, accountId }, { $set: newFields });
+  }
+}

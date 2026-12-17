@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { publishOwnedGrain } from "./grain-publication";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 import { pick } from "/imports/shared/collection-utils";
@@ -54,7 +55,7 @@ Meteor.startup(() => {
   });
 });
 
-export const createGrainBackup = async (userId, grainId, async) => {
+export const createGrainBackup = async (userId, grainId, async, beforeWrite = async () => {}) => {
   check(grainId, String);
   const grain = await globalDb.collections.grains.findOneAsync(grainId);
   if (!grain || !userId || grain.userId !== userId) {
@@ -100,6 +101,7 @@ export const createGrainBackup = async (userId, grainId, async) => {
     token.async = true;
   }
 
+  await beforeWrite();
   await globalDb.collections.fileTokens.insertAsync(token);
 
   const promise = globalThis.globalBackend.cap().backupGrain(token._id, userId, grainId, grainInfo);
@@ -117,7 +119,11 @@ export const createGrainBackup = async (userId, grainId, async) => {
       });
     });
   } else {
-    await promise;
+    try { await promise; }
+    catch (error) {
+      await cleanupToken(token._id).catch(err => console.error("Failed cleaning up backup:", err));
+      throw error;
+    }
   }
 
   return token._id;
@@ -137,7 +143,8 @@ export const createBackupToken = async () => {
 export const restoreGrainBackup = async (tokenId, user, transferInfo) => {
   check(tokenId, String);
   const token = await globalDb.collections.fileTokens.findOneAsync(tokenId);
-  if (!token) {
+  // Retired Rust file tokens must never become legacy bearer credentials.
+  if (!token || token.rustShellAccountId) {
     throw new Meteor.Error(403, "Token was not found");
   }
 
@@ -197,23 +204,30 @@ export const restoreGrainBackup = async (tokenId, user, transferInfo) => {
                               ", Old version: " + appVersion);
     }
 
-    await globalDb.collections.grains.insertAsync({
-      _id: grainId,
-      packageId: packageId,
-      appId: grainInfo.appId,
-      appVersion: appVersion,
-      userId: user._id,
-      // For older backups that don't have the owner's identity ID, use the owner's identicon
-      // ID which is based on old-style global identity IDs.
-      identityId: grainInfo.ownerIdentityId ||
-          (user.profile || {}).identicon ||
-          SandstormDb.generateIdentityId(),
-      title: grainInfo.title,
-      private: true,
-      size: transferInfo ? transferInfo.size : 0,
-      lastUsed: transferInfo ? (transferInfo.lastUsed && new Date(transferInfo.lastUsed)) : new Date(),
-      oldUsers: grainInfo.users || [],
-    });
+    try {
+      await publishOwnedGrain({
+        _id: grainId,
+        packageId: packageId,
+        appId: grainInfo.appId,
+        appVersion: appVersion,
+        userId: user._id,
+        // For older backups that don't have the owner's identity ID, use the owner's identicon
+        // ID which is based on old-style global identity IDs.
+        identityId: grainInfo.ownerIdentityId ||
+            (user.profile || {}).identicon ||
+            SandstormDb.generateIdentityId(),
+        title: grainInfo.title,
+        private: true,
+        size: transferInfo ? transferInfo.size : 0,
+        lastUsed: transferInfo ? (transferInfo.lastUsed && new Date(transferInfo.lastUsed)) : new Date(),
+        oldUsers: grainInfo.users || [],
+      });
+    } catch (error) {
+      // A missing owner definitively prevented publication. A transport error
+      // can mean the commit succeeded, so retain the restored data in that case.
+      if (error.error === "grain-owner-unavailable") await globalThis.globalBackend.deleteGrain(grainId, user._id);
+      throw error;
+    }
   } finally {
     await cleanupToken(tokenId);
   }
@@ -255,7 +269,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const downloadGrainBackup = async (tokenId, response, retryCount = 0) => {
   const token = await globalDb.collections.fileTokens.findOneAsync(tokenId);
-  if (!token) {
+  if (!token || token.rustShellAccountId) {
     response.writeHead(404, { "Content-Type": "text/plain" });
     return response.end("File does not exist");
   }
@@ -366,7 +380,7 @@ Router.map(function () {
     async action() {
       if (this.request.method === "POST") {
         const token = await globalDb.collections.fileTokens.findOneAsync(this.params.token);
-        if (!this.params.token || !token) {
+        if (!this.params.token || !token || token.rustShellAccountId) {
           this.response.writeHead(403, {
             "Content-Type": "text/plain",
             "Access-Control-Allow-Origin": "*",

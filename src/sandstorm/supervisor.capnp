@@ -55,8 +55,9 @@ interface Supervisor {
   # OBSOLETE: We used to pull the grain size from the supervisor. Now the supervisor pushes the
   #   size through SandstormCore.
 
-  restore @5 (ref :SupervisorObjectId, obsolete :List(MembraneRequirement), parentToken :Data)
-          -> (cap :Capability);
+  restore @5 (ref :SupervisorObjectId, obsolete :List(MembraneRequirement), parentToken :Data,
+              claimPersistence :ClaimPersistence)
+          -> (cap :Capability, persistsClaimDescendants :Bool);
   # Wraps `MainView.restore()`. Can also restore capabilities hosted by the supervisor.
   #
   # `obsolete` will always be an empty list. (Sandstorm will call `addRequirements()` immediately
@@ -66,9 +67,14 @@ interface Supervisor {
   #
   # `parentToken` is the API token restored to get this capability. The receiver will want to keep
   # this in memory in order to pass to `SandstormCore.makeChildToken()` later, if the live
-  # capability is saved again.
+  # capability is saved again. Powerbox restores instead supply claimPersistence,
+  # which retains the claim's save template after its temporary token expires.
+  # persistsClaimDescendants confirms that saves of returned objects also inherit the claim.
 
-  drop @6 (ref :SupervisorObjectId);
+  finishWakeLock @10 (id :UInt32, token :Data, cancel :Bool);
+  # Cancel only the matching live registration, including after a supervisor restart.
+
+  drop @6 (ref :SupervisorObjectId, token :Data);
   # Wraps `MainView.drop()`. Can also drop capabilities hosted by the supervisor.
 
   watchLog @7 (backlogAmount :UInt64, stream :Util.ByteStream) -> (handle :Util.Handle);
@@ -81,11 +87,12 @@ interface Supervisor {
     notFound @2;
   }
 
-  getWwwFileHack @9 (path :Text, stream :Util.ByteStream) -> (status :WwwFileStatus);
+  getWwwFileHack @9 (path :Text, stream :Util.ByteStream, metadataOnly :Bool) -> (status :WwwFileStatus);
   # Reads a file from under the grain's "/var/www" directory. If the path refers to a regular
   # file, the contents are written to `stream`, and `status` is returned as `file`. If the path
   # refers to a directory or is not found, then `stream` is NOT called at all and the method
-  # returns the corresponding status.
+  # returns the corresponding status. For metadataOnly, a regular file reports its size to
+  # the stream and calls done without reading the file.
   #
   # Note that if a Supervisor capability is obtained and used only for `getWwwFileHack()` -- i.e.
   # `getMainView()` and `restore()` are not called -- then the supervisor will not actually start
@@ -144,7 +151,7 @@ interface SandstormCore {
   # pointing to the same capability, where if the original token is revoked, the new token is
   # also transitively revoked.
 
-  getOwnerNotificationTarget @2 () -> (owner :Activity.NotificationTarget);
+  getOwnerNotificationTarget @2 () -> (owner :Activity.NotificationTarget, wakeLocks :WakeLockRegistrar);
   # Get the notification target to use for notifications relating to the grain itself, e.g.
   # presence of wake locks.
 
@@ -153,7 +160,7 @@ interface SandstormCore {
   #   (It involved an RPC that hangs until something happens, which implicitly requires the ability
   #   for the server to receive call cancellations, which doesn't exist in node-capnp.)
 
-  backgroundActivity @7 (event :Activity.ActivityEvent);
+  backgroundActivity @7 (event :Activity.ActivityEvent, generation :UInt32, view :Grain.UiView);
   # Implements SandstormApi.backgroundActivity().
 
   reportGrainSize @8 (bytes :UInt64);
@@ -166,6 +173,21 @@ interface SandstormCore {
 
   schedule @10 Grain.ScheduledJob;
   # Same meaning as `Grain.SandstormApi.schedule()`.
+}
+
+interface WakeLockRegistrar {
+  # Private to the exporting supervisor. Both operations require its frontend-owned token.
+  publish @0 (token :Data, caption :Util.LocalizedText);
+  release @1 (token :Data);
+}
+
+interface ClaimPersistence {
+  # Save a claimed app object for the supplied owner with the membrane's accumulated conditions.
+  save @0 (owner :ApiTokenOwner, requirements :List(MembraneRequirement)) -> (token :Data);
+  # A capability returned by a method can identify a different app object.
+  # Save that object with the authority of this claim.
+  saveDerived @1 (objectId :AnyPointer, owner :ApiTokenOwner,
+                  requirements :List(MembraneRequirement)) -> (token :Data);
 }
 
 struct MembraneRequirement {

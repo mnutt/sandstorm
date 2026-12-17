@@ -1,180 +1,150 @@
 name: build_and_test
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [master]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-and-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 1G
+  # Leave disk space for packaging and the disposable Mongo replica sets.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
   build_and_test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
-          submodules: true
-      - name: generate deps cache key
-        id: deps-cache-key
-        run: |
-          # Generate a hash based on all submodule SHAs
-          DEPS_HASH=$(git submodule status | sha256sum | cut -d' ' -f1)
-          echo "hash=$DEPS_HASH" >> $GITHUB_OUTPUT
-      - name: cache deps build artifacts
-        id: deps-cache
-        uses: actions/cache@v4
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
         with:
-          path: |
-            deps/llvm-build
-            deps/boringssl/build
-            deps/libsodium/build
-            deps/ekam/bin
-            tmp/.deps
-          key: deps-${{ runner.os }}-${{ steps.deps-cache-key.outputs.hash }}
-      - name: setup python 3.10
-        uses: actions/setup-python@v5
+          node-version: 22
+
+      - name: Install build and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libcap-dev xz-utils libarchive-tools zip unzip strace curl discount git \
+            python3 zlib1g-dev cmake ninja-build ccache pkg-config apparmor apparmor-utils bubblewrap
+          rustup update stable
+          rustup default stable
+          rustup component add rustfmt clippy
+          echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          google-chrome --version
+          echo "127.0.0.1 local.sandstorm.io local.sandstorm.org" | sudo tee -a /etc/hosts
+
+          # bwrap, unshare and temporary Sandstorm installations need user namespaces.
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile sandstorm-ci flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          aa-exec -p sandstorm-ci -- unshare --user --map-root-user true
+
+      - name: Cache compiled Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          python-version: '3.10'
-      - name: install dependencies
+          workspaces: rust-shell
+          key: ubuntu-24.04-${{ runner.arch }}-capnp-1.5.0
+          cache-on-failure: true
+          cache-bin: false
+
+      - name: Restore Cap'n Proto host tools and C++ libraries
+        id: capnp-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/capnp-install
+          key: capnp-1.5.0-ubuntu-24.04-${{ runner.arch }}
+
+      - name: Build Cap'n Proto host tools and C++ libraries
+        if: steps.capnp-cache.outputs.cache-hit != 'true'
         run: |
-            export DEBIAN_FRONTEND=noninteractive
-            echo "The build of boringssl requires golang."
-            echo "The github runner seems to have some version of golang already; installing golang-go breaks."
-            which go || (sudo apt-get update && sudo apt-get install golang-go)
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://capnproto.org/capnproto-c++-1.5.0.tar.gz
+          echo '77dbc13ca82d9c87ddb4581dd49559d45b63096433d3dadea08b7f31b360a5ba  capnproto-c++-1.5.0.tar.gz' | sha256sum -c -
+          tar -xzf capnproto-c++-1.5.0.tar.gz
+          cd capnproto-c++-1.5.0
+          ./configure
+          make -j2
+          make install DESTDIR="$RUNNER_TEMP/capnp-install"
 
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-                build-essential libcap-dev xz-utils zip unzip strace curl discount git gnupg python3 zlib1g-dev cmake ccache apparmor
+      - name: Save Cap'n Proto toolchain
+        if: steps.capnp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/capnp-install
+          key: ${{ steps.capnp-cache.outputs.cache-primary-key }}
 
-            # Install OpenSSL 1.1 (required for Meteor/Node compatibility)
-            # Ubuntu 24.04 only ships OpenSSL 3.x, so we need to install 1.1 from older release
-            wget http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb
-            sudo dpkg -i libssl1.1_1.1.1f-1ubuntu2_amd64.deb
-            rm libssl1.1_1.1.1f-1ubuntu2_amd64.deb
-
-            # Ubuntu 24.04 restricts unprivileged user namespaces by default via AppArmor.
-            # Sandstorm requires user namespaces for sandboxing, so grant that permission
-            # to the binaries used by this CI run.
-            cat > /tmp/sandstorm-ci-apparmor <<EOF
-            profile sandstorm-ci-bin $GITHUB_WORKSPACE/bin/sandstorm flags=(unconfined) {
-              userns,
-            }
-
-            profile spk-ci-bin $GITHUB_WORKSPACE/bin/spk flags=(unconfined) {
-              userns,
-            }
-
-            profile sandstorm-ci-bundle $GITHUB_WORKSPACE/bundle/sandstorm flags=(unconfined) {
-              userns,
-            }
-
-            profile sandstorm-ci-test $GITHUB_WORKSPACE/tests/tmp-sandstorm/sandstorm flags=(unconfined) {
-              userns,
-            }
-
-            profile sandstorm-ci-test-latest $GITHUB_WORKSPACE/tests/tmp-sandstorm/latest/sandstorm flags=(unconfined) {
-              userns,
-            }
-
-            profile sandstorm-ci-test-build $GITHUB_WORKSPACE/tests/tmp-sandstorm/sandstorm-*/sandstorm flags=(unconfined) {
-              userns,
-            }
-
-            profile sandstorm-ci-test-custom-build $GITHUB_WORKSPACE/tests/tmp-sandstorm/sandstorm-custom.*/sandstorm flags=(unconfined) {
-              userns,
-            }
-            EOF
-            sudo mv /tmp/sandstorm-ci-apparmor /etc/apparmor.d/sandstorm-ci
-            sudo apparmor_parser -r /etc/apparmor.d/sandstorm-ci
-      - name: install meteor
+      - name: Install Cap'n Proto for Rust bindings and the C++ interop fixture
         run: |
-            set -o pipefail
-            curl https://install.meteor.com/ | sh
-      - name: cache ccache files
-        uses: actions/cache@v4
+          sudo cp -a "$RUNNER_TEMP/capnp-install/usr/local/." /usr/local/
+          sudo ldconfig
+          capnp --version
+
+      - name: Restore C++ compiler cache
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ github.run_number }}
-          restore-keys: ccache-
-      - name: print and zero ccache stats
-        run: |
-            mkdir -p "$CCACHE_DIR"
-            ccache -s
-            ccache -z
-      - name: make fast
-        run: |
-            set -x
-            export CCACHE_COMPRESS="true"
-            export CCACHE_COMPRESSLEVEL="6"
-            export CCACHE_MAXSIZE="1G"
-            #     export CCACHE_DEBUG=1
-            export CCACHE_SLOPPINESS="time_macros"
-            export PATH=/usr/lib/ccache:$CLANGDIR:$PATH
-            # Use Python 3.10 for node-gyp (3.11+ removed 'rU' mode)
-            export npm_config_python=$(which python)
+          key: ccache-rust-shell-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: ccache-rust-shell-${{ runner.os }}-${{ runner.arch }}-
 
-            # KJ's HTTP suite skips its live-site check when capnproto.org is unreachable.
-            # Keep that external endpoint offline on this runner while exercising local sockets.
-            echo '127.0.0.2 capnproto.org' | sudo tee -a /etc/hosts
-
-            make \
-              CC="$(which clang)" \
-              CXX="$(which clang++)" \
-              fast
-      - name: print ccache stats
+      - name: Build native runtime, Rust shell bundle and test app
         run: |
-            ccache -s
-      #      # for debugging ccache misses
-      #      find . -iname *ccache* | tar -czf ccache-debug.tar.gz -T /dev/stdin
-      #- name: upload ccache debug tarball
-      #  uses: actions/upload-artifact@v1
-      #  with:
-      #    name: ccache-debug.tar.gz
-      #    path: ccache-debug.tar.gz
-      - name: upload sandstorm tarball
+          cmake --preset ci -B build/rust -DCMAKE_BUILD_TYPE=Release \
+            -DSANDSTORM_BUILD_FRONTEND=OFF -DSANDSTORM_BUILD_NODE_CAPNP=OFF \
+            -DSANDSTORM_BUILD_RUST_SHELL=ON
+          cmake --build build/rust --parallel 2
+          aa-exec -p sandstorm-ci -- cmake --build build/rust --parallel 2 --target package-fast test-app-spk
+
+      - name: Save C++ compiler cache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Test native runtime
+        run: aa-exec -p sandstorm-ci -- ctest --test-dir build/rust -R '^sandstorm/' --no-tests=error --output-on-failure
+
+      - name: Test Rust shell
+        env:
+          TERM: ansi
+          CARGO_TERM_COLOR: always
+          FORCE_COLOR: '1'
+        run: |
+          # Keep color in Actions and plain text in the downloadable log.
+          aa-exec -p sandstorm-ci -- make -C rust-shell test-all-built 2>&1 |
+            tee >(sed -u -E 's/\x1B\[[0-9;]*m//g' > testlog.txt)
+        shell: bash
+
+      - name: Upload Rust shell test log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-shell-test-log
+          path: testlog.txt
+          if-no-files-found: ignore
+
+      - name: Upload Sandstorm bundle
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
           name: sandstorm-0-fast.tar.xz
-          path: sandstorm-0-fast.tar.xz
-      - name: typecheck-ts
-        run: make typecheck-ts
-      - name: lint
-        run: |
-          set -o pipefail
-          # In addition to making sure the linting step doesn't flag any errors,
-          # we also want to make sure the number of warnings doesn't increase.
-          # We check for equality; if the number decreases, great! But then update
-          # the constant below.
-          make lint | tee lint.log
-          num_problems=$(cat lint.log | grep ' problems (0 errors, ' | awk '{print $2}')
-          [ "$num_problems" = 543 ]
-      - name: setup java 11
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '11'
-      - name: setup chrome
-        id: setup-chrome
-        uses: browser-actions/setup-chrome@v1
-        with:
-          chrome-version: 158.0.8127.107
-      - name: test
-        env:
-          NIGHTWATCH_CHROME_BINARY: ${{ steps.setup-chrome.outputs.chrome-path }}
-        run: |
-          set -o pipefail
-          set +e
-          make test |& tee testlog.txt
-          result=${PIPESTATUS[0]}
-          set -e
-          echo "Result: $result"
-          exit "$result"
-      - name: upload test log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: testlog.txt
-          path: testlog.txt
-      - name: upload screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: screenshots
-          path: tests/screenshots
+          path: build/rust/packages/sandstorm-0-fast.tar.xz
+          if-no-files-found: ignore

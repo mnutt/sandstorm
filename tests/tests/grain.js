@@ -46,8 +46,9 @@ module.exports = utils.testAllLogins({
       })
       .ifNotDemo(function () {
         browser
-          .waitForElementVisible("#step-confirm", long_wait)
-          .click('#confirmInstall')
+          .waitForElementVisible(".install-step-confirm", long_wait)
+          .captureVisualSnapshot(".install-step-confirm", "install-confirm-local-app")
+          .click('.confirm-install-button')
           .disableGuidedTour()
           .waitForElementVisible(actionSelector, short_wait)
           .assert.textContains(actionSelector, expectedHackerCMSButtonText)
@@ -75,10 +76,11 @@ module.exports = utils.testAllLogins({
       })
       .ifNotDemo(function () {
         browser
-          .waitForElementVisible('#step-confirm', long_wait)
-          .click('#confirmInstall')
+          .waitForElementVisible('.install-step-confirm', long_wait)
+          .click('.confirm-install-button')
           .disableGuidedTour()
           .waitForElementVisible(".app-details .older-version", short_wait)
+          .captureVisualSnapshot(".app-details", "app-details-upgrade-available")
           .click(".app-details .older-version .upgradeGrains")
           .waitForElementNotPresent(".app-details .older-version", short_wait);
       });
@@ -100,10 +102,11 @@ module.exports = utils.testAllLogins({
       })
       .ifNotDemo(function () {
         browser
-          .waitForElementVisible('#step-confirm', long_wait)
-          .click('#confirmInstall')
+          .waitForElementVisible('.install-step-confirm', long_wait)
+          .click('.confirm-install-button')
           .disableGuidedTour()
-          .waitForElementVisible(".app-details .newer-version", short_wait);
+          .waitForElementVisible(".app-details .newer-version", short_wait)
+          .captureVisualSnapshot(".app-details", "app-details-newer-version-installed");
       });
   },
 
@@ -111,9 +114,10 @@ module.exports = utils.testAllLogins({
     browser
       .url(browser.launch_url + "/install/ca690ad886bf920026f8b876c19539c1?url=https://dl.sandstorm.org/testapps/ssjekyll8.spk")
       .disableGuidedTour()
-      .waitForElementVisible('#step-confirm', very_long_wait)
-      .click('#confirmInstall')
+      .waitForElementVisible('.install-step-confirm', very_long_wait)
+      .click('.confirm-install-button')
       .waitForElementVisible(appDetailsTitleSelector, short_wait)
+      .captureVisualSnapshot(".app-details", "app-details-hacker-cms")
       .assert.textContains(appDetailsTitleSelector, 'Hacker CMS');
   },
 
@@ -122,6 +126,7 @@ module.exports = utils.testAllLogins({
       .waitForElementVisible(actionSelector, short_wait)
       .click(actionSelector)
       .waitForElementVisible('#grainTitle', medium_wait)
+      .captureVisualSnapshot("body>.sandstorm-topbar", "grain-topbar-hacker-cms")
       .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle);
   },
 
@@ -164,6 +169,7 @@ module.exports["Test grain not found"] = function (browser) {
     .disableGuidedTour()
     .url(browser.launch_url + "/grain/BogusGrainId")
     .waitForElementVisible(".grain-not-found", medium_wait)
+    .captureVisualSnapshot(".grain-not-found", "grain-not-found")
     .assert.textContains(".grain-not-found", "No grain found")
     .end()
 }
@@ -223,6 +229,7 @@ module.exports["Sign in at grain URL"] = function (browser) {
             .url(grainUrl.value)
             .waitForElementVisible(".request-access", medium_wait)
             .assert.textContains(".request-access", "Please sign in to request access.")
+            .captureVisualSnapshot(".request-access", "grain-request-access")
             .execute(function (name) { window.loginDevAccount(name) }, [devName.value])
             .waitForElementVisible("iframe.grain-frame", medium_wait)
             .waitForElementVisible("#grainTitle", medium_wait)
@@ -232,13 +239,14 @@ module.exports["Sign in at grain URL"] = function (browser) {
             .assert.textContains("#publish", "Publish")
             .frame(null)
             // Now try it with a /shared/ path.
-            .click('.topbar .share > .show-popup')
+            .click('.sandstorm-topbar .share > .show-popup')
             .waitForElementVisible('#shareable-link-tab-header', short_wait)
+            .captureVisualSnapshot(".topbar-popup.share", "grain-share-popup")
             .click('#shareable-link-tab-header')
             .waitForElementVisible(".new-share-token", short_wait)
             .submitForm('.new-share-token')
-            .waitForElementVisible('#share-token-text', medium_wait)
-            .getText('#share-token-text', function(response) {
+            .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
+            .getText('.topbar-popup.share .copy-me', function(response) {
               browser
                 .execute("window.Meteor.logout()")
                 .loginDevAccount(null, false, function (otherName) { // Generate a new user.
@@ -320,14 +328,14 @@ module.exports["Test grain anonymous user"] = function (browser) {
     .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1", "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh")
     .waitForElementVisible('#grainTitle', medium_wait)
     .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-    .click('.topbar .share > .show-popup')
+    .click('.sandstorm-topbar .share > .show-popup')
     .waitForElementVisible('#shareable-link-tab-header', short_wait)
     .click('#shareable-link-tab-header')
     .waitForElementVisible(".new-share-token", short_wait)
     .submitForm('.new-share-token')
-    .waitForElementVisible('#share-token-text', medium_wait)
+    .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
     // Navigate to the url with an anonymous user
-    .getText('#share-token-text', function(response) {
+    .getText('.topbar-popup.share .copy-me', function(response) {
       browser
         .executeAsync(function (done) {
           var handle = new Promise(function (resolve, reject) {
@@ -343,9 +351,10 @@ module.exports["Test grain anonymous user"] = function (browser) {
         .url(response.value)
         .waitForElementVisible('#grainTitle', medium_wait)
         .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-        .waitForElementVisible(".popup.login button.dismiss", short_wait)
-        .click(".popup.login button.dismiss") // "Stay anonymous"
-        .waitForElementNotPresent(".popup.login", short_wait)
+        .waitForElementVisible(".topbar-popup.login button.dismiss", short_wait)
+        .captureVisualSnapshot(".topbar-popup.login", "anonymous-share-login-popup")
+        .click(".topbar-popup.login button.dismiss") // "Stay anonymous"
+        .waitForElementNotPresent(".topbar-popup.login", short_wait)
         .grainFrame()
         .waitForElementVisible('#publish', medium_wait)
         .assert.textContains('#publish', 'Publish')
@@ -367,14 +376,14 @@ module.exports["Test roleless sharing"] = function (browser) {
     })
     .waitForElementVisible('.grain-frame', medium_wait)
     .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-    .click('.topbar .share > .show-popup')
+    .click('.sandstorm-topbar .share > .show-popup')
     .waitForElementVisible("#shareable-link-tab-header", short_wait)
     .click("#shareable-link-tab-header")
     .waitForElementVisible(".new-share-token", short_wait)
     .submitForm('.new-share-token')
-    .waitForElementVisible('#share-token-text', medium_wait)
+    .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
     // Navigate to the url with 2nd user
-    .getText('#share-token-text', function(response) {
+    .getText('.topbar-popup.share .copy-me', function(response) {
       browser
         .loginDevAccount()
         .disableGuidedTour()
@@ -383,6 +392,7 @@ module.exports["Test roleless sharing"] = function (browser) {
         })
         .url(response.value)
         .waitForElementVisible("button.reveal-identity-button", medium_wait)
+        .captureVisualSnapshot(".grain-interstitial", "share-reveal-identity")
         .click("button.reveal-identity-button")
         .waitForElementVisible('.grain-frame', medium_wait)
         .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
@@ -390,14 +400,14 @@ module.exports["Test roleless sharing"] = function (browser) {
         .waitForElementPresent('#publish', medium_wait)
         .assert.textContains('#publish', 'Publish')
         .frame(null)
-        .click('.topbar .share > .show-popup')
+        .click('.sandstorm-topbar .share > .show-popup')
         .waitForElementVisible("#shareable-link-tab-header", short_wait)
         .click("#shareable-link-tab-header")
         .waitForElementVisible(".new-share-token", short_wait)
         .submitForm('.new-share-token')
-        .waitForElementVisible('#share-token-text', medium_wait)
+        .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
         // Navigate to the re-shared url with 3rd user
-        .getText('#share-token-text', function(response) {
+        .getText('.topbar-popup.share .copy-me', function(response) {
           browser
             .loginDevAccount()
             .disableGuidedTour()
@@ -410,23 +420,24 @@ module.exports["Test roleless sharing"] = function (browser) {
             .waitForElementPresent('#publish', medium_wait)
             .assert.textContains('#publish', 'Publish')
             .frame(null)
-            .click('.topbar .share > .show-popup')
+            .click('.sandstorm-topbar .share > .show-popup')
             .waitForElementVisible("#shareable-link-tab-header", short_wait)
             .click("#shareable-link-tab-header")
             .waitForElementVisible(".new-share-token", short_wait)
             .submitForm('.new-share-token')
-            .waitForElementVisible('#share-token-text', medium_wait)
+            .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
 
             .loginDevAccount(firstUserName)
             .disableGuidedTour()
             .url(response.value)
             .waitForElementVisible('.grain-frame', medium_wait)
             .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-            .click('.topbar .share > .show-popup')
-            .click('.popup.share .who-has-access')
-            .waitForElementVisible('.popup.who-has-access', medium_wait)
-            .waitForElementVisible('.popup.who-has-access .people td', medium_wait)
-            .assert.textContains('.popup.who-has-access .people td', secondUserName)
+            .click('.sandstorm-topbar .share > .show-popup')
+            .click('.topbar-popup.share .who-has-access')
+            .waitForElementVisible('.topbar-popup.who-has-access', medium_wait)
+            .waitForElementVisible('.topbar-popup.who-has-access .people td', medium_wait)
+            .captureVisualSnapshot(".topbar-popup.who-has-access", "grain-who-has-access-popup")
+            .assert.textContains('.topbar-popup.who-has-access .people td', secondUserName)
             .end();
         });
     });
@@ -443,15 +454,15 @@ module.exports["Test role sharing"] = function (browser) {
                 "6va4cjamc21j0znf5h5rrgnv0rpyvh1vaxurkrgknefvj0x63ash")
     .waitForElementVisible('.grain-frame', medium_wait)
     .assert.textContains('#grainTitle', expectedGitWebGrainTitle)
-    .click('.topbar .share > .show-popup')
+    .click('.sandstorm-topbar .share > .show-popup')
     .waitForElementVisible("#shareable-link-tab-header", short_wait)
     .click("#shareable-link-tab-header")
     .waitForElementVisible("#shareable-link-tab .share-token-role", medium_wait)
     .assert.valueContains("#shareable-link-tab .share-token-role", "can read and write")
     .submitForm('.new-share-token')
-    .waitForElementVisible('#share-token-text', medium_wait)
+    .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
      // Navigate to the url with 2nd user
-    .getText('#share-token-text', function(response) {
+    .getText('.topbar-popup.share .copy-me', function(response) {
       browser
         .loginDevAccount()
         .disableGuidedTour()
@@ -463,15 +474,15 @@ module.exports["Test role sharing"] = function (browser) {
         .grainFrame()
         .waitForElementPresent('#offer-iframe', medium_wait) // Wait for GitWeb's offer iframe.
         .frame(null)
-        .click('.topbar .share > .show-popup')
+        .click('.sandstorm-topbar .share > .show-popup')
         .waitForElementVisible("#shareable-link-tab-header", short_wait)
         .click("#shareable-link-tab-header")
         .waitForElementVisible("#shareable-link-tab .share-token-role", medium_wait)
         .assert.valueContains("#shareable-link-tab .share-token-role", "can read and write")
         .submitForm('.new-share-token')
-        .waitForElementVisible('#share-token-text', medium_wait)
+        .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
         // Navigate to the re-shared url with 3rd user
-        .getText('#share-token-text', function(response) {
+        .getText('.topbar-popup.share .copy-me', function(response) {
           browser
             .loginDevAccount()
             .disableGuidedTour()
@@ -483,13 +494,13 @@ module.exports["Test role sharing"] = function (browser) {
             .grainFrame()
             .waitForElementPresent('#offer-iframe', medium_wait) // Wait for GitWeb's offer iframe.
             .frame(null)
-            .click('.topbar .share > .show-popup')
+            .click('.sandstorm-topbar .share > .show-popup')
             .waitForElementVisible("#shareable-link-tab-header", short_wait)
             .click("#shareable-link-tab-header")
             .waitForElementVisible("#shareable-link-tab .share-token-role", medium_wait)
             .assert.valueContains("#shareable-link-tab .share-token-role", "can read and write")
             .submitForm('.new-share-token')
-            .waitForElementVisible('#share-token-text', medium_wait)
+            .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
             .end();
         });
     });
@@ -502,13 +513,13 @@ module.exports["Test grain reveal identity interstitial"] = function (browser) {
     .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1", "nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh")
     .waitForElementVisible('.grain-frame', medium_wait)
     .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
-    .click('.topbar .share > .show-popup')
+    .click('.sandstorm-topbar .share > .show-popup')
     .waitForElementVisible("#shareable-link-tab-header", short_wait)
     .click("#shareable-link-tab-header")
     .waitForElementVisible(".new-share-token", short_wait)
     .submitForm('.new-share-token')
-    .waitForElementVisible('#share-token-text', medium_wait)
-    .getText('#share-token-text', function(shareLink) {
+    .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
+    .getText('.topbar-popup.share .copy-me', function(shareLink) {
       browser
         .url(shareLink.value)
          // Reveal identity option should not come up on visiting our own link.
@@ -527,6 +538,7 @@ module.exports["Test grain reveal identity interstitial"] = function (browser) {
         // Try incognito
         .url(shareLink.value)
         .waitForElementVisible(".incognito-button", short_wait)
+        .captureVisualSnapshot(".grain-interstitial", "share-incognito-or-reveal")
         .click(".incognito-button")
         .waitForElementVisible('.grain-frame', medium_wait)
         .assert.textContains('#grainTitle', expectedHackerCMSGrainTitle)
@@ -541,7 +553,7 @@ module.exports["Test grain reveal identity interstitial"] = function (browser) {
         // Try redeeming as current user
         // TODO(someday): pick a better app that shows off the different userid/username
         .frame(null)
-        .click(".topbar .share > .show-popup")
+        .click(".sandstorm-topbar .share > .show-popup")
         .waitForElementVisible('a.open-non-anonymously', short_wait)
         .click("a.open-non-anonymously")
         .waitForElementVisible("button.reveal-identity-button", medium_wait)
@@ -567,13 +579,13 @@ module.exports["Test grain reveal identity interstitial"] = function (browser) {
         .assert.textContains('#publish', 'Publish')
         .frame(null)
 
-        .click('.topbar .share > .show-popup')
+        .click('.sandstorm-topbar .share > .show-popup')
         .waitForElementVisible("#shareable-link-tab-header", short_wait)
         .click("#shareable-link-tab-header")
         .waitForElementVisible(".new-share-token", short_wait)
         .submitForm('.new-share-token')
-        .waitForElementVisible('#share-token-text', medium_wait)
-        .getText('#share-token-text', function(shareLink) {
+        .waitForElementVisible('.topbar-popup.share .copy-me', medium_wait)
+        .getText('.topbar-popup.share .copy-me', function(shareLink) {
           browser
             .url(shareLink.value)
              // Reveal identity option should not come up on visiting our own link.

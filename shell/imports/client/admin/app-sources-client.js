@@ -5,6 +5,8 @@ import { ReactiveVar } from "meteor/reactive-var";
 import { DEFAULT_APP_SOURCE_URL } from "/imports/constants";
 import { globalDb } from "/imports/db-deprecated";
 
+import "/imports/client/admin/styles/app-sources-ui.scss";
+
 const DEFAULT_APP_UPDATES_ENABLED = true;
 
 Template.newAdminAppSources.onCreated(function () {

@@ -41,8 +41,6 @@ process.on('uncaughtException', (err) => {
   console.error("Unhandled exception: ", err);
 });
 
-globalThis.SandstormPowerbox.registerUiViewQueryHandler(globalFrontendRefRegistry);
-
 if (Meteor.settings.public.stripePublicKey && globalThis.BlackrockPayments.registerPaymentsApi) {
   // TODO(cleanup): Meteor.startup() needed because globalThis.unwrapFrontendCap is not defined yet when this
   //   first runs. Move it into an import.
@@ -68,7 +66,7 @@ SandstormDb.periodicCleanup(60 * 60 * 1000, () => {
     console.error("Error cleaning up expired asset uploads:", err);
   });
 });
-SandstormDb.periodicCleanup(24 * 60 * 60 * 1000, () => {
+if (!Meteor.settings.public.rustShellOrigin) SandstormDb.periodicCleanup(24 * 60 * 60 * 1000, () => {
   SandstormAutoupdateApps.updateAppIndex(globalDb).catch((err) => {
     console.error("Error updating app index:", err);
   });

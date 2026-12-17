@@ -1,10 +1,28 @@
+import { BoundedBody } from "./drivers/http-limits.mjs";
 import { fetchWithTimeout, withSsrfSafeFetch } from "/imports/server/networking";
 
-async function toLegacyResponse(response, binary) {
+async function limitedContent(response, limit, binary) {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new TypeError("Invalid HTTP response byte limit");
+  const tooLarge = () => new Error("HTTP response exceeds the configured byte limit");
+  if (!response.ok || Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    if (!response.ok) throw new Error("HTTP request failed with status " + response.status);
+    throw tooLarge();
+  }
+
+  const bytes = new BoundedBody(limit, tooLarge);
+  if (response.body) {
+    for await (const chunk of response.body) bytes.append(chunk);
+  }
+  const content = bytes.content();
+  return binary ? content : new TextDecoder().decode(content);
+}
+
+async function toLegacyResponse(response, binary, maxResponseBytes) {
   const headers = Object.fromEntries(response.headers.entries());
-  const content = binary
-    ? Buffer.from(await response.arrayBuffer())
-    : await response.text();
+  const content = maxResponseBytes === undefined
+    ? (binary ? Buffer.from(await response.arrayBuffer()) : await response.text())
+    : await limitedContent(response, maxResponseBytes, binary);
   let data;
 
   if (!binary && content) {
@@ -43,10 +61,11 @@ async function httpCallAsync(method, url, options = {}) {
     body,
     headers,
     method,
+    redirect: options.redirect,
     timeoutMs: options.timeout,
   };
   const binary = options.binary || options.npmRequestOptions?.encoding === null;
-  const consume = response => toLegacyResponse(response, binary);
+  const consume = response => toLegacyResponse(response, binary, options.maxResponseBytes);
 
   if (options.ssrfSafeDb) {
     return await withSsrfSafeFetch(options.ssrfSafeDb, url, init, consume);

@@ -44,6 +44,8 @@
       </span>
     </div>
 
+    {{> smtpSecurityFields implicit=smtpImplicit starttls=smtpStarttls caPem=smtpCaPem}}
+
     <div class="form-group">
       <label>
         {{_ (con txt "username.label")}}
@@ -158,4 +160,22 @@
   </div>
 </form>
 {{/let}}
+</template>
+
+<template name="smtpSecurityFields">
+  <div class="form-group">
+    <label>{{_ "admin.emailConfig.security.label"}}
+      <select name="smtp-tls-mode">
+        <option value="">{{_ "admin.emailConfig.security.auto"}}</option>
+        <option value="implicit" selected={{implicit}}>{{_ "admin.emailConfig.security.implicit"}}</option>
+        <option value="starttls" selected={{starttls}}>{{_ "admin.emailConfig.security.starttls"}}</option>
+      </select>
+    </label>
+    <span class="form-subtext">{{_ "admin.emailConfig.security.help"}}</span>
+  </div>
+  <div class="form-group">
+    <label>{{_ "admin.emailConfig.security.caPem"}}
+      <textarea name="smtp-ca-pem" rows="5" spellcheck="false">{{caPem}}</textarea>
+    </label>
+  </div>
 </template>

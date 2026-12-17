@@ -3,7 +3,7 @@ import querystring from "querystring";
 import Url from "url";
 import xml2js from "xml2js";
 import xmlbuilder from "xmlbuilder";
-import xmlCrypto from "xml-crypto";
+import { SignedXml } from "xml-crypto";
 import { DOMParser } from "@xmldom/xmldom";
 import zlib from "zlib";
 
@@ -163,23 +163,25 @@ SAML.prototype.certToPEM = function (cert) {
   return cert;
 };
 
-SAML.prototype.validateSignature = function (xml, cert) {
-  const _this = this;
-  const doc = new DOMParser().parseFromString(xml);
-  const signature = xmlCrypto.xpath(doc, "//*[local-name(.)='Signature' and namespace-uri(.)='http://www.w3.org/2000/09/xmldsig#']")[0];
-  const sig = new xmlCrypto.SignedXml();
-  sig.keyInfoProvider = {
-    getKeyInfo: function (key) {
-      return "<X509Data></X509Data>";
-    },
-
-    getKey: function (keyInfo) {
-      return _this.certToPEM(cert);
-    },
-  };
-  sig.loadSignature(signature.toString());
-  return sig.checkSignature(xml);
-};
+// Parse identity fields only from the reference authenticated by the configured IdP.
+function signedPayload(xml, publicCert) {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const signatures = doc.getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#", "Signature");
+  for (const signature of Array.from(signatures)) {
+    const verifier = new SignedXml({publicCert, getCertFromKeyInfo: () => null});
+    verifier.loadSignature(signature);
+    if (!verifier.checkSignature(xml)) throw new Error("Invalid SAML signature.");
+    const references = verifier.getSignedReferences();
+    if (references.length !== 1) continue;
+    const root = new DOMParser().parseFromString(references[0], "application/xml").documentElement;
+    if ((root.namespaceURI === "urn:oasis:names:tc:SAML:2.0:protocol" &&
+         ["Response", "LogoutResponse"].includes(root.localName)) ||
+        (root.namespaceURI === "urn:oasis:names:tc:SAML:2.0:assertion" && root.localName === "Assertion")) {
+      return references[0];
+    }
+  }
+  throw new Error("Missing signed SAML response or assertion.");
+}
 
 SAML.prototype.getElement = function (parentElement, elementName) {
   if (parentElement["saml:" + elementName]) {
@@ -214,16 +216,21 @@ SAML.prototype.validateResponse = function (samlResponse, callback) {
   const _this = this;
   const xml = Buffer.from(samlResponse, "base64").toString("utf8");
   const parser = new xml2js.Parser({ explicitRoot: true });
-  parser.parseString(xml, function (err, doc) {
-    // Verify signature
-    if (_this.options.cert && !_this.validateSignature(xml, _this.options.cert)) {
-      return callback(new Error("Invalid signature"), null, false, xml);
+  let payload = xml;
+  if (_this.options.cert) {
+    try {
+      payload = signedPayload(xml, _this.certToPEM(_this.options.cert));
+    } catch (error) {
+      return callback(error);
     }
-
-    const response = _this.getElement(doc, "Response");
+  }
+  parser.parseString(payload, function (err, doc) {
+    if (err) return callback(err);
+    const signedAssertion = _this.getElement(doc, "Assertion");
+    const response = signedAssertion ? {Assertion:[signedAssertion]} : _this.getElement(doc, "Response");
     if (response) {
       const assertion = _this.getElement(response, "Assertion");
-      if (!assertion) {
+      if (assertion?.length !== 1) {
         return callback(new Error("Missing SAML assertion"), null, false, xml);
       }
 
@@ -264,8 +271,13 @@ SAML.prototype.validateResponse = function (samlResponse, callback) {
         const subjectConfirmation = _this.getElement(subject[0], "SubjectConfirmation");
         if (subjectConfirmation) {
           const subjectConfirmationData = _this.getElement(subjectConfirmation[0],
-            "SubjectConfirmationData")[0];
+            "SubjectConfirmationData")?.[0];
           if (subjectConfirmationData) {
+            const subjectRequest = subjectConfirmationData.$.InResponseTo;
+            if (subjectRequest && profile.inResponseToId && subjectRequest !== profile.inResponseToId) {
+              return callback(new Error("Inconsistent SAML request identifier."));
+            }
+            profile.inResponseToId ||= subjectRequest;
             const recipient = subjectConfirmationData.$.Recipient;
             if (recipient && !recipient.startsWith(process.env.ROOT_URL)) {
               return callback(new Error("SAML sent to wrong recipient"), null, false, xml);
@@ -285,7 +297,22 @@ SAML.prototype.validateResponse = function (samlResponse, callback) {
         }
       }
 
-      const conditions = _this.getElement(assertion[0], "Conditions")[0];
+      const conditions = _this.getElement(assertion[0], "Conditions")?.[0];
+      if (profile.inResponseToId?.startsWith("_rust_")) {
+        const callbackUrl = Meteor.absoluteUrl("_saml/validate/default");
+        const confirmation = subject && _this.getElement(subject[0], "SubjectConfirmation")?.[0];
+        const data = confirmation && _this.getElement(confirmation, "SubjectConfirmationData")?.[0]?.$;
+        if ((response.$?.Destination && response.$.Destination !== callbackUrl) ||
+            (data?.Recipient && data.Recipient !== callbackUrl) ||
+            !(response.$?.Destination || data?.Recipient)) {
+          return callback(new Error("SAML response has an invalid recipient."));
+        }
+        const restrictions = conditions && _this.getElement(conditions, "AudienceRestriction");
+        if (!restrictions?.length || !restrictions.every(restriction =>
+          _this.getElement(restriction, "Audience")?.includes(_this.options.issuer))) {
+          return callback(new Error("SAML assertion has an invalid audience."));
+        }
+      }
       if (conditions) {
         for (const key in conditions) {
           if (Object.prototype.hasOwnProperty.call(conditions, key)) {
@@ -331,6 +358,7 @@ SAML.prototype.validateResponse = function (samlResponse, callback) {
 
         if (attributes) {
           attributes.forEach(function (attribute) {
+            if (["__proto__", "constructor", "prototype", "issuer", "inResponseToId", "InResponseTo", "nameID", "nameIDFormat"].includes(attribute.$.Name)) return;
             const value = _this.getElement(attribute, "AttributeValue");
             if (typeof value[0] === "string") {
               profile[attribute.$.Name] = value[0];
@@ -421,18 +449,48 @@ SAML.prototype.generateServiceProviderMetadata = function () {
     };
   }
 
-  metadata.EntityDescriptor.SPSSODescriptor.SingleLogoutService = {
+  const rustOrigin = Meteor.settings.public.rustShellOrigin;
+  const hasRustShell = rustOrigin && new URL(rustOrigin).protocol === "https:";
+  const hasRustLogout = hasRustShell && this.options.rustSigningCertificate && this.options.logoutUrl;
+  if (hasRustLogout) {
+    const certificate = this.options.rustSigningCertificate.replace(/-----[^-]+-----|\s/g, "");
+    const descriptor = metadata.EntityDescriptor.SPSSODescriptor;
+    const signing = {
+      "@use": "signing",
+      "ds:KeyInfo": { "ds:X509Data": { "ds:X509Certificate": certificate } },
+    };
+    descriptor.KeyDescriptor = [signing].concat(descriptor.KeyDescriptor || []);
+  }
+
+  const logoutServices = [{
     "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
     "@Location": Meteor.absoluteUrl("saml/logout/default"),
-  };
+  }];
+  metadata.EntityDescriptor.SPSSODescriptor.SingleLogoutService = logoutServices;
 
   metadata.EntityDescriptor.SPSSODescriptor.NameIDFormat = this.options.identifierFormat;
-  metadata.EntityDescriptor.SPSSODescriptor.AssertionConsumerService = {
+  const postBinding = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
+  const consumers = [{
     "@index": "1",
     "@isDefault": "true",
-    "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST",
-    "@Location":  Meteor.absoluteUrl("_saml/validate/default"),
-  };
+    "@Binding": postBinding,
+    "@Location": Meteor.absoluteUrl("_saml/validate/default"),
+  }];
+  if (hasRustShell) {
+    if (hasRustLogout) {
+      logoutServices.push({
+        "@Binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
+        "@Location": new URL("/auth/saml/logout", rustOrigin).href,
+        "@ResponseLocation": new URL("/auth/saml/logout/response", rustOrigin).href,
+      });
+    }
+    consumers.push({
+      "@index": "2",
+      "@Binding": postBinding,
+      "@Location": new URL("/auth/saml/callback", rustOrigin).href,
+    });
+  }
+  metadata.EntityDescriptor.SPSSODescriptor.AssertionConsumerService = consumers;
 
   return xmlbuilder.create(metadata).end({ pretty: true, indent: "  ", newline: "\n" });
 };

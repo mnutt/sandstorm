@@ -27,6 +27,7 @@ export function getClientReturnAddressWithDisplayName(db, userId) {
 
 export function getClientLdapSettings(db) {
   return {
+    namespace: getClientSetting(db, "ldapNamespace") || "",
     url: getClientSetting(db, "ldapUrl") || "",
     searchBindDn: getClientSetting(db, "ldapSearchBindDn") || "",
     searchBindPassword: getClientSetting(db, "ldapSearchBindPassword") || "",

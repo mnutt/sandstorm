@@ -218,6 +218,13 @@
     </div>
 
     <div class="form-group">
+      <label>Directory identity namespace
+        <input type="text" name="ldapNamespace" value="{{ldapNamespace}}" />
+      </label>
+      <span class="form-subtext">Keep this value when moving the same directory. Choose a new value for a different directory.</span>
+    </div>
+
+    <div class="form-group">
       <label>{{_ (con txt "searchBindDn.label")}}
         <input type="text" name="ldapSearchBindDn" value="{{ldapSearchBindDn}}"/>
       </label>

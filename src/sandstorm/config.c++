@@ -2,8 +2,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <arpa/inet.h>
 #include <stdlib.h>
 #include <kj/debug.h>
+#include <kj/compat/url.h>
 #include <kj/parse/char.h>
 
 #include "util.h"
@@ -195,6 +197,26 @@ Config readConfig(const char *path, bool parseUids) {
       } else {
         KJ_FAIL_REQUIRE("invalid config value HTTPS_PORT", value);
       }
+    } else if (key == "RUST_SHELL_DEV_PORT") {
+      KJ_IF_MAYBE(p, parseUInt(value, 10)) {
+        KJ_REQUIRE(*p > 0 && *p <= 65535, "invalid RUST_SHELL_DEV_PORT", value);
+        config.rustShellDevPort = *p;
+      } else {
+        KJ_FAIL_REQUIRE("invalid RUST_SHELL_DEV_PORT", value);
+      }
+    } else if (key == "RUST_SHELL_BIND_IP") {
+      config.rustShellBindIp = kj::mv(value);
+    } else if (key == "RUST_SHELL_ONLY") {
+      KJ_REQUIRE(value == "true" || value == "yes" || value == "false" || value == "no",
+          "invalid RUST_SHELL_ONLY", value);
+      config.rustShellOnly = value == "true" || value == "yes";
+    } else if (key == "RUST_SHELL_PORT") {
+      KJ_IF_MAYBE(p, parseUInt(value, 10)) {
+        KJ_REQUIRE(*p > 0 && *p <= 65535, "invalid RUST_SHELL_PORT", value);
+        config.rustShellPort = *p;
+      } else {
+        KJ_FAIL_REQUIRE("invalid RUST_SHELL_PORT", value);
+      }
     } else if (key == "PORT") {
         maybePortValue = kj::mv(value);
     } else if (key == "MONGO_PORT") {
@@ -235,6 +257,14 @@ Config readConfig(const char *path, bool parseUids) {
       } else {
         config.updateChannel = kj::mv(value);
       }
+    } else if (key == "SANDCATS_BACKEND") {
+      KJ_REQUIRE(value == "legacy" || value == "sandhost", "Invalid SANDCATS_BACKEND");
+      config.sandcatsBackend = kj::mv(value);
+    } else if (key == "SANDCATS_ADDRESS_MODE") {
+      KJ_REQUIRE(value == "observed" || value == "explicit", "Invalid SANDCATS_ADDRESS_MODE");
+      config.sandcatsAddressMode = kj::mv(value);
+    } else if (key == "SANDCATS_IP_ADDRESS") {
+      config.sandcatsIpAddress = kj::mv(value);
     } else if (key == "SANDCATS_BASE_DOMAIN") {
       config.sandcatsHostname = kj::mv(value);
     } else if (key == "ALLOW_DEMO_ACCOUNTS") {
@@ -291,7 +321,68 @@ Config readConfig(const char *path, bool parseUids) {
     config.ports = kj::mv(ports);
   }
 
+  if (config.sandcatsBackend == "sandhost" && config.sandcatsHostname.size() == 0) {
+    config.sandcatsHostname = kj::str("sandcats.org");
+  }
+  KJ_REQUIRE(config.sandcatsBackend == "sandhost" ||
+      (config.sandcatsAddressMode == "observed" && config.sandcatsIpAddress.size() == 0),
+      "Sandcats address configuration requires SANDCATS_BACKEND=sandhost");
+  if (config.sandcatsAddressMode == "explicit") {
+    struct in_addr address;
+    KJ_REQUIRE(inet_pton(AF_INET, config.sandcatsIpAddress.cStr(), &address) == 1 &&
+        (ntohl(address.s_addr) & 0xffc00000u) == 0x64400000u,
+        "SANDCATS_IP_ADDRESS must be a Tailscale IPv4 in 100.64.0.0/10");
+  } else {
+    KJ_REQUIRE(config.sandcatsIpAddress.size() == 0,
+        "SANDCATS_IP_ADDRESS requires SANDCATS_ADDRESS_MODE=explicit");
+  }
+
+  if (config.rustShellOnly && config.rustShellPort == nullptr &&
+      config.httpsPort == nullptr && config.rootUrl.startsWith("http://")) {
+    // Local development keeps the shell's Secure, host-only cookies.
+    auto url = kj::Url::parse(config.rootUrl);
+    KJ_REQUIRE(config.rootUrl == kj::str("http://", url.host),
+        "Rust shell HTTP requires a plain localhost origin");
+    auto host = kj::mv(url.host);
+    KJ_IF_MAYBE(colon, host.findFirst(':')) { host = kj::str(host.slice(0, *colon)); }
+    KJ_REQUIRE((config.bindIp == "127.0.0.1" || config.bindIp == "::1") &&
+        (host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1"),
+        "Rust shell HTTP requires a loopback BIND_IP and localhost BASE_URL");
+  } else if (config.usesRustShell()) {
+    KJ_REQUIRE(config.httpsPort != nullptr && config.rootUrl.startsWith("https://"),
+        "Rust shell requires HTTPS_PORT and an https BASE_URL");
+  }
+  KJ_IF_MAYBE(port, config.rustShellPort) {
+    KJ_REQUIRE(*port != config.mongoPort && *port != config.smtpListenPort,
+        "RUST_SHELL_PORT conflicts with another service");
+    for (auto existing: config.ports) {
+      KJ_REQUIRE(*port != existing, "RUST_SHELL_PORT conflicts with PORT/HTTPS_PORT");
+    }
+  }
+  KJ_IF_MAYBE(port, config.rustShellDevPort) {
+    KJ_REQUIRE(config.usesRustShell(), "RUST_SHELL_DEV_PORT requires the Rust shell");
+    KJ_REQUIRE(config.rustShellPort != *port &&
+        *port != config.mongoPort && *port != config.smtpListenPort,
+        "RUST_SHELL_DEV_PORT conflicts with another service");
+    for (auto existing: config.ports) {
+      KJ_REQUIRE(*port != existing, "RUST_SHELL_DEV_PORT conflicts with PORT/HTTPS_PORT");
+    }
+  }
   return config;
+}
+
+kj::String rustShellOrigin(const Config& config) {
+  if (config.rustShellOnly) return kj::str(config.rootUrl);
+  auto host = kj::str(config.rootUrl.asPtr().slice(8));
+  KJ_IF_MAYBE(slash, host.findFirst('/')) { host = kj::str(host.slice(0, *slash)); }
+  if (host.startsWith("[")) {
+    auto end = KJ_REQUIRE_NONNULL(host.findFirst(']'), "invalid IPv6 BASE_URL");
+    host = kj::str(host.slice(0, end + 1));
+  } else {
+    KJ_IF_MAYBE(colon, host.findFirst(':')) { host = kj::str(host.slice(0, *colon)); }
+  }
+  auto port = KJ_REQUIRE_NONNULL(config.rustShellPort);
+  return port == 443 ? kj::str("https://", host) : kj::str("https://", host, ":", port);
 }
 
 }; // namespace sandstorm

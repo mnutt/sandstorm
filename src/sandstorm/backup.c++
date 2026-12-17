@@ -15,6 +15,8 @@
 // limitations under the License.
 
 #include "backup.h"
+#include "sandstorm/grain.capnp.h"
+#include <capnp/serialize.h>
 #include "util.h"
 #include "sandbox.h"
 #include "version.h"
@@ -23,6 +25,7 @@
 #include <sys/mount.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/prctl.h>
 #include <sys/capability.h>
@@ -48,7 +51,7 @@ kj::MainFunc BackupMain::getMain() {
       .addOption({'r', "restore"}, KJ_BIND_METHOD(*this, setRestore),
                  "Restore a backup, rather than create a backup.")
       .addOptionWithArg({"root"}, KJ_BIND_METHOD(*this, setRoot), "<root>",
-                 "Set the \"root directory\" to map in, which contains the zip/unzip binaries.")
+                 "Set the \"root directory\" to map in, which contains the archive tools.")
       .expectArg("<file>", KJ_BIND_METHOD(*this, setFile))
       .expectArg("<grain>", KJ_BIND_METHOD(*this, run))
       .build();
@@ -90,9 +93,49 @@ void BackupMain::bind(kj::StringPtr src, kj::StringPtr dst, unsigned long flags)
   // mountflags are ignored on the initial bind.  We have to issue a subsequent remount to set
   // them.
   KJ_SYSCALL(mount(src.cStr(), dst.cStr(), nullptr, MS_BIND | MS_REC, nullptr), src, dst);
+  // A user namespace cannot clear restrictions inherited from the host mount
+  // (for example, noexec on /dev). Keep them when adding our own flags.
+  struct statvfs mounted;
+  KJ_SYSCALL(statvfs(dst.cStr(), &mounted));
+  flags |= mounted.f_flag & (MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC |
+                             MS_NOATIME | MS_NODIRATIME | MS_RELATIME);
   KJ_SYSCALL(mount(src.cStr(), dst.cStr(), nullptr,
                    MS_BIND | MS_REC | MS_REMOUNT | flags, nullptr),
       src, dst);
+}
+
+bool writeRestoreMetadata(kj::StringPtr path, kj::OutputStream& out) {
+  // unzip has exited and this directory is private to the extractor. Inspect
+  // the entry before opening, then enforce all bounds on the actual descriptor.
+  struct stat st;
+  KJ_SYSCALL_HANDLE_ERRORS(lstat(path.cStr(), &st)) {
+    case ENOENT: return false;
+    default: KJ_FAIL_SYSCALL("lstat", error, path);
+  }
+  if (!S_ISREG(st.st_mode)) return false;
+  auto fd = raiiOpen(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  KJ_SYSCALL(fstat(fd, &st));
+  // Metadata already shares an 8 MiB tmpfs with the extractor's temporary files.
+  constexpr off_t MAX_BYTES = 8 * 1024 * 1024;
+  if (!S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_BYTES ||
+      st.st_size % sizeof(capnp::word) != 0) return false;
+
+  auto words = kj::heapArray<capnp::word>(st.st_size / sizeof(capnp::word));
+  auto bytes = words.asBytes();
+  kj::FdInputStream input(kj::mv(fd));
+  input.read(bytes.begin(), bytes.size());
+  bool valid = false;
+  KJ_IF_MAYBE(error, kj::runCatchingExceptions([&]() {
+    capnp::FlatArrayMessageReader message(words);
+    auto info = message.getRoot<GrainInfo>();
+    valid = message.getEnd() == words.end() && info.totalSize().capCount == 0;
+  })) {
+    if (error->getType() != kj::Exception::Type::FAILED) kj::throwRecoverableException(kj::mv(*error));
+    return false;
+  }
+  if (!valid) return false;
+  out.write(bytes.begin(), bytes.size());
+  return true;
 }
 
 bool BackupMain::run(kj::StringPtr grainDir) {
@@ -158,6 +201,7 @@ bool BackupMain::run(kj::StringPtr grainDir) {
        MS_NODEV | MS_NOSUID | MS_NOEXEC | (restore ? 0 : MS_RDONLY));
 
   // Bind in the grain's `log`. When restoring, we discard the log.
+  bool haveLog = false;
   if (!restore) {
     auto logfile = kj::str(grainDir, "/log");
     // (The logfile might not exist if this grain has not been opened since being restored from
@@ -165,6 +209,7 @@ bool BackupMain::run(kj::StringPtr grainDir) {
     if (access(logfile.cStr(), F_OK) == 0) {
       KJ_SYSCALL(mknod("/tmp/tmp/log", S_IFREG | 0666, 0));
       bind(logfile, "/tmp/tmp/log", MS_RDONLY | MS_NOEXEC | MS_NOSUID | MS_NODEV);
+      haveLog = true;
     }
   }
 
@@ -211,30 +256,27 @@ bool BackupMain::run(kj::StringPtr grainDir) {
     umask(0007);
   }
 
-  // TODO(someday): Find a zip library that doesn't suck and use it instead of shelling out
-  //   to zip/unzip.
   if (restore) {
-    Subprocess({"unzip", "-q", "file.zip", "data/*", "metadata"}).waitForSuccess();
-
-    // Read metadata file to stdout.
-    kj::FdInputStream in(raiiOpen("metadata", O_RDONLY | O_CLOEXEC));
-    kj::FdOutputStream out(STDOUT_FILENO);
-    pump(in, out);
-  } else {
-    Subprocess::Options zipOptions({"zip", "-qy@", "-"});
-    auto inPipe = Pipe::make();
-    zipOptions.stdin = inPipe.readEnd;
-    Subprocess zip(kj::mv(zipOptions));
-    inPipe.readEnd = nullptr;
-
-    {
-      kj::FdOutputStream out(kj::mv(inPipe.writeEnd));
-      for (auto& entry: listDirectory(".")) {
-        findFilesToZip(entry, out);
-      }
+    // unzip also returns 9 for an existing file with no ZIP directory. Confirm
+    // we can open the mounted input before classifying that status as bad input.
+    raiiOpen("file.zip", O_RDONLY | O_CLOEXEC);
+    // Preserve control characters and literal VMS-style version suffixes in Unix filenames.
+    int status = Subprocess({"unzip", "-q^V", "file.zip", "data/*", "metadata"}).waitForExit();
+    // Info-ZIP distinguishes archive format, missing members, truncated data,
+    // unsupported compression and encryption from system and execution errors.
+    switch (status) {
+      case 2: case 3: case 9: case 11: case 12: case 51: case 81: case 82:
+        _exit(INVALID_BACKUP_EXIT);
     }
-
-    zip.waitForSuccess();
+    KJ_REQUIRE(status == 0, "backup extractor failed", status);
+    kj::FdOutputStream out(STDOUT_FILENO);
+    if (!writeRestoreMetadata("metadata", out)) _exit(INVALID_BACKUP_EXIT);
+  } else {
+    // Let libarchive walk the selected roots. Passing only the top-level names
+    // avoids encoding arbitrary grain filenames into a line-delimited manifest.
+    const kj::StringPtr args[] = {"bsdtar", "-cf", "-", "--format", "zip", "metadata", "data", "log"};
+    Subprocess(Subprocess::Options(kj::arrayPtr(args, kj::size(args) - (haveLog ? 0 : 1))))
+        .waitForSuccess();
   }
 
   return true;
@@ -244,46 +286,6 @@ void BackupMain::pump(kj::InputStream& in, kj::OutputStream& out) {
   byte buffer[4096];
   while (size_t n = in.tryRead(buffer, 1, sizeof(buffer))) {
     out.write(buffer, n);
-  }
-}
-
-bool BackupMain::findFilesToZip(kj::StringPtr path, kj::OutputStream& out) {
-  // If the path contains a newline, we cannot correctly pass it to `zip` since `zip` expects
-  // one file per line. For security reasons, we must detect and filter out these files.
-  // Hopefully this never happens legitimately?
-  if (path.findFirst('\n') != nullptr) {
-    KJ_LOG(ERROR, "tried to backup file containing newlines", path);
-    return false;
-  }
-
-  struct stat stats;
-  KJ_SYSCALL(lstat(path.cStr(), &stats));
-  if (S_ISREG(stats.st_mode) || S_ISLNK(stats.st_mode)) {
-    // Regular file or link can be zipped; write to file stream.
-    kj::ArrayPtr<const byte> pieces[2];
-    pieces[0] = path.asBytes();
-    pieces[1] = kj::StringPtr("\n").asBytes();
-    out.write(pieces);
-    return true;
-  } else if (S_ISDIR(stats.st_mode)) {
-    // Subdirectory; enumerate contents.
-    bool packedAny = false;
-    for (auto& entry: listDirectory(path)) {
-      if (findFilesToZip(kj::str(path, '/', entry), out)) {
-        packedAny = true;
-      }
-    }
-
-    if (!packedAny) {
-      // Empty directory. Need to make sure it gets into the zip.
-      kj::ArrayPtr<const byte> pieces[2];
-      pieces[0] = path.asBytes();
-      pieces[1] = kj::StringPtr("\n").asBytes();
-      out.write(pieces);
-    }
-    return true;
-  } else {
-    return false;
   }
 }
 

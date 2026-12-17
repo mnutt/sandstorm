@@ -1,11 +1,14 @@
 const { defineConfig } = require("@meteorjs/rspack");
 const { IgnorePlugin } = require("@rspack/core");
+const path = require("node:path");
 
 module.exports = defineConfig((Meteor) => ({
-  performance: {
-    maxAssetSize: 1024 * 1024,
-    maxEntrypointSize: 1536 * 1024,
-  },
+  performance: Meteor.isServer
+    ? false
+    : {
+        maxAssetSize: 1024 * 1024,
+        maxEntrypointSize: 1536 * 1024,
+      },
   resolve: Meteor.isServer
     ? {
         alias: {
@@ -31,6 +34,12 @@ module.exports = defineConfig((Meteor) => ({
             options: {
               api: "modern-compiler",
               implementation: require.resolve("sass-embedded"),
+              sassOptions: {
+                loadPaths: [
+                  path.resolve(__dirname, "imports/client"),
+                  path.resolve(__dirname, "imports/client/styles"),
+                ],
+              },
             },
           },
         ],

@@ -68,8 +68,8 @@ globalThis.logActivity = async function (grainId, accountIdOrAnonymous, event) {
       await globalDb.subscribeToActivity(accountId, grainId);
     }
 
-    if (event.thread && eventType.autoSubscribeToThread) {
-      await globalDb.subscribeToActivity(accountId, grainId, event.thread.path || "");
+    if (event.thread?.path && eventType.autoSubscribeToThread) {
+      await globalDb.subscribeToActivity(accountId, grainId, event.thread.path);
     }
   }
 
@@ -139,17 +139,12 @@ globalThis.logActivity = async function (grainId, accountIdOrAnonymous, event) {
       timestamp: new Date(),
     };
 
-    if (event.thread) {
-      notification.threadPath = event.thread.path || "";
-    }
-
-    if (accountId) {
-      notification.initiatingAccount = accountId;
-    } else if (accountIdOrAnonymous) {
-      notification.initiatorAnonymous = true;
-    }
-
+    // Group the same way as native activity, including legacy rows without these fields.
+    notification.threadPath = event.thread ? event.thread.path || "" : { $exists: false };
+    notification.initiatingAccount = accountId || { $exists: false };
+    notification.initiatorAnonymous = accountIdOrAnonymous === "anonymous" || { $exists: false };
     notification.eventType = event.type;
+    const groupMarker = accountIdOrAnonymous ? "nativeSessionGroup" : "nativeBackgroundGroup";
     update.text = eventType.verbPhrase;
 
     const body = (event.notification && event.notification.caption) || { defaultText: "" };
@@ -194,7 +189,7 @@ globalThis.logActivity = async function (grainId, accountIdOrAnonymous, event) {
               _id: idIfInserted,
             },
           },
-          { upsert: true, returnDocument: "before" });
+          { upsert: true, sort: { [groupMarker]: -1, _id: 1 }, returnDocument: "before" });
       const oldNotification = result && result.value !== undefined ? result.value : result;
       const notificationId = oldNotification && oldNotification._id || idIfInserted;
 
@@ -250,8 +245,18 @@ Meteor.methods({
   },
 });
 
-Meteor.publish("notifications", function () {
-  return globalDb.collections.notifications.find({ userId: this.userId });
+Meteor.publish("notifications", async function () {
+  if (!this.userId) return this.ready();
+  const publicFields = fields => Object.hasOwn(fields, "ongoing")
+      ? { ...fields, ongoing: fields.ongoing ? true : undefined } : fields;
+  const handle = await globalDb.collections.notifications.find({ userId: this.userId })
+      .observeChangesAsync({
+        added: (id, fields) => this.added("notifications", id, publicFields(fields)),
+        changed: (id, fields) => this.changed("notifications", id, publicFields(fields)),
+        removed: id => this.removed("notifications", id),
+      });
+  this.onStop(() => handle.stop());
+  this.ready();
 });
 
 Meteor.publish("notificationGrains", async function (notificationIds) {

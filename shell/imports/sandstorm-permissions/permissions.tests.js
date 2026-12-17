@@ -21,11 +21,12 @@ import { Match, check } from "meteor/check";
 import { Mongo } from "meteor/mongo";
 import chai from "chai";
 
+import { revocationTargets } from "/imports/shared/revocation-targets.mjs";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 // We import profile.js for the side-effect of defining more methods on SandstormDb.
 // TODO(cleanup): Avoid adding methods to an object from another module like this; ew.
 import {} from "/imports/sandstorm-db/profile";
-import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
+import { requireSharingAccount, SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
 const globalDb = new SandstormDb();
 // Use local in-memory collections for permission-graph tests so synchronous graph traversal
@@ -407,6 +408,22 @@ describe("permissions", function() {
     chai.assert.isOk(webkey.mayOpenGrain());
   });
 
+  it("requires grain access when permissionsHeld omits the permission mask", async function () {
+    const owner = await Account.create(globalDb, false);
+    const visitor = await Account.create(globalDb, false);
+    const shared = await Grain.create(globalDb, owner, commonViewInfo);
+    const source = await Grain.create(globalDb, owner, commonViewInfo);
+    const link = await owner.shareToWebkey(shared, { roleId: 1 }, [
+      { permissionsHeld: { grainId: source.id, accountId: visitor.id } },
+    ]);
+    const vertex = { token: { _id: link.hashedToken, grainId: shared.id } };
+    chai.assert.isNull(link.grainPermissions());
+    await owner.shareToAccount(source, visitor, { roleId: 3 }); // Access with zero app permissions.
+    chai.assert.deepEqual(link.grainPermissions(), [true, false, false]);
+    const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, shared.viewInfo);
+    chai.assert.deepEqual(result.permissions, [true, false, false]);
+  });
+
   it("membrane requirements sequence", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);
@@ -722,6 +739,167 @@ describe("permissions", function() {
     chai.assert.isOk(bob.mayOpenGrain(grain2));
   });
 
+  it("resolves every revoke target before changing direct or inherited shares", function () {
+    const direct = { _id: "direct" };
+    const root = { _id: "root" };
+    const mid = { _id: "mid", parentToken: "root" };
+    const leaf = { _id: "leaf", parentToken: "mid" };
+    chai.assert.deepEqual(revocationTargets([direct, mid, leaf], { root, mid }),
+        { directTokens: [direct], rootTokens: [root] });
+    chai.assert.isNull(revocationTargets([direct, leaf], { mid }));
+    chai.assert.isNull(revocationTargets([direct, leaf], { mid, root: { ...root, parentToken: "mid" } }));
+  });
+
+  it("requires the active account itself for sharing operations", async function () {
+    const account = await Account.create(globalDb, false);
+    const other = await Account.create(globalDb, false);
+    const id = Crypto.randomBytes(10).toString("hex");
+    const users = globalDb.collections.users;
+    await users.insertAsync({ _id: id, type: "credential" });
+    for (const owner of [account, other]) {
+      await users.updateAsync(owner.id, { $push: { nonloginCredentials: { id } } });
+    }
+    const denied = async id => {
+      let error;
+      try { await requireSharingAccount(globalDb, id); } catch (err) { error = err; }
+      chai.assert.equal(error?.error, 403);
+    };
+    await denied(id);
+    chai.assert.equal(await requireSharingAccount(globalDb, account.id), account.id);
+    await users.updateAsync(account.id, { $set: { suspended: { admin: other.id } } });
+    await denied(account.id);
+  });
+
+  it("uses the same validity proof for capability requirements and ancestor expiry", async function () {
+    const tokens = globalDb.collections.apiTokens;
+    const parent = await tokens.insertAsync({});
+    const child = await tokens.insertAsync({ parentToken: parent });
+    const prove = () => SandstormPermissions.requirementsSatisfied(globalDb, [{ tokenValid: child }]);
+    chai.assert.isTrue(await prove());
+    for (const fields of [{ revoked: true }, { suspended: true }, { trashed: new Date() },
+        { expires: new Date(0) }, { expiresIfUnused: new Date(0) }]) {
+      await tokens.updateAsync(parent, { $set: fields });
+      chai.assert.isFalse(await prove());
+      await tokens.updateAsync(parent, { $unset: { [Object.keys(fields)[0]]: 1 } });
+    }
+    await tokens.updateAsync(parent, { $set: { requirements: [{ tokenValid: child }] } });
+    chai.assert.isFalse(await prove());
+  });
+
+  it("invalidates a dependent proof on source role changes and admin suspension", async function () {
+    const owner = await Account.create(globalDb, false);
+    const admin = await Account.create(globalDb, true);
+    const guest = await Account.create(globalDb, false);
+    const source = await Grain.create(globalDb, owner, commonViewInfo);
+    const target = await Grain.create(globalDb, owner, commonViewInfo);
+    await owner.shareToAccount(source, guest, { roleId: 1 });
+    const link = await owner.shareToWebkey(target, { allAccess: null }, [{ userIsAdmin: admin.id },
+      { permissionsHeld: { accountId: guest.id, grainId: source.id, permissions: [true] } }]);
+    const prove = callback => SandstormPermissions.grainPermissionsAsync(globalDb,
+        { token: { grainId: target.id, _id: link.hashedToken } }, commonViewInfo, callback);
+    for (const change of ["role", "admin"]) {
+      let invalidate;
+      const revoked = new Promise(resolve => { invalidate = resolve; });
+      const result = await prove(invalidate);
+      try {
+        chai.assert.deepEqual(result.permissions, [true, true, true]);
+        chai.assert.equal(await result.recheck(), Infinity);
+        if (change === "role") {
+          await globalDb.collections.grains.updateAsync(source.id,
+              { $set: { "cachedViewInfo.roles.1.permissions": [false, false, false] } });
+        } else {
+          await globalDb.collections.users.updateAsync(admin.id, { $set: { suspended: { admin: owner.id } } });
+          chai.assert.isFalse(await globalDb.isAdminById(admin.id));
+        }
+        await revoked;
+        let rejected;
+        try { await result.recheck(); } catch (error) { rejected = error; }
+        chai.assert.equal(rejected?.error, 403);
+        chai.assert.isNull((await prove()).permissions);
+      } finally {
+        result.observeHandle.stop();
+        await globalDb.collections.grains.updateAsync(source.id, { $set: { cachedViewInfo: commonViewInfo } });
+      }
+    }
+  });
+
+  it("verifies restore requirements together on the Mongo snapshot", async function () {
+    if (!Meteor.isServer) this.skip();
+    const db = new SandstormDb();
+    const users = db.collections.users;
+    const tokens = db.collections.apiTokens;
+    const id = Crypto.randomBytes(10).toString("hex");
+    const token = await tokens.insertAsync({ requirements: [{ userIsAdmin: id }] });
+    try {
+      await users.insertAsync({ _id: id, type: "account", isAdmin: true });
+      const prove = () => SandstormPermissions.requirementsSatisfied(db,
+          [{ tokenValid: token }, { userIsAdmin: id }]);
+      chai.assert.isTrue(await db.isAdminById(id), "active Mongo admin");
+      chai.assert.isTrue(await SandstormPermissions.requirementsSatisfied(db, [{userIsAdmin:id}]), "admin alone");
+      chai.assert.isTrue(await SandstormPermissions.requirementsSatisfied(db, [{tokenValid:token}]), "token alone");
+      chai.assert.isTrue(await prove(), "joint");
+      await users.updateAsync(id, { $set: { suspended: { administrative: true } } });
+      chai.assert.isFalse(await prove());
+    } finally {
+      await tokens.removeAsync(token);
+      await users.removeAsync(id);
+    }
+  });
+
+  it("drops source grains missing from verification", async function () {
+    const owner = await Account.create(globalDb, false);
+    const source = await Grain.create(globalDb, owner, commonViewInfo);
+    const target = await Grain.create(globalDb, owner, commonViewInfo);
+    const link = await owner.shareToWebkey(target, { allAccess: null },
+        [{ permissionsHeld: { grainId: source.id, accountId: owner.id } }]);
+    const grains = globalDb.collections.grains;
+    const find = grains.find;
+    let reads = 0;
+    grains.find = function (query, ...options) {
+      if (query._id?.$in?.includes(source.id) && ++reads > 1) {
+        query = { ...query, _id: { $in: query._id.$in.filter(id => id !== source.id) } };
+      }
+      return find.call(this, query, ...options);
+    };
+    try {
+      const result = await SandstormPermissions.grainPermissionsAsync(globalDb,
+          { token: { grainId: target.id, _id: link.hashedToken } }, commonViewInfo);
+      chai.assert.isNull(result.permissions);
+    } finally {
+      grains.find = find;
+    }
+  });
+
+  it("reads the root sharing graph once per cold open and skips it for owners", async function () {
+    const owner = await Account.create(globalDb, false);
+    const guest = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const grant = await owner.shareToAccount(grain, guest, { roleId: 1 });
+    const tokens = globalDb.collections.apiTokens;
+    const find = tokens.find;
+    let discoveries = 0;
+    tokens.find = function (query, ...options) {
+      if (query?.grainId?.$in?.includes(grain.id)) ++discoveries;
+      return find.call(this, query, ...options);
+    };
+    try {
+      for (const account of [owner, guest]) {
+        const vertex = { grain: { _id: grain.id, accountId: account.id } };
+        const admission = await SandstormPermissions.prepareGrainOpen(globalDb, vertex);
+        const prove = () => SandstormPermissions.grainPermissionsAsync(globalDb, vertex, commonViewInfo,
+            undefined, admission);
+        chai.assert.deepEqual((await prove()).permissions, account === owner ? [true,true,true] : [true,false,false]);
+        chai.assert.equal(discoveries, account === owner ? 0 : 1);
+        if (account === guest) {
+          await tokens.updateAsync(grant.id, { $set: { trashed: new Date() } });
+          chai.assert.isNull((await prove()).permissions);
+        }
+      }
+    } finally {
+      tokens.find = find;
+    }
+  });
+
   it("userIsAdmin requirements", async function () {
     const alice = await Account.create(globalDb, false);
     const bob = await Account.create(globalDb, false);
@@ -751,6 +929,107 @@ describe("permissions", function() {
 
     chai.assert.isOk(childWebkey.mayOpenGrain());
     chai.assert.deepEqual(childWebkey.grainPermissions(), [true, true, true]);
+  });
+
+  it("checks both admin and token validity in each permission proof", async function () {
+    const admin = await Account.create(globalDb, true);
+    const grain = await Grain.create(globalDb, admin, commonViewInfo);
+    const dependency = Crypto.randomBytes(20).toString("base64");
+    const link = await admin.shareToWebkey(grain, { roleId: 1 },
+        [{ userIsAdmin: admin.id }, { tokenValid: dependency }]);
+    const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+
+    const checkPermissions = async expected => {
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo);
+      chai.assert.deepEqual(result.permissions, expected);
+    };
+
+    await checkPermissions(null);
+    await globalDb.collections.apiTokens.insertAsync({ _id: dependency });
+    await checkPermissions([true, false, false]);
+    await globalDb.collections.apiTokens.updateAsync(dependency, { $set: { revoked: true } });
+    await checkPermissions(null);
+  });
+
+  it("enforces stored permission overrides in token-based requirements", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const grant = await SandstormPermissions.createNewApiToken(globalDb, { accountId: owner.id },
+        grain.id, "limited", { roleId: 1, addPermissions: [false, true],
+          removePermissions: [true] }, { webkey: { forSharing: true } });
+    for (const [permissions, expected] of [[[true], null], [[false, true], [true, true, true]]]) {
+      const link = await owner.shareToWebkey(grain, { allAccess: null }, [
+        { permissionsHeld: { grainId: grain.id, tokenId: grant.id, permissions } },
+      ]);
+      const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      chai.assert.deepEqual((await SandstormPermissions.grainPermissionsAsync(globalDb, vertex,
+          grain.viewInfo)).permissions, expected);
+    }
+  });
+
+  it("proves a grain token’s validity separately from its permissions", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const parent = await owner.shareToWebkey(grain, { roleId: 1 });
+    const child = await parent.shareToWebkey({ allAccess: null });
+    const checkBoth = async (permissions, expected) => {
+      const link = await owner.shareToWebkey(grain, { allAccess: null }, [
+        { tokenValid: child.hashedToken },
+        { permissionsHeld: { grainId: grain.id, tokenId: child.hashedToken, permissions } },
+      ]);
+      const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo);
+      chai.assert.deepEqual(result.permissions, expected);
+    };
+    await checkBoth([true], [true, true, true]);
+    await checkBoth([false, true], null);
+    await globalDb.collections.apiTokens.updateAsync(parent.hashedToken, { $set: { revoked: true } });
+    await checkBoth([true], null);
+  });
+
+  it("checks both expiration fields on a prerequisite without consuming it", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const dependency = await owner.shareToWebkey(grain, { allAccess: null });
+    const link = await owner.shareToWebkey(grain, { allAccess: null }, [{ tokenValid: dependency.hashedToken }]);
+    const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+    const future = new Date(Date.now() + 60000);
+    for (const [expires, expiresIfUnused, expected] of [
+      [future, future, [true, true, true]], [new Date(0), future, null], [future, new Date(0), null],
+    ]) {
+      await globalDb.collections.apiTokens.updateAsync(dependency.hashedToken, { $set: { expires, expiresIfUnused } });
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      const result = await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo);
+      chai.assert.deepEqual(result.permissions, expected);
+      const stored = await globalDb.collections.apiTokens.findOneAsync(dependency.hashedToken);
+      chai.assert.deepEqual(stored.expiresIfUnused, expiresIfUnused);
+    }
+  });
+
+  it("uses an object capability as a validity prerequisite without granting grain access", async function () {
+    const owner = await Account.create(globalDb, false);
+    const grain = await Grain.create(globalDb, owner, commonViewInfo);
+    const object = Crypto.randomBytes(20).toString("base64");
+    const child = Crypto.randomBytes(20).toString("base64");
+    await globalDb.collections.apiTokens.insertAsync({ _id: object, grainId: grain.id,
+      objectId: { wakeLockNotification: 1 }, owner: { grain: { grainId: grain.id } } });
+    await globalDb.collections.apiTokens.insertAsync({ _id: child, parentToken: object });
+    const valid = await owner.shareToWebkey(grain, { allAccess: null }, [{ tokenValid: child }]);
+    const gated = await owner.shareToWebkey(grain, { allAccess: null }, [
+      { tokenValid: child }, { permissionsHeld: { grainId: grain.id, tokenId: object } },
+    ]);
+    const check = async (link, expected) => {
+      const vertex = { token: { _id: link.hashedToken, grainId: grain.id } };
+      chai.assert.deepEqual(link.grainPermissions(), expected);
+      chai.assert.deepEqual((await SandstormPermissions.grainPermissionsAsync(globalDb, vertex, grain.viewInfo)).permissions, expected);
+    };
+    await check(valid, [true, true, true]);
+    await check(gated, null);
+    await globalDb.collections.apiTokens.removeAsync(object);
+    await check(valid, null);
   });
 
   it("tokenValid requirements", async function () {

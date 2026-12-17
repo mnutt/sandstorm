@@ -17,6 +17,7 @@
 // This file implements logic that we place in front of our main Meteor application,
 // including routing of requests to proxies and handling of static web publishing.
 
+import { canonicalLoginOrigin } from "/imports/server/login-origin.mjs";
 import { Meteor } from "meteor/meteor";
 import { check } from "meteor/check";
 
@@ -271,7 +272,7 @@ Meteor.startup(() => {
 
   WebApp.httpServer.removeAllListeners("request");
   WebApp.httpServer.on("request", (req, res) => {
-    Promise.resolve(undefined).then(() => {
+    Promise.resolve(undefined).then(async () => {
       if (!req.headers.host) {
         res.writeHead(400, { "Content-Type": "text/plain" });
         res.end("Missing Host header");
@@ -288,23 +289,17 @@ Meteor.startup(() => {
             const rawState = new Buffer(parsedUrl.query.state, "base64");
             const state = JSON.parse(rawState.toString());
             if (state.redirectUrl) {
-              const parsedRedirect = Url.parse(state.redirectUrl);
-              const redirectHostname = parsedRedirect.hostname;
-              if (redirectHostname !== HOSTNAME) {
-                return inMeteor(function () {
-                  return globalDb.collections.standaloneDomains.findOneAsync({ _id: redirectHostname })
-                      .then((standaloneHost) => {
-                    if (standaloneHost) {
-                      res.writeHead(302, { "Location": parsedRedirect.protocol + "//" +
-                        parsedRedirect.host + req.url, });
-                      res.end();
-                      return;
-                    } else {
-                      throw new Meteor.Error(400, "redirectUrl in OAuth was for an unknown host: " +
-                        state.redirectUrl);
-                    }
-                  });
-                });
+              const origin = await canonicalLoginOrigin(state.redirectUrl, process.env.ROOT_URL,
+                  globalDb.collections.standaloneDomains);
+              if (!origin) {
+                res.writeHead(400, { "Content-Type": "text/plain" });
+                res.end("Invalid OAuth redirect origin");
+                return;
+              }
+              if (origin !== new URL(process.env.ROOT_URL).origin) {
+                res.writeHead(302, { Location: origin + req.url });
+                res.end();
+                return;
               }
             }
           }

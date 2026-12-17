@@ -139,6 +139,7 @@ module.exports["Test revoked share link"] = function (browser) {
           .url(browser.launch_url + "/shared/" + result.value.result.token)
           .waitForElementVisible(".grain-interstitial", medium_wait)
           .assert.textContains(".grain-interstitial", "Sorry, this link has been revoked")
+          .captureVisualSnapshot(".grain-interstitial", "revoked-share-link")
           .loginDevAccount()
           .url(browser.launch_url + "/shared/" + result.value.result.token)
           .waitForElementVisible(".grain-interstitial", medium_wait)
@@ -148,7 +149,7 @@ module.exports["Test revoked share link"] = function (browser) {
 }
 
 module.exports["Test share popup no permission"] = function (browser) {
-  var sharePopupSelector = ".topbar .share > .show-popup";
+  var sharePopupSelector = ".sandstorm-topbar .share > .show-popup";
   browser
     .loginDevAccount()
     .installApp("https://dl.sandstorm.org/testapps/ssjekyll8.spk", "ca690ad886bf920026f8b876c19539c1",
@@ -161,10 +162,12 @@ module.exports["Test share popup no permission"] = function (browser) {
         .url(browser.launch_url)
         .url(grainUrl.value)
         .waitForElementVisible(".grain-interstitial.request-access", medium_wait)
+        .captureVisualSnapshot(".grain-interstitial", "share-request-access-logged-out")
         .assert.not.elementPresent(sharePopupSelector)
         .loginDevAccount()
         .url(grainUrl.value)
         .waitForElementVisible(".grain-interstitial.request-access", medium_wait)
+        .captureVisualSnapshot(".grain-interstitial", "share-request-access-logged-in")
         .assert.not.elementPresent(sharePopupSelector)
     }).end();
 }

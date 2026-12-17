@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Exercises a real build-308 installation through the MongoDB 2.6 -> 7.0 and
-# Meteor 2.16 -> 3.4.1 upgrade, including a deterministic migration failure and
-# restart recovery.
+# shell upgrade. By default, test Meteor migration failure and restart recovery.
+# With --rust-ui, reopen the upgraded grain in standalone Rust instead.
 
 set -euo pipefail
 
@@ -11,14 +11,25 @@ BUILD_308_URL=https://dl.sandstorm.org/sandstorm-308.tar.xz
 BUILD_308_SHA256=f1317754765b11f260a757724b28e92d5318d8b277f970c99662c01bd9291879
 GATE_PORT=${SANDSTORM_UPGRADE_GATE_PORT:-9120}
 GATE_MONGO_PORT=$((GATE_PORT + 1))
+GATE_SMTP_PORT=${SANDSTORM_UPGRADE_GATE_SMTP_PORT:-$((GATE_PORT + 2))}
 CACHE_DIR="$REPO_ROOT/tmp/release-gates"
 OLD_BUNDLE="$CACHE_DIR/sandstorm-308.tar.xz"
 CURRENT_BUNDLE=${SANDSTORM_UPGRADE_GATE_BUNDLE:-"$REPO_ROOT/sandstorm-0-fast.tar.xz"}
 mkdir -p "$CACHE_DIR"
-WORK_DIR=$(mktemp -d "$CACHE_DIR/upgrade-308.XXXXXXXX")
-INSTALL_DIR="$WORK_DIR/sandstorm"
+case ${1:-} in
+  --rust-ui)
+    WORK_DIR=$(mktemp -d "$REPO_ROOT/tests/tmp-sandstorm.XXXXXXXX")
+    INSTALL_DIR="$WORK_DIR"
+    ;;
+  "")
+    WORK_DIR=$(mktemp -d "$CACHE_DIR/upgrade-308.XXXXXXXX")
+    INSTALL_DIR="$WORK_DIR/sandstorm"
+    ;;
+  *) echo "Usage: $0 [--rust-ui]" >&2; exit 1 ;;
+esac
 STATE_FILE="$WORK_DIR/build-308-state.json"
 LOG_FILE="$INSTALL_DIR/var/log/sandstorm.log"
+TARGET_METEOR_RELEASE=$(<"$REPO_ROOT/shell/.meteor/release")
 
 cleanup() {
   if [ -x "$INSTALL_DIR/sandstorm" ]; then
@@ -49,7 +60,7 @@ wait_for_shell() {
   local attempts=${1:-120}
   local i
   for i in $(seq 1 "$attempts"); do
-    if curl -sf --max-time 2 -H "Host: local.sandstorm.org:$GATE_PORT" \
+    if curl -sf --max-time 2 -H "Host: local.sandstorm.io:$GATE_PORT" \
         "http://127.0.0.1:$GATE_PORT/apps" >/dev/null; then
       return
     fi
@@ -77,17 +88,35 @@ current_mongo_eval() {
     --username sandstorm --password="$password" --authenticationDatabase admin --eval "$javascript"
 }
 
+# The gateway can serve /apps before Meteor records the last migration.
+after_migrations() {
+  current_mongo_eval '
+    const d = db.getSiblingDB("meteor");
+    const deadline = Date.now() + 30000;
+    let migration;
+    do {
+      migration = d.migrations.findOne({_id: "migrations_applied"});
+      if (migration && migration.value >= 45) break;
+      sleep(100);
+    } while (Date.now() < deadline);
+  '"$1"
+}
+
 json_field() {
   node -e \
     'const state = require(process.argv[1]); process.stdout.write(String(state[process.argv[2]]));' \
     "$STATE_FILE" "$1"
 }
 
+rust_test() {
+  node "$REPO_ROOT/rust-shell/frontend/tests/upgrade-from-308.mjs" "$1" "$INSTALL_DIR" "$GATE_PORT"
+}
+
 run_old_profile_test() {
   (
     cd "$REPO_ROOT/tests"
     SANDSTORM_DIR="$INSTALL_DIR" \
-    LAUNCH_URL="http://local.sandstorm.org:$GATE_PORT" \
+    LAUNCH_URL="http://local.sandstorm.io:$GATE_PORT" \
     SANDSTORM_TESTAPP_PATH="$REPO_ROOT/tests/assets/meteor-testapp.spk" \
     EXPECTED_SERVER_RUNTIME= \
     TESTCASE="tests/account-settings.js Test profile changes passing to testapp" \
@@ -99,7 +128,7 @@ run_upgraded_grain_test() {
   (
     cd "$REPO_ROOT/tests"
     SANDSTORM_DIR="$INSTALL_DIR" \
-    LAUNCH_URL="http://local.sandstorm.org:$GATE_PORT" \
+    LAUNCH_URL="http://local.sandstorm.io:$GATE_PORT" \
     UPGRADE_GRAIN_ID="$(json_field grainId)" \
     UPGRADE_DEV_NAME="$(json_field devName)" \
     UPGRADE_PROFILE_NAME="$(json_field profileName)" \
@@ -110,6 +139,7 @@ run_upgraded_grain_test() {
 
 assert_port_free "$GATE_PORT"
 assert_port_free "$GATE_MONGO_PORT"
+assert_port_free "$GATE_SMTP_PORT"
 test -f "$CURRENT_BUNDLE" || fail "current bundle not found: $CURRENT_BUNDLE"
 
 if [ ! -f "$OLD_BUNDLE" ]; then
@@ -124,8 +154,9 @@ OVERRIDE_SANDSTORM_DEFAULT_DIR="$INSTALL_DIR" \
 sed -i \
   -e "s/^PORT=.*/PORT=$GATE_PORT/" \
   -e "s/^MONGO_PORT=.*/MONGO_PORT=$GATE_MONGO_PORT/" \
-  -e "s|^BASE_URL=.*|BASE_URL=http://local.sandstorm.org:$GATE_PORT|" \
-  -e "s|^WILDCARD_HOST=.*|WILDCARD_HOST=*.local.sandstorm.org:$GATE_PORT|" \
+  -e "s/^SMTP_LISTEN_PORT=.*/SMTP_LISTEN_PORT=$GATE_SMTP_PORT/" \
+  -e "s|^BASE_URL=.*|BASE_URL=http://local.sandstorm.io:$GATE_PORT|" \
+  -e "s|^WILDCARD_HOST=.*|WILDCARD_HOST=*.local.sandstorm.io:$GATE_PORT|" \
   -e "s/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=none/" \
   "$INSTALL_DIR/sandstorm.conf"
 if grep -q "^IS_TESTING=" "$INSTALL_DIR/sandstorm.conf"; then
@@ -139,16 +170,24 @@ test ! -e "$INSTALL_DIR/var/mongo/version" ||
 
 "$INSTALL_DIR/sandstorm" start
 wait_for_shell
-run_old_profile_test
+if [[ ${1:-} == --rust-ui ]]; then
+  rust_test prepare
+  (cd "$WORK_DIR" && old_mongo_eval 'db.getSiblingDB("meteor").packages.insert(JSON.parse(cat("fixture.json")))')
+  rust_test create
+else
+  run_old_profile_test
+fi
 
 old_mongo_eval '
   var d = db.getSiblingDB("meteor");
   var grain = d.grains.find().sort({lastUsed: -1}).limit(1).next();
   var account = d.users.findOne({_id: grain.userId});
   var credential = d.users.findOne({_id: account.loginCredentials[0].id});
+  d.settings.update({_id: "appMarketUrl"}, {$set: {value: "https://apps.sandstorm.io"}}, {upsert: true});
+  d.settings.update({_id: "appIndexUrl"}, {$set: {value: "https://custom.example.test"}}, {upsert: true});
   d.settings.update(
-    {_id: "meteor34UpgradeGate"},
-    {_id: "meteor34UpgradeGate", value: "build308-preserved"},
+    {_id: "meteorUpgradeGate"},
+    {_id: "meteorUpgradeGate", value: "build308-preserved"},
     {upsert: true});
   print(JSON.stringify({
     migrations: d.migrations.findOne({_id: "migrations_applied"}).value,
@@ -172,7 +211,7 @@ node -e '
   }
 ' "$STATE_FILE"
 
-echo "Migrating the build-308 database and starting the Meteor 3.4.1 shell"
+echo "Migrating the build-308 database and starting the ${TARGET_METEOR_RELEASE#METEOR@} shell"
 "$INSTALL_DIR/sandstorm" stop
 "$INSTALL_DIR/sandstorm" update "$CURRENT_BUNDLE"
 "$INSTALL_DIR/sandstorm" migrate-mongo
@@ -185,18 +224,41 @@ if grep -q "IndexKeySpecsConflict" "$LOG_FILE"; then
   fail "OIDC index reconciliation raced eager index creation"
 fi
 
-current_mongo_eval '
-  const d = db.getSiblingDB("meteor");
-  const migration = d.migrations.findOne({_id: "migrations_applied"});
-  const marker = d.settings.findOne({_id: "meteor34UpgradeGate"});
+after_migrations '
+  const marker = d.settings.findOne({_id: "meteorUpgradeGate"});
   const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 42 ||
-      !marker || marker.value !== "build308-preserved" ||
-      d.users.countDocuments() < 2 || d.grains.countDocuments() < 1 ||
-      d.packages.countDocuments() < 1 || !oidc || !oidc.unique || !oidc.sparse) {
-    throw new Error("post-upgrade database validation failed");
+  const state = {
+    migration: migration && migration.value,
+    market: d.settings.findOne({_id: "appMarketUrl"}).value,
+    index: d.settings.findOne({_id: "appIndexUrl"}).value,
+    marker: marker && marker.value,
+    users: d.users.countDocuments(),
+    grains: d.grains.countDocuments(),
+    packages: d.packages.countDocuments(),
+    oidcUnique: oidc && oidc.unique,
+    oidcSparse: oidc && oidc.sparse,
+  };
+  if (state.migration !== 45 || state.marker !== "build308-preserved" ||
+      state.market !== "https://apps.sandstorm.org" || state.index !== "https://custom.example.test" ||
+      state.users < 2 || state.grains < 1 || state.packages < 1 ||
+      !state.oidcUnique || !state.oidcSparse) {
+    throw new Error(`post-upgrade database validation failed: ${JSON.stringify(state)}`);
   }
 '
+if [[ ${1:-} == --rust-ui ]]; then
+  # Build 308 is at revision 41. Standalone Rust needs Meteor to run migration 42 first.
+  "$INSTALL_DIR/sandstorm" stop
+  cat >> "$INSTALL_DIR/sandstorm.conf" <<EOF
+RUST_SHELL_ONLY=yes
+BIND_IP=127.0.0.1
+BASE_URL=http://sandstorm.localhost:$GATE_PORT
+WILDCARD_HOST=*.sandstorm.localhost:$GATE_PORT
+EOF
+  "$INSTALL_DIR/sandstorm" start
+  rust_test verify
+  echo "Rust upgrade gate passed in ${SECONDS}s."
+  exit 0
+fi
 run_upgraded_grain_test
 
 echo "Forcing migration 42 to fail before it mutates the database"
@@ -221,7 +283,7 @@ for _ in $(seq 1 45); do
   sleep 1
 done
 test "$failure_seen" = yes || fail "intentional migration failure was not observed"
-if curl -sf --max-time 2 -H "Host: local.sandstorm.org:$GATE_PORT" \
+if curl -sf --max-time 2 -H "Host: local.sandstorm.io:$GATE_PORT" \
     "http://127.0.0.1:$GATE_PORT/apps" >/dev/null; then
   fail "shell became externally reachable after a migration failure"
 fi
@@ -239,12 +301,10 @@ echo "Removing the failpoint and verifying explicit restart recovery"
 rm "$INSTALL_DIR/var/migration-test-failure"
 "$INSTALL_DIR/sandstorm" start
 wait_for_shell
-current_mongo_eval '
-  const d = db.getSiblingDB("meteor");
-  const migration = d.migrations.findOne({_id: "migrations_applied"});
-  const marker = d.settings.findOne({_id: "meteor34UpgradeGate"});
+after_migrations '
+  const marker = d.settings.findOne({_id: "meteorUpgradeGate"});
   const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 42 ||
+  if (!migration || migration.value !== 45 ||
       !marker || marker.value !== "build308-preserved" ||
       !oidc || !oidc.unique || !oidc.sparse) {
     throw new Error("migration restart recovery validation failed");

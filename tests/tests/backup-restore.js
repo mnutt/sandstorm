@@ -17,7 +17,6 @@
 "use strict";
 
 var utils = require('../utils');
-var JSZip = require('jszip');
 var fs = require('fs');
 var path = require('path');
 var downloadsPath = path.resolve(__dirname, "../downloads");
@@ -28,6 +27,8 @@ var medium_wait = utils.medium_wait;
 var very_long_wait = utils.very_long_wait;
 
 function rm_rfSync(pathToRemove) {
+  if (!fs.existsSync(pathToRemove)) return;
+
   try {
     var stats = fs.lstatSync(pathToRemove);
     if (stats.isSymbolicLink()) { // Check symlinks before targets
@@ -47,7 +48,6 @@ function rm_rfSync(pathToRemove) {
     }
   } catch (e) {
     console.log(e);
-    // silence exceptions (probably ENOENT on root node)
   }
 };
 
@@ -73,6 +73,7 @@ module.exports = {
 };
 
 module.exports["Test backup and restore"] = function(browser) {
+  var JSZip = require('jszip');
   // For setting up an async watch on the filesystem
   var watcherPromise = undefined;
 
@@ -164,6 +165,7 @@ module.exports["Test backup and restore"] = function(browser) {
     .click('li.navitem-grain.current button.close-button')
     .url(browser.launch_url + "/grain")
     .waitForElementVisible('button.restore-button', short_wait)
+    .captureVisualSnapshot(".main-content>.grain-list", "grain-list-restore-button")
     .execute(function () {
       // Firefox/Selenium oddity: invisible inputs cannot have their values set
       var input = document.querySelector('button.restore-button input[type=file]');

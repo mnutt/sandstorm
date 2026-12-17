@@ -16,6 +16,8 @@
 
 // This file implements /grain, i.e. the main view into an app.
 
+import { revocationTargets } from "/imports/shared/revocation-targets.mjs";
+import { grainBackupWarning } from "/imports/shared/backup-warning";
 import { Meteor } from "meteor/meteor";
 import { Mongo } from "meteor/mongo";
 import { Match, check } from "meteor/check";
@@ -29,17 +31,19 @@ import { Router } from "meteor/vlasky:galvanized-iron-router";
 import { TAPi18n } from "/imports/tapi18n";
 import { findWhere, where } from "/imports/shared/collection-utils";
 
-import { introJs } from "intro.js";
-
 import downloadFile from "/imports/client/download-file";
 import { makeAndDownloadBackup } from "/imports/client/backups";
 import { ContactProfiles } from "/imports/client/contacts";
 import { isDevelopmentServer } from "/imports/client/dev-mode";
 import { isStandalone } from "/imports/client/standalone";
+import { introJs } from "/imports/client/tours/introjs-client";
 import { GrainView } from "/imports/client/grain/grainview";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 import { SandstormPowerboxRequest } from "/imports/sandstorm-ui-powerbox/powerbox-client";
+import { installRustSharing } from "/imports/client/rust-shell-sharing";
+
+import "/imports/client/grain/styles/grain-ui.scss";
 
 // Pseudo-collections.
 const TokenInfo = new Mongo.Collection("tokenInfo");
@@ -77,6 +81,16 @@ const showConnectionGraph = function () {
     },
   });
 };
+
+installRustSharing((grain, mode, shareData) => {
+  globalTopbar.closePopup();
+  if (mode === "share") {
+    grain.setShareData(shareData);
+    globalTopbar.openPopup("share", true);
+  } else {
+    showConnectionGraph();
+  }
+});
 
 const mapGrainStateToTemplateData = function (grainState) {
   // TODO(now): Change error() to return a bare message code, and make sure to handle all codes.
@@ -241,20 +255,9 @@ Template.grainBackupPopup.onCreated(function () {
 
   const grain = globalDb.collections.grains.findOne({ _id: this._grainId });
 
-  if (grain.appId === "s3u2xgmqwznz2n3apf30sm3gw1d85y029enw5pymx734cnk5n78h") {
-    // HACK: Display a warning if this is a Collections grain.
-    //
-    // TODO(soon): Figure out how to avoid special-casing here. Ideally, we would have some
-    // kind of machinery for rewiring the capabilities of restored backups, so that backup/restore
-    // would not result in a completely broken collection. Alternatively, we could add a field
-    // `Manifest.backupWarning` that we would display here if present.
-    this._state.set({
-      showWarning:
-        "Backing up a collection does not back up any of its linked grains, " +
-        "and restoring a collection does not automatically restore its links to grains. " +
-        "Unless your goal is to debug a problem with this collection, downloading " +
-        "a backup will not be very useful.",
-    });
+  const warning = grainBackupWarning(grain.appId);
+  if (warning) {
+    this._state.set({ showWarning: warning });
   } else {
     this._doBackup();
   }
@@ -328,20 +331,19 @@ function selectTargetContents(event) {
 Template.grainApiTokenPopup.events({
   "click .copy-me": selectTargetContents,
   "focus .copy-me": selectTargetContents,
-  "submit .newApiToken": function (event) {
+  "submit .newApiToken": function (event, instance) {
     event.preventDefault();
     const activeGrain = globalGrains.getActive();
     const grainId = activeGrain.grainId();
     activeGrain.setGeneratedApiToken("pending");
-    const roleList = document.getElementById("api-token-role");
-    // TODO(cleanup): avoid using global ids; select a child of the current template instead
+    const roleList = instance.find(".api-token-role");
     let assignment = { allAccess: null };
     if (roleList && roleList.selectedIndex > 0) {
       assignment = { roleId: roleList.selectedIndex - 1 };
     }
 
     Meteor.call("newApiToken", { accountId: Meteor.userId() }, grainId,
-                document.getElementById("api-token-petname").value,
+                instance.find(".api-token-petname").value,
                 assignment, { webkey: { forSharing: false } },
                 function (error, result) {
       if (error) {
@@ -356,7 +358,7 @@ Template.grainApiTokenPopup.events({
     });
   },
 
-  "click #resetApiToken": function (event) {
+  "click .reset-api-token": function (event) {
     const activeGrain = globalGrains.getActive();
     activeGrain.setGeneratedApiToken(undefined);
   },
@@ -380,16 +382,12 @@ Template.grainApiTokenPopup.events({
 Template.grainSharePopup.events({
   "click .copy-me": selectTargetContents,
   "focus .copy-me": selectTargetContents,
-  "click #share-grain-popup-closer": function (event) {
-    Session.set("show-share-grain", false);
-  },
-
   "click button.who-has-access": function (event, instance) {
     event.preventDefault();
     showConnectionGraph();
   },
 
-  "click #privatize-grain": function (event) {
+  "click .privatize-grain": function (event) {
     Meteor.call("privatizeGrain", globalGrains.getActive().grainId());
   },
 
@@ -403,7 +401,7 @@ Template.grainSharePopup.events({
 
 Template.shareWithOthers.onRendered(function () {
   if (globalDb.isDemoUser()) {
-    activateElementTab(this.find("#shareable-link-tab-header"), this);
+    activateElementTab(this.find(".shareable-link-tab-header"), this);
   }
 
   this.find("[role=tab][aria-selected=true]").focus();
@@ -432,8 +430,7 @@ const activateElementTab = function (elementToActivate, instance) {
 };
 
 Template.shareWithOthers.events({
-  "click #send-invite-tab-header": activateTargetTab,
-  "click #shareable-link-tab-header": activateTargetTab,
+  "click [role=tab]": activateTargetTab,
   "keydown [role=tab]": function (event, template) {
     if (event.keyCode == 38 || event.keyCode == 40) { // up and down arrows
       event.preventDefault();
@@ -1033,6 +1030,10 @@ Template.whoHasAccessPopup.events({
     const accountOwnedShares = transitiveShares.accountOwnedShares;
     const tokensById = instance.downstreamTokensById.get();
     const recipientShares = findWhere(accountOwnedShares, { recipient: recipient });
+    if (!recipientShares) {
+      instance.resetTransitiveShares();
+      return;
+    }
     const recipientTokens = where(recipientShares.allShares, { accountId: Meteor.userId() });
 
     // Two cases:
@@ -1042,25 +1043,13 @@ Template.whoHasAccessPopup.events({
     //    affected by revoking those roots. We then collect that data and display it in a
     //    confirmation dialog.
 
-    let directTokens = [];
-    // Direct shares from the current account to the recipient.
-
-    let rootTokens = [];
-    // Roots of chains of child tokens starting at the current account and leading to the
-    // recipient.
-
-    recipientTokens.forEach((token) => {
-      if (token.parentToken) {
-        let currentToken = token;
-        do {
-          currentToken = tokensById[token.parentToken];
-        } while (currentToken.parentToken);
-
-        rootTokens.push(currentToken);
-      } else {
-        directTokens.push(token);
-      }
-    });
+    const targets = revocationTargets(recipientTokens, tokensById);
+    if (!targets) {
+      window.alert("The sharing chain is incomplete. Refreshing the list before revocation.");
+      instance.resetTransitiveShares();
+      return;
+    }
+    const { directTokens, rootTokens } = targets;
 
     if (rootTokens.length > 0) {
       // Some of the shares are not direct.
@@ -1079,9 +1068,12 @@ Template.whoHasAccessPopup.events({
 
       const otherAffectedAccounts = {};
       const affectedGrains = {};
+      const visited = new Set();
       const tokenStack = rootTokens.slice(0);
       while (tokenStack.length > 0) {
-        let current = tokenStack.pop();
+        const current = tokenStack.pop();
+        if (visited.has(current._id)) continue;
+        visited.add(current._id);
         if (Match.test(current.owner,
                        { user: Match.ObjectIncluding({ accountId: String }) })) {
           if (current.owner.user.accountId != recipient) {
@@ -1157,6 +1149,10 @@ Template.whoHasAccessPopup.events({
     const grainOwnedShares = transitiveShares.grainOwnedShares;
     const tokensById = instance.downstreamTokensById.get();
     const recipientShares = findWhere(grainOwnedShares, { recipient: recipient });
+    if (!recipientShares) {
+      instance.resetTransitiveShares();
+      return;
+    }
     const recipientTokens = where(recipientShares.allShares, { accountId: Meteor.userId() });
 
     recipientTokens.forEach((token) => {

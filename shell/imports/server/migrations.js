@@ -16,6 +16,7 @@ import { checkMigrationTestFailure } from "/imports/server/migration-testing";
 import { reconcileOidcUsersIndex } from "/imports/server/oidc-index";
 
 import Url from "url";
+import { smtpConfigFromMailUrl } from "./smtp-pool.mjs";
 import Crypto from "crypto";
 
 const updateLoginStyleToRedirect = async function (_db, _backend) {
@@ -510,33 +511,9 @@ const splitSmtpUrl = async function (db, _backend) {
     returnAddress: returnAddress.value,
   };
 
-  let parsed;
-  try {
-    parsed = smtpUrl && Url.parse(smtpUrl);
-  } catch (e) {}
-
-  if (parsed) {
-    // If there was a SMTP URL previously defined, import its data.
-    let auth = undefined;
-    if (parsed.auth) {
-      const colonIndex = parsed.auth.indexOf(":");
-      let user = undefined;
-      let pass = undefined;
-      if (colonIndex !== -1) {
-        user = parsed.auth.slice(0, colonIndex);
-        pass = parsed.auth.slice(colonIndex + 1);
-      }
-
-      auth = {
-        user,
-        pass,
-      };
-    }
-
-    // Override defaults with previous config's values.
-    smtpConfig.hostname = parsed.hostname || "localhost";
-    smtpConfig.port = parsed.port || "25";
-    smtpConfig.auth = auth;
+  const relay = smtpConfigFromMailUrl(smtpUrl);
+  if (relay) {
+    Object.assign(smtpConfig, relay, { port: String(relay.port) });
   }
 
   await db.collections.settings.upsertAsync({ _id: "smtpConfig" }, { value: smtpConfig });
@@ -596,7 +573,7 @@ const unsetSmtpDefaultHostnameIfNoUsersExist = async function (db, _backend) {
   if (!hasUsers) {
     const entry = await db.collections.settings.findOneAsync({ _id: "smtpConfig" });
     const smtpConfig = entry.value;
-    if (smtpConfig.hostname === "localhost") {
+    if (smtpConfig.hostname === "localhost" && smtpConfig.secure === undefined) {
       smtpConfig.hostname = "";
       await db.collections.settings.upsertAsync({ _id: "smtpConfig" }, { value: smtpConfig });
     }
@@ -1225,6 +1202,20 @@ async function migrateAppSourceUrls(db) {
   await settings.updateAsync({ _id: "appIndexUrl", value: "https://app-index.sandstorm.io" }, update);
 }
 
+async function dateExistingMailQuotas(db) {
+  // Preserve today's used allowance when upgrading from the midnight reset timer.
+  await db.collections.users.rawCollection().updateMany(
+      { dailySentMailCount: { $exists: true }, dailySentMailDay: { $exists: false } },
+      [{ $set: { dailySentMailDay: { $dateTrunc: { date: "$$NOW", unit: "day" } } } }]);
+}
+
+async function withdrawRevokedDiscovery(db) {
+  const tokens = db.collections.apiTokens.rawCollection();
+  for await (const token of tokens.find({ hasApiHost: true, revoked: true }, { projection: { _id: 1 } })) {
+    await db.setApiTokenFields({ _id: token._id, revoked: true }, { revoked: true });
+  }
+}
+
 // This must come after all the functions named within are defined.
 // Only append to this list!  Do not modify or remove list entries;
 // doing so is likely change the meaning and semantics of user databases.
@@ -1272,6 +1263,8 @@ const MIGRATIONS = [
   deleteHackSessionHttpSetting,
   reconcileOidcUsersIndex,
   migrateAppSourceUrls,
+  dateExistingMailQuotas,
+  withdrawRevokedDiscovery,
 ];
 
 const NEW_SERVER_STARTUP = [

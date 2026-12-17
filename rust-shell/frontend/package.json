@@ -1,0 +1,30 @@
+{
+  "name": "sandstorm-rust-shell-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "generate": "capnpc-ts --browser --lazy-interface=shell.ts#AdminConfiguration --lazy-interface=shell.ts#AdminIdentity --lazy-interface=shell.ts#AdminCertificates --lazy-interface=shell.ts#AdminMonitoring --lazy-interface=shell.ts#AdminResources -ots:src/generated -I../schema --src-prefix=../schema ../schema/shell.capnp ../schema/fixture.capnp",
+    "check": "npm run generate && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.public.json",
+    "build": "npm run generate && vite build && vite build --mode standalone",
+    "test": "node --test --test-reporter=spec tests/*.test.mjs",
+    "dev": "npm run generate && vite"
+  },
+  "dependencies": {
+    "@khmyznikov/pwa-install": "0.7.0",
+    "bits-ui": "2.21.0",
+    "capnp-es": "npm:@mnutt/capnp-es@0.8.0",
+    "svelte": "5.58.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "@sveltejs/vite-plugin-svelte": "5.1.1",
+    "@xmldom/xmldom": "0.8.15",
+    "mailparser": "3.15.5",
+    "nodemailer": "10.6.7",
+    "svelte-check": "4.4.2",
+    "typescript": "5.9.3",
+    "vite": "6.4.6",
+    "xml-crypto": "6.4.0"
+  }
+}

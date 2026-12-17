@@ -1,10 +1,12 @@
 bin
 tmp
+/build/
+.ccache/
 node_modules
 meteor-spk-*
 .meteor-spk
 shell/imports/client/changelog.html
-shell/client/styles/_icons.scss
+shell/imports/client/styles/global/_icons.scss
 shell/sandstorm-shell.config
 shell/sandstorm-shell.creator
 shell/sandstorm-shell.creator.user
@@ -83,12 +85,17 @@ tests/downloads
 tests/assets/*
 tests/nightwatch.tmp.json
 tests/screenshots/
+tests/visual-report/
+tests/visual-snapshots/
 tests/sandstorm-tests.config
 tests/sandstorm-tests.creator
 tests/sandstorm-tests.creator.user
 tests/sandstorm-tests.files
 tests/sandstorm-tests.includes
 tests/tmp-sandstorm
+tests/tmp-sandstorm.????????
+tests/tmp-template.????????
+app-index.spk
 test-app.spk
 deps/llvm-build
 

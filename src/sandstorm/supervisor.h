@@ -87,6 +87,7 @@ private:
 
   kj::String appName;
   kj::String grainId;
+  uint32_t generation = 0;
   kj::String pkgPath;
   kj::String varPath;
   kj::Vector<kj::String> command;
@@ -124,12 +125,14 @@ private:
   void maybeFinishMountingProc();
   void permanentlyDropSuperuser();
   void enterSandbox();
-  [[noreturn]] void runChild(int apiFd, kj::AutoCloseFd startEventFd);
+  [[noreturn]] void runChild(
+      int apiFd, kj::AutoCloseFd startEventFd, kj::ArrayPtr<char*> argv, kj::ArrayPtr<char*> env);
 
   [[noreturn]] void runSupervisor(int apiFd, kj::AutoCloseFd startEventFd);
 
   class DefaultSystemConnector: public SystemConnector {
   public:
+    bool creationLock = false;
     kj::Promise<void> run(kj::AsyncIoContext& ioContext, Supervisor::Client mainCapability,
                           kj::Own<CapRedirector> coreRedirector) const override;
     void checkIfAlreadyRunning() const override;
@@ -143,7 +146,7 @@ private:
                                  kj::TaskSet& taskSet);
   };
 
-  static constexpr DefaultSystemConnector DEFAULT_CONNECTOR_INSTANCE = DefaultSystemConnector();
+  DefaultSystemConnector defaultConnector;
 };
 
 }  // namespace sandstorm

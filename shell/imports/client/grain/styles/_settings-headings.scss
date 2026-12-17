@@ -1,0 +1,43 @@
+@use "colors/defaults" as default-colors;
+
+.grain-settings {
+  .grain-page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid default-colors.$default-rule-color;
+
+    h1 {
+      margin: 0;
+      font-weight: normal;
+    }
+
+    .close-grain-page {
+      flex: none;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font-size: 36px;
+      line-height: 1;
+      cursor: pointer;
+
+      &:hover, &:focus-visible {
+        background-color: default-colors.$default-table-row-background-color-hover;
+      }
+
+      &:focus-visible {
+        outline: 2px solid currentColor;
+      }
+    }
+  }
+
+  h2 {
+    font-size: 24px;
+    font-weight: normal;
+  }
+}

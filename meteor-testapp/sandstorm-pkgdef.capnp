@@ -138,7 +138,11 @@ const pkgdef :Spk.PackageDefinition = (
     # The following directories will be copied into your package.
     searchPath = [
       (
-        sourcePath = "capnp",
+        # For the capnp sources. Ideally we'd only include the .capnp
+        # files themselves; this will pull in a bunch of c++ source and
+        # header files as well, plus a few other things. But I(zenhack)
+        # am unsure how to go about excluding those cleanly.
+        sourcePath = "../src",
         packagePath = "usr/include",
       ),
       (

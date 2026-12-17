@@ -284,12 +284,14 @@ const sendInvoice = async (db, user, invoice, config) => {
       config.settingsUrl + "\n" +
       "\n" +
       "Thank you!\n";
+  const escapeHtml = text => String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;").replaceAll('"', "&quot;");
   const mailHtml =
       htmlWarning +
-      '<h2>You have a new invoice from '+config.acceptorTitle+':</h2>\n' +
+      '<h2>You have a new invoice from '+escapeHtml(config.acceptorTitle)+':</h2>\n' +
       '<table style="width: 100%">\n' +
       invoice.items.map(item => {
-        return '  <tr><td>' + item.title.defaultText +
+        return '  <tr><td>' + escapeHtml(item.title.defaultText) +
             '</td><td style="'+priceColStyle+'">' + renderPrice(item.amountCents) +
             '</td></tr>\n'
       }).join("") +
@@ -298,7 +300,7 @@ const sendInvoice = async (db, user, invoice, config) => {
       '</table>\n' +
       '<p>This invoice has already been paid using the payment info we have on file.</p>\n' +
       '<p>To update your settings, visit:<br>\n' +
-      '  <a href="' + config.settingsUrl + '">' + config.settingsUrl + '</a></p>\n' +
+      '  <a href="' + escapeHtml(config.settingsUrl) + '">' + escapeHtml(config.settingsUrl) + '</a></p>\n' +
       '<p>Thank you!</p>\n';
 
   await sendEmail(db, user, mailSubject, mailText, mailHtml, config);

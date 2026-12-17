@@ -16,7 +16,9 @@
 'use strict';
 
 const {short_wait, medium_wait, long_wait} = require('../utils');
-const testappPath = require('path').resolve(__dirname + "/../assets/meteor-testapp.spk");
+const testappPath = process.env.SANDSTORM_METEOR_TESTAPP_PATH ||
+  require('path').resolve(__dirname + "/../assets/meteor-testapp.spk");
+const confirmInstallSelector = '#confirmInstall, .confirm-install-button';
 
 exports.command = function() {
   return this
@@ -39,6 +41,6 @@ exports.command = function() {
       const testappFile = document.querySelector("input[type=file]").files[0];
       uploadApp(testappFile);
     }, [])
-    .waitForElementVisible('#confirmInstall', long_wait)
-    .click('#confirmInstall')
+    .waitForElementVisible(confirmInstallSelector, long_wait)
+    .click(confirmInstallSelector)
 }

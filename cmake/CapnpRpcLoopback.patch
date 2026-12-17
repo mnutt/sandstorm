@@ -1,0 +1,41 @@
+--- rpc.c++
++++ rpc.c++
+@@ -3053,17 +3053,30 @@
+           }
+         }
+
+-        KJ_REQUIRE(target->getBrand() == this,
+-                   "'Disembargo' of type 'senderLoopback' sent to an object that does not point "
+-                   "back to the sender.") {
+-          return;
+-        }
++        // On a multi-hop return the other connection's loopback may still
++        // be outstanding. PromiseClient::resolve() temporarily interposes a
++        // local queue in that case. Wait for that queue, but never wait for
++        // the peer's own promise to settle (it may depend on this message).
++        auto ready = [&]() -> kj::Promise<kj::Own<ClientHook>> {
++          if (target->getBrand() == nullptr) {
++            KJ_IF_MAYBE(next, target->whenMoreResolved()) {
++              return kj::mv(*next).attach(kj::mv(target));
++            }
++          }
++          return kj::mv(target);
++        }();
++
++        // Deliver queued calls before reflecting the ordering barrier.
++        auto drained = ready.then([](kj::Own<ClientHook> target) {
++          return kj::evalLast([target = kj::mv(target)]() mutable { return kj::mv(target); });
++        });
+
+         EmbargoId embargoId = context.getSenderLoopback();
++        tasks.add(canceler.wrap(drained.then([this, embargoId](kj::Own<ClientHook> target) {
++          KJ_REQUIRE(target->getBrand() == this,
++                     "'Disembargo' of type 'senderLoopback' sent to an object that does not point "
++                     "back to the sender.");
+
+-        // We need to insert an evalLast() here to make sure that any pending calls towards this
+-        // cap have had time to find their way through the event loop.
+-        tasks.add(canceler.wrap(kj::evalLast([this,embargoId,target=kj::mv(target)]() mutable {
+           if (!connection.is<Connected>()) {
+             return;
+           }
