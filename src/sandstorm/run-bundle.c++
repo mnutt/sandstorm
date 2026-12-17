@@ -63,6 +63,7 @@
 #include "spk.h"
 #include "backend.h"
 #include "backup.h"
+#include "snapshot.h"
 #include "gateway.h"
 #include "config.h"
 #include "release-signature.h"
@@ -364,6 +365,9 @@ public:
         return alternateMain->getMain();
       } else if (programName == "spk" || programName.endsWith("/spk")) {
         alternateMain = getSpkMain(context);
+        return alternateMain->getMain();
+      } else if (programName == "snapshot" || programName.endsWith("/snapshot")) {
+        alternateMain = kj::heap<SnapshotMain>(context);
         return alternateMain->getMain();
       } else if (programName == "backup" || programName.endsWith("/backup")) {
         alternateMain = kj::heap<BackupMain>(context);

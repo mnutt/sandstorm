@@ -27,6 +27,63 @@ using GrainInfo = import "grain.capnp".GrainInfo;
 using WebSession = import "web-session.capnp".WebSession;
 using ApiSession = import "api-session.capnp".ApiSession;
 
+struct SnapshotInfo {
+  id @0 :Text;
+  version @1 :UInt64;
+  created @2 :Int64;  # Milliseconds since the Unix epoch.
+  packageId @3 :Text;
+  appVersion @4 :UInt32;
+  addedBytes @5 :UInt64;
+  restoreVersion @6 :UInt64;  # Target of the restore that created this safety snapshot.
+}
+
+struct SnapshotRequest {
+  maxBytes @0 :UInt64;  # Database page budget for this grain.
+  union {
+    list @1 :Void;
+    create @2 :Capture;
+    restore @3 :Restore;
+    copy @4 :Copy;
+    delete @5 :Text;
+  }
+
+  struct Capture {
+    id @0 :Text;
+    packageId @1 :Text;
+    appVersion @2 :UInt32;
+  }
+  struct Restore {
+    id @0 :Text;
+    safety @1 :Capture;
+    minVersion @2 :UInt32;
+  }
+  struct Copy {
+    id @0 :Text;
+    destination @1 :Text;
+    minVersion @2 :UInt32;
+    appVersion @3 :UInt32;
+  }
+}
+
+struct SnapshotResult {
+  error @0 :Error;
+  snapshots @1 :List(SnapshotInfo);
+  grainBytes @2 :UInt64;
+  usageKnown @3 :Bool;
+  version @4 :UInt64;  # Newly committed snapshot or safety snapshot.
+  enum Error {
+    none @0;
+    missing @1;
+    incompatible @2;
+    busy @3;
+    limit @4;
+    noSpace @5;
+    damaged @6;
+    unsupported @7;
+    failed @8;
+  }
+}
+
 interface Backend {
   # Interface that thet Sandstorm front-end uses to talk to the "back end", i.e. the container
   # scheduler.

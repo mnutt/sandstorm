@@ -39,12 +39,12 @@ METEOR_DEV_BUNDLE=$(shell ./find-meteor-dev-bundle.sh)
 NODEJS=$(METEOR_DEV_BUNDLE)/bin/node
 NODE_HEADERS=$(METEOR_DEV_BUNDLE)/include/node
 WARNINGS=-Wall -Wextra -Wglobal-constructors -Wno-sign-compare -Wno-unused-parameter
-CXXFLAGS2=-std=c++1z -include cstdint $(WARNINGS) $(CXXFLAGS) -DSANDSTORM_BUILD=$(BUILD) -DKJ_HAS_OPENSSL -DKJ_HAS_ZLIB -DKJ_HAS_LIBDL -pthread -fPIC -I$(NODE_HEADERS) -DKJ_STD_COMPAT
+CXXFLAGS2=-I$(CURDIR)/tmp/sqlite -std=c++1z -include cstdint $(WARNINGS) $(CXXFLAGS) -DSANDSTORM_BUILD=$(BUILD) -DKJ_HAS_OPENSSL -DKJ_HAS_ZLIB -DKJ_HAS_LIBDL -pthread -fPIC -I$(NODE_HEADERS) -DKJ_STD_COMPAT
 CFLAGS2=$(CFLAGS) -pthread -fPIC -DKJ_STD_COMPAT
 # -lrt is not used by sandstorm itself, but the test app uses it. It would be
 #  nice if we could not link everything against it.
 BORINGSSL_LIBS=deps/boringssl/build/libssl.a deps/boringssl/build/libcrypto.a
-LIBS2=$(LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a $(BORINGSSL_LIBS) -lz -ldl -pthread -lrt
+LIBS2=$(LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a $(BORINGSSL_LIBS) tmp/sqlite/libsqlite3.a -lz -ldl -pthread -lrt
 
 define color
   printf '\033[0;34m==== $1 ====\033[0m\n'
@@ -235,6 +235,18 @@ deps/llvm-build: FORCE | tmp/.deps
 	@test -e deps/llvm-build/bin/clang++ || ln -s clang deps/llvm-build/bin/clang++
 
 # ====================================================================
+# The bundle runner is static. Some distributions only ship shared SQLite.
+tmp/sqlite-amalgamation-3470000.zip: | tmp/.deps
+	curl -fLsS https://www.sqlite.org/2024/sqlite-amalgamation-3470000.zip -o $@.part
+	mv $@.part $@
+
+tmp/sqlite/libsqlite3.a: tmp/sqlite-amalgamation-3470000.zip | deps/llvm-build
+	echo "2842fddbb1cc33f66c7da998a57535f14a6bfee159676a07bb4bf3e59375d93e  $<" | sha256sum -c -
+	unzip -oj $< '*/sqlite3.[ch]' -d tmp/sqlite
+	$(CC) -O2 -fPIC -DSQLITE_OMIT_LOAD_EXTENSION -c tmp/sqlite/sqlite3.c -o tmp/sqlite/sqlite3.o
+	ar rcs $@ tmp/sqlite/sqlite3.o
+
+# ====================================================================
 # build BoringSSL
 
 deps/boringssl/build/Makefile: | tmp/.deps deps/llvm-build
@@ -272,13 +284,13 @@ tmp/ekam-bin: tmp/.deps
 	    (cd deps/ekam && $(MAKE) bin/ekam-bootstrap && \
 	     cd ../.. && ln -s ../deps/ekam/bin/ekam-bootstrap tmp/ekam-bin)
 
-tmp/.ekam-run: shell/.meteor/release $(wildcard src/node-capnp/*) tmp/ekam-bin src/sandstorm/* tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+tmp/.ekam-run: tmp/sqlite/libsqlite3.a shell/.meteor/release $(wildcard src/node-capnp/*) tmp/ekam-bin src/sandstorm/* tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
 	@$(call color,building sandstorm with ekam)
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
 	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) tmp/ekam-bin -j$(PARALLEL)
 	@touch tmp/.ekam-run
 
-continuous: tmp/.deps deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+continuous: tmp/sqlite/libsqlite3.a tmp/.deps deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
 	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) $(EKAM) -j$(PARALLEL) -c -n :41315 || \
 	    ($(call color,You probably need to install ekam and put it on your path; see github.com/sandstorm-io/ekam) && false)
@@ -390,6 +402,11 @@ shell-build-debug: tmp/.shell-env
 
 # ====================================================================
 # Bundle
+
+# Ekam runs the native worker tests during the normal build, too.
+.PHONY: test-snapshots
+test-snapshots: tmp/.ekam-run
+	./tmp/sandstorm/snapshot-test
 
 bundle: tmp/.ekam-run shell-build make-bundle.sh localedata-C meteor-bundle-main.js
 	@$(call color,bundle)

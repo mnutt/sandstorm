@@ -192,6 +192,8 @@ kj::Array<kj::String> listDirectoryAt(int dirfd, kj::StringPtr path);
 kj::Array<kj::String> listDirectoryFd(int dirfd);
 // Like `listDirectory()` but operates on a file descriptor.
 
+uint64_t recursivelyCountSize(kj::StringPtr path);
+
 void recursivelyDelete(kj::StringPtr path);
 void recursivelyDeleteAt(int fd, kj::StringPtr path);
 // Delete the given path, recursively if it is a directory.
