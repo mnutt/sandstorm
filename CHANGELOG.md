@@ -1,3 +1,13 @@
+### v0.312 (2026-12-17)
+- Meteor upgraded to 3.6, the latest point release, and numerous dependencies. (Thanks @mnutt.)
+- Updated BoringSSL to support post-quantum TLS key exchange. (Thanks @mnutt.)
+- Added advertised and requested capabilities to Grain Settings, with the ability to drop previously granted capabilities. (Thanks @mnutt.)
+- Updated Finnish and Russian localizations to support the new grain settings features. (Thanks @xet7 and @troyjfarrell.)
+- Improved interface behavior between desktop and mobile widths. (Thanks @flaviomartil.)
+- Fixed inbound mail delivery failure when receiving emails with Bcc'd recipients. (Thanks @mnutt.)
+- Fixed deprecation warnings when running `spk dev`. (Thanks @ocdtrekkie.)
+- Addressed security advisories GHSA-c4fq-wc6q-wxg4 and GHSA-fhmg-72jw-xmwj. (Thanks @mnutt and @p-w.)
+
 ### v0.311 (2026-12-01)
 - Meteor upgraded to 3.4, a major upgrade which required significant refactoring and many dependency updates. (Thanks @harryadel and @mnutt.)
 - The app market and app index have been moved to a new version hosted by the community project. (Thanks @mnutt.)
@@ -5,6 +15,7 @@
 - App key replacements have been added for Dillinger (@mnutt) and MediaGoblin (@ocdtrekkie).
 - Fixed a regression where `sandstorm mongo` would not open a prompt. (Thanks @mnutt.)
 - Fixed a regression where `spk dev` would fail when an app's metadata was completely filled out. (Thanks @mnutt.)
+- Addressed security advisories GHSA-vpw2-x6v7-c67m and GHSA-252r-xwh2-w6qp. (Thanks @mnutt.)
 
 ### v0.310 (2026-10-12)
 - This update contains no changes and is an end-to-end test of the automatic update mechanism.
