@@ -127,7 +127,6 @@ async fn initialize(port: u16, dir: &Path) -> io::Result<()> {
     // lost or the process exits, authenticate with the same secret before publishing it.
     let secret = pending_password(dir)?;
     let local = admin(port, None)?;
-    let authenticated = admin(port, Some(&secret))?;
     let hello = local
         .run_command(doc! {"hello":1})
         .await
@@ -147,6 +146,7 @@ async fn initialize(port: u16, dir: &Path) -> io::Result<()> {
         }
     }
     writable(&local).await?;
+    let mut authenticated = admin(port, Some(&secret))?;
     if let Err(e) = authenticated.run_command(doc! {"ping":1}).await {
         if !matches!(*e.kind, ErrorKind::Authentication { .. }) {
             return Err(io::Error::other(
@@ -155,6 +155,9 @@ async fn initialize(port: u16, dir: &Path) -> io::Result<()> {
         }
         let created = local.run_command(doc!{"createUser":"sandstorm","pwd":&secret,
             "roles":["readWriteAnyDatabase","userAdminAnyDatabase","dbAdminAnyDatabase","clusterMonitor"]}).await;
+        // The failed login pauses the driver's pool until its next heartbeat.
+        // Verify the new user immediately, even if createUser's reply was lost.
+        authenticated = admin(port, Some(&secret))?;
         if created.is_err() && authenticated.run_command(doc! {"ping":1}).await.is_err() {
             return Err(io::Error::other(
                 "Could not create the Sandstorm Mongo user",
