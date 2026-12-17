@@ -27,6 +27,7 @@ import { Session } from "meteor/session";
 import { Router } from "meteor/vlasky:galvanized-iron-router";
 import { TAPi18n } from "/imports/tapi18n";
 
+import { keepOverlayFocus } from "/imports/client/overlay-focus";
 import getBuildInfo from "/imports/client/build-info";
 import SandstormAccountSettingsUi from "/imports/client/accounts/account-settings-ui";
 import { isDevelopmentServer } from "/imports/client/dev-mode";
@@ -505,11 +506,13 @@ Template.layout.onCreated(function () {
   };
 
   window.addEventListener("resize", this.resizeFunc, false);
+  window.addEventListener("blur", keepOverlayFocus, true);
 });
 
 Template.layout.onDestroyed(function () {
   Meteor.clearTimeout(this.timeout);
   window.removeEventListener("resize", this.resizeFunc, false);
+  window.removeEventListener("blur", keepOverlayFocus, true);
 });
 
 Template.referrals.helpers({
