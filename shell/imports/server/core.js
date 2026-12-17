@@ -24,6 +24,7 @@ import { globalFrontendRefRegistry } from "/imports/server/frontend-ref";
 import { StaticAssetImpl, IdenticonStaticAssetImpl } from "/imports/server/static-asset";
 import { PersistentImpl, hashSturdyRef, generateSturdyRef, checkRequirements,
          fetchApiToken, insertApiToken } from "/imports/server/persistent";
+import { reportGrainSize } from "/imports/server/grain-storage";
 import { dropSavedReference } from "/imports/server/saved-capabilities";
 import { SandstormBackend } from "/imports/server/backend";
 import { hashAppIdForIdenticon } from "/imports/sandstorm-identicons/helpers";
@@ -144,28 +145,7 @@ class SandstormCoreImpl {
   }
 
   async reportGrainSize(bytes) {
-    bytes = parseInt(bytes);  // int64s are stringified but precision isn't critical here
-
-    const result = await this.db.collections.grains.rawCollection().findOneAndUpdate(
-        { _id: this.grainId },
-        { $set: { size: bytes } },
-        { projection: { _id: 1, userId: 1, size: 1 }, returnDocument: "before" });
-    const grain = result && result.value !== undefined ? result.value : result;
-
-    if (!grain) {
-      throw new Error("Grain not found.");
-    }
-
-    // If the grain did not have a "size" field before the update, then it is a grain created
-    // before per-grain size tracking was implemented. In that case, we don't want to update the
-    // user record because it may already be counting the grain (specifically on Blackrock, where
-    // whole-user size counting has existed for some time).
-    if (await this.db.isQuotaEnabledAsync() && ("size" in grain)) {
-      // Update the user record, too. Note that we periodically recompute the user's storage usage
-      // from scratch as well, so this doesn't have to be perfectly reliable.
-      const diff = bytes - (grain.size || 0);
-      await this.db.collections.users.updateAsync(grain.userId, { $inc: { storageUsage: diff } });
-    }
+    await reportGrainSize(this.db, this.grainId, bytes);
   }
 
   getIdentityId(identity) {

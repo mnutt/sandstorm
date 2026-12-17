@@ -24,6 +24,7 @@ import { inMeteor } from "/imports/server/async-helpers";
 
 import Capnp from "/imports/server/capnp";
 import { SandstormDb } from "/imports/sandstorm-db/db";
+import { collectGrainUsers } from "/imports/server/grain-storage";
 import { globalDb } from "/imports/db-deprecated";
 
 const TOKEN_CLEANUP_MINUTES = 120;  // Give enough time for large uploads on slow connections.
@@ -71,30 +72,7 @@ export const createGrainBackup = async (userId, grainId, async) => {
 
   const grainInfo = pick(grain, "appId", "appVersion", "title");
   grainInfo.ownerIdentityId = grain.identityId;
-  grainInfo.users = grain.oldUsers || [];
-
-  let users = {};
-  const apiTokens = await globalDb.collections.apiTokens
-      .find({ grainId, "owner.user.identityId": { $exists: true } }).fetchAsync();
-  apiTokens.forEach((token) => {
-    let user = token.owner.user;
-    users[user.accountId] = user.identityId;
-  });
-
-  const accounts = await Meteor.users.find({ _id: { $in: [...Object.keys(users)] } }).fetchAsync();
-  accounts.forEach((account) => {
-    let credentialIds = account.loginCredentials.map((credential) => credential.id);
-
-    grainInfo.users.push({
-      identityId: users[account._id],
-      credentialIds,
-      profile: {
-        displayName: { defaultText: account.profile.name },
-        preferredHandle: account.profile.handle,
-        pronouns: account.profile.pronoun,
-      }
-    });
-  });
+  grainInfo.users = await collectGrainUsers(globalDb, grain);
 
   if (async) {
     token.async = true;
