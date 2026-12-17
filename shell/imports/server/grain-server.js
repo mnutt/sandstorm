@@ -23,6 +23,7 @@ import { Random } from "meteor/random";
 
 import { send as sendEmail } from "/imports/server/email";
 import { SandstormDb } from "/imports/sandstorm-db/db";
+import { grainSnapshots } from "/imports/server/grain-snapshots";
 import { globalDb } from "/imports/db-deprecated";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
 
@@ -349,6 +350,8 @@ SandstormDb.periodicCleanup(86400000, () => {
 });
 
 Meteor.methods({
+  grainSnapshots,
+
   async newGrain(packageId, command, title) {
     // Create and start a new grain.
 
