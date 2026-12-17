@@ -3660,9 +3660,10 @@ async function verifyPowerboxQueries(directory, page, grainId) {
   await page.goto(origin + '/apps/' + appId);
   await page.getByRole('button', {name:'New grain', exact:true}).click();
   await page.waitForURL(/\/grain\/[^/]+$/);
-  await renameGrain(page, 'Powerbox requester');
   assert.notEqual(new URL(page.url()).pathname.split('/')[2], grainId);
   const requester = page.frameLocator('.frame-stage iframe:visible');
+  await expect(requester.locator('#do-powerbox-request')).toBeVisible();
+  await renameGrain(page, 'Powerbox requester');
   await requester.locator('#do-powerbox-request').click();
   await chooser.getByRole('button', {name:title, exact:true}).click();
   const provider = chooser.frameLocator('iframe');
@@ -4472,7 +4473,6 @@ async function hostedPowerbox(directory, page, grainId, meteorToken) {
   await page.goto(origin + '/apps/' + sourceGrain.appId);
   await page.getByRole('button',{name:'New grain',exact:true}).click();
   await page.waitForURL(/\/grain\/[^/]+$/);
-  await renameGrain(page, 'Powerbox requester');
   const secondId = new URL(page.url()).pathname.split('/')[2];
   assert.notEqual(secondId,grainId);
   await expect(button).toBeVisible();

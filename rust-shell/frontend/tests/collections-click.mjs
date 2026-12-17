@@ -20,8 +20,8 @@ async function createCollection(page, origin, title) {
   await page.goto(origin + '/apps/' + appId);
   await page.getByRole('button', {name:'New grain', exact:true}).click();
   await page.waitForURL(/\/grain\/[^/]+$/);
-  await renameGrain(page, title);
   await expect(nativeFrame(page).locator('button[title="add description"]')).toBeVisible({timeout:60000});
+  await renameGrain(page, title);
   return new URL(page.url()).pathname.split('/')[2];
 }
 
