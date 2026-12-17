@@ -7,6 +7,9 @@ const { medium_wait, long_wait, default_width, default_height } = require("../ut
 module.exports["Roll back a running grain and open the safety snapshot as a copy"] = function (browser) {
   const value = "snapshot-" + Date.now();
   const changed = "changed-" + Date.now();
+  const input = ".snapshot-title-input";
+  const title = "Draft for review";
+  const revised = "Ready to publish";
   let originalUrl;
   browser.loginDevAccount()
     .installApp("https://dl.sandstorm.org/testapps/test-0.spk",
@@ -42,8 +45,49 @@ module.exports["Roll back a running grain and open the safety snapshot as a copy
     .assert.textContains(".snapshot-history thead", "Title")
     .assert.textContains(".snapshot-history thead", "Version")
     .assert.textContains(".snapshot-version", "1")
-    .assert.textContains(".snapshot-title", "Manual")
+    .waitForElementVisible(input, medium_wait)
+    .execute(function () {
+      const editor = document.querySelector(".snapshot-title-input");
+      return editor === document.activeElement && editor.value === "Manual" &&
+          editor.selectionStart === 0 && editor.selectionEnd === editor.value.length;
+    }, [], result => browser.assert.ok(result.value, "New snapshot title is selected for editing"))
+    .sendKeys(input, title)
     .waitForElementPresent("iframe.grain-frame[data-reloaded]", medium_wait)
+    .execute(function () {
+      document.querySelector(".snapshot-title-input").setSelectionRange(3, 5);
+    })
+    .grainFrame()
+    .execute(function () {
+      // Simulate an app focusing an input after it finishes loading.
+      const field = document.querySelector("#state");
+      field.focus();
+      return document.activeElement === field;
+    }, [], result => browser.assert.ok(result.value, "Grain requested focus"))
+    .frame(null)
+    .waitForElementPresent(".snapshot-title-input:focus", medium_wait)
+    .execute(function () {
+      const editor = document.activeElement;
+      return [editor.value, editor.selectionStart, editor.selectionEnd];
+    }, [], result => {
+      browser.assert.deepEqual(result.value, [title, 3, 5], "Title and selection survive app focus");
+    })
+    .click(".snapshot-history thead")
+    .assert.textContains(".snapshot-title", title)
+    .execute(function () {
+      document.querySelector("button[name=create]").focus();
+    })
+    .grainFrame()
+    .execute(function () {
+      document.querySelector("#state").focus();
+    })
+    .frame(null)
+    .waitForElementPresent("button[name=create]:focus", medium_wait)
+    .moveToElement(".snapshot", 3, 3)
+    .click(".edit-snapshot-title")
+    .waitForElementVisible(input, medium_wait)
+    .sendKeys(input, browser.Keys.TAB)
+    .waitForElementNotPresent(input, medium_wait)
+    .assert.textContains(".snapshot-title", title)
     .click(".snapshots button.close-popup")
     .grainFrame()
     .waitForElementVisible("#state", medium_wait)
@@ -59,10 +103,15 @@ module.exports["Roll back a running grain and open the safety snapshot as a copy
     }, [], result => browser.assert.equal(result.value, true, "Revoked the link before restore"))
     .clickTopbarButton("#grainSnapshots")
     .waitForElementVisible("button[name=restore]", medium_wait)
-    .assert.textContains(".snapshot-title", "Manual")
+    .assert.textContains(".snapshot-title", title)
+    .moveToElement(".snapshot", 3, 3)
+    .waitForElementVisible(".edit-snapshot-title", medium_wait)
+    .click(".edit-snapshot-title")
+    .waitForElementVisible(input, medium_wait)
+    .sendKeys(input, revised)
     .click("button[name=restore]")
     .assert.textContains(".popup.snapshots", "Restore this grain to version 1?")
-    .assert.textContains(".popup.snapshots", "Manual")
+    .assert.textContains(".popup.snapshots", revised)
     .click("button[name=cancelRollback]")
     .click("button[name=restore]")
     .click("button[name=confirmRollback]")
@@ -71,7 +120,7 @@ module.exports["Roll back a running grain and open the safety snapshot as a copy
     .assert.textContains(".snapshot:first-child .snapshot-version", "2")
     .assert.textContains(".snapshot:first-child .snapshot-title", "Before restoring version 1")
     .assert.textContains(".snapshot:nth-child(2) .snapshot-version", "1")
-    .assert.textContains(".snapshot:nth-child(2) .snapshot-title", "Manual")
+    .assert.textContains(".snapshot:nth-child(2) .snapshot-title", revised)
     .execute(function () {
       const history = document.querySelector(".snapshot-history");
       return history.clientWidth >= 760 && history.scrollWidth === history.clientWidth;
@@ -101,7 +150,7 @@ module.exports["Roll back a running grain and open the safety snapshot as a copy
     }, [], result => browser.assert.deepEqual(result.value, [2, 1], "History survives reconnect"))
     .click(".snapshot:nth-child(2) button[name=delete]")
     .getAlertText(result => {
-      browser.assert.equal(result.value, "Permanently delete version 1, “Manual”?");
+      browser.assert.equal(result.value, "Permanently delete version 1, “Ready to publish”?");
     })
     .acceptAlert()
     .waitForElementNotPresent(".snapshot:nth-child(2)", medium_wait)

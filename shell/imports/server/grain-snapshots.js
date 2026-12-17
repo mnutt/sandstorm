@@ -93,7 +93,7 @@ async function captureSnapshot(context, restoreId) {
   await checkUnchanged(context, pkg);
   const result = await requestSnapshot(context, request);
   await updateUsage(db, grain._id, result);
-  return { version: Number(result.version) };
+  return { id: capture.id, version: Number(result.version) };
 }
 
 async function copySnapshot(context, id) {
@@ -128,10 +128,11 @@ async function copySnapshot(context, id) {
   return destination;
 }
 
-export async function grainSnapshots(grainId, operation, id = "") {
+export async function grainSnapshots(grainId, operation, id = "", title = "") {
   check(grainId, String);
-  check(operation, Match.OneOf("create", "list", "copy", "delete", "restore"));
+  check(operation, Match.OneOf("create", "list", "copy", "delete", "restore", "rename"));
   check(id, String);
+  check(title, String);
   const { sandstormDb: db, sandstormBackend: backend } = this.connection;
   const selector = { _id: grainId, userId: this.userId, trashed: { $exists: false } };
   const grain = this.userId && await db.collections.grains.findOneAsync(selector);
@@ -142,7 +143,7 @@ export async function grainSnapshots(grainId, operation, id = "") {
     case "list": {
       const { snapshots = [] } = await requestSnapshot(context, { list: null });
       return snapshots.map(item => ({
-        id: item.id, created: Number(item.created), version: Number(item.version),
+        id: item.id, title: item.title, created: Number(item.created), version: Number(item.version),
         addedBytes: Number(item.addedBytes), restoreVersion: Number(item.restoreVersion),
       }));
     }
@@ -154,6 +155,15 @@ export async function grainSnapshots(grainId, operation, id = "") {
       const result = await requestSnapshot(context, { delete: id });
       await updateUsage(db, grain._id, result);
       return;
+    }
+
+    case "rename": {
+      title = title.trim();
+      if (!title || title.length > 120 || Array.from(title).some(c => c.charCodeAt(0) < 32)) {
+        throw new Meteor.Error(400, "Use a single line of up to 120 characters.");
+      }
+
+      await requestSnapshot(context, { rename: { id, title } });
     }
   }
 }

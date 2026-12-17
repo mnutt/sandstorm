@@ -44,13 +44,13 @@ describe("grain snapshots", function () {
       },
       async shutdownGrain(...args) { stops.push(args); },
     };
-    call = (operation, userId = "owner", id = "id") => grainSnapshots.call({
+    call = (operation, userId = "owner", id = "id", title = "") => grainSnapshots.call({
       userId, connection: { sandstormDb: db, sandstormBackend: backend },
-    }, "grain", operation, id);
+    }, "grain", operation, id, title);
   });
 
   it("rejects non-owners and trashed grains before contacting the backend", async function () {
-    for (const operation of ["list", "create", "restore", "copy", "delete"]) {
+    for (const operation of ["list", "create", "restore", "copy", "delete", "rename"]) {
       await assert.rejects(call(operation, "other"), { error: 403 });
     }
 

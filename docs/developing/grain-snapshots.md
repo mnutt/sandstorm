@@ -16,6 +16,11 @@ leaves gaps, and numbers are never reused. The live grain has no version
 number. On-demand snapshots have the title **Manual**. Safety snapshots
 identify the version being restored.
 
+When you create a snapshot, its title is selected for editing. Type a title
+and click away or press Enter to save it. To rename an entry later, hover
+over its row and choose the pencil. Escape cancels the edit. Renaming a
+snapshot keeps its version number.
+
 The copy icon (**Open as copy**) creates a private grain under the source
 grain's current package. The copy retains identity records so the app can
 recognize a collaborator if the owner shares it again. External capabilities,

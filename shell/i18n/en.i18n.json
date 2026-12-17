@@ -218,6 +218,8 @@
       "version": "Version",
       "created": "Created",
       "titleColumn": "Title",
+      "edit": "Edit snapshot title",
+      "renameFailed": "Could not save the snapshot title. Reopen Snapshots to check it.",
       "size": "Data added",
       "actions": "Actions",
       "manual": "Manual",

@@ -86,16 +86,22 @@ public:
   }
 };
 
-KJ_TEST("Snapshot versions are permanent and local to each grain") {
+KJ_TEST("Snapshot versions are permanent, per grain, and independent of editable titles") {
   Fixture f;
   KJ_EXPECT(f.list().size() == 0 && !fs::exists(f.db));
   KJ_EXPECT(f.create("first").getVersion() == 1);
   f.create("middle");
   f.create("last");
   f.remove("middle");
+  f.run([](auto op) {
+    auto rename = op.initRename();
+    rename.setId("last");
+    rename.setTitle("Before \"big\" edit — 你好");
+  });
   auto rows = f.list();
   KJ_REQUIRE(rows.size() == 2);
   KJ_EXPECT(rows[0].getVersion() == 3 && rows[1].getVersion() == 1);
+  KJ_EXPECT(rows[0].getTitle() == "Before \"big\" edit — 你好");
   f.remove("last");
   KJ_EXPECT(f.restore("first", "before").getVersion() == 4);
   f.remove("before");

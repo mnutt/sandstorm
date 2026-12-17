@@ -35,6 +35,7 @@ struct SnapshotInfo {
   appVersion @4 :UInt32;
   addedBytes @5 :UInt64;
   restoreVersion @6 :UInt64;  # Target of the restore that created this safety snapshot.
+  title @7 :Text;  # Empty means the shell supplies a localized default.
 }
 
 struct SnapshotRequest {
@@ -45,6 +46,7 @@ struct SnapshotRequest {
     restore @3 :Restore;
     copy @4 :Copy;
     delete @5 :Text;
+    rename @6 :Rename;
   }
 
   struct Capture {
@@ -62,6 +64,10 @@ struct SnapshotRequest {
     destination @1 :Text;
     minVersion @2 :UInt32;
     appVersion @3 :UInt32;
+  }
+  struct Rename {
+    id @0 :Text;
+    title @1 :Text;
   }
 }
 

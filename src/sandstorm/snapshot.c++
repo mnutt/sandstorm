@@ -425,7 +425,7 @@ void initialize(sqlite3* db) {
 
 void listSnapshots(sqlite3* db, SnapshotResult::Builder result) {
   auto list = result.initSnapshots(scalar(db, "SELECT count(*) FROM snapshots"));
-  Statement rows(db, "SELECT id,version,created,package_id,app_version,added,restore_version "
+  Statement rows(db, "SELECT id,version,created,title,package_id,app_version,added,restore_version "
                      "FROM snapshots ORDER BY version DESC");
   uint i = 0;
   while (rows.next()) {
@@ -433,10 +433,11 @@ void listSnapshots(sqlite3* db, SnapshotResult::Builder result) {
     item.setId(rows.text(0));
     item.setVersion(rows.integer(1));
     item.setCreated(rows.integer(2));
-    item.setPackageId(rows.text(3));
-    item.setAppVersion(rows.integer(4));
-    item.setAddedBytes(rows.integer(5));
-    item.setRestoreVersion(rows.integer(6));
+    item.setTitle(rows.text(3));
+    item.setPackageId(rows.text(4));
+    item.setAppVersion(rows.integer(5));
+    item.setAddedBytes(rows.integer(6));
+    item.setRestoreVersion(rows.integer(7));
   }
 }
 
@@ -454,7 +455,7 @@ void apply(sqlite3* db, const fs::path& grain, SnapshotRequest::Reader request,
     require(format == 3, "unknown snapshot format", Error::UNSUPPORTED);
   }
 
-  if (request.isCreate() || request.isRestore()) {
+  if (request.isCreate() || request.isRestore() || request.isRename()) {
     auto pages = request.getMaxBytes() / scalar(db, "PRAGMA page_size");
     require(pages > 0 && scalar(db, "PRAGMA max_page_count=" + std::to_string(pages)) <= pages,
             "snapshot budget exceeded", Error::LIMIT);
@@ -508,6 +509,15 @@ void apply(sqlite3* db, const fs::path& grain, SnapshotRequest::Reader request,
       cleanup.release();
       return;
     }
+    case SnapshotRequest::RENAME: {
+      auto rename = request.getRename();
+      require(rename.getTitle().size() > 0 && rename.getTitle().size() <= 512,
+              "invalid snapshot title", Error::FAILED);
+      Statement(db, "UPDATE snapshots SET title=? WHERE id=?")
+          .bind(1, rename.getTitle().cStr()).bind(2, rename.getId().cStr()).run();
+      require(sqlite3_changes(db) == 1, "unknown snapshot", Error::MISSING);
+      break;
+    }
     case SnapshotRequest::DELETE:
       Statement(db, "DELETE FROM snapshots WHERE id=?").bind(1, request.getDelete().cStr()).run();
       require(sqlite3_changes(db) == 1, "unknown snapshot", Error::MISSING);
@@ -541,7 +551,7 @@ void operate(const fs::path& grain, SnapshotRequest::Reader request, SnapshotRes
   connection.reset();
 
   // Accounting is best-effort after commit. Keep this walk in the worker.
-  if (!request.isList()) {
+  if (!request.isList() && !request.isRename()) {
     auto changed = request.isCopy() ? grain.parent_path() / request.getCopy().getDestination().cStr()
                                     : grain;
     KJ_IF_MAYBE(e, kj::runCatchingExceptions([&]() {
