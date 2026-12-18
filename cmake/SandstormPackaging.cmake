@@ -8,7 +8,7 @@ function(sandstorm_add_packaging_targets)
 
   set(_test_app_source "${PROJECT_SOURCE_DIR}/src/sandstorm/test-app")
   set(_test_app_stage "${_spk_stage}/sandstorm/test-app")
-  set(_test_app_stage_stamp "${_package_dir}/test-app-stage.stamp")
+  set(_test_app_stage_stamp "${_test_app_stage}/.staged")
   set(_test_app_html
     "${_test_app_source}/test-app.html"
     "${_test_app_source}/test-powerbox.html"
@@ -16,6 +16,7 @@ function(sandstorm_add_packaging_targets)
     "${_test_app_source}/static-index.html")
   add_custom_command(
     OUTPUT "${_test_app_stage_stamp}"
+    BYPRODUCTS "${_test_app_stage}/test-app" "${_test_app_stage}/test-app.capnp"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${_test_app_stage}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "$<TARGET_FILE:test-app>"
@@ -86,8 +87,11 @@ function(sandstorm_add_packaging_targets)
     "${_meteor_testapp_source}/.meteor/versions")
   list(FILTER _meteor_testapp_sources EXCLUDE REGEX
     "/(node_modules|\.meteor/local|_build|build-assets|build-chunks)/")
-  set(_app_npm "${_package_dir}/meteor-testapp-npm.stamp")
-  set(_app_build "${_meteor_testapp_stage}/.cmake-built")
+  file(CONFIGURE OUTPUT "${_package_dir}/meteor-testapp-sources.txt"
+    CONTENT "@_meteor_testapp_sources@" @ONLY)
+  list(APPEND _meteor_testapp_sources "${_package_dir}/meteor-testapp-sources.txt")
+  set(_app_npm "${_meteor_testapp_source}/node_modules/.cmake-installed")
+  set(_app_build "${_meteor_testapp_stage}/bundle/main.js")
   add_custom_command(
     OUTPUT "${_app_npm}"
     COMMAND "${SANDSTORM_METEOR_EXECUTABLE}" npm install
@@ -102,7 +106,6 @@ function(sandstorm_add_packaging_targets)
   add_custom_command(
     OUTPUT "${_app_build}"
     COMMAND "${SANDSTORM_METEOR_EXECUTABLE}" build --directory "${_meteor_testapp_stage}" --server-only
-    COMMAND "${CMAKE_COMMAND}" -E touch "${_app_build}"
     WORKING_DIRECTORY "${_meteor_testapp_source}"
     DEPENDS "${_app_npm}" ${_meteor_testapp_sources}
     COMMENT "Building the Meteor test application"
@@ -112,11 +115,15 @@ function(sandstorm_add_packaging_targets)
 
   add_custom_command(
     OUTPUT "${_meteor_testapp_stage_stamp}"
+    BYPRODUCTS "${_meteor_testapp_stage}/runtime/bin/node"
+      "${_meteor_testapp_stage}/runtime/node_modules/capnp.node"
+      "${_meteor_testapp_work}/sandstorm-pkgdef.capnp"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${_meteor_testapp_work}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${_meteor_testapp_source}/sandstorm-pkgdef.capnp"
       "${_meteor_testapp_work}/sandstorm-pkgdef.capnp"
     # The package definition maps this directory to /usr/include in the grain.
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_meteor_testapp_work}/capnp"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
       "${_meteor_testapp_source}/capnp" "${_meteor_testapp_work}/capnp"
     COMMAND "${CMAKE_COMMAND}" -E env
@@ -175,6 +182,8 @@ function(sandstorm_add_packaging_targets)
   set(_bundle_stamp "${CMAKE_BINARY_DIR}/bundle.stamp")
   add_custom_command(
     OUTPUT "${_bundle_stamp}"
+    BYPRODUCTS "${_bundle_dir}/sandstorm" "${_bundle_dir}/git-revision"
+      "${_bundle_dir}/bin/sandstorm-http-bridge" "${_bundle_dir}/main.js"
     COMMAND "${CMAKE_COMMAND}" -E env
       "SANDSTORM_CAPNP_SCHEMAS=${capnproto_SOURCE_DIR}/c++/src/capnp"
       "CC=${CMAKE_C_COMPILER}"

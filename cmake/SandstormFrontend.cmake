@@ -19,7 +19,7 @@ function(sandstorm_add_frontend_targets)
 
   file(GLOB _icon_sources CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/icons/*.svg")
-  set(_icons_npm_stamp "${_frontend_dir}/icons-npm.stamp")
+  set(_icons_npm_stamp "${PROJECT_SOURCE_DIR}/icons/node_modules/.cmake-installed")
   add_custom_command(
     OUTPUT "${_icons_npm_stamp}"
     COMMAND "${CMAKE_COMMAND}" -E env
@@ -115,7 +115,7 @@ function(sandstorm_add_frontend_targets)
   set(_shell_assets "${_icon_build_stamp}" "${_changelog}" ${_recolored_icons})
   add_custom_target(shell-assets DEPENDS ${_shell_assets})
 
-  set(_shell_npm_stamp "${_frontend_dir}/shell-npm.stamp")
+  set(_shell_npm_stamp "${PROJECT_SOURCE_DIR}/shell/node_modules/.cmake-installed")
   add_custom_command(
     OUTPUT "${_shell_npm_stamp}"
     COMMAND "${CMAKE_COMMAND}" -E env
@@ -149,7 +149,6 @@ function(sandstorm_add_frontend_targets)
       "${PROJECT_SOURCE_DIR}/shell/.meteor/local"
       "${PROJECT_SOURCE_DIR}/meteor-testapp/node_modules"
       "${CMAKE_BINARY_DIR}/packages/meteor-testapp-root"
-      "${CMAKE_BINARY_DIR}/packages/meteor-testapp-npm.stamp"
       "${CMAKE_BINARY_DIR}/packages/meteor-testapp-stage.stamp"
       "${CMAKE_BINARY_DIR}/packages/meteor-testapp.spk"
     COMMENT "Removing frontend dependency installs and CMake stamps"
@@ -202,8 +201,17 @@ function(sandstorm_add_frontend_targets)
     endif()
   endforeach()
 
+  # A removed prerequisite alone does not make an existing output dirty.
+  # Exclude generated assets so the first build does not invalidate itself.
+  set(_shell_manifest ${_shell_sources})
+  list(REMOVE_ITEM _shell_manifest ${_shell_assets}
+    "${PROJECT_SOURCE_DIR}/shell/client/styles/_icons.scss")
+  list(FILTER _shell_manifest EXCLUDE REGEX "/public/icons/icons-[0-9a-f]+[.](eot|ttf|woff2?)$")
+  file(CONFIGURE OUTPUT "${_frontend_dir}/shell-sources.txt" CONTENT "@_shell_manifest@" @ONLY)
+  list(APPEND _shell_sources "${_frontend_dir}/shell-sources.txt")
+
   function(_sandstorm_add_shell_build target output_dir)
-    set(_stamp "${output_dir}/.cmake-built")
+    set(_stamp "${output_dir}/bundle/main.js")
     set(_meteor_args build --directory "${output_dir}")
     if(ARGN)
       list(APPEND _meteor_args ${ARGN})
@@ -218,7 +226,6 @@ function(sandstorm_add_frontend_targets)
         "NODE_PATH=${CMAKE_BINARY_DIR}/stage/node_modules"
         --modify "PATH=path_list_prepend:${_meteor_bin}" --
         "${SANDSTORM_METEOR_EXECUTABLE}" ${_meteor_args}
-      COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
       WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/shell"
       DEPENDS
         ${_shell_assets}
@@ -232,7 +239,7 @@ function(sandstorm_add_frontend_targets)
   endfunction()
 
   _sandstorm_add_shell_build(shell-build "${_shell_build_dir}")
-  set(SANDSTORM_SHELL_BUILD_STAMP "${_shell_build_dir}/.cmake-built"
+  set(SANDSTORM_SHELL_BUILD_STAMP "${_shell_build_dir}/bundle/main.js"
     PARENT_SCOPE)
   _sandstorm_add_shell_build(shell-build-debug
     "${CMAKE_BINARY_DIR}/shell-build-debug" --debug)

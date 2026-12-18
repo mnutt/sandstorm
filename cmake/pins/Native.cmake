@@ -1,0 +1,12 @@
+sandstorm_source(boringssl google/boringssl
+  c22d9ea073e623b6232a25fa51aa468f733e81fe
+  0bc2f4788c621c43dfba0ff56fe1bf3cbf166c447ea65f55e8f6a5ec90c457dd)
+sandstorm_source(capnproto capnproto/capnproto
+  fd508f325ed65f9d6cdf10a0f4511aa53b5659fc
+  4c349d4d5a7b7033712dd70e3aaeb01392f5e56904fb5080545ba817b63ad022)
+sandstorm_source(libseccomp seccomp/libseccomp
+  9cb642afdf6baa7f6aa7bf8bcec9f642953c380b
+  4e3d21d3447bed6fbba4202aa0c5ccff07448b74cb16a6b66a1a7ddc2f020c5a)
+sandstorm_source(node_capnp sandstorm-org/node-capnp
+  de5ca7e02ca0f8dca55804d70f0301f878790da3
+  bb4a3c5a20e950879d50e29f20f58ad26b528f3a943289e55a879a14f4489083)

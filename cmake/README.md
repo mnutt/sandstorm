@@ -49,10 +49,18 @@ The `ci` preset uses system Clang and ccache. Each preset writes to its own `bui
 ## Dependencies
 
 A plain clone is sufficient. CMake verifies the archives pinned in
-`cmake/Dependencies.cmake` and caches downloads under `build/downloads/native`.
+`cmake/pins/` and caches downloads under `build/downloads/native` and
+`build/downloads/runtime`. To upgrade a dependency, verify the intended
+upstream commit or release, download its archive, and compare its SHA-256
+with the upstream digest when available. Update the revision or URL and
+digest together in the relevant pin file. For Chromium Clang update the
+version and digest in `cmake/ChromiumClang.cmake`. Configure a fresh build,
+run CTest and build the packages before committing the new pins.
+
 To work on a dependency locally, configure with an absolute source path such as
-`-DFETCHCONTENT_SOURCE_DIR_CAPNPROTO=/path/to/capnproto`. Use a fresh build
-directory when switching toolchains or overriding the libsodium source.
+`-DFETCHCONTENT_SOURCE_DIR_CAPNPROTO=/path/to/capnproto`. For local libsodium
+sources CMake calls Make to check for edits on each build. The signed
+release script rejects local source overrides.
 `cmake/ChromiumClang.cmake` pins the Linux x86-64 compiler for dev and release.
 
 ## Incremental builds and CI

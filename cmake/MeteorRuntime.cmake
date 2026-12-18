@@ -16,6 +16,7 @@ function(sandstorm_meteor_runtime target directory build_stamp result)
   endif()
   add_custom_command(
     OUTPUT "${stamp}"
+    BYPRODUCTS "${server}/node_modules/underscore/package.json"
     COMMAND chmod u+w package.json npm-shrinkwrap.json
     COMMAND ${npm} pkg set overrides.tar=8.0.5 dependencies.underscore=1.13.8
       dependencies.node-gyp=12.4.0 dependencies.@mapbox/node-pre-gyp=2.0.3

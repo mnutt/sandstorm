@@ -24,12 +24,16 @@ if(NOT _version)
 endif()
 set(_browsers)
 foreach(product chrome chromedriver)
-  set(ready "${_tests}/.browsers/${product}-${_version}.ready")
+  # Ninja creates output directories before executing the rule. Install
+  # into a private cache first so Puppeteer never sees an empty install.
+  set(cache "${CMAKE_BINARY_DIR}/browser-downloads/${product}")
+  set(dir "${product}/linux-${_version}/${product}-linux64")
+  set(ready "${_tests}/.browsers/${dir}/${product}")
   add_custom_command(
     OUTPUT "${ready}"
-    COMMAND ${_env} ./node_modules/.bin/browsers install "${product}@${_version}"
-      --path "${_tests}/.browsers"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${ready}"
+    COMMAND ${_env} sh -ec
+      [=[test -x "$1" || (./node_modules/.bin/browsers install "$2" --path "$3" && cp -a "$3/$4/." "$5/")]=]
+      sh "${ready}" "${product}@${_version}" "${cache}" "${dir}" "${_tests}/.browsers/${dir}"
     WORKING_DIRECTORY "${_tests}"
     DEPENDS test-node-dependencies
     COMMENT "Preparing ${product} ${_version}"
@@ -50,8 +54,6 @@ function(sandstorm_test_fixture name sha256)
   set(_fixtures ${_fixtures} "${path}" PARENT_SCOPE)
 endfunction()
 
-sandstorm_test_fixture(ssjekyll5 c551ac859564c996bf301627481b727334a2801ddf6a1165b71714e6be5fe0b6)
-sandstorm_test_fixture(ssjekyll6 851f6e25c527b3c713c8424573b0214ae254a8eb107e8a8a90076d60649615e8)
-sandstorm_test_fixture(ssjekyll7 9bb0068c51f20fea26688db0fc0647bee6ea42e5105668ede3af104dcea199c1)
+include("${CMAKE_CURRENT_LIST_DIR}/pins/Fixtures.cmake")
 add_custom_target(test-fixtures DEPENDS ${_fixtures})
 add_custom_target(test-environment DEPENDS browser-tools test-fixtures)

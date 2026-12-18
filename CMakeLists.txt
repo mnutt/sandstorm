@@ -62,3 +62,8 @@ add_custom_target(installer-test
   USES_TERMINAL
   COMMENT "Running the Sandstorm installer test suite"
   VERBATIM)
+
+if(BUILD_TESTING)
+  add_test(NAME build/schema-inputs
+    COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/cmake/tests/schema-inputs.cmake")
+endif()

@@ -59,12 +59,21 @@ function(sandstorm_install_native)
       "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
       DESTINATION node_modules
       COMPONENT node)
+    set(_node_outputs "${CMAKE_BINARY_DIR}/stage/node_modules/capnp.node"
+      "${CMAKE_BINARY_DIR}/stage/node_modules/capnp.js")
     set(_node_inputs node_capnp "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js")
   endif()
 
+  foreach(schema IN LISTS _sandstorm_node_schemas _capnp_node_schemas)
+    get_filename_component(dir "${schema}" DIRECTORY)
+    get_filename_component(package "${dir}" NAME)
+    get_filename_component(name "${schema}" NAME)
+    list(APPEND _node_outputs "${CMAKE_BINARY_DIR}/stage/node_modules/${package}/${name}")
+  endforeach()
   set(_node_stamp "${CMAKE_BINARY_DIR}/stage/.node.stamp")
   add_custom_command(
     OUTPUT "${_node_stamp}"
+    BYPRODUCTS ${_node_outputs}
     COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}"
       --prefix "${CMAKE_BINARY_DIR}/stage" --component node
     COMMAND "${CMAKE_COMMAND}" -E touch "${_node_stamp}"
@@ -77,6 +86,9 @@ function(sandstorm_install_native)
   set(_native_stage_stamp "${CMAKE_BINARY_DIR}/stage/.native.stamp")
   add_custom_command(
     OUTPUT "${_native_stage_stamp}"
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/stage/${CMAKE_INSTALL_BINDIR}/sandstorm"
+      "${CMAKE_BINARY_DIR}/stage/${CMAKE_INSTALL_BINDIR}/sandstorm-http-bridge"
+      "${CMAKE_BINARY_DIR}/stage/${CMAKE_INSTALL_BINDIR}/spk"
     COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}"
       --prefix "${CMAKE_BINARY_DIR}/stage"
       --component native
