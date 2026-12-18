@@ -3,24 +3,14 @@ name: build_and_test
 on: [push, pull_request, workflow_dispatch]
 
 env:
-  CACHE_VERSION: cmake-v2
   CCACHE_DIR: ${{ github.workspace }}/.ccache
-  METEOR_CACHE_PATHS: |
+  METEOR_PACKAGES: |
     ~/.meteor/meteor
     ~/.meteor/package-metadata
     ~/.meteor/packages
-    shell/.meteor/local/bundler-cache
-    shell/.meteor/local/plugin-cache
-    shell/.meteor/local/isopacks
-    meteor-testapp/.meteor/local/bundler-cache
-    meteor-testapp/.meteor/local/plugin-cache
-    meteor-testapp/.meteor/local/isopacks
-  TEST_CACHE_PATHS: |
-    tests/.browsers
-    tests/assets/ssjekyll*.spk
   SODIUM_CACHE_PATHS: |
-    build/ci/_deps/libsodium/src/libsodium/.libs/libsodium.a
-    build/ci/_deps/libsodium/src/libsodium/include/sodium/version.h
+    build/ci/_deps/sodium-*/src/libsodium/.libs/libsodium.a
+    build/ci/_deps/sodium-*/src/libsodium/include/sodium/version.h
 jobs:
   build_and_test:
     runs-on: ubuntu-24.04
@@ -31,34 +21,65 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/downloads/native
-          key: ${{ env.CACHE_VERSION }}-native-${{ hashFiles('cmake/Dependencies.cmake') }}
-          restore-keys: ${{ env.CACHE_VERSION }}-native-
+          key: native-v1-${{ hashFiles('cmake/pins/Native.cmake', 'cmake/pins/Sodium.cmake') }}
+          restore-keys: native-v1-
       - name: restore runtime downloads
         id: mongo
         uses: actions/cache/restore@v4
         with:
           path: build/downloads/runtime
-          key: ${{ env.CACHE_VERSION }}-mongo-${{ hashFiles('cmake/RuntimeDependencies.cmake') }}
-          restore-keys: ${{ env.CACHE_VERSION }}-mongo-
-      - name: restore system test downloads
+          key: mongo-v1-${{ hashFiles('cmake/pins/Mongo.cmake') }}
+          restore-keys: mongo-v1-
+      - name: read pinned browser version
+        id: chrome
+        run: |
+          version=$(sed -n 's/^chrome_version=\([0-9.]*\)$/\1/p' tests/run-tests.sh)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: restore browser tools
+        id: browser
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/.browsers
+          key: browser-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.chrome.outputs.version }}
+      - name: restore test fixtures
         id: fixtures
         uses: actions/cache/restore@v4
         with:
-          path: ${{ env.TEST_CACHE_PATHS }}
-          key: ${{ env.CACHE_VERSION }}-test-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/run-tests.sh', 'cmake/TestEnvironment.cmake') }}
-      - name: restore Meteor packages and build caches
+          path: tests/assets/ssjekyll*.spk
+          key: fixtures-v1-${{ hashFiles('cmake/pins/Fixtures.cmake') }}
+      - name: restore Meteor packages
         id: meteor
         uses: actions/cache/restore@v4
         with:
-          path: ${{ env.METEOR_CACHE_PATHS }}
-          key: ${{ env.CACHE_VERSION }}-meteor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions') }}
+          path: ${{ env.METEOR_PACKAGES }}
+          key: meteor-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions') }}
+          restore-keys: meteor-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: restore shell build cache
+        id: shell
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            shell/.meteor/local/bundler-cache
+            shell/.meteor/local/plugin-cache
+            shell/.meteor/local/isopacks
+          key: shell-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'shell/package-lock.json', 'shell/rspack.config.js') }}
+      - name: restore meteor-testapp build cache
+        id: testapp
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            meteor-testapp/.meteor/local/bundler-cache
+            meteor-testapp/.meteor/local/plugin-cache
+            meteor-testapp/.meteor/local/isopacks
+          key: testapp-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions', 'meteor-testapp/package-lock.json', 'meteor-testapp/rspack.config.js') }}
       - name: restore npm downloads
         id: npm
         uses: actions/cache/restore@v4
         with:
           path: ~/.npm/_cacache
-          key: ${{ env.CACHE_VERSION }}-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('icons/package-lock.json', 'shell/package-lock.json', 'meteor-testapp/package-lock.json', 'tests/package-lock.json') }}
-          restore-keys: ${{ env.CACHE_VERSION }}-npm-${{ runner.os }}-${{ runner.arch }}-
+          key: npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('icons/package-lock.json', 'shell/package-lock.json', 'meteor-testapp/package-lock.json', 'tests/package-lock.json') }}
+          restore-keys: npm-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: install dependencies
         run: |
             export DEBIAN_FRONTEND=noninteractive
@@ -109,17 +130,15 @@ jobs:
             EOF
             sudo mv /tmp/sandstorm-ci-apparmor /etc/apparmor.d/sandstorm-ci
             sudo apparmor_parser -r /etc/apparmor.d/sandstorm-ci
-      - name: identify libsodium inputs
-        id: sodium-inputs
-        run: |
-          hash=$( { sha256sum cmake/Dependencies.cmake; clang --version; } | sha256sum | cut -d' ' -f1)
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - name: identify native compiler
+        id: compiler
+        run: echo "id=$(clang --version | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: restore libsodium
         id: sodium
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.SODIUM_CACHE_PATHS }}
-          key: ${{ env.CACHE_VERSION }}-libsodium-${{ runner.os }}-${{ runner.arch }}-${{ steps.sodium-inputs.outputs.hash }}-${{ hashFiles('cmake/SandstormDependencies.cmake') }}
+          key: libsodium-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}-${{ hashFiles('cmake/pins/Sodium.cmake', 'cmake/Sodium.cmake') }}
       - name: install Meteor and pinned toolchain
         run: |
             set -o pipefail
@@ -137,8 +156,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ${{ env.CACHE_VERSION }}-ccache-${{ github.run_id }}
-          restore-keys: ${{ env.CACHE_VERSION }}-ccache-
+          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'src/**/CMakeLists.txt', 'src/**/*.c++', 'src/**/*.c', 'src/**/*.h', 'src/**/*.capnp', 'src/**/*.html', 'src/**/*.s', 'src/**/*.l', 'src/**/*.y', 'cmake/pins/Native.cmake', 'cmake/pins/Sodium.cmake', 'cmake/Sodium.cmake', 'cmake/SandstormDependencies.cmake', 'cmake/SandstormNodeCapnp.cmake', 'shell/.meteor/release') }}
+          restore-keys: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}-
       - name: print and zero ccache stats
         run: |
             mkdir -p "$CCACHE_DIR"
@@ -155,7 +174,7 @@ jobs:
 
             cmake --preset ci -DSANDSTORM_USE_CACHED_SODIUM=${{ steps.sodium.outputs.cache-hit == 'true' }}
             cmake --build --preset ci --target all package-fast test-app-spk meteor-testapp-spk test-environment
-            ctest --preset ci
+            ctest --preset ci --no-tests=error
       # Save successful builds even if a later browser test fails.
       - name: save native sources
         if: steps.native.outputs.cache-hit != 'true'
@@ -169,36 +188,60 @@ jobs:
         with:
           path: build/downloads/runtime
           key: ${{ steps.mongo.outputs.cache-primary-key }}
-      - name: save system test downloads
+      - name: save browser tools
+        if: steps.browser.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tests/.browsers
+          key: ${{ steps.browser.outputs.cache-primary-key }}
+      - name: save test fixtures
         if: steps.fixtures.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ env.TEST_CACHE_PATHS }}
+          path: tests/assets/ssjekyll*.spk
           key: ${{ steps.fixtures.outputs.cache-primary-key }}
-      - name: save ccache files
-        if: steps.ccache.outputs.cache-hit != 'true'
+      - name: save Meteor packages
+        if: steps.meteor.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
-      - name: save libsodium
-        if: steps.sodium.outputs.cache-hit != 'true'
+          path: ${{ env.METEOR_PACKAGES }}
+          key: ${{ steps.meteor.outputs.cache-primary-key }}
+      - name: save shell build cache
+        if: steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ env.SODIUM_CACHE_PATHS }}
-          key: ${{ steps.sodium.outputs.cache-primary-key }}
+          path: |
+            shell/.meteor/local/bundler-cache
+            shell/.meteor/local/plugin-cache
+            shell/.meteor/local/isopacks
+          key: ${{ steps.shell.outputs.cache-primary-key }}
+      - name: save meteor-testapp build cache
+        if: steps.testapp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            meteor-testapp/.meteor/local/bundler-cache
+            meteor-testapp/.meteor/local/plugin-cache
+            meteor-testapp/.meteor/local/isopacks
+          key: ${{ steps.testapp.outputs.cache-primary-key }}
       - name: save npm downloads
         if: steps.npm.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.npm/_cacache
           key: ${{ steps.npm.outputs.cache-primary-key }}
-      - name: save Meteor packages and build caches
-        if: steps.meteor.outputs.cache-hit != 'true'
+      - name: save libsodium
+        if: steps.sodium.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ env.METEOR_CACHE_PATHS }}
-          key: ${{ steps.meteor.outputs.cache-primary-key }}
+          path: ${{ env.SODIUM_CACHE_PATHS }}
+          key: ${{ steps.sodium.outputs.cache-primary-key }}
+      - name: save ccache files
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: print ccache stats
         run: |
             ccache -s
