@@ -70,7 +70,7 @@ install -m 0644 "$app_dir/scripts/start.js" "$runtime_dir/start.js"
 # rather than the obsolete module bundled with meteor-spk.
 mkdir -p "$runtime_dir/node_modules"
 install -m 0644 "$repo_dir/deps/node-capnp/src/node-capnp/capnp.js" "$runtime_dir/node_modules/capnp.js"
-install -m 0755 "$repo_dir/tmp/node-capnp/capnp.node" "$runtime_dir/node_modules/capnp.node"
+install -m 0755 "$repo_dir/node_modules/capnp.node" "$runtime_dir/node_modules/capnp.node"
 # Copy the schemas themselves: packaging src/ directly preserves its capnp
 # symlink, whose target does not exist inside the grain.
 mkdir -p "$runtime_dir/node_modules/"{capnp,sandstorm}

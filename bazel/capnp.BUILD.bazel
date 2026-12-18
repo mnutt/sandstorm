@@ -1,0 +1,68 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["capnp/c++.capnp"])
+
+filegroup(
+    name = "schemas",
+    srcs = glob(["capnp/*.capnp"], exclude = ["capnp/*test*.capnp"]),
+)
+
+cc_library(
+    name = "runtime",
+    srcs = glob(
+        ["kj/*.c++", "kj/parse/*.c++", "capnp/*.c++", "capnp/compiler/*.c++"],
+        exclude = [
+            "**/*-test.c++",
+            "kj/test.c++",
+            "capnp/*test*.c++",
+            "capnp/compiler/capnp.c++",
+            "capnp/compiler/capnpc-*.c++",
+        ],
+    ) + [
+        "capnp/compat/json.c++",
+        "capnp/compat/json.capnp.c++",
+    ],
+    hdrs = glob(["kj/**/*.h", "capnp/**/*.h"]),
+    defines = ["KJ_STD_COMPAT", "KJ_HAS_LIBDL", "KJ_HAS_ZLIB", "KJ_USE_FIBERS=0"],
+    includes = ["."],
+    linkopts = ["-ldl", "-pthread", "-lz"],
+)
+
+cc_library(
+    name = "http",
+    srcs = [
+        "kj/compat/gzip.c++",
+        "kj/compat/http.c++",
+        "kj/compat/readiness-io.c++",
+        "kj/compat/tls.c++",
+        "kj/compat/url.c++",
+    ],
+    local_defines = ["KJ_HAS_OPENSSL"],
+    deps = [":runtime", "@boringssl//:ssl"],
+)
+
+cc_library(
+    name = "kj-test",
+    srcs = ["kj/test.c++"],
+    deps = [":runtime"],
+)
+
+cc_binary(
+    name = "capnp-tool",
+    srcs = ["capnp/compiler/capnp.c++"],
+    deps = [":runtime"],
+)
+
+cc_binary(
+    name = "capnpc-c++",
+    srcs = ["capnp/compiler/capnpc-c++.c++"],
+    deps = [":runtime"],
+)
+
+cc_binary(
+    name = "capnpc-capnp",
+    srcs = ["capnp/compiler/capnpc-capnp.c++"],
+    deps = [":runtime"],
+)

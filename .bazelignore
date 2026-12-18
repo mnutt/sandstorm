@@ -1,0 +1,11 @@
+build
+tmp
+node_modules
+shell
+meteor-testapp
+deps/boringssl
+deps/capnproto
+deps/llvm-build
+deps/workerd
+src/capnp
+src/kj

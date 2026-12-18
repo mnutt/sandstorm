@@ -1,0 +1,223 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# Use the same compiler and plugin for development and generating schemas.
+[genrule(
+    name = "stage-" + tool,
+    srcs = ["@capnp//:" + target],
+    outs = [tool],
+    cmd = "cp $< $@",
+    executable = True,
+) for tool, target in [
+    ("capnp", "capnp-tool"),
+    ("capnpc-c++", "capnpc-c++"),
+    ("capnpc-capnp", "capnpc-capnp"),
+]]
+
+SCHEMAS = glob(["src/sandstorm/*.capnp", "src/sandstorm/test-app/*.capnp"])
+
+# Native-only build. Putting the compiler in srcs keeps it in the target
+# configuration, so the tools and server share one build of the runtime.
+genrule(
+    name = "generate-schemas",
+    srcs = SCHEMAS + glob(["src/sandstorm/*.html", "src/sandstorm/test-app/*.html"]) + [
+        ":capnp",
+        ":capnpc-c++",
+        "@capnp//:schemas",
+        "@capnp//:capnp/c++.capnp",
+    ],
+    outs = [s + ext for s in SCHEMAS for ext in [".c++", ".h"]],
+    cmd = """
+        inc=$$(dirname $$(dirname $(location @capnp//:capnp/c++.capnp)))
+        $(location :capnp) compile --no-standard-import -I$$inc -Isrc --src-prefix=src \
+            -o$(location :capnpc-c++):$(RULEDIR)/src """ + " ".join(SCHEMAS),
+)
+
+cc_library(
+    name = "schemas",
+    srcs = [s + ".c++" for s in SCHEMAS],
+    hdrs = [s + ".h" for s in SCHEMAS],
+    includes = ["src"],
+    deps = ["@capnp//:runtime"],
+)
+
+# Keep libsodium's configure probes and platform-specific compilation flags.
+genrule(
+    name = "build-sodium",
+    srcs = glob(
+        ["deps/libsodium/**"],
+        exclude = ["deps/libsodium/.git", "deps/libsodium/build/**"],
+    ),
+    outs = ["libsodium.a", "sodium/version.h"],
+    cmd = """
+        root=$$PWD
+        out=$$PWD/$(RULEDIR)
+        work=$$(mktemp -d)
+        trap 'rm -rf "$$work"' EXIT
+        cd "$$work"
+        "$$root/deps/libsodium/configure" --disable-shared --with-pic CC="$(CC)" > configure.log 2>&1 || { cat configure.log; exit 1; }
+        make -C src/libsodium -j2 > make.log 2>&1 || { cat make.log; exit 1; }
+        cp src/libsodium/.libs/libsodium.a "$$out/"
+        cp src/libsodium/include/sodium/version.h "$$out/sodium/"
+    """,
+    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+)
+
+cc_library(
+    name = "sodium",
+    srcs = ["libsodium.a"],
+    hdrs = glob(["deps/libsodium/src/libsodium/include/**/*.h"]) + ["sodium/version.h"],
+    includes = ["deps/libsodium/src/libsodium/include"],
+)
+
+cc_library(
+    name = "seccomp",
+    srcs = glob(["src/libseccomp/*.c"], exclude = ["src/libseccomp/arch-syscall-*.c"]),
+    hdrs = glob(["src/libseccomp/**/*.h"]),
+    copts = ["-fvisibility=hidden"],
+    includes = ["src/libseccomp/include"],
+    local_defines = ["PIC"],
+)
+
+genrule(
+    name = "parser",
+    srcs = ["src/bpf_asm/bpf_exp.y"],
+    outs = ["bpf_exp.yacc.c", "bpf_exp.yacc.h"],
+    cmd = "bison -d -o $(RULEDIR)/bpf_exp.yacc.c $<",
+)
+
+genrule(
+    name = "lexer",
+    srcs = ["src/bpf_asm/bpf_exp.l"],
+    outs = ["bpf_exp.lex.c"],
+    cmd = "flex -o $@ $<",
+)
+
+cc_binary(
+    name = "bpf_asm",
+    srcs = ["src/bpf_asm/bpf_asm.c", ":parser", ":lexer"],
+)
+
+cc_binary(
+    name = "seccomp-constants",
+    srcs = ["src/sandstorm/seccomp-bpf/gen-clean-h.c"],
+)
+
+genrule(
+    name = "constants",
+    outs = ["src/sandstorm/seccomp-bpf/constants.h"],
+    cmd = "$(location :seccomp-constants) > $@",
+    tools = [":seccomp-constants"],
+)
+
+genrule(
+    name = "filter",
+    srcs = ["src/sandstorm/seccomp-bpf/filter.s", ":constants"],
+    outs = ["src/sandstorm/seccomp-bpf/filter.h"],
+    cmd = """
+        $(CC) -E -x c -I$(RULEDIR)/src $(location src/sandstorm/seccomp-bpf/filter.s) | \
+            $(location :bpf_asm) -c > $@
+    """,
+    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+    tools = [":bpf_asm"],
+)
+
+cc_library(
+    name = "core",
+    defines = ["SANDSTORM_BUILD=$(SANDSTORM_BUILD)"],
+    srcs = glob(
+        ["src/sandstorm/*.c++", "src/sandstorm/util/*.c++", "src/joyent-http/*.c++"],
+        exclude = [
+            "src/sandstorm/*-test.c++",
+            "src/sandstorm/fuse-test-bind.c++",
+            "src/sandstorm/run-bundle.c++",
+            "src/sandstorm/sandstorm-http-bridge.c++",
+            "src/sandstorm/spk-standalone.c++",
+        ],
+    ),
+    hdrs = glob(["src/sandstorm/*.h", "src/sandstorm/util/*.h", "src/joyent-http/*.h"]) + [":filter"],
+    linkopts = ["-lrt"],
+    deps = [":schemas", ":seccomp", ":sodium", "@capnp//:http"],
+)
+
+[cc_binary(
+    name = binary,
+    srcs = ["src/sandstorm/" + source + ".c++"],
+    features = ["fully_static_link"] if static else [],
+    deps = [":core"],
+) for binary, source, static in [
+    ("sandstorm", "run-bundle", True),
+    ("sandstorm-http-bridge", "sandstorm-http-bridge", True),
+    ("test-app", "test-app/test-app", True),
+    ("spk", "spk-standalone", False),
+    ("fuse-test-bind", "fuse-test-bind", False),
+]]
+
+[cc_test(
+    name = name + "-test",
+    size = "small",
+    srcs = ["src/sandstorm/" + name + "-test.c++"],
+    deps = [":core", "@capnp//:kj-test"],
+) for name in ["appid-replacements", "id-to-text", "release-signature", "util"]]
+
+cc_binary(
+    name = "libcapnp.so",
+    srcs = ["src/node-capnp/capnp.cc", "src/node-capnp/sandstorm-kj-compat.h"],
+    copts = ["-std=gnu++20", "-includesrc/node-capnp/sandstorm-kj-compat.h"],
+    local_defines = ["SANDSTORM_BUILD=$(SANDSTORM_BUILD)"],
+    linkshared = True,
+    linkstatic = True,
+    deps = [":sodium", "@capnp//:runtime", "@meteor_node//:headers"],
+)
+
+genrule(
+    name = "node-addon",
+    srcs = [":libcapnp.so"],
+    outs = ["capnp.node"],
+    cmd = "cp $< $@",
+)
+
+sh_test(
+    name = "node-capnp-test",
+    size = "small",
+    srcs = ["//bazel:node-test.sh"],
+    args = ["$(rootpath @meteor_node//:node)", "$(rootpath @capnp//:capnp/c++.capnp)"],
+    data = glob(["src/node-capnp/*.js", "src/node-capnp/test.capnp", "src/node-capnp/testdata/*"]) + [
+        ":capnp.node",
+        "@capnp//:capnp/c++.capnp",
+        "@capnp//:schemas",
+        "@meteor_node//:node",
+    ],
+)
+
+filegroup(
+    name = "native",
+    srcs = [":sandstorm", ":spk", ":sandstorm-http-bridge", ":fuse-test-bind", ":test-app", ":capnp.node"],
+)
+
+test_suite(
+    name = "native-tests",
+    tests = [":appid-replacements-test", ":id-to-text-test", ":release-signature-test", ":util-test", ":node-capnp-test"],
+)
+
+# The manifest resolves the executable and embedded HTML relative to itself.
+genrule(
+    name = "test-app-spk",
+    srcs = SCHEMAS + glob(["src/sandstorm/test-app/*.html"]) + [
+        "src/sandstorm/test-app/test-app.key",
+        ":test-app",
+        ":spk",
+        "@capnp//:schemas",
+        "@capnp//:capnp/c++.capnp",
+    ],
+    outs = ["test-app.spk"],
+    cmd = """
+        stage=$$(mktemp -d)
+        trap 'rm -rf "$$stage"' EXIT
+        inc=$$(dirname $$(dirname $(location @capnp//:capnp/c++.capnp)))
+        cp $(location :test-app) src/sandstorm/test-app/{test-app.capnp,*.html} "$$stage/"
+        XZ_OPT=-0 $(location :spk) pack -ksrc/sandstorm/test-app/test-app.key -Isrc -I"$$inc" \
+            -p"$$stage/test-app.capnp:pkgdef" "$@"
+        $(location :spk) verify "$@" > /dev/null
+    """,
+)

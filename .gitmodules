@@ -1,9 +1,6 @@
 [submodule "deps/capnproto"]
 	path = deps/capnproto
 	url = https://github.com/capnproto/capnproto.git
-[submodule "deps/ekam"]
-	path = deps/ekam
-	url = https://github.com/sandstorm-io/ekam.git
 [submodule "deps/libseccomp"]
 	path = deps/libseccomp
 	url = https://github.com/seccomp/libseccomp.git

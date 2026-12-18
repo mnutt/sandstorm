@@ -16,35 +16,15 @@
 
 # You may override the following vars on the command line to suit
 # your config.
-CC=$(shell pwd)/deps/llvm-build/bin/clang
-CXX=$(shell pwd)/deps/llvm-build/bin/clang++
-CFLAGS=-O2 -Wall -g
-CXXFLAGS=$(CFLAGS)
+CC=$(CURDIR)/deps/llvm-build/bin/clang
 BUILD=0
 PARALLEL=$(shell nproc)
-LIBS=
-EKAM=ekam
-
-# You generally should not modify this.
-# TODO(cleanup): -fPIC is unfortunate since most of our code is static binaries
-#   but we also need to build a .node module which is a shared library, and it
-#   needs to include all the Cap'n Proto code. Do we double-compile or do we
-#   just accept it? Perhaps it's for the best since we probably should build
-#   position-independent executables for security reasons?
-# NOTE: Emperically -DKJ_STD_COMPAT appears to be necessary on recent ditros
-#   (as of Jan 2020), notably Debian Sid, Fedora 30 and Archlinux. We're not
-#   entirely sure what changed, but this seems like a backwards incompatibility
-#   in libstdc++. See also issue #3171.
+BAZEL_VERSION := $(shell cat .bazelversion)
+BAZEL_SHA256 := a667454f3f4f8878df8199136b82c199f6ada8477b337fae3b1ef854f01e4e2f
+BAZEL ?= tmp/bazel-$(BAZEL_VERSION)
+BAZEL_FLAGS ?= --config=release
+BAZEL_OPTIONS = --repo_env=CC="$(CC)" --define=SANDSTORM_BUILD=$(BUILD) --jobs=$(PARALLEL) $(BAZEL_FLAGS)
 METEOR_DEV_BUNDLE=$(shell ./find-meteor-dev-bundle.sh)
-NODEJS=$(METEOR_DEV_BUNDLE)/bin/node
-NODE_HEADERS=$(METEOR_DEV_BUNDLE)/include/node
-WARNINGS=-Wall -Wextra -Wglobal-constructors -Wno-sign-compare -Wno-unused-parameter
-CXXFLAGS2=-std=c++1z -include cstdint $(WARNINGS) $(CXXFLAGS) -DSANDSTORM_BUILD=$(BUILD) -DKJ_HAS_OPENSSL -DKJ_HAS_ZLIB -DKJ_HAS_LIBDL -pthread -fPIC -I$(NODE_HEADERS) -DKJ_STD_COMPAT
-CFLAGS2=$(CFLAGS) -pthread -fPIC -DKJ_STD_COMPAT
-# -lrt is not used by sandstorm itself, but the test app uses it. It would be
-#  nice if we could not link everything against it.
-BORINGSSL_LIBS=deps/boringssl/build/libssl.a deps/boringssl/build/libcrypto.a
-LIBS2=$(LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a $(BORINGSSL_LIBS) -lz -ldl -pthread -lrt
 
 define color
   printf '\033[0;34m==== $1 ====\033[0m\n'
@@ -138,16 +118,12 @@ IMAGES= \
 # Meta rules
 
 .SUFFIXES:
-.PHONY: all install clean clean-deps ci-clean continuous shell-env fast deps bootstrap-ekam update-deps test installer-test lint shell-build-debug meteor-testapp-stage release-gate-upgrade-308 FORCE
+.PHONY: all install clean ci-clean native native-test toolchain shell-env fast deps update-deps test installer-test lint shell-build-debug meteor-testapp-stage release-gate-upgrade-308 FORCE
 
 all: sandstorm-$(BUILD).tar.xz
 
 clean: ci-clean
 	rm -rf shell/node_modules shell/.meteor/local $(IMAGES) shell/imports/client/changelog.html *.sig icons/node_modules shell/public/icons/icons-*.eot shell/public/icons/icons-*.ttf shell/public/icons/icons-*.svg shell/public/icons/icons-*.woff shell/public/icons/icons-*.woff2 icons/package-lock.json tests/package-lock.json deps/llvm-build meteor-testapp/node_modules meteor-testapp/package-lock.json
-	@# Note: capnproto, libseccomp, and node-capnp are integrated into the common build.
-	cd deps/ekam && make clean
-	rm -rf deps/libsodium/build
-	rm -rf deps/boringssl/build
 
 ci-clean:
 	@# Clean only the stuff that we want to clean between CI builds.
@@ -165,7 +141,7 @@ update: sandstorm-$(BUILD)-fast.tar.xz
 
 fast: sandstorm-$(BUILD)-fast.tar.xz
 
-test: sandstorm-$(BUILD)-fast.tar.xz test-app.spk tests/assets/meteor-testapp.spk
+test: native-test sandstorm-$(BUILD)-fast.tar.xz test-app.spk tests/assets/meteor-testapp.spk
 	tests/run-local.sh sandstorm-$(BUILD)-fast.tar.xz test-app.spk
 
 .PHONY: release-gate-update-signature
@@ -189,12 +165,11 @@ stylecheck:
 # ====================================================================
 # Dependencies
 
-DEPS=capnproto ekam libsodium node-capnp boringssl clang
+DEPS=capnproto libseccomp libsodium node-capnp boringssl clang
 
 # We list remotes so that if projects move hosts, we can pull from their new
 # canonical location.
 REMOTE_capnproto=https://github.com/sandstorm-io/capnproto.git master
-REMOTE_ekam=https://github.com/sandstorm-io/ekam.git master
 REMOTE_libseccomp=https://github.com/seccomp/libseccomp master
 REMOTE_libsodium=https://github.com/jedisct1/libsodium.git stable
 REMOTE_node-capnp=https://github.com/sandstorm-org/node-capnp.git node26
@@ -234,75 +209,45 @@ update-deps:
 
 deps/llvm-build: FORCE | tmp/.deps
 	@$(call color,checking Clang binaries from Chromium project)
-	@if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git submodule update --init deps/clang; fi
+	@if test -e .git; then git submodule update --init deps/clang; fi
 	@deps/clang/scripts/update.py --output-dir deps/llvm-build
 	@test -e deps/llvm-build/bin/clang++ || ln -s clang deps/llvm-build/bin/clang++
 
 # ====================================================================
-# build BoringSSL
+# Native binaries, Cap'n Proto tools, and the Meteor Node addon
 
-deps/boringssl/build/Makefile: | tmp/.deps deps/llvm-build
-	@$(call color,configuring BoringSSL)
-	@mkdir -p deps/boringssl/build
-	cd deps/boringssl/build && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DCMAKE_C_FLAGS="-fPIE" -DCMAKE_CXX_FLAGS="-fPIE" ..
-
-# Let BoringSSL check its source dependencies after a submodule update.
-deps/boringssl/build/libssl.a: deps/boringssl/build/Makefile FORCE
-	@$(call color,building BoringSSL)
-	$(MAKE) -C deps/boringssl/build ssl -j$(PARALLEL)
-
-# The ssl target also builds libcrypto.a, which can change independently of libssl.a.
-deps/boringssl/build/libcrypto.a: | deps/boringssl/build/libssl.a
-
-# ====================================================================
-# build libsodium
-
-deps/libsodium/build/Makefile: | tmp/.deps deps/llvm-build
-	@$(call color,configuring libsodium)
-	@mkdir -p deps/libsodium/build
-	cd deps/libsodium/build && ../configure --disable-shared CC="$(CC)"
-
-deps/libsodium/build/src/libsodium/.libs/libsodium.a: deps/libsodium/build/Makefile
-	@$(call color,building libsodium)
-	cd deps/libsodium/build && make -j$(PARALLEL)
-
-# ====================================================================
-# Ekam bootstrap and C++ binaries
-
-tmp/ekam-bin: tmp/.deps
+tmp/bazel-$(BAZEL_VERSION):
 	@mkdir -p tmp
-	@rm -f tmp/ekam-bin
-	@which ekam >/dev/null && ln -s "`which ekam`" tmp/ekam-bin || \
-	    (cd deps/ekam && $(MAKE) bin/ekam-bootstrap && \
-	     cd ../.. && ln -s ../deps/ekam/bin/ekam-bootstrap tmp/ekam-bin)
+	curl --proto '=https' --tlsv1.2 -L --fail \
+	    https://github.com/bazelbuild/bazel/releases/download/$(BAZEL_VERSION)/bazel-$(BAZEL_VERSION)-linux-x86_64 \
+	    -o $@.download
+	echo "$(BAZEL_SHA256)  $@.download" | sha256sum --check
+	chmod +x $@.download
+	mv $@.download $@
 
-tmp/.ekam-run: shell/.meteor/release $(wildcard src/node-capnp/*) tmp/ekam-bin src/sandstorm/* tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
-	@$(call color,building sandstorm with ekam)
-	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
-	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) tmp/ekam-bin -j$(PARALLEL)
-	@touch tmp/.ekam-run
+toolchain: tmp/.deps $(filter tmp/bazel-%,$(BAZEL))
+ifeq ($(CC),$(CURDIR)/deps/llvm-build/bin/clang)
+toolchain: deps/llvm-build
+endif
 
-continuous: tmp/.deps deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
-	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
-	    LIBS="$(LIBS2)" NODEJS=$(NODEJS) $(EKAM) -j$(PARALLEL) -c -n :41315 || \
-	    ($(call color,You probably need to install ekam and put it on your path; see github.com/sandstorm-io/ekam) && false)
+native: tmp/.native
+
+native-test: toolchain
+	$(BAZEL) test $(BAZEL_OPTIONS) //:native-tests
+
+# Let Bazel check its own inputs on every invocation. Only advance the stamp
+# when a staged file changes, so a no-op build doesn't rebuild the frontend.
+tmp/.native: FORCE | toolchain
+	$(BAZEL) build $(BAZEL_OPTIONS) //:native //:capnp //:capnpc-c++ //:capnpc-capnp
+	./bazel/stage-native.sh
 
 # ====================================================================
 # Front-end shell
 
 shell-env: tmp/.shell-env
 
-# Note that we need Ekam to build node_modules before we can run Meteor, hence
-# the dependency on tmp/.ekam-run.
-tmp/.shell-env: tmp/.ekam-run $(IMAGES) shell/imports/client/changelog.html shell/client/styles/_icons.scss shell/package.json shell/package-lock.json
+tmp/.shell-env: $(IMAGES) shell/imports/client/changelog.html shell/client/styles/_icons.scss shell/package.json shell/package-lock.json | tmp/.native
 	@$(call color,configuring meteor frontend)
-	@mkdir -p tmp
-	@mkdir -p node_modules/capnp
-	@bash -O extglob -c 'cp src/capnp/!(*test*).capnp node_modules/capnp'
-	@[ deps/node-capnp/src/node-capnp/capnp.js -ef node_modules/capnp.js ] || \
-		cp deps/node-capnp/src/node-capnp/capnp.js node_modules/capnp.js
-	@[ tmp/node-capnp/capnp.node -ef node_modules/capnp.node ] || \
-		cp tmp/node-capnp/capnp.node node_modules/capnp.node
 	@cd shell/ && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH $(METEOR_DEV_BUNDLE)/bin/npm install --no-fund
 	@touch tmp/.shell-env
 
@@ -383,7 +328,7 @@ shell/public/%-m.svg: icons/%.svg
 	@# Make completely black.
 	@sed -e 's/#111111/#000000/g' < $< > $@
 
-shell-build: shell/imports/* shell/imports/*/* shell/imports/*/*/* shell/imports/*/*/*/* shell/client/main.ts shell/server/main.ts shell/public/* shell/i18n/* shell/.meteor/packages shell/.meteor/release shell/.meteor/versions tmp/.shell-env
+shell-build: shell/imports/* shell/imports/*/* shell/imports/*/*/* shell/imports/*/*/*/* shell/client/main.ts shell/server/main.ts shell/public/* shell/i18n/* shell/.meteor/packages shell/.meteor/release shell/.meteor/versions tmp/.shell-env tmp/.native
 	@$(call color,building meteor frontend)
 	@test -z "$$(find -L shell/* -type l)" || (echo "error: broken symlinks in shell: $$(find -L shell/* -type l)" >&2 && exit 1)
 	@OLD=`pwd` && cd shell && meteor build --directory "$$OLD/shell-build"
@@ -395,7 +340,7 @@ shell-build-debug: tmp/.shell-env
 # ====================================================================
 # Bundle
 
-bundle: tmp/.ekam-run shell-build make-bundle.sh localedata-C meteor-bundle-main.js
+bundle: tmp/.native shell-build make-bundle.sh localedata-C meteor-bundle-main.js
 	@$(call color,bundle)
 	@CC=$(CC) ./make-bundle.sh
 
@@ -410,19 +355,13 @@ sandstorm-$(BUILD)-fast.tar.xz: bundle
 # ====================================================================
 # test-app.spk
 
-# This is currently really really hacky because spk is not good at using a package definition file
-# that is not located at the root of the source tree. In particular it is hard for the package
-# definition file (living in the src tree) to refer to the `test-app` binary (living in the
-# tmp tree).
-#
-# TODO(cleanup): Make spk better so that it can handle this.
+test-app.spk: FORCE | toolchain
+	$(BAZEL) build $(BAZEL_OPTIONS) //:test-app-spk
+	install -C -m644 bazel-bin/test-app.spk $@
 
-test-app.spk: tmp/.ekam-run
-	@cp src/sandstorm/test-app/test-app.capnp tmp/sandstorm/test-app/test-app.capnp
-	@cp src/sandstorm/test-app/*.html tmp/sandstorm/test-app
-	bin/spk pack -ksrc/sandstorm/test-app/test-app.key -Isrc -Itmp -ptmp/sandstorm/test-app/test-app.capnp:pkgdef test-app.spk
-
-test-app-dev: tmp/.ekam-run
+test-app-dev: tmp/.native
+	mkdir -p tmp/sandstorm/test-app
+	install -m755 bazel-bin/test-app tmp/sandstorm/test-app
 	@cp src/sandstorm/test-app/test-app.capnp tmp/sandstorm/test-app/test-app.capnp
 	@cp src/sandstorm/test-app/*.html tmp/sandstorm/test-app
 	spk dev -Isrc -Itmp -ptmp/sandstorm/test-app/test-app.capnp:pkgdef
@@ -430,20 +369,20 @@ test-app-dev: tmp/.ekam-run
 # ====================================================================
 # meteor-testapp.spk
 
-meteor-testapp-stage: tmp/.ekam-run
+meteor-testapp-stage: tmp/.native
 	./meteor-testapp/scripts/stage-runtime.sh
 
-meteor-testapp-dev: tmp/.ekam-run meteor-testapp-stage
+meteor-testapp-dev: tmp/.native meteor-testapp-stage
 	cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" \
 		spk dev -I../src -I../tmp -s /opt/sandstorm
 
 tests/assets/meteor-testapp.spk: \
-		tmp/.ekam-run \
+		tmp/.native \
 		meteor-testapp-stage \
 		meteor-testapp/client/* \
 		meteor-testapp/server/* \
 		meteor-testapp/.meteor/* \
 		meteor-testapp/scripts/* \
 		meteor-testapp/capnp/*
-	@cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" \
+	@cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" XZ_OPT=-0 \
 		spk pack -kmeteor-testapp.key -I../src -I../tmp ../tests/assets/meteor-testapp.spk

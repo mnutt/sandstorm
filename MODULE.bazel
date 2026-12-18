@@ -1,0 +1,13 @@
+module(name = "sandstorm")
+
+bazel_dep(name = "rules_cc", version = "0.2.19")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+
+bazel_dep(name = "boringssl")
+local_path_override(module_name = "boringssl", path = "deps/boringssl")
+
+capnp_sources = use_repo_rule("//bazel:repositories.bzl", "capnp_sources")
+capnp_sources(name = "capnp")
+
+meteor_node = use_repo_rule("//bazel:repositories.bzl", "meteor_node")
+meteor_node(name = "meteor_node")

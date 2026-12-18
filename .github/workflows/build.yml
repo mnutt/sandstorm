@@ -2,8 +2,6 @@ name: build_and_test
 
 on: [push, pull_request, workflow_dispatch]
 
-env:
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
 jobs:
   build_and_test:
     runs-on: ubuntu-24.04
@@ -11,23 +9,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: generate deps cache key
-        id: deps-cache-key
-        run: |
-          # Generate a hash based on all submodule SHAs
-          DEPS_HASH=$(git submodule status | sha256sum | cut -d' ' -f1)
-          echo "hash=$DEPS_HASH" >> $GITHUB_OUTPUT
-      - name: cache deps build artifacts
-        id: deps-cache
+      - name: cache Bazel downloads and Clang
         uses: actions/cache@v4
         with:
           path: |
             deps/llvm-build
-            deps/boringssl/build
-            deps/libsodium/build
-            deps/ekam/bin
-            tmp/.deps
-          key: deps-${{ runner.os }}-${{ steps.deps-cache-key.outputs.hash }}
+            tmp/bazel-*
+            ~/.cache/bazel/_bazel_runner/cache/repos
+          key: bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock', 'deps/clang/scripts/update.py') }}
       - name: setup python 3.10
         uses: actions/setup-python@v5
         with:
@@ -35,12 +24,8 @@ jobs:
       - name: install dependencies
         run: |
             export DEBIAN_FRONTEND=noninteractive
-            echo "The build of boringssl requires golang."
-            echo "The github runner seems to have some version of golang already; installing golang-go breaks."
-            which go || (sudo apt-get update && sudo apt-get install golang-go)
-
             sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-                build-essential libcap-dev xz-utils zip unzip strace curl discount git gnupg python3 zlib1g-dev cmake ccache apparmor
+                build-essential libcap-dev xz-utils zip unzip strace curl discount git gnupg python3 zlib1g-dev flex bison apparmor
 
             # Install OpenSSL 1.1 (required for Meteor/Node compatibility)
             # Ubuntu 24.04 only ships OpenSSL 3.x, so we need to install 1.1 from older release
@@ -86,47 +71,10 @@ jobs:
         run: |
             set -o pipefail
             curl https://install.meteor.com/ | sh
-      - name: cache ccache files
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ github.run_number }}
-          restore-keys: ccache-
-      - name: print and zero ccache stats
+      - name: build and test native code and package Sandstorm
         run: |
-            mkdir -p "$CCACHE_DIR"
-            ccache -s
-            ccache -z
-      - name: make fast
-        run: |
-            set -x
-            export CCACHE_COMPRESS="true"
-            export CCACHE_COMPRESSLEVEL="6"
-            export CCACHE_MAXSIZE="1G"
-            #     export CCACHE_DEBUG=1
-            export CCACHE_SLOPPINESS="time_macros"
-            export PATH=/usr/lib/ccache:$CLANGDIR:$PATH
-            # Use Python 3.10 for node-gyp (3.11+ removed 'rU' mode)
-            export npm_config_python=$(which python)
-
-            # KJ's HTTP suite skips its live-site check when capnproto.org is unreachable.
-            # Keep that external endpoint offline on this runner while exercising local sockets.
-            echo '127.0.0.2 capnproto.org' | sudo tee -a /etc/hosts
-
-            make \
-              CC="$(which clang)" \
-              CXX="$(which clang++)" \
-              fast
-      - name: print ccache stats
-        run: |
-            ccache -s
-      #      # for debugging ccache misses
-      #      find . -iname *ccache* | tar -czf ccache-debug.tar.gz -T /dev/stdin
-      #- name: upload ccache debug tarball
-      #  uses: actions/upload-artifact@v1
-      #  with:
-      #    name: ccache-debug.tar.gz
-      #    path: ccache-debug.tar.gz
+          export npm_config_python=$(which python)
+          make native-test fast
       - name: upload sandstorm tarball
         if: always()
         uses: actions/upload-artifact@v4

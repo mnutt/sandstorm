@@ -1,0 +1,12 @@
+build --repo_env=CC=clang
+build --compilation_mode=dbg
+build --dynamic_mode=off
+build --define=SANDSTORM_BUILD=0
+build --cxxopt=-std=gnu++17
+# The pinned KJ headers need cstdint on newer Linux distributions.
+build --cxxopt=-include
+build --cxxopt=cstdint
+build:release --compilation_mode=opt
+build:release --copt=-g
+build:release --strip=never
+test --test_output=errors

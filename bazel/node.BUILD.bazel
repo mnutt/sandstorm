@@ -1,0 +1,10 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["node"])
+
+cc_library(
+    name = "headers",
+    hdrs = glob(["include/node/**/*.h"]),
+    includes = ["include/node"],
+    visibility = ["//visibility:public"],
+)

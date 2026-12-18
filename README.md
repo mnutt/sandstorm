@@ -33,4 +33,6 @@ See [the developer hub in the Sandstorm documentation](https://docs.sandstorm.or
 
 ## Contribute
 
+See the [Bazel build instructions](bazel/README.md) for this branch.
+
 Want to help? Check out [CONTRIBUTING.md](https://github.com/sandstorm-org/sandstorm/blob/dev/CONTRIBUTING.md). Also see our [community page](https://sandstorm.org/community) or get on our [discussion group](https://groups.io/g/sandstorm-dev-group) and let us know!
