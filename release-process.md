@@ -20,7 +20,8 @@ Steps:
 2. `git pull` the master branch.
 
 3. Update dependencies. After each step, commit the changes using the command you ran as the commit message.
-    * Submodules: `git submodule update --init --remote --rebase`
+    * Native dependencies and runtime tools follow the [CMake pin update procedure](cmake/README.md#dependencies).
+      Verify each upstream revision and archive digest before committing the changed pins.
     * Meteor: `cd shell && meteor update --all-packages`
         * If Meteor can't be updated for some reason (e.g. a new release will break Sandstorm and
           we can't fix it yet), use `meteor update --packages-only --all-packages`
@@ -36,6 +37,8 @@ Steps:
 6. Build it:
     * Run: `./release.sh`
 
+   The script uses a fresh build directory under `build/release` and requires native tests.
+   The finished tarball and its signature go in `build/release/packages/`.
    The script creates one detached OpenPGP `.sig` for the bundle and one each for `install.sh` and
    `migrate.sh`.
 

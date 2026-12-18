@@ -138,15 +138,18 @@ fi
 # build 75 within branch 0, or 2121 for build 121 within branch 2, so
 # that the Sandstorm auto-updater can avoid having complicated
 # version-comparison logic.
-RELEASE_DIR=build/release
-TARBALL=$RELEASE_DIR/packages/sandstorm-$BUILD.tar.xz
+# Never reuse a developer's CMakeCache, populated sources or staging tree.
+mkdir -p build/release/packages
+RELEASE_DIR=$(mktemp -d build/release/build-XXXXXXXX)
+TARBALL=build/release/packages/sandstorm-$BUILD.tar.xz
 
 echo "**** Building build $BUILD ****"
 
-cmake --preset release -DSANDSTORM_BUILD="$BUILD"
-cmake --build --preset release --clean-first
-ctest --preset release
-cmake --build --preset release --target package
+cmake --preset release -B "$RELEASE_DIR" -DSANDSTORM_BUILD="$BUILD" \
+  -DSANDSTORM_OFFICIAL_RELEASE=ON -DBUILD_TESTING=ON
+cmake --build "$RELEASE_DIR"
+ctest --test-dir "$RELEASE_DIR" --output-on-failure --no-tests=error
+cmake --build "$RELEASE_DIR" --target package
 
 echo "**** Tagging this commit ****"
 
@@ -159,6 +162,7 @@ if [ "$GIT_REVISION" != "$(git rev-parse HEAD)" ]; then
   echo "The bundle revision differs from HEAD. Refusing to tag it." >&2
   exit 1
 fi
+mv "$RELEASE_DIR/packages/sandstorm-$BUILD.tar.xz" "$TARBALL"
 git tag -u $SIGNING_KEY_ID "$TAG_NAME" "$GIT_REVISION" -m "Release Sandstorm ${DISPLAY_VERSION}"
 git push origin "$TAG_NAME"
 
