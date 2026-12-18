@@ -11,6 +11,7 @@ BUILD_308_URL=https://dl.sandstorm.org/sandstorm-308.tar.xz
 BUILD_308_SHA256=f1317754765b11f260a757724b28e92d5318d8b277f970c99662c01bd9291879
 GATE_PORT=${SANDSTORM_UPGRADE_GATE_PORT:-9120}
 GATE_MONGO_PORT=$((GATE_PORT + 1))
+GATE_SMTP_PORT=$((GATE_PORT + 2))
 CACHE_DIR="$REPO_ROOT/tmp/release-gates"
 OLD_BUNDLE="$CACHE_DIR/sandstorm-308.tar.xz"
 CURRENT_BUNDLE=${SANDSTORM_UPGRADE_GATE_BUNDLE:-"$REPO_ROOT/sandstorm-0-fast.tar.xz"}
@@ -110,6 +111,7 @@ run_upgraded_grain_test() {
 
 assert_port_free "$GATE_PORT"
 assert_port_free "$GATE_MONGO_PORT"
+assert_port_free "$GATE_SMTP_PORT"
 test -f "$CURRENT_BUNDLE" || fail "current bundle not found: $CURRENT_BUNDLE"
 
 if [ ! -f "$OLD_BUNDLE" ]; then
@@ -124,6 +126,7 @@ OVERRIDE_SANDSTORM_DEFAULT_DIR="$INSTALL_DIR" \
 sed -i \
   -e "s/^PORT=.*/PORT=$GATE_PORT/" \
   -e "s/^MONGO_PORT=.*/MONGO_PORT=$GATE_MONGO_PORT/" \
+  -e "s/^SMTP_LISTEN_PORT=.*/SMTP_LISTEN_PORT=$GATE_SMTP_PORT/" \
   -e "s|^BASE_URL=.*|BASE_URL=http://local.sandstorm.org:$GATE_PORT|" \
   -e "s|^WILDCARD_HOST=.*|WILDCARD_HOST=*.local.sandstorm.org:$GATE_PORT|" \
   -e "s/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=none/" \
@@ -185,18 +188,24 @@ if grep -q "IndexKeySpecsConflict" "$LOG_FILE"; then
   fail "OIDC index reconciliation raced eager index creation"
 fi
 
-current_mongo_eval '
-  const d = db.getSiblingDB("meteor");
-  const migration = d.migrations.findOne({_id: "migrations_applied"});
-  const marker = d.settings.findOne({_id: "meteor34UpgradeGate"});
-  const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 42 ||
-      !marker || marker.value !== "build308-preserved" ||
-      d.users.countDocuments() < 2 || d.grains.countDocuments() < 1 ||
-      d.packages.countDocuments() < 1 || !oidc || !oidc.unique || !oidc.sparse) {
-    throw new Error("post-upgrade database validation failed");
-  }
-'
+# Migration 42 reconciles the OIDC index. Later releases can add more migrations.
+validate_upgraded_database() {
+  current_mongo_eval '
+    const d = db.getSiblingDB("meteor");
+    const migration = d.migrations.findOne({_id: "migrations_applied"});
+    const marker = d.settings.findOne({_id: "meteor34UpgradeGate"});
+    const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
+    if (!migration || !Number.isSafeInteger(migration.value) || migration.value < 42 ||
+        !marker || marker.value !== "build308-preserved" ||
+        d.users.countDocuments() < 2 || d.grains.countDocuments() < 1 ||
+        d.packages.countDocuments() < 1 || !oidc || !oidc.unique || !oidc.sparse) {
+      throw new Error("post-upgrade database validation failed");
+    }
+    print(migration.value);
+  '
+}
+
+upgraded_count=$(validate_upgraded_database)
 run_upgraded_grain_test
 
 echo "Forcing migration 42 to fail before it mutates the database"
@@ -239,17 +248,10 @@ echo "Removing the failpoint and verifying explicit restart recovery"
 rm "$INSTALL_DIR/var/migration-test-failure"
 "$INSTALL_DIR/sandstorm" start
 wait_for_shell
-current_mongo_eval '
-  const d = db.getSiblingDB("meteor");
-  const migration = d.migrations.findOne({_id: "migrations_applied"});
-  const marker = d.settings.findOne({_id: "meteor34UpgradeGate"});
-  const oidc = d.users.getIndexes().find((idx) => idx.name === "services.oidc.id_1");
-  if (!migration || migration.value !== 42 ||
-      !marker || marker.value !== "build308-preserved" ||
-      !oidc || !oidc.unique || !oidc.sparse) {
-    throw new Error("migration restart recovery validation failed");
-  }
-'
+recovered_count=$(validate_upgraded_database)
+if [[ "$recovered_count" != "$upgraded_count" ]]; then
+  fail "recovery reached migration $recovered_count, expected $upgraded_count"
+fi
 run_upgraded_grain_test
 
 echo "Build-308 upgrade and migration failure/restart recovery gate passed."
