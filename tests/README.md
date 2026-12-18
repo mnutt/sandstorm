@@ -20,7 +20,7 @@ script. It takes a bundle and test application package as arguments. For example
 the CMake packaging targets, run:
 
     cmake --build --preset dev --target package-fast test-app-spk meteor-testapp-spk
-    SANDSTORM_METEOR_TESTAPP_PATH=build/dev/packages/meteor-testapp.spk \
+    SANDSTORM_METEOR_TESTAPP_PATH="$PWD/build/dev/packages/meteor-testapp.spk" \
       tests/run-local.sh build/dev/packages/sandstorm-0-fast.tar.xz \
         build/dev/packages/test-app.spk
 

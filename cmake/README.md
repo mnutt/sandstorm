@@ -18,6 +18,11 @@ ctest --preset dev
 Outputs go in `build/dev`. Rerun the build after edits.
 To build without Meteor, pass `-DSANDSTORM_BUILD_NODE_CAPNP=OFF` when configuring.
 
+For interactive development, run `cmake --build --preset dev --target dev-shell`.
+This requires a local Sandstorm installation with development access. To pass
+Meteor arguments, build `shell-env` and run `sandstorm dev-shell` from the
+repository root. Direct invocation uses `build/dev/stage/node_modules` by default.
+
 ## Common targets
 
 Run `cmake --build --preset dev --target <target>`. You can specify several targets together.
@@ -26,6 +31,7 @@ Run `cmake --build --preset dev --target <target>`. You can specify several targ
 | --- | --- |
 | `stage-native` | Stage binaries, schemas, and the Node addon in `build/dev/stage`. |
 | `shell-env` | Install npm dependencies, generate assets, and stage native files. |
+| `dev-shell` | Stage the addon and start the installed `sandstorm dev-shell` from the repository root. |
 | `shell-build`, `shell-build-debug` | Build the Meteor shell. |
 | `lint`, `typecheck` | Check the shell. |
 | `test-app-spk`, `meteor-testapp-spk` | Build test packages in `build/dev/packages`. |
@@ -63,7 +69,7 @@ shell sources on the next build.
   the Node addon and runtime installation use the shell's toolchain.
 * `test-environment` prepares the test npm install, pinned Chrome and driver,
   and the three ssjekyll fixtures. CI builds it alongside the packages.
-  `system-test` uses the existing runner, which still checks npm dependencies,
+  `system-test` uses the existing runner, which
   installs a temporary server and runs the suites on every invocation.
 
 For a local repeatability check, run the following command twice. The second

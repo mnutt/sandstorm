@@ -248,21 +248,23 @@ function(sandstorm_add_packaging_targets)
     USES_TERMINAL
     VERBATIM)
 
+  include(TestEnvironment)
   add_custom_target(release-gate-upgrade-308
     COMMAND "${CMAKE_COMMAND}" -E env
       "SANDSTORM_UPGRADE_GATE_BUNDLE=${_fast_package}"
       "SANDSTORM_METEOR_TESTAPP_PATH=${_meteor_testapp_spk}"
+      --modify "PATH=path_list_prepend:${SANDSTORM_METEOR_DEV_BUNDLE}/bin" --
       "${PROJECT_SOURCE_DIR}/tests/release-gates/upgrade-from-308.sh"
-    DEPENDS package-fast meteor-testapp-spk
+    DEPENDS package-fast meteor-testapp-spk test-environment
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     USES_TERMINAL
     VERBATIM)
 
-  include(TestEnvironment)
   add_custom_target(system-test
     COMMAND "${CMAKE_COMMAND}" -E env
       "SANDSTORM_NODE_MODULES_DIR=${CMAKE_BINARY_DIR}/stage/node_modules"
       "SANDSTORM_METEOR_TESTAPP_PATH=${_meteor_testapp_spk}"
+      "SANDSTORM_TEST_DEPS_READY=1"
       "${PROJECT_SOURCE_DIR}/tests/run-local.sh"
       "${_fast_package}"
       "${_test_app_spk}"

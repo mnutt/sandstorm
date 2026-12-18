@@ -24,7 +24,7 @@ BUILD ?= 0
 CMAKE_CONFIGURE = cmake --preset $(CMAKE_PRESET) -DSANDSTORM_BUILD=$(BUILD)
 CMAKE_BUILD = cmake --build --preset $(CMAKE_PRESET)
 
-CMAKE_TARGETS = package package-fast install-local update-local system-test lint typecheck installer-test stage-native shell-env shell-build \
+CMAKE_TARGETS = package package-fast install-local update-local system-test lint typecheck installer-test stage-native shell-env dev-shell shell-build \
 	shell-build-debug bundle test-app-spk test-app-dev meteor-testapp-stage \
 	meteor-testapp-spk meteor-testapp-dev release-gate-upgrade-308 release-gate-update-signature
 

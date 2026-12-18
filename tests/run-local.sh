@@ -83,7 +83,10 @@ export SANDSTORM_TESTAPP_PATH
 
 cd "$THIS_DIR"
 
-"$NPM" install
+# CMake has already installed the locked tree for system-test.
+if [[ ${SANDSTORM_TEST_DEPS_READY:-0} != 1 || ! -x node_modules/.bin/nightwatch ]]; then
+  "$NPM" install
+fi
 
 export SANDSTORM_DIR=$THIS_DIR/tmp-sandstorm
 export OVERRIDE_SANDSTORM_DEFAULT_DIR=$SANDSTORM_DIR

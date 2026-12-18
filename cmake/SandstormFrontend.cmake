@@ -132,6 +132,15 @@ function(sandstorm_add_frontend_targets)
   add_custom_target(shell-env
     DEPENDS shell-assets stage-native "${_shell_npm_stamp}")
 
+  add_custom_target(dev-shell
+    COMMAND "${CMAKE_COMMAND}" -E env
+      "SANDSTORM_NODE_MODULES_DIR=${CMAKE_BINARY_DIR}/stage/node_modules"
+      -- sandstorm dev-shell
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    DEPENDS shell-env
+    USES_TERMINAL
+    VERBATIM)
+
   add_custom_target(clean-frontend
     COMMAND "${CMAKE_COMMAND}" -E rm -rf
       "${_frontend_dir}"
