@@ -28,6 +28,12 @@ jobs:
           path: build/downloads/native
           key: native-${{ hashFiles('cmake/Dependencies.cmake') }}
           restore-keys: native-
+      - name: cache runtime downloads
+        uses: actions/cache@v4
+        with:
+          path: build/downloads/runtime
+          key: mongo-${{ hashFiles('cmake/RuntimeDependencies.cmake') }}
+          restore-keys: mongo-
       - name: restore Meteor packages and build caches
         id: meteor
         uses: actions/cache/restore@v4

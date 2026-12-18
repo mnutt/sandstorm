@@ -24,10 +24,9 @@ NATIVE_STAGE=${SANDSTORM_NATIVE_STAGE:-$SOURCE_ROOT}
 SHELL_BUILD_DIR=${SANDSTORM_SHELL_BUILD_DIR:-$SOURCE_ROOT/shell-build}
 BUNDLE_DIR=${SANDSTORM_BUNDLE_DIR:-$SOURCE_ROOT/bundle}
 WORK_DIR=${SANDSTORM_WORK_DIR:-$SOURCE_ROOT/tmp}
-CACHE_DIR=${SANDSTORM_CACHE_DIR:-$SOURCE_ROOT/hack}
 NODE_MODULES_DIR=${SANDSTORM_NODE_MODULES_DIR:-$NATIVE_STAGE/node_modules}
 
-mkdir -p "$WORK_DIR" "$CACHE_DIR"
+mkdir -p "$WORK_DIR"
 rm -rf "$BUNDLE_DIR"
 : > "$WORK_DIR/host.list"
 
@@ -38,24 +37,6 @@ fail() {
 }
 
 trap 'fail ${LINENO}' ERR
-
-secureCurlDownload() {
-  curl --proto '=https' --tlsv1.2 --output "$1" "$2"
-}
-
-verifySha256() {
-  local path=$1
-  local sha256=$2
-  local label=$3
-
-  if ! sha256sum --check <<EOF
-$sha256 *$path
-EOF
-  then
-    echo "$label did not match expected checksum.  Aborting."
-    exit 1
-  fi
-}
 
 copyDep() {
   # Copies a file from the system into the chroot.
@@ -149,124 +130,8 @@ cp "$METEOR_DEV_BUNDLE/bin/node" "$BUNDLE_DIR/bin"
 mkdir -p "$BUNDLE_DIR/keys"
 cp keys/release-keyring.gpg keys/release-key-fingerprint "$BUNDLE_DIR/keys"
 
-# We used to pull mongodb out of the meteor dev bundle, but we need to figure out how to safely
-# upgrade some databases created with very old mongo versions, so we're shipping mongo 2.6 for
-# now.
-#cp $METEOR_DEV_BUNDLE/mongodb/bin/{mongo,mongod} bundle/bin
-
-# Pull mongo v2.6 out of a previous Sandstorm package.
-OLD_BUNDLE_BASE=sandstorm-171
-OLD_BUNDLE_FILENAME=$OLD_BUNDLE_BASE.tar.xz
-OLD_BUNDLE_PATH="$CACHE_DIR/$OLD_BUNDLE_FILENAME"
-OLD_BUNDLE_SHA256=ebffd643dffeba349f139bee34e4ce33fd9b1298fafc1d6a31eb35a191059a99
-OLD_MONGO_FILES="$OLD_BUNDLE_BASE/bin/mongo $OLD_BUNDLE_BASE/bin/mongod"
-if [ ! -e "$OLD_BUNDLE_PATH" ] ; then
-  echo "Fetching $OLD_BUNDLE_FILENAME to extract a mongo 2.6..."
-  secureCurlDownload "$OLD_BUNDLE_PATH" "https://dl.sandstorm.org/$OLD_BUNDLE_FILENAME"
-fi
-
-# Always check the checksum to guard against corrupted downloads.
-verifySha256 "$OLD_BUNDLE_PATH" "$OLD_BUNDLE_SHA256" "Old bundle"
-
-# Extract bin/mongo and bin/mongod from the old Sandstorm bundle.
-OLD_BUNDLE_EXTRACT_DIR="$WORK_DIR/$OLD_BUNDLE_BASE"
-rm -rf "$OLD_BUNDLE_EXTRACT_DIR"
-mkdir -p "$OLD_BUNDLE_EXTRACT_DIR"
-tar -C "$OLD_BUNDLE_EXTRACT_DIR" -xf "$OLD_BUNDLE_PATH" $OLD_MONGO_FILES
-cp "$OLD_BUNDLE_EXTRACT_DIR/$OLD_BUNDLE_BASE/bin/mongo" \
-  "$OLD_BUNDLE_EXTRACT_DIR/$OLD_BUNDLE_BASE/bin/mongod" "$BUNDLE_DIR/bin"
-rm -rf "$OLD_BUNDLE_EXTRACT_DIR"
-
-# Download MongoDB 2.6.12 to get mongodump (not included in the old Sandstorm bundle).
-MONGO26_VERSION=2.6.12
-MONGO26_FILENAME=mongodb-linux-x86_64-${MONGO26_VERSION}.tgz
-MONGO26_PATH="$CACHE_DIR/$MONGO26_FILENAME"
-MONGO26_SHA256=6d6415ac068825d1aed23f9482080ce3551bfac828d9570be1d72990d5f441b0
-if [ ! -e "$MONGO26_PATH" ] ; then
-  echo "Fetching MongoDB 2.6.12 for mongodump..."
-  secureCurlDownload "$MONGO26_PATH" "https://fastdl.mongodb.org/linux/$MONGO26_FILENAME"
-fi
-
-verifySha256 "$MONGO26_PATH" "$MONGO26_SHA256" "MongoDB 2.6.12 package"
-
-# Extract mongodump from MongoDB 2.6.12.
-MONGO26_BASE=mongodb-linux-x86_64-${MONGO26_VERSION}
-MONGO26_EXTRACT_DIR="$WORK_DIR/$MONGO26_BASE"
-rm -rf "$MONGO26_EXTRACT_DIR"
-mkdir -p "$MONGO26_EXTRACT_DIR"
-tar -C "$MONGO26_EXTRACT_DIR" -xf "$MONGO26_PATH" "${MONGO26_BASE}/bin/mongodump"
-cp "$MONGO26_EXTRACT_DIR/${MONGO26_BASE}/bin/mongodump" "$BUNDLE_DIR/bin/mongodump"
-rm -rf "$MONGO26_EXTRACT_DIR"
-
-# Download MongoDB 7.0 for migration support.
-# Both versions are bundled - users run 'sandstorm migrate-mongo'
-# to upgrade their database from 2.6 to 7.0.
-MONGO7_VERSION=7.0.45
-MONGO7_FILENAME=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}.tgz
-MONGO7_PATH="$CACHE_DIR/$MONGO7_FILENAME"
-MONGO7_SHA256=9a9c20d284f91f12ba142b730085a97db7e86ad8d9676d71f88a0f0f005cfd2e
-if [ ! -e "$MONGO7_PATH" ] ; then
-  echo "Fetching MongoDB 7.0..."
-  secureCurlDownload "$MONGO7_PATH" "https://fastdl.mongodb.org/linux/$MONGO7_FILENAME"
-fi
-
-verifySha256 "$MONGO7_PATH" "$MONGO7_SHA256" "MongoDB 7.0 package"
-
-# Extract mongod from MongoDB 7.0 package.
-# Note: MongoDB 7.0 doesn't include the legacy mongo shell, use mongosh instead.
-MONGO7_BASE=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}
-MONGO7_EXTRACT_DIR="$WORK_DIR/$MONGO7_BASE"
-rm -rf "$MONGO7_EXTRACT_DIR"
-mkdir -p "$MONGO7_EXTRACT_DIR"
-tar -C "$MONGO7_EXTRACT_DIR" -xf "$MONGO7_PATH" "${MONGO7_BASE}/bin/mongod"
-cp "$MONGO7_EXTRACT_DIR/${MONGO7_BASE}/bin/mongod" "$BUNDLE_DIR/bin/mongod7"
-rm -rf "$MONGO7_EXTRACT_DIR"
-
-# Download MongoDB Database Tools (mongodump, mongorestore) for MongoDB 7.0.
-# These are distributed separately since MongoDB 4.4+.
-MONGO_TOOLS_VERSION=100.10.0
-MONGO_TOOLS_FILENAME=mongodb-database-tools-ubuntu2004-x86_64-${MONGO_TOOLS_VERSION}.tgz
-MONGO_TOOLS_PATH="$CACHE_DIR/$MONGO_TOOLS_FILENAME"
-MONGO_TOOLS_SHA256=74583f31eb2fefa4b7016b525b0f50209a4e20364f41719cc8c93b7156e49937
-if [ ! -e "$MONGO_TOOLS_PATH" ] ; then
-  echo "Fetching MongoDB Database Tools..."
-  secureCurlDownload "$MONGO_TOOLS_PATH" "https://fastdl.mongodb.org/tools/db/$MONGO_TOOLS_FILENAME"
-fi
-
-verifySha256 "$MONGO_TOOLS_PATH" "$MONGO_TOOLS_SHA256" "MongoDB Database Tools package"
-
-# Extract mongorestore from database tools package.
-MONGO_TOOLS_BASE=mongodb-database-tools-ubuntu2004-x86_64-${MONGO_TOOLS_VERSION}
-MONGO_TOOLS_EXTRACT_DIR="$WORK_DIR/$MONGO_TOOLS_BASE"
-rm -rf "$MONGO_TOOLS_EXTRACT_DIR"
-mkdir -p "$MONGO_TOOLS_EXTRACT_DIR"
-tar -C "$MONGO_TOOLS_EXTRACT_DIR" -xf "$MONGO_TOOLS_PATH" \
-  "${MONGO_TOOLS_BASE}/bin/mongorestore"
-cp "$MONGO_TOOLS_EXTRACT_DIR/${MONGO_TOOLS_BASE}/bin/mongorestore" \
-  "$BUNDLE_DIR/bin/mongorestore7"
-rm -rf "$MONGO_TOOLS_EXTRACT_DIR"
-
-# Download mongosh (MongoDB Shell) for MongoDB 7.0.
-# MongoDB 7.0+ uses mongosh instead of the legacy mongo shell.
-MONGOSH_VERSION=2.3.8
-MONGOSH_FILENAME=mongosh-${MONGOSH_VERSION}-linux-x64.tgz
-MONGOSH_PATH="$CACHE_DIR/$MONGOSH_FILENAME"
-MONGOSH_SHA256=23edb768189663aaa9732a2340a25b5fc05a314940538809a7840be7f2ce221f
-if [ ! -e "$MONGOSH_PATH" ] ; then
-  echo "Fetching mongosh..."
-  secureCurlDownload "$MONGOSH_PATH" "https://downloads.mongodb.com/compass/$MONGOSH_FILENAME"
-fi
-
-verifySha256 "$MONGOSH_PATH" "$MONGOSH_SHA256" "mongosh package"
-
-# Extract mongosh binary.
-MONGOSH_BASE=mongosh-${MONGOSH_VERSION}-linux-x64
-MONGOSH_EXTRACT_DIR="$WORK_DIR/$MONGOSH_BASE"
-rm -rf "$MONGOSH_EXTRACT_DIR"
-mkdir -p "$MONGOSH_EXTRACT_DIR"
-tar -C "$MONGOSH_EXTRACT_DIR" -xf "$MONGOSH_PATH" "${MONGOSH_BASE}/bin/mongosh"
-cp "$MONGOSH_EXTRACT_DIR/${MONGOSH_BASE}/bin/mongosh" "$BUNDLE_DIR/bin/mongosh"
-rm -rf "$MONGOSH_EXTRACT_DIR"
+# Keep the migration tools alongside the current database server.
+cp "$SANDSTORM_MONGO_DIR"/{mongo,mongod,mongodump,mongod7,mongorestore7,mongosh} "$BUNDLE_DIR/bin"
 
 cp $(which zip unzip xz gpg) "$BUNDLE_DIR/bin"
 

@@ -143,6 +143,7 @@ function(sandstorm_add_packaging_targets)
   find_program(SANDSTORM_TAR_EXECUTABLE NAMES tar REQUIRED)
   find_program(SANDSTORM_XZ_EXECUTABLE NAMES xz REQUIRED)
 
+  include(RuntimeDependencies)
   set(_bundle_dir "${CMAKE_BINARY_DIR}/bundle")
   set(_bundle_stamp "${CMAKE_BINARY_DIR}/bundle.stamp")
   add_custom_command(
@@ -154,11 +155,13 @@ function(sandstorm_add_packaging_targets)
       "SANDSTORM_NATIVE_STAGE=${CMAKE_BINARY_DIR}/stage"
       "SANDSTORM_SHELL_BUILD_DIR=${CMAKE_BINARY_DIR}/shell-build"
       "SANDSTORM_BUNDLE_DIR=${_bundle_dir}"
+      "SANDSTORM_MONGO_DIR=${CMAKE_BINARY_DIR}/runtime/bin"
       "SANDSTORM_WORK_DIR=${CMAKE_BINARY_DIR}/bundle-work"
       "${PROJECT_SOURCE_DIR}/make-bundle.sh"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_bundle_stamp}"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     DEPENDS
+      ${_mongo_bins}
       "${SANDSTORM_SHELL_BUILD_STAMP}"
       "${SANDSTORM_NATIVE_STAGE_STAMP}"
       "${PROJECT_SOURCE_DIR}/make-bundle.sh"
