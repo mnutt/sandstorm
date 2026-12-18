@@ -156,7 +156,7 @@ function(sandstorm_add_packaging_targets)
       "${_meteor_testapp_spk}"
     WORKING_DIRECTORY "${_meteor_testapp_work}"
     DEPENDS
-      spk
+      spk sandstorm-http-bridge
       "${_meteor_testapp_stage_stamp}"
       "${_meteor_testapp_source}/meteor-testapp.key"
     COMMENT "Packing meteor-testapp.spk"
@@ -168,7 +168,7 @@ function(sandstorm_add_packaging_targets)
       -I "${PROJECT_SOURCE_DIR}/src"
       -I "${capnproto_SOURCE_DIR}/c++/src"
       -s /opt/sandstorm
-    DEPENDS spk "${_meteor_testapp_stage_stamp}"
+    DEPENDS spk sandstorm-http-bridge "${_meteor_testapp_stage_stamp}"
     WORKING_DIRECTORY "${_meteor_testapp_work}"
     USES_TERMINAL
     COMMENT "Running the Meteor test application in development mode"
