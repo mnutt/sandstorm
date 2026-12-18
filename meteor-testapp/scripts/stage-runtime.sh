@@ -112,4 +112,4 @@ if [ ! -x "$runtime_dir$interpreter" ]; then
   exit 1
 fi
 
-echo "Staged Node $expected_version for Meteor 3.4.1 without Mongo at $stage_dir"
+echo "Staged Node $expected_version for $(<"$app_dir/.meteor/release") without Mongo at $stage_dir"
