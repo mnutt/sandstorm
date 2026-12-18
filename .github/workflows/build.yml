@@ -34,19 +34,26 @@ jobs:
           path: build/downloads/runtime
           key: mongo-${{ hashFiles('cmake/RuntimeDependencies.cmake') }}
           restore-keys: mongo-
+      - name: cache system test downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            tests/.browsers
+            tests/assets/ssjekyll*.spk
+          key: test-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/run-tests.sh', 'cmake/TestEnvironment.cmake') }}
       - name: restore Meteor packages and build caches
         id: meteor
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.METEOR_CACHE_PATHS }}
-          key: meteor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions') }}
+          key: meteor-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions') }}
       - name: restore npm downloads
         id: npm
         uses: actions/cache/restore@v4
         with:
           path: ~/.npm/_cacache
-          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('icons/package-lock.json', 'shell/package-lock.json', 'meteor-testapp/package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+          key: npm-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('icons/package-lock.json', 'shell/package-lock.json', 'meteor-testapp/package-lock.json', 'tests/package-lock.json') }}
+          restore-keys: npm-archives-${{ runner.os }}-${{ runner.arch }}-
       - name: install dependencies
         run: |
             export DEBIAN_FRONTEND=noninteractive
@@ -124,8 +131,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ github.run_number }}
-          restore-keys: ccache-
+          key: ccache-archives-${{ github.run_id }}
+          restore-keys: ccache-archives-
       - name: print and zero ccache stats
         run: |
             mkdir -p "$CCACHE_DIR"
@@ -141,7 +148,7 @@ jobs:
             export CCACHE_SLOPPINESS="time_macros"
 
             cmake --preset ci -DSANDSTORM_USE_CACHED_SODIUM=${{ steps.sodium.outputs.cache-hit == 'true' }}
-            cmake --build --preset ci --target all package-fast test-app-spk meteor-testapp-spk
+            cmake --build --preset ci --target all package-fast test-app-spk meteor-testapp-spk test-environment
             ctest --preset ci
       # Save successful builds even if a later browser test fails.
       - name: save libsodium
@@ -178,6 +185,7 @@ jobs:
         with:
           name: sandstorm-0-fast.tar.xz
           path: build/ci/packages/sandstorm-0-fast.tar.xz
+          compression-level: 0
       - name: typecheck-ts
         run: cmake --build --preset ci --target typecheck
       - name: lint

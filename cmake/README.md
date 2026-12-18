@@ -48,3 +48,31 @@ To work on a dependency locally, configure with an absolute source path such as
 `-DFETCHCONTENT_SOURCE_DIR_CAPNPROTO=/path/to/capnproto`. Use a fresh build
 directory when switching toolchains or overriding the libsodium source.
 `cmake/ChromiumClang.cmake` pins the Linux x86-64 compiler for dev and release.
+
+## Incremental builds and CI
+
+Ninja tracks schema imports and embedded files. The shell depends on the
+staged Node addon and schemas. A server-only edit can reuse the Meteor
+build and its production dependencies. CMake checks for added or removed
+shell sources on the next build.
+
+* `mongo-runtime` prepares the six database binaries from five verified
+  archives. Source and runtime downloads are shared between presets.
+* `shell-runtime` and `meteor-testapp-runtime` install production dependencies
+  after each Meteor build. Keep both apps on the same Meteor release because
+  the Node addon and runtime installation use the shell's toolchain.
+* `test-environment` prepares the test npm install, pinned Chrome and driver,
+  and the three ssjekyll fixtures. CI builds it alongside the packages.
+  `system-test` uses the existing runner, which still checks npm dependencies,
+  installs a temporary server and runs the suites on every invocation.
+
+For a local repeatability check, run the following command twice. The second
+build should have no work after any generated source lists are refreshed.
+
+```sh
+cmake --build --preset dev --target all package-fast test-app-spk meteor-testapp-spk test-environment
+```
+
+CI restores verified source and runtime archives, browser tools, fixtures,
+npm downloads, Meteor caches, libsodium and ccache. Ninja build trees and
+test results stay local to each runner.

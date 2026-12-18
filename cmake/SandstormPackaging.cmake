@@ -258,6 +258,7 @@ function(sandstorm_add_packaging_targets)
     USES_TERMINAL
     VERBATIM)
 
+  include(TestEnvironment)
   add_custom_target(system-test
     COMMAND "${CMAKE_COMMAND}" -E env
       "SANDSTORM_NODE_MODULES_DIR=${CMAKE_BINARY_DIR}/stage/node_modules"
@@ -265,7 +266,7 @@ function(sandstorm_add_packaging_targets)
       "${PROJECT_SOURCE_DIR}/tests/run-local.sh"
       "${_fast_package}"
       "${_test_app_spk}"
-    DEPENDS package-fast test-app-spk meteor-testapp-spk
+    DEPENDS package-fast test-app-spk meteor-testapp-spk test-environment
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     USES_TERMINAL
     COMMENT "Running Sandstorm system tests"
