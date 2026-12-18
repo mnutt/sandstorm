@@ -5,10 +5,10 @@ lists the system dependencies. Run these commands from the repository root.
 
 ## Development
 
-Fetch the submodules, install the pinned Clang toolchain, and download the shell's Meteor release.
+Configuration downloads the pinned Chromium Clang and checksum-verified source archives.
+Start by downloading the shell's Meteor release.
 
 ```sh
-make toolchain
 (cd shell && meteor node --version)
 cmake --preset dev
 cmake --build --preset dev
@@ -39,3 +39,12 @@ Run `cmake --build --preset dev --target <target>`. You can specify several targ
 
 The `release` preset uses the same Clang toolchain with optimizations enabled.
 The `ci` preset uses system Clang and ccache. Each preset writes to its own `build/<preset>` directory.
+
+## Dependencies
+
+A plain clone is sufficient. CMake verifies the archives pinned in
+`cmake/Dependencies.cmake` and caches downloads under `build/downloads/native`.
+To work on a dependency locally, configure with an absolute source path such as
+`-DFETCHCONTENT_SOURCE_DIR_CAPNPROTO=/path/to/capnproto`. Use a fresh build
+directory when switching toolchains or overriding the libsodium source.
+`cmake/ChromiumClang.cmake` pins the Linux x86-64 compiler for dev and release.

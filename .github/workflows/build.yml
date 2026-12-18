@@ -22,8 +22,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: cache native sources
+        uses: actions/cache@v4
         with:
-          submodules: true
+          path: build/downloads/native
+          key: native-${{ hashFiles('cmake/Dependencies.cmake') }}
+          restore-keys: native-
       - name: restore Meteor packages and build caches
         id: meteor
         uses: actions/cache/restore@v4
@@ -90,7 +94,7 @@ jobs:
       - name: identify libsodium inputs
         id: sodium-inputs
         run: |
-          hash=$( { git rev-parse HEAD:deps/libsodium; clang --version; } | sha256sum | cut -d' ' -f1)
+          hash=$( { sha256sum cmake/Dependencies.cmake; clang --version; } | sha256sum | cut -d' ' -f1)
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - name: restore libsodium
         id: sodium

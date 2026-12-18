@@ -143,12 +143,6 @@ TARBALL=$RELEASE_DIR/packages/sandstorm-$BUILD.tar.xz
 
 echo "**** Building build $BUILD ****"
 
-if [ ! -x deps/llvm-build/bin/clang ] || [ ! -x deps/llvm-build/bin/clang++ ]; then
-  echo "Release compiler is missing; run the Chromium Clang downloader documented in" >&2
-  echo "cmake/README.md first." >&2
-  exit 1
-fi
-
 cmake --preset release -DSANDSTORM_BUILD="$BUILD"
 cmake --build --preset release --clean-first
 ctest --preset release

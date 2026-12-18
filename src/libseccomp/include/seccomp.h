@@ -1,6 +1,6 @@
 // Horrible hack for Sandstorm. See: ../README
 
-#include "seccomp-in.h"
+#include <seccomp.h.in>
 
 #undef SCMP_VER_MAJOR
 #undef SCMP_VER_MINOR

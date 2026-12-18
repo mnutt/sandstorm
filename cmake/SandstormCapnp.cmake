@@ -19,7 +19,7 @@ function(sandstorm_generate_capnp output_sources output_headers)
         -o "$<TARGET_FILE:capnpc_cpp>:${_output_root}"
         --src-prefix "${_source_root}"
         -I "${_source_root}"
-        -I "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src"
+        -I "${capnproto_SOURCE_DIR}/c++/src"
         "${_schema}"
       DEPENDS ${ARGN} capnp_tool capnpc_cpp
       COMMENT "Compiling Cap'n Proto schema ${_relative_schema}"

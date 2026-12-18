@@ -36,6 +36,7 @@ function(sandstorm_add_packaging_targets)
     COMMAND ${_pack_test_spk}
       -k "${_test_app_source}/test-app.key"
       -I "${PROJECT_SOURCE_DIR}/src"
+      -I "${capnproto_SOURCE_DIR}/c++/src"
       -I "${_spk_stage}"
       -p "${_test_app_stage}/test-app.capnp:pkgdef"
       "${_test_app_spk}"
@@ -48,6 +49,7 @@ function(sandstorm_add_packaging_targets)
   add_custom_target(test-app-dev
     COMMAND "$<TARGET_FILE:spk>" dev
       -I "${PROJECT_SOURCE_DIR}/src"
+      -I "${capnproto_SOURCE_DIR}/c++/src"
       -I "${_spk_stage}"
       -p "${_test_app_stage}/test-app.capnp:pkgdef"
     DEPENDS spk "${_test_app_stage_stamp}"
@@ -65,7 +67,7 @@ function(sandstorm_add_packaging_targets)
   set(_meteor_testapp_stage "${_meteor_testapp_work}/.meteor-spk")
   set(_meteor_testapp_stage_stamp "${_package_dir}/meteor-testapp-stage.stamp")
   file(GLOB _bundle_capnp_schemas CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/src/capnp/*.capnp"
+    "${capnproto_SOURCE_DIR}/c++/src/capnp/*.capnp"
     "${PROJECT_SOURCE_DIR}/src/sandstorm/*.capnp")
   file(GLOB_RECURSE _meteor_testapp_sources CONFIGURE_DEPENDS
     "${_meteor_testapp_source}/capnp/*"
@@ -91,6 +93,8 @@ function(sandstorm_add_packaging_targets)
       "${_meteor_testapp_source}/capnp" "${_meteor_testapp_work}/capnp"
     COMMAND "${CMAKE_COMMAND}" -E env
       "SANDSTORM_METEOR_TESTAPP_STAGE_DIR=${_meteor_testapp_stage}"
+      "SANDSTORM_CAPNP_JS=${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
+      "SANDSTORM_CAPNP_SCHEMAS=${capnproto_SOURCE_DIR}/c++/src/capnp"
       "SANDSTORM_CAPNP_NODE=$<TARGET_FILE:node_capnp>"
       --modify "PATH=path_list_prepend:${SANDSTORM_METEOR_DEV_BUNDLE}/bin" --
       "${_meteor_testapp_source}/scripts/stage-runtime.sh"
@@ -98,7 +102,7 @@ function(sandstorm_add_packaging_targets)
     DEPENDS
       node_capnp
       ${_bundle_capnp_schemas}
-      "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/capnp.js"
+      "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
       "${_meteor_testapp_source}/rspack.config.js"
       "${_meteor_testapp_source}/package.json"
       "${_meteor_testapp_source}/package-lock.json"
@@ -114,6 +118,7 @@ function(sandstorm_add_packaging_targets)
     COMMAND ${_pack_test_spk}
       -k "${_meteor_testapp_source}/meteor-testapp.key"
       -I "${PROJECT_SOURCE_DIR}/src"
+      -I "${capnproto_SOURCE_DIR}/c++/src"
       "${_meteor_testapp_spk}"
     WORKING_DIRECTORY "${_meteor_testapp_work}"
     DEPENDS
@@ -127,6 +132,7 @@ function(sandstorm_add_packaging_targets)
   add_custom_target(meteor-testapp-dev
     COMMAND "$<TARGET_FILE:spk>" dev
       -I "${PROJECT_SOURCE_DIR}/src"
+      -I "${capnproto_SOURCE_DIR}/c++/src"
       -s /opt/sandstorm
     DEPENDS spk "${_meteor_testapp_stage_stamp}"
     WORKING_DIRECTORY "${_meteor_testapp_work}"
@@ -142,6 +148,7 @@ function(sandstorm_add_packaging_targets)
   add_custom_command(
     OUTPUT "${_bundle_stamp}"
     COMMAND "${CMAKE_COMMAND}" -E env
+      "SANDSTORM_CAPNP_SCHEMAS=${capnproto_SOURCE_DIR}/c++/src/capnp"
       "CC=${CMAKE_C_COMPILER}"
       "SANDSTORM_SOURCE_ROOT=${PROJECT_SOURCE_DIR}"
       "SANDSTORM_NATIVE_STAGE=${CMAKE_BINARY_DIR}/stage"

@@ -28,29 +28,18 @@ CMAKE_TARGETS = package package-fast install-local update-local system-test lint
 	shell-build-debug bundle test-app-spk test-app-dev meteor-testapp-stage \
 	meteor-testapp-spk meteor-testapp-dev release-gate-upgrade-308 release-gate-update-signature
 
-.PHONY: all configure toolchain deps update-deps clean ci-clean $(CMAKE_TARGETS) \
+.PHONY: all configure toolchain deps clean ci-clean $(CMAKE_TARGETS) \
 	fast install update test typecheck-ts test-app.spk tests/assets/meteor-testapp.spk
 
 all: package
 
-ifeq ($(filter $(CMAKE_PRESET),dev release),$(CMAKE_PRESET))
-configure: toolchain
-endif
 configure:
 	$(CMAKE_CONFIGURE)
 
-toolchain: deps/llvm-build
+toolchain:
+	cmake -P cmake/ChromiumClang.cmake
 
-.PHONY: deps/llvm-build
-deps/llvm-build: deps
-	deps/clang/scripts/update.py --output-dir deps/llvm-build
-	@test -e deps/llvm-build/bin/clang++ || ln -s clang deps/llvm-build/bin/clang++
-
-deps:
-	git submodule update --init --recursive
-
-update-deps:
-	git submodule update --init --remote --rebase
+deps: configure
 
 clean ci-clean:
 	@if test -d build/$(CMAKE_PRESET); then \

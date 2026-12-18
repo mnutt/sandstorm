@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
 
+if(SANDSTORM_PINNED_CLANG)
+  include(cmake/ChromiumClang.cmake)
+endif()
+
 project(Sandstorm LANGUAGES C CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

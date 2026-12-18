@@ -29,14 +29,14 @@ function(sandstorm_add_node_capnp)
   endif()
 
   add_library(node_capnp MODULE
-    "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/capnp.cc")
+    "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.cc")
   set_target_properties(node_capnp PROPERTIES
     OUTPUT_NAME capnp
     PREFIX ""
     SUFFIX ".node")
   target_compile_features(node_capnp PRIVATE cxx_std_20)
   target_compile_options(node_capnp PRIVATE
-    "-include${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/sandstorm-kj-compat.h")
+    "-include${node_capnp_SOURCE_DIR}/src/node-capnp/sandstorm-kj-compat.h")
   target_include_directories(node_capnp PRIVATE
     "${SANDSTORM_NODE_INCLUDE_DIR}")
   target_link_libraries(node_capnp PRIVATE
@@ -52,7 +52,7 @@ function(sandstorm_add_node_capnp)
       LIBRARY_OUTPUT_DIRECTORY "${_node_test_dir}")
 
     set(_node_capnp_source_dir
-      "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp")
+      "${node_capnp_SOURCE_DIR}/src/node-capnp")
     set(_node_test_data
       binary
       flat
@@ -87,6 +87,6 @@ function(sandstorm_add_node_capnp)
       COMMAND "${SANDSTORM_NODE_EXECUTABLE}" capnp-test.js)
     set_tests_properties(node-capnp PROPERTIES
       WORKING_DIRECTORY "${_node_test_dir}"
-      ENVIRONMENT "NODE_PATH=${PROJECT_SOURCE_DIR}/src")
+      ENVIRONMENT "NODE_PATH=${PROJECT_SOURCE_DIR}/src:${capnproto_SOURCE_DIR}/c++/src")
   endif()
 endfunction()

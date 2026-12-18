@@ -46,7 +46,7 @@ function(sandstorm_install_native)
     schema.capnp
     stream.capnp)
   list(TRANSFORM _capnp_node_schemas
-    PREPEND "${PROJECT_SOURCE_DIR}/src/capnp/")
+    PREPEND "${capnproto_SOURCE_DIR}/c++/src/capnp/")
   install(FILES ${_capnp_node_schemas}
     DESTINATION node_modules/capnp
     COMPONENT native)
@@ -56,7 +56,7 @@ function(sandstorm_install_native)
       LIBRARY DESTINATION node_modules
       COMPONENT native)
     install(FILES
-      "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/capnp.js"
+      "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
       DESTINATION node_modules
       COMPONENT native)
     list(APPEND _native_targets node_capnp)
@@ -70,7 +70,7 @@ function(sandstorm_install_native)
       --component native
     COMMAND "${CMAKE_COMMAND}" -E touch "${_native_stage_stamp}"
     DEPENDS ${_native_targets} ${_sandstorm_node_schemas} ${_capnp_node_schemas}
-      "${PROJECT_SOURCE_DIR}/deps/node-capnp/src/node-capnp/capnp.js"
+      "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
     COMMENT "Staging native Sandstorm build outputs"
     VERBATIM)
   add_custom_target(stage-native DEPENDS "${_native_stage_stamp}")

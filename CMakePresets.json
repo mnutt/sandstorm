@@ -7,8 +7,7 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "${sourceDir}/deps/llvm-build/bin/clang",
-        "CMAKE_CXX_COMPILER": "${sourceDir}/deps/llvm-build/bin/clang++",
+        "SANDSTORM_PINNED_CLANG": "ON",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
@@ -23,6 +22,7 @@
       "name": "ci",
       "inherits": "base",
       "cacheVariables": {
+        "SANDSTORM_PINNED_CLANG": "OFF",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_C_COMPILER_LAUNCHER": "ccache",

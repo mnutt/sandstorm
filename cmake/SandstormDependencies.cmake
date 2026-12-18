@@ -1,4 +1,5 @@
 include(ExternalProject)
+include(Dependencies)
 
 find_package(Threads REQUIRED)
 
@@ -19,7 +20,7 @@ block()
   # BoringSSL is added before Cap'n Proto. Cap'n Proto's TLS target is defined
   # below so that it uses the vendored BoringSSL rather than the host OpenSSL.
   add_subdirectory(
-    "${PROJECT_SOURCE_DIR}/deps/boringssl"
+    "${boringssl_SOURCE_DIR}"
     "${CMAKE_BINARY_DIR}/_deps/boringssl"
     EXCLUDE_FROM_ALL)
 
@@ -36,7 +37,7 @@ block()
     set(CMAKE_WARN_DEPRECATED OFF)
   endif()
   add_subdirectory(
-    "${PROJECT_SOURCE_DIR}/deps/capnproto/c++"
+    "${capnproto_SOURCE_DIR}/c++"
     "${CMAKE_BINARY_DIR}/_deps/capnproto"
     EXCLUDE_FROM_ALL)
   if(COMMAND cmake_diagnostic)
@@ -50,8 +51,8 @@ target_compile_definitions(kj PUBLIC KJ_STD_COMPAT KJ_HAS_LIBDL)
 target_compile_options(kj PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-include;cstdint>")
 
 add_library(kj-tls STATIC
-  "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/kj/compat/readiness-io.c++"
-  "${PROJECT_SOURCE_DIR}/deps/capnproto/c++/src/kj/compat/tls.c++")
+  "${capnproto_SOURCE_DIR}/c++/src/kj/compat/readiness-io.c++"
+  "${capnproto_SOURCE_DIR}/c++/src/kj/compat/tls.c++")
 add_library(CapnProto::kj-tls ALIAS kj-tls)
 target_compile_definitions(kj-tls PRIVATE KJ_HAS_OPENSSL)
 target_link_libraries(kj-tls PUBLIC kj-async PRIVATE ssl crypto)
@@ -65,17 +66,17 @@ add_library(sodium STATIC IMPORTED GLOBAL)
 set_target_properties(sodium PROPERTIES
   IMPORTED_LOCATION "${_sodium_library}"
   INTERFACE_INCLUDE_DIRECTORIES
-    "${PROJECT_SOURCE_DIR}/deps/libsodium/src/libsodium/include;${_sodium_include}")
+    "${libsodium_SOURCE_DIR}/src/libsodium/include;${_sodium_include}")
 
 # CI restores only the finished library and generated header on an exact cache hit.
 if(NOT SANDSTORM_USE_CACHED_SODIUM OR NOT EXISTS "${_sodium_library}" OR
     NOT EXISTS "${_sodium_include}/sodium/version.h")
   find_program(SANDSTORM_MAKE_EXECUTABLE NAMES gmake make REQUIRED)
   ExternalProject_Add(sandstorm_libsodium_external
-    SOURCE_DIR "${PROJECT_SOURCE_DIR}/deps/libsodium"
+    SOURCE_DIR "${libsodium_SOURCE_DIR}"
     BINARY_DIR "${_sodium_build}"
     CONFIGURE_COMMAND
-      "${PROJECT_SOURCE_DIR}/deps/libsodium/configure"
+      "${libsodium_SOURCE_DIR}/configure"
         --disable-shared
         --enable-static
         --with-pic
@@ -125,16 +126,16 @@ set(_sandstorm_seccomp_sources
   arch-s390-syscalls.c
   arch-s390x-syscalls.c)
 list(TRANSFORM _sandstorm_seccomp_sources
-  PREPEND "${PROJECT_SOURCE_DIR}/deps/libseccomp/src/")
+  PREPEND "${libseccomp_SOURCE_DIR}/src/")
 
 add_library(sandstorm_seccomp STATIC ${_sandstorm_seccomp_sources})
 target_compile_definitions(sandstorm_seccomp PRIVATE PIC)
 target_compile_options(sandstorm_seccomp PRIVATE -fvisibility=hidden)
 target_include_directories(sandstorm_seccomp
-  PUBLIC "${PROJECT_SOURCE_DIR}/src/libseccomp/include"
+  PUBLIC "${PROJECT_SOURCE_DIR}/src/libseccomp/include" "${libseccomp_SOURCE_DIR}/include"
   PRIVATE
     "${PROJECT_SOURCE_DIR}/src/libseccomp"
-    "${PROJECT_SOURCE_DIR}/deps/libseccomp/src")
+    "${libseccomp_SOURCE_DIR}/src")
 
 add_library(sandstorm_build_options INTERFACE)
 target_compile_definitions(sandstorm_build_options INTERFACE
