@@ -2748,11 +2748,9 @@ class SandstormHttpBridgeMain {
 public:
   SandstormHttpBridgeMain(kj::ProcessContext& context)
       : context(context),
-        ioContext(kj::setupAsyncIo()),
+        ioContext(setupBridgeIo()),
         appMembranePolicy(kj::refcounted<SaveMembranePolicy>()),
-        appHooksFulfiller(nullptr) {
-    kj::UnixEventPort::captureSignal(SIGCHLD);
-  }
+        appHooksFulfiller(nullptr) {}
 
   kj::MainFunc getMain() {
     return kj::MainBuilder(context, "Sandstorm version " SANDSTORM_VERSION,
@@ -2994,6 +2992,12 @@ public:
 
 private:
   kj::ProcessContext& context;
+  static kj::AsyncIoContext setupBridgeIo() {
+    // UnixEventPort snapshots the signal mask during setup.
+    kj::UnixEventPort::captureSignal(SIGCHLD);
+    return kj::setupAsyncIo();
+  }
+
   kj::AsyncIoContext ioContext;
   kj::Own<kj::NetworkAddress> address;
   kj::Vector<kj::String> command;
