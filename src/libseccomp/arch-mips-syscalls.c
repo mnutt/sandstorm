@@ -1,1 +1,0 @@
-../../deps/libseccomp/src/arch-mips-syscalls.c

@@ -1,2 +1,1 @@
-exports_files(["capnp.BUILD.bazel", "node.BUILD.bazel"])
-exports_files(["node-test.sh"])
+exports_files(glob(["*.BUILD.bazel"]) + ["node-test.sh"])

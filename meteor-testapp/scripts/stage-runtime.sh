@@ -69,12 +69,12 @@ install -m 0644 "$app_dir/scripts/start.js" "$runtime_dir/start.js"
 # Use the repository's native module, built against the Meteor Node headers,
 # rather than the obsolete module bundled with meteor-spk.
 mkdir -p "$runtime_dir/node_modules"
-install -m 0644 "$repo_dir/deps/node-capnp/src/node-capnp/capnp.js" "$runtime_dir/node_modules/capnp.js"
+install -m 0644 "$repo_dir/node_modules/capnp.js" "$runtime_dir/node_modules/capnp.js"
 install -m 0755 "$repo_dir/node_modules/capnp.node" "$runtime_dir/node_modules/capnp.node"
 # Copy the schemas themselves: packaging src/ directly preserves its capnp
 # symlink, whose target does not exist inside the grain.
 mkdir -p "$runtime_dir/node_modules/"{capnp,sandstorm}
-install -m 0644 "$repo_dir/src/capnp/"*.capnp "$runtime_dir/node_modules/capnp/"
+install -m 0644 "$repo_dir/node_modules/capnp/"*.capnp "$runtime_dir/node_modules/capnp/"
 install -m 0644 "$repo_dir/src/sandstorm/"*.capnp "$runtime_dir/node_modules/sandstorm/"
 NODE_PATH="$app_dir/capnp" "$node_path" \
   -e 'require(process.argv[1]).importSystem("meteor-testapp.capnp")' \

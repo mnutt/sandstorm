@@ -1,0 +1,11 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "seccomp",
+    srcs = glob(["src/*.c"], exclude = ["src/arch-syscall-*.c"]),
+    hdrs = glob(["src/*.h", "include/*.h"]),
+    copts = ["-fvisibility=hidden"],
+    includes = ["include"],
+    local_defines = ["PIC"],
+    visibility = ["//visibility:public"],
+)

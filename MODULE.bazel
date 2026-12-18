@@ -4,10 +4,61 @@ bazel_dep(name = "rules_cc", version = "0.2.19")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 
 bazel_dep(name = "boringssl")
-local_path_override(module_name = "boringssl", path = "deps/boringssl")
+archive_override(
+    module_name = "boringssl",
+    integrity = "sha256-C8L0eIxiHEPfug/1b+G/PL8WbER+pl9V6Pal7JDEV90=",
+    strip_prefix = "boringssl-c22d9ea073e623b6232a25fa51aa468f733e81fe",
+    urls = ["https://github.com/google/boringssl/archive/c22d9ea073e623b6232a25fa51aa468f733e81fe.tar.gz"],
+)
 
-capnp_sources = use_repo_rule("//bazel:repositories.bzl", "capnp_sources")
-capnp_sources(name = "capnp")
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_archive(
+    name = "capnp",
+    build_file = "//bazel:capnp.BUILD.bazel",
+    # The pinned sources contain pre-Bzlmod BUILD files. Use a single package.
+    patch_cmds = ["rm {kj,capnp}/{,compat/}BUILD.bazel"],
+    sha256 = "4c349d4d5a7b7033712dd70e3aaeb01392f5e56904fb5080545ba817b63ad022",
+    strip_prefix = "capnproto-fd508f325ed65f9d6cdf10a0f4511aa53b5659fc/c++/src",
+    urls = ["https://github.com/capnproto/capnproto/archive/fd508f325ed65f9d6cdf10a0f4511aa53b5659fc.tar.gz"],
+)
+
+http_archive(
+    name = "seccomp",
+    build_file = "//bazel:seccomp.BUILD.bazel",
+    files = {
+        "include/seccomp.h": "//:src/libseccomp/include/seccomp.h",
+        "src/configure.h": "//:src/libseccomp/configure.h",
+    },
+    patch_cmds = ["cp include/seccomp.h.in include/seccomp-in.h"],
+    sha256 = "4e3d21d3447bed6fbba4202aa0c5ccff07448b74cb16a6b66a1a7ddc2f020c5a",
+    strip_prefix = "libseccomp-9cb642afdf6baa7f6aa7bf8bcec9f642953c380b",
+    urls = ["https://github.com/seccomp/libseccomp/archive/9cb642afdf6baa7f6aa7bf8bcec9f642953c380b.tar.gz"],
+)
+
+http_archive(
+    name = "sodium",
+    build_file = "//bazel:sodium.BUILD.bazel",
+    sha256 = "5273a2b768871bc61ae89937eb819270edc5ddd16e10c5196d3a36b43cc32600",
+    strip_prefix = "libsodium-045bdc0782e6b3f428db91f52a604da1505f7ed8",
+    urls = ["https://github.com/jedisct1/libsodium/archive/045bdc0782e6b3f428db91f52a604da1505f7ed8.tar.gz"],
+)
+
+http_archive(
+    name = "node_capnp",
+    build_file = "//bazel:node_capnp.BUILD.bazel",
+    sha256 = "bb4a3c5a20e950879d50e29f20f58ad26b528f3a943289e55a879a14f4489083",
+    strip_prefix = "node-capnp-de5ca7e02ca0f8dca55804d70f0301f878790da3/src/node-capnp",
+    urls = ["https://github.com/sandstorm-org/node-capnp/archive/de5ca7e02ca0f8dca55804d70f0301f878790da3.tar.gz"],
+)
+
+# Same Linux toolchain as Chromium's pinned update.py on dev.
+http_file(
+    name = "chromium_clang",
+    sha256 = "37fd5b95c161932533a52e8f09ecdf75ca68d9c54cc787e7d85f16e6faa99a20",
+    urls = ["https://commondatastorage.googleapis.com/chromium-browser-clang/Linux_x64/clang-llvmorg-22-init-20115-g2a8be8bd-1.tar.xz"],
+)
 
 meteor_node = use_repo_rule("//bazel:repositories.bzl", "meteor_node")
 meteor_node(name = "meteor_node")

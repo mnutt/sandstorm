@@ -259,7 +259,7 @@ chmod u+w bundle/bin/*
 
 # Copy over capnp schemas.
 mkdir -p bundle/usr/include/{capnp,sandstorm}
-cp src/capnp/!(*test*).capnp bundle/usr/include/capnp
+cp node_modules/capnp/*.capnp bundle/usr/include/capnp
 cp src/sandstorm/!(*-internal).capnp bundle/usr/include/sandstorm
 
 # Copy over node_modules.

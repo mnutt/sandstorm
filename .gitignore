@@ -90,7 +90,15 @@ tests/sandstorm-tests.files
 tests/sandstorm-tests.includes
 tests/tmp-sandstorm
 test-app.spk
-deps/llvm-build
+# Submodule checkouts left on disk when switching from dev
+/deps/boringssl/
+/deps/capnproto/
+/deps/clang/
+/deps/ekam/
+/deps/libseccomp/
+/deps/libsodium/
+/deps/llvm-build/
+/deps/node-capnp/
 
 # no npm in the root
 /package-lock.json

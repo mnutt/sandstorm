@@ -41,44 +41,6 @@ cc_library(
     deps = ["@capnp//:runtime"],
 )
 
-# Keep libsodium's configure probes and platform-specific compilation flags.
-genrule(
-    name = "build-sodium",
-    srcs = glob(
-        ["deps/libsodium/**"],
-        exclude = ["deps/libsodium/.git", "deps/libsodium/build/**"],
-    ),
-    outs = ["libsodium.a", "sodium/version.h"],
-    cmd = """
-        root=$$PWD
-        out=$$PWD/$(RULEDIR)
-        work=$$(mktemp -d)
-        trap 'rm -rf "$$work"' EXIT
-        cd "$$work"
-        "$$root/deps/libsodium/configure" --disable-shared --with-pic CC="$(CC)" > configure.log 2>&1 || { cat configure.log; exit 1; }
-        make -C src/libsodium -j2 > make.log 2>&1 || { cat make.log; exit 1; }
-        cp src/libsodium/.libs/libsodium.a "$$out/"
-        cp src/libsodium/include/sodium/version.h "$$out/sodium/"
-    """,
-    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
-)
-
-cc_library(
-    name = "sodium",
-    srcs = ["libsodium.a"],
-    hdrs = glob(["deps/libsodium/src/libsodium/include/**/*.h"]) + ["sodium/version.h"],
-    includes = ["deps/libsodium/src/libsodium/include"],
-)
-
-cc_library(
-    name = "seccomp",
-    srcs = glob(["src/libseccomp/*.c"], exclude = ["src/libseccomp/arch-syscall-*.c"]),
-    hdrs = glob(["src/libseccomp/**/*.h"]),
-    copts = ["-fvisibility=hidden"],
-    includes = ["src/libseccomp/include"],
-    local_defines = ["PIC"],
-)
-
 genrule(
     name = "parser",
     srcs = ["src/bpf_asm/bpf_exp.y"],
@@ -137,7 +99,7 @@ cc_library(
     ),
     hdrs = glob(["src/sandstorm/*.h", "src/sandstorm/util/*.h", "src/joyent-http/*.h"]) + [":filter"],
     linkopts = ["-lrt"],
-    deps = [":schemas", ":seccomp", ":sodium", "@capnp//:http"],
+    deps = [":schemas", "@seccomp", "@sodium", "@capnp//:http"],
 )
 
 [cc_binary(
@@ -162,12 +124,12 @@ cc_library(
 
 cc_binary(
     name = "libcapnp.so",
-    srcs = ["src/node-capnp/capnp.cc", "src/node-capnp/sandstorm-kj-compat.h"],
-    copts = ["-std=gnu++20", "-includesrc/node-capnp/sandstorm-kj-compat.h"],
+    srcs = ["@node_capnp//:capnp.cc", "@node_capnp//:sandstorm-kj-compat.h"],
+    copts = ["-std=gnu++20", "-include$(location @node_capnp//:sandstorm-kj-compat.h)"],
     local_defines = ["SANDSTORM_BUILD=$(SANDSTORM_BUILD)"],
     linkshared = True,
     linkstatic = True,
-    deps = [":sodium", "@capnp//:runtime", "@meteor_node//:headers"],
+    deps = ["@sodium", "@capnp//:runtime", "@meteor_node//:headers"],
 )
 
 genrule(
@@ -181,8 +143,14 @@ sh_test(
     name = "node-capnp-test",
     size = "small",
     srcs = ["//bazel:node-test.sh"],
-    args = ["$(rootpath @meteor_node//:node)", "$(rootpath @capnp//:capnp/c++.capnp)"],
-    data = glob(["src/node-capnp/*.js", "src/node-capnp/test.capnp", "src/node-capnp/testdata/*"]) + [
+    args = [
+        "$(rootpath @meteor_node//:node)",
+        "$(rootpath @capnp//:capnp/c++.capnp)",
+        "$(rootpath @node_capnp//:capnp.js)",
+    ],
+    data = [
+        "@node_capnp//:capnp.js",
+        "@node_capnp//:testdata",
         ":capnp.node",
         "@capnp//:capnp/c++.capnp",
         "@capnp//:schemas",
@@ -219,5 +187,27 @@ genrule(
         XZ_OPT=-0 $(location :spk) pack -ksrc/sandstorm/test-app/test-app.key -Isrc -I"$$inc" \
             -p"$$stage/test-app.capnp:pkgdef" "$@"
         $(location :spk) verify "$@" > /dev/null
+    """,
+)
+
+# Make extracts the pinned archive before Bazel detects the local C++ toolchain.
+genrule(
+    name = "clang-archive",
+    srcs = ["@chromium_clang//file"],
+    outs = ["clang.tar.xz"],
+    cmd = "cp $< $@",
+    tags = ["manual"],
+)
+
+genrule(
+    name = "node-files",
+    srcs = ["@node_capnp//:capnp.js", "@capnp//:schemas"],
+    outs = ["sdk/capnp.js"] + [
+        "sdk/capnp/" + schema + ".capnp"
+        for schema in ["c++", "persistent", "rpc", "rpc-twoparty", "schema", "stream"]
+    ],
+    cmd = """
+        cp $(location @node_capnp//:capnp.js) $(RULEDIR)/sdk/
+        cp $(locations @capnp//:schemas) $(RULEDIR)/sdk/capnp/
     """,
 )

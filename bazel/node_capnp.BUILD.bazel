@@ -1,0 +1,7 @@
+exports_files(["capnp.cc", "capnp.js", "sandstorm-kj-compat.h"])
+
+filegroup(
+    name = "testdata",
+    srcs = ["capnp-test.js", "test.capnp"] + glob(["testdata/*"]),
+    visibility = ["//visibility:public"],
+)

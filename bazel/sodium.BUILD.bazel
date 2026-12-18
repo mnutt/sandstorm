@@ -1,0 +1,28 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Keep libsodium's configure probes and platform-specific compilation flags.
+genrule(
+    name = "build-sodium",
+    srcs = glob(["**"]),
+    outs = ["libsodium.a", "sodium/version.h"],
+    cmd = """
+        root=$$PWD
+        out=$$PWD/$(RULEDIR)
+        work=$$(mktemp -d)
+        trap 'rm -rf "$$work"' EXIT
+        cd "$$work"
+        "$$root/$(location configure)" --disable-shared --with-pic CC="$(CC)" > configure.log 2>&1 || { cat configure.log; exit 1; }
+        make -C src/libsodium -j2 > make.log 2>&1 || { cat make.log; exit 1; }
+        cp src/libsodium/.libs/libsodium.a "$$out/"
+        cp src/libsodium/include/sodium/version.h "$$out/sodium/"
+    """,
+    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+)
+
+cc_library(
+    name = "sodium",
+    srcs = ["libsodium.a"],
+    hdrs = glob(["src/libsodium/include/**/*.h"]) + ["sodium/version.h"],
+    includes = [".", "src/libsodium/include"],
+    visibility = ["//visibility:public"],
+)

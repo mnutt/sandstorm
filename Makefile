@@ -16,7 +16,7 @@
 
 # You may override the following vars on the command line to suit
 # your config.
-CC=$(CURDIR)/deps/llvm-build/bin/clang
+CC=$(CURDIR)/tmp/clang/bin/clang
 BUILD=0
 PARALLEL=$(shell nproc)
 BAZEL_VERSION := $(shell cat .bazelversion)
@@ -118,12 +118,12 @@ IMAGES= \
 # Meta rules
 
 .SUFFIXES:
-.PHONY: all install clean ci-clean native native-test toolchain shell-env fast deps update-deps test installer-test lint shell-build-debug meteor-testapp-stage release-gate-upgrade-308 FORCE
+.PHONY: all install clean ci-clean native native-test toolchain shell-env fast deps test installer-test lint shell-build-debug meteor-testapp-stage release-gate-upgrade-308 FORCE
 
 all: sandstorm-$(BUILD).tar.xz
 
 clean: ci-clean
-	rm -rf shell/node_modules shell/.meteor/local $(IMAGES) shell/imports/client/changelog.html *.sig icons/node_modules shell/public/icons/icons-*.eot shell/public/icons/icons-*.ttf shell/public/icons/icons-*.svg shell/public/icons/icons-*.woff shell/public/icons/icons-*.woff2 icons/package-lock.json tests/package-lock.json deps/llvm-build meteor-testapp/node_modules meteor-testapp/package-lock.json
+	rm -rf shell/node_modules shell/.meteor/local $(IMAGES) shell/imports/client/changelog.html *.sig icons/node_modules shell/public/icons/icons-*.eot shell/public/icons/icons-*.ttf shell/public/icons/icons-*.svg shell/public/icons/icons-*.woff shell/public/icons/icons-*.woff2 icons/package-lock.json tests/package-lock.json meteor-testapp/node_modules meteor-testapp/package-lock.json
 
 ci-clean:
 	@# Clean only the stuff that we want to clean between CI builds.
@@ -163,57 +163,6 @@ stylecheck:
 	cd shell && jscs .
 
 # ====================================================================
-# Dependencies
-
-DEPS=capnproto libseccomp libsodium node-capnp boringssl clang
-
-# We list remotes so that if projects move hosts, we can pull from their new
-# canonical location.
-REMOTE_capnproto=https://github.com/sandstorm-io/capnproto.git master
-REMOTE_libseccomp=https://github.com/seccomp/libseccomp master
-REMOTE_libsodium=https://github.com/jedisct1/libsodium.git stable
-REMOTE_node-capnp=https://github.com/sandstorm-org/node-capnp.git node26
-REMOTE_boringssl=https://boringssl.googlesource.com/boringssl main
-REMOTE_clang=https://chromium.googlesource.com/chromium/src/tools/clang.git main
-
-deps/capnproto/.git:
-	@# Probably user forgot to checkout submodules. Do it for them.
-	@$(call color,"fetching submodules")
-	git submodule update --init --recursive
-
-deps: tmp/.deps
-
-tmp/.deps: | deps/capnproto/.git
-	@mkdir -p tmp
-	@touch tmp/.deps
-
-update-deps:
-	@$(call color,updating all dependencies)
-	@$(foreach DEP,$(DEPS), \
-	    cd deps/$(DEP) && \
-	    echo "pulling $(DEP)..." && \
-	    git fetch $(REMOTE_$(DEP)) && \
-	    git rebase FETCH_HEAD && \
-	    cd ../..;)
-
-# ====================================================================
-# Get Clang
-#
-# We use the prebuilt Clang binaries from the Chromium project. We do this because I've observed
-# Sandstorm contributors have a very hard time installing up-to-date versions of Clang on typcial
-# Linux distros. Ubuntu and Debian ship with outdated versions of Clang, which means people have
-# to install Clang from the LLVM apt repo. However, people struggle to set that up, and the repo
-# has been known to randomly break from time to time. OTOH, the Chromium project maintains a very
-# up-to-date version of Clang which is used to build Chrome, conveniently maintained as a git repo
-# (which we can pin to a commit) containing a nice script that will download precompiled binaries.
-
-deps/llvm-build: FORCE | tmp/.deps
-	@$(call color,checking Clang binaries from Chromium project)
-	@if test -e .git; then git submodule update --init deps/clang; fi
-	@deps/clang/scripts/update.py --output-dir deps/llvm-build
-	@test -e deps/llvm-build/bin/clang++ || ln -s clang deps/llvm-build/bin/clang++
-
-# ====================================================================
 # Native binaries, Cap'n Proto tools, and the Meteor Node addon
 
 tmp/bazel-$(BAZEL_VERSION):
@@ -225,9 +174,19 @@ tmp/bazel-$(BAZEL_VERSION):
 	chmod +x $@.download
 	mv $@.download $@
 
-toolchain: tmp/.deps $(filter tmp/bazel-%,$(BAZEL))
-ifeq ($(CC),$(CURDIR)/deps/llvm-build/bin/clang)
-toolchain: deps/llvm-build
+# Bootstrap with the host shell. No C++ compiler is needed to fetch this archive.
+tmp/clang/bin/clang: MODULE.bazel | $(filter tmp/bazel-%,$(BAZEL))
+	$(BAZEL) build //:clang-archive
+	mkdir -p tmp/clang
+	tar -xJf bazel-bin/clang.tar.xz -C tmp/clang
+	touch $@
+
+deps: toolchain
+	$(BAZEL) fetch $(BAZEL_OPTIONS) //:native //:native-tests //:test-app-spk
+
+toolchain: $(filter tmp/bazel-%,$(BAZEL))
+ifeq ($(CC),$(CURDIR)/tmp/clang/bin/clang)
+toolchain: tmp/clang/bin/clang
 endif
 
 native: tmp/.native
@@ -238,7 +197,7 @@ native-test: toolchain
 # Let Bazel check its own inputs on every invocation. Only advance the stamp
 # when a staged file changes, so a no-op build doesn't rebuild the frontend.
 tmp/.native: FORCE | toolchain
-	$(BAZEL) build $(BAZEL_OPTIONS) //:native //:capnp //:capnpc-c++ //:capnpc-capnp
+	$(BAZEL) build $(BAZEL_OPTIONS) //:native //:node-files //:capnp //:capnpc-c++ //:capnpc-capnp
 	./bazel/stage-native.sh
 
 # ====================================================================
@@ -364,7 +323,7 @@ test-app-dev: tmp/.native
 	install -m755 bazel-bin/test-app tmp/sandstorm/test-app
 	@cp src/sandstorm/test-app/test-app.capnp tmp/sandstorm/test-app/test-app.capnp
 	@cp src/sandstorm/test-app/*.html tmp/sandstorm/test-app
-	spk dev -Isrc -Itmp -ptmp/sandstorm/test-app/test-app.capnp:pkgdef
+	spk dev -Isrc -Inode_modules -ptmp/sandstorm/test-app/test-app.capnp:pkgdef
 
 # ====================================================================
 # meteor-testapp.spk
@@ -374,7 +333,7 @@ meteor-testapp-stage: tmp/.native
 
 meteor-testapp-dev: tmp/.native meteor-testapp-stage
 	cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" \
-		spk dev -I../src -I../tmp -s /opt/sandstorm
+		spk dev -I../src -I../node_modules -s /opt/sandstorm
 
 tests/assets/meteor-testapp.spk: \
 		tmp/.native \
@@ -385,4 +344,4 @@ tests/assets/meteor-testapp.spk: \
 		meteor-testapp/scripts/* \
 		meteor-testapp/capnp/*
 	@cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" XZ_OPT=-0 \
-		spk pack -kmeteor-testapp.key -I../src -I../tmp ../tests/assets/meteor-testapp.spk
+		spk pack -kmeteor-testapp.key -I../src -I../node_modules ../tests/assets/meteor-testapp.spk
