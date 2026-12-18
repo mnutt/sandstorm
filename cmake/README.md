@@ -23,6 +23,12 @@ This requires a local Sandstorm installation with development access. To pass
 Meteor arguments, build `shell-env` and run `sandstorm dev-shell` from the
 repository root. Direct invocation uses `build/dev/stage/node_modules` by default.
 
+Run `python3 cmake/tests/incremental.py` from the repository root to check rebuilds,
+packaging, and release configuration guards. It builds a temporary copy of the
+committed `HEAD`, so commit changes before checking them. Set `TMPDIR` to a
+filesystem with room for a full build. The script defaults to eight build jobs
+unless you set `CMAKE_BUILD_PARALLEL_LEVEL`.
+
 ## Common targets
 
 Run `cmake --build --preset dev --target <target>`. You can specify several targets together.
