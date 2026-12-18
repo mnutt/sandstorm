@@ -4,23 +4,23 @@
 # but you can also edit it by hand.
 
 # ES6 support.
-ecmascript@0.19.2
+ecmascript@0.19.3
 ecmascript-collections
 
 # Formerly standard-app-packages, which was deprecated in favor of meteor-platform,
 # which was deprecated in favor of splitting things out separately
 meteor-base@1.5.2
-mongo@2.6.2
+mongo@2.6.3
 blaze-html-templates
 session@1.2.4
 tracker@1.3.5
-check@1.5.1
+check@1.5.2
 reload@1.3.3
 random@1.2.3
-ejson@1.4.1
+ejson@1.4.2
 
 vlasky:galvanized-iron-router
-accounts-base@3.4.1
+accounts-base@3.5.0
 accounts-oauth@1.4.8
 browser-policy@1.1.3
 routepolicy@1.1.3
@@ -28,10 +28,10 @@ routepolicy@1.1.3
 reactive-var@1.0.13
 reactive-dict@1.3.3
 sha@1.0.11
-standard-minifier-css@1.10.1
+standard-minifier-css@1.10.2
 shell-server@0.7.2
 
-oauth@3.0.5
+oauth@3.0.6
 service-configuration@1.3.6
 github-oauth@1.4.3
 google-oauth@1.5.1
