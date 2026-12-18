@@ -109,6 +109,7 @@ function(sandstorm_make_static target)
 endfunction()
 
 sandstorm_add_executable(sandstorm run-bundle.c++)
+target_link_libraries(sandstorm PRIVATE sodium)
 sandstorm_make_static(sandstorm)
 
 sandstorm_add_executable(spk spk-standalone.c++)
@@ -130,6 +131,7 @@ if(BUILD_TESTING)
       CapnProto::kj-test)
     add_test(NAME "sandstorm/${_test}" COMMAND "$<TARGET_FILE:${_target}>")
   endforeach()
+  target_link_libraries(sandstorm-id-to-text-test PRIVATE sodium)
 endif()
 
 if(SANDSTORM_BUILD_NODE_CAPNP)
