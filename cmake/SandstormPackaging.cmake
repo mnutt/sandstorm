@@ -62,6 +62,10 @@ function(sandstorm_add_packaging_targets)
     return()
   endif()
 
+  include(MeteorRuntime)
+  sandstorm_meteor_runtime(shell-runtime "${CMAKE_BINARY_DIR}/shell-build"
+    "${SANDSTORM_SHELL_BUILD_STAMP}" _shell_runtime)
+
   set(_meteor_testapp_source "${PROJECT_SOURCE_DIR}/meteor-testapp")
   set(_meteor_testapp_work "${_package_dir}/meteor-testapp-root")
   set(_meteor_testapp_stage "${_meteor_testapp_work}/.meteor-spk")
@@ -73,7 +77,7 @@ function(sandstorm_add_packaging_targets)
     "${_meteor_testapp_source}/capnp/*"
     "${_meteor_testapp_source}/client/*"
     "${_meteor_testapp_source}/server/*"
-    "${_meteor_testapp_source}/scripts/*"
+    "${_meteor_testapp_source}/rspack.config.js"
     "${PROJECT_SOURCE_DIR}/shell/packages/accounts-sandstorm/*")
   list(APPEND _meteor_testapp_sources
     "${_meteor_testapp_source}/.meteor/packages"
@@ -82,6 +86,30 @@ function(sandstorm_add_packaging_targets)
     "${_meteor_testapp_source}/.meteor/versions")
   list(FILTER _meteor_testapp_sources EXCLUDE REGEX
     "/(node_modules|\.meteor/local|_build|build-assets|build-chunks)/")
+  set(_app_npm "${_package_dir}/meteor-testapp-npm.stamp")
+  set(_app_build "${_meteor_testapp_stage}/.cmake-built")
+  add_custom_command(
+    OUTPUT "${_app_npm}"
+    COMMAND "${SANDSTORM_METEOR_EXECUTABLE}" npm install
+    COMMAND "${CMAKE_COMMAND}" -E touch "${_app_npm}"
+    WORKING_DIRECTORY "${_meteor_testapp_source}"
+    DEPENDS "${_meteor_testapp_source}/package.json"
+      "${_meteor_testapp_source}/package-lock.json"
+      "${_meteor_testapp_source}/.meteor/release"
+      "${SANDSTORM_METEOR_DEV_BUNDLE}/bin/node"
+    COMMENT "Installing Meteor test app dependencies"
+    VERBATIM)
+  add_custom_command(
+    OUTPUT "${_app_build}"
+    COMMAND "${SANDSTORM_METEOR_EXECUTABLE}" build --directory "${_meteor_testapp_stage}" --server-only
+    COMMAND "${CMAKE_COMMAND}" -E touch "${_app_build}"
+    WORKING_DIRECTORY "${_meteor_testapp_source}"
+    DEPENDS "${_app_npm}" ${_meteor_testapp_sources}
+    COMMENT "Building the Meteor test application"
+    VERBATIM)
+  sandstorm_meteor_runtime(meteor-testapp-runtime "${_meteor_testapp_stage}"
+    "${_app_build}" _app_runtime)
+
   add_custom_command(
     OUTPUT "${_meteor_testapp_stage_stamp}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${_meteor_testapp_work}"
@@ -103,11 +131,10 @@ function(sandstorm_add_packaging_targets)
       node_capnp
       ${_bundle_capnp_schemas}
       "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
-      "${_meteor_testapp_source}/rspack.config.js"
-      "${_meteor_testapp_source}/package.json"
-      "${_meteor_testapp_source}/package-lock.json"
+      "${_app_runtime}"
+      "${_meteor_testapp_source}/scripts/stage-runtime.sh"
+      "${_meteor_testapp_source}/scripts/start.js"
       "${_meteor_testapp_source}/sandstorm-pkgdef.capnp"
-      ${_meteor_testapp_sources}
     COMMENT "Staging the Meteor system-test application"
     VERBATIM)
   add_custom_target(meteor-testapp-stage DEPENDS "${_meteor_testapp_stage_stamp}")
@@ -162,7 +189,7 @@ function(sandstorm_add_packaging_targets)
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     DEPENDS
       ${_mongo_bins}
-      "${SANDSTORM_SHELL_BUILD_STAMP}"
+      "${_shell_runtime}"
       "${SANDSTORM_NATIVE_STAGE_STAMP}"
       "${PROJECT_SOURCE_DIR}/make-bundle.sh"
       "${PROJECT_SOURCE_DIR}/find-meteor-dev-bundle.sh"

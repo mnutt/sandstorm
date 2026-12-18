@@ -25,6 +25,7 @@ function(sandstorm_mongo target url sha256)
       -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Download.cmake"
     COMMAND "${SANDSTORM_TAR_EXECUTABLE}" -xf "${archive}" ${members}
     ${commands}
+    COMMAND "${CMAKE_COMMAND}" -E touch ${outputs}
     WORKING_DIRECTORY "${work}"
     DEPENDS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Download.cmake"
     COMMENT "Preparing ${target}"

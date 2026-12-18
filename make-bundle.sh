@@ -96,23 +96,6 @@ cp -r "$SHELL_BUILD_DIR/bundle" "$BUNDLE_DIR"
 rm -f "$BUNDLE_DIR/README"
 cp "$SOURCE_ROOT/meteor-bundle-main.js" "$BUNDLE_DIR/sandstorm-main.js"
 
-# Meteor wants us to do `npm install` in the bundle to prepare it. Its generated server manifest
-# pins build helpers that have since received security fixes, so update those pins before install.
-# Native extensions must use Meteor's Node and build helpers rather than whatever is first on the
-# host PATH.
-(cd "$BUNDLE_DIR/programs/server" && \
- chmod u+w package.json npm-shrinkwrap.json && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" pkg set \
-     overrides.tar=8.0.5 \
-     dependencies.underscore=1.13.8 \
-     dependencies.node-gyp=12.4.0 \
-     dependencies.@mapbox/node-pre-gyp=2.0.3 && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" install --omit=dev --no-audit && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
-
 # Ensure node-capnp is present where server startup looks first
 # (process.cwd() starts at /programs/server in the runtime chroot).
 mkdir -p "$BUNDLE_DIR/programs/server/node_modules"

@@ -43,24 +43,9 @@ audit_runtime() {
   return 0
 }
 
-rm -rf "$runtime_dir" "$bundle_dir"
+rm -rf "$runtime_dir"
 mkdir -p "$runtime_dir/bin"
-
-(
-  cd "$app_dir"
-  meteor npm install
-  meteor build --directory "$stage_dir" --server-only
-  cd "$bundle_dir/programs/server"
-  chmod u+w package.json npm-shrinkwrap.json
-  meteor npm pkg set \
-    overrides.tar=8.0.5 \
-    dependencies.underscore=1.13.8 \
-    dependencies.node-gyp=12.4.0 \
-    dependencies.@mapbox/node-pre-gyp=2.0.3
-  # Meteor otherwise passes npm rebuild's obsolete --update-binary option.
-  METEOR_NPM_REBUILD_FLAGS=" " meteor npm install --omit=dev --no-audit
-  audit_runtime
-)
+(cd "$bundle_dir/programs/server" && audit_runtime)
 
 node_path=$(cd "$app_dir" && meteor node -p process.execPath)
 expected_version=$(cd "$app_dir" && meteor node -p process.version)

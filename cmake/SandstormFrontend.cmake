@@ -140,6 +140,7 @@ function(sandstorm_add_frontend_targets)
       "${PROJECT_SOURCE_DIR}/shell/.meteor/local"
       "${PROJECT_SOURCE_DIR}/meteor-testapp/node_modules"
       "${CMAKE_BINARY_DIR}/packages/meteor-testapp-root"
+      "${CMAKE_BINARY_DIR}/packages/meteor-testapp-npm.stamp"
       "${CMAKE_BINARY_DIR}/packages/meteor-testapp-stage.stamp"
       "${CMAKE_BINARY_DIR}/packages/meteor-testapp.spk"
     COMMENT "Removing frontend dependency installs and CMake stamps"
