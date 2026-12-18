@@ -2,6 +2,17 @@ name: build_and_test
 
 on: [push, pull_request, workflow_dispatch]
 
+env:
+  METEOR_CACHE_PATHS: |
+    ~/.meteor/meteor
+    ~/.meteor/package-metadata
+    ~/.meteor/packages
+    shell/.meteor/local/bundler-cache
+    shell/.meteor/local/plugin-cache
+    shell/.meteor/local/isopacks
+    meteor-testapp/.meteor/local/bundler-cache
+    meteor-testapp/.meteor/local/plugin-cache
+    meteor-testapp/.meteor/local/isopacks
 jobs:
   build_and_test:
     runs-on: ubuntu-24.04
@@ -11,9 +22,29 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            tmp/bazel-*
+            tmp/bazel-9.*
             ~/.cache/bazel/_bazel_runner/cache/repos
           key: bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}
+      - name: restore Bazel actions
+        id: actions
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/sandstorm-bazel
+          key: bazel-actions-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: bazel-actions-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: restore Meteor packages and build caches
+        id: meteor
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.METEOR_CACHE_PATHS }}
+          key: meteor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions') }}
+      - name: restore npm downloads
+        id: npm
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm/_cacache
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('icons/package-lock.json', 'shell/package-lock.json', 'meteor-testapp/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - name: setup python 3.10
         uses: actions/setup-python@v5
         with:
@@ -64,20 +95,50 @@ jobs:
             EOF
             sudo mv /tmp/sandstorm-ci-apparmor /etc/apparmor.d/sandstorm-ci
             sudo apparmor_parser -r /etc/apparmor.d/sandstorm-ci
-      - name: install meteor
+      - name: install Meteor and pinned toolchain
         run: |
             set -o pipefail
-            curl https://install.meteor.com/ | sh
-      - name: build and test native code and package Sandstorm
+            if [ ! -x "$HOME/.meteor/meteor" ]; then
+              curl https://install.meteor.com/ | sh
+            fi
+            export PATH="$HOME/.meteor:$PATH"
+            echo "$HOME/.meteor" >> "$GITHUB_PATH"
+            echo "BAZEL_FLAGS=--config=release --disk_cache=$HOME/.cache/sandstorm-bazel" >> "$GITHUB_ENV"
+            # The installer provides the launcher, but the addon needs the Node
+            # runtime and headers from the release pinned by shell/.meteor/release.
+            # Bootstrap it on a cache miss, or validate the restored toolchain.
+            (cd shell && meteor node --version)
+      - name: build and test native code
+        run: make native native-test test-app.spk
+      - name: save Bazel actions
+        if: steps.actions.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/sandstorm-bazel
+          key: ${{ steps.actions.outputs.cache-primary-key }}
+      - name: package server and Meteor test app
         run: |
           export npm_config_python=$(which python)
-          make native-test fast
+          make -j2 fast tests/assets/meteor-testapp.spk
+      - name: save npm downloads
+        if: steps.npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm/_cacache
+          key: ${{ steps.npm.outputs.cache-primary-key }}
+      - name: save Meteor packages and build caches
+        if: steps.meteor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.METEOR_CACHE_PATHS }}
+          key: ${{ steps.meteor.outputs.cache-primary-key }}
       - name: upload sandstorm tarball
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sandstorm-0-fast.tar.xz
           path: sandstorm-0-fast.tar.xz
+          compression-level: 0
       - name: typecheck-ts
         run: make typecheck-ts
       - name: lint
@@ -106,7 +167,7 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          make test |& tee testlog.txt
+          tests/run-local.sh sandstorm-0-fast.tar.xz test-app.spk |& tee testlog.txt
           result=${PIPESTATUS[0]}
           set -e
           echo "Result: $result"
