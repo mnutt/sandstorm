@@ -27,7 +27,7 @@ function(sandstorm_add_frontend_targets)
       "${_npm}" install --no-fund
     COMMAND "${CMAKE_COMMAND}" -E touch "${_icons_npm_stamp}"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/icons"
-    DEPENDS
+    DEPENDS "${_meteor_bin}/node" "${_npm}" "${PROJECT_SOURCE_DIR}/shell/.meteor/release"
       "${PROJECT_SOURCE_DIR}/icons/package.json"
       "${PROJECT_SOURCE_DIR}/icons/package-lock.json"
     COMMENT "Installing icon generator dependencies"
@@ -123,7 +123,7 @@ function(sandstorm_add_frontend_targets)
       "${_npm}" install --no-fund
     COMMAND "${CMAKE_COMMAND}" -E touch "${_shell_npm_stamp}"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/shell"
-    DEPENDS
+    DEPENDS "${_meteor_bin}/node" "${_npm}" "${PROJECT_SOURCE_DIR}/shell/.meteor/release"
       "${PROJECT_SOURCE_DIR}/shell/package.json"
       "${PROJECT_SOURCE_DIR}/shell/package-lock.json"
     COMMENT "Installing Meteor shell dependencies"
@@ -165,10 +165,8 @@ function(sandstorm_add_frontend_targets)
     COMMENT "Type-checking the Meteor shell"
     VERBATIM)
 
-  # Generated shell assets live alongside source files, so CONFIGURE_DEPENDS
-  # would observe them appearing after the first build and unnecessarily
-  # re-run CMake. Reconfigure explicitly after adding or removing shell files.
-  file(GLOB_RECURSE _shell_sources
+  # Ninja checks for added and removed sources, including generated assets.
+  file(GLOB_RECURSE _shell_sources CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/shell/client/*"
     "${PROJECT_SOURCE_DIR}/shell/i18n/*"
     "${PROJECT_SOURCE_DIR}/shell/imports/*"
@@ -214,7 +212,7 @@ function(sandstorm_add_frontend_targets)
       WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/shell"
       DEPENDS
         ${_shell_assets}
-        "${SANDSTORM_NATIVE_STAGE_STAMP}"
+        "${SANDSTORM_NODE_STAGE_STAMP}"
         "${_shell_npm_stamp}"
         "${PROJECT_SOURCE_DIR}/cmake/CheckShellSymlinks.cmake"
         ${_shell_sources}

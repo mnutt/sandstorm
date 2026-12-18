@@ -36,7 +36,7 @@ function(sandstorm_install_native)
     PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
   install(FILES ${_sandstorm_node_schemas}
     DESTINATION node_modules/sandstorm
-    COMPONENT native)
+    COMPONENT node)
 
   set(_capnp_node_schemas
     c++.capnp
@@ -49,18 +49,30 @@ function(sandstorm_install_native)
     PREPEND "${capnproto_SOURCE_DIR}/c++/src/capnp/")
   install(FILES ${_capnp_node_schemas}
     DESTINATION node_modules/capnp
-    COMPONENT native)
+    COMPONENT node)
 
   if(SANDSTORM_BUILD_NODE_CAPNP)
     install(TARGETS node_capnp
       LIBRARY DESTINATION node_modules
-      COMPONENT native)
+      COMPONENT node)
     install(FILES
       "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
       DESTINATION node_modules
-      COMPONENT native)
-    list(APPEND _native_targets node_capnp)
+      COMPONENT node)
+    set(_node_inputs node_capnp "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js")
   endif()
+
+  set(_node_stamp "${CMAKE_BINARY_DIR}/stage/.node.stamp")
+  add_custom_command(
+    OUTPUT "${_node_stamp}"
+    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}"
+      --prefix "${CMAKE_BINARY_DIR}/stage" --component node
+    COMMAND "${CMAKE_COMMAND}" -E touch "${_node_stamp}"
+    DEPENDS ${_node_inputs} ${_sandstorm_node_schemas} ${_capnp_node_schemas}
+      "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+    COMMENT "Staging Node addon and schemas"
+    VERBATIM)
+  set(SANDSTORM_NODE_STAGE_STAMP "${_node_stamp}" PARENT_SCOPE)
 
   set(_native_stage_stamp "${CMAKE_BINARY_DIR}/stage/.native.stamp")
   add_custom_command(
@@ -69,8 +81,7 @@ function(sandstorm_install_native)
       --prefix "${CMAKE_BINARY_DIR}/stage"
       --component native
     COMMAND "${CMAKE_COMMAND}" -E touch "${_native_stage_stamp}"
-    DEPENDS ${_native_targets} ${_sandstorm_node_schemas} ${_capnp_node_schemas}
-      "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
+    DEPENDS ${_native_targets} "${_node_stamp}" "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
     COMMENT "Staging native Sandstorm build outputs"
     VERBATIM)
   add_custom_target(stage-native DEPENDS "${_native_stage_stamp}")

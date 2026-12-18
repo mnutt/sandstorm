@@ -15,8 +15,8 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-Outputs go in `build/dev`. Rerun the build after edits. Reconfigure after adding or removing
-shell source files. To build without Meteor, pass `-DSANDSTORM_BUILD_NODE_CAPNP=OFF` when configuring.
+Outputs go in `build/dev`. Rerun the build after edits.
+To build without Meteor, pass `-DSANDSTORM_BUILD_NODE_CAPNP=OFF` when configuring.
 
 ## Common targets
 
