@@ -83,7 +83,9 @@ export SANDSTORM_TESTAPP_PATH
 
 cd "$THIS_DIR"
 
-"$NPM" install
+if [ "${SANDSTORM_TEST_DEPS_READY:-}" != 1 ]; then
+  "$NPM" install
+fi
 
 export SANDSTORM_DIR=$THIS_DIR/tmp-sandstorm
 export OVERRIDE_SANDSTORM_DEFAULT_DIR=$SANDSTORM_DIR

@@ -146,8 +146,18 @@ IMAGES= \
 
 all: sandstorm-$(BUILD).tar.xz
 
+FIXTURES := $(shell cut -d' ' -f3 deps/fixtures.sha256)
+$(FIXTURES):
+	$(call download,https://dl.sandstorm.org/testapps/$(@F))
+
+# Download into a temporary file so interrupted transfers never satisfy Make.
+define download
+	curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$@.part" "$(1)"
+	mv "$@.part" "$@"
+endef
+
 clean: ci-clean
-	rm -rf shell/node_modules shell/.meteor/local $(IMAGES) shell/imports/client/changelog.html *.sig icons/node_modules shell/public/icons/icons-*.eot shell/public/icons/icons-*.ttf shell/public/icons/icons-*.svg shell/public/icons/icons-*.woff shell/public/icons/icons-*.woff2 icons/package-lock.json tests/package-lock.json deps/llvm-build meteor-testapp/node_modules meteor-testapp/package-lock.json
+	rm -rf shell/node_modules shell/.meteor/local $(IMAGES) shell/imports/client/changelog.html *.sig icons/node_modules shell/public/icons/icons-*.eot shell/public/icons/icons-*.ttf shell/public/icons/icons-*.svg shell/public/icons/icons-*.woff shell/public/icons/icons-*.woff2 tests/node_modules deps/llvm-build meteor-testapp/node_modules
 	@# Note: capnproto, libseccomp, and node-capnp are integrated into the common build.
 	cd deps/ekam && make clean
 	rm -rf deps/libsodium/build
@@ -169,8 +179,20 @@ update: sandstorm-$(BUILD)-fast.tar.xz
 
 fast: sandstorm-$(BUILD)-fast.tar.xz
 
-test: sandstorm-$(BUILD)-fast.tar.xz test-app.spk tests/assets/meteor-testapp.spk
-	tests/run-local.sh sandstorm-$(BUILD)-fast.tar.xz test-app.spk
+.PHONY: ci-build test-environment
+ci-build: fast test-app.spk tests/assets/meteor-testapp.spk test-environment
+
+# The runner also supports system browsers locally. Prefetch both tools in CI.
+CHROME_VERSION = $(shell sed -n 's/^chrome_version=//p' tests/run-tests.sh)
+test-environment: tests/node_modules/.installed $(FIXTURES)
+	cd tests && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH && \
+		for product in chrome chromedriver; do \
+			node_modules/.bin/browsers install "$$product@$(CHROME_VERSION)" --path .browsers || exit 1; \
+		done
+	sha256sum -c deps/fixtures.sha256
+
+test: sandstorm-$(BUILD)-fast.tar.xz test-app.spk tests/assets/meteor-testapp.spk tests/node_modules/.installed
+	SANDSTORM_TEST_DEPS_READY=1 tests/run-local.sh sandstorm-$(BUILD)-fast.tar.xz test-app.spk
 
 .PHONY: release-gate-update-signature
 release-gate-update-signature: bundle
@@ -298,7 +320,7 @@ shell-env: tmp/.shell-env
 
 # Note that we need Ekam to build node_modules before we can run Meteor, hence
 # the dependency on tmp/.ekam-run.
-tmp/.shell-env: tmp/.ekam-run $(IMAGES) shell/imports/client/changelog.html shell/client/styles/_icons.scss shell/package.json shell/package-lock.json
+tmp/.shell-env: tmp/.ekam-run $(IMAGES) shell/imports/client/changelog.html shell/client/styles/_icons.scss shell/node_modules/.installed
 	@$(call color,configuring meteor frontend)
 	@mkdir -p tmp
 	@mkdir -p node_modules/capnp
@@ -307,13 +329,15 @@ tmp/.shell-env: tmp/.ekam-run $(IMAGES) shell/imports/client/changelog.html shel
 		cp deps/node-capnp/src/node-capnp/capnp.js node_modules/capnp.js
 	@[ tmp/node-capnp/capnp.node -ef node_modules/capnp.node ] || \
 		cp tmp/node-capnp/capnp.node node_modules/capnp.node
-	@cd shell/ && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH $(METEOR_DEV_BUNDLE)/bin/npm install --no-fund
 	@touch tmp/.shell-env
 
-icons/node_modules: icons/package.json
-	cd icons && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH $(METEOR_DEV_BUNDLE)/bin/npm install --no-fund
+# npm downloads can overlap the native build. Keep stamps inside node_modules
+# so removing an install invalidates it even when the lockfile is unchanged.
+%/node_modules/.installed: %/package.json %/package-lock.json shell/.meteor/release
+	cd $* && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH $(METEOR_DEV_BUNDLE)/bin/npm install --no-fund
+	touch $@
 
-shell/client/styles/_icons.scss: icons/node_modules icons/*svg icons/build.js icons/codepoints.json
+shell/client/styles/_icons.scss: icons/node_modules/.installed icons/*svg icons/build.js icons/codepoints.json
 	cd icons && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH $(METEOR_DEV_BUNDLE)/bin/npm run build
 
 shell/imports/client/changelog.html: CHANGELOG.md
@@ -387,14 +411,15 @@ shell/public/%-m.svg: icons/%.svg
 	@# Make completely black.
 	@sed -e 's/#111111/#000000/g' < $< > $@
 
+# Both Meteor builds rewrite packages in the shared warehouse. Lock the project tmp directory.
 shell-build: shell/imports/* shell/imports/*/* shell/imports/*/*/* shell/imports/*/*/*/* shell/client/main.ts shell/server/main.ts shell/public/* shell/i18n/* shell/.meteor/packages shell/.meteor/release shell/.meteor/versions tmp/.shell-env
 	@$(call color,building meteor frontend)
 	@test -z "$$(find -L shell/* -type l)" || (echo "error: broken symlinks in shell: $$(find -L shell/* -type l)" >&2 && exit 1)
-	@OLD=`pwd` && cd shell && meteor build --directory "$$OLD/shell-build"
+	@OLD=`pwd` && cd shell && flock "$$OLD/tmp" meteor build --directory "$$OLD/shell-build"
 
 shell-build-debug: tmp/.shell-env
 	@$(call color,building debug meteor frontend)
-	@OLD=`pwd` && cd shell && meteor build --directory "$$OLD/shell-build-debug" --debug
+	@OLD=`pwd` && cd shell && flock "$$OLD/tmp" meteor build --directory "$$OLD/shell-build-debug" --debug
 
 # ====================================================================
 # Bundle
@@ -421,10 +446,10 @@ sandstorm-$(BUILD)-fast.tar.xz: bundle
 #
 # TODO(cleanup): Make spk better so that it can handle this.
 
-test-app.spk: tmp/.ekam-run
+test-app.spk: tmp/.ekam-run src/sandstorm/test-app/*
 	@cp src/sandstorm/test-app/test-app.capnp tmp/sandstorm/test-app/test-app.capnp
 	@cp src/sandstorm/test-app/*.html tmp/sandstorm/test-app
-	bin/spk pack -ksrc/sandstorm/test-app/test-app.key -Isrc -Itmp -ptmp/sandstorm/test-app/test-app.capnp:pkgdef test-app.spk
+	XZ_OPT=-0 bin/spk pack -ksrc/sandstorm/test-app/test-app.key -Isrc -Itmp -ptmp/sandstorm/test-app/test-app.capnp:pkgdef test-app.spk
 
 test-app-dev: tmp/.ekam-run
 	@cp src/sandstorm/test-app/test-app.capnp tmp/sandstorm/test-app/test-app.capnp
@@ -434,20 +459,20 @@ test-app-dev: tmp/.ekam-run
 # ====================================================================
 # meteor-testapp.spk
 
-meteor-testapp-stage: tmp/.ekam-run
+meteor-testapp-stage: meteor-testapp/.meteor-spk/.staged
+
+meteor-testapp/.meteor-spk/.staged: tmp/.ekam-run meteor-testapp/scripts/* \
+		meteor-testapp/client/* meteor-testapp/server/* meteor-testapp/capnp/* \
+		$(addprefix meteor-testapp/.meteor/,packages platforms release versions) \
+		meteor-testapp/package*.json meteor-testapp/rspack.config.js
 	./meteor-testapp/scripts/stage-runtime.sh
+	touch $@
 
 meteor-testapp-dev: tmp/.ekam-run meteor-testapp-stage
 	cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" \
 		spk dev -I../src -I../tmp -s /opt/sandstorm
 
-tests/assets/meteor-testapp.spk: \
-		tmp/.ekam-run \
-		meteor-testapp-stage \
-		meteor-testapp/client/* \
-		meteor-testapp/server/* \
-		meteor-testapp/.meteor/* \
-		meteor-testapp/scripts/* \
-		meteor-testapp/capnp/*
+tests/assets/meteor-testapp.spk: meteor-testapp/.meteor-spk/.staged \
+		meteor-testapp/sandstorm-pkgdef.capnp meteor-testapp/meteor-testapp.key
 	@cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" \
-		spk pack -kmeteor-testapp.key -I../src -I../tmp ../tests/assets/meteor-testapp.spk
+		XZ_OPT=-0 spk pack -kmeteor-testapp.key -I../src -I../tmp ../tests/assets/meteor-testapp.spk
