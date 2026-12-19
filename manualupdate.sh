@@ -234,12 +234,12 @@ rerun_script_as_root() {
   ENVVARS="$ENVVARS CURL_USER_AGENT=$CURL_USER_AGENT"
 
   if [ "$(basename $SCRIPT_NAME)" == bash ]; then
-    # Probably ran like "curl https://install.sandstorm.org/migrate.sh | bash"
+    # Probably ran like "curl https://install.sandstorm.org/manualupdate.sh | bash"
     echo "Re-running script as root..."
 
-    exec sudo bash -euo pipefail -c "curl -fs -A $CURL_USER_AGENT https://install.sandstorm.org/migrate.sh | $ENVVARS bash"
-  elif [ "$(basename $SCRIPT_NAME)" == migrate.sh ] && [ -e "$0" ]; then
-    # Probably ran like "bash migrate.sh" or "./migrate.sh".
+    exec sudo bash -euo pipefail -c "curl -fs -A $CURL_USER_AGENT https://install.sandstorm.org/manualupdate.sh | $ENVVARS bash"
+  elif [ "$(basename $SCRIPT_NAME)" == manualupdate.sh ] && [ -e "$0" ]; then
+    # Probably ran like "bash manualupdate.sh" or "./manualupdate.sh".
     echo "Re-running script as root..."
     if [ ${#ORIGINAL_ARGS[@]} = 0 ]; then
       exec sudo $ENVVARS bash "$SCRIPT_NAME"
@@ -250,10 +250,10 @@ rerun_script_as_root() {
 
   # Don't know how to run the script. Let the user figure it out.
   REPORT=no fail "E_CANT_SWITCH_TO_ROOT" "ERROR: This script could not detect its own filename, so could not switch to root. \
-Please download a copy and name it 'migrate.sh' and run that as root, perhaps using sudo. \
+Please download a copy and name it 'manualupdate.sh' and run that as root, perhaps using sudo. \
 Try this command:
 
-curl https://install.sandstorm.org/migrate.sh > migrate.sh && sudo bash migrate.sh"
+curl https://install.sandstorm.org/manualupdate.sh > manualupdate.sh && sudo bash manualupdate.sh"
 }
 
 assert_on_terminal() {
