@@ -42,7 +42,7 @@ jobs:
             which go || (sudo apt-get update && sudo apt-get install golang-go)
 
             sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-                build-essential libcap-dev xz-utils zip unzip strace curl discount git gnupg python3 zlib1g-dev cmake ccache apparmor
+                build-essential libcap-dev xz-utils zip unzip strace curl discount git gnupg python3 zlib1g-dev cmake apparmor
 
             # Install OpenSSL 1.1 (required for Meteor/Node compatibility)
             # Ubuntu 24.04 only ships OpenSSL 3.x, so we need to install 1.1 from older release
@@ -88,6 +88,17 @@ jobs:
         run: |
             set -o pipefail
             curl https://install.meteor.com/ | sh
+      - name: install ccache
+        env:
+          CCACHE_VERSION: 4.14.4
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Ubuntu 24.04 ships 4.9.1, which rejects Ekam's virtual source paths.
+          archive="ccache-$CCACHE_VERSION-linux-x86_64-glibc"
+          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/$archive.tar.xz" -o ccache.tar.xz
+          echo "dbc51b98cf6813a9c46b410d1859a010043a20e161f762e483079f87af6f34ba  ccache.tar.xz" | sha256sum -c -
+          tar -xf ccache.tar.xz "$archive/ccache"
+          echo "$PWD/$archive" >> "$GITHUB_PATH"
       - name: identify native build inputs
         id: native
         run: |
@@ -99,11 +110,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ekam-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-${{ steps.native.outputs.hash }}
-          restore-keys: ekam-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-
+          key: ekam-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-${{ steps.native.outputs.hash }}
+          restore-keys: ekam-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-
       - name: print and zero ccache stats
         run: |
             mkdir -p "$CCACHE_DIR"
+            ccache --version
             ccache -s
             ccache -z
       - name: make fast
@@ -126,7 +138,9 @@ jobs:
               fast
       - name: print ccache stats
         run: |
-            ccache -s
+            ccache -sv
+            # A successful fallback to Clang can hide a completely broken cache.
+            ccache --print-stats | awk '$1 == "bad_input_file" && $2 > 0 {exit 1}'
       - name: upload sandstorm tarball
         if: always()
         uses: actions/upload-artifact@v4

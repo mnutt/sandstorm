@@ -25,7 +25,9 @@ PARALLEL=$(shell nproc)
 LIBS=
 EKAM=ekam
 # Set CXX_WRAPPER= to disable automatic ccache use or supply a custom wrapper.
-CXX_WRAPPER ?= $(if $(shell command -v ccache),deps/ekam-ccache.sh)
+# ccache before 4.10 rejects the virtual paths in Clang's line markers.
+CXX_WRAPPER ?= $(shell ccache --version 2>/dev/null | awk -F '[ .]' \
+    '/^ccache version / && ($$3 > 4 || ($$3 == 4 && $$4 >= 10)) {print "deps/ekam-ccache.sh"}')
 
 # You generally should not modify this.
 # TODO(cleanup): -fPIC is unfortunate since most of our code is static binaries
