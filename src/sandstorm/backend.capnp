@@ -175,9 +175,10 @@ interface GatewayRouter {
   # `parentOrigin` is the origin permitted to frame this UI session. E.g. Content-Security-Policy
   # frame-ancestors should be used to block clickjacking.
 
-  openApiSession @1 (apiToken :Text, params :ApiSession.Params) -> (session :ApiSession);
+  openApiSession @1 (apiToken :Text, params :ApiSession.Params) -> (session :ApiSession, denialStatus :UInt16);
   # Given a token from an `Authorization` header, find the ApiSession to handle requests.
   #
+  # A nonzero denialStatus is the HTTP error for this request and must not be cached.
   # The gateway may cache the session capability, associated with this token, for as long as it
   # wants. However,  session will become disconnected if the grain shuts down or if the user's
   # privileges are revoked. In that case, the gateway will need to discard the capability and
@@ -187,7 +188,7 @@ interface GatewayRouter {
   # sessions, where the Sandstorm shell keeps track of which grains are open in tabs and decides
   # whether their servers need to keep running.
 
-  keepaliveApiToken @8 (apiToken :Text, durationMs :UInt32);
+  keepaliveApiToken @8 (apiToken :Text, durationMs :UInt32) -> (valid :Bool);
   # Bumps the timer on a self-destructing API token.
 
   getApiHostResource @7 (hostId :Text, path :Text)
@@ -211,7 +212,7 @@ interface GatewayRouter {
 
   getStaticPublishingHost @3 (publicId :Text) -> (supervisor :Supervisor);
   # Maps a grain's "public ID" to a grain supervisor, whose getWwwFileHack() method will be used
-  # to host static files.
+  # to host static files. A null supervisor indicates that no publication is available.
 
   routeForeignHostname @4 (hostname :Text) -> (info :ForeignHostnameInfo);
   # Called when the gateway receives a request for a hostname that doesn't match any of the
@@ -270,6 +271,9 @@ interface ShellCli {
 
   renewCertificateNow @2 ();
   # Renew HTTPs certs immediately.
+
+  installCertificate @3 (chain :Text, key :Text);
+  # Install operator-supplied PEM credentials on the standalone gateway.
 }
 
 interface SandstormCoreFactory {
