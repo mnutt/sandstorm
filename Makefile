@@ -39,7 +39,8 @@ METEOR_DEV_BUNDLE=$(shell ./find-meteor-dev-bundle.sh)
 NODEJS=$(METEOR_DEV_BUNDLE)/bin/node
 NODE_HEADERS=$(METEOR_DEV_BUNDLE)/include/node
 WARNINGS=-Wall -Wextra -Wglobal-constructors -Wno-sign-compare -Wno-unused-parameter
-CXXFLAGS2=-std=c++1z -include cstdint $(WARNINGS) $(CXXFLAGS) -DSANDSTORM_BUILD=$(BUILD) -DKJ_HAS_OPENSSL -DKJ_HAS_ZLIB -DKJ_HAS_LIBDL -pthread -fPIC -I$(NODE_HEADERS) -DKJ_STD_COMPAT
+CXXFLAGS_NATIVE=-std=c++1z -include cstdint $(WARNINGS) $(CXXFLAGS) -DSANDSTORM_BUILD=$(BUILD) -DKJ_HAS_OPENSSL -DKJ_HAS_ZLIB -DKJ_HAS_LIBDL -pthread -fPIC -DKJ_STD_COMPAT
+CXXFLAGS2=$(CXXFLAGS_NATIVE) -I$(NODE_HEADERS)
 CFLAGS2=$(CFLAGS) -pthread -fPIC -DKJ_STD_COMPAT
 # -lrt is not used by sandstorm itself, but the test app uses it. It would be
 #  nice if we could not link everything against it.
@@ -151,7 +152,7 @@ clean: ci-clean
 
 ci-clean:
 	@# Clean only the stuff that we want to clean between CI builds.
-	rm -rf bin tmp node_modules bundle shell-build sandstorm-*.tar.xz
+	rm -rf bin tmp node_modules bundle shell-build sandstorm-*.tar.xz build/rust frontend/dist
 	rm -rf test-app.spk
 	rm -rf tests/assets/meteor-testapp.spk meteor-testapp/.meteor-spk
 
@@ -447,3 +448,53 @@ tests/assets/meteor-testapp.spk: \
 		meteor-testapp/capnp/*
 	@cd meteor-testapp && PATH="$(PWD)/bin:$(PATH)" \
 		spk pack -kmeteor-testapp.key -I../src -I../tmp ../tests/assets/meteor-testapp.spk
+
+# Standalone Rust shell. Isolate Ekam's source tree and output from the Meteor build.
+.PHONY: rust-fast test-rust-shell
+rust-fast: build/rust/sandstorm-$(BUILD)-fast.tar.xz
+
+test-rust-shell:
+	$(MAKE) -C rust-shell test-all
+
+build/rust/tmp/.ekam-run: tmp/ekam-bin tmp/.deps $(BORINGSSL_LIBS) \
+    deps/libsodium/build/src/libsodium/.libs/libsodium.a \
+    src/sandstorm/* src/sandstorm/test-app/* src/sandstorm/util/* \
+    src/sandstorm/seccomp-bpf/* src/capnp/rpc.c++ src/kj/compat/http.c++ \
+    rust-shell/prepare-ekam.sh rust-shell/patches/*.patch rust-shell/fixture/native/* \
+    Makefile | deps/llvm-build
+	@./rust-shell/prepare-ekam.sh
+	@cd build/rust && CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" \
+	    CXXFLAGS="$(CXXFLAGS_NATIVE)" LIBS="$(LIBS2)" "$(CURDIR)/tmp/ekam-bin" -j$(PARALLEL)
+	@touch $@
+
+build/rust/test-app.spk: build/rust/tmp/.ekam-run
+	@cp src/sandstorm/test-app/test-app.capnp src/sandstorm/test-app/*.html build/rust/tmp/sandstorm/test-app/
+	build/rust/bin/spk pack -ksrc/sandstorm/test-app/test-app.key -Isrc -Ibuild/rust/tmp \
+	    -pbuild/rust/tmp/sandstorm/test-app/test-app.capnp:pkgdef $@
+
+target/release/sandstorm-rust-shell: FORCE | tmp/.deps
+	cargo build --release --locked
+
+frontend/dist/shell-build-id.txt: frontend/*.* \
+    $(shell find frontend/src frontend/public -type f ! -path '*/generated/*' ! -path '*/.*') \
+    crates/schema/*.capnp
+	$(MAKE) -C rust-shell ../frontend/node_modules/.sandstorm-dependencies.stamp
+	cd frontend && npm run build
+
+build/rust/bundle: build/rust/tmp/.ekam-run target/release/sandstorm-rust-shell \
+    frontend/dist/shell-build-id.txt make-bundle.sh localedata-C
+	cd build/rust && CC="$(CC)" ../../make-bundle.sh "$(CURDIR)"
+	touch $@
+
+build/rust/sandstorm-$(BUILD)-fast.tar.xz: build/rust/bundle
+	@tar -C build/rust -c --transform="s,^bundle,sandstorm-$(BUILD)," bundle | xz -c -0 --threads=0 > $@
+
+# These tests need a disposable /var, so they cannot run as automatic Ekam tests.
+.PHONY: test-rust-native
+test-rust-native: build/rust/tmp/.ekam-run
+	python3 src/sandstorm/maildir-test.py build/rust/tmp/sandstorm/maildir-fixture
+	@set -e; for fixture in backend-lifecycle backend-upgrade cgroup2; do \
+	  bwrap --ro-bind / / --dev /dev --tmpfs /var --dir /var/sandstorm/grains --dir /var/sandstorm/tmp \
+	    --setenv SANDSTORM_BACKEND_TEST_PRIVATE_VAR 1 --setenv SANDSTORM_UPGRADE_TEST_PRIVATE_VAR 1 \
+	    -- build/rust/tmp/sandstorm/$$fixture-fixture; \
+	done
