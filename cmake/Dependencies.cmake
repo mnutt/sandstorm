@@ -1,0 +1,7 @@
+foreach(dep IN ITEMS boringssl capnproto libseccomp libsodium node-capnp)
+  string(REPLACE "-" "_" name "${dep}")
+  set(${name}_SOURCE_DIR "${PROJECT_SOURCE_DIR}/deps/${dep}")
+  if(NOT EXISTS "${${name}_SOURCE_DIR}/.gitignore")
+    message(FATAL_ERROR "Initialize deps/${dep} with git submodule update --init")
+  endif()
+endforeach()
