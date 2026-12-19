@@ -5,9 +5,13 @@ submodules. Run these commands from the repository root.
 
 ```sh
 git submodule update --init
+(cd shell && meteor node --version)
 cmake --preset dev
 cmake --build --preset dev
 ctest --preset dev
 ```
 
 Configuration downloads a checksum-verified Chromium Clang toolchain.
+
+Build `stage-native` to stage binaries, schemas and the Meteor Node addon in
+`build/dev/stage`. Configure with `-DSANDSTORM_BUILD_NODE_CAPNP=OFF` to skip Meteor.

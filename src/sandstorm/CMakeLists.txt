@@ -1,3 +1,6 @@
+include(SandstormInstall)
+include(SandstormNodeCapnp)
+
 # Compile all schemas together so imports and embedded HTML need no dependency scanner.
 file(GLOB schemas CONFIGURE_DEPENDS "*.capnp" "test-app/*.capnp")
 file(GLOB schema_inputs CONFIGURE_DEPENDS
@@ -113,3 +116,9 @@ if(BUILD_TESTING)
   endforeach()
   target_link_libraries(sandstorm-id-to-text-test PRIVATE sodium)
 endif()
+
+if(SANDSTORM_BUILD_NODE_CAPNP)
+  sandstorm_add_node_capnp()
+endif()
+
+sandstorm_install_native()
