@@ -161,7 +161,8 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          make test |& tee testlog.txt
+          # Let the installer's tar listing stop when head closes the pipe.
+          env --default-signal=PIPE make test |& tee testlog.txt
           result=${PIPESTATUS[0]}
           set -e
           echo "Result: $result"
