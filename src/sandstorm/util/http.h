@@ -3,11 +3,15 @@
 
 namespace sandstorm::util::http {
 
+// Native upload handlers can reject a request before reading its body.
+kj::Own<kj::HttpService> newNativeShellHttpService(kj::HttpClient& client, kj::String staticHost);
+
 class ExtraHeadersResponse final : public kj::HttpService::Response {
 public:
   ExtraHeadersResponse(kj::HttpService::Response& orig, const kj::HttpHeaders& extraHeaders);
 
   kj::HttpHeaders& headers();
+  bool hasStarted() const { return started; }
 
   // Implements Response
   kj::Own<kj::AsyncOutputStream> send(
@@ -18,6 +22,7 @@ public:
 private:
   kj::HttpHeaders addExtraHeaders(const kj::HttpHeaders& headers);
 
+  bool started = false;
   kj::HttpService::Response& origResponse;
   const kj::HttpHeaders& extraHeaders;
 };

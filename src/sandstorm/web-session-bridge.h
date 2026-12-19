@@ -34,6 +34,7 @@ public:
 
   private:
     friend class WebSessionBridge;
+    friend class GatewayService;
 
     const kj::HttpHeaderTable& headerTable;
 
