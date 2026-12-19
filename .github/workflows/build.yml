@@ -18,6 +18,9 @@ env:
     ~/.meteor/meteor
     ~/.meteor/package-metadata
     ~/.meteor/packages
+  BORINGSSL_CACHE_PATHS: |
+    deps/boringssl/build/libssl.a
+    deps/boringssl/build/libcrypto.a
   MONGO_ARCHIVES: |
     hack/sandstorm-171.tar.xz
     hack/mongodb-*.tgz
@@ -174,6 +177,7 @@ jobs:
             HEAD:deps/libseccomp HEAD:deps/node-capnp HEAD:deps/boringssl HEAD:Makefile HEAD:shell/.meteor/release | sha256sum)
           echo "hash=${inputs%% *}" >> "$GITHUB_OUTPUT"
           echo "ekam=$(git rev-parse HEAD:deps/ekam)" >> "$GITHUB_OUTPUT"
+          echo "boringssl=$(git rev-parse HEAD:deps/boringssl HEAD:deps/boringssl.mk | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "sodium=$(git rev-parse HEAD:deps/libsodium)" >> "$GITHUB_OUTPUT"
           echo "compiler=$(clang --version | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: restore Ekam bootstrap
@@ -182,6 +186,12 @@ jobs:
         with:
           path: deps/ekam/bin/ekam-bootstrap
           key: ekam-bootstrap-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-${{ steps.native.outputs.ekam }}
+      - name: restore BoringSSL libraries
+        id: boringssl
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.BORINGSSL_CACHE_PATHS }}
+          key: boringssl-static-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-${{ steps.native.outputs.boringssl }}
       - name: restore libsodium
         id: sodium
         uses: actions/cache/restore@v4
@@ -202,6 +212,8 @@ jobs:
             ccache -s
             ccache -z
       - name: build bundle and test inputs
+        env:
+          USE_CACHED_BORINGSSL: ${{ steps.boringssl.outputs.cache-hit }}
         run: |
             set -x
             # Ekam needs real compilers for preprocessing. Cache BoringSSL
@@ -280,6 +292,12 @@ jobs:
         with:
           path: ~/.npm/_cacache
           key: ${{ steps.npm.outputs.cache-primary-key }}
+      - name: save BoringSSL libraries
+        if: steps.boringssl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.BORINGSSL_CACHE_PATHS }}
+          key: ${{ steps.boringssl.outputs.cache-primary-key }}
       - name: save libsodium
         if: steps.sodium.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -298,26 +316,24 @@ jobs:
         with:
           name: sandstorm-0-fast.tar.xz
           path: sandstorm-0-fast.tar.xz
-      - name: typecheck-ts
-        run: make typecheck-ts
-      - name: lint
+          compression-level: 0
+      - name: test, typecheck and lint
+        env:
+          # Both make invocations use the libraries prepared by ci-build.
+          USE_CACHED_BORINGSSL: 'true'
         run: |
-          set -o pipefail
-          # In addition to making sure the linting step doesn't flag any errors,
-          # we also want to make sure the number of warnings doesn't increase.
-          # We check for equality; if the number decreases, great! But then update
-          # the constant below.
-          make CC="$(which clang)" CXX="$(which clang++)" lint | tee lint.log
-          num_problems=$(cat lint.log | grep ' problems (0 errors, ' | awk '{print $2}')
-          [ "$num_problems" = 539 ]
-      - name: test
-        run: |
-          set -o pipefail
-          set +e
-          make CC="$(which clang)" CXX="$(which clang++)" test |& tee testlog.txt
-          result=${PIPESTATUS[0]}
-          set -e
-          echo "Result: $result"
+          set -eo pipefail
+          # Run the two checks in sequence while the test server installs and starts.
+          (
+            make typecheck-ts
+            make CC="$(which clang)" CXX="$(which clang++)" lint | tee lint.log
+            # Keep the warning count fixed until the baseline is deliberately updated.
+            test "$(awk '/ problems \(0 errors, / {print $2}' lint.log)" = 539
+          ) &
+          checks=$!
+          result=0
+          make CC="$(which clang)" CXX="$(which clang++)" test |& tee testlog.txt || result=$?
+          wait "$checks" || result=$?
           exit "$result"
       - name: upload test log
         if: always()
