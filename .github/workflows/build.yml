@@ -4,34 +4,82 @@ on: [push, pull_request, workflow_dispatch]
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
+  METEOR_PACKAGES: |
+    ~/.meteor/meteor
+    ~/.meteor/package-metadata
+    ~/.meteor/packages
+  SODIUM_CACHE_PATHS: |
+    build/ci/_deps/sodium-*/src/libsodium/.libs/libsodium.a
+    build/ci/_deps/sodium-*/src/libsodium/include/sodium/version.h
 jobs:
   build_and_test:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: restore native sources
+        id: native
+        uses: actions/cache/restore@v4
         with:
-          submodules: true
-      - name: generate deps cache key
-        id: deps-cache-key
+          path: build/downloads/native
+          key: native-v1-${{ hashFiles('cmake/pins/Native.cmake', 'cmake/pins/Sodium.cmake') }}
+          restore-keys: native-v1-
+      - name: restore runtime downloads
+        id: mongo
+        uses: actions/cache/restore@v4
+        with:
+          path: build/downloads/runtime
+          key: mongo-v1-${{ hashFiles('cmake/pins/Mongo.cmake') }}
+          restore-keys: mongo-v1-
+      - name: read pinned browser version
+        id: chrome
         run: |
-          # Generate a hash based on all submodule SHAs
-          DEPS_HASH=$(git submodule status | sha256sum | cut -d' ' -f1)
-          echo "hash=$DEPS_HASH" >> $GITHUB_OUTPUT
-      - name: cache deps build artifacts
-        id: deps-cache
-        uses: actions/cache@v4
+          version=$(sed -n 's/^chrome_version=\([0-9.]*\)$/\1/p' tests/run-tests.sh)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: restore browser tools
+        id: browser
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/.browsers
+          key: browser-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.chrome.outputs.version }}
+      - name: restore test fixtures
+        id: fixtures
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/assets/ssjekyll*.spk
+          key: fixtures-v1-${{ hashFiles('cmake/pins/Fixtures.cmake') }}
+      - name: restore Meteor packages
+        id: meteor
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.METEOR_PACKAGES }}
+          key: meteor-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions') }}
+          restore-keys: meteor-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: restore shell build cache
+        id: shell
+        uses: actions/cache/restore@v4
         with:
           path: |
-            deps/llvm-build
-            deps/boringssl/build
-            deps/libsodium/build
-            deps/ekam/bin
-            tmp/.deps
-          key: deps-${{ runner.os }}-${{ steps.deps-cache-key.outputs.hash }}
-      - name: setup python 3.10
-        uses: actions/setup-python@v5
+            shell/.meteor/local/bundler-cache
+            shell/.meteor/local/plugin-cache
+            shell/.meteor/local/isopacks
+          key: shell-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('shell/.meteor/release', 'shell/.meteor/versions', 'shell/package-lock.json', 'shell/rspack.config.js') }}
+      - name: restore meteor-testapp build cache
+        id: testapp
+        uses: actions/cache/restore@v4
         with:
-          python-version: '3.10'
+          path: |
+            meteor-testapp/.meteor/local/bundler-cache
+            meteor-testapp/.meteor/local/plugin-cache
+            meteor-testapp/.meteor/local/isopacks
+          key: testapp-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('meteor-testapp/.meteor/release', 'meteor-testapp/.meteor/versions', 'meteor-testapp/package-lock.json', 'meteor-testapp/rspack.config.js') }}
+      - name: restore npm downloads
+        id: npm
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm/_cacache
+          key: npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('icons/package-lock.json', 'shell/package-lock.json', 'meteor-testapp/package-lock.json', 'tests/package-lock.json') }}
+          restore-keys: npm-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: install dependencies
         run: |
             export DEBIAN_FRONTEND=noninteractive
@@ -40,7 +88,7 @@ jobs:
             which go || (sudo apt-get update && sudo apt-get install golang-go)
 
             sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-                build-essential libcap-dev xz-utils zip unzip strace curl discount git gnupg python3 zlib1g-dev cmake ccache apparmor
+                build-essential libcap-dev xz-utils zip unzip flex bison strace curl discount git gnupg python3 zlib1g-dev cmake ninja-build ccache apparmor
 
             # Install OpenSSL 1.1 (required for Meteor/Node compatibility)
             # Ubuntu 24.04 only ships OpenSSL 3.x, so we need to install 1.1 from older release
@@ -52,15 +100,15 @@ jobs:
             # Sandstorm requires user namespaces for sandboxing, so grant that permission
             # to the binaries used by this CI run.
             cat > /tmp/sandstorm-ci-apparmor <<EOF
-            profile sandstorm-ci-bin $GITHUB_WORKSPACE/bin/sandstorm flags=(unconfined) {
+            profile sandstorm-cmake-ci-bin $GITHUB_WORKSPACE/build/ci/bin/sandstorm flags=(unconfined) {
               userns,
             }
 
-            profile spk-ci-bin $GITHUB_WORKSPACE/bin/spk flags=(unconfined) {
+            profile spk-cmake-ci-bin $GITHUB_WORKSPACE/build/ci/bin/spk flags=(unconfined) {
               userns,
             }
 
-            profile sandstorm-ci-bundle $GITHUB_WORKSPACE/bundle/sandstorm flags=(unconfined) {
+            profile sandstorm-cmake-ci-bundle $GITHUB_WORKSPACE/build/ci/bundle/sandstorm flags=(unconfined) {
               userns,
             }
 
@@ -82,22 +130,40 @@ jobs:
             EOF
             sudo mv /tmp/sandstorm-ci-apparmor /etc/apparmor.d/sandstorm-ci
             sudo apparmor_parser -r /etc/apparmor.d/sandstorm-ci
-      - name: install meteor
+      - name: identify native compiler
+        id: compiler
+        run: echo "id=$(clang --version | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: restore libsodium
+        id: sodium
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SODIUM_CACHE_PATHS }}
+          key: libsodium-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}-${{ hashFiles('cmake/pins/Sodium.cmake', 'cmake/Sodium.cmake') }}
+      - name: install Meteor and pinned toolchain
         run: |
             set -o pipefail
-            curl https://install.meteor.com/ | sh
-      - name: cache ccache files
-        uses: actions/cache@v4
+            if [ ! -x "$HOME/.meteor/meteor" ]; then
+              curl https://install.meteor.com/ | sh
+            fi
+            export PATH="$HOME/.meteor:$PATH"
+            echo "$HOME/.meteor" >> "$GITHUB_PATH"
+            # The installer provides the launcher, but CMake needs the Node
+            # runtime and headers from the release pinned by shell/.meteor/release.
+            # Bootstrap it on a cache miss, or validate the restored toolchain.
+            (cd shell && meteor node --version)
+      - name: restore ccache files
+        id: ccache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ github.run_number }}
-          restore-keys: ccache-
+          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'src/**/CMakeLists.txt', 'src/**/*.c++', 'src/**/*.c', 'src/**/*.h', 'src/**/*.capnp', 'src/**/*.html', 'src/**/*.s', 'src/**/*.l', 'src/**/*.y', 'cmake/pins/Native.cmake', 'cmake/pins/Sodium.cmake', 'cmake/Sodium.cmake', 'cmake/SandstormDependencies.cmake', 'cmake/SandstormNodeCapnp.cmake', 'shell/.meteor/release') }}
+          restore-keys: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}-
       - name: print and zero ccache stats
         run: |
             mkdir -p "$CCACHE_DIR"
             ccache -s
             ccache -z
-      - name: make fast
+      - name: CMake build and package
         run: |
             set -x
             export CCACHE_COMPRESS="true"
@@ -105,36 +171,89 @@ jobs:
             export CCACHE_MAXSIZE="1G"
             #     export CCACHE_DEBUG=1
             export CCACHE_SLOPPINESS="time_macros"
-            export PATH=/usr/lib/ccache:$CLANGDIR:$PATH
-            # Use Python 3.10 for node-gyp (3.11+ removed 'rU' mode)
-            export npm_config_python=$(which python)
 
-            # KJ's HTTP suite skips its live-site check when capnproto.org is unreachable.
-            # Keep that external endpoint offline on this runner while exercising local sockets.
-            echo '127.0.0.2 capnproto.org' | sudo tee -a /etc/hosts
-
-            make \
-              CC="$(which clang)" \
-              CXX="$(which clang++)" \
-              fast
+            cmake --preset ci -DSANDSTORM_USE_CACHED_SODIUM=${{ steps.sodium.outputs.cache-hit == 'true' }}
+            cmake --build --preset ci --target all package-fast test-app-spk meteor-testapp-spk test-environment
+            ctest --preset ci --no-tests=error
+      # Save successful builds even if a later browser test fails.
+      - name: save native sources
+        if: steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/downloads/native
+          key: ${{ steps.native.outputs.cache-primary-key }}
+      - name: save runtime downloads
+        if: steps.mongo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/downloads/runtime
+          key: ${{ steps.mongo.outputs.cache-primary-key }}
+      - name: save browser tools
+        if: steps.browser.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tests/.browsers
+          key: ${{ steps.browser.outputs.cache-primary-key }}
+      - name: save test fixtures
+        if: steps.fixtures.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tests/assets/ssjekyll*.spk
+          key: ${{ steps.fixtures.outputs.cache-primary-key }}
+      - name: save Meteor packages
+        if: steps.meteor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.METEOR_PACKAGES }}
+          key: ${{ steps.meteor.outputs.cache-primary-key }}
+      - name: save shell build cache
+        if: steps.shell.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            shell/.meteor/local/bundler-cache
+            shell/.meteor/local/plugin-cache
+            shell/.meteor/local/isopacks
+          key: ${{ steps.shell.outputs.cache-primary-key }}
+      - name: save meteor-testapp build cache
+        if: steps.testapp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            meteor-testapp/.meteor/local/bundler-cache
+            meteor-testapp/.meteor/local/plugin-cache
+            meteor-testapp/.meteor/local/isopacks
+          key: ${{ steps.testapp.outputs.cache-primary-key }}
+      - name: save npm downloads
+        if: steps.npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm/_cacache
+          key: ${{ steps.npm.outputs.cache-primary-key }}
+      - name: save libsodium
+        if: steps.sodium.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SODIUM_CACHE_PATHS }}
+          key: ${{ steps.sodium.outputs.cache-primary-key }}
+      - name: save ccache files
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: print ccache stats
         run: |
             ccache -s
-      #      # for debugging ccache misses
-      #      find . -iname *ccache* | tar -czf ccache-debug.tar.gz -T /dev/stdin
-      #- name: upload ccache debug tarball
-      #  uses: actions/upload-artifact@v1
-      #  with:
-      #    name: ccache-debug.tar.gz
-      #    path: ccache-debug.tar.gz
       - name: upload sandstorm tarball
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sandstorm-0-fast.tar.xz
-          path: sandstorm-0-fast.tar.xz
+          path: build/ci/packages/sandstorm-0-fast.tar.xz
+          compression-level: 0
       - name: typecheck-ts
-        run: make typecheck-ts
+        run: cmake --build --preset ci --target typecheck
       - name: lint
         run: |
           set -o pipefail
@@ -142,26 +261,14 @@ jobs:
           # we also want to make sure the number of warnings doesn't increase.
           # We check for equality; if the number decreases, great! But then update
           # the constant below.
-          make lint | tee lint.log
+          cmake --build --preset ci --target lint | tee lint.log
           num_problems=$(cat lint.log | grep ' problems (0 errors, ' | awk '{print $2}')
           [ "$num_problems" = 539 ]
-      - name: setup java 11
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '11'
-      - name: setup chrome
-        id: setup-chrome
-        uses: browser-actions/setup-chrome@v1
-        with:
-          chrome-version: 158.0.8127.107
       - name: test
-        env:
-          NIGHTWATCH_CHROME_BINARY: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
           set -o pipefail
           set +e
-          make test |& tee testlog.txt
+          cmake --build --preset ci --target system-test |& tee testlog.txt
           result=${PIPESTATUS[0]}
           set -e
           echo "Result: $result"
@@ -178,3 +285,4 @@ jobs:
         with:
           name: screenshots
           path: tests/screenshots
+          if-no-files-found: ignore
