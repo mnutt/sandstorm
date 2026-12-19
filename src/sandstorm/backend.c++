@@ -130,9 +130,9 @@ BackendImpl::BackendImpl(
   kj::Maybe<Cgroup>&& cgroup,
   kj::Maybe<uid_t> sandboxUid,
   bool useExperimentalSeccompFilter,
-  bool logSeccompViolations)
+  bool logSeccompViolations, bool nativeNetwork)
     : ioProvider(ioProvider), network(network), coreFactory(kj::mv(sandstormCoreFactory)),
-      sandboxUid(sandboxUid),
+      nativeNetwork(nativeNetwork), sandboxUid(sandboxUid),
       cgroup(kj::mv(cgroup)),
       useExperimentalSeccompFilter(useExperimentalSeccompFilter),
       logSeccompViolations(logSeccompViolations),
@@ -145,10 +145,127 @@ BackendImpl::BackendImpl(
   }
 }
 
+kj::Promise<void> BackendImpl::admitNotificationHandle(AdmitNotificationHandleContext context) {
+  auto req = driverSource().admitNotificationHandleRequest();
+  req.setClaim(context.getParams().getClaim());
+  return req.send().then([context](auto result) mutable {
+    context.getResults().setHandle(result.getHandle());
+  });
+}
+
+kj::Promise<void> BackendImpl::claimedNotificationHandle(ClaimedNotificationHandleContext context) {
+  auto req = driverSource().claimedNotificationHandleRequest();
+  req.setSaveTemplate(context.getParams().getSaveTemplate());
+  return req.send().then([context](auto result) mutable {
+    context.getResults().setHandle(result.getHandle());
+  });
+}
+
+// The supervisor binds the grain ID here. Applications supply only the opaque
+// token. Ordinary core calls retain their original target and pipelining.
+class BackendImpl::GrainCore final: public capnp::Capability::Server {
+public:
+  GrainCore(BackendImpl& backend, kj::StringPtr grainId)
+      : backend(backend), grainId(kj::str(grainId)) {}
+  DispatchCallResult dispatchCall(uint64_t interfaceId, uint16_t methodId,
+      capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) override {
+    auto params = context.getParams();
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 3) {
+      auto req = backend.driverSource().dropDriverRequest();
+      req.setGrainId(grainId);
+      req.setToken(params.getAs<SandstormCore::DropParams>().getToken());
+      return {req.send().ignoreResult(), false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 0) {
+      auto req = backend.driverSource().restoreDriverRequest();
+      req.setGrainId(grainId);
+      req.setToken(params.getAs<SandstormCore::RestoreParams>().getToken());
+      return {req.send().then([context](auto response) mutable {
+        context.getResults().initAs<SandstormCore::RestoreResults>().setCap(response.getCap());
+      }), false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 1) {
+      auto save = params.getAs<SandstormCore::MakeTokenParams>();
+      auto req = backend.driverSource().makeObjectTokenRequest();
+      req.setGrainId(grainId);
+      req.setRef(save.getRef());
+      req.setOwner(save.getOwner());
+      req.setRequirements(save.getRequirements());
+      return {req.send().then([context](auto response) mutable {
+        context.getResults().initAs<SandstormCore::MakeTokenResults>().setToken(response.getToken());
+      }), false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 2) {
+      auto req = backend.driverSource().wakeLocksRequest();
+      req.setGrainId(grainId);
+      context.getResults().initAs<SandstormCore::GetOwnerNotificationTargetResults>()
+          .setWakeLocks(req.send().getRegistrar());
+      return {kj::READY_NOW, false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 7) {
+      auto req = backend.driverSource().backgroundActivityRequest();
+      req.setGrainId(grainId);
+      auto activity = params.getAs<SandstormCore::BackgroundActivityParams>();
+      req.setGeneration(activity.getGeneration());
+      if (activity.hasView()) req.setView(activity.getView());
+      req.setEvent(activity.getEvent());
+      return {req.send().ignoreResult(), false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 8) {
+      auto req = backend.driverSource().reportGrainSizeRequest();
+      req.setGrainId(grainId);
+      req.setBytes(params.getAs<SandstormCore::ReportGrainSizeParams>().getBytes());
+      return {req.send().ignoreResult(), false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 9) {
+      auto req = backend.driverSource().getIdentityIdRequest();
+      req.setGrainId(grainId);
+      req.setIdentity(params.getAs<SandstormCore::GetIdentityIdParams>().getIdentity());
+      return {req.send().then([context](auto response) mutable {
+        context.getResults().initAs<SandstormCore::GetIdentityIdResults>().setId(response.getId());
+      }), false};
+    }
+    if (interfaceId == capnp::typeId<SandstormCore>() && methodId == 10) {
+      auto req = backend.driverSource().scheduleRequest();
+      req.setGrainId(grainId);
+      req.setJob(params.getAs<ScheduledJob>());
+      return {req.send().ignoreResult(), false};
+    }
+    return {KJ_EXCEPTION(UNIMPLEMENTED, "Unsupported SandstormCore method", interfaceId, methodId), false};
+  }
+private:
+  BackendImpl& backend;
+  kj::String grainId;
+};
+
 SandstormCore::Client BackendImpl::coreForGrain(kj::StringPtr grainId) {
+  if (!nativeNetwork) return legacyCoreForGrain(grainId);
+  return capnp::Capability::Client(kj::heap<GrainCore>(*this, grainId)).castAs<SandstormCore>();
+}
+
+SandstormCore::Client BackendImpl::legacyCoreForGrain(kj::StringPtr grainId) {
   auto req = coreFactory.getSandstormCoreRequest();
   req.setGrainId(grainId);
   return req.send().getCore();
+}
+
+GrainCallbacks::Client BackendImpl::driverSource() {
+  KJ_IF_MAYBE(existing, source) { return *existing; }
+  GrainCallbacks::Client connecting(network.parseAddress("unix:/var/sandstorm/socket/rust-shell-services")
+      .then([](kj::Own<kj::NetworkAddress> addr) {
+        return addr->connect().attach(kj::mv(addr));
+      }).then([this](kj::Own<kj::AsyncIoStream> stream) {
+        auto rpc = kj::heap<capnp::TwoPartyClient>(*stream).attach(kj::mv(stream));
+        auto cap = rpc->bootstrap().castAs<GrainCallbacks>();
+        auto disconnected = rpc->onDisconnect().then([this]() { source = nullptr; });
+        tasks.add(disconnected.attach(kj::mv(rpc)));
+        return cap;
+      }).catch_([this](kj::Exception&& e) -> kj::Promise<GrainCallbacks::Client> {
+        source = nullptr;
+        return kj::mv(e);
+      }));
+  source = kj::cp(connecting);
+  return connecting;
 }
 
 void BackendImpl::taskFailed(kj::Exception&& exception) {
