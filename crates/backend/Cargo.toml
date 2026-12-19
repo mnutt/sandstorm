@@ -1,0 +1,23 @@
+[package]
+name = "sandstorm-backend"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+sandstorm-backend-schema.workspace = true
+sandstorm-model.workspace = true
+bson.workspace = true
+capnp.workspace = true
+capnp-rpc.workspace = true
+futures.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+bytes = "1"
+http = "1"
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
