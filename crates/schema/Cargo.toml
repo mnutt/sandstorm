@@ -1,0 +1,17 @@
+[package]
+name = "sandstorm-schema"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+# Generated bindings have no standalone tests.
+test = false
+doctest = false
+
+[dependencies]
+capnp.workspace = true
+
+[build-dependencies]
+capnpc.workspace = true
