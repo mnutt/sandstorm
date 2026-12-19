@@ -264,6 +264,8 @@ update-deps:
 # up-to-date version of Clang which is used to build Chrome, conveniently maintained as a git repo
 # (which we can pin to a commit) containing a nice script that will download precompiled binaries.
 
+# CI supplies system compilers for the whole job.
+LLVM_BUILD = $(if $(findstring /deps/llvm-build/,$(CC) $(CXX)),deps/llvm-build)
 deps/llvm-build: FORCE | tmp/.deps
 	@$(call color,checking Clang binaries from Chromium project)
 	@if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git submodule update --init deps/clang; fi
@@ -271,12 +273,19 @@ deps/llvm-build: FORCE | tmp/.deps
 	@test -e deps/llvm-build/bin/clang++ || ln -s clang deps/llvm-build/bin/clang++
 
 # ====================================================================
+# CI restores the bootstrap executable and static libraries together.
+ifeq ($(USE_CACHED_NATIVE),true)
+tmp/ekam-bin: deps/ekam/bin/ekam-bootstrap | tmp/.deps
+	ln -sf ../$< $@
+else
 # build BoringSSL
 
-deps/boringssl/build/Makefile: | tmp/.deps deps/llvm-build
+deps/boringssl/build/Makefile: | tmp/.deps $(LLVM_BUILD)
 	@$(call color,configuring BoringSSL)
 	@mkdir -p deps/boringssl/build
-	cd deps/boringssl/build && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DCMAKE_C_FLAGS="-fPIE" -DCMAKE_CXX_FLAGS="-fPIE" ..
+	cd deps/boringssl/build && cmake -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" \
+		-DCMAKE_C_FLAGS="-fPIE" -DCMAKE_CXX_FLAGS="-fPIE" ..
 
 # Let BoringSSL check its source dependencies after a submodule update.
 deps/boringssl/build/libssl.a: deps/boringssl/build/Makefile FORCE
@@ -289,7 +298,7 @@ deps/boringssl/build/libcrypto.a: | deps/boringssl/build/libssl.a
 # ====================================================================
 # build libsodium
 
-deps/libsodium/build/Makefile: | tmp/.deps deps/llvm-build
+deps/libsodium/build/Makefile: | tmp/.deps $(LLVM_BUILD)
 	@$(call color,configuring libsodium)
 	@mkdir -p deps/libsodium/build
 	cd deps/libsodium/build && ../configure --disable-shared CC="$(CC)"
@@ -307,14 +316,15 @@ tmp/ekam-bin: tmp/.deps
 	@which ekam >/dev/null && ln -s "`which ekam`" tmp/ekam-bin || \
 	    (cd deps/ekam && $(MAKE) bin/ekam-bootstrap && \
 	     cd ../.. && ln -s ../deps/ekam/bin/ekam-bootstrap tmp/ekam-bin)
+endif
 
-tmp/.ekam-run: deps/ekam-ccache.sh shell/.meteor/release $(wildcard src/node-capnp/*) tmp/ekam-bin src/sandstorm/* tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+tmp/.ekam-run: deps/ekam-ccache.sh shell/.meteor/release $(wildcard src/node-capnp/*) tmp/ekam-bin src/sandstorm/* tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a | $(LLVM_BUILD)
 	@$(call color,building sandstorm with ekam)
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
 	    CXX_WRAPPER="$(CXX_WRAPPER)" LIBS="$(LIBS2)" NODEJS=$(NODEJS) tmp/ekam-bin -j$(PARALLEL)
 	@touch tmp/.ekam-run
 
-continuous: tmp/.deps deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a | deps/llvm-build
+continuous: tmp/.deps deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a | $(LLVM_BUILD)
 	@CC="$(CC)" CXX="$(CXX)" CFLAGS="$(CFLAGS2)" CXXFLAGS="$(CXXFLAGS2)" \
 	    CXX_WRAPPER="$(CXX_WRAPPER)" LIBS="$(LIBS2)" NODEJS=$(NODEJS) $(EKAM) -j$(PARALLEL) -c -n :41315 || \
 	    ($(call color,You probably need to install ekam and put it on your path; see github.com/sandstorm-io/ekam) && false)
