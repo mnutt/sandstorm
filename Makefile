@@ -146,6 +146,12 @@ IMAGES= \
 
 all: sandstorm-$(BUILD).tar.xz
 
+include deps/mongo.env
+MONGO_URLS := $(LEGACY_MONGO_URL) $(MONGO26_URL) $(MONGO7_URL) $(MONGO_TOOLS_URL) $(MONGOSH_URL)
+MONGO_ARCHIVES := $(addprefix hack/,$(notdir $(MONGO_URLS)))
+$(MONGO_ARCHIVES):
+	$(call download,$(filter %/$(@F),$(MONGO_URLS)))
+
 FIXTURES := $(shell cut -d' ' -f3 deps/fixtures.sha256)
 $(FIXTURES):
 	$(call download,https://dl.sandstorm.org/testapps/$(@F))
@@ -424,9 +430,9 @@ shell-build-debug: tmp/.shell-env
 # ====================================================================
 # Bundle
 
-bundle: tmp/.ekam-run shell-build make-bundle.sh localedata-C meteor-bundle-main.js
+bundle: tmp/.ekam-run shell-build deps/mongo.env $(MONGO_ARCHIVES) make-bundle.sh localedata-C meteor-bundle-main.js
 	@$(call color,bundle)
-	@CC=$(CC) ./make-bundle.sh
+	@SANDSTORM_FROM_MAKE=1 CC="$(CC)" ./make-bundle.sh
 
 sandstorm-$(BUILD).tar.xz: bundle
 	@$(call color,compress release bundle)
