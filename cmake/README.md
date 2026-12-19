@@ -15,3 +15,6 @@ Configuration downloads a checksum-verified Chromium Clang toolchain.
 
 Build `stage-native` to stage binaries, schemas and the Meteor Node addon in
 `build/dev/stage`. Configure with `-DSANDSTORM_BUILD_NODE_CAPNP=OFF` to skip Meteor.
+
+Use `cmake --build --preset dev --target shell-build` to build the Meteor shell.
+Other targets include `dev-shell`, `lint`, `typecheck` and `shell-env`.

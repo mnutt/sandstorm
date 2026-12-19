@@ -14,30 +14,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Finds the capnp module by searching up the directory tree. We expect it to be located in a
-// node_modules subdirectory of one of our parent directories.
+// Tests use the native addon staged by CMake. In a packaged server, search for
+// node_modules in the working directory and its parents.
 //
 // We used to use Npm.require() for this, but Meteor disabled the "search up the tree" behavior
 // in: https://github.com/meteor/meteor/pull/9095
 
 import fs from "fs";
 
-const pathParts = process.cwd().split("/");
-
-let Capnp;
-for (;;) {
-  const path = pathParts.join("/");
-
-  if (fs.existsSync(`${path}/node_modules/capnp.node`)) {
-    Capnp = Npm.require(`${path}/node_modules/capnp.js`);
-    break;
+function findModules() {
+  if (process.env.SANDSTORM_NODE_MODULES_DIR) {
+    return process.env.SANDSTORM_NODE_MODULES_DIR;
   }
 
-  if (pathParts.length === 0) {
-    throw new Error(`Can't find capnp.node, starting from: ${process.cwd()}`);
+  const pathParts = process.cwd().split("/");
+  while (pathParts.length > 0) {
+    const modules = `${pathParts.join("/")}/node_modules`;
+    if (fs.existsSync(`${modules}/capnp.node`)) return modules;
+    pathParts.pop();
   }
 
-  pathParts.pop();
+  throw new Error(`Can't find capnp.node, starting from: ${process.cwd()}`);
 }
 
-export default Capnp;
+export default Npm.require(`${findModules()}/capnp.js`);
