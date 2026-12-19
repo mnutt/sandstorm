@@ -20,10 +20,11 @@
 #include <sandstorm/backend.capnp.h>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <kj/async-io.h>
 #include <capnp/rpc-twoparty.h>
-#include <kj/one-of.h>
+#include <kj/function.h>
 #include <kj/vector.h>
 #include <sandstorm/cgroup2.h>
 
@@ -45,8 +46,12 @@ public:
 
 protected:
   kj::Promise<void> ping(PingContext context) override;
+  kj::Promise<void> tryHoldGrainCreation(TryHoldGrainCreationContext context) override;
   kj::Promise<void> startGrain(StartGrainContext context) override;
   kj::Promise<void> getGrain(GetGrainContext context) override;
+  kj::Promise<void> finishWakeLock(FinishWakeLockContext context) override;
+  kj::Promise<void> pinGrainShutdown(PinGrainShutdownContext context) override;
+  kj::Promise<void> shutdownGrain(ShutdownGrainContext context) override;
   kj::Promise<void> deleteGrain(DeleteGrainContext context) override;
   kj::Promise<void> transferGrain(TransferGrainContext context) override;
   kj::Promise<void> deleteUser(DeleteUserContext context) override;
@@ -61,14 +66,22 @@ protected:
   kj::Promise<void> getGrainStorageUsage(GetGrainStorageUsageContext context) override;
 
 private:
+  kj::Promise<void> writeBackup(BackupGrainContext context);
+  kj::Promise<void> stopGrain(kj::String grainId);
+
   kj::LowLevelAsyncIoProvider& ioProvider;
+  // Exported creation handles may outlive this backend.
+  using CreationHolds = std::map<std::string, std::shared_ptr<kj::AutoCloseFd>>;
+  std::shared_ptr<CreationHolds> creationHolds = std::make_shared<CreationHolds>();
   kj::Network& network;
   SandstormCoreFactory::Client coreFactory;
+  SandstormCore::Client coreForGrain(kj::StringPtr grainId);
   kj::Maybe<uid_t> sandboxUid;   // if not using user namespaces
-  kj::TaskSet tasks;
   kj::Maybe<Cgroup> cgroup;
   bool useExperimentalSeccompFilter;
   bool logSeccompViolations;
+
+  kj::Promise<kj::Maybe<Supervisor::Client>> findRunningSupervisor(kj::StringPtr grainId);
 
   class RunningGrain {
   public:
@@ -91,21 +104,19 @@ private:
     capnp::TwoPartyClient client;
   };
 
-  struct StartingGrain {
-    kj::String grainId;
-    kj::ForkedPromise<Supervisor::Client> promise;
-  };
+  std::map<std::string, kj::ForkedPromise<Supervisor::Client>> supervisors;
 
-  struct BackingUpGrain {
-    kj::ForkedPromise<void> promise;
-    // Promise will be fulfiled when the backup is complete.
+  // Each tail covers the previous operations on the same grain, including failures.
+  struct GrainOperation {
+    uint64_t ticket;
+    kj::ForkedPromise<void> tail;
   };
+  std::map<std::string, GrainOperation> operations;
+  uint64_t nextTicket = 0;
+  kj::Promise<void> serialize(kj::StringPtr grainId, kj::Function<kj::Promise<void>()> action);
 
-  std::map<kj::StringPtr, kj::OneOf<StartingGrain, BackingUpGrain>> supervisors;
-  // Map of possibly-running grains. StartingGrain means the grain is actually
-  // running, or in the process of booting. BackingUpGrain means the grain is
-  // *not* running, but there is an in-progress backup, and it should not be
-  // started until the backup is complete.
+  // Destroy pending RPC work before the maps referenced by its cleanup guards.
+  kj::TaskSet tasks;
 
   // Each bound stream owns one entry. deletePackage marks its matching entries invalid.
   // Streams may outlive the original backend capability.
@@ -116,7 +127,7 @@ private:
 
   kj::Promise<Supervisor::Client> bootGrain(kj::StringPtr grainId, kj::StringPtr packageId,
       spk::Manifest::Command::Reader command, bool isNew, bool devMode, bool mountProce,
-      bool isRetry);
+      uint32_t generation, bool isRetry, int creationFd);
 
   static kj::Promise<void> ignoreAll(kj::AsyncInputStream& input);
   static kj::Promise<kj::String> readAll(kj::AsyncInputStream& input,
