@@ -38,12 +38,37 @@ interface Backend {
 
   startGrain @0 (ownerId :Text, grainId :Text, packageId :Text,
                  command :Package.Manifest.Command, isNew :Bool,
-                 devMode :Bool = false, mountProc :Bool = false)
+                 devMode :Bool = false, mountProc :Bool = false, generation :UInt32 = 0)
              -> (supervisor :Supervisor);
   # Start a grain.
 
+  tryHoldGrainCreation @21 (grainId :Text) -> (hold :Util.Handle);
+  # Returns null if another caller holds this grain ID. Dropping the last reference
+  # to the handle releases the ID for another creation attempt.
+
   getGrain @1 (ownerId :Text, grainId :Text) -> (supervisor :Supervisor);
   # Get the grain if it's running, or throw a DISCONNECTED exception otherwise.
+
+  admitNotificationHandle @20 (claim :Data) -> (handle :import "supervisor.capnp".PersistentHandle);
+  # The driver validates and spends the requester-sealed grant before assuming dismissal ownership.
+
+  claimedNotificationHandle @18 (saveTemplate :Data) -> (handle :import "supervisor.capnp".PersistentHandle);
+  # The trusted shell supplies the validated claim template. The backend driver connection
+  # carries the resulting handle independently of the claiming web session.
+
+  finishWakeLock @17 (grainId :Text, id :UInt32, token :Data, cancel :Bool);
+
+  pinGrainShutdown @19 (grainId :Text, generation :UInt32) -> (target :ShutdownTarget);
+  # Fence out older start requests, then pin the current instance. Null if already stopped.
+  interface ShutdownTarget {
+    stop @0 ();
+    # Acknowledges shutdown of this instance, including its expected disconnect.
+  }
+
+  shutdownGrain @16 (ownerId :Text, grainId :Text);
+  # Stop a grain without deleting data or gateway sessions. Already stopped is success.
+  # Unlike getGrain(), this does not refresh its core through the shell. The backend
+  # absorbs the supervisor's expected disconnect and acknowledges completed shutdown.
 
   deleteGrain @2 (ownerId :Text, grainId :Text);
   # Delete a grain from disk. Succeeds silently if the grain doesn't exist.
