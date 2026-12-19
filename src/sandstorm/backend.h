@@ -18,6 +18,7 @@
 #define SANDSTORM_BACKEND_H_
 
 #include <sandstorm/backend.capnp.h>
+#include <sandstorm/grain-callbacks.capnp.h>
 #include <map>
 #include <memory>
 #include <set>
@@ -42,13 +43,15 @@ public:
               kj::Maybe<Cgroup>&& cgroup,
               kj::Maybe<uid_t> sandboxUid,
               bool useExperimentalSeccompFilter,
-              bool logSeccompViolations);
+              bool logSeccompViolations, bool nativeNetwork = false);
 
 protected:
   kj::Promise<void> ping(PingContext context) override;
   kj::Promise<void> tryHoldGrainCreation(TryHoldGrainCreationContext context) override;
   kj::Promise<void> startGrain(StartGrainContext context) override;
   kj::Promise<void> getGrain(GetGrainContext context) override;
+  kj::Promise<void> admitNotificationHandle(AdmitNotificationHandleContext context) override;
+  kj::Promise<void> claimedNotificationHandle(ClaimedNotificationHandleContext context) override;
   kj::Promise<void> finishWakeLock(FinishWakeLockContext context) override;
   kj::Promise<void> pinGrainShutdown(PinGrainShutdownContext context) override;
   kj::Promise<void> shutdownGrain(ShutdownGrainContext context) override;
@@ -82,7 +85,12 @@ private:
   std::shared_ptr<CreationHolds> creationHolds = std::make_shared<CreationHolds>();
   kj::Network& network;
   SandstormCoreFactory::Client coreFactory;
+  class GrainCore;
   SandstormCore::Client coreForGrain(kj::StringPtr grainId);
+  SandstormCore::Client legacyCoreForGrain(kj::StringPtr grainId);
+  GrainCallbacks::Client driverSource();
+  bool nativeNetwork;
+  kj::Maybe<GrainCallbacks::Client> source;
   kj::Maybe<uid_t> sandboxUid;   // if not using user namespaces
   kj::Maybe<Cgroup> cgroup;
   bool useExperimentalSeccompFilter;
