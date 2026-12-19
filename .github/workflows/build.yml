@@ -4,6 +4,8 @@ on: [push, pull_request, workflow_dispatch]
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 1G
 jobs:
   build_and_test:
     runs-on: ubuntu-24.04
@@ -86,12 +88,19 @@ jobs:
         run: |
             set -o pipefail
             curl https://install.meteor.com/ | sh
+      - name: identify native build inputs
+        id: native
+        run: |
+          # Include the submodule pins and wrapper via the deps tree.
+          inputs=$(git rev-parse HEAD:src HEAD:deps HEAD:Makefile HEAD:shell/.meteor/release | sha256sum)
+          echo "hash=${inputs%% *}" >> "$GITHUB_OUTPUT"
+          echo "compiler=$(clang --version | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: cache ccache files
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ github.run_number }}
-          restore-keys: ccache-
+          key: ekam-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-${{ steps.native.outputs.hash }}
+          restore-keys: ekam-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-
       - name: print and zero ccache stats
         run: |
             mkdir -p "$CCACHE_DIR"
@@ -100,12 +109,10 @@ jobs:
       - name: make fast
         run: |
             set -x
-            export CCACHE_COMPRESS="true"
-            export CCACHE_COMPRESSLEVEL="6"
-            export CCACHE_MAXSIZE="1G"
-            #     export CCACHE_DEBUG=1
-            export CCACHE_SLOPPINESS="time_macros"
-            export PATH=/usr/lib/ccache:$CLANGDIR:$PATH
+            # Ekam needs real compilers for preprocessing. Cache BoringSSL
+            # separately through CMake's launcher rather than PATH shims.
+            export CMAKE_C_COMPILER_LAUNCHER=ccache
+            export CMAKE_CXX_COMPILER_LAUNCHER=ccache
             # Use Python 3.10 for node-gyp (3.11+ removed 'rU' mode)
             export npm_config_python=$(which python)
 
@@ -120,13 +127,6 @@ jobs:
       - name: print ccache stats
         run: |
             ccache -s
-      #      # for debugging ccache misses
-      #      find . -iname *ccache* | tar -czf ccache-debug.tar.gz -T /dev/stdin
-      #- name: upload ccache debug tarball
-      #  uses: actions/upload-artifact@v1
-      #  with:
-      #    name: ccache-debug.tar.gz
-      #    path: ccache-debug.tar.gz
       - name: upload sandstorm tarball
         if: always()
         uses: actions/upload-artifact@v4
