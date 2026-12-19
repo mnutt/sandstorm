@@ -26,6 +26,9 @@ struct Config {
   kj::String mailUrl = nullptr;
   kj::String updateChannel = nullptr;
   kj::String sandcatsHostname = nullptr;
+  kj::String sandcatsBackend = kj::str("legacy");
+  kj::String sandcatsAddressMode = kj::str("observed");
+  kj::String sandcatsIpAddress = nullptr;
   bool allowDemoAccounts = false;
   bool isTesting = false;
   bool allowDevAccounts = false;
