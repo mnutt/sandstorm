@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <kj/debug.h>
+#include <kj/compat/url.h>
 #include <kj/parse/char.h>
 
 #include "util.h"
@@ -195,6 +196,17 @@ Config readConfig(const char *path, bool parseUids) {
       } else {
         KJ_FAIL_REQUIRE("invalid config value HTTPS_PORT", value);
       }
+    } else if (key == "RUST_SHELL_DEV_PORT") {
+      KJ_IF_MAYBE(p, parseUInt(value, 10)) {
+        KJ_REQUIRE(*p > 0 && *p <= 65535, "invalid RUST_SHELL_DEV_PORT", value);
+        config.rustShellDevPort = *p;
+      } else {
+        KJ_FAIL_REQUIRE("invalid RUST_SHELL_DEV_PORT", value);
+      }
+    } else if (key == "RUST_SHELL_ONLY") {
+      KJ_REQUIRE(value == "true" || value == "yes" || value == "false" || value == "no",
+          "invalid RUST_SHELL_ONLY", value);
+      config.rustShellOnly = value == "true" || value == "yes";
     } else if (key == "PORT") {
         maybePortValue = kj::mv(value);
     } else if (key == "MONGO_PORT") {
@@ -291,6 +303,29 @@ Config readConfig(const char *path, bool parseUids) {
     config.ports = kj::mv(ports);
   }
 
+  if (config.rustShellOnly &&
+      config.httpsPort == nullptr && config.rootUrl.startsWith("http://")) {
+    // Local development keeps the shell's Secure, host-only cookies.
+    auto url = kj::Url::parse(config.rootUrl);
+    KJ_REQUIRE(config.rootUrl == kj::str("http://", url.host),
+        "Rust shell HTTP requires a plain localhost origin");
+    auto host = kj::mv(url.host);
+    KJ_IF_MAYBE(colon, host.findFirst(':')) { host = kj::str(host.slice(0, *colon)); }
+    KJ_REQUIRE((config.bindIp == "127.0.0.1" || config.bindIp == "::1") &&
+        (host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1"),
+        "Rust shell HTTP requires a loopback BIND_IP and localhost BASE_URL");
+  } else if (config.rustShellOnly) {
+    KJ_REQUIRE(config.httpsPort != nullptr && config.rootUrl.startsWith("https://"),
+        "Rust shell requires HTTPS_PORT and an https BASE_URL");
+  }
+  KJ_IF_MAYBE(port, config.rustShellDevPort) {
+    KJ_REQUIRE(config.rustShellOnly, "RUST_SHELL_DEV_PORT requires the Rust shell");
+    KJ_REQUIRE(*port != config.mongoPort && *port != config.smtpListenPort,
+        "RUST_SHELL_DEV_PORT conflicts with another service");
+    for (auto existing: config.ports) {
+      KJ_REQUIRE(*port != existing, "RUST_SHELL_DEV_PORT conflicts with PORT/HTTPS_PORT");
+    }
+  }
   return config;
 }
 

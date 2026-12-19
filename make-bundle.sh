@@ -98,41 +98,51 @@ for CMD in bsdtar zip unzip xz gpg; do
   fi
 done
 
-METEOR_DEV_BUNDLE=$(./find-meteor-dev-bundle.sh)
+# With the Rust workspace root, use the standalone server and its compiled assets.
+RUST_WORKSPACE=${1:-}
+if [[ -n $RUST_WORKSPACE ]]; then
+  mkdir -p bundle/{bin,rust-shell}
+  cp "$RUST_WORKSPACE/target/release/sandstorm-rust-shell" bundle/bin/
+  cp -r "$RUST_WORKSPACE/frontend/dist" bundle/rust-shell/
+else
+  METEOR_DEV_BUNDLE=$(./find-meteor-dev-bundle.sh)
 
-# Start with the meteor bundle.
-cp -r shell-build/bundle bundle
-rm -f bundle/README
-cp meteor-bundle-main.js bundle/sandstorm-main.js
+  # Start with the meteor bundle.
+  cp -r shell-build/bundle bundle
+  rm -f bundle/README
+  cp meteor-bundle-main.js bundle/sandstorm-main.js
 
-# Meteor wants us to do `npm install` in the bundle to prepare it. Its generated server manifest
-# pins build helpers that have since received security fixes, so update those pins before install.
-# Native extensions must use Meteor's Node and build helpers rather than whatever is first on the
-# host PATH.
-(cd bundle/programs/server && \
- chmod u+w package.json npm-shrinkwrap.json && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" pkg set \
-     overrides.tar=8.0.5 \
-     dependencies.underscore=1.13.8 \
-     dependencies.node-gyp=12.4.0 \
-     dependencies.@mapbox/node-pre-gyp=2.0.3 && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" install --omit=dev --no-audit && \
- PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
+  # Meteor wants us to do `npm install` in the bundle to prepare it. Its generated server manifest
+  # pins build helpers that have since received security fixes, so update those pins before install.
+  # Native extensions must use Meteor's Node and build helpers rather than whatever is first on the
+  # host PATH.
+  (cd bundle/programs/server && \
+   chmod u+w package.json npm-shrinkwrap.json && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" pkg set \
+       overrides.tar=8.0.5 \
+       dependencies.underscore=1.13.8 \
+       dependencies.node-gyp=12.4.0 \
+       dependencies.@mapbox/node-pre-gyp=2.0.3 && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" install --omit=dev --no-audit && \
+   PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
+     "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
 
-# Ensure node-capnp is present where server startup looks first
-# (process.cwd() starts at /programs/server in the runtime chroot).
-mkdir -p bundle/programs/server/node_modules
-cp node_modules/capnp.js bundle/programs/server/node_modules/capnp.js
-cp node_modules/capnp.node bundle/programs/server/node_modules/capnp.node
+  # Ensure node-capnp is present where server startup looks first
+  # (process.cwd() starts at /programs/server in the runtime chroot).
+  mkdir -p bundle/programs/server/node_modules
+  cp node_modules/capnp.js bundle/programs/server/node_modules/capnp.js
+  cp node_modules/capnp.node bundle/programs/server/node_modules/capnp.node
+  mkdir -p bundle/bin
+  cp "$METEOR_DEV_BUNDLE/bin/node" bundle/bin
+  cp -r node_modules bundle
+fi
 
 # Copy over key binaries.
 mkdir -p bundle/bin
 cp bin/sandstorm-http-bridge bundle/bin/sandstorm-http-bridge
 cp bin/sandstorm bundle/sandstorm
-cp $METEOR_DEV_BUNDLE/bin/node bundle/bin
 
 # The platform updater authenticates releases with the same OpenPGP key used by install.sh.
 # Keep these outside of the chroot's include tree: they are runtime trust data for the updater.
@@ -183,9 +193,16 @@ rm -rf ${MONGO26_BASE}
 # Both versions are bundled - users run 'sandstorm migrate-mongo'
 # to upgrade their database from 2.6 to 7.0.
 MONGO7_VERSION=7.0.45
-MONGO7_FILENAME=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}.tgz
+if [[ -n $RUST_WORKSPACE ]]; then
+  # The standalone build uses OpenSSL 3.
+  MONGO7_BASE=mongodb-linux-x86_64-ubuntu2204-${MONGO7_VERSION}
+  MONGO7_SHA256=c2eec1e4aaee967838430ac57fc7d46c22f566c718eda6033e32add80d506f8b
+else
+  MONGO7_BASE=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}
+  MONGO7_SHA256=9a9c20d284f91f12ba142b730085a97db7e86ad8d9676d71f88a0f0f005cfd2e
+fi
+MONGO7_FILENAME=$MONGO7_BASE.tgz
 MONGO7_PATH="hack/$MONGO7_FILENAME"
-MONGO7_SHA256=9a9c20d284f91f12ba142b730085a97db7e86ad8d9676d71f88a0f0f005cfd2e
 if [ ! -e "$MONGO7_PATH" ] ; then
   echo "Fetching MongoDB 7.0..."
   secureCurlDownload "$MONGO7_PATH" "https://fastdl.mongodb.org/linux/$MONGO7_FILENAME"
@@ -195,8 +212,6 @@ verifySha256 "$MONGO7_PATH" "$MONGO7_SHA256" "MongoDB 7.0 package"
 
 # Extract mongod from MongoDB 7.0 package.
 # Note: MongoDB 7.0 doesn't include the legacy mongo shell, use mongosh instead.
-MONGO7_BASE=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}
-mkdir -p bundle/bin
 tar xf $MONGO7_PATH ${MONGO7_BASE}/bin/mongod
 cp ${MONGO7_BASE}/bin/mongod bundle/bin/mongod7
 rm -rf ${MONGO7_BASE}
@@ -262,9 +277,6 @@ mkdir -p bundle/usr/include/{capnp,sandstorm}
 cp src/capnp/!(*test*).capnp bundle/usr/include/capnp
 cp src/sandstorm/!(*-internal).capnp bundle/usr/include/sandstorm
 
-# Copy over node_modules.
-cp -r node_modules bundle
-
 # Copy over all necessary shared libraries.
 (ldd bundle/bin/* $(find bundle -name '*.node') || true) | grep -o '[[:space:]]/[^ ]*' | copyDeps
 
@@ -319,7 +331,7 @@ localedef --no-archive --inputfile=./localedata-C --charmap=UTF-8 bundle/usr/lib
 # usually compress well, add basically no runtime perf impact when not being used by other tools,
 # and the debug sections probably won't even get mapped until used let alone faulted in.
 
-if [ -e .git ]; then
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   git rev-parse HEAD > bundle/git-revision
 else
   echo "unknown" > bundle/git-revision

@@ -33,6 +33,7 @@
 #include <sys/mount.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/signalfd.h>
 #include <sys/wait.h>
 #include <sys/sendfile.h>
@@ -64,6 +65,7 @@
 #include "backend.h"
 #include "backup.h"
 #include "gateway.h"
+#include "gateway-http.h"
 #include "config.h"
 #include "release-signature.h"
 
@@ -506,8 +508,8 @@ public:
               return kj::MainBuilder(context, VERSION,
                       "Configures Sandstorm with information about your DNS provider to be "
                       "used to pass ACME challenges in order to issue TLS certificates. "
-                      "The npm module `acme-dns-01-<module>` shall be used to pass challenges, "
-                      "with <json> (a JSON string) parsed and passed to the module's constructor. "
+                      "Select a bundled DNS provider by name, "
+                      "with <json> containing its provider-specific configuration. "
                       "Only certain modules are supported; see the documentation for info. "
                       "This command is not necessary for sandcats.io users.")
                   .expectArg("<module>", KJ_BIND_METHOD(*this, setAcmeChallengeModule))
@@ -515,6 +517,18 @@ public:
                   .build();
             },
             "Configure DNS provider for ACME challenges.")
+        .addSubCommand("install-certificate",
+            [this]() {
+              return kj::MainBuilder(context, VERSION,
+                      "Install a PEM certificate chain and matching unencrypted private key "
+                      "in a standalone installation.")
+                  .expectArg("<fullchain.pem>", [this](kj::StringPtr path) {
+                    certificatePath = path;
+                    return true;
+                  })
+                  .expectArg("<private-key.pem>", KJ_BIND_METHOD(*this, installCertificate))
+                  .build();
+            }, "Install a TLS certificate for the standalone gateway.")
         .addSubCommand("renew-certificate",
             [this]() {
               return kj::MainBuilder(context, VERSION,
@@ -857,7 +871,7 @@ public:
       }
 
       if (!updateFileIsChannel) {
-        unpackUpdate(raiiOpen(updateFile, O_RDONLY));
+        unpackUpdate(raiiOpen(updateFile, O_RDONLY), config);
       } else if (!checkForUpdates(updateFile, "manual", config)) {
         context.exit();
       }
@@ -881,6 +895,10 @@ public:
     auto hexString = kj::encodeHex(bytes);
 
     auto config = readConfig();
+
+    // Serialize rotation with a native browser redemption of the previous token.
+    auto tokenDirectory = raiiOpen("../var/sandstorm", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    KJ_SYSCALL(flock(tokenDirectory, LOCK_EX));
 
     // Remove old token if present.
     unlink("../var/sandstorm/adminToken");
@@ -1239,18 +1257,21 @@ public:
     auto io = kj::setupAsyncIo();
     ShellCliClient client(*this, io.provider->getNetwork());
 
-    client.finish(kj::retryOnDisconnect([&]() {
-      auto req = client.getCap().createAcmeAccountRequest();
-      req.setDirectory(acmeDirectory);
-      req.setEmail(email);
-      req.setAgreeToTerms(acceptedAcmeTos);
-      return req.send().ignoreResult();
-    })).wait(io.waitScope);
+    auto req = client.getCap().createAcmeAccountRequest();
+    req.setDirectory(acmeDirectory);
+    req.setEmail(email);
+    req.setAgreeToTerms(acceptedAcmeTos);
+    client.finish(req.send().ignoreResult()).wait(io.waitScope);
     KJ_UNREACHABLE;
   }
 
   kj::StringPtr acmeChallengeModule;
   kj::MainBuilder::Validity setAcmeChallengeModule(kj::StringPtr module) {
+    changeToInstallDir();
+    if (readConfig().rustShellOnly) {
+      acmeChallengeModule = module;
+      return true;  // Validated by the native shell-cli capability.
+    }
     auto path = kj::str(getInstallDir(), "/programs/server/npm/node_modules/acme-dns-01-", module);
     if (access(path.cStr(), F_OK) < 0) {
       return kj::str("unknown module: ", module);
@@ -1268,6 +1289,19 @@ public:
       req.setOptions(options);
       return req.send().ignoreResult();
     })).wait(io.waitScope);
+    KJ_UNREACHABLE;
+  }
+
+  kj::StringPtr certificatePath;
+  bool installCertificate(kj::StringPtr keyPath) {
+    auto chain = readAll(certificatePath);
+    auto key = readAll(keyPath);
+    auto io = kj::setupAsyncIo();
+    ShellCliClient client(*this, io.provider->getNetwork());
+    auto req = client.getCap().installCertificateRequest();
+    req.setChain(chain);
+    req.setKey(key);
+    client.finish(req.send().ignoreResult()).wait(io.waitScope);
     KJ_UNREACHABLE;
   }
 
@@ -2347,8 +2381,15 @@ private:
       context.warning("Note: Not accepting \"spk dev\" connections because not running as root.");
     }
 
-    pid_t nodePid = startNode(config, fdBundle);
+    pid_t nodePid = config.rustShellOnly ? 0 : startNode(config, fdBundle);
     int64_t nodeStartTime = getTime();
+
+    pid_t rustShellPid = 0;
+    int64_t rustShellStartTime = getTime();
+    if (config.rustShellOnly) {
+      context.warning("** Starting experimental Rust shell...");
+      rustShellPid = startRustShell(config, fdBundle);
+    }
 
     pid_t gatewayPid = 0;
     context.warning("** Starting Gateway...");
@@ -2370,6 +2411,7 @@ private:
         bool gatewayDied = false;
         bool mongoDied = false;
         bool nodeDied = false;
+        bool rustShellDied = false;
         for (;;) {
           int status;
           pid_t deadPid = waitpid(-1, &status, WNOHANG);
@@ -2384,6 +2426,8 @@ private:
             mongoDied = true;
           } else if (deadPid == nodePid) {
             nodeDied = true;
+          } else if (deadPid == rustShellPid) {
+            rustShellDied = true;
           } else if (deadPid == devDaemonPid) {
             // We don't restart the dev daemon since it should never crash in the first place.
             // Just record that we already reaped it.
@@ -2412,8 +2456,13 @@ private:
           nodePid = startNode(config, fdBundle);
           nodeStartTime = getTime();
         }
+        if (rustShellDied) {
+          maybeWaitAfterChildDeath("Rust shell", rustShellStartTime);
+          rustShellPid = startRustShell(config, fdBundle);
+          rustShellStartTime = getTime();
+        }
 
-        if (mongoDied && !nodeDied) {
+        if (mongoDied && nodePid != 0 && !nodeDied) {
           // If the back-end died then we unfortunately need to restart node as well.
           context.warning("** Restarting front-end due to back-end failure");
           killChild("Front-end", nodePid);
@@ -2423,6 +2472,7 @@ private:
       } else if (siginfo.ssi_signo == SIGINT) {
         if (siginfo.ssi_int) {
           // Requested startup of front-end after previous shutdown.
+          if (config.rustShellOnly) continue;
           if (nodePid == 0) {
             context.warning("** Starting front-end after dev-shell disconnected");
             nodePid = startNode(config, fdBundle);
@@ -2443,6 +2493,7 @@ private:
         // SIGTERM or something.
         context.warning("** Shutting down due to signal");
         killChild("Gateway", gatewayPid);
+        killChild("Rust shell", rustShellPid);
         killChild("Front-end", nodePid);
         killChild("MongoDB", mongoPid);
         killChild("Back-end", backendPid);
@@ -2508,16 +2559,26 @@ private:
       KJ_LOG(WARNING, "Starting MongoDB 7.0");
 
       // MongoDB 7.0 requires keyFile for replica set auth
-      // Generate one if it doesn't exist
+      // The launcher serializes startup. Discard an unpublished key after an interrupted boot.
       if (access("/var/mongo/keyfile", F_OK) != 0) {
+        KJ_REQUIRE(errno == ENOENT, "Could not access MongoDB keyfile", strerror(errno));
+        constexpr auto pending = "/var/mongo/keyfile.pending";
+        if (unlink(pending) < 0 && errno != ENOENT) {
+          KJ_FAIL_SYSCALL("unlink(keyfile.pending)", errno);
+        }
+
         // Generate a random keyFile (MongoDB requires 6-1024 chars)
         kj::byte randomBytes[512];  // 512 bytes -> 1024 hex chars
         randombytes_buf(randomBytes, sizeof(randomBytes));
         auto hexString = kj::encodeHex(randomBytes);
 
-        auto keyFd = raiiOpen("/var/mongo/keyfile", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        auto keyFd = raiiOpen(pending, O_WRONLY | O_CREAT | O_EXCL, 0600);
         kj::FdOutputStream(keyFd.get()).write(hexString.begin(), hexString.size());
-        KJ_SYSCALL(chown("/var/mongo/keyfile", config.uids.uid, config.uids.gid));
+        KJ_SYSCALL(fchown(keyFd, config.uids.uid, config.uids.gid));
+        KJ_SYSCALL(fsync(keyFd));
+        KJ_SYSCALL(rename(pending, "/var/mongo/keyfile"));
+        auto dir = raiiOpen("/var/mongo", O_RDONLY | O_DIRECTORY);
+        KJ_SYSCALL(fsync(dir));
       }
 
       KJ_SYSCALL(execl("/bin/mongod7", "/bin/mongod7", "--fork",
@@ -2537,15 +2598,24 @@ private:
     if (status == 0) {
       // Create the mongo user if it hasn't been created already. This must happen before
       // waiting for election since we need the password file to authenticate.
-      maybeCreateMongoUser(config, fdBundle);
-
-      // Even after the startup command exits, MongoDB takes time to elect itself as master of the
-      // repl set (of which it is the only member). If Node connects during this time, it fails,
-      // sometimes without actually exiting, leaving the entire server hosed.
-      KJ_LOG(WARNING, "Waiting for MongoDB replica set election");
-      auto password = trim(readAll(raiiOpen("/var/mongo/passwd", O_RDONLY)));
-      waitForMongoElection(config, config.mongoPort, password.asPtr());
-      KJ_LOG(WARNING, "Done waiting for MongoDB");
+      // A preceding standalone boot may already have created the Mongo user.
+      // Complete publication with its original secret before starting either shell.
+      if (config.rustShellOnly || access("/var/mongo/passwd.pending", F_OK) == 0) {
+        Subprocess bootstrap([&]() -> int {
+          fdBundle.closeAll();
+          dropPrivs(config.uids);
+          clearSignalMask();
+          auto port = kj::str(config.mongoPort);
+          KJ_SYSCALL(execl("/bin/sandstorm-rust-shell", "/bin/sandstorm-rust-shell",
+              "--initialize-mongo", port.cStr(), EXEC_END_ARGS));
+          KJ_UNREACHABLE;
+        });
+        bootstrap.waitForSuccess();
+      } else {
+        maybeCreateMongoUser(config, fdBundle);
+        auto password = trim(readAll(raiiOpen("/var/mongo/passwd", O_RDONLY)));
+        waitForMongoElection(config, config.mongoPort, password.asPtr());
+      }
       KJ_IF_MAYBE(mongoPid, parseUInt(trim(readAll("/var/pid/mongo.pid")), 10)) {
         return *mongoPid;
       }
@@ -2668,30 +2738,53 @@ private:
         grainsCgroup = Cgroup("/run/cgroup2").getOrMakeChild("grains");
       });
 
-      paf.fulfiller->fulfill(kj::heap<BackendImpl>(
+      auto legacyFactory = [&]() {
+        return config.rustShellOnly
+            ? SandstormCoreFactory::Client(KJ_EXCEPTION(UNIMPLEMENTED, "Meteor shell disabled"))
+            : server.getBootstrap().castAs<SandstormCoreFactory>();
+      };
+      Backend::Client backend = kj::heap<BackendImpl>(
         *io.lowLevelProvider,
         network,
-        server.getBootstrap().castAs<SandstormCoreFactory>(),
+        legacyFactory(),
         kj::mv(grainsCgroup),
         sandboxUid,
         config.useExperimentalSeccompFilter,
-        config.logSeccompViolations));
+        config.logSeccompViolations, config.rustShellOnly);
+      paf.fulfiller->fulfill(kj::cp(backend));
 
       auto gatewayServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
-        return server.getBootstrap().castAs<SandstormCoreFactory>()
-            .getGatewayRouterRequest().send().getRouter();
+        return legacyFactory().getGatewayRouterRequest().send().getRouter();
       }));
+
+      // Only the local shell service account may obtain the privileged backend.
+      kj::Promise<void> rustBackend = kj::NEVER_DONE;
+      if (config.rustShellOnly) {
+        const char* path = "/var/sandstorm/socket/rust-shell-backend";
+        if (unlink(path) < 0) KJ_REQUIRE(errno == ENOENT, "unlink backend socket", errno);
+        auto oldMask = umask(0077);
+        auto rustListener = network.parseAddress(kj::str("unix:", path))
+            .wait(io.waitScope)->listen();
+        umask(oldMask);
+        KJ_SYSCALL(chmod(path, 0600));
+        auto rustServer = kj::heap<capnp::TwoPartyServer>(kj::cp(backend));
+        rustBackend = rustServer->listen(*rustListener)
+            .attach(kj::mv(rustListener), kj::mv(rustServer));
+      }
 
       // Listen for connections on the shell CLI socket and forward them to the shell. We do this
       // in the backend, rather than in the shell itself, mainly because node-capnp lacks support
       // for creating listen sockets.
-      unlink(kj::str("/", ShellCli::SOCKET_PATH).cStr());
-      auto shellCliListener = network.parseAddress(kj::str("unix:/", ShellCli::SOCKET_PATH))
-          .wait(io.waitScope)->listen();
-      auto shellCliServer = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
-        return server.getBootstrap().castAs<SandstormCoreFactory>()
-            .getShellCliRequest().send().getShellCli();
-      }));
+      kj::Promise<void> shellCli = kj::NEVER_DONE;
+      if (!config.rustShellOnly) {
+        unlink(kj::str("/", ShellCli::SOCKET_PATH).cStr());
+        auto listener = network.parseAddress(kj::str("unix:/", ShellCli::SOCKET_PATH))
+            .wait(io.waitScope)->listen();
+        auto cli = kj::heap<capnp::TwoPartyServer>(kj::refcounted<CapRedirector>([&]() {
+          return legacyFactory().getShellCliRequest().send().getShellCli();
+        }));
+        shellCli = cli->listen(*listener).attach(kj::mv(listener), kj::mv(cli));
+      }
 
       // Signal readiness.
       write(outPipe, "ready", 5);
@@ -2699,7 +2792,8 @@ private:
 
       server.listen(kj::mv(listener))
           .exclusiveJoin(gatewayServer->listen(*gatewayListener))
-          .exclusiveJoin(shellCliServer->listen(*shellCliListener))
+          .exclusiveJoin(kj::mv(shellCli))
+          .exclusiveJoin(kj::mv(rustBackend))
           // Rotate logs, keeping 1-2MB worth. We do this in the backend process mainly because
           // it is the only asynchronous process in run-bundle.c++.
           .exclusiveJoin(rotateLog(io.provider->getTimer(),
@@ -2742,7 +2836,9 @@ private:
       kj::CapabilityStreamNetworkAddress backendAddr(*io.provider, *backendCapStream);
       auto backendConn = backendAddr.connect().wait(io.waitScope);
       capnp::TwoPartyClient backendClient(*backendConn);
-      auto router = backendClient.bootstrap().castAs<GatewayRouter>();
+      auto router = config.rustShellOnly
+          ? GatewayRouter::Client(KJ_EXCEPTION(UNIMPLEMENTED, "Meteor router disabled"))
+          : backendClient.bootstrap().castAs<GatewayRouter>();
 
       auto shellHttpConn = fdBundle.consumeClient(FdBundle::SHELL_HTTP, *io.lowLevelProvider);
       kj::CapabilityStreamNetworkAddress shellHttpAddr(*io.provider, *shellHttpConn);
@@ -2762,18 +2858,51 @@ private:
                                  [](const kj::String& str) -> kj::StringPtr { return str; }),
                              config.allowLegacyRelaxedCSP);
 
-      kj::HttpServer server(io.provider->getTimer(), *headerTable, [&](kj::AsyncIoStream& conn) {
-        return kj::heap<RealIpService>(service, hXRealIp, conn);
-      });
+      auto primaryScheme = config.rootUrl.startsWith("https://") ? "https"_kj : "http"_kj;
+      auto makeServer = [&](kj::HttpService& inner, kj::StringPtr scheme) {
+        return kj::heap<kj::HttpServer>(io.provider->getTimer(), *headerTable,
+            [&, scheme](kj::AsyncIoStream& conn) {
+          return kj::heap<RealIpService>(inner, hXRealIp, conn, *headerTable, scheme);
+        });
+      };
+      auto server = makeServer(service, primaryScheme);
 
       auto shellSmptConn = fdBundle.consumeClient(FdBundle::SHELL_SMTP, *io.lowLevelProvider);
       kj::CapabilityStreamNetworkAddress shellSmtpAddr(*io.provider, *shellSmptConn);
 
-      GatewayTlsManager tlsManager(server, shellSmtpAddr, config.privateKeyPassword
+      // Keep the proxy and its upstream address alive longer than the TLS manager's tasks.
+      kj::Own<kj::NetworkAddress> servicesAddress;
+      kj::Own<kj::NetworkAddress> rustAddress;
+      kj::Own<kj::HttpClient> rustClient;
+      kj::Own<kj::HttpService> rustService;
+      if (config.rustShellOnly) {
+        rustAddress = io.provider->getNetwork().parseAddress(
+            "unix:/var/sandstorm/socket/rust-shell-http").wait(io.waitScope);
+        rustClient = kj::newHttpClient(io.provider->getTimer(), *headerTable,
+            *rustAddress, clientSettings);
+        rustService = util::http::newNativeShellHttpService(*rustClient,
+            WildcardMatcher(config.wildcardHost, primaryScheme).makeHost("static"));
+        service.setRustShellService(*rustService);
+      }
+
+      kj::Own<kj::NetworkAddress> rustSmtp;
+      if (config.rustShellOnly) {
+        rustSmtp = io.provider->getNetwork().parseAddress(
+            "unix:/var/sandstorm/socket/rust-shell-smtp").wait(io.waitScope);
+      }
+      GatewayTlsManager tlsManager(*server, config.rustShellOnly ? *rustSmtp : shellSmtpAddr, config.privateKeyPassword
           .map([](const kj::String& str) -> kj::StringPtr { return str; }));
 
+      kj::Promise<void> keys = kj::NEVER_DONE;
+      if (config.rustShellOnly) {
+        servicesAddress = io.provider->getNetwork().parseAddress(
+            "unix:/var/sandstorm/socket/rust-shell-services").wait(io.waitScope);
+        keys = tlsManager.subscribeKeys(*servicesAddress, io.provider->getTimer(), service);
+      } else {
+        keys = tlsManager.subscribeKeys(kj::mv(router));
+      }
       kj::Promise<void> promises = service.cleanupLoop()
-          .exclusiveJoin(tlsManager.subscribeKeys(kj::mv(router)))
+          .exclusiveJoin(kj::mv(keys))
           .exclusiveJoin(backendClient.onDisconnect().then([]() {
             // We aren't set up to reconnect when the backend process dies, so abort instead (the
             // server monitor will then restart the gateway).
@@ -2788,7 +2917,7 @@ private:
         KJ_IF_MAYBE(p, config.httpsPort) {
           isHttps = port == *p;
         }
-        auto promise = isHttps ? tlsManager.listenHttps(*listener) : server.listenHttp(*listener);
+        auto promise = isHttps ? tlsManager.listenHttps(*listener) : server->listenHttp(*listener);
         promises = promises.exclusiveJoin(promise.attach(kj::mv(listener)));
       }
 
@@ -2796,8 +2925,7 @@ private:
         // Listen on other ports.
         auto altPortService = kj::heap<AltPortService>(
             service, *headerTable, config.rootUrl, config.wildcardHost);
-        auto altPortServer = kj::heap<kj::HttpServer>(
-            io.provider->getTimer(), *headerTable, *altPortService);
+        auto altPortServer = makeServer(*altPortService, "http");
         altPortServer = altPortServer.attach(kj::mv(altPortService));
         for (auto port: config.ports.slice(1, config.ports.size())) {
           auto listener = fdBundle.consume(port, *io.lowLevelProvider);
@@ -2807,7 +2935,6 @@ private:
         promises = promises.attach(kj::mv(altPortServer));
       }
 
-      // Listen on SMTP port.
       {
         auto port = config.smtpListenPort;
         auto listener = fdBundle.consume(port, *io.lowLevelProvider);
@@ -2827,6 +2954,74 @@ private:
     return result;
   }
 
+  pid_t startRustShell(const Config& config, FdBundle& fdBundle) {
+    KJ_REQUIRE(access("/bin/sandstorm-rust-shell", X_OK) == 0,
+        "RUST_SHELL_ONLY configured but this bundle has no Rust shell");
+    Subprocess process([&]() -> int {
+      fdBundle.closeAll();
+      dropPrivs(config.uids);
+      clearSignalMask();
+      const char* socket = "/var/sandstorm/socket/rust-shell-http";
+      if (unlink(socket) < 0) {
+        KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust shell socket");
+      }
+      KJ_SYSCALL(setenv("RUST_SHELL_SOCKET", socket, true));
+      const char* servicesSocket = "/var/sandstorm/socket/rust-shell-services";
+      if (unlink(servicesSocket) < 0) {
+        KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust services socket");
+      }
+      KJ_SYSCALL(setenv("RUST_SHELL_SERVICES_SOCKET", servicesSocket, true));
+      auto cliSocket = kj::str("/", ShellCli::SOCKET_PATH);
+      if (unlink(cliSocket.cStr()) < 0) KJ_REQUIRE(errno == ENOENT, "cannot remove stale shell CLI socket");
+      KJ_SYSCALL(setenv("RUST_SHELL_CLI_SOCKET", cliSocket.cStr(), true));
+      const char* smtpSocket = "/var/sandstorm/socket/rust-shell-smtp";
+      if (unlink(smtpSocket) < 0) KJ_REQUIRE(errno == ENOENT, "cannot remove stale Rust SMTP socket");
+      KJ_SYSCALL(setenv("RUST_SHELL_SMTP_SOCKET", smtpSocket, true));
+      KJ_SYSCALL(setenv("RUST_SHELL_MANAGED_DOMAIN", config.sandcatsHostname.cStr(), true));
+      if (config.sandcatsHostname.size() > 0) {
+        KJ_SYSCALL(setenv("RUST_SHELL_SANDCATS_DOMAIN", config.sandcatsHostname.cStr(), true));
+        KJ_SYSCALL(setenv("BIND_IP", config.bindIp.cStr(), true));
+      } else {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_SANDCATS_DOMAIN"));
+      }
+      auto shellUrl = kj::Url::parse(config.rootUrl);
+      auto origin = kj::str(shellUrl.scheme, "://", KJ_REQUIRE_NONNULL(
+          gatewayHttp::canonicalAuthority(shellUrl.host, shellUrl.scheme)));
+      KJ_SYSCALL(setenv("RUST_SHELL_ORIGIN", origin.cStr(), true));
+      KJ_IF_MAYBE(port, config.rustShellDevPort) {
+        KJ_SYSCALL(setenv("RUST_SHELL_DEV_PORT", kj::str(*port).cStr(), true));
+      } else {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_DEV_PORT"));
+      }
+      setupMongoEnvironment(config);
+      if (config.mailUrl != nullptr) {
+        KJ_SYSCALL(setenv("MAIL_URL", config.mailUrl.cStr(), true));
+      }
+      KJ_SYSCALL(setenv("RUST_SHELL_BACKEND_SOCKET", "/var/sandstorm/socket/rust-shell-backend", true));
+      KJ_SYSCALL(setenv("RUST_SHELL_MONGO_URL", getenv("MONGO_URL"), true));
+      // makeMeteorSettings() does not enable allowUninvited in bundled installs.
+      KJ_SYSCALL(setenv("RUST_SHELL_ALLOW_UNINVITED", "false", true));
+      KJ_SYSCALL(setenv("RUST_SHELL_IS_TESTING", config.isTesting ? "true" : "false", true));
+      KJ_SYSCALL(setenv("RUST_SHELL_ALLOW_DEV_ACCOUNTS",
+          config.allowDevAccounts ? "true" : "false", true));
+      KJ_SYSCALL(setenv("RUST_SHELL_BACKUP_DIR", "/var/sandstorm/backups", true));
+      KJ_SYSCALL(setenv("RUST_SHELL_ASSETS", "/rust-shell/dist", true));
+      KJ_SYSCALL(setenv("RUST_SHELL_MAIN_URL", config.rootUrl.cStr(), true));
+      if (config.wildcardHost != nullptr) {
+        KJ_SYSCALL(setenv("RUST_SHELL_WILDCARD_HOST", config.wildcardHost.cStr(), true));
+      } else {
+        KJ_SYSCALL(unsetenv("RUST_SHELL_WILDCARD_HOST"));
+      }
+      KJ_SYSCALL(unsetenv("RUST_SHELL_TEST_BRIDGE"));
+      KJ_SYSCALL(unsetenv("RUST_SHELL_FIXTURE_SOCKET"));
+      KJ_SYSCALL(execl("/bin/sandstorm-rust-shell", "/bin/sandstorm-rust-shell", EXEC_END_ARGS));
+      KJ_UNREACHABLE;
+    });
+    auto pid = process.getPid();
+    process.detach();
+    return pid;
+  }
+
   pid_t startNode(const Config& config, FdBundle& fdBundle) {
     Subprocess process([&]() -> int {
       fdBundle.prepareInheritedFds();
@@ -2835,6 +3030,11 @@ private:
       clearSignalMask();
 
       setupShellEnvironment(config);
+      KJ_IF_MAYBE(password, config.privateKeyPassword) {
+        KJ_SYSCALL(setenv("SANDSTORM_PRIVATE_KEY_PASSWORD", password->cStr(), true));
+      } else {
+        KJ_SYSCALL(unsetenv("SANDSTORM_PRIVATE_KEY_PASSWORD"));
+      }
 
       kj::String buildstamp;
       if (SANDSTORM_BUILD == 0) {
@@ -2862,9 +3062,7 @@ private:
     return result;
   }
 
-  void setupShellEnvironment(const Config& config, kj::StringPtr sandstormHome = nullptr) {
-    KJ_SYSCALL(setenv("SANDSTORM_UPDATE_CHANNEL",
-        config.updateChannel == nullptr ? "none" : config.updateChannel.cStr(), true));
+  void setupMongoEnvironment(const Config& config, kj::StringPtr sandstormHome = nullptr) {
     kj::String authPrefix;
     kj::String authSuffix;
     auto passwordFile = kj::str(sandstormHome, "/var/mongo/passwd");
@@ -2882,6 +3080,17 @@ private:
           true));
     }
 
+    KJ_SYSCALL(setenv("MONGO_URL",
+        kj::str("mongodb://", authPrefix, "127.0.0.1:", config.mongoPort,
+                "/meteor", authSuffix).cStr(),
+        true));
+  }
+
+  void setupShellEnvironment(const Config& config, kj::StringPtr sandstormHome = nullptr) {
+    setupMongoEnvironment(config, sandstormHome);
+    KJ_SYSCALL(setenv("SANDSTORM_UPDATE_CHANNEL",
+        config.updateChannel == nullptr ? "none" : config.updateChannel.cStr(), true));
+
     KJ_SYSCALL(setenv("HTTP_GATEWAY", "local", true));
 
     KJ_SYSCALL(setenv("PORT", kj::str(config.ports[0]).cStr(), true));
@@ -2890,10 +3099,6 @@ private:
       KJ_SYSCALL(setenv("HTTPS_PORT", kj::str(*httpsPort).cStr(), true));
     }
 
-    KJ_SYSCALL(setenv("MONGO_URL",
-        kj::str("mongodb://", authPrefix, "127.0.0.1:", config.mongoPort,
-                "/meteor", authSuffix).cStr(),
-        true));
     KJ_SYSCALL(setenv("BIND_IP", config.bindIp.cStr(), true));
     if (config.mailUrl != nullptr) {
       KJ_SYSCALL(setenv("MAIL_URL", config.mailUrl.cStr(), true));
@@ -3063,12 +3268,12 @@ private:
       context.warning(kj::str("Signature is valid (", expectedFingerprint, ")."));
     }
 
-    unpackUpdate(file, targetBuild);
+    unpackUpdate(file, config, targetBuild);
 
     return true;
   }
 
-  void unpackUpdate(int bundleFd, uint expectedBuild = 0) {
+  void unpackUpdate(int bundleFd, const Config& config, uint expectedBuild = 0) {
     char tmpdir[] = "../downloading.XXXXXX";
     if (mkdtemp(tmpdir) != tmpdir) {
       KJ_FAIL_SYSCALL("mkdtemp", errno);
@@ -3112,8 +3317,21 @@ private:
       targetDir = kj::str("../", files[0]);
     }
 
-    if (access(targetDir.cStr(), F_OK) != 0) {
-      KJ_SYSCALL(rename(kj::str(tmpdir, '/', files[0]).cStr(), targetDir.cStr()));
+    auto extracted = kj::str(tmpdir, '/', files[0]);
+    bool newDirectory = access(targetDir.cStr(), F_OK) != 0;
+    if (config.rustShellOnly) {
+      auto check = [&](kj::StringPtr path, int mode) {
+        auto candidate = kj::str(newDirectory ? extracted.asPtr() : targetDir.asPtr(), '/', path);
+        struct stat st;
+        KJ_REQUIRE(stat(candidate.cStr(), &st) == 0 && S_ISREG(st.st_mode) &&
+            access(candidate.cStr(), mode) == 0, "Update lacks a required Rust shell component", path);
+      };
+      check("bin/sandstorm-rust-shell", X_OK);
+      check("rust-shell/dist/index.html", R_OK);
+      check("rust-shell/dist/standalone.html", R_OK);
+    }
+    if (newDirectory) {
+      KJ_SYSCALL(rename(extracted.cStr(), targetDir.cStr()));
     }
 
     // Setup "latest" symlink, atomically.
@@ -3468,17 +3686,24 @@ private:
       sendFd(fd, fuseFd);
       fuseFd = nullptr;
 
-      capnp::ReaderOptions manifestLimits;
-      manifestLimits.traversalLimitInWords = spk::Manifest::SIZE_LIMIT_IN_WORDS;
-
-      {
-        // Read the manifest.
-        capnp::StreamFdMessageReader reader(
-            raiiOpen(kj::str(dir, "/sandstorm-manifest"), O_RDONLY), manifestLimits);
-
-        // Notify the front-end that the app exists.
-        insertDevPackage(config, appId, mountProc, pkgId, reader.getRoot<spk::Manifest>());
-      }
+      auto publish = [&](bool initial) {
+        auto fd = raiiOpen(kj::str(dir, "/sandstorm-manifest"), O_RDONLY);
+        if (config.rustShellOnly) {
+          devPackageCommand(config, initial ? "insert" : "update", pkgId, appId,
+                            mountProc, fd);
+        } else {
+          capnp::ReaderOptions limits;
+          limits.traversalLimitInWords = spk::Manifest::SIZE_LIMIT_IN_WORDS;
+          capnp::StreamFdMessageReader reader(kj::mv(fd), limits);
+          auto manifest = reader.getRoot<spk::Manifest>();
+          if (initial) {
+            insertDevPackage(config, appId, mountProc, pkgId, manifest);
+          } else {
+            updateDevPackage(config, pkgId, manifest);
+          }
+        }
+      };
+      publish(true);
 
       {
         KJ_DEFER(removeDevPackage(config, pkgId));
@@ -3486,12 +3711,7 @@ private:
         for (;;) {
           KJ_IF_MAYBE(line, readLine(input)) {
             if (*line == "restart") {
-              // Re-read the manifest.
-              capnp::StreamFdMessageReader reader(
-                  raiiOpen(kj::str(dir, "/sandstorm-manifest"), O_RDONLY), manifestLimits);
-
-              // Notify front-end that the app changed.
-              updateDevPackage(config, pkgId, reader.getRoot<spk::Manifest>());
+              publish(false);
             }
           } else {
             break;
@@ -3533,6 +3753,21 @@ private:
     return json.encode(kj::fwd<T>(value));
   }
 
+  void devPackageCommand(const Config& config, const char* operation, kj::StringPtr pkgId = "",
+                         kj::StringPtr appId = "", bool mountProc = false, int manifestFd = -1) {
+    Subprocess child([&]() -> int {
+      dropPrivs(config.uids);
+      clearSignalMask();
+      if (manifestFd >= 0) { KJ_SYSCALL(dup2(manifestFd, STDIN_FILENO)); }
+      auto port = kj::str(config.mongoPort);
+      KJ_SYSCALL(execl("/bin/sandstorm-rust-shell", "/bin/sandstorm-rust-shell", "--dev-package",
+                       port.cStr(), operation, pkgId.cStr(), appId.cStr(),
+                       mountProc ? "true" : "false", EXEC_END_ARGS));
+      KJ_UNREACHABLE;
+    });
+    child.waitForSuccess();
+  }
+
   void insertDevPackage(const Config& config, kj::StringPtr appId, bool mountProc,
                         kj::StringPtr pkgId, spk::Manifest::Reader manifest) {
     FdBundle fakeBundle(nullptr);
@@ -3556,12 +3791,14 @@ private:
   }
 
   void removeDevPackage(const Config& config, kj::StringPtr pkgId) {
+    if (config.rustShellOnly) return devPackageCommand(config, "remove", pkgId);
     FdBundle fakeBundle(nullptr);
     mongoCommand(config, fakeBundle, kj::str(
         "db.devpackages.deleteOne({_id:\"", pkgId, "\"})"));
   }
 
   void clearDevPackages(const Config& config) {
+    if (config.rustShellOnly) return devPackageCommand(config, "clear");
     FdBundle fakeBundle(nullptr);
     mongoCommand(config, fakeBundle, kj::str("db.devpackages.deleteMany({})"));
   }
