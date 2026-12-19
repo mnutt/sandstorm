@@ -114,6 +114,7 @@ kj::Maybe<kj::AutoCloseFd> raiiOpenAtIfExistsContained(int dirfd, kj::Path&& pat
   while(i < path.size()) {
     const char *part = path[i].cStr();
     KJ_SYSCALL_HANDLE_ERRORS(fd = openat(file.get(), part, flags | O_NOFOLLOW, mode)) {
+      case ENOTDIR:
       case ENOENT:
         return nullptr;
       case ELOOP:
