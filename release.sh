@@ -7,8 +7,6 @@ if (grep -r KJ_DBG src/* | egrep -v '/(debug(-test)?|exception)[.]'); then
   exit 1
 fi
 
-make clean
-
 # TODO(soon): Once we have a way to start a beta branch, refuse to do so if there are TODO(soon)s.
 # if (egrep -r 'TODO\(soon\)'); then
 #   echo '*** Error:  There are release-blocking TODOs in the code.' >&2
@@ -125,6 +123,7 @@ check-release-trust-root() {
   fi
 }
 
+mkdir -p tmp
 check-release-trust-root
 
 # Verify that the changelog has been updated.
@@ -139,11 +138,18 @@ fi
 # build 75 within branch 0, or 2121 for build 121 within branch 2, so
 # that the Sandstorm auto-updater can avoid having complicated
 # version-comparison logic.
-TARBALL=sandstorm-$BUILD.tar.xz
+# Never reuse a developer's CMakeCache, populated sources or staging tree.
+mkdir -p build/release/packages
+RELEASE_DIR=$(mktemp -d build/release/build-XXXXXXXX)
+TARBALL=build/release/packages/sandstorm-$BUILD.tar.xz
 
 echo "**** Building build $BUILD ****"
 
-make BUILD=$BUILD
+cmake --preset release -B "$RELEASE_DIR" -DSANDSTORM_BUILD="$BUILD" \
+  -DSANDSTORM_OFFICIAL_RELEASE=ON -DBUILD_TESTING=ON
+cmake --build "$RELEASE_DIR"
+ctest --test-dir "$RELEASE_DIR" --output-on-failure --no-tests=error
+cmake --build "$RELEASE_DIR" --target package
 
 echo "**** Tagging this commit ****"
 
@@ -151,7 +157,12 @@ echo "**** Tagging this commit ****"
 # number, like 0.75 for build 75 within branch 0, or 2.121 for build
 # 121 within branch 2.
 
-GIT_REVISION="$(<bundle/git-revision)"
+GIT_REVISION="$(<"$RELEASE_DIR/bundle/git-revision")"
+if [ "$GIT_REVISION" != "$(git rev-parse HEAD)" ]; then
+  echo "The bundle revision differs from HEAD. Refusing to tag it." >&2
+  exit 1
+fi
+mv "$RELEASE_DIR/packages/sandstorm-$BUILD.tar.xz" "$TARBALL"
 git tag -u $SIGNING_KEY_ID "$TAG_NAME" "$GIT_REVISION" -m "Release Sandstorm ${DISPLAY_VERSION}"
 git push origin "$TAG_NAME"
 

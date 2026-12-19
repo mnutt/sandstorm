@@ -20,21 +20,25 @@ Steps:
 2. `git pull` the master branch.
 
 3. Update dependencies. After each step, commit the changes using the command you ran as the commit message.
-    * Submodules: `make update-deps`
+    * Native dependencies and runtime tools follow the [CMake pin update procedure](cmake/README.md#dependencies).
+      Verify each upstream revision and archive digest before committing the changed pins.
     * Meteor: `cd shell && meteor update --all-packages`
         * If Meteor can't be updated for some reason (e.g. a new release will break Sandstorm and
           we can't fix it yet), use `meteor update --packages-only --all-packages`
     * NPM modules: `cd shell && meteor npm update --depth 9999 --save`
 
 4. Test it:
-    * `make test` to run automated tests.
-    * `make update` to update your local install, then manually test anything that seems worth sanity-checking, such as things that changed since last release.
+    * `cmake --preset release`, `cmake --build --preset release`, and `ctest --preset release` to build and run the native tests.
+    * `cmake --build --preset release --target system-test` to run the browser system tests.
+    * `cmake --build --preset release --target update-local` to update your local install, then manually test anything that seems worth sanity-checking, such as things that changed since last release.
 
 5. Update `CHANGELOG.md` summarizing new changes. `git commit -m "Update changelog"`
 
 6. Build it:
     * Run: `./release.sh`
 
+   The script uses a fresh build directory under `build/release` and requires native tests.
+   The finished tarball and its signature go in `build/release/packages/`.
    The script creates one detached OpenPGP `.sig` for the bundle and one each for `install.sh` and
    `migrate.sh`.
 
