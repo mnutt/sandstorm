@@ -1,0 +1,101 @@
+name: rust_shell
+
+on:
+  push:
+    branches: [master]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: rust-shell-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Leave disk space for packaging and the disposable Mongo replica sets.
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  rust_shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install build and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libcap-dev xz-utils libarchive-tools zip unzip strace curl discount git \
+            python3 zlib1g-dev cmake gnupg pkg-config apparmor apparmor-utils bubblewrap
+          rustup update stable
+          rustup default stable
+          rustup component add rustfmt clippy
+          echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          google-chrome --version
+          echo "127.0.0.1 local.sandstorm.io local.sandstorm.org" | sudo tee -a /etc/hosts
+
+          # bwrap, unshare and temporary Sandstorm installations need user namespaces.
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile sandstorm-ci flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          aa-exec -p sandstorm-ci -- unshare --user --map-root-user true
+
+      - name: Cache compiled Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04-${{ runner.arch }}-capnp-1.5.0
+          cache-on-failure: true
+          cache-bin: false
+
+      - name: Restore Cap'n Proto host tools and C++ libraries
+        id: capnp-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/capnp-install
+          key: capnp-1.5.0-ubuntu-24.04-${{ runner.arch }}
+
+      - name: Build Cap'n Proto host tools and C++ libraries
+        if: steps.capnp-cache.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://capnproto.org/capnproto-c++-1.5.0.tar.gz
+          echo '77dbc13ca82d9c87ddb4581dd49559d45b63096433d3dadea08b7f31b360a5ba  capnproto-c++-1.5.0.tar.gz' | sha256sum -c -
+          tar -xzf capnproto-c++-1.5.0.tar.gz
+          cd capnproto-c++-1.5.0
+          ./configure
+          make -j2
+          make install DESTDIR="$RUNNER_TEMP/capnp-install"
+
+      - name: Save Cap'n Proto toolchain
+        if: steps.capnp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/capnp-install
+          key: ${{ steps.capnp-cache.outputs.cache-primary-key }}
+
+      - name: Install Cap'n Proto for Rust bindings and the C++ interop fixture
+        run: |
+          sudo cp -a "$RUNNER_TEMP/capnp-install/usr/local/." /usr/local/
+          sudo ldconfig
+          capnp --version
+
+      - name: Build and test the standalone bundle
+        run: |
+          # KJ skips its external HTTP check when capnproto.org is unreachable.
+          echo '127.0.0.2 capnproto.org' | sudo tee -a /etc/hosts
+          aa-exec -p sandstorm-ci -- make PARALLEL=2 test-rust-shell

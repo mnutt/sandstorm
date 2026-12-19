@@ -89,8 +89,15 @@ tests/sandstorm-tests.creator.user
 tests/sandstorm-tests.files
 tests/sandstorm-tests.includes
 tests/tmp-sandstorm
+tests/tmp-sandstorm.????????
+tests/tmp-template.????????
 test-app.spk
 deps/llvm-build
+/build/rust/
 
 # no npm in the root
 /package-lock.json
+
+/target/
+/frontend/dist/
+/frontend/src/generated/

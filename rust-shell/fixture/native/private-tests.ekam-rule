@@ -1,0 +1,9 @@
+#!/bin/sh
+# Link these KJ tests without running them until make supplies a private /var.
+set -eu
+if [ "$#" -eq 0 ]; then
+  echo trigger canonical:sandstorm/backend-upgrade-fixture.o
+  echo trigger canonical:sandstorm/cgroup2-fixture.o
+else
+  echo provide "$1" kjtest:test
+fi
