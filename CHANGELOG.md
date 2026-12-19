@@ -1,3 +1,7 @@
+### v0.314 (2026-12-18)
+
+- Updated dependencies. (No other changes.)
+
 ### v0.313 (2026-12-17)
 - Fixed signature verification in automatic update tool. (Thanks @mnutt.)
 
