@@ -138,6 +138,11 @@ BackendImpl::BackendImpl(
       logSeccompViolations(logSeccompViolations),
       tasks(*this) {
   recoverBackendFiles();
+  KJ_IF_MAYBE(groups, this->cgroup) {
+    tasks.add(kj::evalNow([this, groups]() {
+      return groups->recoverBackupFreezes(this->ioProvider.getTimer());
+    }));
+  }
 }
 
 SandstormCore::Client BackendImpl::coreForGrain(kj::StringPtr grainId) {
@@ -826,8 +831,13 @@ kj::Promise<void> BackendImpl::backupGrainImpl(BackupRequest& request) {
       -> kj::Promise<void> {
     if (found != nullptr) {
       KJ_IF_MAYBE(cg, cgroup) {
-        auto handle = cg->getChild(grainId).freeze();
-        return writeBackup(request).attach(kj::mv(handle));
+        auto handle = cg->freezeChild(grainId);
+        KJ_IF_MAYBE(h, handle) {
+          auto owner = kj::heap<Cgroup::FreezeHandle>(kj::mv(*h));
+          return owner->whenFrozen(ioProvider.getTimer()).then([this, &request]() mutable {
+            return writeBackup(request);
+          }).attach(kj::mv(owner));
+        }
       }
     }
     return writeBackup(request);
