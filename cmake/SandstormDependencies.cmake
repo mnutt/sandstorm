@@ -100,14 +100,11 @@ set(_sandstorm_seccomp_sources
 list(TRANSFORM _sandstorm_seccomp_sources
   PREPEND "${libseccomp_SOURCE_DIR}/src/")
 
-# Ekam uses a symlink for seccomp-in.h. Provide it even without submodules.
-configure_file("${libseccomp_SOURCE_DIR}/include/seccomp.h.in"
-  "${CMAKE_BINARY_DIR}/generated/seccomp-in.h" COPYONLY)
 add_library(sandstorm_seccomp STATIC ${_sandstorm_seccomp_sources})
 target_compile_definitions(sandstorm_seccomp PRIVATE PIC)
 target_compile_options(sandstorm_seccomp PRIVATE -fvisibility=hidden)
 target_include_directories(sandstorm_seccomp
-  PUBLIC "${PROJECT_SOURCE_DIR}/src/libseccomp/include" "${CMAKE_BINARY_DIR}/generated" "${libseccomp_SOURCE_DIR}/include"
+  PUBLIC "${PROJECT_SOURCE_DIR}/src/libseccomp/include" "${libseccomp_SOURCE_DIR}/include"
   PRIVATE
     "${PROJECT_SOURCE_DIR}/src/libseccomp"
     "${libseccomp_SOURCE_DIR}/src")
