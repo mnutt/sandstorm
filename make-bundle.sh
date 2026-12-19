@@ -91,7 +91,7 @@ copyDeps() {
 }
 
 # Check for requiremnets.
-for CMD in zip unzip xz gpg; do
+for CMD in bsdtar zip unzip xz gpg; do
   if ! which "$CMD" > /dev/null; then
     echo "Please install $CMD" >&2
     fail ${LINENO}
@@ -239,7 +239,7 @@ tar xf $MONGOSH_PATH ${MONGOSH_BASE}/bin/mongosh
 cp ${MONGOSH_BASE}/bin/mongosh bundle/bin/mongosh
 rm -rf ${MONGOSH_BASE}
 
-cp $(which zip unzip xz gpg) bundle/bin
+cp $(which bsdtar zip unzip xz gpg) bundle/bin
 
 # 'node-fibers' depends on a package (detect-libc) that uses various heuristics
 # to work out what libc implementation & version it was linked against. The more
