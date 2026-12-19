@@ -1,0 +1,3 @@
+sandstorm_source(libsodium jedisct1/libsodium
+  045bdc0782e6b3f428db91f52a604da1505f7ed8
+  5273a2b768871bc61ae89937eb819270edc5ddd16e10c5196d3a36b43cc32600)
