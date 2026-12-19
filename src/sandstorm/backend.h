@@ -19,6 +19,8 @@
 
 #include <sandstorm/backend.capnp.h>
 #include <map>
+#include <memory>
+#include <string>
 #include <kj/async-io.h>
 #include <capnp/rpc-twoparty.h>
 #include <kj/one-of.h>
@@ -105,6 +107,10 @@ private:
   // *not* running, but there is an in-progress backup, and it should not be
   // started until the backup is complete.
 
+  // Each bound stream owns one entry. deletePackage marks its matching entries invalid.
+  // Streams may outlive the original backend capability.
+  using PackageSaves = std::multimap<std::string, bool>;
+  std::shared_ptr<PackageSaves> packageSaves = std::make_shared<PackageSaves>();
   class PackageUploadStreamImpl;
   class FileUploadStream;
 
