@@ -18,3 +18,7 @@ Build `stage-native` to stage binaries, schemas and the Meteor Node addon in
 
 Use `cmake --build --preset dev --target shell-build` to build the Meteor shell.
 Other targets include `dev-shell`, `lint`, `typecheck` and `shell-env`.
+
+Use `package-fast` or `package` to assemble the shell, server and pinned MongoDB
+runtime into a tarball under `build/dev/packages`. Use `release-gate-update-signature`
+to check update signature handling against the assembled bundle.

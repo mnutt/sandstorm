@@ -1,6 +1,7 @@
 include(SandstormFrontend)
 include(SandstormInstall)
 include(SandstormNodeCapnp)
+include(SandstormPackaging)
 
 # Compile all schemas together so imports and embedded HTML need no dependency scanner.
 file(GLOB schemas CONFIGURE_DEPENDS "*.capnp" "test-app/*.capnp")
@@ -124,3 +125,4 @@ endif()
 
 sandstorm_install_native()
 sandstorm_add_frontend_targets()
+sandstorm_add_packaging_targets()
