@@ -1,6 +1,7 @@
 #ifndef SANDSTORM_CONFIG_H_
 #define SANDSTORM_CONFIG_H_
 
+#include <sys/types.h>
 #include <kj/string.h>
 
 namespace sandstorm {
@@ -13,6 +14,8 @@ struct UserIds {
 
 struct Config {
   kj::Maybe<uint> httpsPort;
+  bool rustShellOnly = false;
+  kj::Maybe<uint> rustShellDevPort;
   kj::Array<uint> ports;
   uint mongoPort = 3001;
   UserIds uids;

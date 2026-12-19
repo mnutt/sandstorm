@@ -317,7 +317,7 @@ ALLOW_DEV_ACCOUNTS="false"
 # Define functions for each stage of the install process.
 
 usage() {
-  echo "usage: $SCRIPT_NAME [-d] [-e] [-p PORT_NUMBER] [-u] [<bundle>]" >&2
+  echo "usage: $SCRIPT_NAME [-d] [-e] [-p PORT_NUMBER] [-r HTTPS_PORT] [-u] [<bundle>]" >&2
   echo "If <bundle> is provided, it must be the name of a Sandstorm bundle file," >&2
   echo "like 'sandstorm-123.tar.xz', which will be installed. Otherwise, the script" >&2
   echo "downloads a bundle from the internet via HTTPS." >&2
@@ -325,6 +325,8 @@ usage() {
   echo 'If -d is specified, the auto-installs with defaults suitable for app development.' >&2
   echo 'If -e is specified, default to listening on an external interface, not merely loopback.' >&2
   echo 'If -p is specified, use its argument (PORT_NUMBER) as the default port for HTTP. Otherwise, use 6080. Note that if the install script enables HTTPS, it will use 443 instead!'
+  echo 'Use -r HTTPS_PORT to start the standalone Rust shell on HTTPS from the first boot.' >&2
+  echo 'Without managed HTTPS, install a certificate with sandstorm install-certificate.' >&2
   echo 'If -u is specified, default to avoiding root priviliges. Note that the dev tools only work if the server has root privileges.' >&2
   exit 1
 }
@@ -363,7 +365,7 @@ handle_args() {
   SCRIPT_NAME=$1
   shift
 
-  while getopts ":deiup:" opt; do
+  while getopts ":deiur:p:" opt; do
     case $opt in
       d)
         USE_DEFAULTS="yes"
@@ -379,6 +381,9 @@ handle_args() {
       u)
         PREFER_ROOT=no
         ;;
+      r)
+        STANDALONE_HTTPS_PORT="$OPTARG"
+        ;;
       p)
         DEFAULT_PORT="${OPTARG}"
         ;;
@@ -387,6 +392,15 @@ handle_args() {
         ;;
     esac
   done
+
+  if [[ -n ${STANDALONE_HTTPS_PORT+x} ]]; then
+    if [[ -n ${ADMIN_TOKEN:-} && ! $ADMIN_TOKEN =~ ^[a-f0-9]{40}$ ]]; then
+      REPORT=no fail E_RUST_ADMIN_TOKEN "A preset standalone ADMIN_TOKEN must contain 40 lowercase hexadecimal characters."
+    fi
+    if ! [[ $STANDALONE_HTTPS_PORT =~ ^[1-9][0-9]{0,4}$ ]] || (( STANDALONE_HTTPS_PORT > 65535 )); then
+      REPORT=no fail E_RUST_HTTPS_PORT "Standalone HTTPS requires a port between 1 and 65535."
+    fi
+  fi
 
   # If DEFAULT_PORT didn't get set above, set it to 6080 here.
   DEFAULT_PORT="${DEFAULT_PORT:-6080}"
@@ -417,6 +431,9 @@ rerun_script_as_root() {
   # to 'bash -c' the command gets cut off at the newline. ($@ contains newlines
   # because at the call site we used escaped newlines for readability.)
   local ENVVARS=$(echo $@)
+  if [[ -n ${STANDALONE_HTTPS_PORT:-} ]]; then
+    ENVVARS="$ENVVARS STANDALONE_HTTPS_PORT=$STANDALONE_HTTPS_PORT"
+  fi
 
   # Add CURL_USER_AGENT to ENVVARS, since we always need to pass this
   # through.
@@ -644,9 +661,14 @@ assert_valid_bundle_file() {
   # Validate bundle file, if provided
 
   if [ -n "${BUNDLE_FILE:-}" ]; then
-    # Read the first filename out of the bundle, which should be the root directory name.
-    # We use "|| true" here because tar is going to SIGPIPE when `head` exits.
-    BUNDLE_DIR=$( (tar Jtf "$BUNDLE_FILE" || true) | head -n 1)
+    # Our bundles start with a directory header. Limit the input to tar, since
+    # tar can drain the entire xz stream even after head closes its output.
+    # SIGPIPE from xz is expected. Extraction below still reads the full archive.
+    BUNDLE_DIR=$( (xz -dc -- "$BUNDLE_FILE" | head -c 512 | tar tf -) 2>/dev/null || true)
+    if [ -z "$BUNDLE_DIR" ]; then
+      # Extended headers can require more than one block.
+      BUNDLE_DIR=$( (tar Jtf "$BUNDLE_FILE" || true) | head -n 1)
+    fi
     if [[ ! "$BUNDLE_DIR" =~ sandstorm-([0-9]+)/ ]]; then
       fail "E_INVALID_BUNDLE" "$BUNDLE_FILE: Not a valid Sandstorm bundle"
     fi
@@ -1049,6 +1071,15 @@ configure_hostnames() {
     PORT=80
   fi
 
+  if [[ -n ${STANDALONE_HTTPS_PORT:-} ]]; then
+    HTTPS_PORT="$STANDALONE_HTTPS_PORT"
+    if [[ $HTTPS_PORT == "$PORT" || $HTTPS_PORT == "$MONGO_PORT" || $HTTPS_PORT == "$SMTP_LISTEN_PORT" ]]; then
+      REPORT=no fail E_RUST_HTTPS_PORT "Choose a standalone HTTPS port distinct from the HTTP, MongoDB and SMTP ports."
+    fi
+    DEFAULT_BASE_URL="https://$SS_HOSTNAME"
+    if [[ $HTTPS_PORT != 443 ]]; then DEFAULT_BASE_URL+=":$HTTPS_PORT"; fi
+  fi
+
   if [ "yes" = "$SANDCATS_SUCCESSFUL" ] ; then
     # Do not prompt for BASE_URL configuration if Sandcats bringup
     # succeeded.
@@ -1355,11 +1386,17 @@ configure_dev_accounts() {
 }
 
 save_config() {
+  if [[ -n ${STANDALONE_HTTPS_PORT:-} && $BASE_URL != https://* ]]; then
+    REPORT=no fail E_RUST_HTTPS_URL "Standalone Sandstorm requires an HTTPS base URL."
+  fi
   writeConfig SERVER_USER PORT MONGO_PORT BIND_IP BASE_URL WILDCARD_HOST UPDATE_CHANNEL ALLOW_DEV_ACCOUNTS SMTP_LISTEN_PORT > sandstorm.conf
   if [ "yes" = "$SANDCATS_SUCCESSFUL" ] ; then
     writeConfig SANDCATS_BASE_DOMAIN >> sandstorm.conf
   fi
-  if [ "yes" = "$USE_HTTPS" ] ; then
+  if [[ -n ${STANDALONE_HTTPS_PORT:-} ]]; then
+    echo RUST_SHELL_ONLY=yes >> sandstorm.conf
+  fi
+  if [[ $USE_HTTPS == yes || -n ${STANDALONE_HTTPS_PORT:-} ]]; then
     writeConfig HTTPS_PORT >> sandstorm.conf
   fi
 
@@ -1734,6 +1771,10 @@ generate_admin_token() {
 }
 
 print_success() {
+  if [[ -n ${STANDALONE_HTTPS_PORT:-} && $USE_HTTPS != yes ]]; then
+    echo "After starting Sandstorm, install your TLS certificate before opening the browser:"
+    echo "  $DIR/sandstorm install-certificate fullchain.pem private-key.pem"
+  fi
   echo ""
   if [ "yes" = "$SANDSTORM_NEEDS_TO_BE_STARTED" ] ; then
     echo "Installation complete. To start your server now, run:"
