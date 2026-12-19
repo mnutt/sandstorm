@@ -1,6 +1,14 @@
 name: build_and_test
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      upstream_tests:
+        description: Run KJ and Cap'n Proto tests too
+        type: boolean
+        default: false
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -27,6 +35,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+      # Ekam discovers tests from the source tree. Keep kj/test.c++ (the
+      # framework), schemas and headers, but skip upstream test programs.
+      - name: omit upstream tests from the CI checkout
+        if: ${{ !inputs.upstream_tests }}
+        run: |
+          git -C deps/capnproto sparse-checkout set --no-cone '/*' \
+            '!/c++/src/kj/**/*-test.c++' '!/c++/src/capnp/**/*-test.c++' \
+            '!/c++/src/capnp/**/*-test.ekam-rule'
       - name: restore runtime downloads
         id: mongo
         uses: actions/cache/restore@v4
@@ -165,7 +181,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ekam-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-${{ steps.native.outputs.hash }}
+          key: ekam-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-${{ steps.native.outputs.hash }}-${{ inputs.upstream_tests || false }}
           restore-keys: ekam-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native.outputs.compiler }}-
       - name: print and zero ccache stats
         run: |
@@ -185,8 +201,10 @@ jobs:
             # Use Python 3.10 for node-gyp (3.11+ removed 'rU' mode)
             export npm_config_python=$(which python)
 
-            # Keep KJ's live-site check offline while exercising local sockets.
-            echo '127.0.0.2 capnproto.org' | sudo tee -a /etc/hosts
+            if [[ "${{ inputs.upstream_tests }}" == true ]]; then
+              # Keep KJ's live-site check offline while exercising local sockets.
+              echo '127.0.0.2 capnproto.org' | sudo tee -a /etc/hosts
+            fi
             make -j4 CC="$(which clang)" CXX="$(which clang++)" ci-build
       - name: print ccache stats
         run: |
