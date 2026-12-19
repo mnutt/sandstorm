@@ -89,7 +89,7 @@ run_old_profile_test() {
     cd "$REPO_ROOT/tests"
     SANDSTORM_DIR="$INSTALL_DIR" \
     LAUNCH_URL="http://local.sandstorm.org:$GATE_PORT" \
-    SANDSTORM_TESTAPP_PATH="$REPO_ROOT/tests/assets/meteor-testapp.spk" \
+    SANDSTORM_TESTAPP_PATH="${SANDSTORM_METEOR_TESTAPP_PATH:-$REPO_ROOT/tests/assets/meteor-testapp.spk}" \
     EXPECTED_SERVER_RUNTIME= \
     TESTCASE="tests/account-settings.js Test profile changes passing to testapp" \
       npm test

@@ -22,3 +22,7 @@ Other targets include `dev-shell`, `lint`, `typecheck` and `shell-env`.
 Use `package-fast` or `package` to assemble the shell, server and pinned MongoDB
 runtime into a tarball under `build/dev/packages`. Use `release-gate-update-signature`
 to check update signature handling against the assembled bundle.
+
+Build `test-app-spk`, `meteor-testapp-spk` and `test-environment` to prepare
+for browser tests. Run `system-test` for the suite or `release-gate-upgrade-308`
+for the upgrade test. The VM suite is available as `installer-test`.
