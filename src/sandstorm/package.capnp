@@ -159,6 +159,10 @@ struct Manifest {
     # Description of this action, suitable for help text.
   }
 
+  isSystemApp @9 :Bool = false;
+  # If true, only server administrators may install this app and create grains from it.
+  # All of its grains belong to the server. Powerbox publication is a separate admin choice.
+
   actions @2 :List(Action);
   # Actions which this grain offers.
 

@@ -164,6 +164,10 @@ Template.sandstormAppInstallPage.onDestroyed(function () {
 });
 
 Template.sandstormAppInstallPage.helpers({
+  canInstallSystemApp() {
+    return Meteor.user()?.isAdmin && !Meteor.user().suspended;
+  },
+
   setDocumentTitle() {
     const ref = Template.instance().data;
     document.title = "Installing app · " + ref._db.getServerTitle();
@@ -267,6 +271,14 @@ Template.sandstormAppInstallPage.events({
 
   "click #confirmInstall": function (event) {
     const ref = Template.instance().data;
-    globalThis.callMeteor("addUserActions", ref.packageId());
+    if (ref.pkg().manifest.isSystemApp) {
+      event.currentTarget.disabled = true;
+      Meteor.call("installSystemApp", ref.packageId(), err => {
+        if (err) ref.setError(err.message);
+        else Router.go("newAdminSystemGrains", {}, { replaceState: true });
+      });
+    } else {
+      globalThis.callMeteor("addUserActions", ref.packageId());
+    }
   },
 });

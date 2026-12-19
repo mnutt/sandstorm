@@ -390,32 +390,15 @@ Meteor.methods({
     }, { $set: { trashed: new Date() } }, { multi: true });
   },
 
-  async newGrain(packageId, command, title, systemOwned = false) {
+  async newGrain(packageId, command, title) {
     // Create and start a new grain.
 
     check(packageId, String);
-    check(systemOwned, Boolean);
-    check(command, Object);  // Manifest.Command from package.capnp.
+    check(command, Match.OneOf(Object, String));  // Personal command or installed system action ID.
     check(title, String);
 
     if (!this.userId) {
       throw new Meteor.Error(403, "Unauthorized", "Must be logged in to create grains.");
-    }
-
-    const account = await Meteor.users.findOneAsync({ _id: this.userId });
-    if (systemOwned && (!account?.isAdmin || account.suspended)) {
-      throw new Meteor.Error(403, "Administrator required");
-    }
-
-    const ownerId = systemOwned ? SYSTEM_GRAIN_OWNER : this.userId;
-    if (!systemOwned && !await globalDb.isAccountSignedUpOrDemoAsync(account)) {
-      throw new Meteor.Error(403, "Unauthorized",
-                             "Only invited users or demo users can create grains.");
-    }
-
-    if (!systemOwned && await globalDb.isUserOverQuotaAsync(account)) {
-      throw new Meteor.Error(402,
-          "You are out of storage space. Please delete some things and try again.");
     }
 
     let pkg = await globalDb.collections.packages.findOneAsync(packageId);
@@ -430,6 +413,31 @@ Meteor.methods({
 
     if (!pkg) {
       throw new Meteor.Error(404, "Not Found", "No such package is installed.");
+    }
+
+    const systemOwned = !!pkg.manifest.isSystemApp;
+    const ownerId = systemOwned ? SYSTEM_GRAIN_OWNER : this.userId;
+    if (systemOwned) {
+      if (!await globalDb.activeAdmins([this.userId]).countAsync()) {
+        throw new Meteor.Error(403, "Administrator required");
+      }
+
+      check(command, String);
+      const action = await globalDb.collections.userActions.findOneAsync({
+        _id: command, packageId, userId: SYSTEM_GRAIN_OWNER,
+      });
+      if (!action) throw new Meteor.Error(403, "System app action is not installed.");
+      command = action.command;
+    } else {
+      check(command, Object);
+      const account = await Meteor.users.findOneAsync({ _id: this.userId });
+      if (!await globalDb.isAccountSignedUpOrDemoAsync(account)) {
+        throw new Meteor.Error(403, "Unauthorized", "Only invited users or demo users can create grains.");
+      }
+
+      if (await globalDb.isUserOverQuotaAsync(account)) {
+        throw new Meteor.Error(402, "You are out of storage space. Please delete some things and try again.");
+      }
     }
 
     const appId = pkg.appId;

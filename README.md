@@ -31,6 +31,23 @@ See [how it works](https://sandstorm.org/how-it-works) and [security practices](
 
 See [the developer hub in the Sandstorm documentation](https://docs.sandstorm.org/en/latest/developing/).
 
+### System apps
+
+To package an app that creates only server-owned grains, set `isSystemApp = true`
+inside `manifest` in `sandstorm-pkgdef.capnp`. The setting applies to every
+creation action. Omitting it keeps the app personal. See the
+[example package definitions](src/sandstorm/test-app/test-app.capnp).
+
+On servers that support system apps, an administrator installs the package
+once. All current administrators can then create and manage its grains under
+**Admin → System grains**. Enabling Powerbox access for a grain is a separate
+choice that makes its advertised capabilities available to invited users.
+
+Installing a new version affects newly created grains. Choose **Upgrade grains**
+to move existing system grains to that version and restart running instances.
+Uninstalling removes the creation actions for all administrators and leaves
+existing grains intact.
+
 ## Contribute
 
 Want to help? Check out [CONTRIBUTING.md](https://github.com/sandstorm-org/sandstorm/blob/dev/CONTRIBUTING.md). Also see our [community page](https://sandstorm.org/community) or get on our [discussion group](https://groups.io/g/sandstorm-dev-group) and let us know!

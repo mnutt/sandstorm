@@ -90,6 +90,8 @@ tests/sandstorm-tests.files
 tests/sandstorm-tests.includes
 tests/tmp-sandstorm
 test-app.spk
+system-test-app.spk
+updated-system-test-app.spk
 deps/llvm-build
 
 # no npm in the root

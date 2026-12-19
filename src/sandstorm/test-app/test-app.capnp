@@ -74,30 +74,56 @@ const testDescWildcard :Powerbox.PowerboxDescriptor = (
 
 # ========================================================================================
 
-const pkgdef :Spk.PackageDefinition = (
-  id = "6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh",
+# The fixtures share an app ID to exercise ownership checks across package versions.
+const appId :Text = "6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh";
+const sourceMap :Spk.SourceMap = (
+  searchPath = [(packagePath = "test-app", sourcePath = "test-app")]
+);
+const files :List(Text) = ["test-app", "sandstorm-manifest"];
+const command :Spk.Manifest.Command = (argv = ["/test-app"]);
+const actions :List(Spk.Manifest.Action) = [
+  ( title = (defaultText = "New Test App Instance"),
+    nounPhrase = (defaultText = "instance"),
+    command = .command )
+];
 
+const pkgdef :Spk.PackageDefinition = (
+  id = .appId,
   manifest = (
     appTitle = (defaultText = "Sandstorm Test App"),
-
     appVersion = 0,
     appMarketingVersion = (defaultText = "0.0.0"),
-
-    actions = [
-      ( title = (defaultText = "New Test App Instance"),
-        nounPhrase = (defaultText = "instance"),
-        command = (argv = ["/test-app"])
-      )
-    ],
-
-    continueCommand = (argv = ["/test-app"])
+    actions = .actions,
+    continueCommand = .command
   ),
+  sourceMap = .sourceMap,
+  alwaysInclude = .files
+);
 
-  sourceMap = (
-    searchPath = [
-      ( packagePath = "test-app", sourcePath = "test-app" ),
-    ]
+const systemPkgdef :Spk.PackageDefinition = (
+  id = .appId,
+  manifest = (
+    appTitle = (defaultText = "System Test App"),
+    appVersion = 1,
+    appMarketingVersion = (defaultText = "0.0.1"),
+    isSystemApp = true,
+    actions = .actions,
+    continueCommand = .command
   ),
+  sourceMap = .sourceMap,
+  alwaysInclude = .files
+);
 
-  alwaysInclude = [ "test-app", "sandstorm-manifest" ]
+const updatedSystemPkgdef :Spk.PackageDefinition = (
+  id = .appId,
+  manifest = (
+    appTitle = (defaultText = "System Test App"),
+    appVersion = 2,
+    appMarketingVersion = (defaultText = "0.0.2"),
+    isSystemApp = true,
+    actions = .actions,
+    continueCommand = .command
+  ),
+  sourceMap = .sourceMap,
+  alwaysInclude = .files
 );

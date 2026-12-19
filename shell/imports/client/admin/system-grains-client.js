@@ -16,11 +16,16 @@ const active = { userId: SYSTEM_GRAIN_OWNER, trashed: { $exists: false } };
 const order = { sort: { title: 1, _id: 1 } };
 
 function actionsForApp(appId) {
-  return globalDb.collections.userActions.find({ userId: Meteor.userId(), appId }).fetch();
+  return globalDb.collections.userActions.find({ userId: SYSTEM_GRAIN_OWNER, appId }).fetch();
 }
 
 Template.newAdminSystemGrains.onCreated(function () {
   this.subscribe("adminSystemGrains");
+  this.subscribe("adminSystemApps");
+  this.autorun(() => {
+    const appIds = globalDb.userActions(SYSTEM_GRAIN_OWNER).map(action => action.appId);
+    for (const appId of new Set(appIds)) this.subscribe("appIndex", appId);
+  });
   this.error = new ReactiveVar("");
   this.showCreate = new ReactiveVar(false);
   this.dismissCreate = () => {
@@ -40,11 +45,29 @@ Template.newAdminSystemGrains.onCreated(function () {
 
 Template.newAdminSystemGrains.helpers({
   apps() {
-    const installed = indexBy(globalDb.currentUserActions().fetch(), "appId");
+    const installed = indexBy(globalDb.userActions(SYSTEM_GRAIN_OWNER).fetch(), "appId");
     return Object.values(installed).map(action => ({
       _id: action.appId,
+      packageId: action.packageId,
+      version: action.appMarketingVersion?.defaultText || action.appVersion,
+      appVersion: action.appVersion,
       title: action.appTitle?.defaultText || SandstormDb.appNameFromActionName(action.title?.defaultText),
     })).sort((a, b) => a.title.localeCompare(b.title));
+  },
+  updateUrl() {
+    const entry = globalDb.collections.appIndex.findOne(this._id);
+    const source = globalDb.getSetting("appIndexUrl");
+    if (source && entry?.versionNumber > this.appVersion) {
+      const url = source + "/packages/" + entry.packageId;
+      return Router.path("install", { packageId: entry.packageId }, { query: { url } });
+    }
+    return null;
+  },
+  canUpgradeGrains() {
+    return grains.findOne({
+      userId: SYSTEM_GRAIN_OWNER, appId: this._id,
+      packageId: { $ne: this.packageId }, appVersion: { $lte: this.appVersion },
+    });
   },
   multipleActions() {
     const actions = actionsForApp(Template.instance().selectedAppId.get());
@@ -63,6 +86,19 @@ Template.newAdminSystemGrains.helpers({
 });
 
 Template.newAdminSystemGrains.events({
+  "click .upload-system-app"(event, instance) {
+    globalThis.promptUploadApp(instance.find("input[type=file]"));
+  },
+  "click .upgrade-system-grains"() {
+    if (window.confirm(TAPi18n.__("admin.systemGrains.upgradeConfirmation", { title: this.title }))) {
+      Meteor.call("upgradeSystemGrains", this.packageId, reportMenuError);
+    }
+  },
+  "click .uninstall-system-app"() {
+    if (window.confirm(TAPi18n.__("admin.systemGrains.uninstallConfirmation", { title: this.title }))) {
+      Meteor.call("uninstallSystemApp", this.packageId, reportMenuError);
+    }
+  },
   "click .create-system-grain"(event, instance) {
     instance.error.set("");
     instance.selectedAppId.set("");
@@ -82,7 +118,7 @@ Template.newAdminSystemGrains.events({
     const title = form.elements.title.value.trim();
     if (!action || !title) return;
     instance.creating.set(true);
-    Meteor.call("newGrain", action.packageId, action.command, title, true, (err, id) => {
+    Meteor.call("newGrain", action.packageId, action._id, title, (err, id) => {
       instance.creating.set(false);
       instance.error.set(err ? err.message : "");
       if (!err) {
@@ -94,7 +130,7 @@ Template.newAdminSystemGrains.events({
   "click .restore"(event, instance) {
     Meteor.call("moveGrainsOutOfTrash", [this._id], err => instance.error.set(err ? err.message : ""));
   },
-  "click .system-grain-list tbody tr"(event) {
+  "click .system-grain-list tr.grain"(event) {
     if (!event.target.closest("a, button, [popover]")) {
       event.currentTarget.querySelector("a").click();
     }

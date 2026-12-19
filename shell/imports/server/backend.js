@@ -112,7 +112,7 @@ class SandstormBackend {
     let isDev;
     let mountProc;
     let pkg;
-    if (devPackage) {
+    if (devPackage && !!devPackage.manifest.isSystemApp === (grain.userId === SYSTEM_GRAIN_OWNER)) {
       isDev = true;
       pkg = devPackage;
       mountProc = pkg.mountProc;

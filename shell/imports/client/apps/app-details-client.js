@@ -11,12 +11,12 @@ import { SandstormDb } from "/imports/sandstorm-db/db";
 const latestPackageForAppId = function (db, appId) {
   // Dev apps mask current package version.
   const devPackage = db.collections.devPackages.findOne({ appId: appId });
-  if (devPackage) {
+  if (devPackage && !devPackage.manifest.isSystemApp) {
     devPackage.dev = true;
     return devPackage;
   }
   // Look in user actions for this app
-  const firstAction = db.collections.userActions.findOne({ appId: appId });
+  const firstAction = db.collections.userActions.findOne({ appId, userId: Meteor.userId() });
   return firstAction && db.collections.packages.findOne(firstAction.packageId);
 };
 

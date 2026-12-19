@@ -173,6 +173,28 @@ module.exports["Test Powerbox embedded request flow"] = function (browser) {
     });
 };
 
+function uploadSystemApp(browser, filename = "system-test-app.spk") {
+  const path = require("path");
+  return browser.url(browser.launch_url + "/upload-test")
+    .waitForElementVisible("#upload-app", medium_wait)
+    .setValue("#upload-app", path.join(path.dirname(process.env.SANDSTORM_TESTAPP_PATH), filename))
+    .waitForElementVisible("#step-confirm", long_wait);
+}
+
+function installSystemApp(browser, filename) {
+  return uploadSystemApp(browser, filename)
+    .waitForElementVisible("#confirmInstall", long_wait)
+    .assert.textContains("#confirmInstall", "Install system app")
+    .click("#confirmInstall")
+    .waitForElementVisible(".system-apps", medium_wait)
+    .assert.textContains(".system-apps", "System Test App")
+    .execute(function () {
+      const installed = window.UserActions.findOne({ userId: "system" });
+      return !!window.UserActions.findOne({ packageId: installed.packageId,
+        userId: window.Package.meteor.Meteor.userId() });
+    }, [], result => browser.assert.equal(result.value, false));
+}
+
 function createSystemGrain(browser, title) {
   return browser.waitForElementVisible(".create-system-grain", medium_wait)
     .click(".create-system-grain")
@@ -192,7 +214,11 @@ module.exports["System grain fulfills a request for an unrelated account"] = fun
     .init()
     .loginDevAccount(null, true)
     .uploadTestApp(true)
-    .url(browser.launch_url + "/admin/system-grains")
+    .executeAsync(function (done) {
+      const app = window.UserActions.findOne({ appId: "6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh" });
+      window.Package.meteor.Meteor.call("installSystemApp", app.packageId, err => done(err && err.error));
+    }, [], result => browser.assert.equal(result.value, 400))
+    .perform(() => installSystemApp(browser))
     .perform(() => createSystemGrain(browser, "System Powerbox provider"))
     .grainFrame()
     .waitForElementPresent("#do-powerbox-request", medium_wait)
@@ -298,18 +324,26 @@ module.exports["System grain ownership follows the admin role"] = function (brow
   browser.loginDevAccount(null, false, name => {
     browser.execute(() => window.Package.meteor.Meteor.userId(), [], result => {
       const secondAdmin = result.value;
-      browser.executeAsync(function (done) {
-        window.Package.meteor.Meteor.call("newGrain", "missing", {}, "Forbidden", true,
-            err => done(err.error));
-      }, [], result => browser.assert.equal(result.value, 403))
+      uploadSystemApp(browser)
+        .assert.textContains("#step-confirm", "Only a server administrator")
+        .assert.elementNotPresent("#confirmInstall")
+        .executeAsync(function (done) {
+          const packageId = location.pathname.split("/").pop();
+          const meteor = window.Package.meteor.Meteor;
+          const calls = [
+            ["installSystemApp", packageId],
+            ["addUserActions", packageId],
+            ["newGrain", packageId, {}, "Forbidden"],
+            ["upgradeSystemGrains", packageId],
+            ["uninstallSystemApp", packageId],
+          ];
+          Promise.all(calls.map(args => new Promise(resolve => {
+            meteor.call(...args, err => resolve(err && err.error));
+          }))).then(errors => done(errors.join(",")));
+        }, [], result => browser.assert.equal(result.value, "403,403,403,403,403"))
         .logoutAndWait()
         .loginDevAccount(null, true)
-        .execute(function () {
-          return !!window.UserActions.findOne({ appId: "6r8gt8ct5e774489grqvzz7dc4fzntpxjrusdwcy329ppnkt3kuh" });
-        }, [], result => {
-          if (!result.value) browser.uploadTestApp(true);
-        })
-        .url(browser.launch_url + "/admin/system-grains")
+        .perform(() => installSystemApp(browser))
         .perform(() => createSystemGrain(browser, "First system grain"))
         .click('.admin-breadcrumbs a[href="/admin/system-grains"]')
         .waitForElementVisible(".system-grain-list", medium_wait)
@@ -331,6 +365,20 @@ module.exports["System grain ownership follows the admin role"] = function (brow
             .loginDevAccount(name)
             .url(browser.launch_url + "/admin/system-grains")
             .waitForElementVisible('a[href="/admin/system-grains/' + id + '"]', medium_wait)
+            .waitForElementVisible(".system-apps", medium_wait)
+            .assert.textContains(".system-apps", "System Test App")
+            .perform(() => installSystemApp(browser, "updated-system-test-app.spk"))
+            .assert.textContains(".system-apps", "0.0.2")
+            .waitForElementVisible(".upgrade-system-grains", medium_wait)
+            .click(".upgrade-system-grains")
+            .acceptAlert()
+            .waitForElementNotPresent(".upgrade-system-grains", medium_wait)
+            .execute(function (id) {
+              return window.Grains.findOne(id).appVersion;
+            }, [id], result => browser.assert.equal(result.value, 2))
+            .click(".uninstall-system-app")
+            .acceptAlert()
+            .waitForElementNotPresent(".system-apps", medium_wait)
             .assert.elementNotPresent(".system-grain-frame")
             .assert.textContains('.system-grain-list tr:has(a[href$="/' + id + '"])', "Disabled")
             .click('.system-grain-list tr:has(a[href$="/' + id + '"]) .manage-system-grain')

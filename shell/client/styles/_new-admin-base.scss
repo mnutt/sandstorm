@@ -140,7 +140,7 @@
   }
 
   th:last-child, td:last-child { text-align: end; }
-  tbody tr { cursor: pointer; }
+  tbody tr.grain { cursor: pointer; }
 }
 
 .system-grain-menu {

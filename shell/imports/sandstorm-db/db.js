@@ -236,7 +236,7 @@ const UserActions = new Mongo.Collection("userActions", collectionOptions);
 //
 // Each contains:
 //   _id:  random
-//   userId:  Account ID of the user who has installed this action.
+//   userId:  Installing account ID, or SYSTEM_GRAIN_OWNER for a system app.
 //   packageId:  Package used to run this action.
 //   appId:  Same as Packages.findOne(packageId).appId; denormalized for searchability.
 //   appTitle:  Same as Packages.findOne(packageId).manifest.appTitle; denormalized so
@@ -1779,6 +1779,10 @@ Object.assign(SandstormDb.prototype, {
 
     const pack = await this.collections.packages.findOneAsync({ _id: packageId });
     if (pack) {
+      if (!!pack.manifest.isSystemApp !== (userId === SYSTEM_GRAIN_OWNER)) {
+        throw new Meteor.Error(403, "App installation scope does not match its manifest.");
+      }
+
       // Remove old versions.
       const numRemoved = await this.collections.userActions.removeAsync({ userId: userId, appId: pack.appId });
 
@@ -2162,7 +2166,7 @@ Object.assign(SandstormDb.prototype, {
       await appIndex.upsertAsync({ _id: app._id }, app);
       const isAppPreinstalled = preinstalledAppIds.includes(app.appId);
       if ((!oldApp || app.versionNumber > oldApp.versionNumber) &&
-          (await this.collections.userActions.findOneAsync({ appId: app.appId }) ||
+          (await this.collections.userActions.findOneAsync({ appId: app.appId, userId: { $ne: SYSTEM_GRAIN_OWNER } }) ||
           isAppPreinstalled)) {
         const pack = await this.collections.packages.findOneAsync({ _id: app.packageId });
         const url = appIndexUrl + "/packages/" + app.packageId;
@@ -2255,7 +2259,9 @@ Object.assign(SandstormDb.prototype, {
     for (const appId of appIds) {
       try {
         const packageId = await this.getPackageIdForPreinstalledApp(appId);
-        if (packageId) {
+        if (packageId && !await this.collections.packages.findOneAsync({
+          _id: packageId, "manifest.isSystemApp": true,
+        })) {
           await this.addUserActions(userId, packageId);
         }
       } catch (e) {
@@ -3029,8 +3035,14 @@ if (Meteor.isServer) {
 
   SandstormDb.prototype.sendAppUpdateNotifications = async function (appId, packageId, name,
                                                                           versionNumber, marketingVersion) {
+    // System app updates are offered in the admin panel, never in personal notifications.
+    if (await this.collections.packages.findOneAsync({ _id: packageId, "manifest.isSystemApp": true })) {
+      await this.deleteUnusedPackages(appId);
+      return;
+    }
+
     const actions = await this.collections.userActions.find(
-        { appId: appId, appVersion: { $lt: versionNumber } },
+        { appId: appId, userId: { $ne: SYSTEM_GRAIN_OWNER }, appVersion: { $lt: versionNumber } },
         { fields: { userId: 1 } }).fetchAsync();
     for (const action of actions) {
       const userId = action.userId;
@@ -3071,22 +3083,27 @@ if (Meteor.isServer) {
     // obsolete
   };
 
-  SandstormDb.prototype.upgradeGrains = async function (appId, version, packageId, backend) {
+  SandstormDb.prototype.upgradeGrains = async function (
+      appId, version, packageId, backend, ownerId = Meteor.userId()) {
     check(appId, String);
     check(version, Match.Integer);
     check(packageId, String);
 
+    const pkg = await this.collections.packages.findOneAsync({ _id: packageId, appId, status: "ready" });
+    if (!ownerId || !pkg || pkg.manifest.appVersion !== version ||
+        !!pkg.manifest.isSystemApp !== (ownerId === SYSTEM_GRAIN_OWNER)) {
+      throw new Meteor.Error(403, "Invalid package for this upgrade.");
+    }
+
     const selector = {
-      userId: Meteor.userId(),
+      userId: ownerId,
       appId: appId,
       appVersion: { $lte: version },
       packageId: { $ne: packageId },
     };
 
     const grains = await this.collections.grains.find(selector, {fields: {oldUsers: 0}}).fetchAsync();
-    grains.forEach((grain) => {
-      backend.shutdownGrain(grain._id, grain.userId);
-    });
+    await Promise.all(grains.map(grain => backend.shutdownGrain(grain._id, grain.userId)));
 
     await this.collections.grains.updateAsync(selector, {
       $set: { appVersion: version, packageId: packageId, packageSalt: Random.secret() },
@@ -3446,7 +3463,7 @@ Meteor.methods({
       // optimistic update inline instead of calling the async server implementation.
       const db = new SandstormDb();
       const pack = db.collections.packages.findOne({ _id: packageId });
-      if (pack) {
+      if (pack && !pack.manifest.isSystemApp) {
         db.collections.userActions.remove({ userId: this.userId, appId: pack.appId });
 
         const actions = pack.manifest.actions;

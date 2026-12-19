@@ -168,7 +168,7 @@ export const restoreGrainBackup = async (tokenId, user, transferInfo) => {
 
     // DevPackages are system-wide, so we do not check the user ID.
     const devPackage = await globalDb.collections.devPackages.findOneAsync({ appId: grainInfo.appId });
-    if (devPackage) {
+    if (devPackage && !devPackage.manifest.isSystemApp) {
       // If the dev app package exists, it should override the user action.
       packageId = devPackage.packageId;
       appVersion = devPackage.manifest.appVersion;
@@ -186,6 +186,11 @@ export const restoreGrainBackup = async (tokenId, user, transferInfo) => {
       throw new Meteor.Error(500,
                               "App id for uploaded grain not installed",
                               "App Id: " + grainInfo.appId);
+    }
+
+    if (await globalDb.collections.packages.findOneAsync({ _id: packageId, "manifest.isSystemApp": true })) {
+      globalThis.globalBackend.deleteGrain(grainId, user._id);
+      throw new Meteor.Error(403, "Cannot restore a system app as a personal grain.");
     }
 
     if (appVersion < grainInfo.appVersion) {

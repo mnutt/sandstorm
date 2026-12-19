@@ -58,7 +58,14 @@
            lastUpdated=lastUpdated
         }}
         <div class="confirm-form">
-          {{#if hasOlderVersion}}
+          {{#if pkg.manifest.isSystemApp}}
+            {{#if canInstallSystemApp}}
+              <p>{{_ "admin.systemGrains.installExplanation"}}</p>
+              <p><button id="confirmInstall">{{_ "admin.systemGrains.install"}}</button></p>
+            {{else}}
+              <p>{{_ "admin.systemGrains.adminRequired"}}</p>
+            {{/if}}
+          {{else if hasOlderVersion}}
             <p>{{_ (con txt "stepConfirm.upgrade.explanation")}}</p>
             <p><button id="confirmInstall">{{_ (con txt "stepConfirm.upgrade.button") appTitle}}</button></p>
           {{else}}

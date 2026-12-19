@@ -28,8 +28,11 @@ running `sudo Xvfb :10 -ac`, and then `export DISPLAY=:10` before starting selen
 
 Run the tests with `npm test`. This requires a running instance of sandstorm, and **WILL**
 potentially change the database. If you aren't comfortable with that, use the `run-local.sh` script.
-It takes a bundle as an argument, for example if you've run `make fast`, you can run
-`tests/run-local.sh ./sandstorm-0-fast.tar.xz`.
+To run the Powerbox suite manually, build the bundle and both system app versions
+alongside the personal test app. The tests look for all three packages in the same directory.
+
+    make fast system-test-app.spk updated-system-test-app.spk
+    TESTCASE=apps/powerbox.js tests/run-local.sh ./sandstorm-0-fast.tar.xz ./test-app.spk
 
 ## Running just one test case
 

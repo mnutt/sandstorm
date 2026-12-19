@@ -80,7 +80,7 @@ const matchApps = function (searchString) {
     "appId"
   );
   const devPackagesByAppId = indexBy(
-    db.collections.devPackages.find().fetch().map(function (devPackage) {
+    db.collections.devPackages.find({ "manifest.isSystemApp": { $ne: true } }).fetch().map(function (devPackage) {
         return {
           packageId: devPackage._id,
           actions: devPackage.manifest.actions,

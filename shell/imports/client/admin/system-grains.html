@@ -70,6 +70,40 @@
       {{/each}}
     </details>
   {{/if}}
+
+  <header class="system-grain-heading">
+    <h2>{{_ "admin.systemGrains.installedApps"}}</h2>
+    <button type="button" class="upload-system-app">{{_ "apps.appList.uploadApp"}}</button>
+    <input type="file" hidden accept=".spk">
+  </header>
+  {{#if apps.length}}
+    <table class="system-grain-list system-apps">
+      <thead><tr>
+        <th scope="col">{{_ "admin.systemGrains.app"}}</th>
+        <th scope="col">{{_ "admin.systemGrains.version"}}</th>
+        <th scope="col">{{_ "admin.systemGrains.actions"}}</th>
+      </tr></thead>
+      <tbody>
+        {{#each apps}}
+          <tr>
+            <td>{{title}}</td>
+            <td>{{version}}</td>
+            <td>
+              {{#with updateUrl}}
+                <a href="{{this}}">{{_ "admin.systemGrains.update"}}</a>
+              {{/with}}
+              {{#if canUpgradeGrains}}
+                <button class="upgrade-system-grains">{{_ "admin.systemGrains.upgrade"}}</button>
+              {{/if}}
+              <button class="uninstall-system-app">{{_ "admin.systemGrains.uninstall"}}</button>
+            </td>
+          </tr>
+        {{/each}}
+      </tbody>
+    </table>
+  {{else}}
+    {{#if Template.subscriptionsReady}}<p>{{_ "admin.systemGrains.installApp"}}</p>{{/if}}
+  {{/if}}
 </template>
 
 <template name="newAdminSystemGrain">
