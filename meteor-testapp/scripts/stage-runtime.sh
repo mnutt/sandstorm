@@ -49,7 +49,8 @@ mkdir -p "$runtime_dir/bin"
 (
   cd "$app_dir"
   meteor npm install
-  meteor build --directory "$stage_dir" --server-only
+  # Share the Makefile lock only while Meteor mutates its package warehouse.
+  flock "$repo_dir/tmp" meteor build --directory "$stage_dir" --server-only
   cd "$bundle_dir/programs/server"
   chmod u+w package.json npm-shrinkwrap.json
   meteor npm pkg set \
