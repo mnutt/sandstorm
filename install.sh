@@ -645,9 +645,10 @@ assert_valid_bundle_file() {
 
   if [ -n "${BUNDLE_FILE:-}" ]; then
     # Read the first filename out of the bundle, which should be the root directory name.
-    # We use "|| true" here because tar is going to SIGPIPE when `head` exits.
-    BUNDLE_DIR=$( (tar Jtf "$BUNDLE_FILE" || true) | head -n 1)
-    if [[ ! "$BUNDLE_DIR" =~ sandstorm-([0-9]+)/ ]]; then
+    # Stop tar itself after the first entry. Piping to head can decompress the
+    # entire bundle when the caller ignores SIGPIPE.
+    if ! BUNDLE_DIR=$(tar Jtf "$BUNDLE_FILE" --no-recursion --occurrence=1 --wildcards '*') ||
+        [[ ! "$BUNDLE_DIR" =~ sandstorm-([0-9]+)/ ]]; then
       fail "E_INVALID_BUNDLE" "$BUNDLE_FILE: Not a valid Sandstorm bundle"
     fi
 
