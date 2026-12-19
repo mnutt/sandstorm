@@ -36,6 +36,11 @@ static kj::StringPtr validateId(kj::StringPtr id) {
   return id;
 }
 
+static kj::StringPtr validateBackupId(kj::StringPtr id) {
+  KJ_REQUIRE(!id.endsWith(".uploading"), "reserved backup staging name", id);
+  return validateId(id);
+}
+
 static kj::StringPtr validatePackageId(kj::StringPtr id) {
   KJ_REQUIRE(!id.endsWith(".appid"), "reserved package sidecar name", id);
   return validateId(id);
@@ -762,30 +767,92 @@ kj::Promise<void> BackendImpl::deletePackage(DeletePackageContext context) {
 
 // =======================================================================================
 
+struct BackendImpl::BackupRequest {
+  kj::String backupId;
+  kj::String grainId;
+  kj::Own<capnp::MallocMessageBuilder> metadata;
+
+  BackupRequest(kj::StringPtr backupId, kj::StringPtr grainId, GrainInfo::Reader info)
+      : backupId(kj::str(backupId)), grainId(kj::str(grainId)),
+        metadata(kj::heap<capnp::MallocMessageBuilder>(info.totalSize().wordCount + 4)) {
+    metadata->setRoot(info);
+  }
+};
+
 kj::Promise<void> BackendImpl::backupGrain(BackupGrainContext context) {
-  auto grainId = validateId(context.getParams().getGrainId());
-  return serialize(grainId, [this, context]() mutable { return writeBackup(context); });
+  auto params = context.getParams();
+  auto work = beginBackup(params.getBackupId(), params.getGrainId(), params.getInfo(), nullptr);
+  context.releaseParams();
+  return work;
 }
 
-kj::Promise<void> BackendImpl::writeBackup(BackupGrainContext context) {
-  kj::Maybe<Cgroup::FreezeHandle> freezeHandle;
-
+kj::Promise<void> BackendImpl::backupGrainChecked(BackupGrainCheckedContext context) {
   auto params = context.getParams();
+  KJ_REQUIRE(params.hasAdmission(), "checked backup requires admission");
+  auto work = beginBackup(params.getBackupId(), params.getGrainId(), params.getInfo(),
+                          params.getAdmission());
+  context.releaseParams();
+  return work;
+}
 
-  auto grainId = params.getGrainId();
-  auto path = kj::str("/var/sandstorm/backups/", params.getBackupId());
+kj::Promise<void> BackendImpl::beginBackup(kj::StringPtr backupId, kj::StringPtr grainId,
+    GrainInfo::Reader info, kj::Maybe<Backend::BackupAdmission::Client> admission) {
+  std::string id(validateBackupId(backupId).cStr());
+  KJ_REQUIRE(backups.find(id) == backups.end(), "backup is already running");
+  auto request = kj::heap<BackupRequest>(backupId, validateId(grainId), info);
+  // serialize() schedules its action for a later turn. The map entry below
+  // covers the admission callback, even if deleteBackup arrives during it.
+  auto work = serialize(grainId,
+      [this, request = kj::mv(request), admission = kj::mv(admission)]() mutable {
+    kj::Promise<void> admitted = kj::READY_NOW;
+    KJ_IF_MAYBE(check, admission) admitted = check->admitRequest().send().ignoreResult();
+    return admitted.then([this, request = kj::mv(request)]() mutable {
+      return backupGrainImpl(*request).attach(kj::mv(request));
+    });
+  });
+  auto inserted = backups.emplace(id, work.fork());
+  auto result = inserted.first->second.addBranch();
+  // Keep creation alive through client disconnect, and let deleteBackup wait
+  // for it before unlinking. Otherwise a late writer can recreate the archive.
+  tasks.add(inserted.first->second.addBranch().then(
+      [this, id]() { backups.erase(id); },
+      [this, id](kj::Exception&&) { backups.erase(id); }));
+  return result;
+}
 
-  if (supervisors.count(grainId.cStr())) {
-    // If cgroups is available, freeze the corresponding cgroup
-    // during the backup:
-    KJ_IF_MAYBE(cg, cgroup) {
-      auto grainCgroup = cg->getChild(grainId);
-      freezeHandle = grainCgroup.freeze();
+kj::Promise<void> BackendImpl::backupGrainImpl(BackupRequest& request) {
+  auto grainId = request.grainId.asPtr();
+  return findRunningSupervisor(grainId).then([this, &request, grainId](auto found) mutable
+      -> kj::Promise<void> {
+    if (found != nullptr) {
+      KJ_IF_MAYBE(cg, cgroup) {
+        auto handle = cg->getChild(grainId).freeze();
+        return writeBackup(request).attach(kj::mv(handle));
+      }
     }
-  }
+    return writeBackup(request);
+  });
+}
 
+namespace {
+kj::Promise<void> waitForBackup(kj::Timer& timer, Subprocess& process) {
+  // Observe only this child. Other subprocess owners reap their own children.
+  siginfo_t info = {};
+  KJ_SYSCALL(waitid(P_PID, process.getPid(), &info, WEXITED | WNOHANG | WNOWAIT));
+  if (info.si_pid != 0) {
+    process.waitForSuccess();
+    return kj::READY_NOW;
+  }
+  return timer.afterDelay(25 * kj::MILLISECONDS).then([&timer, &process]() {
+    return waitForBackup(timer, process);
+  });
+}
+}  // namespace
+
+kj::Promise<void> BackendImpl::writeBackup(BackupRequest& request) {
+  auto path = kj::str("/var/sandstorm/backups/", request.backupId);
+  auto grainDir = kj::str("/var/sandstorm/grains/", request.grainId);
   recursivelyCreateParent(path);
-  auto grainDir = kj::str("/var/sandstorm/grains/", grainId);
 
   // Similar to the supervisor, the "backup" command sets up its own sandbox, and for that to work
   // we need to pass along root privileges to it.
@@ -808,31 +875,38 @@ kj::Promise<void> BackendImpl::writeBackup(BackupGrainContext context) {
   Subprocess process(kj::mv(processOptions));
   inPipe.readEnd = nullptr;
 
-  auto metadata = params.getInfo();
-  auto metadataMsg = kj::heap<capnp::MallocMessageBuilder>(metadata.totalSize().wordCount + 4);
-  metadataMsg->setRoot(metadata);
-  context.releaseParams();
   auto metadataStreamFd = kj::mv(inPipe.writeEnd);
   auto output = ioProvider.wrapOutputFd(
       metadataStreamFd, kj::LowLevelAsyncIoProvider::ALREADY_CLOEXEC);
-  auto promise = capnp::writeMessage(*output, *metadataMsg);
+  auto promise = capnp::writeMessage(*output, *request.metadata);
 
-  return promise.attach(kj::mv(metadataMsg), kj::mv(metadataStreamFd), kj::mv(output))
-      .then([
-          KJ_MVCAP(process),
-          KJ_MVCAP(freezeHandle)
-      ]() mutable {
-    // TODO(cleanup): We should probably use a SubprocessSet to wait asynchronously, but that
-    //   means we need to use SubprocessSet everywhere...
-    process.waitForSuccess();
+  return promise.attach(kj::mv(request.metadata), kj::mv(metadataStreamFd), kj::mv(output))
+      .then([this, process = kj::heap<Subprocess>(kj::mv(process))]() mutable {
+    return waitForBackup(ioProvider.getTimer(), *process).attach(kj::mv(process));
   });
 }
 
 kj::Promise<void> BackendImpl::restoreGrain(RestoreGrainContext context) {
+  auto id = std::string(validateId(context.getParams().getGrainId()).cStr());
+  KJ_REQUIRE(restores.find(id) == restores.end(), "restore is already running");
+  auto work = serialize(context.getParams().getGrainId(), [this, context]() mutable {
+    return restoreGrainImpl(context);
+  });
+  auto inserted = restores.emplace(id, work.fork());
+  auto result = inserted.first->second.addBranch();
+  // Keep extraction alive if its caller disconnects. A subsequent cleanup RPC
+  // can then wait for this work rather than racing a surviving child process.
+  tasks.add(inserted.first->second.addBranch().then(
+      [this, id]() { restores.erase(id); },
+      [this, id](kj::Exception&&) { restores.erase(id); }));
+  return result;
+}
+
+kj::Promise<void> BackendImpl::restoreGrainImpl(RestoreGrainContext context) {
   auto params = context.getParams();
 
-  auto path = kj::str("/var/sandstorm/backups/", params.getBackupId());
-  auto grainDir = kj::str("/var/sandstorm/grains/", params.getGrainId());
+  auto path = kj::str("/var/sandstorm/backups/", validateBackupId(params.getBackupId()));
+  auto grainDir = kj::str("/var/sandstorm/grains/", validateId(params.getGrainId()));
 
   // Similar to the supervisor, the "backup" command sets up its own sandbox, and for that to work
   // we need to pass along root privileges to it.
@@ -849,6 +923,16 @@ kj::Promise<void> BackendImpl::restoreGrain(RestoreGrainContext context) {
   argv.add(grainDir);
 
   KJ_SYSCALL(mkdir(grainDir.cStr(), 0777));
+  // Install rollback only after mkdir succeeds: never remove an existing grain.
+  auto complete = kj::heap<bool>(false);
+  auto completePtr = complete.get();
+  auto rollback = kj::defer([dir = kj::str(grainDir), complete = kj::mv(complete)]() {
+    if (!*complete) {
+      KJ_IF_MAYBE(error, kj::runCatchingExceptions([&]() { tryRecursivelyDelete(dir); })) {
+        KJ_LOG(ERROR, "failed to clean up incomplete restore", *error);
+      }
+    }
+  });
   Subprocess::Options processOptions(argv.asPtr());
   if (sandboxUid != nullptr) processOptions.uid = uid_t(0);
   processOptions.executable = "/proc/self/exe";
@@ -857,18 +941,32 @@ kj::Promise<void> BackendImpl::restoreGrain(RestoreGrainContext context) {
   Subprocess process(kj::mv(processOptions));
   outPipe.writeEnd = nullptr;
 
+  bool reportInvalidArchive = params.getReportInvalidArchive();
   context.releaseParams();
 
   auto input = kj::mv(outPipe.readEnd);
   auto asyncInput = ioProvider.wrapInputFd(input, kj::LowLevelAsyncIoProvider::ALREADY_CLOEXEC);
 
-  auto promise = capnp::readMessage(*asyncInput);
-  return promise.attach(kj::mv(input), kj::mv(asyncInput), kj::mv(process))
-      .then([context](kj::Own<capnp::MessageReader>&& message) mutable {
-    auto metadata = message->getRoot<GrainInfo>();
-    context.getResults(capnp::MessageSize { metadata.totalSize().wordCount + 4, 0 })
-        .setInfo(metadata);
-  });
+  auto inputPtr = asyncInput.get();
+  return capnp::tryReadMessage(*asyncInput).then(
+      [context, inputPtr, completePtr, reportInvalidArchive, process = kj::mv(process)](
+          kj::Maybe<kj::Own<capnp::MessageReader>> message) mutable {
+    return ignoreAll(*inputPtr).then([context, completePtr, reportInvalidArchive,
+                                      process = kj::mv(process), message = kj::mv(message)]() mutable {
+      int status = process.waitForExit();
+      if (status == INVALID_BACKUP_EXIT) {
+        KJ_REQUIRE(reportInvalidArchive, "Invalid Sandstorm backup archive");
+        context.getResults().setInvalidArchive(true);
+        return;  // Keep rollback armed.
+      }
+      KJ_REQUIRE(status == 0, "backup restore subprocess failed", status);
+      auto metadata = KJ_REQUIRE_NONNULL(message, "Backup extractor returned no metadata")
+          ->getRoot<GrainInfo>();
+      context.getResults(capnp::MessageSize { metadata.totalSize().wordCount + 4, 0 })
+          .setInfo(metadata);
+      *completePtr = true;
+    });
+  }).attach(kj::mv(input), kj::mv(asyncInput)).attach(kj::mv(rollback));
 }
 
 class BackendImpl::FileUploadStream final: public ByteStream::Server {
@@ -876,7 +974,7 @@ public:
   FileUploadStream(kj::String finalPath)
       : tmpPath(kj::str(finalPath, ".uploading")),
         finalPath(kj::mv(finalPath)),
-        fd(raiiOpen(tmpPath, O_WRONLY | O_CREAT | O_EXCL)) {}
+        fd(raiiOpen(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC)) {}
 
   ~FileUploadStream() noexcept(false) {
     if (!isDone) {
@@ -887,15 +985,18 @@ public:
 
 protected:
   kj::Promise<void> write(WriteContext context) override {
+    KJ_REQUIRE(!isDone, "write() after done()");
     auto data = context.getParams().getData();
     kj::FdOutputStream(fd.get()).write(data.begin(), data.size());
     return kj::READY_NOW;
   }
 
   kj::Promise<void> done(DoneContext context) override {
+    KJ_REQUIRE(!isDone, "done() already called");
     KJ_SYSCALL(fsync(fd));
     KJ_SYSCALL(rename(tmpPath.cStr(), finalPath.cStr()));
     isDone = true;
+    fd = nullptr;
     return kj::READY_NOW;
   }
 
@@ -920,7 +1021,7 @@ private:
 };
 
 kj::Promise<void> BackendImpl::uploadBackup(UploadBackupContext context) {
-  auto path = kj::str("/var/sandstorm/backups/", context.getParams().getBackupId());
+  auto path = kj::str("/var/sandstorm/backups/", validateBackupId(context.getParams().getBackupId()));
   context.releaseParams();
 
   recursivelyCreateParent(path);
@@ -932,7 +1033,7 @@ kj::Promise<void> BackendImpl::uploadBackup(UploadBackupContext context) {
 
 kj::Promise<void> BackendImpl::downloadBackup(DownloadBackupContext context) {
   auto params = context.getParams();
-  auto path = kj::str("/var/sandstorm/backups/", params.getBackupId());
+  auto path = kj::str("/var/sandstorm/backups/", validateBackupId(params.getBackupId()));
   auto stream = params.getStream();
   context.releaseParams();
 
@@ -950,16 +1051,18 @@ kj::Promise<void> BackendImpl::downloadBackup(DownloadBackupContext context) {
 }
 
 kj::Promise<void> BackendImpl::deleteBackup(DeleteBackupContext context) {
-  auto path = kj::str("/var/sandstorm/backups/", context.getParams().getBackupId());
-  while (unlink(path.cStr()) < 0) {
-    int error = errno;
-    if (error == ENOENT) {
-      break;
-    } else if (error != EINTR) {
-      KJ_FAIL_SYSCALL("unlink", error, path);
-    }
+  auto id = validateBackupId(context.getParams().getBackupId());
+  auto path = kj::str("/var/sandstorm/backups/", id);
+  kj::Promise<void> ready = kj::READY_NOW;
+  auto pending = backups.find(std::string(id.cStr()));
+  if (pending != backups.end()) {
+    // Failed creation can leave a partial archive, which also needs unlinking.
+    ready = pending->second.addBranch().then([]() {}, [](kj::Exception&&) {});
   }
-  return kj::READY_NOW;
+  return ready.then([path = kj::mv(path)]() {
+    KJ_REQUIRE(!pathExists(kj::str(path, ".uploading")), "backup upload still active");
+    unlinkIfPresent(path);
+  });
 }
 
 // =======================================================================================
@@ -970,7 +1073,10 @@ static uint64_t recursivelyCountSize(kj::StringPtr path) {
       "catastrophic empty-string bugs");
 
   struct stat stats;
-  KJ_SYSCALL(lstat(path.cStr(), &stats));
+  KJ_SYSCALL_HANDLE_ERRORS(lstat(path.cStr(), &stats)) {
+    case ENOENT: return 0;  // Already removed, including files disappearing during the walk.
+    default: KJ_FAIL_SYSCALL("lstat", error, path);
+  }
 
   // Count blocks, not length, because what we care about is allocated space.
   uint64_t total = stats.st_blocks * 512;

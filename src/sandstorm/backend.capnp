@@ -108,7 +108,18 @@ interface Backend {
   backupGrain @6 (backupId :Text, ownerId :Text, grainId :Text, info :GrainInfo);
   # Makes a .zip of the contents of the given grain and stores it as a backup file.
 
-  restoreGrain @7 (backupId :Text, ownerId :Text, grainId :Text) -> (info :GrainInfo);
+  backupGrainChecked @22 (backupId :Text, ownerId :Text, grainId :Text, info :GrainInfo,
+                          admission :BackupAdmission);
+  # Registers the backup with deleteBackup before asking the caller for permission to create it.
+  interface BackupAdmission {
+    admit @0 ();
+    # Reject if the caller's durable job is no longer eligible for creation.
+  }
+
+  restoreGrain @7 (backupId :Text, ownerId :Text, grainId :Text, reportInvalidArchive :Bool)
+      -> (info :GrainInfo, invalidArchive :Bool);
+  # Callers opting in receive invalidArchive for verified archive errors.
+  # Operational failures and errors for older callers still reject the RPC.
   # Unpack a stored backup into a new grain.
 
   uploadBackup @8 (backupId :Text) -> (stream :Util.ByteStream);
