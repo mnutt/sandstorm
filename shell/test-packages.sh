@@ -7,9 +7,11 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$SCRIPT_DIR"
 
+preset=${SANDSTORM_CMAKE_PRESET:-dev}
 run_build() {
-  (cd "$SCRIPT_DIR/.." && make shell-env)
-  cd "$SCRIPT_DIR"
+  (cd "$SCRIPT_DIR/.." && \
+    cmake --preset "$preset" && \
+    cmake --build --preset "$preset" --target shell-env)
 }
 
 SKIP_BUILD="no"
@@ -51,9 +53,8 @@ __EOF__
 # over its own bundled version, and the system gyp doesn't work.
 export PYTHONPATH=$("$SCRIPT_DIR/../find-meteor-dev-bundle.sh")/lib/node_modules/npm/node_modules/node-gyp/gyp/pylib
 
-# Terrible hack: Make capnp.node available to tests.
-rm -f /tmp/node_modules
-ln -s "$(dirname "$PWD")/node_modules" /tmp/node_modules
+export SANDSTORM_NODE_MODULES_DIR="${SANDSTORM_NODE_MODULES_DIR:-$SCRIPT_DIR/../build/$preset/stage/node_modules}"
+export NODE_PATH="$SANDSTORM_NODE_MODULES_DIR${NODE_PATH:+:$NODE_PATH}"
 
 meteor test \
   --once \

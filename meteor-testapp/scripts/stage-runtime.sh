@@ -4,7 +4,7 @@ set -euo pipefail
 
 app_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 repo_dir=$(cd "$app_dir/.." && pwd)
-stage_dir="$app_dir/.meteor-spk"
+stage_dir="${SANDSTORM_METEOR_TESTAPP_STAGE_DIR:-$app_dir/.meteor-spk}"
 runtime_dir="$stage_dir/runtime"
 bundle_dir="$stage_dir/bundle"
 
@@ -43,23 +43,9 @@ audit_runtime() {
   return 0
 }
 
-rm -rf "$runtime_dir" "$bundle_dir"
+rm -rf "$runtime_dir"
 mkdir -p "$runtime_dir/bin"
-
-(
-  cd "$app_dir"
-  meteor npm install
-  meteor build --directory "$stage_dir" --server-only
-  cd "$bundle_dir/programs/server"
-  chmod u+w package.json npm-shrinkwrap.json
-  meteor npm pkg set \
-    overrides.tar=8.0.5 \
-    dependencies.underscore=1.13.8 \
-    dependencies.node-gyp=12.4.0 \
-    dependencies.@mapbox/node-pre-gyp=2.0.3
-  meteor npm install --omit=dev --no-audit
-  audit_runtime
-)
+(cd "$bundle_dir/programs/server" && audit_runtime)
 
 node_path=$(cd "$app_dir" && meteor node -p process.execPath)
 expected_version=$(cd "$app_dir" && meteor node -p process.version)
@@ -69,12 +55,11 @@ install -m 0644 "$app_dir/scripts/start.js" "$runtime_dir/start.js"
 # Use the repository's native module, built against the Meteor Node headers,
 # rather than the obsolete module bundled with meteor-spk.
 mkdir -p "$runtime_dir/node_modules"
-install -m 0644 "$repo_dir/deps/node-capnp/src/node-capnp/capnp.js" "$runtime_dir/node_modules/capnp.js"
-install -m 0755 "$repo_dir/tmp/node-capnp/capnp.node" "$runtime_dir/node_modules/capnp.node"
-# Copy the schemas themselves: packaging src/ directly preserves its capnp
-# symlink, whose target does not exist inside the grain.
+install -m 0644 "$SANDSTORM_CAPNP_JS" "$runtime_dir/node_modules/capnp.js"
+install -m 0755 "${SANDSTORM_CAPNP_NODE:-$repo_dir/tmp/node-capnp/capnp.node}" "$runtime_dir/node_modules/capnp.node"
+# Copy the schemas themselves from the configured Cap'n Proto source.
 mkdir -p "$runtime_dir/node_modules/"{capnp,sandstorm}
-install -m 0644 "$repo_dir/src/capnp/"*.capnp "$runtime_dir/node_modules/capnp/"
+install -m 0644 "$SANDSTORM_CAPNP_SCHEMAS/"*.capnp "$runtime_dir/node_modules/capnp/"
 install -m 0644 "$repo_dir/src/sandstorm/"*.capnp "$runtime_dir/node_modules/sandstorm/"
 NODE_PATH="$app_dir/capnp" "$node_path" \
   -e 'require(process.argv[1]).importSystem("meteor-testapp.capnp")' \

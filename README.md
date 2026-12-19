@@ -19,6 +19,8 @@ system.
 
 See [installation instructions in the Sandstorm documentation](https://docs.sandstorm.org/en/latest/install/).
 
+To [build Sandstorm from source](cmake/README.md), use CMake 3.25 or later and Ninja.
+
 ## Using Sandstorm
 
 See [the overview in the Sandstorm documentation](https://docs.sandstorm.org/en/latest/using/).

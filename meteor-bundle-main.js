@@ -22,6 +22,15 @@ function sandstormMain() {
     // Cut ourselves out of argv.
     process.argv = [process.argv[0]].concat(process.argv.slice(2));
 
+    // A direct sandstorm dev-shell invocation uses the dev preset.
+    // The CMake target supplies its own staging directory for other presets.
+    const modules = process.env.SANDSTORM_NODE_MODULES_DIR ||
+        require("path").resolve("build/dev/stage/node_modules");
+    if (!require("fs").existsSync(modules + "/capnp.node")) {
+      throw new Error("Missing staged capnp.node. Build the CMake shell-env target first.");
+    }
+    process.env.SANDSTORM_NODE_MODULES_DIR = modules;
+
     // Change to the shell directory, which Meteor expects.
     process.chdir("shell");
 

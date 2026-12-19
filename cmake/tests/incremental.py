@@ -37,7 +37,7 @@ def exercise(root):
     probe = out / "probe.cjs"
     probe.write_text('require(process.env.SANDSTORM_NODE_MODULES_DIR + "/capnp.js");')
     node = Path(run("./find-meteor-dev-bundle.sh").strip()) / "bin/node"
-    run("env", f"SANDSTORM_NODE_MODULES_DIR={out}/stage/node_modules", node, "meteor-bundle-main.js", probe)
+    run("env", "-u", "SANDSTORM_NODE_MODULES_DIR", node, "meteor-bundle-main.js", probe)
 
     (root / "src/sandstorm/run-bundle.c++").touch()
     rebuild = build("bundle")

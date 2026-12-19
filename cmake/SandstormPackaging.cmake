@@ -132,14 +132,14 @@ function(sandstorm_add_packaging_targets)
       "SANDSTORM_CAPNP_SCHEMAS=${capnproto_SOURCE_DIR}/c++/src/capnp"
       "SANDSTORM_CAPNP_NODE=$<TARGET_FILE:node_capnp>"
       --modify "PATH=path_list_prepend:${SANDSTORM_METEOR_DEV_BUNDLE}/bin" --
-      "${_meteor_testapp_source}/scripts/stage-runtime-cmake.sh"
+      "${_meteor_testapp_source}/scripts/stage-runtime.sh"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_meteor_testapp_stage_stamp}"
     DEPENDS
       node_capnp
       ${_bundle_capnp_schemas}
       "${node_capnp_SOURCE_DIR}/src/node-capnp/capnp.js"
       "${_app_runtime}"
-      "${_meteor_testapp_source}/scripts/stage-runtime-cmake.sh"
+      "${_meteor_testapp_source}/scripts/stage-runtime.sh"
       "${_meteor_testapp_source}/scripts/start.js"
       "${_meteor_testapp_source}/sandstorm-pkgdef.capnp"
     COMMENT "Staging the Meteor system-test application"
@@ -193,14 +193,14 @@ function(sandstorm_add_packaging_targets)
       "SANDSTORM_BUNDLE_DIR=${_bundle_dir}"
       "SANDSTORM_MONGO_DIR=${CMAKE_BINARY_DIR}/runtime/bin"
       "SANDSTORM_WORK_DIR=${CMAKE_BINARY_DIR}/bundle-work"
-      "${PROJECT_SOURCE_DIR}/make-bundle-cmake.sh"
+      "${PROJECT_SOURCE_DIR}/make-bundle.sh"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_bundle_stamp}"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     DEPENDS
       ${_mongo_bins}
       "${_shell_runtime}"
       "${SANDSTORM_NATIVE_STAGE_STAMP}"
-      "${PROJECT_SOURCE_DIR}/make-bundle-cmake.sh"
+      "${PROJECT_SOURCE_DIR}/make-bundle.sh"
       "${PROJECT_SOURCE_DIR}/find-meteor-dev-bundle.sh"
       "${PROJECT_SOURCE_DIR}/localedata-C"
       "${PROJECT_SOURCE_DIR}/keys/release-keyring.gpg"

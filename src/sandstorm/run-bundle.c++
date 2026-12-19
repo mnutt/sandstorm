@@ -459,7 +459,7 @@ public:
             [this]() {
               return kj::MainBuilder(context, VERSION,
                       "Runs the Sandstorm shell in development mode. For use in developing "
-                      "Sandstorm itself. Must be run from the `shell` subdirectory of the "
+                      "Sandstorm itself. Must be run from the root of the "
                       "Sandstorm source code.")
                   .expectZeroOrMoreArgs("<meteor-arg>", KJ_BIND_METHOD(*this, addMeteorArg))
                   .callAfterParsing(KJ_BIND_METHOD(*this, devShell))
