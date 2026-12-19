@@ -6,7 +6,8 @@ submodules. Run these commands from the repository root.
 ```sh
 git submodule update --init
 cmake --preset dev
-cmake --build --preset dev --target capnp_tool sandstorm_seccomp sandstorm_libsodium_external
+cmake --build --preset dev
+ctest --preset dev
 ```
 
 Configuration downloads a checksum-verified Chromium Clang toolchain.

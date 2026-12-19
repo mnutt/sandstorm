@@ -40,3 +40,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 include(CTest)
 include(SandstormDependencies)
+
+add_subdirectory(src/bpf_asm)
+add_subdirectory(src/sandstorm)
