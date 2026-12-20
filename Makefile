@@ -267,8 +267,8 @@ deps/libsodium/build/src/libsodium/.libs/libsodium.a: deps/libsodium/build/Makef
 # ====================================================================
 # Ekam bootstrap and C++ binaries
 
-$(EKAM_BOOTSTRAP): tmp/.deps FORCE
-	@$(MAKE) -C deps/ekam bin/ekam-bootstrap
+$(EKAM_BOOTSTRAP): tmp/.deps FORCE | deps/llvm-build
+	@$(MAKE) -C deps/ekam CXX="$(CXX)" bin/ekam-bootstrap
 
 # The v1.6.1 release ships generated sources that differ from a fresh bootstrap.
 EKAM_FLAGS = -j$(PARALLEL) -x capnp/bootstrap-test.ekam-rule
