@@ -21,8 +21,10 @@ import { SandstormDb } from "./db";
 
 const MINIMUM_SCHEDULING_SLACK_NANO = Capnp.importSystem("sandstorm/grain.capnp").minimumSchedulingSlack;
 
+const YEAR_MILLIS = 1000 * 60 * 60 * 24 * 365;
 const PERIOD_MILLIS = {
-  yearly:  1000 * 60 * 60 * 24 * 365,
+  annually: YEAR_MILLIS,
+  yearly: YEAR_MILLIS, // Compatibility with jobs stored under the old name.
   monthly: 1000 * 60 * 60 * 24 * 30,
   weekly:  1000 * 60 * 60 * 24 * 7,
   daily:   1000 * 60 * 60 * 24,
@@ -103,20 +105,55 @@ SandstormDb.prototype.addPeriodicScheduledJob = async function (grainId, name, c
   });
 };
 
-SandstormDb.prototype.deleteScheduledJob = async function (jobId) {
+// Polls can overlap across front-end replicas. Claim the exact row that was
+// observed ready. A heartbeat, a completion, or another claim invalidates it.
+// Keep runNumber across retries and periods, even when lastKeepAlive is cleared.
+SandstormDb.prototype.claimScheduledJob = async function (job, now) {
+  check(now, Date);
+  const selector = {
+    _id: job._id,
+    nextPeriodStart: job.nextPeriodStart,
+    runNumber: job.runNumber ?? { $exists: false },
+    lastKeepAlive: job.lastKeepAlive ?? { $exists: false },
+  };
+  const increment = { runNumber: 1 };
+  // A stale heartbeat consumes one retry in the same write as the takeover.
+  if (job.lastKeepAlive) increment.retries = 1;
+  const attempt = {
+    ...job,
+    runNumber: (job.runNumber || 0) + 1,
+    lastKeepAlive: now,
+    retries: (job.retries || 0) + (increment.retries || 0),
+  };
+  const claimed = await this.collections.scheduledJobs.updateAsync(selector, {
+    $inc: increment,
+    $set: { lastKeepAlive: now },
+  });
+  return claimed ? attempt : null;
+};
+
+// A late heartbeat must not reopen a finished attempt. An old callback
+// must not complete, cancel, or retry the attempt that replaced it.
+function activeRun(job) {
+  check(job._id, String);
+  check(job.runNumber, Number);
+  return { _id: job._id, runNumber: job.runNumber, lastKeepAlive: { $exists: true } };
+}
+
+SandstormDb.prototype.deleteScheduledJob = async function (jobId, runNumber) {
   check(jobId, String);
-  const job = await this.collections.scheduledJobs.findOneAsync({ _id: jobId });
-  await this.collections.scheduledJobs.removeAsync({ _id: jobId });
+  // Grain deletion removes the job regardless of which attempt is running.
+  const selector = runNumber === undefined ? { _id: jobId } : activeRun({ _id: jobId, runNumber });
+  const job = await this.collections.scheduledJobs.findOneAsync(selector);
+  if (!job || !await this.collections.scheduledJobs.removeAsync(selector)) return;
   const tokenId = Crypto.createHash("sha256").update(job.callback).digest("base64");
   await this.removeApiTokens({ _id: tokenId });
 };
 
-SandstormDb.prototype.updateScheduledJobKeepAlive = async function (id) {
-  check(id, String);
-  const now = new Date();
-  await this.collections.scheduledJobs.updateAsync(
-    { _id: id },
-    { $set: { lastKeepAlive: now } });
+SandstormDb.prototype.updateScheduledJobKeepAlive = async function (job) {
+  return await this.collections.scheduledJobs.updateAsync(
+    activeRun(job),
+    { $set: { lastKeepAlive: new Date(Date.now()) } });
 };
 
 SandstormDb.prototype.recordScheduledJobRan = async function (job, maybeError) {
@@ -150,17 +187,15 @@ SandstormDb.prototype.recordScheduledJobRan = async function (job, maybeError) {
   }
 
   await this.collections.scheduledJobs.updateAsync(
-    { _id: job._id },
+    activeRun(job),
     { $unset: { lastKeepAlive: true, retries: true },
       $set: setter,
     });
 };
 
-SandstormDb.prototype.scheduledJobIncrementRetries = async function (id) {
-  check(id, String);
-
+SandstormDb.prototype.scheduledJobIncrementRetries = async function (job) {
   await this.collections.scheduledJobs.updateAsync(
-    { _id: id },
+    activeRun(job),
     { $inc: { retries: 1 },
       $unset: { lastKeepAlive: true },
     });

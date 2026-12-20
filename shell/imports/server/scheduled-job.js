@@ -27,107 +27,115 @@ const SystemPersistent = Capnp.importSystem("sandstorm/supervisor.capnp").System
 const MINIMUM_SCHEDULING_SLACK_NANO = Capnp.importSystem("sandstorm/grain.capnp").minimumSchedulingSlack;
 const MINIMUM_SCHEDULING_SLACK_MILLIS = MINIMUM_SCHEDULING_SLACK_NANO / 1e6;
 
-export const scheduleOneShot = (db, grainId, name, callback, when, slack) => {
-  callback.castAs(SystemPersistent).save({ frontend: null }).then((result) => {
-    db.addOneShotScheduledJob(
-      grainId,
-      name,
-      result.sturdyRef.toString("utf8"),
-      when,
-      slack,
-    ).catch((err) => {
-      console.error("Failed adding one-shot scheduled job:", err);
-    });
-  })
-}
+// SandstormApi.schedule() must not report success until the job is stored.
+export const scheduleOneShot = async (db, grainId, name, callback, when, slack) => {
+  const { sturdyRef } = await callback.castAs(SystemPersistent).save({ frontend: null });
+  await db.addOneShotScheduledJob(grainId, name, sturdyRef.toString("utf8"), when, slack);
+};
 
-export const schedulePeriodic = (db, grainId, name, callback, period) => {
-  callback.castAs(SystemPersistent).save({ frontend: null }).then((result) => {
-    db.addPeriodicScheduledJob(
-      grainId,
-      name,
-      result.sturdyRef.toString("utf8"),
-      period
-    ).catch((err) => {
-      console.error("Failed adding periodic scheduled job:", err);
-    });
-  });
-}
+export const schedulePeriodic = async (db, grainId, name, callback, period) => {
+  const { sturdyRef } = await callback.castAs(SystemPersistent).save({ frontend: null });
+  await db.addPeriodicScheduledJob(grainId, name, sturdyRef.toString("utf8"), period);
+};
 
 const KEEP_ALIVE_INTERVAL_MILLIS = 60 * 1000;
 const MAX_DISCONNECTED_RETRIES = 5;
+
+// Only periodic jobs have a next period in which to record a previous error.
+async function finishOccurrence(db, job, error) {
+  if (job.period === undefined) {
+    if (error) console.error("One-shot scheduled job failed:", job._id, error);
+    await db.deleteScheduledJob(job._id, job.runNumber);
+  } else {
+    await db.recordScheduledJobRan(job, error);
+  }
+}
+
+function handleCallbackError(db, job, error) {
+  if (error.kjType === "disconnected" && job.retries < MAX_DISCONNECTED_RETRIES) {
+    return db.scheduledJobIncrementRetries(job);
+  }
+
+  return finishOccurrence(db, job, {
+    finished: new Date(),
+    type: error.kjType || "failed",
+    message: error.toString().slice(0, 200), // cap length to prevent grain from spamming the db
+  });
+}
+
+async function runJob(db, candidate, nowMillis) {
+  // Fetch before claiming so a temporary lookup failure leaves the job ready.
+  const exhausted = (candidate.retries || 0) + (candidate.lastKeepAlive ? 1 : 0) >
+      MAX_DISCONNECTED_RETRIES;
+  let token;
+  if (!exhausted) {
+    token = await fetchApiToken(db, candidate.callback);
+    if (!token) throw new Error("Could not find scheduled callback");
+  }
+
+  const job = await db.claimScheduledJob(candidate, new Date(Math.max(nowMillis, Date.now())));
+  if (!job) return;
+  if (exhausted) {
+    return finishOccurrence(db, job, {
+      finished: candidate.lastKeepAlive || new Date(),
+      type: "disconnected",
+      message: "MAX_DISCONNECTED_RETRIES exceeded",
+    });
+  }
+
+  // Renew while restoring the callback too. A slow grain start can span polls.
+  let callback;
+  const interval = Meteor.setInterval(async () => {
+    try {
+      if (await db.updateScheduledJobKeepAlive(job) && callback) {
+        await globalThis.globalBackend.useGrain(job.grainId, supervisor => supervisor.keepAlive());
+      }
+    } catch (err) {
+      console.error("Failed updating scheduled-job keepAlive:", err);
+    }
+  }, KEEP_ALIVE_INTERVAL_MILLIS);
+
+  let result;
+  try {
+    try {
+      const restored = await globalThis.restoreInternal(
+          db, job.callback, { frontend: null }, [], token);
+      callback = restored.cap.castAs(ScheduledJob.Callback);
+    } catch (err) {
+      return handleCallbackError(db, job, err);
+    }
+
+    // The worker may have been suspended during restoration. Renew only if
+    // we still own the run. Database errors here are not callback failures.
+    if (!await db.updateScheduledJobKeepAlive(job)) return;
+    try {
+      result = await callback.run();
+    } catch (err) {
+      return handleCallbackError(db, job, err);
+    }
+  } finally {
+    Meteor.clearInterval(interval);
+  }
+
+  if (result.cancelFutureRuns) return db.deleteScheduledJob(job._id, job.runNumber);
+  return finishOccurrence(db, job);
+}
 
 export const runDueJobs = async (nowMillis) => {
   const db = globalDb;
   const staleKeepAlive = new Date(nowMillis - 3 * KEEP_ALIVE_INTERVAL_MILLIS);
   const jobs = await db.getReadyScheduledJobs(nowMillis, staleKeepAlive);
 
-  const promises = [];
-
-  for (const job of jobs) {
-    if (job.lastKeepAlive) {
-      if (job.retries && job.retries >= MAX_DISCONNECTED_RETRIES) {
-        await db.recordScheduledJobRan(job, {
-          finished: job.lastKeepAlive,
-          type: "disconnected",
-          message: "MAX_DISCONNECTED_RETRIES exceeded",
-        });
-      } else {
-        await db.scheduledJobIncrementRetries(job._id);
-      }
+  // One unavailable callback or failed write must not prevent unrelated jobs
+  // from running, or cause this poll to return while other jobs are active.
+  await Promise.all(jobs.map(async job => {
+    try {
+      await runJob(db, job, nowMillis);
+    } catch (err) {
+      console.error("Error while scheduling job:", job._id, err);
     }
-
-    const token = await fetchApiToken(db, job.callback);
-    if (!token) {
-      throw new Error("could not find ApiToken for callback", job.callback);
-    }
-
-    let intervalHandle;
-
-    promises.push(Promise.resolve().then(async () => {
-      let callback = (await globalThis.restoreInternal(db, job.callback, { frontend: null }, [], token)).cap;
-      callback = callback.castAs(ScheduledJob.Callback);
-
-      intervalHandle = Meteor.setInterval(() => {
-        globalThis.globalBackend.useGrain(job.grainId, (supervisor) => {
-          return supervisor.keepAlive();
-        });
-        db.updateScheduledJobKeepAlive(job._id).catch((err) => {
-          console.error("Failed updating scheduled-job keepAlive:", err);
-        });
-      }, KEEP_ALIVE_INTERVAL_MILLIS);
-
-      return callback.run();
-    }).then(async ({cancelFutureRuns}) => {
-      if(cancelFutureRuns || job.period === undefined) {
-        // Either the job explicitly told us to cancel it (cancelFutureRuns),
-        // or it was one-shot job (period is undefined). Remove the job:
-        await db.deleteScheduledJob(job._id);
-        return;
-      }
-      await db.recordScheduledJobRan(job);
-    }, (e) => {
-      if (e.kjType === "disconnected") {
-        return db.scheduledJobIncrementRetries(job._id);
-      } else {
-        const type = e.kjType || "failed";
-        return db.recordScheduledJobRan(job, {
-          finished: new Date(),
-          type,
-          message: e.toString().slice(0, 200), // cap length to prevent grain from spamming the db
-        });
-      }
-    }).catch((e) => {
-      console.error("error while scheduling job", e);
-    }).then(() => {
-      if (intervalHandle) {
-        Meteor.clearInterval(intervalHandle);
-      }
-    }));
-  }
-
-  await Promise.all(promises);
-}
+  }));
+};
 
 SandstormDb.periodicCleanup(MINIMUM_SCHEDULING_SLACK_MILLIS, () => {
   runDueJobs(Date.now()).catch((err) => {

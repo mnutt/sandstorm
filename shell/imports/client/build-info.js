@@ -1,4 +1,5 @@
 import { Meteor } from "meteor/meteor";
+import { formatBuildNumber } from "/imports/shared/build-number";
 
 function getBuildInfo() {
   let build = Meteor.settings && Meteor.settings.public && Meteor.settings.public.build;
@@ -6,7 +7,7 @@ function getBuildInfo() {
   if (!build) {
     build = "(unknown)";
   } else if (isNumber) {
-    build = String(Math.floor(build / 1000)) + "." + String(build % 1000);
+    build = formatBuildNumber(build);
   }
 
   return {

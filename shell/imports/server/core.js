@@ -24,7 +24,7 @@ import { globalFrontendRefRegistry } from "/imports/server/frontend-ref";
 import { StaticAssetImpl, IdenticonStaticAssetImpl } from "/imports/server/static-asset";
 import { PersistentImpl, hashSturdyRef, generateSturdyRef, checkRequirements,
          fetchApiToken, insertApiToken } from "/imports/server/persistent";
-import { dropSavedReference } from "/imports/server/saved-capabilities";
+import { dropNotificationHandle, dropSavedReference, takeNotification } from "/imports/server/saved-capabilities";
 import { SandstormBackend } from "/imports/server/backend";
 import { hashAppIdForIdenticon } from "/imports/sandstorm-identicons/helpers";
 import { globalDb } from "/imports/db-deprecated";
@@ -302,9 +302,8 @@ globalFrontendRefRegistry.register({
 });
 
 async function dismissNotification(db, notificationId, callCancel) {
-  const notification = await db.collections.notifications.findOneAsync({ _id: notificationId });
+  const notification = await takeNotification(db, notificationId);
   if (notification) {
-    await db.collections.notifications.removeAsync({ _id: notificationId });
     if (notification.ongoing) {
       const id = notification.ongoing;
 
@@ -313,17 +312,15 @@ async function dismissNotification(db, notificationId, callCancel) {
       } else {
         const notificationCap = (await globalThis.restoreInternal(db, id, { frontend: null }, [])).cap;
         const castedNotification = notificationCap.castAs(PersistentOngoingNotification);
-        await dropInternal(db, id, { frontend: null });
         try {
-          await castedNotification.cancel();
+          await dropInternal(db, id, { frontend: null });
+          await castedNotification.cancel().catch(err => {
+            // Cancellation may shut down the grain before its supervisor responds.
+            if (err.kjType !== "disconnected") throw err;
+          });
+        } finally {
           castedNotification.close();
           notificationCap.close();
-        } catch (err) {
-          if (err.kjType !== "disconnected") {
-            // ignore disconnected errors, since cancel may shutdown the grain before the supervisor
-            // responds.
-            throw err;
-          }
         }
       }
     } else if (notification.appUpdates) {
@@ -650,21 +647,9 @@ async function dropInternal(db, sturdyRef, ownerPattern) {
     return;
   }
 
-  const hashedSturdyRef = token._id;
   // TODO(soon): Revoke OAuth tokens.
-
   if (token.frontendRef && token.frontendRef.notificationHandle) {
-    const notificationId = token.frontendRef.notificationHandle;
-    await db.removeApiTokens({ _id: hashedSturdyRef });
-    const anyToken = await db.collections.apiTokens.findOneAsync(
-        { "frontendRef.notificationHandle": notificationId });
-    if (!anyToken) {
-      // No other tokens referencing this notification exist, so dismiss the notification
-      dismissNotification(db, notificationId).catch((err) => {
-        console.error("Error dismissing notification:", err);
-      });
-    }
-    return;
+    return dropNotificationHandle(db, token, dismissNotification);
   }
 
   await dropSavedReference(db, token);

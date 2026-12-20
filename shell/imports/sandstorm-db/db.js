@@ -898,12 +898,11 @@ const ScheduledJobs = new Mongo.Collection("scheduledJobs", collectionOptions);
 //                   "daily", or "hourly". This will be undefined if this is a one-shot job.
 //   nextPeriodStart: Date when the next scheduling period starts. The scheduler will attempt to run
 //                   the callback once this Date has come to pass.
-//   lastKeepAlive:  Date when the scheduler most recently sent a keepalive method call to
-//                   the grain responsible for the job. Only present if either the job is currently
-//                   running or the job was prematurely disconnected while running. These two cases
-//                   can be disambiguated by how recent the keepalive was.
-//   retries:        If present, the number of times in the current scheduling period that the job
-//                   has thrown a "disconnected" exception before completing.
+//   runNumber:      Counter incremented when a worker claims the job. Missing before the first
+//                   claim. A worker can update only its own active run.
+//   lastKeepAlive:  Date when a worker claimed or last renewed this job. Cleared at completion
+//                   or when a retry is requested. A stale value indicates an interrupted run.
+//   retries:        Number of retries used this period, including interrupted runs.
 //   previousError:  If present, an object containing data about the most recent error thrown
 //                   while attempting to run the job. Contains the following fields:
 //     finished:     Date when the error was thrown.
@@ -1479,7 +1478,7 @@ if (Meteor.isServer) {
       //   type whether or not the token is "owned" by us...
     }
 
-    await this.collections.apiTokens.removeAsync(query);
+    const removed = await this.collections.apiTokens.removeAsync(query);
 
     if (saveOldUsers) {
       // Collect user info for all accounts.
@@ -1515,6 +1514,8 @@ if (Meteor.isServer) {
         }
       }
     }
+
+    return removed;
   };
 }
 
@@ -2912,7 +2913,10 @@ if (Meteor.isServer) {
       const user = await Meteor.users.findOneAsync(grain.userId);
 
       await backend.deleteGrain(grain._id, grain.userId);
-      numDeleted += await this.collections.grains.removeAsync({ _id: grain._id });
+      // Backend deletion is idempotent. Overlapping cleanup passes may both
+      // succeed there, but only the one that removed the row owns accounting.
+      if (!await this.collections.grains.removeAsync({ _id: grain._id })) continue;
+      numDeleted++;
       await this.removeApiTokens({
         grainId: grain._id,
         $or: [
@@ -2939,11 +2943,13 @@ if (Meteor.isServer) {
       }
 
       const jobs = await this.collections.scheduledJobs.find({ grainId: grain._id }).fetchAsync();
-      jobs.forEach((job) => {
-        this.deleteScheduledJob(job._id).catch((err) => {
+      for (const job of jobs) {
+        try {
+          await this.deleteScheduledJob(job._id);
+        } catch (err) {
           console.error("Failed deleting scheduled job for deleted grain:", err);
-        });
-      });
+        }
+      }
 
       await this.deleteUnusedPackages(grain.appId);
 
@@ -3056,24 +3062,28 @@ if (Meteor.isServer) {
 
   SandstormDb.prototype.upgradeGrains = async function (appId, version, packageId, backend) {
     check(appId, String);
-    check(version, Match.Integer);
+    // Match.Integer stops at 2^31 - 1. Manifest.appVersion is a UInt32.
+    check(version, Match.Where(v => Number.isInteger(v) && v >= 0 && v <= 0xffffffff));
     check(packageId, String);
 
-    const selector = {
-      userId: Meteor.userId(),
-      appId: appId,
-      appVersion: { $lte: version },
-      packageId: { $ne: packageId },
-    };
+    const userId = Meteor.userId();
+    const pkg = await this.collections.packages.findOneAsync(
+        { _id: packageId, appId, status: "ready" }, { fields: { manifest: 1 } });
+    if (!pkg?.manifest || pkg.manifest.appVersion !== version) {
+      throw new Meteor.Error(400, "The requested package or app version is unavailable.");
+    }
 
-    const grains = await this.collections.grains.find(selector, {fields: {oldUsers: 0}}).fetchAsync();
-    grains.forEach((grain) => {
-      backend.shutdownGrain(grain._id, grain.userId);
-    });
+    const grains = await this.collections.grains.find({
+      userId, appId, appVersion: { $lte: version }, packageId: { $ne: packageId },
+    }, { fields: { appVersion: 1, packageId: 1 } }).fetchAsync();
+    for (const grain of grains) {
+      await backend.shutdownGrain(grain._id, userId);
 
-    await this.collections.grains.updateAsync(selector, {
-      $set: { appVersion: version, packageId: packageId, packageSalt: Random.secret() },
-    }, { multi: true });
+      // Only update the grain we stopped if its package and version still match.
+      await this.collections.grains.updateAsync({
+        _id: grain._id, userId, appId, packageId: grain.packageId, appVersion: grain.appVersion,
+      }, { $set: { appVersion: version, packageId, packageSalt: Random.secret() } });
+    }
   };
 
   SandstormDb.prototype.startInstall = async function (packageId, url, retryFailed, isAutoUpdated) {

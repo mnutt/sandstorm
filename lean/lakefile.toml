@@ -1,0 +1,14 @@
+name = "sandstorm"
+defaultTargets = ["permissions", "Examples"]
+
+[[lean_lib]]
+name = "Permissions"
+roots = ["Roles", "Permissions", "Webkeys", "Snapshot", "Changes"]
+
+[[lean_lib]]
+name = "Examples"
+roots = ["Examples", "BuildNumber", "Scheduler", "JobClaims", "Powerbox", "GrainLifecycle"]
+
+[[lean_exe]]
+name = "permissions"
+root = "Main"

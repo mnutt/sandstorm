@@ -154,54 +154,45 @@ export const restoreGrainBackup = async (tokenId, user, transferInfo) => {
           console.error("Unzip failure:", err.message);
           throw new Meteor.Error(500, "Invalid backup file.");
         })).info;
-    if (!grainInfo.appId) {
-      globalThis.globalBackend.deleteGrain(grainId, user._id);
-      throw new Meteor.Error(500, "Metadata object for uploaded grain has no AppId");
-    }
+    let pkg;
+    try {
+      if (!grainInfo.appId) {
+        throw new Meteor.Error(500, "Metadata object for uploaded grain has no AppId");
+      }
 
-    const action = await globalDb.collections.userActions
-        .findOneAsync({ appId: grainInfo.appId, userId: user._id });
-
-    // Create variables we'll use for later Mongo query.
-    let packageId;
-    let appVersion;
-
-    // DevPackages are system-wide, so we do not check the user ID.
-    const devPackage = await globalDb.collections.devPackages.findOneAsync({ appId: grainInfo.appId });
-    if (devPackage) {
-      // If the dev app package exists, it should override the user action.
-      packageId = devPackage.packageId;
-      appVersion = devPackage.manifest.appVersion;
-    } else if (action) {
-      // The app is installed, so we can continue restoring this
-      // grain.
-      packageId = action.packageId;
-      appVersion = action.appVersion;
-    } else if (transferInfo && transferInfo.appId == grainInfo.appId) {
-      packageId = transferInfo.packageId;
-      appVersion = transferInfo.appVersion;
-    } else {
-      // If the package isn't installed at all, bail out.
-      globalThis.globalBackend.deleteGrain(grainId, user._id);
-      throw new Meteor.Error(500,
-                              "App id for uploaded grain not installed",
-                              "App Id: " + grainInfo.appId);
-    }
-
-    if (appVersion < grainInfo.appVersion) {
-      globalThis.globalBackend.deleteGrain(grainId, this.userId);
-      throw new Meteor.Error(500,
-                              "App version for uploaded grain is newer than any " +
-                              "installed version. You need to upgrade your app first",
-                              "New version: " + grainInfo.appVersion +
-                              ", Old version: " + appVersion);
+      // A development mount overrides the installed package, just as on startup.
+      const appId = grainInfo.appId;
+      pkg = await globalDb.collections.devPackages.findOneAsync({ appId });
+      if (!pkg) {
+        const action = await globalDb.collections.userActions.findOneAsync({ appId, userId: user._id });
+        if (action) {
+          pkg = await globalDb.collections.packages.findOneAsync(
+              { _id: action.packageId, appId, status: "ready" });
+        } else if (transferInfo && transferInfo.appId === appId) {
+          // A transfer may bring a grain before its package has been installed.
+          const packageId = transferInfo.packageId;
+          pkg = await globalDb.collections.packages.findOneAsync({ _id: packageId, appId, status: "ready" });
+          if (!pkg) {
+            pkg = { _id: packageId, manifest: { appVersion: transferInfo.appVersion } };
+          }
+        }
+      }
+      if (!pkg?.manifest) {
+        throw new Meteor.Error(500, "App id for uploaded grain not installed", "App Id: " + appId);
+      }
+      if (grainInfo.appVersion > pkg.manifest.appVersion) {
+        throw new Meteor.Error(500, "The backup needs a newer app version.");
+      }
+    } catch (err) {
+      await globalThis.globalBackend.deleteGrain(grainId, user._id);
+      throw err;
     }
 
     await globalDb.collections.grains.insertAsync({
       _id: grainId,
-      packageId: packageId,
+      packageId: pkg._id,
       appId: grainInfo.appId,
-      appVersion: appVersion,
+      appVersion: pkg.manifest.appVersion,
       userId: user._id,
       // For older backups that don't have the owner's identity ID, use the owner's identicon
       // ID which is based on old-style global identity IDs.

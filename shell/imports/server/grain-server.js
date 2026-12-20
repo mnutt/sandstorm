@@ -400,8 +400,10 @@ Meteor.methods({
       size: 0,
     });
 
-    globalThis.globalBackend.startGrainInternal(packageId, grainId, this.userId, command, true,
-                                     isDev, mountProc);
+    // Retain the row on failure. The app may already have written data.
+    const { supervisor } = await globalThis.globalBackend.startGrainInternal(
+        packageId, grainId, this.userId, command, true, isDev, mountProc);
+    supervisor.close();
 
     return grainId;
   },

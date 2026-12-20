@@ -30,7 +30,7 @@ export async function dropSavedReference(db, token) {
     await globalThis.globalBackend.useGrain(token.grainId, supervisor => supervisor.drop(token.objectId));
   }
 
-  await db.removeApiTokens({ _id: token._id });
+  return db.removeApiTokens({ _id: token._id });
 }
 
 export async function dropGrainCapabilityAndRestart(grainId, tokenId) {
@@ -45,8 +45,8 @@ export async function dropGrainCapabilityAndRestart(grainId, tokenId) {
   const token = await db.collections.apiTokens.findOneAsync(
       { _id: tokenId, ...receivedCapabilityQuery(grainId) },
       { fields: { grainId: 1, objectId: 1 } });
-  if (!token) return;
-  await dropSavedReference(db, token);
+  // Two requests can both see the row. Only the one that removed it restarts.
+  if (!token || !await dropSavedReference(db, token)) return;
 
   // Finish the restart even if the browser closes after confirming.
   const backend = this.connection.sandstormBackend;
@@ -57,5 +57,28 @@ export async function dropGrainCapabilityAndRestart(grainId, tokenId) {
   } catch (err) {
     console.error("Failed to restart grain after dropping a capability:", err);
     throw new Meteor.Error("grain-restart-failed", "The capability was dropped but the restart failed.");
+  }
+}
+
+// Saved notification handles share a notification. A release of the last
+// handle dismisses the notification and drops its ongoing task.
+export async function dropNotificationHandle(db, token, dismiss) {
+  const notificationId = token.frontendRef.notificationHandle;
+  if (!await db.removeApiTokens({ _id: token._id })) return;
+  const other = await db.collections.apiTokens.findOneAsync(
+      { "frontendRef.notificationHandle": notificationId });
+  if (!other) {
+    await dismiss(db, notificationId).catch((err) => {
+      console.error("Error dismissing notification:", err);
+    });
+  }
+}
+
+export async function takeNotification(db, notificationId) {
+  const notification = await db.collections.notifications.findOneAsync({ _id: notificationId });
+  // Both a user dismissal and a final handle release may be in flight.
+  // Only the caller that removed the notification owns its cleanup.
+  if (notification && await db.collections.notifications.removeAsync({ _id: notificationId })) {
+    return notification;
   }
 }

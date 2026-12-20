@@ -13,14 +13,18 @@ run_build() {
 }
 
 SKIP_BUILD="no"
+CHECK_LEAN="no"
 handle_args() {
-  while getopts "f" opt; do
+  while getopts "fl" opt; do
     case $opt in
       f)
         SKIP_BUILD="yes"
         ;;
+      l)
+        CHECK_LEAN="yes"
+        ;;
       *)
-        echo "You can add '-f' to skip the build step"
+        echo "Usage: $0 [-f] [-l]  (-f skips build, -l checks the Lean specifications)"
         exit 1
         ;;
     esac
@@ -30,6 +34,16 @@ handle_args "$@"
 
 if [ "yes" != "$SKIP_BUILD" ]; then
   run_build
+fi
+
+if [ "$CHECK_LEAN" = "yes" ]; then
+  LEAN_DIR=$(mktemp -d)
+  export SANDSTORM_LEAN_PERMISSIONS="$LEAN_DIR/permissions.json"
+  export SANDSTORM_LEAN_LIFECYCLE="$LEAN_DIR/lifecycle.json"
+  trap 'rm -f -- "$SANDSTORM_LEAN_PERMISSIONS" "$SANDSTORM_LEAN_LIFECYCLE"; rmdir "$LEAN_DIR"' EXIT
+  node "$SCRIPT_DIR/../lean/compare.mjs" --export "$SANDSTORM_LEAN_PERMISSIONS"
+  node "$SCRIPT_DIR/../lean/check-lifecycle.mjs" --export "$SANDSTORM_LEAN_LIFECYCLE"
+  node "$SCRIPT_DIR/../lean/check-powerbox.mjs"
 fi
 
 SETTINGS=$(mktemp)

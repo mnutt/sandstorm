@@ -21,6 +21,7 @@ import PEM from "@root/pem";
 import Keypairs from "@root/keypairs";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
+import { formatBuildNumber } from "/imports/shared/build-number";
 import URL from "url";
 import { getSandcatsAcmeOptions } from "/imports/server/sandcats";
 import Crypto from "crypto";
@@ -43,14 +44,10 @@ const HOURS = 3600 * SECONDS;
 const DAYS = 24 * HOURS;
 
 async function createAcmeClient(directory) {
-  // Compute package agent identifier (like a User-Agent).
-  let build = Meteor.settings && Meteor.settings.public && Meteor.settings.public.build;
-  let packageAgent;
-  if (typeof build === "number") {
-    packageAgent = "Sandstorm/v" + Math.floor(build) + "." + (build % 1000);
-  } else {
-    packageAgent = "SandstormDevServer/v0";
-  }
+  const build = Meteor.settings && Meteor.settings.public && Meteor.settings.public.build;
+  const packageAgent = typeof build === "number"
+    ? "Sandstorm/v" + formatBuildNumber(build)
+    : "SandstormDevServer/v0";
 
   // Create ACME client.
   let acme = ACME.create({
@@ -160,15 +157,6 @@ async function renewCertificateNowImpl(accountInfo, challengeOpts) {
   // Generate CSR.
   let csrDer = await CSR.csr({jwk: tlsKeypair.private, domains, encoding: "der"});
   let csr = PEM.packBlock({type: "CERTIFICATE REQUEST", bytes: csrDer});
-
-  // Compute package agent identifier (like a User-Agent).
-  let build = Meteor.settings && Meteor.settings.public && Meteor.settings.public.build;
-  let packageAgent;
-  if (typeof build === "number") {
-    packageAgent = "sandstorm/" + Math.floor(build) + "." + (build % 1000);
-  } else {
-    packageAgent = "sandstorm/dev";
-  }
 
   // Create ACME client.
   let acme = await createAcmeClient(accountInfo.directory);
