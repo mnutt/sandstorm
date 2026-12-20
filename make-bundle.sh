@@ -122,12 +122,6 @@ cp meteor-bundle-main.js bundle/sandstorm-main.js
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
    "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
 
-# Ensure node-capnp is present where server startup looks first
-# (process.cwd() starts at /programs/server in the runtime chroot).
-mkdir -p bundle/programs/server/node_modules
-cp node_modules/capnp.js bundle/programs/server/node_modules/capnp.js
-cp node_modules/capnp.node bundle/programs/server/node_modules/capnp.node
-
 # Copy over key binaries.
 mkdir -p bundle/bin
 cp bin/sandstorm-http-bridge bundle/bin/sandstorm-http-bridge
@@ -262,8 +256,10 @@ mkdir -p bundle/usr/include/{capnp,sandstorm}
 cp src/capnp/!(*test*).capnp bundle/usr/include/capnp
 cp src/sandstorm/!(*-internal).capnp bundle/usr/include/sandstorm
 
-# Copy over node_modules.
-cp -r node_modules bundle
+# shell/imports/server/capnp.js walks up from /programs/server to /node_modules.
+# Keep the wrapper, native addon and schemas together in that one location.
+mkdir -p bundle/node_modules
+cp -r node_modules/{capnp.js,capnp.node,capnp,sandstorm} bundle/node_modules/
 
 # Copy over all necessary shared libraries.
 (ldd bundle/bin/* $(find bundle -name '*.node') || true) | grep -o '[[:space:]]/[^ ]*' | copyDeps
