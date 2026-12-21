@@ -15,7 +15,7 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const ready = () => page.getByRole('status').filter({hasText:/^ready$/}).waitFor();
-    await page.goto(running.match[1]);
+    await page.goto(running.match[1] + '/notifications');
     await ready();
     const sidebar = page.getByRole('complementary', {name:'Shell navigation'});
     async function checkIconAlignment() {
@@ -58,7 +58,7 @@ test('sidebar preference survives reloads; navigation stays pinned while content
     const expandedWidth = (await sidebar.boundingBox()).width;
     await checkTransition('Collapse sidebar', 'grid-template-columns');
     await expect(wordmark).toBeHidden();
-    await expect(home).toHaveAttribute('href','/grains');
+    await expect(home).toHaveAttribute('href','/grain');
     await expect(page.getByRole('button', {name:'Expand sidebar',exact:true})).toHaveAttribute('aria-expanded','false');
     await expect(sidebar).toHaveCSS('width','44px');
     await checkIconAlignment();

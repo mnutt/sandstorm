@@ -490,7 +490,7 @@ async function runWorkflow(name) {
     if (name !== 'Sign-in, account and apps') {
       await page.goto(proxy.origin + '/login');
       await page.getByRole('button', {name:'Alice (admin)', exact:true}).click();
-      await expect(page).toHaveURL(proxy.origin + '/grains');
+      await expect(page).toHaveURL(proxy.origin + '/grain');
       await page.getByRole('link', {name:'Alice grain', exact:true}).waitFor();
       if (name === viteSmoke || name === notices || name === installWatch) {
         await viewAllNotifications(page);
@@ -844,7 +844,7 @@ async function runWorkflow(name) {
     await googlePage.evaluate(()=>fetch('/auth/logout',{method:'POST'}));
     await googlePage.close();
     await page.getByRole('button',{name:'Sign in with GitHub',exact:true}).click();
-    await expect(page).toHaveURL(proxy.origin + '/grains');
+    await expect(page).toHaveURL(proxy.origin + '/grain');
     await page.getByRole('link',{name:'Alice grain',exact:true}).waitFor();
     await viewAllNotifications(page);
     await page.getByRole('heading', { name: /Alice notification/ }).waitFor();
@@ -1141,7 +1141,7 @@ async function runWorkflow(name) {
     sessionGate = undefined;
     await page.getByRole('link', { name: 'Alice grain', exact: true }).waitFor();
     await expect(page.locator('.grain-skeleton')).toHaveCount(0);
-    assert.equal(new URL(page.url()).pathname, '/grains');
+    assert.equal(new URL(page.url()).pathname, '/grain');
     assert.equal(await page.getByRole('link', { name: 'Alice grain', exact: true }).getAttribute('href'), '/grain/alice-grain');
     assert.equal(await page.getByRole('link', { name: 'Bob grain', exact: true }).count(), 0);
     await page.locator('.grain-item').getByText('Owned by you', { exact: true }).waitFor();
@@ -1679,9 +1679,9 @@ async function runWorkflow(name) {
     await management.getByRole('button',{name:'Restore',exact:true}).click();
     await expect(management.getByText('2 grains restored.',{exact:true})).toBeVisible();
     const backToGrains = management.getByRole('link',{name:'Back to Grains',exact:true});
-    await expect(backToGrains).toHaveAttribute('href','/grains');
+    await expect(backToGrains).toHaveAttribute('href','/grain');
     await backToGrains.click();
-    await expect(management).toHaveURL(proxy.origin+'/grains');
+    await expect(management).toHaveURL(proxy.origin+'/grain');
     await expect(trashLink).toBeVisible();
     await management.getByRole('checkbox',{name:'Select all shown grains'}).check();
     await management.getByRole('button',{name:'Move to Trash',exact:true}).click();
@@ -1743,7 +1743,7 @@ async function runWorkflow(name) {
     await expect(confirmTrash.getByRole('alert')).toContainText('You cannot change this grain');
     managementFailure = false;
     await confirmTrash.getByRole('button', {name:'Move to Trash'}).click();
-    await expect(management).toHaveURL(proxy.origin + '/grains');
+    await expect(management).toHaveURL(proxy.origin + '/grain');
     await expect(management.locator('iframe')).toHaveCount(0);
     await trashLink.click();
     await expect(management.getByRole('checkbox', {name:'Select Zebra shared'})).toBeVisible();
@@ -2478,7 +2478,7 @@ async function runWorkflow(name) {
     await racing.close();
     progress('Account switching, revocation, and logout');
     const other = await context.newPage();
-    await other.goto(proxy.origin);
+    await other.goto(proxy.origin + '/notifications');
     await other.getByRole('heading', { name: /Alice notification/ }).waitFor();
     await page.getByRole('button', {name:'Account: Alice',exact:true}).click();
     await expect(page.getByRole('link', { name: 'Switch account' })).toHaveCount(0);

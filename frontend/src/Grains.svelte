@@ -147,7 +147,7 @@
             {/if}
           </div>
           {#if !appId}
-            {@const destination = trash ? '/grains' : '/trash'}
+            {@const destination = trash ? '/grain' : '/trash'}
             <a class="list-link" href={destination} onclick={event => {
               if (isPlainNavigation(event)) { event.preventDefault(); navigate(destination); }
             }}>

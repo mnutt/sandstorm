@@ -39,6 +39,22 @@ function browserGlobals(t) {
   } });
 }
 
+test('grain list aliases use /grain without changing grain or notification links', t => {
+  browserGlobals(t);
+  for (const path of ['/', '/grains', '/grain']) {
+    location.href = 'https://shell.test' + path + '?q=one#two';
+    const navigation = new NavigationController({close() {}, changed() {}});
+    assert.equal(navigation.route.page, 'grains');
+    assert.equal(location.href, 'https://shell.test/grain?q=one#two');
+    navigation.navigate('/grain/example/doc');
+    assert.deepEqual(navigation.route, {page:'grain', grainId:'example', path:'/doc'});
+    navigation.navigate('/notifications');
+    assert.equal(navigation.route.page, 'notifications');
+    navigation.navigate('/grains');
+    assert.equal(location.pathname, '/grain');
+  }
+});
+
 test('RPC deadlines settle once, clean up late capabilities, and never replay', async () => {
   const request = deferred();
   let timeouts = 0;

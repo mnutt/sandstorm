@@ -601,7 +601,7 @@ async function nativeEmailDelivery(directory,page,context,ownerId) {
         assert.equal(new URL(login.url()).hash,'');
         assert.equal((await rpcSession(anonymous, origin)).account, null,'Email link must not sign in automatically');
         await login.getByRole('button',{name:'Sign in',exact:true}).click();
-        await expect.poll(async()=>new URL(login.url()).pathname).toBe('/grains');
+        await expect.poll(async()=>new URL(login.url()).pathname).toBe('/grain');
         const account=(await rpcSession(anonymous, origin)).account;
         if(existing)assert.equal(account.key,original,'Email reopens original account');
         else assert.notEqual(account.key,original,'Unlinked email creates its own account');
@@ -1194,7 +1194,7 @@ async function nativeDevLogin(directory, context, grainId) {
     await mongo(directory,'db.settings.deleteOne({_id:"devAccounts"});');
     const page=await anonymous.newPage();await page.goto(origin+'/login');
     await page.getByRole('button',{name:'Alice (admin)',exact:true}).click();
-    await expect.poll(async()=>new URL(page.url()).pathname).toBe('/grains');
+    await expect.poll(async()=>new URL(page.url()).pathname).toBe('/grain');
     assert.equal((await rpcSession(anonymous, origin)).account.key,original,'Dev Alice must reopen the existing account');
     await page.goto(origin+'/grains');
     await expect(page.locator(`a[href="/grain/${grainId}"]`).first()).toBeVisible();
@@ -1473,7 +1473,7 @@ async function verifyDirectShare(directory, page, grainId) {
     await expect(switchAccount).toBeEnabled();
     await page.goto(origin + '/grains');
     await expect(page.locator('.account-name')).toHaveText(/Carol/);
-    await expect(page).toHaveURL(origin + '/grains');
+    await expect(page).toHaveURL(origin + '/grain');
   }
   try {
     await page.goto(link);
@@ -1558,7 +1558,7 @@ async function verifyGrainTrash(directory, owner, bob, source) {
   await loaded(bob);
   await toolbarTrash(bob).click();
   await bob.getByRole('dialog').getByRole('button', {name:'Move to Trash'}).click();
-  await expect(bob).toHaveURL(origin + '/grains');
+  await expect(bob).toHaveURL(origin + '/grain');
   await bob.goto(origin + '/trash');
   await expect(select(bob, 'First grant')).toBeVisible();
   await inTrash(bob);

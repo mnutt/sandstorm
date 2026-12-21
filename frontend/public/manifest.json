@@ -23,7 +23,7 @@
     }
   ],
   "shortcuts": [
-    { "name": "Grains", "url": "/grains" },
+    { "name": "Grains", "url": "/grain" },
     { "name": "Apps", "url": "/apps" }
   ],
   "start_url": "/",

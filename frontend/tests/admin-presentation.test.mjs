@@ -58,7 +58,7 @@ test('public settings reach login, home, invitations, the banner and account men
   });
   await page.goto('https://local.test/login');
   await expect(page.getByRole('heading',{name:'Sign in to Engineering Lab'})).toBeVisible();
-  await expect(page.getByRole('link',{name:'Engineering Lab',exact:true})).toHaveAttribute('href','/grains');
+  await expect(page.getByRole('link',{name:'Engineering Lab',exact:true})).toHaveAttribute('href','/grain');
   await expect(page.getByRole('link',{name:'Scheduled downtime'})).toHaveAttribute('href','https://local.test/status');
   await expect(page.getByRole('img',{name:'Engineering Lab'})).toHaveAttribute('src','/image-assets/lab');
   await expect(page.getByTitle('Server welcome page')).toHaveAttribute('sandbox','');

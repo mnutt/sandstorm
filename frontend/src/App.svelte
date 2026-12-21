@@ -93,7 +93,7 @@
   }
   function closeShared(webkey:string) {
     sharedTabs=sharedTabs.filter(tab=>tab.webkey!==webkey);
-    if (route.page==='shared' && route.webkey===webkey) navigate('/grains');
+    if (route.page==='shared' && route.webkey===webkey) navigate('/grain');
   }
   const mobile = new MediaQuery('(max-width: 600px)');
   let desktopCollapsed = $state(readSidebarCollapsed());
@@ -121,8 +121,7 @@
   let route = $state(navigation.route);
   const connecting = $derived(!model.activeGrain && !(route.page === 'grain' && model.rpcReady) && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
   // Guests can use the grain sidebar to return to shared tabs.
-  const landingPage = $derived((route.page === 'grains' && !sharedTabs.length) ||
-    (route.page === 'notifications' && location.pathname === '/'));
+  const landingPage = $derived(route.page === 'grains' && !sharedTabs.length);
   const loginPage = $derived(route.page === 'login' || ((landingPage || route.page === 'grain') && model.status === 'signed-out'));
   const hideNavigation = $derived(loginPage || (landingPage && connecting && !model.account));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
@@ -205,11 +204,11 @@
   async function trashGrain(id: string) {
     const account = model.accountKey;
     await service.manageGrain(id, 'trash');
-    if (account === model.accountKey && route.page === 'grain' && route.grainId === id) navigate('/grains');
+    if (account === model.accountKey && route.page === 'grain' && route.grainId === id) navigate('/grain');
   }
   function closeTab(id: string) {
     service.closeGrain(id);
-    if (route.page === 'grain' && route.grainId === id) navigate('/grains');
+    if (route.page === 'grain' && route.grainId === id) navigate('/grain');
   }
   function pathChanged(id: string, path: string) {
     service.grainPathChanged(id, path);
@@ -250,7 +249,7 @@
   {/if}
 <header {@attach mobile.current ? tabSwipes : undefined} inert={!!held} bind:this={header} class:has-grain={!!model.activeGrain}>
   <div class="brand-group" class:compact={sidebarCollapsed && !loginPage}>
-    <a class="brand" href="/grains" aria-label={homeLabel} onclick={event => navigation.link(event, '/grains')}>
+    <a class="brand" href="/grain" aria-label={homeLabel} onclick={event => navigation.link(event, '/grain')}>
       <img class="brand-logo" src={sandstormLogo} width="28" height="30" alt="" />
       <span class="wordmark-clip"><span class="wordmark">{homeLabel}</span></span>
     </a>
@@ -289,7 +288,7 @@
   {#snippet shellLinks()}
     <nav aria-label="Shell pages">
       <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => followLink(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
-      <a href="/grains" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => followLink(event, '/grains')}><ShellIcon name="folder" /><span>Grains</span></a>
+      <a href="/grain" aria-label="Grains" title={sidebarCollapsed ? 'Grains' : undefined} aria-current={route.page === 'grains' ? 'page' : undefined} onclick={event => followLink(event, '/grain')}><ShellIcon name="folder" /><span>Grains</span></a>
       <ul class="open-grains" aria-label="Open grains">
         {#each tabs as tab (tab.key)}
           <li class:current={tab.current}>
@@ -373,7 +372,7 @@
   <div class="route-page" hidden={connecting}>
   {#key connectionRevision}
   {#if route.page === 'missing'}
-    <Panel><h2>Page not found</h2><Button onclick={() => navigate('/grains')}>Go to grains</Button></Panel>
+    <Panel><h2>Page not found</h2><Button onclick={() => navigate('/grain')}>Go to grains</Button></Panel>
   {:else if route.page === 'oauth-complete'}
     <OAuthComplete />
   {:else if loginPage}
@@ -436,7 +435,7 @@
         {#if model.grainTrash === 'owner'}<p>The owner moved this grain to the Trash. You can open it again if they restore it.</p>{/if}
         <Button onclick={() => navigation.reopen()}>Reopen grain</Button>
       {/if}
-      <Button variant="secondary" onclick={() => navigate('/grains')}>Back to grains</Button>
+      <Button variant="secondary" onclick={() => navigate('/grain')}>Back to grains</Button>
     </Panel>
   {:else if view === 'account'}
     <LazyPage module={import('./Account.svelte')}>
@@ -444,7 +443,7 @@
     </LazyPage>
   {:else if view === 'apps'}
     <Apps {service} {model} {navigate} appId={route.page === 'apps' ? route.appId : undefined}
-      created={id => navigate(grainRoute(id))} checkGrains={() => navigate('/grains')} />
+      created={id => navigate(grainRoute(id))} checkGrains={() => navigate('/grain')} />
   {:else if view === 'grains' || view === 'trash'}
     <Grains {model} {service} {navigate} trash={route.page === 'trash'} />
   {:else}

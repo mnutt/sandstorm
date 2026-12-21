@@ -50,7 +50,7 @@
     if (attempt) {
       return '/_sandstorm/standalone/authorize?id='+attempt;
     }
-    return '/grains';
+    return '/grain';
   }
   function finishLogin() {
     if (grain) location.reload();

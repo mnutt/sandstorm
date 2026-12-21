@@ -44,7 +44,7 @@ test('grain debug log streams safe text, follows the tail and cancels obsolete r
   },text);
   const bottomGap = () => pane.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
 
-  await page.goto(fixture.match[1]);
+  await page.goto(fixture.match[1] + '/notifications');
   await expect(page.getByRole('status').filter({hasText:/^ready$/})).toBeVisible();
   await navigate('/grainlog/first');
   await expect(pane).toBeVisible();

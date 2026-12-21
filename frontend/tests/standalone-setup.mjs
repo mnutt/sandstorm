@@ -40,7 +40,7 @@ async function verifyProviderSignOut(page, smtp) {
   try {
     await member.goto(origin + '/login');
     await signIn(member, smtp, 'invitee@example.test');
-    await expect(member).toHaveURL(origin + '/grains');
+    await expect(member).toHaveURL(origin + '/grain');
     await page.goto(origin + '/admin/login');
     const trigger = page.getByRole('button', {name:'Sign out Passwordless email users'});
     const dialog = page.getByRole('dialog', {name:'Sign out Passwordless email users?'});
@@ -68,7 +68,7 @@ async function verifyCredentialLink(page, smtp) {
   try {
     await unused.goto(origin + '/login');
     await signIn(unused, smtp, address);
-    await expect(unused).toHaveURL(origin + '/grains');
+    await expect(unused).toHaveURL(origin + '/grain');
     const original = (await rpcSession(unused.context(), origin)).account.key;
     const owner = (await rpcSession(page.context(), origin)).account.key;
     assert.notEqual(owner, original);
@@ -89,7 +89,7 @@ async function verifyCredentialLink(page, smtp) {
 
     await unused.goto(origin + '/login');
     await signIn(unused, smtp, address);
-    await expect(unused).toHaveURL(origin + '/grains');
+    await expect(unused).toHaveURL(origin + '/grain');
     assert.equal((await rpcSession(unused.context(), origin)).account.key, owner);
     await login.click();
     await expect(login).not.toBeChecked();
@@ -252,7 +252,7 @@ try {
         await expect(page.getByRole('button',{name:'Suspend account',exact:true})).toBeVisible();
         await guest.goto(origin+'/login');
         await signIn(guest,smtp,address);
-        await guest.waitForURL(origin+'/grains');
+        await guest.waitForURL(origin+'/grain');
         console.log('Verified directory access, account search, promotion and demotion on a signed-in account.');
       }
       await guest.close();
@@ -261,7 +261,7 @@ try {
     try {
       await otherBrowser.goto(origin + '/login');
       await signIn(otherBrowser, smtp, 'operator@example.test');
-      await expect(otherBrowser).toHaveURL(origin + '/grains');
+      await expect(otherBrowser).toHaveURL(origin + '/grain');
       assert.equal(!!(await rpcSession(otherBrowser.context(), origin)).account, true);
       await page.goto(origin + '/account');
       await page.getByRole('button', {name:'Log out all other sessions', exact:true}).click();

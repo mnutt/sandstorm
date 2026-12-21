@@ -99,7 +99,7 @@ export async function verifyAccountLinking(owner, origin, smtp, ownerEmail, expi
     await expect(other.getByRole('alert')).toContainText('Invalid authentication code');
     await field.fill(' ' + code + ' ');
     await submit.click();
-    await expect(other).toHaveURL(origin + '/grains');
+    await expect(other).toHaveURL(origin + '/grain');
 
     await other.goto(origin + '/account');
     await requestLink(other, smtp, ownerEmail);

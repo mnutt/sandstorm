@@ -74,7 +74,7 @@ test('HTTPS origin and WSS through a private Unix socket', { timeout: 60000 }, a
     page.on('websocket', (ws) => { websocket = ws.url(); });
     await page.clock.install();
     const handshake = once(proxy, 'upgrade');
-    await page.goto(origin);
+    await page.goto(origin + '/notifications');
     await handshake;
     // A slow HTTPS upgrade must survive the entire snapshot deadline.
     await page.clock.fastForward(15000);

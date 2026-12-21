@@ -7,13 +7,21 @@ export function appPath(value: string): string | null {
   return url.origin === 'https://app.invalid' && !url.pathname.startsWith('//')
     ? url.pathname + url.search + url.hash : null;
 }
-export function readRoute(url = new URL(location.href)): Route {
-  if (url.pathname === '/' || url.pathname === '/notifications') return { page: 'notifications' };
+function currentUrl() {
+  const url = new URL(location.href);
+  if (url.pathname === '/' || url.pathname === '/grains') {
+    url.pathname = '/grain';
+    history.replaceState(history.state, '', url);
+  }
+  return url;
+}
+export function readRoute(url = currentUrl()): Route {
+  if (url.pathname === '/notifications') return { page: 'notifications' };
   const signup = url.pathname.match(/^\/signup\/([a-zA-Z0-9_-]+)$/);
   if (signup) return {page:'signup', key:signup[1]};
   if (url.pathname === '/transfers') return {page:'transfers'};
   if (url.pathname === '/trash') return { page: 'trash' };
-  if (url.pathname === '/grains') return { page: 'grains' };
+  if (url.pathname === '/' || url.pathname === '/grains' || url.pathname === '/grain') return { page: 'grains' };
   if (url.pathname === '/oauth-complete') return {page:'oauth-complete'};
   if (url.pathname === '/login') return {page:'login'};
   if (url.pathname === '/admin') return {page:'admin'};
@@ -62,6 +70,7 @@ export function routeKey(route: Route): string {
     case 'apps': return route.appId ? appRoute(route.appId) : '/apps';
     case 'shared': return sharedRoute(route.webkey, route.path);
     case 'grainlog': return grainLogRoute(route.grainId);
+    case 'grains': return '/grain';
     case 'grain': return grainRoute(route.grainId, route.path);
     default: return '/' + route.page;
   }
@@ -75,8 +84,9 @@ export function rememberRoute() {
 export function initialRoute() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(returnKey) || 'null');
-    if (location.pathname === '/grains' || saved?.expires <= Date.now()) sessionStorage.removeItem(returnKey);
-    if (location.pathname === '/grains' && saved?.expires > Date.now() && typeof saved.path === 'string' && saved.path.startsWith('/') && !saved.path.startsWith('//')) {
+    const returning = location.pathname === '/grain' || location.pathname === '/grains';
+    if (returning || saved?.expires <= Date.now()) sessionStorage.removeItem(returnKey);
+    if (returning && saved?.expires > Date.now() && typeof saved.path === 'string' && saved.path.startsWith('/') && !saved.path.startsWith('//')) {
       const url = new URL(saved.path, location.origin);
       if (url.origin === location.origin && readRoute(url).page !== 'missing') history.replaceState(null, '', saved.path);
     }

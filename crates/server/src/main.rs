@@ -484,6 +484,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Router::new()
             .route_service("/notifications", index.clone())
+            .route_service("/grain", index.clone())
             .route_service("/grains", index.clone())
             .route_service("/transfers", index.clone())
             .route_service("/trash", index.clone())

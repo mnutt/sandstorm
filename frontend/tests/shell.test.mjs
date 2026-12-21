@@ -17,6 +17,13 @@ test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { 
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(origin);
+    await expect(page).toHaveURL(origin + '/grain');
+    await expect(page.locator('header').getByRole('heading', {name:'Grains',exact:true})).toBeVisible();
+    await page.goto(origin + '/grains?test=1#list');
+    await expect(page).toHaveURL(origin + '/grain?test=1#list');
+    await page.reload();
+    await expect(page).toHaveTitle(/^Grains ·/);
+    await page.goto(origin + '/notifications');
     await page.getByRole('status').filter({ hasText: /^ready$/ }).waitFor();
     await expect(page.locator('header').getByRole('heading', {name:'Notifications',exact:true})).toBeVisible();
     await expect(page.locator('main').getByRole('heading', {name:'Notifications',exact:true})).toHaveCount(0);
@@ -46,7 +53,7 @@ test('browser ↔ Rust RPC, subscription lifecycle, isolation and admission', { 
     await dismiss.click();
     await page.getByText('You have no notifications.').waitFor();
     const second = await browser.newPage();
-    await second.goto(origin);
+    await second.goto(origin + '/notifications');
     await second.getByRole('heading', { name: 'Welcome to the Rust shell' }).waitFor();
     await second.close();
     await page.reload();
