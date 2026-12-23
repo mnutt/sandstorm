@@ -201,14 +201,14 @@ REMOTE_node-capnp=https://github.com/sandstorm-org/node-capnp.git node26
 REMOTE_boringssl=https://boringssl.googlesource.com/boringssl main
 REMOTE_clang=https://chromium.googlesource.com/chromium/src/tools/clang.git main
 
-deps/capnproto/.git:
+deps/capnproto/c++/src/kj/common.h:
 	@# Probably user forgot to checkout submodules. Do it for them.
 	@$(call color,"fetching submodules")
 	git submodule update --init --recursive
 
 deps: tmp/.deps
 
-tmp/.deps: | deps/capnproto/.git
+tmp/.deps: | deps/capnproto/c++/src/kj/common.h
 	@mkdir -p tmp
 	@touch tmp/.deps
 

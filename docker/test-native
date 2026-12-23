@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+for test in tmp/sandstorm/*-test; do
+  "$test"
+done

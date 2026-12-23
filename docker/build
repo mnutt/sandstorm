@@ -1,0 +1,13 @@
+#!/bin/sh
+# Initialize missing dependencies without resetting existing submodule checkouts.
+set -eu
+cd "$(dirname "$0")/.."
+git submodule status | while read -r revision path rest; do
+  case "$revision" in
+    -*) git submodule update --init -- "$path" ;;
+  esac
+done
+case "${CONTAINER_ENGINE:-docker}" in
+  podman) set -- --ignorefile docker/Dockerfile.dockerignore "$@" ;;
+esac
+exec "${CONTAINER_ENGINE:-docker}" build -f docker/Dockerfile "$@" .
