@@ -19,7 +19,7 @@ export interface InstallState {
   permissions: InstallPermissions;
   packageId: string; status: string; progress: number; error: string;
   appId: string; title: string; description: string; version: string; fingerprint: string;
-  iconSrc: string; installed: boolean; newerInstalled: boolean; olderGrains: number;
+  iconSrc: string; installed: boolean; newerInstalled: boolean; olderGrains: number; newerGrains: number;
 }
 export interface InstallCatalog { permissions:InstallPermissions; marketUrl: string; updates: {packageId:string;title:string;version:string;url:string}[] }
 export class InstallService {
@@ -70,7 +70,7 @@ export function installState(value: InstallationState): InstallState {
   };
   return {permissions:permissions(value.permissions),packageId:value.packageId,status:stages[value.stage] || 'unknown',progress:value.progress,error:value.error,
     appId:value.appId,title:value.title,description:value.description,version:value.version,fingerprint:value.fingerprint,
-    iconSrc:value.iconSrc,installed:value.installed,newerInstalled:value.newerInstalled,olderGrains:value.olderGrains};
+    iconSrc:value.iconSrc,installed:value.installed,newerInstalled:value.newerInstalled,olderGrains:value.olderGrains,newerGrains:value.newerGrains};
 }
 
 /** A mounted installation view owns observation, never the package download. */
@@ -80,7 +80,10 @@ export class InstallationView {
   constructor(private connection:ShellConnection,private client:Installation$Client) {}
   async act(operation:string):Promise<InstallState> {
     if (this.closed) throw new Error('Installation view closed');
-    const request=operation==='confirm' ? this.client.confirm() : operation==='upgrade' ? this.client.upgrade()
+    const request=operation==='confirm' || operation==='downgrade'
+      ? this.client.confirm(p=>{p.allowDowngrade=operation==='downgrade';})
+      : operation==='upgrade' ? this.client.upgrade()
+      : operation==='downgradeGrains' ? this.client.downgradeGrains()
       : this.client.download(p=>{p.retry=operation==='retry';});
     return installState(unwrap((await this.connection.run(request.promise(),'App installation')).result));
   }

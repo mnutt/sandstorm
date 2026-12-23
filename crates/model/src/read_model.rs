@@ -328,6 +328,8 @@ pub struct InstallationState {
     pub newer_installed: bool,
     #[serde(default)]
     pub older_grains: u32,
+    #[serde(default)]
+    pub newer_grains: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Default)]

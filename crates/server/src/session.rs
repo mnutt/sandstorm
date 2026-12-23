@@ -378,7 +378,7 @@ impl Session {
                 .map(|value| value.state),
         }
     }
-    pub async fn upgrade_installation(&self, id: &str) -> Result<(), Error> {
+    pub async fn change_grain_versions(&self, id: &str, downgrade: bool) -> Result<(), Error> {
         let repo = self
             .repository
             .as_ref()
@@ -388,7 +388,11 @@ impl Session {
             .as_ref()
             .ok_or_else(crate::backend::unavailable)?;
         drop(backend.connect().await?);
-        repo.upgrade_installation(&self.token, id).await?;
+        if downgrade {
+            repo.downgrade_grains(&self.token, id).await?;
+        } else {
+            repo.upgrade_installation(&self.token, id).await?;
+        }
         Ok(())
     }
     pub async fn restart_grain(&self, id: &str) -> Result<(), Error> {

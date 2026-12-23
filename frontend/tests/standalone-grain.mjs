@@ -118,6 +118,13 @@ async function verifyUploadedUpgrade(grain, origin, originalId, title) {
     await upload(join(build, 'test-app.spk'), originalId);
     await expect(apps.getByLabel('App installation')).toContainText('A newer version is already installed.');
     await expect(apps.getByRole('button', {name:'Install app', exact:true})).toHaveCount(0);
+    await apps.getByRole('button', {name:'Install older version', exact:true}).click();
+    await expect(apps.getByRole('button', {name:'Open app', exact:true})).toBeEnabled();
+    await apps.reload();
+    await expect(apps.getByLabel('App installation')).toContainText('Installed for your account.');
+    await expect(upgrade).toHaveCount(0);
+    const downgrade = apps.getByRole('button', {name:'Downgrade 1 existing grain', exact:true});
+    await expect(downgrade).toBeEnabled();
 
     await apps.getByRole('link', {name:'Grains', exact:true}).click();
     await apps.getByRole('table', {name:'Grains'}).getByRole('link')
@@ -125,6 +132,13 @@ async function verifyUploadedUpgrade(grain, origin, originalId, title) {
     await expect(apps).toHaveURL(destination);
     const reopened = apps.frameLocator('.frame-stage iframe:visible');
     await expect(reopened.getByRole('heading', {name:'Test Two', exact:true})).toBeVisible({timeout:60000});
+    await apps.goto(origin + '/install/' + originalId);
+    apps.once('dialog', dialog => dialog.accept());
+    await downgrade.click();
+    await expect(apps.getByRole('button', {name:'Open app', exact:true})).toBeEnabled();
+    await expect(downgrade).toHaveCount(0);
+    await apps.goto(destination);
+    await expect(reopened.getByRole('heading', {name:'Test App', exact:true})).toBeVisible({timeout:60000});
   } finally {
     await apps.close();
     await rm(work, {recursive:true, force:true});
@@ -182,7 +196,7 @@ export async function verifyGrainCreation(page, origin) {
     await verifyClientOffer(page, origin);
     await verifyUploadedUpgrade(page, origin, packageId, title);
     await verifyTransfers(page, origin, title);
-    console.log('Verified an uploaded replacement SPK upgrades the existing grain and serves the new app.');
+    console.log('Verified separate app and grain upgrades and downgrades with uploaded SPKs.');
     console.log('Verified signed-in client offer, discovery, renewal and scoped API access.');
     console.log('Verified app action creation, first start and reopening on a Node-free installation.');
   } finally {

@@ -102,6 +102,7 @@ fn installation(
     out.set_newer_installed(value.newer_installed);
     out.set_progress(value.progress);
     out.set_older_grains(value.older_grains);
+    out.set_newer_grains(value.newer_grains);
     Ok(())
 }
 fn account(value: &Value, mut out: api::account_state::Builder<'_>) -> capnp::Result<()> {
@@ -890,13 +891,22 @@ impl Installation {
                 "Invalid package".into(),
             ));
         }
-        if operation == "confirm" || operation == "upgrade" {
+        if matches!(
+            operation,
+            "confirm" | "downgrade" | "upgrade" | "downgradeGrains"
+        ) {
             if let Some(repo) = &self.session.repository {
-                if operation == "confirm" {
-                    repo.confirm_installation(&self.session.token, &self.id)
+                if matches!(operation, "upgrade" | "downgradeGrains") {
+                    self.session
+                        .change_grain_versions(&self.id, operation == "downgradeGrains")
                         .await?;
                 } else {
-                    self.session.upgrade_installation(&self.id).await?;
+                    repo.confirm_installation(
+                        &self.session.token,
+                        &self.id,
+                        operation == "downgrade",
+                    )
+                    .await?;
                 }
                 return repo.installation_state(&self.session.token, &self.id).await.map_err(|error| {
                     let _: crate::application_error::Error = error.into();
@@ -970,10 +980,16 @@ impl api::installation::Server for Installation {
     }
     async fn confirm(
         self: Rc<Self>,
-        _: api::installation::ConfirmParams,
+        params: api::installation::ConfirmParams,
         mut results: api::installation::ConfirmResults,
     ) -> capnp::Result<()> {
-        let value = self.call("confirm").await;
+        let value = self
+            .call(if params.get()?.get_allow_downgrade() {
+                "downgrade"
+            } else {
+                "confirm"
+            })
+            .await;
         complete!(value, results.get().init_result(), installation)
     }
     async fn upgrade(
@@ -982,6 +998,14 @@ impl api::installation::Server for Installation {
         mut results: api::installation::UpgradeResults,
     ) -> capnp::Result<()> {
         let value = self.call("upgrade").await;
+        complete!(value, results.get().init_result(), installation)
+    }
+    async fn downgrade_grains(
+        self: Rc<Self>,
+        _: api::installation::DowngradeGrainsParams,
+        mut results: api::installation::DowngradeGrainsResults,
+    ) -> capnp::Result<()> {
+        let value = self.call("downgradeGrains").await;
         complete!(value, results.get().init_result(), installation)
     }
     async fn watch(

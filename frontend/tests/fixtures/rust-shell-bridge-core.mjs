@@ -166,7 +166,7 @@ export function createRustShellBridge({ authorize, nativeAuth, confirmOAuth, log
       }
       if (action === "install") {
         const {operation, data} = input;
-        if (!install || !["catalog", "status", "download", "retry", "confirm", "upgrade", "upload"].includes(operation) ||
+        if (!install || !["catalog", "status", "download", "retry", "confirm", "downgrade", "upgrade", "downgradeGrains", "upload"].includes(operation) ||
             !data || typeof data !== "object" || Array.isArray(data) ||
             Object.keys(data).some(key => !["packageId", "url"].includes(key)) ||
             Object.values(data).some(value => typeof value !== "string")) {

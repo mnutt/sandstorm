@@ -72,8 +72,8 @@ Reviewers still need to compare the assertions when a case changes.
 | tests/grain.js | Demo: Test grain restart | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
 | tests/grain.js | Demo: Test grain debug | Unsupported | This variant requires a temporary demo account. See the separate dev account case. |
 | tests/grain.js | Dev Account- Test local install | Rust | standalone-grain.mjs verifyUploadedUpgrade installs a local SPK |
-| tests/grain.js | Dev Account- Test upgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement and downgrade refusal |
-| tests/grain.js | Dev Account- Test downgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement and downgrade refusal |
+| tests/grain.js | Dev Account- Test upgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement, explicit downgrade and preservation of newer grains |
+| tests/grain.js | Dev Account- Test downgrade | Rust | standalone-grain.mjs verifyUploadedUpgrade checks replacement, explicit downgrade and preservation of newer grains |
 | tests/grain.js | Dev Account- Test remote install | Rust | standalone-grain.mjs verifyGrainCreation downloads the package, creates a grain and checks the app heading |
 | tests/grain.js | Dev Account- Test new grain | Rust | standalone-grain.mjs verifyGrainCreation downloads the package, creates a grain and checks the app heading |
 | tests/grain.js | Dev Account- Test grain frame | Rust | standalone-grain.mjs verifyGrainCreation downloads the package, creates a grain and checks the app heading |

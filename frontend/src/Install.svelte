@@ -12,7 +12,8 @@
   let pkg = $state<InstallState>();
   let catalog = $state<InstallCatalog>();
   let loading = $state(true);
-  let busy = $state(false);
+  let pending = $state('');
+  const busy = $derived(!!pending);
   let error = $state('');
   let readError = $state('');
   let readAttempt = $state(0);
@@ -57,14 +58,17 @@
   async function act(operation: string) {
     const view = installation;
     if (!view || !pkg || busy) return;
-    busy = true; error = '';
+    if (operation === 'downgradeGrains' && !confirm(
+      'Restart all your newer grains with this older version? The app may fail to open or damage their data. Back up important grains first.'
+    )) return;
+    pending = operation; error = '';
     try {
       await view.act(operation);
       // Refresh from a watch opened after the write. A delayed action reply can
       // describe an older package state than one the observer already received.
       if (alive && installation === view && !readError) readAttempt++;
     } catch (failure) { if (alive) error = installationError(failure, true); }
-    finally { if (alive) busy = false; }
+    finally { if (alive) pending = ''; }
   }
 </script>
 <Panel aria-label="App installation">
@@ -84,11 +88,19 @@
     {#if !pkg.permissions.canInstall}<p>{pkg.permissions.installReason}</p>{/if}
     {#if pkg.status === 'ready'}
       {#if pkg.fingerprint}<p class="fingerprint">Author signing key: {pkg.fingerprint}</p>{/if}
-      {#if pkg.newerInstalled}<p>A newer version is already installed. Downgrading is not available.</p>
+      {#if pkg.newerInstalled}
+        <p role="alert">A newer version is already installed. New grains will use this older version. Existing grains keep their current version unless you choose to change them after installation.</p>
+        <Button disabled={busy || !pkg.permissions.canInstall} onclick={() => act('downgrade')}>{busy ? 'Installing…' : 'Install older version'}</Button>
       {:else if !pkg.installed}<p>Install this app for your account? Existing grains keep their current version until you choose to upgrade them.</p><Button disabled={busy || !pkg.permissions.canInstall} onclick={() => act('confirm')}>{busy ? 'Installing…' : 'Install app'}</Button>
       {:else}<p>Installed for your account.</p><div class="actions"><Button disabled={busy} onclick={() => navigate(appRoute(pkg!.appId))}>Open app</Button>
-        {#if pkg.olderGrains}<Button variant="secondary" disabled={busy || !pkg.permissions.canInstall} onclick={() => act('upgrade')}>{busy ? 'Upgrading…' : `Upgrade ${pkg.olderGrains} existing ${pkg.olderGrains === 1 ? 'grain' : 'grains'}`}</Button>{/if}</div>
+        {#if pkg.olderGrains}<Button variant="secondary" disabled={busy || !pkg.permissions.canInstall} onclick={() => act('upgrade')}>{pending === 'upgrade' ? 'Upgrading…' : `Upgrade ${pkg.olderGrains} existing ${pkg.olderGrains === 1 ? 'grain' : 'grains'}`}</Button>{/if}</div>
         {#if pkg.olderGrains}<p class="hint">Upgrading restarts your grains using this version. Newer grains are left unchanged.</p>{/if}
+        {#if pkg.newerGrains}
+          <p role="alert">Downgrading restarts your newer grains with this version. It may be unable to read their data or may damage it. Back up important grains first.</p>
+          <Button variant="danger" disabled={busy || !pkg.permissions.canInstall} onclick={() => act('downgradeGrains')}>
+            {pending === 'downgradeGrains' ? 'Downgrading…' : `Downgrade ${pkg.newerGrains} existing ${pkg.newerGrains === 1 ? 'grain' : 'grains'}`}
+          </Button>
+        {/if}
       {/if}
     {:else if pkg.status === 'failed'}<p role="alert">{pkg.error || 'Package installation failed.'}</p><Button disabled={busy || !url || !pkg.permissions.canInstall} onclick={() => act('retry')}>Retry download</Button>
     {:else if pkg.status === 'missing'}<p>Download and verify this package before installing it.</p><p class="source">{url || 'No download URL supplied. Upload the SPK or open a link from the app market.'}</p><Button disabled={busy || !url || !pkg.permissions.canInstall} onclick={() => act('download')}>{busy ? 'Starting…' : 'Download app'}</Button>

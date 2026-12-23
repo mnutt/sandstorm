@@ -224,6 +224,12 @@ async function runWorkflow(name) {
           return result;
         }
       }
+      if (operation === 'downgrade') {
+        installState.installed = true;
+        installState.newerInstalled = false;
+        installState.newerGrains = 2;
+      }
+      if (operation === 'downgradeGrains') installState.newerGrains = 0;
       if (operation === 'upgrade') installState.olderGrains = 0;
       return {...installState};
     },
@@ -708,6 +714,26 @@ async function runWorkflow(name) {
     await expect(page.getByRole('button', {name:'Open app'})).toBeEnabled();
     await expect(upgrade).toHaveCount(0);
     assert.equal(installCalls.filter(call => call === 'confirm').length, 1);
+
+    installState.installed = false;
+    installState.newerInstalled = true;
+    await page.goto(proxy.origin + '/install/' + installId);
+    await expect(page.getByRole('alert')).toContainText('A newer version is already installed.');
+    await expect(install).toHaveCount(0);
+    assert.equal(installCalls.includes('downgrade'), false);
+    await page.getByRole('button', {name:'Install older version', exact:true}).click();
+    await expect(page.getByRole('button', {name:'Open app'})).toBeEnabled();
+    assert.equal(installCalls.filter(call => call === 'downgrade').length, 1);
+    const downgrade = page.getByRole('button', {name:'Downgrade 2 existing grains', exact:true});
+    await expect(downgrade).toBeEnabled();
+    page.once('dialog', dialog => dialog.dismiss());
+    await downgrade.click();
+    assert.equal(installCalls.includes('downgradeGrains'), false);
+    page.once('dialog', dialog => dialog.accept());
+    await downgrade.click();
+    await expect(page.getByRole('button', {name:'Open app'})).toBeEnabled();
+    await expect(downgrade).toHaveCount(0);
+    assert.equal(installCalls.filter(call => call === 'downgradeGrains').length, 1);
   }
 
   function emulateIPhone(pinOnly = false) {

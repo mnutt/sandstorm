@@ -32,6 +32,19 @@ const PAGE_SIZE: usize = 64;
 
 impl Repository {
     pub async fn upgrade_installation(&self, token: &str, id: &str) -> Result<u64, Error> {
+        self.change_grain_versions(token, id, false).await
+    }
+
+    pub async fn downgrade_grains(&self, token: &str, id: &str) -> Result<u64, Error> {
+        self.change_grain_versions(token, id, true).await
+    }
+
+    async fn change_grain_versions(
+        &self,
+        token: &str,
+        id: &str,
+        downgrade: bool,
+    ) -> Result<u64, Error> {
         validate_package_id(id)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
@@ -55,10 +68,11 @@ impl Repository {
             }
             if actions.find_one(doc! {"userId":&account.account_id,"appId":app,"packageId":id})
                 .session(&mut *tx).await.map_err(storage_error("installation.upgrade_installed"))?.is_none() {
-                return Err(Error::Invalid("Install this version before upgrading grains."));
+                return Err(Error::Invalid("Install this version before changing grain versions."));
             }
             let grains = self.db.collection::<Document>("grains");
-            let selector = doc! {"userId":&account.account_id,"appId":app,"appVersion":{"$lte":version},"packageId":{"$ne":id}};
+            let versions = if downgrade { doc! {"$gt":version} } else { doc! {"$lte":version} };
+            let selector = doc! {"userId":&account.account_id,"appId":app,"appVersion":versions,"packageId":{"$ne":id}};
             let mut salt = [0u8;32];
             getrandom::fill(&mut salt).map_err(|_| unavailable())?;
             let salt: String = salt.iter().map(|b| format!("{b:02x}")).collect();

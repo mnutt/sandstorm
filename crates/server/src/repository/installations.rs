@@ -200,6 +200,7 @@ impl Repository {
             installed: false,
             newer_installed: false,
             older_grains: 0,
+            newer_grains: 0,
         };
         if let Some(package) = package {
             state.status = string(&package, "status");
@@ -238,6 +239,12 @@ impl Repository {
                     "userId":&account.account_id,"appId":&state.app_id,"appVersion":{"$lte":version},"packageId":{"$ne":id}
                 }).await.map_err(storage_error("installations.older_grains"))?;
                 state.older_grains = count.try_into().unwrap_or(u32::MAX);
+                if state.installed {
+                    let newer = self.db.collection::<Document>("grains").count_documents(doc! {
+                        "userId":&account.account_id,"appId":&state.app_id,"appVersion":{"$gt":version},"packageId":{"$ne":id}
+                    }).await.map_err(storage_error("installations.newer_grains"))?;
+                    state.newer_grains = newer.try_into().unwrap_or(u32::MAX);
+                }
             }
         }
         Ok(state)

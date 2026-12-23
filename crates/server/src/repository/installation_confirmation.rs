@@ -8,7 +8,12 @@ use mongodb::{
 };
 
 impl Repository {
-    pub async fn confirm_installation(&self, token: &str, id: &str) -> Result<(), Error> {
+    pub async fn confirm_installation(
+        &self,
+        token: &str,
+        id: &str,
+        allow_downgrade: bool,
+    ) -> Result<(), Error> {
         validate_package_id(id)?;
         let mut write = self.begin_write(token).await?;
         let (tx, account) = write.parts();
@@ -41,12 +46,13 @@ impl Repository {
             let mine = doc! {"userId":&account.account_id,"appId":app_id};
             let mut newer = mine.clone();
             newer.insert("appVersion", doc! {"$gt":version});
-            if actions
-                .find_one(newer)
-                .session(&mut *tx)
-                .await
-                .map_err(storage_error("installation.check_version"))?
-                .is_some()
+            if !allow_downgrade
+                && actions
+                    .find_one(newer)
+                    .session(&mut *tx)
+                    .await
+                    .map_err(storage_error("installation.check_version"))?
+                    .is_some()
             {
                 return Err(Error::Invalid("A newer app version is already installed."));
             }

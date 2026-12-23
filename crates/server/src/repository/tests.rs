@@ -5580,7 +5580,7 @@ async fn exercise_confirmation(repo: &Repository) {
     users.insert_one(doc! {"_id":"confirmation","type":"account","signupKey":"invite","loginCredentials":[],"services":{"resume":{"loginTokens":[{"hashedToken":"confirmation-login","when":now}]}}}).await.unwrap();
     repo.db.collection::<Document>("rustShellLinkedSessions").insert_one(doc! {"_id":hash(&token),"accountId":"confirmation","loginHash":"confirmation-login","expires":now.timestamp_millis()+3600000}).await.unwrap();
     packages.insert_many([
-        doc! {"_id":&old,"appId":"confirm-test","status":"ready","manifest":{"appVersion":1,"actions":[]}},
+        doc! {"_id":&old,"appId":"confirm-test","status":"ready","manifest":{"appVersion":1,"actions":[{"input":{"none":null},"title":{"defaultText":"Create"}}]}},
         doc! {"_id":&id,"appId":"confirm-test","status":"ready","shouldCleanup":true,"manifest":{"appVersion":2,"appTitle":{"defaultText":"Installed"},"appMarketingVersion":{"defaultText":"2.0"},"actions":[
             {"input":{"none":null},"title":{"defaultText":"Create"},"nounPhrase":{"defaultText":"document"},"command":{"argv":["/test","--new"],"environ":[{"key":"MODE","value":"safe"}]}},
             {"input":{"capability":{}},"title":{"defaultText":"Import"},"command":{"argv":["/test","--import"]}}
@@ -5599,7 +5599,7 @@ async fn exercise_confirmation(repo: &Repository) {
         .insert_one(doc! {"_id":"combined-update","userId":"confirmation","appUpdates":updates})
         .await
         .unwrap();
-    repo.confirm_installation(&token, &id).await.unwrap();
+    repo.confirm_installation(&token, &id, false).await.unwrap();
     let notice = notices
         .find_one(doc! {"_id":"combined-update"})
         .await
@@ -5664,18 +5664,28 @@ async fn exercise_confirmation(repo: &Repository) {
             .modified_count,
         0
     );
-    repo.confirm_installation(&token, &id).await.unwrap();
+    repo.confirm_installation(&token, &id, false).await.unwrap();
     assert_eq!(actions.count_documents(mine.clone()).await.unwrap(), 1);
     assert!(matches!(
-        repo.confirm_installation(&token, &old).await,
+        repo.confirm_installation(&token, &old, false).await,
         Err(Error::Invalid(_))
     ));
+    assert!(
+        repo.installation_state(&token, &old)
+            .await
+            .unwrap()
+            .newer_installed
+    );
+    repo.confirm_installation(&token, &old, true).await.unwrap();
+    let downgraded = repo.installation_state(&token, &old).await.unwrap();
+    assert!(downgraded.installed && !downgraded.newer_installed);
+    repo.confirm_installation(&token, &id, false).await.unwrap();
     let before = actions.find_one(mine.clone()).await.unwrap().unwrap();
     let before_package = packages.find_one(doc! {"_id":&id}).await.unwrap().unwrap();
     let admin = repo.db.client().database("admin");
     admin.run_command(doc! {"configureFailPoint":"failCommand","mode":{"times":1},"data":{"failCommands":["insert"],"errorCode":121}}).await.unwrap();
     assert!(matches!(
-        repo.confirm_installation(&token, &id).await,
+        repo.confirm_installation(&token, &id, false).await,
         Err(Error::Storage(_))
     ));
     assert_eq!(
@@ -5694,7 +5704,9 @@ async fn exercise_confirmation(repo: &Repository) {
         .await
         .unwrap();
     assert_eq!(
-        repo.confirm_installation(&token, &id).await.unwrap_err(),
+        repo.confirm_installation(&token, &id, false)
+            .await
+            .unwrap_err(),
         Error::InstallInvitationRequired
     );
     users
@@ -5710,7 +5722,7 @@ async fn exercise_confirmation(repo: &Repository) {
             .await
             .unwrap();
         assert!(matches!(
-            repo.confirm_installation(&token, &id).await,
+            repo.confirm_installation(&token, &id, false).await,
             Err(Error::Invalid(_))
         ));
         assert_eq!(
@@ -5726,7 +5738,9 @@ async fn exercise_confirmation(repo: &Repository) {
         .await
         .unwrap();
     assert_eq!(
-        repo.confirm_installation(&token, &id).await.unwrap_err(),
+        repo.confirm_installation(&token, &id, false)
+            .await
+            .unwrap_err(),
         Error::Unauthorized
     );
     actions
@@ -5825,6 +5839,29 @@ async fn exercise_upgrades(repo: &Repository) {
         .unwrap()
         .contains_key("shouldCleanup"));
     assert_eq!(repo.upgrade_installation(&token, &id).await.unwrap(), 0);
+    grains.insert_many([
+        doc! {"_id":"upgrade-older-left","userId":"upgrade-test","appId":"upgrade-app","appVersion":1,"packageId":"old"},
+        doc! {"_id":"upgrade-newer-foreign","userId":"alice","appId":"upgrade-app","appVersion":3,"packageId":"newer"},
+    ]).await.unwrap();
+    let state = repo.installation_state(&token, &id).await.unwrap();
+    assert_eq!((state.older_grains, state.newer_grains), (1, 1));
+    assert_eq!(repo.downgrade_grains(&token, &id).await.unwrap(), 1);
+    let changed = grains
+        .find_one(doc! {"_id":"upgrade-newer"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.get_str("packageId").unwrap(), id);
+    assert_eq!(changed.get_i32("appVersion").unwrap(), 2);
+    assert!(changed.get_bool("rustPendingUpgrade").unwrap());
+    assert!(sessions
+        .find_one(doc! {"grainId":"upgrade-newer"})
+        .await
+        .unwrap()
+        .is_none());
+    let state = repo.installation_state(&token, &id).await.unwrap();
+    assert_eq!((state.older_grains, state.newer_grains), (1, 0));
+    assert_eq!(repo.downgrade_grains(&token, &id).await.unwrap(), 0);
     actions
         .update_one(
             doc! {"_id":"upgrade-action"},
@@ -6002,7 +6039,7 @@ async fn exercise_package_installer(repo: &Repository) {
         .await
         .unwrap()
         .is_some());
-    repo.confirm_installation(&token, &id).await.unwrap();
+    repo.confirm_installation(&token, &id, false).await.unwrap();
     let action = repo
         .db
         .collection::<Document>("userActions")

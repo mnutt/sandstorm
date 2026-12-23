@@ -259,6 +259,7 @@ struct InstallationState {
   newerInstalled @11 :Bool;
   olderGrains @12 :UInt32;
   permissions @13 :InstallPermissions;
+  newerGrains @14 :UInt32;
 }
 interface Installer {
   open @0 (packageId :Text, url :Text) -> (installation :Installation);
@@ -674,9 +675,11 @@ interface InstallationObserver { changed @0 (result :Result(InstallationState)) 
 interface Installation {
   read @0 () -> (result :Result(InstallationState));
   download @1 (retry :Bool = false) -> (result :Result(InstallationState));
-  confirm @2 () -> (result :Result(InstallationState));
+  confirm @2 (allowDowngrade :Bool = false) -> (result :Result(InstallationState));
   upgrade @3 () -> (result :Result(InstallationState));
   watch @4 (observer :InstallationObserver) -> (subscription :Subscription);
+  downgradeGrains @5 () -> (result :Result(InstallationState));
+  # Only grains running a newer version are affected.
   # Release/cancel ends observation only. Confirmed installations and shared
   # package downloads persist. There is deliberately no cancel-download method.
 }
