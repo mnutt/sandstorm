@@ -45,6 +45,7 @@ package-standalone:
 	$(MAKE) -C .. rust-fast build/rust/test-app.spk BUILD=0
 
 # The installed suites bind fixed ports and must run one at a time.
+test-all: export RUST_PROFILE = release
 test-all: package-standalone
 	$(MAKE) -C .. test-rust-native
 	$(MAKE) test-all-built

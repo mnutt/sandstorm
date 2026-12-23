@@ -102,7 +102,7 @@ done
 RUST_WORKSPACE=${1:-}
 if [[ -n $RUST_WORKSPACE ]]; then
   mkdir -p bundle/{bin,rust-shell}
-  cp "$RUST_WORKSPACE/target/release/sandstorm-rust-shell" bundle/bin/
+  cp "$RUST_WORKSPACE/target/${2:-release}/sandstorm-rust-shell" bundle/bin/
   cp -r "$RUST_WORKSPACE/frontend/dist" bundle/rust-shell/
 else
   METEOR_DEV_BUNDLE=$(./find-meteor-dev-bundle.sh)

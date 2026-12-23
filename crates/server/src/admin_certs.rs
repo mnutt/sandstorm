@@ -11,23 +11,7 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 pub(crate) struct Service(pub crate::session::Session);
 
-#[derive(Default)]
-pub(crate) struct Status {
-    pub expires: i64,
-    pub renew_at: i64,
-    pub renewing: bool,
-    pub has_account: bool,
-    pub directory: String,
-    pub email: String,
-    pub provider: String,
-}
-
-pub(crate) fn managed_domain() -> Option<String> {
-    std::env::var("RUST_SHELL_MANAGED_DOMAIN")
-        .or_else(|_| std::env::var("RUST_SHELL_SANDCATS_DOMAIN"))
-        .ok()
-        .filter(|d| !d.is_empty())
-}
+pub(crate) use crate::storage::admin_certs::{managed_domain, Status};
 
 fn invalid(message: &str) -> Error {
     (StatusCode::BAD_REQUEST, message.into())

@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use instant_acme::{
     AuthorizationStatus, ChallengeType, Identifier, NewOrder, Order, OrderStatus, RetryPolicy,
 };
-use mongodb::bson::{doc, DateTime, Document};
+use mongodb::bson::{doc, Document};
 use p256::{pkcs8::EncodePrivateKey, SecretKey};
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::{sync::Arc, time::Duration};
@@ -361,18 +361,7 @@ async fn issue(repo: &Repository, old: &crate::repository::TlsKeys) -> capnp::Re
         .map_err(|_| failed("Could not replace the current TLS certificate"))
 }
 
-pub(crate) fn renewal_time(chain: &str) -> capnp::Result<(DateTime, DateTime)> {
-    let invalid = || failed("Could not read TLS certificate validity");
-    let leaf = CertificateDer::from_pem_slice(chain.as_bytes()).map_err(|_| invalid())?;
-    let (_, cert) = X509Certificate::from_der(&leaf).map_err(|_| invalid())?;
-    let end = cert.validity().not_after.timestamp() * 1000;
-    let start = (cert.validity().not_before.timestamp() * 1000).max(end - 90 * 86_400_000);
-    Ok((
-        DateTime::from_millis(end),
-        DateTime::from_millis(start + (end - start) * 2 / 3),
-    ))
-}
-
+use crate::storage::admin_certs::renewal_time;
 pub(crate) async fn schedule(repo: Arc<Repository>) {
     const RETRY: Duration = Duration::from_secs(6 * 3600);
     let cleanup_repo = repo.clone();

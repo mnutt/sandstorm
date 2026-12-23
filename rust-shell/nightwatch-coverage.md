@@ -2,7 +2,7 @@
 
 Each row describes a legacy case, including conditional demo variants and the disabled upgrade gate.
 Paths in the first column are relative to the repository's tests directory.
-Playwright files are in [frontend/tests](../frontend/tests). Rust RPC tests are in [crates/server/src/repository](../crates/server/src/repository). A different fixture app or accessible label
+Playwright files are in [frontend/tests](../frontend/tests). Rust RPC tests are in [crates/repository/src/repository](../crates/repository/src/repository). A different fixture app or accessible label
 is acceptable when the observable behavior is the same. This table assesses behavior, excluding
 pixel comparisons. It records code coverage by inspection.
 

@@ -14,25 +14,19 @@ mod bridge;
 mod cleanup;
 mod dev;
 mod file_jobs;
-mod github;
-mod google;
 mod grain;
 mod grain_log;
 mod image;
 mod inbound_mail;
 mod interop;
 mod mail;
-mod mongo_bootstrap;
 mod notification;
-mod oauth;
-mod oidc;
 mod outbound_http;
 mod package_install;
 mod picture;
 mod powerbox;
 mod profile;
 mod readiness;
-mod repository;
 mod resources;
 mod restore;
 mod sandcats;
@@ -51,6 +45,19 @@ mod tls;
 mod transfers;
 mod transport;
 mod workflow;
+
+// The cross-layer tests use private fixtures from both sides of the RPC boundary.
+#[cfg(test)]
+#[path = "../../repository/src/repository/mod.rs"]
+mod repository;
+#[cfg(test)]
+#[path = "../../repository/src/storage/mod.rs"]
+mod storage;
+#[cfg(not(test))]
+use sandstorm_repository::{repository, storage};
+#[cfg(test)]
+use storage::{github, google, oidc};
+use storage::{mongo_bootstrap, oauth};
 
 use sandstorm_backend as backend;
 use sandstorm_backend_schema::sandstorm_capnp;

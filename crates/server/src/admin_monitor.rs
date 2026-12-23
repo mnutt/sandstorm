@@ -24,33 +24,7 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 
 pub(crate) struct Service(pub crate::session::Session);
-#[derive(Default)]
-pub(crate) struct Counts {
-    pub users: f64,
-    pub grains: f64,
-}
-pub(crate) struct Usage {
-    pub recent: Counts,
-    pub today: Counts,
-    pub stats_token: String,
-    pub reporting: api::Reporting,
-}
-pub(crate) struct Sample {
-    pub id: String,
-    pub timestamp: String,
-    pub periods: [Counts; 4],
-}
-pub(crate) struct AppRow {
-    pub id: String,
-    pub title: String,
-    pub periods: [[f64; 3]; 4],
-}
-impl Counts {
-    fn write(self, mut out: api::counts::Builder<'_>) {
-        out.set_users(self.users);
-        out.set_grains(self.grains);
-    }
-}
+
 impl Service {
     fn repo(&self) -> capnp::Result<&Repository> {
         self.0

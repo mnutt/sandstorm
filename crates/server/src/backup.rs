@@ -7,13 +7,7 @@ use axum::{
 };
 use tokio_util::io::ReaderStream;
 
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
+pub(crate) use crate::repository::valid_id;
 fn filename(name: &str) -> String {
     let mut encoded = String::new();
     for byte in name.bytes() {

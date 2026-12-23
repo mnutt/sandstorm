@@ -472,8 +472,16 @@ build/rust/test-app.spk: build/rust/tmp/.ekam-run
 	build/rust/bin/spk pack -ksrc/sandstorm/test-app/test-app.key -Isrc -Ibuild/rust/tmp \
 	    -pbuild/rust/tmp/sandstorm/test-app/test-app.capnp:pkgdef $@
 
-target/release/sandstorm-rust-shell: FORCE | tmp/.deps
-	cargo build --release --locked
+RUST_PROFILE ?= local
+RUST_SHELL_BIN := target/$(RUST_PROFILE)/sandstorm-rust-shell
+
+$(RUST_SHELL_BIN): FORCE | tmp/.deps
+	cargo build --profile $(RUST_PROFILE) --locked -p sandstorm-rust-shell
+
+# Switching back to a cached profile can select a binary older than the bundle.
+build/rust/.shell-profile: FORCE
+	@mkdir -p $(@D)
+	@echo "$(RUST_PROFILE)" | cmp -s - $@ || echo "$(RUST_PROFILE)" > $@
 
 frontend/dist/shell-build-id.txt: frontend/*.* \
     $(shell find frontend/src frontend/public -type f ! -path '*/generated/*' ! -path '*/.*') \
@@ -481,9 +489,9 @@ frontend/dist/shell-build-id.txt: frontend/*.* \
 	$(MAKE) -C rust-shell ../frontend/node_modules/.sandstorm-dependencies.stamp
 	cd frontend && npm run build
 
-build/rust/bundle: build/rust/tmp/.ekam-run target/release/sandstorm-rust-shell \
+build/rust/bundle: build/rust/tmp/.ekam-run $(RUST_SHELL_BIN) build/rust/.shell-profile \
     frontend/dist/shell-build-id.txt make-bundle.sh localedata-C
-	cd build/rust && CC="$(CC)" ../../make-bundle.sh "$(CURDIR)"
+	cd build/rust && CC="$(CC)" ../../make-bundle.sh "$(CURDIR)" "$(RUST_PROFILE)"
 	touch $@
 
 build/rust/sandstorm-$(BUILD)-fast.tar.xz: build/rust/bundle

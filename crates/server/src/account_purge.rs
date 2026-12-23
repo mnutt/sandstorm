@@ -4,13 +4,7 @@ use futures::{stream, StreamExt};
 use lettre::{message::header::ContentType, Message};
 use std::{sync::Arc, time::Duration};
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum GrainProgress {
-    Queued,
-    Waiting,
-    Ready,
-    Gone,
-}
+pub(crate) use crate::storage::account_purge::{DeletionMail, GrainProgress};
 
 pub(crate) async fn purge(
     repo: &Repository,
@@ -72,43 +66,35 @@ pub(crate) async fn run(repo: Arc<Repository>, backend: Backend) {
     }
 }
 
-pub(crate) struct DeletionMail {
-    pub target_email: Option<String>,
-    pub admin_name: Option<String>,
-    pub recipients: Vec<(String, String)>,
-}
-
-impl DeletionMail {
-    fn message(
-        &self,
-        settings: &MailSettings,
-        to: &str,
-        origin: &str,
-        target: &str,
-        feedback: &str,
-    ) -> Option<Message> {
-        let mut link = reqwest::Url::parse(origin).ok()?;
-        link.set_path("/admin/users");
-        link.path_segments_mut().ok()?.push(target);
-        link.set_query(None);
-        link.set_fragment(None);
-        let title = &settings.server_title;
-        let user = self
-            .target_email
-            .clone()
-            .unwrap_or_else(|| format!("userId={target}"));
-        let subject = format!("Account for {user} on {title} will be deleted in 7 days");
-        let mut body = match &self.admin_name {
+fn message(
+    notice: &DeletionMail,
+    settings: &MailSettings,
+    to: &str,
+    origin: &str,
+    target: &str,
+    feedback: &str,
+) -> Option<Message> {
+    let mut link = reqwest::Url::parse(origin).ok()?;
+    link.set_path("/admin/users");
+    link.path_segments_mut().ok()?.push(target);
+    link.set_query(None);
+    link.set_fragment(None);
+    let title = &settings.server_title;
+    let user = notice
+        .target_email
+        .clone()
+        .unwrap_or_else(|| format!("userId={target}"));
+    let subject = format!("Account for {user} on {title} will be deleted in 7 days");
+    let mut body = match &notice.admin_name {
             Some(admin) => format!("{admin} has requested that the Sandstorm account held by {user} on {title} be deleted."),
             None => format!("{user} has requested that their account be deleted on {title}."),
         };
-        body.push_str(&format!(" The account has been suspended and will be fully deleted in seven days. To cancel the deletion, go to: {link}"));
-        if !feedback.is_empty() {
-            body.push_str("\nUser gave the following feedback: ");
-            body.push_str(feedback);
-        }
-        deletion_message(settings, to, subject, body)
+    body.push_str(&format!(" The account has been suspended and will be fully deleted in seven days. To cancel the deletion, go to: {link}"));
+    if !feedback.is_empty() {
+        body.push_str("\nUser gave the following feedback: ");
+        body.push_str(feedback);
     }
+    deletion_message(settings, to, subject, body)
 }
 
 fn deletion_message(
@@ -171,7 +157,7 @@ pub(crate) async fn notify_deletion(
         {
             continue;
         }
-        let Some(message) = notice.message(&settings, to, origin, target, feedback) else {
+        let Some(message) = message(&notice, &settings, to, origin, target, feedback) else {
             eprintln!("Could not construct admin account deletion notice");
             continue;
         };
@@ -206,9 +192,8 @@ mod tests {
             ..Default::default()
         };
         for (_, to) in &notice.recipients {
-            let message = notice
-                .message(&settings, to, "https://example.org/", "123", "")
-                .unwrap();
+            let message =
+                message(&notice, &settings, to, "https://example.org/", "123", "").unwrap();
             assert_eq!(message.envelope().to().len(), 1);
             assert_eq!(message.envelope().to()[0].to_string(), *to);
             assert_eq!(

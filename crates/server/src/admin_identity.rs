@@ -54,35 +54,20 @@ config_text! {
     ("username", get_username, set_username),
     ("returnAddress", get_return_address, set_return_address),
 }
-pub(crate) struct Saved {
-    pub kind: api::Kind,
-    pub fields: Document,
-    pub port: u16,
-    pub enabled: bool,
-    pub has_secret: bool,
-    pub reset_from: String,
-}
-pub(crate) struct Edit {
-    pub kind: api::Kind,
-    pub fields: Document,
-    pub port: u16,
-    pub secret: Option<String>,
-    pub refresh_discovery: bool,
-}
-impl Edit {
-    fn decode(input: api::edit::Reader<'_>) -> capnp::Result<Self> {
-        let config = input.get_config()?;
-        Ok(Self {
-            kind: config.get_kind()?,
-            fields: read_fields(config)?,
-            port: config.get_port(),
-            refresh_discovery: input.get_refresh_discovery(),
-            secret: match input.which()? {
-                api::edit::KeepSecret(()) => None,
-                api::edit::ReplaceSecret(s) => Some(s?.to_str()?.into()),
-            },
-        })
-    }
+use crate::storage::admin_identity::Edit;
+
+fn decode(input: api::edit::Reader<'_>) -> capnp::Result<Edit> {
+    let config = input.get_config()?;
+    Ok(Edit {
+        kind: config.get_kind()?,
+        fields: read_fields(config)?,
+        port: config.get_port(),
+        refresh_discovery: input.get_refresh_discovery(),
+        secret: match input.which()? {
+            api::edit::KeepSecret(()) => None,
+            api::edit::ReplaceSecret(s) => Some(s?.to_str()?.into()),
+        },
+    })
 }
 impl Service {
     fn repo(&self) -> Result<&Repository, Error> {
@@ -137,7 +122,7 @@ impl api::Server for Service {
         params: api::SaveParams,
         mut results: api::SaveResults,
     ) -> capnp::Result<()> {
-        let edit = Edit::decode(params.get()?.get_edit()?)?;
+        let edit = decode(params.get()?.get_edit()?)?;
         complete(
             async {
                 Ok(self
@@ -177,7 +162,7 @@ impl api::Server for Service {
         mut results: api::TestSendResults,
     ) -> capnp::Result<()> {
         let input = params.get()?;
-        let edit = Edit::decode(input.get_edit()?)?;
+        let edit = decode(input.get_edit()?)?;
         let recipient = input.get_recipient()?.to_str()?.trim();
         let outcome = async {
             let config = self.repo()?.identity_test_mail(&self.0.token, edit).await?;

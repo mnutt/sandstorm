@@ -1,9 +1,8 @@
-pub(crate) mod candidate;
-use candidate::{Candidate, Choices};
+pub(crate) use crate::storage::powerbox::{candidate, descriptor};
+use candidate::{field_text as text, Candidate, Choices};
 mod selection;
 use selection::{Action, Outcome, Selection};
 pub(crate) mod catalog;
-pub(crate) mod descriptor;
 use crate::{
     grain::Lease,
     shell_capnp::{self as api, powerbox_request, powerbox_selection},
@@ -688,9 +687,7 @@ async fn bridge_call(
     }
     Ok(value)
 }
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
-    v[key].as_str().unwrap_or("")
-}
+
 fn write(v: &Value, mut out: api::powerbox_state::Builder<'_>) -> capnp::Result<()> {
     match text(v, "status") {
         "choices" => Choices::from_bridge(v)?.write(out),

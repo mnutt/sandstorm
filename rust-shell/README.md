@@ -18,6 +18,11 @@ make rust-fast
 The archive is `build/rust/sandstorm-0-fast.tar.xz` for the default `BUILD=0`.
 Use `PARALLEL=4` to limit native compilation or `CARGO_BUILD_JOBS=4` to limit Cargo.
 
+The local Cargo profile optimizes dependencies and builds the repository and
+server incrementally without optimization. The first build populates
+`target/local`. Use `make rust-fast RUST_PROFILE=release` for an optimized
+bundle. The full test suite uses the release profile.
+
 Use the usual native Sandstorm build tools, including GNU Make, a C++17 compiler,
 the BoringSSL build dependencies, patch, pkg-config, zip, unzip, bsdtar, xz,
 strace, GnuPG and OpenSSL 3. Also install stable Rust, Node.js 22 with npm and
@@ -38,8 +43,9 @@ packages, Sass sources from `shell/` or Node addon.
 Use `make -C rust-shell build` to build the debug server and frontend. Make reuses
 the compiled assets for Rust-only edits. For fast feedback from the repository
 root, use `cargo check --locked -p sandstorm-rust-shell` or select an individual
-library with `-p`. Run `cargo build --locked --timings` to see which packages had
-to rebuild.
+library with `-p`. To rebuild just the local server without bundling, run
+`cargo build --profile local --locked -p sandstorm-rust-shell`. Add
+`--timings` to see which packages rebuilt.
 
 | Package | Source | Responsibility |
 | --- | --- | --- |
@@ -48,7 +54,12 @@ to rebuild.
 | `sandstorm-model` | [model](../crates/model) | Shared application values, launch commands and read models |
 | `sandstorm-backend` | [backend](../crates/backend) | Private backend connection and supervisor, backup, package and log operations |
 | `sandstorm-rpc` | [rpc](../crates/rpc) | Browser protocol checks, subscriptions and list updates |
-| `sandstorm-rust-shell` | [server](../crates/server) | Server executable, application policy, repository and RPC handlers |
+| `sandstorm-repository` | [repository](../crates/repository) | MongoDB persistence, account providers and shared application contracts |
+| `sandstorm-rust-shell` | [server](../crates/server) | Server executable, application policy and RPC handlers |
+
+The server links the repository as a library. The Rust test harness also needs
+private fixtures from both crates, so it compiles their modules together. Run
+`cargo test --locked -p sandstorm-rust-shell repository::` for repository tests.
 
 The two schema packages run independent build scripts. Changing the browser
 protocol leaves the generated native bindings and backend client cached.

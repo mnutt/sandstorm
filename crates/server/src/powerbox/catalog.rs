@@ -4,10 +4,7 @@ use super::{closed, descriptor::Clause, Request};
 use crate::repository::{CandidateCursor, GrainMatches, OfferedView, ServiceChoice};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{atomic::AtomicBool, Arc},
 };
 
 #[derive(Default)]
@@ -92,14 +89,7 @@ impl Catalog {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct StopMatching(pub(crate) Arc<AtomicBool>);
-impl Drop for StopMatching {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
+use super::descriptor::StopMatching;
 impl Request {
     pub(super) async fn page(
         &self,

@@ -14,12 +14,12 @@ use crate::{
 };
 use axum::{http::StatusCode, response::Response, Json};
 pub(crate) use routes::routes;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
-pub(crate) const MAX_GRAINS: usize = 10000;
+pub(crate) use crate::storage::transfers::{Grain, Item, MAX_GRAINS};
 
 type Result<T> = std::result::Result<T, Error>;
 fn invalid(message: &str) -> Error {
@@ -36,21 +36,6 @@ fn unavailable() -> Error {
         StatusCode::SERVICE_UNAVAILABLE,
         "Transfer unavailable.".into(),
     )
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Grain {
-    #[serde(rename = "_id")]
-    pub id: String,
-    pub title: String,
-    pub app_id: String,
-    pub app_version: i64,
-    pub package_id: String,
-    #[serde(default)]
-    pub size: i64,
-    #[serde(default)]
-    pub last_used: i64,
 }
 
 #[derive(Deserialize)]
@@ -97,14 +82,6 @@ struct PreparedArchive {
     backup: String,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Item {
-    pub(crate) grain: Grain,
-    pub(crate) selected: bool,
-    pub(crate) local_id: Option<String>,
-    pub(crate) error: Option<String>,
-}
 struct Worker {
     stop: CancellationToken,
     current: Option<String>,

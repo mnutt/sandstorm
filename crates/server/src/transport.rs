@@ -1,5 +1,5 @@
+pub(crate) use crate::storage::transport::options;
 use axum::extract::ws::{Message, WebSocket};
-use capnp::message::ReaderOptions;
 use capnp_rpc::{rpc_twoparty_capnp, twoparty, RpcSystem};
 use futures::{SinkExt, StreamExt};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
@@ -8,10 +8,6 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 // Match Meteor's default SockJS/faye websocket-driver MAX_LENGTH.
 pub const MAX_MESSAGE: usize = 0x3ffffff;
-
-pub(crate) fn options() -> ReaderOptions {
-    ReaderOptions::new()
-}
 
 // One unpacked Cap'n Proto message (including its segment table) per WS message.
 // Validate before forwarding: a tiny frame must not request an enormous allocation.

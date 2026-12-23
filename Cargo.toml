@@ -7,6 +7,7 @@ resolver = "2"
 debug = 1
 
 [workspace.dependencies]
+sandstorm-repository = { path = "crates/repository" }
 sandstorm-backend = { path = "crates/backend" }
 sandstorm-backend-schema = { path = "crates/backend-schema" }
 sandstorm-model = { path = "crates/model" }
@@ -24,3 +25,35 @@ sha2 = "=0.11.1"
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["macros", "rt", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["compat", "io"] }
+
+axum = { version = "=0.8.9", features = ["ws"] }
+base64 = "=0.23.1"
+chacha20 = { version = "=0.10.2", features = ["legacy"] }
+getrandom = "0.3"
+ldap3 = { version = "=0.12.1", default-features = false, features = ["tls-rustls-ring"] }
+lettre = { version = "=0.11.24", default-features = false, features = ["builder", "pool", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+libc = "0.2"
+miniz_oxide = "=0.9.1"
+mongodb = { version = "=3.10.2", default-features = false, features = ["rustls-tls", "bson-3", "compat-3-3-0"] }
+openidconnect = { version = "=4.1.0", default-features = false, features = ["reqwest", "rustls-tls"] }
+percent-encoding = "2.3"
+quick-xml = "=0.42.0"
+reqwest = { version = "=0.12.28", default-features = false, features = ["json", "stream", "rustls-tls"] }
+ring = "=0.17.14"
+roxmltree = "0.21"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+saml-rs = { version = "=0.8.0", default-features = false, features = ["crypto-rustcrypto"] }
+x509-parser = { version = "=0.18.1", features = ["verify"] }
+
+# Local bundles keep optimized dependencies but avoid optimizing the two
+# crates edited most often. Release builds retain Cargo's normal settings.
+[profile.local]
+inherits = "release"
+
+[profile.local.package.sandstorm-rust-shell]
+opt-level = 0
+incremental = true
+
+[profile.local.package.sandstorm-repository]
+opt-level = 0
+incremental = true

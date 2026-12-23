@@ -4084,6 +4084,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandstorm-repository"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "capnp",
+ "chacha20",
+ "futures",
+ "getrandom 0.3.4",
+ "ldap3",
+ "lettre",
+ "libc",
+ "miniz_oxide",
+ "mongodb",
+ "openidconnect",
+ "percent-encoding",
+ "quick-xml",
+ "reqwest 0.12.28",
+ "ring",
+ "roxmltree",
+ "rustls",
+ "saml-rs",
+ "sandstorm-backend-schema",
+ "sandstorm-model",
+ "sandstorm-schema",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "x509-parser",
+]
+
+[[package]]
 name = "sandstorm-rpc"
 version = "0.1.0"
 dependencies = [
@@ -4130,6 +4164,7 @@ dependencies = [
  "sandstorm-backend",
  "sandstorm-backend-schema",
  "sandstorm-model",
+ "sandstorm-repository",
  "sandstorm-rpc",
  "sandstorm-schema",
  "serde",
