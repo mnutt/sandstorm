@@ -3,6 +3,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bison build-essential ca-certificates cmake curl discount file flex git gnupg \
     golang-go libarchive-tools libcap-dev locales m4 perl python3 strace unzip \
     xz-utils zip zlib1g-dev && rm -rf /var/lib/apt/lists/*
+# The standard MongoDB 7 binary needs libssl.so.1.1 and libcrypto.so.1.1.
+# make-bundle.sh copies both into the bundle using ldd.
+RUN curl -fsSL https://archive.debian.org/debian-security/pool/updates/main/o/openssl/libssl1.1_1.1.1w-0+deb11u8_amd64.deb -o /tmp/libssl1.1.deb \
+    && echo 'dcc68a543de6cb955a57077b66dcdb15f61d1e31e072f2c6cc4082c37da1b00d  /tmp/libssl1.1.deb' | sha256sum -c - \
+    && dpkg -i /tmp/libssl1.1.deb && rm /tmp/libssl1.1.deb
 RUN useradd -m -u 1000 -s /bin/bash sandstorm && install -d -o sandstorm /src
 USER sandstorm
 ENV HOME=/home/sandstorm USER=sandstorm PATH=/home/sandstorm/.meteor:$PATH
@@ -14,7 +19,6 @@ RUN curl -fsSL "https://install.meteor.com/?release=$(cut -d@ -f2 shell/.meteor/
 FROM toolchain AS build
 COPY --chown=sandstorm . .
 ARG PARALLEL=4
-ENV SANDSTORM_MONGO_OPENSSL3=1
 RUN test -f deps/capnproto/c++/src/kj/common.h || { echo 'Run git submodule update --init first' >&2; exit 1; }
 RUN make PARALLEL="$PARALLEL" tmp/ekam-bin deps/boringssl/build/libssl.a deps/libsodium/build/src/libsodium/.libs/libsodium.a
 RUN make PARALLEL="$PARALLEL" tmp/.ekam-run

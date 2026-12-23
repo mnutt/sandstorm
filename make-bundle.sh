@@ -183,16 +183,9 @@ rm -rf ${MONGO26_BASE}
 # Both versions are bundled - users run 'sandstorm migrate-mongo'
 # to upgrade their database from 2.6 to 7.0.
 MONGO7_VERSION=7.0.45
-if [[ ${SANDSTORM_MONGO_OPENSSL3:-0} == 1 ]]; then
-  # Debian Trixie ships OpenSSL 3.
-  MONGO7_BASE=mongodb-linux-x86_64-ubuntu2204-${MONGO7_VERSION}
-  MONGO7_SHA256=c2eec1e4aaee967838430ac57fc7d46c22f566c718eda6033e32add80d506f8b
-else
-  MONGO7_BASE=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}
-  MONGO7_SHA256=9a9c20d284f91f12ba142b730085a97db7e86ad8d9676d71f88a0f0f005cfd2e
-fi
-MONGO7_FILENAME=$MONGO7_BASE.tgz
+MONGO7_FILENAME=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}.tgz
 MONGO7_PATH="hack/$MONGO7_FILENAME"
+MONGO7_SHA256=9a9c20d284f91f12ba142b730085a97db7e86ad8d9676d71f88a0f0f005cfd2e
 if [ ! -e "$MONGO7_PATH" ] ; then
   echo "Fetching MongoDB 7.0..."
   secureCurlDownload "$MONGO7_PATH" "https://fastdl.mongodb.org/linux/$MONGO7_FILENAME"
@@ -202,6 +195,7 @@ verifySha256 "$MONGO7_PATH" "$MONGO7_SHA256" "MongoDB 7.0 package"
 
 # Extract mongod from MongoDB 7.0 package.
 # Note: MongoDB 7.0 doesn't include the legacy mongo shell, use mongosh instead.
+MONGO7_BASE=mongodb-linux-x86_64-ubuntu2004-${MONGO7_VERSION}
 mkdir -p bundle/bin
 tar xf $MONGO7_PATH ${MONGO7_BASE}/bin/mongod
 cp ${MONGO7_BASE}/bin/mongod bundle/bin/mongod7
