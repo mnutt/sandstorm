@@ -164,11 +164,12 @@ descriptors locally. For a schema-aware app detail page, use this procedure.
 
 Publish the example, enable app updates, and let Sandstorm refresh the index.
 Start a Powerbox request for the example descriptor from a signed-up account.
-With no local matches the picker should show “Install Viewer” without contacting
-the marketplace. When local matches exist, the picker should show available
-providers first, followed by actions for making new grains of installed apps.
-The marketplace section should start collapsed. Search for a marketplace-only
-match to reveal it. An unrelated tag should produce no suggestion.
+With no local matches the picker should offer to install Viewer without
+contacting the marketplace. When local matches exist, the picker should show
+available providers first, followed by creation actions under “Installed apps”.
+Marketplace matches follow installed apps in the same list. Search for a
+marketplace-only match and check that the installed apps heading disappears.
+An unrelated tag should produce no suggestion.
 
 Select Install and check the normal shell confirmation inside the picker.
 Going back should preserve the request. After confirmation, the installed

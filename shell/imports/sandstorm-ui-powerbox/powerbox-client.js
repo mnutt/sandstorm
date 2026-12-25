@@ -382,7 +382,12 @@ Template.powerboxRequest.helpers({
     return { cards, installed, marketplace, hasLocal: !!(cards.length || installed.length) };
   },
 
-  marketplaceAttributes(hasLocal) { return hasLocal ? {} : { open: true }; },
+  providerIcon(app) {
+    const db = Template.instance().data.get()._db;
+    const pkg = !app.packageUrl && db.collections.packages.findOne(app.packageId);
+    return pkg ? db.iconSrcForPackage(pkg, "grain") : identiconForApp(app.appId, "grain");
+  },
+
   installer() { return Template.instance().data.get()?._installer.get(); },
   creating() { return Template.instance().data.get()?._creating.get(); },
   setupGrain() { return Template.instance().data.get()?._setupGrain.get(); },

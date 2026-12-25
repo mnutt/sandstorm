@@ -58,31 +58,29 @@ body>.popup.request>.frame-container>.frame {
     >li {
       list-style: none;
     }
-    .provider-heading, .provider-market, .provider-app {
-      clear: both;
-      overflow-wrap: anywhere;
-    }
-    .provider-heading, .provider-market summary {
-      padding: 12px 4px 6px;
+    >li.provider-heading {
+      padding: 8px 4px 4px;
+      color: #555;
+      font-size: 13px;
       font-weight: bold;
+      &:first-child { padding-top: 0; }
     }
-    .provider-market summary {
-      cursor: pointer;
-    }
-    .provider-heading:not(:first-child), .provider-market:not(:first-child) {
-      border-top: 1px solid #ddd;
-      margin-top: 8px;
-    }
-    .provider-app {
-      padding: 6px 4px;
-      >button {
-        @extend %button-base;
-        @extend %button-secondary;
-        margin: 4px 4px 4px 0;
-      }
-    }
-    >li.powerbox-card {
+    >li.powerbox-card, >li.provider-app {
       @extend %powerbox-card;
+    }
+    >li.provider-app >button {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-right: 8px;
+      word-break: normal;
+      overflow-wrap: anywhere;
+      >span {
+        color: #555;
+        font-size: 14px;
+        text-align: right;
+      }
     }
   }
   >.powerbox-install {
@@ -179,14 +177,14 @@ body>.popup.request>.frame-container>.frame {
   border-top: 1px solid #dddddd;
   border-left: 1px solid #dddddd;
   border-right: 1px solid #dddddd;
-  &:last-child {
+  &:last-child, &:has(+ .provider-heading) {
     border-bottom: 1px solid #dddddd;
   }
   background-color: #eeeeee;
   display: block;
   vertical-align: middle;
   min-height: 32px;
-  >button.card-button {
+  >button {
     @include partials.unstyled-button();
     white-space: normal;
     word-break: break-all;

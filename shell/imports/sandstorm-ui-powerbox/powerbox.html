@@ -48,41 +48,39 @@
             </div>
             {{#let results=choices}}
             <ul class="candidate-cards">
-              {{#if results.cards.length}}
-                <li class="provider-heading">{{_ (con txt "available")}}</li>
-                {{#each results.cards}}
-                  <li class="powerbox-card">
-                    <button class="card-button" data-card-id="{{ option._id }}"
-                            style="background-image: url('{{ iconSrc }}');">
-                      {{>cardTemplate . }}
-                    </button>
-                  </li>
-                {{/each}}
-              {{/if}}
+              {{#each results.cards}}
+                <li class="powerbox-card">
+                  <button class="card-button" data-card-id="{{ option._id }}"
+                          style="background-image: url('{{ iconSrc }}');">
+                    {{>cardTemplate . }}
+                  </button>
+                </li>
+              {{/each}}
               {{#if results.installed.length}}
-                <li class="provider-heading">{{_ (con txt "create")}}</li>
+                <li class="provider-heading">{{_ (con txt "installed")}}</li>
                 {{#each results.installed}}
-                  <li class="provider-app">
-                    <strong><bdi>{{name}}</bdi></strong>
-                    {{#if description}}<div>{{description}}</div>{{/if}}
-                    {{#each actions}}
-                      <button type="button" class="create-provider">{{_ (con txt "createAction") noun}}</button>
-                    {{/each}}
-                  </li>
+                  {{#each actions}}
+                    <li class="provider-app">
+                      <button type="button" class="create-provider" title="{{../description}}"
+                              style="background-image: url('{{ providerIcon .. }}');">
+                        <bdi>{{../name}}</bdi>
+                        <span>{{_ (con txt "createAction") noun}}</span>
+                      </button>
+                    </li>
+                  {{/each}}
                 {{/each}}
               {{/if}}
               {{#if results.marketplace.length}}
-                <li class="provider-market">
-                  <details {{marketplaceAttributes results.hasLocal}}>
-                    <summary>{{_ (con txt "marketplace")}} ({{results.marketplace.length}})</summary>
-                    {{#each results.marketplace}}
-                      <div class="provider-app">
-                        <button type="button" class="install-provider">{{_ (con txt "installApp")}} <bdi>{{name}}</bdi></button>
-                        {{#if description}}<div>{{description}}</div>{{/if}}
-                      </div>
-                    {{/each}}
-                  </details>
-                </li>
+                <li class="provider-heading">{{_ (con txt "marketplace")}}</li>
+                {{#each results.marketplace}}
+                  <li class="provider-app">
+                    <button type="button" class="install-provider" title="{{description}}"
+                            style="background-image: url('{{ providerIcon . }}');">
+                      <bdi>{{name}}</bdi>
+                      <span>{{_ (con txt "installApp")}}</span>
+                    </button>
+                  </li>
+                {{/each}}
               {{else}}
                 {{#unless results.hasLocal}}<li>{{_ (con txt "noGrain")}}</li>{{/unless}}
               {{/if}}
