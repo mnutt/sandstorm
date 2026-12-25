@@ -22,7 +22,7 @@ import { pick, findWhere } from "/imports/shared/collection-utils";
 import { Random } from "meteor/random";
 
 import { send as sendEmail } from "/imports/server/email";
-import { cacheProviderView } from "/imports/sandstorm-ui-powerbox/discovery";
+import { cacheProviderView, refreshProvider } from "/imports/sandstorm-ui-powerbox/discovery";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
@@ -408,8 +408,7 @@ Meteor.methods({
       // Normally the first browser session populates this cache. The picker needs the
       // actual provision before deciding whether to open a request session at all.
       try {
-        const { supervisor } = await started;
-        await cacheProviderView(globalDb, grainId, supervisor);
+        await cacheProviderView(globalDb, grainId, started);
       } catch (err) {
         // Creation already succeeded. Let the user open the grain for setup or recovery.
         console.error("Could not read new Powerbox grain's view info", grainId, err);
@@ -417,6 +416,11 @@ Meteor.methods({
     }
 
     return grainId;
+  },
+
+  async refreshPowerboxProvider(grainId) {
+    check(grainId, String);
+    return refreshProvider(globalDb, globalThis.globalBackend, this.userId, grainId);
   },
 
   async shutdownGrain(grainId) {

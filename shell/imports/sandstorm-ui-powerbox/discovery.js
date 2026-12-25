@@ -3,17 +3,49 @@ import Capnp from "/imports/server/capnp";
 
 const { PowerboxDescriptor } = Capnp.importSystem("sandstorm/powerbox.capnp");
 
-// Populate the same cache as a normal session before re-running the picker query.
-export async function cacheProviderView(db, grainId, supervisor) {
-  const { view } = supervisor.getMainView();
+// Bound both startup and the app's getViewInfo RPC. A late reply must not overwrite a
+// more recent refresh, and an unresponsive app must not block the user's Meteor connection.
+export async function cacheProviderView(db, grainId, started, timeoutMs = 10000) {
+  let timer;
+  let supervisor;
+  let view;
+  let finished = false;
+  const read = async () => {
+    const result = await started;
+    if (finished) {
+      result.supervisor.close();
+      return;
+    }
+
+    supervisor = result.supervisor;
+    view = supervisor.getMainView().view;
+    return view.getViewInfo();
+  };
+
   try {
-    const info = await view.getViewInfo();
+    const timeout = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("Powerbox provider timed out")), timeoutMs);
+    });
+    const info = await Promise.race([read(), timeout]);
     await db.collections.grains.updateAsync(grainId, {
       $set: { cachedViewInfo: omit(info, "appTitle", "grainIcon") },
     });
   } finally {
-    view.close();
+    finished = true;
+    clearTimeout(timer);
+    view?.close();
+    supervisor?.close();
   }
+}
+
+export async function refreshProvider(db, backend, userId, grainId) {
+  if (!userId || !await db.collections.grains.findOneAsync(
+      { _id: grainId, userId, trashed: { $ne: true } }, { fields: { _id: 1 } })) {
+    return false;
+  }
+
+  await cacheProviderView(db, grainId, backend.continueGrain(grainId));
+  return true;
 }
 
 // Match one provision at a time. In particular, two unrelated capabilities from the same
@@ -25,7 +57,19 @@ export function matchesProvision(query, provision) {
       (!wanted.value || !offered.value || Capnp.matchPowerboxQuery(wanted.value, offered.value))));
 }
 
-function matchingDescription(entries, queries) {
+// Apply exclusions to an individual capability, not to every capability of a grain.
+export function provisionQuality(queries, provision) {
+  let quality;
+  for (const query of queries) {
+    if (!query.tags?.length || !matchesProvision(query, provision)) continue;
+    if (query.quality === "unacceptable") return;
+    if (!quality || query.quality === "preferred") quality = query.quality || "acceptable";
+  }
+
+  return quality;
+}
+
+function* provisions(entries) {
   if (!Array.isArray(entries)) return;
   for (const entry of entries.slice(0, 32)) {
     if (!entry || typeof entry.descriptor !== "string" || entry.descriptor.length > 4096 ||
@@ -36,21 +80,28 @@ function matchingDescription(entries, queries) {
           PowerboxDescriptor, Buffer.from(entry.descriptor, "base64"), { packed: true });
       if (!provision.tags || !provision.tags.length) continue;
 
-      let matched = false;
-      let excluded = false;
-      for (const query of queries) {
-        if (matchesProvision(query, provision)) {
-          if (query.quality === "unacceptable") excluded = true;
-          else matched = true;
-        }
-      }
-
-      if (matched && !excluded) {
-        const description = entry.description && entry.description.defaultText;
-        return typeof description === "string" ? description.slice(0, 256) : "";
-      }
+      if (provision.quality !== "unacceptable") yield { entry, provision };
     } catch {
       // A malformed advertisement should never prevent the user from picking a grain.
+    }
+  }
+}
+
+// The index is only a prefilter. Always check values and conjunctions on the original descriptor.
+export function provisionTagIds(entries) {
+  const ids = new Set();
+  for (const { provision } of provisions(entries)) {
+    for (const tag of provision.tags) ids.add(tag.id);
+  }
+
+  return Array.from(ids);
+}
+
+function matchingDescription(entries, queries) {
+  for (const { entry, provision } of provisions(entries)) {
+    if (provisionQuality(queries, provision)) {
+      const description = entry.description?.defaultText;
+      return typeof description === "string" ? description.slice(0, 256) : "";
     }
   }
 }
@@ -60,7 +111,7 @@ export async function discoverApps(db, userId, descriptors) {
   const queries = descriptors.filter(query => query.tags && query.tags.length);
   if (!userId || !queries.some(query => query.quality !== "unacceptable")) return [];
 
-  const { users, settings, packages, appIndex } = db.collections;
+  const { users, packages } = db.collections;
   if (!await db.isAccountSignedUpAsync(await users.findOneAsync(userId))) return [];
 
   const actions = await db.collections.userActions.find({ userId },
@@ -84,20 +135,32 @@ export async function discoverApps(db, userId, descriptors) {
             pkg._id);
   }
 
-  const enabled = await settings.findOneAsync("appUpdatesEnabled");
-  if (!enabled || !enabled.value) return suggestions;
-  const source = await settings.findOneAsync("appIndexUrl");
-  if (!source || !source.value) return suggestions;
-  const apps = await appIndex.find({
-    powerboxSource: source.value,
-    "powerboxProvides.0": { $exists: true },
-  }, { fields: { name: 1, packageId: 1, powerboxProvides: 1 } }).fetchAsync();
-  for (const app of apps) {
-    if (installed.has(app._id) || typeof app.packageId !== "string" ||
-        !/^[a-f0-9]{32}$/.test(app.packageId)) continue;
-    const url = source.value.replace(/\/$/, "") + "/packages/" + app.packageId;
-    suggest(app._id, app.name, app.powerboxProvides, app.packageId, url);
+  try {
+    const apps = await marketplaceMatches(db, queries);
+    for (const app of apps) {
+      if (installed.has(app._id)) continue;
+      suggest(app._id, app.name, app.powerboxProvides, app.packageId, app.packageUrl);
+    }
+  } catch (err) {
+    console.error("Powerbox marketplace lookup failed:", err);
   }
 
   return suggestions;
+}
+
+async function marketplaceMatches(db, queries) {
+  const { settings, appIndex } = db.collections;
+  const enabled = await settings.findOneAsync("appUpdatesEnabled");
+  if (!enabled?.value) return [];
+  const source = await settings.findOneAsync("appIndexUrl");
+  if (!source?.value) return [];
+  const ids = queries.filter(q => q.quality !== "unacceptable")
+      .flatMap(q => q.tags.map(tag => tag.id));
+  const apps = await appIndex.find({
+    powerboxSource: source.value,
+    powerboxTagIds: { $in: ids },
+  }, { fields: { name: 1, packageId: 1, powerboxProvides: 1 } }).fetchAsync();
+  const prefix = source.value.replace(/\/$/, "") + "/packages/";
+  return apps.filter(app => typeof app.packageId === "string" && /^[a-f0-9]{32}$/.test(app.packageId))
+      .map(app => ({ ...app, packageUrl: prefix + app.packageId }));
 }

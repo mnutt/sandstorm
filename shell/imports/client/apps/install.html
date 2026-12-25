@@ -10,7 +10,9 @@
     <div class="install">
       <h1>{{_ (con txt "error.title")}}</h1>
       <pre>{{error}}</pre>
-      <button id="retry">{{_ (con txt "error.retryButton")}}</button>
+      {{#if canRetry}}
+        <button id="retry">{{_ (con txt "error.retryButton")}}</button>
+      {{/if}}
     </div>
   {{else}}
     <div class="install">

@@ -19,7 +19,7 @@ import { check } from "meteor/check";
 import { unique } from "/imports/shared/collection-utils";
 
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
-import { discoverApps, matchesProvision } from "./discovery";
+import { discoverApps, provisionQuality } from "./discovery";
 import Capnp from "/imports/server/capnp";
 
 const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
@@ -237,7 +237,7 @@ function registerUiViewQueryHandler(frontendRefRegistry) {
   });
 }
 
-Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
+export function publishPowerboxOptions(requestId, descriptorList) {
   // Performs a powerbox query, returning options to present to the user in the powerbox.
   // `descriptorList` is an array of `PowerboxDescriptor`s, each individually serialized in
   // packed format and base64-encoded. The publish populates a pseudo-collection called
@@ -284,20 +284,20 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
   const runQuery = async () => {
     if (descriptorList.length > 0) {
       const descriptorMatches = await Promise.all(descriptorList.map(async packedDescriptor => {
-      // Decode the descriptor.
-      // TODO(now): Also single-segment? Canonical?
+        // Decode the descriptor.
+        // TODO(now): Also single-segment? Canonical?
 
-      // Note: Node's base64 decoder also accepts URL-safe base64, so no need to translate.
-      const queryDescriptor = Capnp.parse(
-          Powerbox.PowerboxDescriptor,
-          new Buffer(packedDescriptor, "base64"),
-          { packed: true });
+        // Note: Node's base64 decoder also accepts URL-safe base64, so no need to translate.
+        const queryDescriptor = Capnp.parse(
+            Powerbox.PowerboxDescriptor,
+            Buffer.from(packedDescriptor, "base64"),
+            { packed: true });
 
-      if (!queryDescriptor.tags || queryDescriptor.tags.length === 0) {
-        return { descriptor: queryDescriptor, matches: {} };
-      }
+        if (!queryDescriptor.tags || queryDescriptor.tags.length === 0) {
+          return { descriptor: queryDescriptor, matches: {} };
+        }
 
-      // Expand each tag into a match map.
+        // Expand each tag into a match map.
         const tagMatches = await Promise.all(queryDescriptor.tags.map(async tag => {
           const result = {};
           const options = await frontendRefRegistry.query(db, this.userId, tag);
@@ -308,75 +308,31 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
           return result;
         }));
 
-      // Intersect two tags' matches.
-      const matches = tagMatches.reduce((a, b) => {
-        for (const id in a) {
-          if (id in b) {
-            if (!a[id].intersect(b[id])) {
-              // Empty intersection.
+        // Intersect two tags' matches.
+        const matches = tagMatches.reduce((a, b) => {
+          for (const id in a) {
+            if (id in b) {
+              if (!a[id].intersect(b[id])) {
+                // Empty intersection.
+                delete a[id];
+              }
+            } else {
+              // This match only exists in a, not b, so delete it.
               delete a[id];
             }
-          } else {
-            // This match only exists in a, not b, so delete it.
-            delete a[id];
           }
-        }
 
-        return a;
-      });
-
-      // Search among the user's grains for hosted objects that match.
-
-      if (this.userId) {
-        // Find all grains shared to this user.
-        const sharedGrainTokens = await db.userApiTokens(this.userId).fetchAsync();
-        const sharedGrainIds = sharedGrainTokens.map(token => token.grainId);
-
-        // Among all grains owned by the user or shared with the user, search for grains having
-        // any powerbox tag IDs matching the tag IDs in the query.
-        const grains = await db.collections.grains
-            .find({
-              $or: [{ userId: this.userId }, { _id: { $in: sharedGrainIds } }],
-              "cachedViewInfo.matchRequests.tags.id":
-                  { $in: queryDescriptor.tags.map(tag => tag.id) },
-            }, { fields: { "cachedViewInfo.matchRequests": 1 } })
-            .fetchAsync();
-        grains.forEach((grain) => {
-          // Filter down to grains that actually have a matching descriptor.
-          let alreadyMatched = false;
-          grain.cachedViewInfo.matchRequests.forEach(grainDescriptor => {
-            if (alreadyMatched) return;
-
-            if (matchesProvision(queryDescriptor, grainDescriptor)) {
-              alreadyMatched = true;
-              const option = new PowerboxOption({
-                _id: "grain-" + grain._id,
-                grainId: grain._id,
-                hostedObject: {},
-                cardTemplate: "grainPowerboxCard",
-                configureTemplate: "uiViewPowerboxConfiguration",  // TODO(cleanup): rename
-              });
-              if (option._id in matches) {
-                matches[option._id].union(option);
-              } else {
-                matches[option._id] = option;
-              }
-            }
-          });
+          return a;
         });
-      }
 
         return { descriptor: queryDescriptor, matches };
       }));
 
-    // TODO(someday): The implementation of matchQuality here is not quite right. In theory, we're
-    //   supposed to compare descriptors to determine which ones are more specific than which
-    //   others, and prefer the most-specific match. For now, though, I've implemented a heuristic:
-    //   consider each descriptor in order. If it is "unacceptable", have it cancel out any
-    //   matches seen previously. Otherwise, take the maximum match quality. This will usually
-    //   produce the same results as long as "unacceptable" descriptors are placed last in the
-    //   list.
-
+      const queries = descriptorMatches.map(c => c.descriptor);
+      // Apply frontend-ref exclusions last so the order of clauses cannot undo them.
+      descriptorMatches.sort((a, b) =>
+          Number(a.descriptor.quality === "unacceptable") -
+          Number(b.descriptor.quality === "unacceptable"));
       const matches = descriptorMatches.reduce((finalMatches, clause) => {
         if (clause.descriptor.quality === "unacceptable") {
           // Remove b's matches from a.
@@ -405,12 +361,31 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
         }
       }, {});
 
-      // Suggestions are shell-only install and creation choices. They never fulfill a request.
-      const apps = await discoverApps(db, this.userId, descriptorMatches.map(c => c.descriptor));
-      for (const app of apps) {
-        this.added("powerboxOptions", "app-" + requestId + "-" + app.appId, {
-          requestId, suggestion: app, searchTerms: [app.name, app.description],
-        });
+      // Evaluate each hosted capability against the whole query before merging it with
+      // a possible UiView match for the same grain.
+      const tagIds = queries.filter(q => q.quality !== "unacceptable")
+          .flatMap(q => (q.tags || []).map(t => t.id));
+      if (this.userId && tagIds.length) {
+        const tokens = await db.userApiTokens(this.userId).fetchAsync();
+        const grains = await db.collections.grains.find({
+          $or: [{ userId: this.userId }, { _id: { $in: tokens.map(t => t.grainId) } }],
+          "cachedViewInfo.matchRequests.tags.id": { $in: tagIds },
+        }, { fields: { "cachedViewInfo.matchRequests": 1 } }).fetchAsync();
+        for (const grain of grains) {
+          const qualities = grain.cachedViewInfo.matchRequests.map(p => provisionQuality(queries, p));
+          if (!qualities.some(Boolean)) continue;
+          const id = "grain-" + grain._id;
+          const option = new PowerboxOption({
+            _id: id,
+            grainId: grain._id,
+            hostedObject: {},
+            cardTemplate: "grainPowerboxCard",
+            configureTemplate: "uiViewPowerboxConfiguration",
+          });
+          if (matches[id]) matches[id].union(option);
+          else matches[id] = option;
+          if (qualities.includes("preferred")) matches[id].matchQuality = "preferred";
+        }
       }
 
       for (const id in matches) {
@@ -420,6 +395,17 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
 
         matches[id].requestId = requestId;
         this.added("powerboxOptions", id, matches[id]);
+      }
+
+      // Suggestions are optional. A failed index lookup must not discard live results.
+      try {
+        for (const app of await discoverApps(db, this.userId, queries)) {
+          this.added("powerboxOptions", "app-" + requestId + "-" + app.appId, {
+            requestId, suggestion: app, searchTerms: [app.name, app.description],
+          });
+        }
+      } catch (err) {
+        console.error("Powerbox app discovery failed:", err);
       }
     }
 
@@ -432,6 +418,8 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
     console.error("powerboxOptions publish failed:", err);
     this.error(err);
   });
-});
+}
+
+Meteor.publish("powerboxOptions", publishPowerboxOptions);
 
 globalThis.SandstormPowerbox = { registerUiViewQueryHandler };

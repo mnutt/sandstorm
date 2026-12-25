@@ -806,6 +806,7 @@ const Plans = new Mongo.Collection("plans", collectionOptions);
 //   title: Title from display purposes. If missing, default to capitalizing _id.
 
 const AppIndex = new Mongo.Collection("appIndex", collectionOptions);
+AppIndex.ensureIndexOnServer({ powerboxSource: 1, powerboxTagIds: 1 });
 // A mirror of the data from the App Market index
 //
 // Each contains:
@@ -2134,6 +2135,7 @@ Object.assign(SandstormDb.prototype, {
     const data = (await call("GET", appIndexUrl + "/apps/index.json", {
       ssrfSafeDb: this,
     })).data;
+    const { provisionTagIds } = await import("/imports/sandstorm-ui-powerbox/discovery");
     const preinstalledAppIds = await this.getAllPreinstalledAppIds();
     // We make sure to get all preinstalled appIds, even ones that are currently
     // downloading/failed.
@@ -2143,6 +2145,7 @@ Object.assign(SandstormDb.prototype, {
       const oldApp = await appIndex.findOneAsync({ _id: app.appId });
       // Bind suggestions to the index that supplied them, even if the admin changes sources.
       app.powerboxSource = appIndexUrl;
+      app.powerboxTagIds = provisionTagIds(app.powerboxProvides);
       app.hasSentNotifications = false;
       await appIndex.upsertAsync({ _id: app._id }, app);
       const isAppPreinstalled = preinstalledAppIds.includes(app.appId);
@@ -2201,7 +2204,7 @@ Object.assign(SandstormDb.prototype, {
       powerboxSource: appIndexUrl,
       _id: { $nin: data.apps.map(app => app.appId) },
       powerboxProvides: { $exists: true },
-    }, { $unset: { powerboxProvides: 1 } }, { multi: true });
+    }, { $unset: { powerboxProvides: 1, powerboxTagIds: 1 } }, { multi: true });
   },
 
   isPackagePreinstalled(packageId) {

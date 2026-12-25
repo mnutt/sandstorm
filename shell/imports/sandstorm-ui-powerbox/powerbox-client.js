@@ -20,6 +20,7 @@ import { Random } from "meteor/random";
 import { Mongo } from "meteor/mongo";
 import { Template } from "meteor/templating";
 import { ReactiveVar } from "meteor/reactive-var";
+import { TAPi18n } from "/imports/tapi18n";
 import { sortBy } from "/imports/shared/collection-utils";
 
 import { identiconForApp } from "/imports/sandstorm-identicons/helpers";
@@ -54,6 +55,7 @@ export class SandstormPowerboxRequest {
     this._requestId = new ReactiveVar(Random.id());
     this._installer = new ReactiveVar(null);
     this._creating = new ReactiveVar(false);
+    this._refreshing = new ReactiveVar(false);
     this._setupGrain = new ReactiveVar(null);
 
     this._finalizers = [];
@@ -86,6 +88,21 @@ export class SandstormPowerboxRequest {
     this._requestId.set(Random.id());
   }
 
+  refreshProvider() {
+    const grainId = this._setupGrain.get();
+    if (!grainId || this._completed || this._refreshing.get()) return;
+    this._refreshing.set(true);
+    Meteor.call("refreshPowerboxProvider", grainId, (err, updated) => {
+      this._refreshing.set(false);
+      if (this._completed || this._setupGrain.get() !== grainId || this._selectedProvider.get()) return;
+      if (err || !updated) {
+        this._error.set(TAPi18n.__("packages.powerbox.refreshFailed"));
+      } else {
+        this.refresh();
+      }
+    });
+  }
+
   install(app) {
     const installer = new SandstormAppInstall(app.packageId, app.packageUrl, this._db);
     installer.embedded = true;
@@ -113,7 +130,8 @@ export class SandstormPowerboxRequest {
     this._creating.set(true);
     this._setupGrain.set(null);
     this._error.set(undefined);
-    Meteor.call("newGrain", action.packageId, action.command, "Untitled " + appName + " " + noun,
+    const title = TAPi18n.__("packages.powerbox.grainTitle", appName, noun);
+    Meteor.call("newGrain", action.packageId, action.command, title,
         true, (err, grainId) => {
           if (this._completed) return;
           this._creating.set(false);
@@ -390,6 +408,7 @@ Template.powerboxRequest.helpers({
 
   installer() { return Template.instance().data.get()?._installer.get(); },
   creating() { return Template.instance().data.get()?._creating.get(); },
+  refreshing() { return Template.instance().data.get()?._refreshing.get(); },
   setupGrain() { return Template.instance().data.get()?._setupGrain.get(); },
   searchText() { return Template.instance().data.get()?._filter.get(); },
 
@@ -425,7 +444,7 @@ Template.powerboxRequest.helpers({
 
 Template.powerboxRequest.events({
   "click .refresh-providers"() {
-    Template.instance().data.get().refresh();
+    Template.instance().data.get().refreshProvider();
   },
 
   "click .install-provider"() {

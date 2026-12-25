@@ -2,7 +2,9 @@
 
 A Powerbox request can suggest installing an app even when the user has no matching
 grains. Sandstorm searches its local copy of `/apps/index.json`. The marketplace
-only needs to publish metadata with that existing download.
+only needs to publish metadata with that existing download. Sandstorm builds
+its own tag index when it refreshes the download. It checks each candidate’s
+complete descriptor locally before showing a suggestion.
 
 ## Package authors
 
@@ -61,7 +63,9 @@ capnp decode -Isrc src/capnp/schema.capnp CodeGeneratorRequest < editor-schemas.
 The final command assumes a Sandstorm source checkout with dependencies installed.
 The bundle includes compiled RPC types and documentation comments. Review the
 comments, type names and default values before publishing them. The package
-doesn't need to ship the original source files.
+doesn't need to ship the original source files. The shell keeps the matching
+descriptors when installing the package and omits the schema bundle from its
+cached manifest. Use the original SPK to inspect the bundle.
 
 ### Supply a descriptor manually
 
@@ -176,4 +180,7 @@ Going back should preserve the request. After confirmation, the installed
 manifest takes precedence. Select a creation action. Sandstorm reads the new
 grain's live view information and refreshes the original request. A matching
 provider opens in the picker. A grain that needs setup can be opened separately
-before refreshing. Installing an app and creating a grain grant no capability.
+before refreshing. Refresh reads the current view information from that grain
+before rerunning the query. If startup or the view lookup takes more than ten
+seconds, the picker offers the setup prompt. Installing an app and creating a
+grain grant no capability.

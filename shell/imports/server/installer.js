@@ -385,6 +385,10 @@ async function extractManifestAssets(manifest) {
   const metadata = manifest.metadata;
   if (!metadata) return;
 
+  // Schema bundles are available from the signed SPK through `spk interfaces`.
+  // Keep only the descriptors in the manifest sent to every shell session.
+  delete metadata.powerboxSchemas;
+
   const icons = metadata.icons;
   if (icons) {
     const handleIcon = async (icon) => {

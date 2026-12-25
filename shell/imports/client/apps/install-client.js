@@ -1,6 +1,7 @@
 import { Meteor } from "meteor/meteor";
 import { Template } from "meteor/templating";
 import { ReactiveVar } from "meteor/reactive-var";
+import { TAPi18n } from "/imports/tapi18n";
 import { Router } from "meteor/vlasky:galvanized-iron-router";
 
 import { SandstormDb } from "/imports/sandstorm-db/db";
@@ -51,13 +52,20 @@ export class SandstormAppInstall {
     this._error.set(error);
   }
 
+  mismatchedApp() {
+    const pkg = this.embedded && this.pkg();
+    return pkg?.status === "ready" && pkg.appId !== this.expectedAppId;
+  }
+
+  canRetry() {
+    return this._recoverable.get() && !this.mismatchedApp();
+  }
+
   error() {
     if (this.embedded) {
       const pkg = this.pkg();
-      if (pkg?.status === "ready" && pkg.appId !== this.expectedAppId) {
-        return "The downloaded app does not match the marketplace listing.";
-      }
-      if (pkg?.status === "failed") return pkg.error || "Download failed";
+      if (this.mismatchedApp()) return TAPi18n.__("packages.powerbox.mismatchedApp");
+      if (pkg?.status === "failed") return pkg.error || TAPi18n.__("packages.powerbox.downloadFailed");
     }
 
     return this._error.get();
@@ -162,6 +170,10 @@ Template.sandstormAppInstallPage.helpers({
     return ref.error();
   },
 
+  canRetry() {
+    return Template.instance().data.canRetry();
+  },
+
   step() {
     const ref = Template.instance().data;
     return ref.step();
@@ -244,6 +256,7 @@ Template.sandstormAppInstallPage.helpers({
 Template.sandstormAppInstallPage.events({
   "click #retry": function (event) {
     const ref = Template.instance().data;
+    if (!ref.canRetry()) return;
     if (ref.embedded) {
       ref.setError("");
       ref.download(true);

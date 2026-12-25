@@ -37,7 +37,7 @@
               <p class="provider-setup">
                 {{_ (con txt "setupNeeded")}}
                 <a href="/grain/{{setupGrain}}" target="_blank" rel="noopener noreferrer">{{_ (con txt "openGrain")}}</a>
-                <button type="button" class="refresh-providers">{{_ (con txt "refresh")}}</button>
+                <button type="button" class="refresh-providers" disabled={{refreshing}}>{{_ (con txt "refresh")}}</button>
               </p>
             {{/if}}
             <div class="search-row">

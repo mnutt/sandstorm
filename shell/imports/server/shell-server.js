@@ -122,7 +122,9 @@ Meteor.publish("grainsMenu", async function () {
 });
 
 Meteor.publish("devPackages", function () {
-  return globalDb.collections.devPackages.find();
+  return globalDb.collections.devPackages.find({}, {
+    fields: { "manifest.metadata.powerboxSchemas": 0 },
+  });
 });
 
 Meteor.publish("hasUsers", async function () {
