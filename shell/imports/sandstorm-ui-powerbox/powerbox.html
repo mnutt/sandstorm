@@ -26,45 +26,81 @@
         {{>configureTemplate . }}
       </div>
     {{else}}
-      {{#if Template.subscriptionsReady}}
-        <h4>{{_ (con txt "selectOne")}}</h4>
-        <div class="search-row">
-          <label>
-            <span title="Search" class="search-icon"></span>
-            <input class="search-bar" type="text" placeholder="search" value="{{ searchText }}">
-          </label>
-        </div>
-        <ul class="candidate-cards">
-        {{#each cards}}
-          <li class="powerbox-card">
-            <button class="card-button" data-card-id="{{ option._id }}"
-                    style="background-image: url('{{ iconSrc }}');">
-              {{>cardTemplate . }}
-            </button>
-          </li>
-        {{else}}
-          <p>{{_ (con txt "noGrain")}}</p>
-        {{/each}}
-        {{#if suggestions.length}}
-          <li class="provider-help">
-            {{_ (con txt "appSuggestions")}}
-            <button type="button" class="refresh-providers">{{_ (con txt "refresh")}}</button>
-          </li>
-          {{#each suggestions}}
-            <li class="provider-app">
-              <a href="{{href}}" target="_blank" rel="noopener noreferrer">
-                {{#if install}}{{_ (con txt "installApp")}}{{else}}{{_ (con txt "openApp")}}{{/if}}
-                <bdi>{{name}}</bdi>
-              </a>
-              {{#if description}}<div>{{description}}</div>{{/if}}
-            </li>
-          {{/each}}
-        {{/if}}
-        </ul>
+      {{#with installer}}
+        {{> powerboxInstall}}
       {{else}}
-        <p>{{_ (con txt "loading")}}</p>
-      {{/if}}
+        {{#if creating}}
+          <p role="status">{{_ (con txt "creating")}}</p>
+        {{else}}
+          {{#if Template.subscriptionsReady}}
+            {{#if setupGrain}}
+              <p class="provider-setup">
+                {{_ (con txt "setupNeeded")}}
+                <a href="/grain/{{setupGrain}}" target="_blank" rel="noopener noreferrer">{{_ (con txt "openGrain")}}</a>
+                <button type="button" class="refresh-providers">{{_ (con txt "refresh")}}</button>
+              </p>
+            {{/if}}
+            <div class="search-row">
+              <label>
+                <span title="Search" class="search-icon"></span>
+                <input class="search-bar" type="text" placeholder="search" value="{{ searchText }}">
+              </label>
+            </div>
+            {{#let results=choices}}
+            <ul class="candidate-cards">
+              {{#if results.cards.length}}
+                <li class="provider-heading">{{_ (con txt "available")}}</li>
+                {{#each results.cards}}
+                  <li class="powerbox-card">
+                    <button class="card-button" data-card-id="{{ option._id }}"
+                            style="background-image: url('{{ iconSrc }}');">
+                      {{>cardTemplate . }}
+                    </button>
+                  </li>
+                {{/each}}
+              {{/if}}
+              {{#if results.installed.length}}
+                <li class="provider-heading">{{_ (con txt "create")}}</li>
+                {{#each results.installed}}
+                  <li class="provider-app">
+                    <strong><bdi>{{name}}</bdi></strong>
+                    {{#if description}}<div>{{description}}</div>{{/if}}
+                    {{#each actions}}
+                      <button type="button" class="create-provider">{{_ (con txt "createAction") noun}}</button>
+                    {{/each}}
+                  </li>
+                {{/each}}
+              {{/if}}
+              {{#if results.marketplace.length}}
+                <li class="provider-market">
+                  <details {{marketplaceAttributes results.hasLocal}}>
+                    <summary>{{_ (con txt "marketplace")}} ({{results.marketplace.length}})</summary>
+                    {{#each results.marketplace}}
+                      <div class="provider-app">
+                        <button type="button" class="install-provider">{{_ (con txt "installApp")}} <bdi>{{name}}</bdi></button>
+                        {{#if description}}<div>{{description}}</div>{{/if}}
+                      </div>
+                    {{/each}}
+                  </details>
+                </li>
+              {{else}}
+                {{#unless results.hasLocal}}<li>{{_ (con txt "noGrain")}}</li>{{/unless}}
+              {{/if}}
+            </ul>
+            {{/let}}
+          {{else}}
+            <p>{{_ (con txt "loading")}}</p>
+          {{/if}}
+        {{/if}}
+      {{/with}}
     {{/with}}
   {{/if}}
   {{/let}}
+</template>
+
+<template name="powerboxInstall">
+  <div class="powerbox-install">
+    <button type="button" class="back-to-providers">{{_ "packages.powerbox.back"}}</button>
+    {{> sandstormAppInstallPage}}
+  </div>
 </template>

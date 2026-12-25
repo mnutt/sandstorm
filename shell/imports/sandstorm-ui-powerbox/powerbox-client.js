@@ -23,6 +23,7 @@ import { ReactiveVar } from "meteor/reactive-var";
 import { sortBy } from "/imports/shared/collection-utils";
 
 import { identiconForApp } from "/imports/sandstorm-identicons/helpers";
+import { SandstormAppInstall } from "/imports/client/apps/install-client";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 
 const PowerboxOptions = new Mongo.Collection("powerboxOptions");
@@ -51,6 +52,9 @@ export class SandstormPowerboxRequest {
     this._selectedProvider = new ReactiveVar(undefined);
 
     this._requestId = new ReactiveVar(Random.id());
+    this._installer = new ReactiveVar(null);
+    this._creating = new ReactiveVar(false);
+    this._setupGrain = new ReactiveVar(null);
 
     this._finalizers = [];
 
@@ -59,8 +63,67 @@ export class SandstormPowerboxRequest {
 
   subscribe(tmpl) {
     if (this._requestInfo.query) {
-      tmpl.subscribe("powerboxOptions", this._requestId.get(), this._requestInfo.query);
+      const id = this._requestId.get();
+      tmpl.subscribe("powerboxOptions", id, this._requestInfo.query, () => {
+        if (this._completed || id !== this._requestId.get()) return;
+        const grainId = this._setupGrain.get();
+        if (!grainId) return;
+        // Consult the normal picker publication again after startup. A package-level
+        // advertisement alone is never enough to select a newly created provider.
+        const card = this.filteredCardData().find(card =>
+            card.option.grainId === grainId && card.option.hostedObject);
+        if (card) {
+          this._setupGrain.set(null);
+          this.selectCard(card);
+        }
+      });
     }
+  }
+
+  refresh() {
+    this._filter.set("");
+    this._error.set(undefined);
+    this._requestId.set(Random.id());
+  }
+
+  install(app) {
+    const installer = new SandstormAppInstall(app.packageId, app.packageUrl, this._db);
+    installer.embedded = true;
+    installer.expectedAppId = app.appId;
+    installer.onClose = () => {
+      if (this._completed || this._installer.get() !== installer) return;
+      this._installer.set(null);
+      this.refresh();
+    };
+    this._setupGrain.set(null);
+    this._error.set(undefined);
+    this._installer.set(installer);
+  }
+
+  createProvider(actionId) {
+    if (this._completed || this._creating.get()) return;
+    const action = this._db.collections.userActions.findOne({ _id: actionId, userId: Meteor.userId() });
+    if (!action) {
+      this.refresh();
+      return;
+    }
+
+    const appName = action.appTitle.defaultText;
+    const noun = SandstormDb.nounPhraseForActionAndAppTitle(action, appName);
+    this._creating.set(true);
+    this._setupGrain.set(null);
+    this._error.set(undefined);
+    Meteor.call("newGrain", action.packageId, action.command, "Untitled " + appName + " " + noun,
+        true, (err, grainId) => {
+          if (this._completed) return;
+          this._creating.set(false);
+          if (err) {
+            this.failRequest(err);
+          } else {
+            this._setupGrain.set(grainId);
+            this.refresh();
+          }
+        });
   }
 
   finalize() {
@@ -291,21 +354,39 @@ Template.powerboxRequest.onRendered(function () {
 });
 
 Template.powerboxRequest.helpers({
-  cards: function () {
+  choices() {
     const ref = Template.instance().data.get();
-    return ref && ref.filteredCardData() || [];
+    if (!ref) return;
+    const cards = ref.filteredCardData();
+    const installed = [];
+    const marketplace = [];
+    const filter = compileMatchFilter(ref._filter.get());
+    const suggestions = PowerboxOptions.find({
+      requestId: ref._requestId.get(), suggestion: { $exists: true },
+    }, { sort: { "suggestion.name": 1 } });
+    suggestions.forEach(option => {
+      const app = option.suggestion;
+      if (app.packageUrl) {
+        if (filter({ option })) marketplace.push(app);
+      } else {
+        const actions = ref._db.collections.userActions.find({
+          userId: Meteor.userId(), packageId: app.packageId,
+        }).map(action => ({
+          actionId: action._id,
+          noun: SandstormDb.nounPhraseForActionAndAppTitle(action, app.name),
+        }));
+        if (actions.length && filter({ option })) installed.push({ ...app, actions });
+      }
+    });
+
+    return { cards, installed, marketplace, hasLocal: !!(cards.length || installed.length) };
   },
 
-  suggestions() {
-    const ref = Template.instance().data.get();
-    if (!ref) return [];
-    return PowerboxOptions.find({
-      requestId: ref._requestId.get(), suggestion: { $exists: true },
-    }, { sort: { "suggestion.install": 1, "suggestion.name": 1 } })
-        .map(option => ({ option }))
-        .filter(compileMatchFilter(ref._filter.get()))
-        .map(card => card.option.suggestion);
-  },
+  marketplaceAttributes(hasLocal) { return hasLocal ? {} : { open: true }; },
+  installer() { return Template.instance().data.get()?._installer.get(); },
+  creating() { return Template.instance().data.get()?._creating.get(); },
+  setupGrain() { return Template.instance().data.get()?._setupGrain.get(); },
+  searchText() { return Template.instance().data.get()?._filter.get(); },
 
   selectedProvider: function () {
     const ref = Template.instance().data.get();
@@ -339,8 +420,15 @@ Template.powerboxRequest.helpers({
 
 Template.powerboxRequest.events({
   "click .refresh-providers"() {
-    // The picker is a snapshot. Resubscribe after creating a grain in another tab.
-    Template.instance().data.get()._requestId.set(Random.id());
+    Template.instance().data.get().refresh();
+  },
+
+  "click .install-provider"() {
+    Template.instance().data.get().install(this);
+  },
+
+  "click .create-provider"() {
+    Template.instance().data.get().createProvider(this.actionId);
   },
 
   "input .search-bar": function (event) {
@@ -385,4 +473,14 @@ Template.powerboxRequest.events({
   "click .card-button": function (event) {
     this.powerboxRequest.selectCard(this);
   },
+});
+
+Template.powerboxInstall.onCreated(function () {
+  const installer = this.data;
+  this.subscribe("packageInfo", installer.packageId());
+  installer.download(false);
+});
+
+Template.powerboxInstall.events({
+  "click .back-to-providers"() { Template.instance().data.onClose(); },
 });

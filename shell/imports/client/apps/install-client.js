@@ -10,15 +10,19 @@ const checkStep = function (step) {
   if (INSTALL_STEPS.indexOf(step) === -1) throw new Error("Invalid step " + step + ".");
 };
 
-const SandstormAppInstall = class SandstormAppInstall {
+export class SandstormAppInstall {
   constructor(packageId, packageUrl, db) {
     this._packageId = packageId;
     this._packageUrl = packageUrl;
     this._db = db;
     this._error = new ReactiveVar("");
     this._recoverable = new ReactiveVar(true);
-    this._keybaseSubscription = undefined;
-    this._appIndexSubscription = undefined;
+  }
+
+  download(retry) {
+    Meteor.call("ensureInstalled", this._packageId, this._packageUrl, retry, err => {
+      if (err) this.setError(err.message);
+    });
   }
 
   pkg() {
@@ -48,6 +52,14 @@ const SandstormAppInstall = class SandstormAppInstall {
   }
 
   error() {
+    if (this.embedded) {
+      const pkg = this.pkg();
+      if (pkg?.status === "ready" && pkg.appId !== this.expectedAppId) {
+        return "The downloaded app does not match the marketplace listing.";
+      }
+      if (pkg?.status === "failed") return pkg.error || "Download failed";
+    }
+
     return this._error.get();
   }
 
@@ -57,7 +69,7 @@ const SandstormAppInstall = class SandstormAppInstall {
   }
 
   step() {
-    if (this._error.get() !== "") return "error"; // Some error not associated with the package in the DB
+    if (this.error()) return "error"; // Some error not associated with the package in the DB
     const pkg = this.pkg();
     if (!pkg) return "wait"; // Awaiting write access
     checkStep(pkg.status); // Expect no novel package statuses.
@@ -127,40 +139,16 @@ const SandstormAppInstall = class SandstormAppInstall {
     // Value between 0 and 1 indicates fractional progress.
     return Math.round(progress * 100) + "%";
   }
-};
+}
 globalThis.SandstormAppInstall = SandstormAppInstall;
 
 Template.sandstormAppInstallPage.onCreated(function () {
   const ref = Template.instance().data;
   this.autorun(() => {
     const pkg = ref.pkg();
-    if (ref._keybaseSubscription) {
-      ref._keybaseSubscription.stop();
-      ref._keybaseSubscription = undefined;
-    }
-
-    const fingerprint = pkg && pkg.authorPgpKeyFingerprint;
-    if (fingerprint) {
-      ref._keybaseSubscription = Meteor.subscribe("keybaseProfile", fingerprint);
-    }
-
-    const appId = pkg && pkg.appId;
-    if (appId) {
-      ref._appIndexSubscription = Meteor.subscribe("appIndex", pkg.appId);
-    }
+    if (pkg?.authorPgpKeyFingerprint) this.subscribe("keybaseProfile", pkg.authorPgpKeyFingerprint);
+    if (pkg?.appId) this.subscribe("appIndex", pkg.appId);
   });
-});
-
-Template.sandstormAppInstallPage.onDestroyed(function () {
-  if (this._keybaseSubscription) {
-    this._keybaseSubscription.stop();
-    this._keybaseSubscription = undefined;
-  }
-
-  if (this._appIndexSubscription) {
-    this._appIndexSubscription.stop();
-    this._appIndexSubscription = undefined;
-  }
 });
 
 Template.sandstormAppInstallPage.helpers({
@@ -256,17 +244,32 @@ Template.sandstormAppInstallPage.helpers({
 Template.sandstormAppInstallPage.events({
   "click #retry": function (event) {
     const ref = Template.instance().data;
-    globalThis.callMeteor("ensureInstalled", ref._packageId, ref._packageUrl, true);
+    if (ref.embedded) {
+      ref.setError("");
+      ref.download(true);
+    } else {
+      globalThis.callMeteor("ensureInstalled", ref._packageId, ref._packageUrl, true);
+    }
   },
 
   "click #cancelDownload": function (event) {
     const ref = Template.instance().data;
     Meteor.call("cancelDownload", ref.packageId());
-    Router.go("apps");
+    if (ref.embedded) ref.onClose();
+    else Router.go("apps");
   },
 
   "click #confirmInstall": function (event) {
     const ref = Template.instance().data;
-    globalThis.callMeteor("addUserActions", ref.packageId());
+    if (ref.embedded) {
+      if (ref.step() !== "confirm") return;
+      event.currentTarget.disabled = true;
+      Meteor.call("addUserActions", ref.packageId(), err => {
+        if (err) ref.setError(err.message);
+        else ref.onClose();
+      });
+    } else {
+      globalThis.callMeteor("addUserActions", ref.packageId());
+    }
   },
 });

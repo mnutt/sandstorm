@@ -1,8 +1,10 @@
 <template name="sandstormAppInstallPage">
 {{#let txt="apps.install.sandstormAppInstallPage"}}
+  {{#unless embedded}}
   {{setDocumentTitle}}
   {{!-- the let binding is also gone in the sandstormTopbarItem block --}}
   {{#sandstormTopbarItem name="title" priority=5 topbar=globalTopbar}}{{_ "apps.install.sandstormAppInstallPage.title"}}{{/sandstormTopbarItem}}
+  {{/unless}}
 {{#if ready}}
   {{#if error }}
     <div class="install">

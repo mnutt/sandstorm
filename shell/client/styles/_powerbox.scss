@@ -55,22 +55,46 @@ body>.popup.request>.frame-container>.frame {
     margin: 10px;
     margin-top: 10px;
     width: calc(100% - 20px);
-    >li.provider-help, >li.provider-app {
-      display: block;
+    >li {
+      list-style: none;
+    }
+    .provider-heading, .provider-market, .provider-app {
       clear: both;
-      padding: 8px;
       overflow-wrap: anywhere;
     }
-    >li.provider-help {
+    .provider-heading, .provider-market summary {
+      padding: 12px 4px 6px;
+      font-weight: bold;
+    }
+    .provider-market summary {
+      cursor: pointer;
+    }
+    .provider-heading:not(:first-child), .provider-market:not(:first-child) {
       border-top: 1px solid #ddd;
+      margin-top: 8px;
+    }
+    .provider-app {
+      padding: 6px 4px;
       >button {
         @extend %button-base;
         @extend %button-secondary;
+        margin: 4px 4px 4px 0;
       }
     }
     >li.powerbox-card {
       @extend %powerbox-card;
     }
+  }
+  >.powerbox-install {
+    overflow-y: auto;
+    .install {
+      padding: 8px;
+      pre { white-space: pre-wrap; }
+    }
+  }
+  .back-to-providers, .refresh-providers {
+    @extend %button-base;
+    @extend %button-secondary;
   }
   >.selected-card {
     flex: none;

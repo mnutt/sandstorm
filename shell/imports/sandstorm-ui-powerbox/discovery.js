@@ -1,10 +1,25 @@
+import { omit } from "/imports/shared/collection-utils";
 import Capnp from "/imports/server/capnp";
 
 const { PowerboxDescriptor } = Capnp.importSystem("sandstorm/powerbox.capnp");
 
+// Populate the same cache as a normal session before re-running the picker query.
+export async function cacheProviderView(db, grainId, supervisor) {
+  const { view } = supervisor.getMainView();
+  try {
+    const info = await view.getViewInfo();
+    await db.collections.grains.updateAsync(grainId, {
+      $set: { cachedViewInfo: omit(info, "appTitle", "grainIcon") },
+    });
+  } finally {
+    view.close();
+  }
+}
+
 // Match one provision at a time. In particular, two unrelated capabilities from the same
 // app cannot jointly satisfy a query for a single object implementing both interfaces.
 export function matchesProvision(query, provision) {
+  if (provision.quality === "unacceptable") return false;
   return query.tags.every(wanted => (provision.tags || []).some(offered =>
       wanted.id === offered.id &&
       (!wanted.value || !offered.value || Capnp.matchPowerboxQuery(wanted.value, offered.value))));
@@ -19,7 +34,7 @@ function matchingDescription(entries, queries) {
     try {
       const provision = Capnp.parse(
           PowerboxDescriptor, Buffer.from(entry.descriptor, "base64"), { packed: true });
-      if (!provision.tags || !provision.tags.length || provision.quality === "unacceptable") continue;
+      if (!provision.tags || !provision.tags.length) continue;
 
       let matched = false;
       let excluded = false;
@@ -52,11 +67,11 @@ export async function discoverApps(db, userId, descriptors) {
       { fields: { appId: 1, packageId: 1 } }).fetchAsync();
   const installed = new Set(actions.map(action => action.appId));
   const suggestions = [];
-  function suggest(appId, name, entries, href, install) {
+  function suggest(appId, name, entries, packageId, packageUrl = null) {
     if (typeof name !== "string" || !name.trim()) return;
     const description = matchingDescription(entries, queries);
     if (description === undefined) return;
-    suggestions.push({ appId, name: name.slice(0, 128), description, href, install });
+    suggestions.push({ appId, name: name.slice(0, 128), description, packageId, packageUrl });
   }
 
   const local = await packages.find({
@@ -66,7 +81,7 @@ export async function discoverApps(db, userId, descriptors) {
       .fetchAsync();
   for (const pkg of local) {
     suggest(pkg.appId, pkg.manifest.appTitle?.defaultText, pkg.manifest.metadata.powerboxProvides,
-            "/apps/" + encodeURIComponent(pkg.appId), false);
+            pkg._id);
   }
 
   const enabled = await settings.findOneAsync("appUpdatesEnabled");
@@ -81,8 +96,7 @@ export async function discoverApps(db, userId, descriptors) {
     if (installed.has(app._id) || typeof app.packageId !== "string" ||
         !/^[a-f0-9]{32}$/.test(app.packageId)) continue;
     const url = source.value.replace(/\/$/, "") + "/packages/" + app.packageId;
-    suggest(app._id, app.name, app.powerboxProvides,
-            "/install/" + app.packageId + "?url=" + encodeURIComponent(url), true);
+    suggest(app._id, app.name, app.powerboxProvides, app.packageId, url);
   }
 
   return suggestions;

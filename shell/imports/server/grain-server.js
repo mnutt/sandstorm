@@ -22,6 +22,7 @@ import { pick, findWhere } from "/imports/shared/collection-utils";
 import { Random } from "meteor/random";
 
 import { send as sendEmail } from "/imports/server/email";
+import { cacheProviderView } from "/imports/sandstorm-ui-powerbox/discovery";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
@@ -349,8 +350,9 @@ SandstormDb.periodicCleanup(86400000, () => {
 });
 
 Meteor.methods({
-  async newGrain(packageId, command, title) {
+  async newGrain(packageId, command, title, forPowerbox) {
     // Create and start a new grain.
+    check(forPowerbox, Match.Optional(Boolean));
 
     check(packageId, String);
     check(command, Object);  // Manifest.Command from package.capnp.
@@ -400,8 +402,19 @@ Meteor.methods({
       size: 0,
     });
 
-    globalThis.globalBackend.startGrainInternal(packageId, grainId, this.userId, command, true,
-                                     isDev, mountProc);
+    const started = globalThis.globalBackend.startGrainInternal(
+        packageId, grainId, this.userId, command, true, isDev, mountProc);
+    if (forPowerbox) {
+      // Normally the first browser session populates this cache. The picker needs the
+      // actual provision before deciding whether to open a request session at all.
+      try {
+        const { supervisor } = await started;
+        await cacheProviderView(globalDb, grainId, supervisor);
+      } catch (err) {
+        // Creation already succeeded. Let the user open the grain for setup or recovery.
+        console.error("Could not read new Powerbox grain's view info", grainId, err);
+      }
+    }
 
     return grainId;
   },

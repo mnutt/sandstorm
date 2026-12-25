@@ -164,11 +164,15 @@ descriptors locally. For a schema-aware app detail page, use this procedure.
 
 Publish the example, enable app updates, and let Sandstorm refresh the index.
 Start a Powerbox request for the example descriptor from a signed-up account.
-The picker should show “Install Viewer” without contacting the marketplace.
-An unrelated tag should produce no suggestion. Clicking the link opens the
-normal shell install flow for the indexed package in another tab.
+With no local matches the picker should show “Install Viewer” without contacting
+the marketplace. When local matches exist, the picker should show available
+providers first, followed by actions for making new grains of installed apps.
+The marketplace section should start collapsed. Search for a marketplace-only
+match to reveal it. An unrelated tag should produce no suggestion.
 
-After installation the installed manifest takes precedence. Open the app,
-create a grain, then refresh the original picker. Only a grain advertising
-a matching live provision can fulfill the request through the normal user
-selection flow. Installing a package alone grants no capability.
+Select Install and check the normal shell confirmation inside the picker.
+Going back should preserve the request. After confirmation, the installed
+manifest takes precedence. Select a creation action. Sandstorm reads the new
+grain's live view information and refreshes the original request. A matching
+provider opens in the picker. A grain that needs setup can be opened separately
+before refreshing. Installing an app and creating a grain grant no capability.

@@ -378,7 +378,7 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
     //   list.
 
       const matches = descriptorMatches.reduce((finalMatches, clause) => {
-        if (clause.matchQuality === "unacceptable") {
+        if (clause.descriptor.quality === "unacceptable") {
           // Remove b's matches from a.
           for (const id in clause.matches) {
             if (id in finalMatches) {
@@ -397,7 +397,7 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
               finalMatches[id] = clause.matches[id];
             }
 
-            if (clause.matchQuality === "preferred") {
+            if (clause.descriptor.quality === "preferred") {
               finalMatches[id].matchQuality = "preferred";
             }
           }
@@ -405,7 +405,7 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
         }
       }, {});
 
-      // Suggestions are navigation links in the shell. They never fulfill a request.
+      // Suggestions are shell-only install and creation choices. They never fulfill a request.
       const apps = await discoverApps(db, this.userId, descriptorMatches.map(c => c.descriptor));
       for (const app of apps) {
         this.added("powerboxOptions", "app-" + requestId + "-" + app.appId, {

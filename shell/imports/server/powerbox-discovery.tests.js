@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Mongo } from "meteor/mongo";
 import { SandstormDb, setAppIndexHttpCallForTests } from "/imports/sandstorm-db/db";
 import Capnp from "/imports/server/capnp";
-import { discoverApps } from "/imports/sandstorm-ui-powerbox/discovery";
+import { cacheProviderView, discoverApps, matchesProvision } from "/imports/sandstorm-ui-powerbox/discovery";
 
 const { PowerboxDescriptor } = Capnp.importSystem("sandstorm/powerbox.capnp");
 const source = "https://index.example.org";
@@ -24,7 +24,7 @@ describe("local Powerbox app discovery", function () {
 
   beforeEach(async function () {
     collections = {};
-    for (const name of ["users", "packages", "settings", "appIndex", "userActions"]) {
+    for (const name of ["users", "grains", "packages", "settings", "appIndex", "userActions"]) {
       collections[name] = new Mongo.Collection(null);
     }
 
@@ -42,15 +42,23 @@ describe("local Powerbox app discovery", function () {
     });
   });
 
-  it("offers a local install link once per app and ignores invalid or legacy data", async function () {
+  it("offers the configured package URL once per app and ignores invalid or legacy data", async function () {
     await collections.appIndex.insertAsync({ _id: "legacy", packageId, name: "Legacy" });
     assert.deepEqual(await list(query, { tags: [other] }), [{
-      appId: "viewer", name: "Viewer", description: "View Word documents", install: true,
-      href: "/install/" + packageId + "?url=" + encodeURIComponent(source + "/packages/" + packageId),
+      appId: "viewer", name: "Viewer", description: "View Word documents", packageId,
+      packageUrl: source + "/packages/" + packageId,
     }]);
     assert.deepEqual(await list({ tags: [tag, other] }), []);
     assert.deepEqual(await list({ tags: [] }), []);
     assert.deepEqual(await list(query, { ...query, quality: "unacceptable" }), []);
+  });
+
+  it("skips unacceptable provisions for both live grains and suggestions", async function () {
+    assert.equal(matchesProvision(query, { tags: [tag], quality: "unacceptable" }), false);
+    await collections.appIndex.updateAsync("viewer", {
+      $set: { powerboxProvides: [advertise([tag], "unacceptable")] },
+    });
+    assert.deepEqual(await list(query), []);
   });
 
   it("refreshes and retires suggestions with the ordinary index download", async function () {
@@ -88,7 +96,7 @@ describe("local Powerbox app discovery", function () {
 
   it("uses only the current user's installed version even when updates are off", async function () {
     await collections.userActions.insertAsync({ userId: "someone", appId: "viewer", packageId });
-    assert.equal((await list(query))[0].install, true);
+    assert.ok((await list(query))[0].packageUrl);
     await collections.userActions.insertAsync({ userId: "user", appId: "viewer", packageId });
     assert.deepEqual(await list(query), []);
     await collections.settings.updateAsync("appUpdatesEnabled", { $set: { value: false } });
@@ -98,8 +106,30 @@ describe("local Powerbox app discovery", function () {
       },
     });
     const [app] = await list(query);
-    assert.equal(app.href, "/apps/viewer");
-    assert.equal(app.install, false);
+    assert.equal(app.packageId, packageId);
+    assert.equal(app.packageUrl, null);
+  });
+
+  it("uses the new grain's actual view and releases the view capability", async function () {
+    await collections.grains.insertAsync({ _id: "grain" });
+    let closed = 0;
+    const view = {
+      async getViewInfo() {
+        return { appTitle: {}, grainIcon: {}, matchRequests: [{ tags: [other] }] };
+      },
+      close() { closed++; },
+    };
+    const supervisor = { getMainView: () => ({ view }) };
+    await cacheProviderView(db, "grain", supervisor);
+    const grain = await collections.grains.findOneAsync("grain");
+    assert.deepEqual(grain.cachedViewInfo, { matchRequests: [{ tags: [other] }] });
+    assert.equal(closed, 1);
+
+    await collections.grains.insertAsync({ _id: "needs-setup" });
+    view.getViewInfo = async () => { throw new Error("not ready"); };
+    await assert.rejects(cacheProviderView(db, "needs-setup", supervisor), /not ready/);
+    assert.equal((await collections.grains.findOneAsync("needs-setup")).cachedViewInfo, undefined);
+    assert.equal(closed, 2);
   });
 
   it("skips disabled or replaced sources and unsigned accounts", async function () {
