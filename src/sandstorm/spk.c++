@@ -17,6 +17,7 @@
 // This is a tool for manipulating Sandstorm .spk files.
 
 #include "spk.h"
+#include "spk-interfaces.h"
 #include <kj/debug.h>
 #include <kj/io.h>
 #include <kj/encoding.h>
@@ -213,6 +214,8 @@ public:
                        "Create an spk from a directory tree and a signing key.")
         .addSubCommand("unpack", KJ_BIND_METHOD(*this, getUnpackMain),
                        "Unpack an spk to a directory, verifying its signature.")
+        .addSubCommand("interfaces", KJ_BIND_METHOD(*this, getInterfacesMain),
+                       "Verify a package and inspect its published Powerbox interfaces.")
         .addSubCommand("verify", KJ_BIND_METHOD(*this, getVerifyMain),
                        "Verify signature on an spk and output the app ID (without unpacking).")
         .addSubCommand("dev", KJ_BIND_METHOD(*this, getDevMain),
@@ -230,6 +233,7 @@ private:
   // Used to parse package def.
   capnp::SchemaParser parser;
   kj::Vector<kj::String> importPath;
+  capnp::MallocMessageBuilder expandedDefinition;
   spk::PackageDefinition::Reader packageDef;
   kj::String sourceDir;
   bool sawPkgDef = false;
@@ -301,6 +305,12 @@ private:
         }
 
         packageDef = symbol->asConst().as<spk::PackageDefinition>();
+        if (packageDef.getPowerboxExports().size() > 0) {
+          expandedDefinition.setRoot(packageDef);
+          auto def = expandedDefinition.getRoot<spk::PackageDefinition>();
+          generatePowerboxProvisions(def, sourceDir, importPathPtrs);
+          packageDef = def.asReader();
+        }
         sawPkgDef = true;
 
         auto manifest = packageDef.getManifest();
@@ -713,6 +723,10 @@ private:
         "  id = \"", appIdForInit, "\",\n"
         "  # Your app ID is actually its public key. The private key was placed in\n"
         "  # your keyring. All updates must be signed with the same key.\n"
+        "\n"
+        "  # Optional: publish a Powerbox interface and its base interfaces.\n"
+        "  # powerboxExports = [(schema = \"document.capnp\", interfaceName = \"Document\",\n"
+        "  #     description = (defaultText = \"Read a document\"))],\n"
         "\n"
         "  manifest = (\n"
         "    # This manifest is included in your app package to tell Sandstorm\n"
@@ -1809,7 +1823,29 @@ private:
   }
 
   // =====================================================================================
-  // "verify" command
+  // "verify" and "interfaces" commands
+
+  kj::MainFunc getInterfacesMain() {
+    return kj::MainBuilder(context, "Sandstorm version " SANDSTORM_VERSION,
+            "Inspect the Powerbox interfaces advertised by a signed package.")
+        .addOption({"schema"}, [this]() { dumpSchema = true; return true; },
+            "Write the binary Cap'n Proto CodeGeneratorRequest to stdout.")
+        .expectArg("<spkfile>", KJ_BIND_METHOD(*this, setUnpackSpkfile))
+        .callAfterParsing(KJ_BIND_METHOD(*this, doInterfaces))
+        .build();
+  }
+
+  bool dumpSchema = false;
+
+  kj::MainBuilder::Validity doInterfaces() {
+    auto fd = spkfile == "-" ? kj::AutoCloseFd() : raiiOpen(spkfile, O_RDONLY);
+    capnp::MallocMessageBuilder message;
+    auto info = message.initRoot<spk::VerifiedInfo>();
+    verifyImpl(spkfile == "-" ? STDIN_FILENO : fd.get(), openTemporary("/tmp/spk-verify"), info,
+        [&](kj::StringPtr problem) -> kj::String { validationError(spkfile, problem); });
+    inspectPowerboxProvisions(info.asReader().getMetadata(), dumpSchema);
+    return true;
+  }
 
   kj::MainFunc getVerifyMain() {
     return kj::MainBuilder(context, "Sandstorm version " SANDSTORM_VERSION,

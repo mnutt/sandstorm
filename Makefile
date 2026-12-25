@@ -165,7 +165,11 @@ update: sandstorm-$(BUILD)-fast.tar.xz
 
 fast: sandstorm-$(BUILD)-fast.tar.xz
 
-test: sandstorm-$(BUILD)-fast.tar.xz test-app.spk tests/assets/meteor-testapp.spk
+.PHONY: test-spk-interfaces
+test-spk-interfaces: tmp/.ekam-run
+	python3 tests/spk-interfaces.py
+
+test: sandstorm-$(BUILD)-fast.tar.xz test-app.spk tests/assets/meteor-testapp.spk test-spk-interfaces
 	tests/run-local.sh sandstorm-$(BUILD)-fast.tar.xz test-app.spk
 
 .PHONY: release-gate-update-signature

@@ -6,6 +6,65 @@ only needs to publish metadata with that existing download.
 
 ## Package authors
 
+### Publish a Cap'n Proto interface
+
+In this example, `document.capnp` defines an interface and a compatible extension.
+Use fresh IDs from `capnp id` for new protocols and import the original schema
+when implementing an existing protocol.
+
+```capnp
+@0xabcdef1234567800;
+
+interface Document @0xabcdef1234567801 {
+  # A readable document.
+  read @0 () -> (content :Text);
+  # Read the document as plain text.
+}
+
+interface WritableDocument @0xabcdef1234567811 extends(Document) {
+  write @0 (content :Text) -> ();
+  # Replace all text in the document.
+}
+```
+
+In `sandstorm-pkgdef.capnp`, add the following field to the package definition,
+alongside `manifest`. Paths are relative to the pkgdef file. Nested names like
+`Office.WritableDocument` also work.
+
+```capnp
+powerboxExports = [
+  (schema = "document.capnp", interfaceName = "WritableDocument",
+   description = (defaultText = "Read and edit documents")),
+],
+```
+
+Both `spk pack` and `spk dev` generate one provision per export. This example
+produces **one descriptor containing both interface IDs**. A request for
+`Document` alone can match it. The descriptor only includes ancestors of the
+exported interface. Returning another interface from a method does not advertise
+that interface on the original object.
+
+The running grain must still implement the methods, advertise the corresponding
+`UiView.ViewInfo.matchRequests` and grant the appropriate capability. A read-only
+grant needs an implementation that restricts editing even when a caller knows the
+writable interface ID. Each export describes a capability a new grain can provide.
+
+Check the result without installing the application. These commands verify the
+SPK before displaying the interfaces or writing the binary schema bundle.
+
+```sh
+spk interfaces editor.spk
+spk interfaces --schema editor.spk > editor-schemas.bin
+capnp decode -Isrc src/capnp/schema.capnp CodeGeneratorRequest < editor-schemas.bin
+```
+
+The final command assumes a Sandstorm source checkout with dependencies installed.
+The bundle includes compiled RPC types and documentation comments. Review the
+comments, type names and default values before publishing them. The package
+doesn't need to ship the original source files.
+
+### Supply a descriptor manually
+
 Declare what a newly created grain can supply in `manifest.metadata.powerboxProvides`
 in `sandstorm-pkgdef.capnp`. Each entry describes one capability. Include a short,
 plain-text explanation of the operation and any setup the user will need.
@@ -37,7 +96,9 @@ in protocol matching.
 
 1. Update the package schema used by the SPK verifier and importer. Read
    `VerifiedInfo.metadata.powerboxProvides` (field 20 of `Metadata`) from the
-   verified package. Use the full metadata because the human-readable
+   verified package. Also read `Metadata.powerboxSchemas` (field 21) and the
+   optional `PowerboxProvision.interfaceId` (field 2). Use the full metadata
+   because the human-readable
    `spk verify` output can abbreviate long text.
 2. Store entries per package version. Publish the selected release's list as
    **top-level `powerboxProvides` on each app record** in `/apps/index.json`.
@@ -72,6 +133,32 @@ Example app record excerpt with an illustrative app ID and package ID
 - Do not put secrets, document names, user-specific data or capability tokens
   in these public fields. No per-request search endpoint, remote icon lookup
   or tracking URL is needed.
+
+## Per-package schemas and documentation
+
+Keep `powerboxSchemas` out of the bulk JSON index. Servers can match the existing
+descriptors locally. For a schema-aware app detail page, use this procedure.
+
+1. Read the optional `Data` as one framed, unpacked `capnp/schema.capnp`
+   `CodeGeneratorRequest`. Only `nodes` and `sourceInfo` are populated. This is
+   an RPC type graph, with no guarantee of a complete source tree or annotation
+   declarations. Keep the existing 8 MiB manifest bound, apply traversal and
+   nesting limits, and treat package data as untrusted even after verification.
+2. Index nodes and source information by their 64-bit IDs **within a package**.
+   For each nonzero `interfaceId`, find the root interface node. Walk
+   `interface.superclasses` with a visited set. Resolve each method's
+   `paramStructType` and `resultStructType` in the same bundle. Documentation
+   for a method is at its position in `sourceInfo.members` for the defining
+   interface. Escape text before rendering.
+3. Display declared and inherited methods, the implementing package and its
+   release. A zero or absent root ID means a manual descriptor. Display its
+   localized description even when schema documentation is unavailable.
+   Serialize any exposed 64-bit IDs as decimal strings to avoid JSON precision loss.
+4. Keep definitions from different packages separate even when they share an
+   interface ID. A signature identifies a package publisher. It confers no
+   ownership of the protocol. No central registration, compatibility filtering
+   or schema hash is required. Skip invalid schema documentation without
+   breaking discovery for other applications.
 
 ## Acceptance check
 
