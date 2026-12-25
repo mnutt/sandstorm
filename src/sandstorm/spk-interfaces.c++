@@ -158,7 +158,7 @@ public:
   void print(uint64_t root) {
     std::set<uint64_t> seen;
     kj::Vector<capnp::InterfaceSchema> pending;
-    pending.add(loader.get(root).asInterface());
+    pending.add(loader.getUnbound(root).asInterface());
     for (uint i = 0; i < pending.size(); ++i) {
       auto iface = pending[i];
       auto id = iface.getProto().getId();
@@ -167,7 +167,11 @@ public:
       write(kj::str(i == 0 ? "" : "  extends ", name, " @0x", kj::hex(id), "\n"));
       for (auto base: iface.getSuperclasses()) pending.add(base);
       for (auto method: iface.getMethods()) {
-        write(kj::str("    ", name, ".", kj::encodeCEscape(method.getProto().getName()),
+        auto params = KJ_MAP(param, method.getProto().getImplicitParameters()) {
+          return kj::encodeCEscape(param.getName());
+        };
+        auto generics = params.size() ? kj::str("[", kj::strArray(params, ", "), "]") : kj::String();
+        write(kj::str("    ", name, ".", kj::encodeCEscape(method.getProto().getName()), generics,
                       fields(method.getParamType()), " -> ", fields(method.getResultType()), "\n"));
       }
     }
@@ -180,25 +184,70 @@ private:
 
   void write(kj::StringPtr line) { output.write(line.begin(), line.size()); }
 
-  kj::String typeName(capnp::Schema schema, uint depth = 0) {
+  kj::String typeName(capnp::Schema schema, uint depth = 0,
+                      capnp::Schema bindings = capnp::Schema()) {
     auto id = schema.getProto().getId();
     KJ_REQUIRE(ids.count(id), "Missing node in schema bundle", id);
     auto name = kj::encodeCEscape(schema.getUnqualifiedName());
     if (!schema.getProto().getIsGeneric()) return name;
-    auto params = schema.getBrandArgumentsAtScope(id);
-    if (params.size() == 0) return name;
-    auto args = KJ_MAP(param, params) { return format(param, depth + 1); };
-    return kj::str(name, "(", kj::strArray(args, ", "), ")");
+
+    auto arguments = [&](uint64_t scope) -> kj::String {
+      auto params = schema.getBrandArgumentsAtScope(scope);
+      if (params.size() == 0) return nullptr;
+      auto args = KJ_MAP(param, params) { return format(param, depth + 1, bindings); };
+      return kj::str("(", kj::strArray(args, ", "), ")");
+    };
+
+    // The enclosing declaration need not itself be an exported RPC type.
+    auto display = schema.getProto().getDisplayName();
+    auto prefix = schema.getProto().getDisplayNamePrefixLength();
+    if (prefix > 0 && display[prefix - 1] == '.') {
+      auto parent = display.slice(0, prefix - 1);
+      KJ_IF_MAYBE(colon, parent.findLast(':')) {
+        parent = parent.slice(*colon + 1, parent.size());
+      }
+      return kj::str(kj::encodeCEscape(parent), arguments(schema.getProto().getScopeId()),
+                     ".", name, arguments(id));
+    }
+    auto args = arguments(id);
+    if (depth == 0 && args.size() == 0 && schema.getProto().getParameters().size() > 0) {
+      auto names = KJ_MAP(param, schema.getProto().getParameters()) {
+        return kj::encodeCEscape(param.getName());
+      };
+      return kj::str(name, "(", kj::strArray(names, ", "), ")");
+    }
+    return kj::str(name, args);
   }
 
-  kj::String format(capnp::Type type, uint depth = 0) {
+  kj::String format(capnp::Type type, uint depth, capnp::Schema bindings) {
     KJ_REQUIRE(depth < 64, "Excessive type nesting");
     switch (type.which()) {
-      case Type::LIST: return kj::str("List(", format(type.asList().getElementType(), depth + 1), ")");
-      case Type::STRUCT: return typeName(type.asStruct(), depth);
-      case Type::ENUM: return typeName(type.asEnum(), depth);
-      case Type::INTERFACE: return typeName(type.asInterface(), depth);
-      case Type::ANY_POINTER: return kj::str("AnyPointer");
+      case Type::LIST:
+        return kj::str("List(", format(type.asList().getElementType(), depth + 1, bindings), ")");
+      case Type::STRUCT: return typeName(type.asStruct(), depth, bindings);
+      case Type::ENUM: return typeName(type.asEnum(), depth, bindings);
+      case Type::INTERFACE: return typeName(type.asInterface(), depth, bindings);
+      case Type::ANY_POINTER: {
+        KJ_IF_MAYBE(param, type.getBrandParameter()) {
+          // An inherited method can have both its own [T] and a concrete binding
+          // for a parameter of the base interface.
+          if (bindings.getProto().getIsGeneric()) {
+            auto bound = bindings.getBrandArgumentsAtScope(param->scopeId);
+            if (param->index < bound.size()) return format(bound[param->index], depth + 1, bindings);
+          }
+          auto params = loader.get(param->scopeId).getProto().getParameters();
+          KJ_REQUIRE(param->index < params.size(), "Missing generic parameter");
+          return kj::encodeCEscape(params[param->index].getName());
+        }
+        using Kind = Type::AnyPointer::Unconstrained;
+        switch (type.whichAnyPointerKind()) {
+          case Kind::STRUCT: return kj::str("AnyStruct");
+          case Kind::LIST: return kj::str("AnyList");
+          case Kind::CAPABILITY: return kj::str("Capability");
+          case Kind::ANY_KIND: return kj::str("AnyPointer");
+        }
+        KJ_UNREACHABLE;
+      }
       default: {
         // Primitive discriminants follow the ordinals in capnp/schema.capnp.
         static constexpr const char* names[] = {
@@ -215,8 +264,15 @@ private:
   kj::String fields(capnp::StructSchema schema) {
     KJ_REQUIRE(ids.count(schema.getProto().getId()), "Missing parameter or result struct");
     if (schema.getProto().getScopeId() != 0) return typeName(schema);
+    // Anonymous method structs own the parameters declared in the method's [T] list.
+    // Their default brand erases these to AnyPointer.
+    auto bindings = schema;
+    if (schema.getProto().getParameters().size() > 0) {
+      schema = loader.getUnbound(schema.getProto().getId()).asStruct();
+    }
     auto args = KJ_MAP(field, schema.getFields()) {
-      return kj::str(kj::encodeCEscape(field.getProto().getName()), " :", format(field.getType()));
+      return kj::str(kj::encodeCEscape(field.getProto().getName()), " :",
+                     format(field.getType(), 0, bindings));
     };
     return kj::str("(", kj::strArray(args, ", "), ")");
   }

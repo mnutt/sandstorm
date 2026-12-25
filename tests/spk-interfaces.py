@@ -117,12 +117,36 @@ class PowerboxExportTest(unittest.TestCase):
         (self.path / "editor.capnp").write_text("""
             @0xaaa0000000000003;
             struct Item { title @0 :Text; }
-            interface Store(T) { get @0 () -> (item :T); }
+            interface Store(T) {
+              get @0 () -> (item :T);
+              lookup @1 [Key] (key :Key) -> (item :T);
+            }
             interface Library extends(Store(Item)) {}
         """)
         self.pack("Library")
         listing = spk("interfaces", self.package).decode()
         self.assertIn("Store(Item).get() -> (item :Item)", listing)
+        self.assertIn("Store(Item).lookup[Key](key :Key) -> (item :Item)", listing)
+        self.pack("Store")
+        listing = spk("interfaces", self.package).decode()
+        self.assertIn("Store(T).get() -> (item :T)", listing)
+
+    def test_type_listing(self):
+        (self.path / "editor.capnp").write_text("""
+            @0xaaa0000000000003;
+            struct Outer(T) { struct Inner { item @0 :T; } }
+            struct Item { title @0 :Text; }
+            interface Library {
+              get @0 [T] (item :T) -> (copy :T);
+              send @1 (s :AnyStruct, c :Capability, l :AnyList, p :AnyPointer) -> ();
+              read @2 () -> (result :Outer(Item).Inner);
+            }
+        """)
+        self.pack("Library")
+        listing = spk("interfaces", self.package).decode()
+        self.assertIn("Library.get[T](item :T) -> (copy :T)", listing)
+        self.assertIn("s :AnyStruct, c :Capability, l :AnyList, p :AnyPointer", listing)
+        self.assertIn("result :Outer(Item).Inner", listing)
 
     def test_invalid_package(self):
         self.pack("Writable")
