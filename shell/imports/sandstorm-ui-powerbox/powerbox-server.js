@@ -19,6 +19,7 @@ import { check } from "meteor/check";
 import { unique } from "/imports/shared/collection-utils";
 
 import { SandstormPermissions } from "/imports/sandstorm-permissions/permissions";
+import { discoverApps, matchesProvision } from "./discovery";
 import Capnp from "/imports/server/capnp";
 
 const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
@@ -346,30 +347,7 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
           grain.cachedViewInfo.matchRequests.forEach(grainDescriptor => {
             if (alreadyMatched) return;
 
-            // Build map of descriptor tags by ID.
-            const grainTagsById = {};
-            grainDescriptor.tags.forEach(tag => {
-              grainTagsById[tag.id] = tag.value;
-            });
-
-            let allMatched = true;
-            queryDescriptor.tags.forEach(queryTag => {
-              if (!allMatched) return;
-
-              if (queryTag.id in grainTagsById) {
-                const value = grainTagsById[queryTag.id];
-                // Null values match everything, so only pay attention if non-null.
-                if (value && queryTag.value) {
-                  if (!Capnp.matchPowerboxQuery(queryTag.value, value)) {
-                    allMatched = false;
-                  }
-                }
-              } else {
-                allMatched = false;
-              }
-            });
-
-            if (allMatched) {
+            if (matchesProvision(queryDescriptor, grainDescriptor)) {
               alreadyMatched = true;
               const option = new PowerboxOption({
                 _id: "grain-" + grain._id,
@@ -426,6 +404,14 @@ Meteor.publish("powerboxOptions", function (requestId, descriptorList) {
           return finalMatches;
         }
       }, {});
+
+      // Suggestions are navigation links in the shell. They never fulfill a request.
+      const apps = await discoverApps(db, this.userId, descriptorMatches.map(c => c.descriptor));
+      for (const app of apps) {
+        this.added("powerboxOptions", "app-" + requestId + "-" + app.appId, {
+          requestId, suggestion: app, searchTerms: [app.name, app.description],
+        });
+      }
 
       for (const id in matches) {
         if (!matches[id].matchQuality) {

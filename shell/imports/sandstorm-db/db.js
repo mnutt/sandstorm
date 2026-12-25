@@ -2141,6 +2141,8 @@ Object.assign(SandstormDb.prototype, {
       app._id = app.appId;
 
       const oldApp = await appIndex.findOneAsync({ _id: app.appId });
+      // Bind suggestions to the index that supplied them, even if the admin changes sources.
+      app.powerboxSource = appIndexUrl;
       app.hasSentNotifications = false;
       await appIndex.upsertAsync({ _id: app._id }, app);
       const isAppPreinstalled = preinstalledAppIds.includes(app.appId);
@@ -2194,6 +2196,12 @@ Object.assign(SandstormDb.prototype, {
         }
       }
     }
+    // Retain historical app records for updates, but retire delisted suggestions.
+    await appIndex.updateAsync({
+      powerboxSource: appIndexUrl,
+      _id: { $nin: data.apps.map(app => app.appId) },
+      powerboxProvides: { $exists: true },
+    }, { $unset: { powerboxProvides: 1 } }, { multi: true });
   },
 
   isPackagePreinstalled(packageId) {

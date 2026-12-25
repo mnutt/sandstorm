@@ -1936,6 +1936,10 @@
       "importToken": "Import token",
       "selected": "Selected:",
       "selectOne": "Select one:",
+      "appSuggestions": "These apps may help. Create a grain in the new tab, then return here and refresh.",
+      "refresh": "Refresh",
+      "installApp": "Install",
+      "openApp": "Open",
       "noGrain": "No grains can provide the requested interface.",
       "loading": "Loading..."
     }

@@ -528,6 +528,18 @@ struct Metadata {
     }
   }
 
+  powerboxProvides @20 :List(PowerboxProvision);
+  # Public suggestions for Powerbox requests that a newly created grain can fulfill.
+  # The grain still advertises its actual capabilities through UiView.ViewInfo.matchRequests.
+  # See powerbox-discovery-marketplace.md for the index format and an example.
+  struct PowerboxProvision {
+    descriptor @0 :Text;
+    # Base64-encoded packed PowerboxDescriptor, as in a postMessage query. This preserves
+    # arbitrary tag values through the marketplace's JSON representation.
+    description @1 :Util.LocalizedText;
+    # Short, user-facing explanation of what the app can provide.
+  }
+
   changeLog @17 :Util.LocalizedText;
   # Documents the history of changes in Github-flavored markdown format (with the same restrictions
   # as govern `description`). We recommend formatting this with an H1 heading for each version

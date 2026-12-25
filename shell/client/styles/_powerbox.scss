@@ -55,6 +55,19 @@ body>.popup.request>.frame-container>.frame {
     margin: 10px;
     margin-top: 10px;
     width: calc(100% - 20px);
+    >li.provider-help, >li.provider-app {
+      display: block;
+      clear: both;
+      padding: 8px;
+      overflow-wrap: anywhere;
+    }
+    >li.provider-help {
+      border-top: 1px solid #ddd;
+      >button {
+        @extend %button-base;
+        @extend %button-secondary;
+      }
+    }
     >li.powerbox-card {
       @extend %powerbox-card;
     }

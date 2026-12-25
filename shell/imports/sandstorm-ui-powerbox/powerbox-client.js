@@ -50,7 +50,7 @@ export class SandstormPowerboxRequest {
     this._filter = new ReactiveVar("");
     this._selectedProvider = new ReactiveVar(undefined);
 
-    this._requestId = Random.id();
+    this._requestId = new ReactiveVar(Random.id());
 
     this._finalizers = [];
 
@@ -59,7 +59,7 @@ export class SandstormPowerboxRequest {
 
   subscribe(tmpl) {
     if (this._requestInfo.query) {
-      tmpl.subscribe("powerboxOptions", this._requestId, this._requestInfo.query);
+      tmpl.subscribe("powerboxOptions", this._requestId.get(), this._requestInfo.query);
     }
   }
 
@@ -143,7 +143,9 @@ export class SandstormPowerboxRequest {
     // cardTemplate: The Template object named by option.cardTemplate.
     // configureTemplate: The Template object named by option.configureTemplate.
 
-    const cards = PowerboxOptions.find({ requestId: this._requestId }).map(option => {
+    const cards = PowerboxOptions.find({
+      requestId: this._requestId.get(), suggestion: { $exists: false },
+    }).map(option => {
       const result = {
         db: this._db,
         powerboxRequest: this,
@@ -294,6 +296,17 @@ Template.powerboxRequest.helpers({
     return ref && ref.filteredCardData() || [];
   },
 
+  suggestions() {
+    const ref = Template.instance().data.get();
+    if (!ref) return [];
+    return PowerboxOptions.find({
+      requestId: ref._requestId.get(), suggestion: { $exists: true },
+    }, { sort: { "suggestion.install": 1, "suggestion.name": 1 } })
+        .map(option => ({ option }))
+        .filter(compileMatchFilter(ref._filter.get()))
+        .map(card => card.option.suggestion);
+  },
+
   selectedProvider: function () {
     const ref = Template.instance().data.get();
     return ref && ref._selectedProvider && ref._selectedProvider.get();
@@ -325,6 +338,11 @@ Template.powerboxRequest.helpers({
 });
 
 Template.powerboxRequest.events({
+  "click .refresh-providers"() {
+    // The picker is a snapshot. Resubscribe after creating a grain in another tab.
+    Template.instance().data.get()._requestId.set(Random.id());
+  },
+
   "input .search-bar": function (event) {
     Template.instance().data.get()._filter.set(event.target.value);
   },
