@@ -21,7 +21,7 @@ import { Meteor } from "meteor/meteor";
 import { throttle } from "/imports/shared/collection-utils";
 
 import { inMeteor } from "/imports/server/async-helpers";
-import { withSsrfSafeFetch } from "/imports/server/networking";
+import { fetchPackage } from "/imports/server/fetch-package";
 import { globalDb } from "/imports/db-deprecated";
 
 let installers;  // set to {} on main replica
@@ -310,7 +310,7 @@ class AppInstaller {
 
     const abortController = new AbortController();
     this.downloadRequest = { abort: () => abortController.abort(new Error("Canceled")) };
-    withSsrfSafeFetch(globalDb, this.url, {
+    fetchPackage(globalDb, this.packageId, this.url, {
       signal: abortController.signal,
       timeoutMs: 0,
     }, async (response) => {

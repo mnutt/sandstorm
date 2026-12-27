@@ -754,7 +754,7 @@ Template.grainView.helpers({
   },
 
   appIndexUrl() {
-    return globalDb.getSetting("appIndexUrl");
+    return globalDb.getSetting("appIndexUrl")?.replace(/\/+$/, "");
   },
 
   packageId() {

@@ -2126,14 +2126,13 @@ Object.assign(SandstormDb.prototype, {
     }
 
     const appIndexUrlSetting = await this.collections.settings.findOneAsync({ _id: "appIndexUrl" });
-    const appIndexUrl = appIndexUrlSetting && appIndexUrlSetting.value;
+    const appIndexUrl = appIndexUrlSetting?.value?.replace(/\/+$/, "");
     if (!appIndexUrl) return;
     const appIndex = this.collections.appIndex;
     const call = appIndexHttpCallForTests || serverHttpCall;
     if (!call) throw new Error("Sandstorm server HTTP client is not configured.");
-    const data = (await call("GET", appIndexUrl + "/apps/index.json", {
-      ssrfSafeDb: this,
-    })).data;
+    // The administrator may host the configured index on the local network.
+    const data = (await call("GET", appIndexUrl + "/apps/index.json")).data;
     const preinstalledAppIds = await this.getAllPreinstalledAppIds();
     // We make sure to get all preinstalled appIds, even ones that are currently
     // downloading/failed.
@@ -2265,7 +2264,7 @@ Object.assign(SandstormDb.prototype, {
   async ensureAppPreinstall(appId, packageId) {
     check(appId, String);
     const appIndexUrlSetting = await this.collections.settings.findOneAsync({ _id: "appIndexUrl" });
-    const appIndexUrl = appIndexUrlSetting && appIndexUrlSetting.value;
+    const appIndexUrl = appIndexUrlSetting?.value?.replace(/\/+$/, "");
     if (!appIndexUrl) return;
     const pack = await this.collections.packages.findOneAsync({ _id: packageId });
     const url = appIndexUrl + "/packages/" + packageId;
