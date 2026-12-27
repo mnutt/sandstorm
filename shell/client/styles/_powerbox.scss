@@ -85,9 +85,44 @@ body>.popup.request>.frame-container>.frame {
   }
   >.powerbox-install {
     overflow-y: auto;
+    font-size: 14px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+
     .install {
-      padding: 8px;
+      padding: 12px 0;
+      h1 {
+        font-size: 18px;
+        margin: 0 0 8px;
+      }
+      button:not(.show-authorship-button) {
+        @extend %button-base;
+        font-weight: normal;
+        max-width: 100%;
+      }
       pre { white-space: pre-wrap; }
+      #step-download >p >.progress { height: 16px; }
+
+      #step-confirm {
+        .app-icon {
+          width: 48px;
+          height: 48px;
+        }
+        .app-details-box {
+          margin-left: 48px;
+          min-height: 48px;
+        }
+        .app-links {
+          margin: 0 0 6px;
+          >li { margin-left: 12px; }
+        }
+        .package-info >li { margin-right: 12px; }
+        .confirm-form {
+          clear: both;
+          >p { margin: 8px 0 0; }
+          #confirmInstall { margin-left: 0; }
+        }
+      }
     }
   }
   .back-to-providers, .refresh-providers {
