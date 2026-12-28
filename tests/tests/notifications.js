@@ -28,3 +28,22 @@ module.exports["Test notification server behavior"] = function (browser) {
 
   browser.end();
 };
+
+module.exports["Background activity shows the grain title without a sender"] = function (browser) {
+  browser.loginDevAccount().disableGuidedTour()
+    .executeAsync(function (done) {
+      const userId = Meteor.userId();
+      const grainId = "backgroundFixture";
+      window.Grains._collection.insertAsync({ _id: grainId, userId, title: "Data import" })
+        .then(() => window.Notifications._collection.insertAsync({
+          _id: "importComplete", userId, grainId, timestamp: new Date(),
+          text: { defaultText: "Finished importing" }, count: 1, isUnread: true,
+        }))
+        .then(() => done(true), err => done(err.message));
+    }, [], result => browser.assert.equal(result.value, true))
+    .click(".topbar .notifications>.show-popup")
+    .waitForElementVisible(".notification-item .notification-title", medium_wait)
+    .assert.textEquals(".notification-item .notification-title", "Data import:")
+    .assert.textContains(".notification-item", "Finished importing")
+    .end();
+};

@@ -22,15 +22,14 @@ const createAppActivityDesktopNotification = async (options) => {
     userId: String,
     notificationId: String,
     appActivity: {
-      user: Match.OneOf(
-        undefined,
+      user: Match.Optional(Match.OneOf(
         {
           accountId: String,
           name: String,
           avatarUrl: String,
         },
         { anonymous: true },
-      ),
+      )),
       grainId: String,
       path: String,
       body: Match.ObjectIncluding({

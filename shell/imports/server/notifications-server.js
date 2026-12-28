@@ -128,29 +128,22 @@ globalThis.logActivity = async function (grainId, accountIdOrAnonymous, event) {
   }
 
   if (notify.length > 0) {
+    // Omitting a field from the selector would also match notifications
+    // from other senders or threads. Match its absence explicitly.
     const notification = {
-      grainId: grainId,
+      grainId,
       path: event.path || "",
+      eventType: event.type,
+      threadPath: event.thread ? event.thread.path || "" : { $exists: false },
+      initiatingAccount: accountId || { $exists: false },
+      initiatorAnonymous: accountIdOrAnonymous === "anonymous" ? true : { $exists: false },
     };
 
-    // Fields we'll update even if the notification already exists.
     const update = {
       isUnread: true,
       timestamp: new Date(),
+      text: eventType.verbPhrase,
     };
-
-    if (event.thread) {
-      notification.threadPath = event.thread.path || "";
-    }
-
-    if (accountId) {
-      notification.initiatingAccount = accountId;
-    } else if (accountIdOrAnonymous) {
-      notification.initiatorAnonymous = true;
-    }
-
-    notification.eventType = event.type;
-    update.text = eventType.verbPhrase;
 
     const body = (event.notification && event.notification.caption) || { defaultText: "" };
 
