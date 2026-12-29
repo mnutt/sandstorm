@@ -22,6 +22,7 @@ import { Random } from "meteor/random";
 import { SHA256 } from "meteor/sha";
 import { ServiceConfiguration } from "meteor/service-configuration";
 import "/imports/oidc/oidc-server";
+import { ACCOUNT_DELETION_SUSPENSION_TIME } from "/imports/constants";
 import { globalDb } from "/imports/db-deprecated";
 import { httpCallAsync } from "/imports/server/http-helpers";
 import { checkAuthAsync, clearAdminToken } from "/imports/server/auth";
@@ -975,7 +976,7 @@ if(isTesting) {
           "suspension-eligible-delete@example.com", {
             suspended: {
               willDelete: true,
-              timestamp: new Date(Date.now() - 10000),
+              timestamp: new Date(Date.now() - 2 * ACCOUNT_DELETION_SUSPENSION_TIME),
               voluntary: true,
             },
           });
@@ -1089,20 +1090,25 @@ if(isTesting) {
           if (err.error !== 403 || !/organization cannot delete/i.test(err.message || "")) throw err;
         }
 
-        await globalDb.deletePendingAccounts(1000, {
+        await globalDb.deletePendingAccounts(ACCOUNT_DELETION_SUSPENSION_TIME, {
           async deleteUser(userId) {
             backendDeletedUsers.push(userId);
           },
         }, function (_db, user) {
           callbackDeletedUsers.push(user._id);
         });
-        if (await Meteor.users.findOneAsync(eligibleDeleteId) ||
-            await Meteor.users.findOneAsync(eligibleDeleteCredentialId) ||
-            !await Meteor.users.findOneAsync(recentDeleteId) ||
-            !callbackDeletedUsers.includes(eligibleDeleteId) ||
-            !backendDeletedUsers.includes(eligibleDeleteId)) {
+        const deletionFailures = [];
+        if (await Meteor.users.findOneAsync(eligibleDeleteId)) deletionFailures.push("eligible account retained");
+        if (await Meteor.users.findOneAsync(eligibleDeleteCredentialId)) {
+          deletionFailures.push("eligible credential retained");
+        }
+
+        if (!await Meteor.users.findOneAsync(recentDeleteId)) deletionFailures.push("recent account deleted");
+        if (!callbackDeletedUsers.includes(eligibleDeleteId)) deletionFailures.push("callback not called");
+        if (!backendDeletedUsers.includes(eligibleDeleteId)) deletionFailures.push("backend not called");
+        if (deletionFailures.length > 0) {
           throw new Meteor.Error("suspension-pending-delete",
-              "deletePendingAccounts did not delete only eligible accounts after cooling-off.");
+              "deletePendingAccounts: " + deletionFailures.join(", ") + ".");
         }
 
         return true;
