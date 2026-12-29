@@ -137,7 +137,11 @@
     </div>
 
     <div class="notification-title">
-      {{{_ "notifications.grainActivityNotificationItem.title" sender=senderName grain=grainTitle}}}
+      {{#if senderName}}
+        {{{_ "notifications.grainActivityNotificationItem.title" sender=senderName grain=grainTitle}}}
+      {{else}}
+        {{#if grainTitle}}<strong>{{grainTitle}}</strong>:{{/if}}
+      {{/if}}
     </div>
 
     {{text.defaultText}} {{#if multiple}}x{{count}}{{/if}}

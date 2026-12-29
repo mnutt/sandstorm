@@ -1402,6 +1402,7 @@ if(isTesting) {
     },
 
     testRegressionNotifications: async function () {
+      const grainId = Random.id();
       const userId = "test-notification-user-" + Random.id();
       const otherUserId = "test-notification-other-" + Random.id();
       const initiatingUserId = "test-notification-initiator-" + Random.id();
@@ -1540,9 +1541,35 @@ if(isTesting) {
               "notificationGrains did not return only accounts referenced by requesting user's notifications.");
         }
 
+        await globalDb.collections.grains.insertAsync({
+          _id: grainId, userId, title: "Notification test", private: true,
+          cachedViewInfo: { eventTypes: [{ notifySubscribers: true, verbPhrase: { defaultText: "edited" } }] },
+        });
+
+        // Log the more specific events first to catch overly broad upsert selectors.
+        const event = { type: 0, path: "doc" };
+        await globalThis.logActivity(grainId, initiatingUserId, { ...event, thread: { path: "thread" } });
+        await globalThis.logActivity(grainId, initiatingUserId, event);
+        await globalThis.logActivity(grainId, "anonymous", event);
+        await globalThis.logActivity(grainId, null, event);
+        await globalThis.logActivity(grainId, null, event);
+
+        const rows = await globalDb.collections.notifications.find({ grainId, userId }).fetchAsync();
+        const signedIn = rows.filter(row => row.initiatingAccount === initiatingUserId);
+        if (rows.length !== 4 ||
+            !signedIn.some(row => row.threadPath === "thread" && row.count === 1) ||
+            !signedIn.some(row => !row.threadPath && row.count === 1) ||
+            !rows.some(row => row.initiatorAnonymous && row.count === 1) ||
+            !rows.some(row => !row.initiatingAccount && !row.initiatorAnonymous && row.count === 2)) {
+          throw new Meteor.Error("notification-coalescing", "Activity merged across senders or threads.");
+        }
+
         return true;
       } finally {
         globalDb.deleteUnusedPackages = originalDeleteUnusedPackages;
+        await globalDb.collections.desktopNotifications.removeAsync({ userId });
+        await globalDb.collections.notifications.removeAsync({ grainId });
+        await globalDb.collections.grains.removeAsync(grainId);
         await globalDb.collections.notifications.removeAsync({
           _id: {
             $in: [
