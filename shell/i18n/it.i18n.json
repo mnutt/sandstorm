@@ -1,0 +1,1943 @@
+{
+  "error": "Errore: %s",
+  "shell": {
+    "layout": {
+      "demoExpired": {
+        "title": "Demo scaduta",
+        "canUpgrade": "Grazie per aver provato la demo di Sandstorm! Il tuo account demo è scaduto. Se vuoi continuare a usare Sandstorm e rendere permanenti i tuoi dati, accedi.",
+        "cannotUpgrade": "Grazie per aver provato la demo di Sandstorm! Il tuo account demo è scaduto.",
+        "signOut": "Esci"
+      },
+      "adminAlert": {
+        "icon": "!",
+        "title": "Avviso dall'amministratore"
+      },
+      "demoModal": {
+        "header": "Sandstorm è una suite web di produttività che puoi ospitare in autonomia.",
+        "withAppDemo": "con app come %s.",
+        "withoutAppDemo": "con tutte le app che ti servono in un unico posto.",
+        "startButton": {
+          "withAppDemo": "Prova %s »",
+          "withoutAppDemo": "Inizia »"
+        },
+        "explanation": "<p>Sandstorm semplifica l'esecuzione di app sul tuo server. Oltre a migliorare la privacy e il controllo, <a href=\"https://sandstorm.org/news/2014-07-21-open-source-web-apps-require-federated-hosting\" target=\"_blank\">porta le app open source a un vasto pubblico.</a></p>",
+        "securityOverview": "<p>Sandstorm è anche incredibilmente sicuro. Se ti interessa la sicurezza, dai un'occhiata alla <a href=\"https://docs.sandstorm.org/en/latest/developing/security-practices/\" target=\"_blank\">panoramica del modello di sicurezza di Sandstorm</a>.</p>"
+      }
+    },
+    "notifications": {
+      "hint": "Notifiche",
+      "text": "Notifiche"
+    },
+    "notificationsPopup": {
+      "title": "Notifiche",
+      "empty": "Nessuna notifica..."
+    },
+    "loading": {
+      "title": "Caricamento...",
+      "text": "Caricamento..."
+    },
+    "notFound": {
+      "title": "Non trovato",
+      "text": "404 Non trovato :("
+    },
+    "grainLogContents": {
+      "prefix": "..."
+    },
+    "grainLog": {
+      "title": "Log di debug: %s"
+    },
+    "signup": {
+      "title": "Riscatta invito",
+      "signedUp": {
+        "keyIsUsedWithOrigin": "Registrazione completata!  Ora vai a <a href=\"%s?host=%s\">installare qualche app</a>.",
+        "keyIsNotUsed": "Sembra che tu abbia già un account, quindi non ti serve questa chiave di registrazione."
+      },
+      "keyIsUsed": "Spiacenti, questa chiave di registrazione è già stata usata.",
+      "processing": "Attendi...",
+      "signInGuide": "Per prima cosa devi accedere. Fai clic su \"Accedi\" in alto a destra.",
+      "invalidKey": "Spiacenti, questa non è una chiave di registrazione valida."
+    },
+    "uploadStatus": {
+      "title": "Caricamento in corso...",
+      "uploadFailedWithError": "Caricamento non riuscito: %s %s",
+      "statusWithProgress": "%s... %s",
+      "status": "%s...",
+      "uploadFailed": "Caricamento non riuscito. Riprova."
+    },
+    "uploadTest": {
+      "title": "Pagina di prova del caricamento",
+      "explanation": "Questa pagina è destinata agli script di test.",
+      "uploadApp": "Carica app:",
+      "uploadBackup": "Carica backup:"
+    },
+    "referrals": {
+      "title": "Programma inviti",
+      "header": {
+        "isPaid": {
+          "title": "Ottieni fino a <span class=\"reward-amount\">30 GB</span> di spazio gratuito quando i tuoi amici condividono su Oasis!",
+          "explanation": "Per ogni amico che crea un link di condivisione, ti ricompenseremo con 2 GB."
+        },
+        "isNotPaid": {
+          "title": "Ottieni grain illimitati e fino a <span class=\"reward-amount\">2 GB</span> di spazio gratuito quando i tuoi amici condividono su Oasis!",
+          "explanation": "Per ogni amico che crea un link di condivisione, ti ricompenseremo con 50 MB. Otterrai anche grain illimitati."
+        }
+      },
+      "howTo": {
+        "title": "Condividere è invitare",
+        "explanation": "Per iniziare, apri un grain qualsiasi e fai clic su Condividi accesso.",
+        "getStart": {
+          "step1": "Condividi un grain con un amico (che non sia già un utente Oasis).",
+          "step2": "Il tuo amico accede.",
+          "step3": "Il tuo amico condivide un grain con un'altra persona (anche con te)."
+        }
+      },
+      "status": {
+        "title": "I tuoi inviti e il loro stato",
+        "explanation": "Dopo che avrai inviato un link di condivisione, le persone compariranno in questo elenco una volta effettuato l'accesso.",
+        "pending": {
+          "title": "Devono ancora condividere",
+          "explanation": "Chiedi a queste persone di creare un grain e condividerlo con te. Devi aprire effettivamente il grain che hanno condiviso con te!"
+        },
+        "success": {
+          "title": "Inviti riusciti",
+          "explanation": "Hai invitato con successo queste persone. Congratulazioni!"
+        }
+      },
+      "finePrint": {
+        "title": "Le clausole scritte in piccolo",
+        "warningWithAccountLink": "Il bonus per l'invito dura fino a 1 anno dopo l'invito. I termini di questo programma possono cambiare senza preavviso; tali modifiche non avranno però effetto sui bonus già ricevuti. Se ti serve ancora più spazio, <a href=\"%s\">passa a un piano superiore.</a>",
+        "explanation": "Gli abbonati paganti possono ottenere fino a 30 GB di spazio gratuito, 2 GB per ogni persona invitata, oltre allo spazio incluso nel livello del loro account. I titolari di account gratuiti non hanno diritto al bonus per gli inviti."
+      }
+    },
+    "about": {
+      "title": "Informazioni su Sandstorm",
+      "intro": {
+        "explanation": "<a href=\"https://sandstorm.org\">Sandstorm</a> è una piattaforma di hosting open source per istanze personali/private di app web. Gli utenti possono caricare e installare software a scelta tramite una semplice interfaccia web simile a un app store. Oltre a garantire una maggiore privacy, <a href=\"https://sandstorm.org/news/2014-07-21-open-source-web-apps-require-federated-hosting\">questo è l'unico modo per rendere sostenibili le app web open source.</a>",
+        "version": "Versione: %s",
+        "unofficialWarning": "<strong>ATTENZIONE:</strong> questo server esegue una build non ufficiale di Sandstorm che potrebbe contenere modifiche non revisionate dagli sviluppatori."
+      },
+      "changelog": {
+        "title": "Modifiche recenti"
+      },
+      "dependencies": {
+        "title": "Opere di terze parti utilizzate",
+        "license": "licenza",
+        "explanation": "Il copyright di queste opere appartiene ai rispettivi autori; le opere sono usate secondo i termini delle rispettive licenze."
+      },
+      "copyright": {
+        "title": "Copyright",
+        "license": "Il copyright dell'implementazione di Sandstorm appartiene ai contributori di Sandstorm. L'implementazione è distribuita con licenza Apache 2.0."
+      },
+      "terms": {
+        "license": "Licenza",
+        "terms": "Termini di servizio",
+        "privacy": "Informativa sulla privacy"
+      }
+    }
+  },
+  "grains": {
+    "title": "Grain",
+    "grainView": {
+      "notFoundWithId": "Nessun grain trovato con ID %s.",
+      "quotaExhausted": "Impossibile avviare il grain perché la quota del proprietario è esaurita. Se il grain è tuo, passa a un piano di abbonamento superiore per continuare.",
+      "openWithWhichIdentity": "Vuoi rivelare la tua identità a questo grain o rimanere anonimo?",
+      "openInIncognitoMode": "Apri in modalità in incognito",
+      "revealMyIdentity": "Rivela la mia identità"
+    },
+    "grainInMyTrash": {
+      "explanation": "Questo grain è nel tuo cestino. Non puoi accedervi se non lo ripristini nell'elenco principale.",
+      "restore": "Ripristina nell'elenco principale"
+    },
+    "grainInOwnersTrash": {
+      "explanation": "Non puoi più accedere a questo grain perché il proprietario lo ha spostato nel cestino."
+    },
+    "grainOwnerSuspended": {
+      "explanation": "Non puoi più accedere a questo grain perché l'account del proprietario è stato sospeso."
+    },
+    "wrongIdentity": {
+      "explanation": "Questo link era destinato all'utente:"
+    },
+    "requestAccess": {
+      "permissionDenied": "Non hai l'autorizzazione per accedere a questo grain.",
+      "requestAccessHint": "Richiedi accesso",
+      "requestAccess": "Richiedi accesso",
+      "warnIdentityRevealing": "Richiedendo l'accesso rivelerai la tua identità al proprietario del grain.",
+      "sendRequest": "Invio della richiesta...",
+      "waitForApproving": "La richiesta è stata inviata. Riceverai un'e-mail se verrà approvata.",
+      "requestFailed": "La richiesta non è riuscita perché: %s",
+      "signInPlease": "Accedi per richiedere l'accesso."
+    },
+    "invalidToken": {
+      "invalidToken": "Token non valido: %s"
+    },
+    "revokedShareLink": {
+      "linkRevoked": "Spiacenti, questo link è stato revocato."
+    },
+    "grainTitle": {
+      "was": "era: %s",
+      "renamedFrom": "rinominato da: %s"
+    },
+    "grainTitlePopup": {
+      "prompt": "Imposta un nuovo titolo:",
+      "promptNotOwner": "Imposta un nuovo titolo personale: (non modifica il titolo scelto dal proprietario per questo grain)"
+    },
+    "grainDeleteButton": {
+      "hint": "Sposta nel cestino",
+      "text": "Sposta nel cestino"
+    },
+    "grainDeletePopup": {
+      "confirmationMessage": "Vuoi davvero spostare questo grain nel cestino?"
+    },
+    "grainDebugLogButton": {
+      "hint": "Mostra log di debug",
+      "text": "Log"
+    },
+    "grainBackupButton": {
+      "hint": "Scarica backup",
+      "text": "Backup"
+    },
+    "grainBackupPopup": {
+      "title": "Scarica backup",
+      "warning": "Attenzione! Il ripristino di questo backup potrebbe non funzionare come ti aspetti.",
+      "processing": "Preparazione del backup...",
+      "cancelHint": "annulla",
+      "cancel": "Annulla",
+      "confirmHint": "scarica backup",
+      "confirm": "Scarica backup"
+    },
+    "grainCloneButton": {
+      "hint": "Clona grain",
+      "text": "Clona",
+      "copyTitle": "Copia di %s"
+    },
+    "grainClonePopup": {
+      "title": "Clona grain",
+      "processing": "Clonazione del grain..."
+    },
+    "grainRestartButton": {
+      "hint": "Riavvia app",
+      "text": "Riavvia"
+    },
+    "grainSettingsButton": {
+      "hint": "Impostazioni del grain",
+      "text": "Impostazioni"
+    },
+    "grainApiTokenButton": {
+      "hint": "Ottieni webkey",
+      "text": "Ottieni&nbsp;webkey"
+    },
+    "grainApiTokenPopup": {
+      "title": "Webkey",
+      "processing": "Generazione...",
+      "cancel": "Annulla",
+      "copyForExternalApp": "Copia questa webkey e forniscila all'app esterna:",
+      "back": "Torna indietro",
+      "description": "Una webkey consente di collegare un'app esterna (ad esempio un'app mobile) a questa app.",
+      "labelTitle": "Etichetta:",
+      "labelPlaceholder": "es. 'App Android'",
+      "roleTitle": "Ruolo:",
+      "permissionTitle": "accesso completo",
+      "create": "Crea",
+      "webkeyListTitle": "Le tue webkey esistenti:",
+      "revokeHint": "Revoca",
+      "revoke": "Revoca"
+    },
+    "grainShareButton": {
+      "hint": "Condividi l'accesso a questo grain",
+      "text": "Condividi accesso"
+    },
+    "capabilities": {
+      "received": "Risorse esterne a cui questo grain può accedere",
+      "offered": "Accesso che questo grain concede ad altri",
+      "loading": "Caricamento delle capability salvate…",
+      "noneReceived": "Questo grain non ha capability salvate.",
+      "noneOffered": "Questo grain non dichiara alcun tipo di capability.",
+      "unnamed": "Capability senza nome (__id__)",
+      "label": "Etichetta",
+      "type": "Tipo",
+      "source": "Origine",
+      "openProvider": "Apri grain",
+      "saved": "Salvata il",
+      "actions": "Azioni",
+      "tags": "Capability",
+      "apiDetails": "Dettagli API",
+      "status": "Stato",
+      "revoked": "Revocata",
+      "expires": "Scade il __date__",
+      "expiresIfUnused": "Scade il __date__ se non usata",
+      "allAccess": "Accesso completo",
+      "assignedRole": "Ruolo assegnato: __role__",
+      "roleId": "Ruolo assegnato n. __id__",
+      "adds": "Aggiunge: __names__",
+      "removes": "Rimuove: __names__",
+      "allServices": "Tutti i servizi di accesso configurati",
+      "noServices": "Nessun servizio di accesso attendibile",
+      "auth": {
+        "none": "Nessuna autenticazione",
+        "basic": "Autenticazione Basic",
+        "bearer": "Autenticazione Bearer",
+        "refresh": "Token di aggiornamento OAuth"
+      },
+      "transport": {
+        "none": "TCP puro",
+        "tls": "TLS fornito da Sandstorm"
+      },
+      "canonicalUrl": "URL API canonico:",
+      "authentication": "Autenticazione",
+      "oauthScopes": "Ambiti OAuth",
+      "noNamedScopes": "Nessuno elencato",
+      "unreadableTag": "Impossibile leggere i dettagli dell'API.",
+      "loadingOffered": "Caricamento delle capability offerte…",
+      "matchQuality": "Qualità della corrispondenza",
+      "preferred": "Preferita",
+      "acceptable": "Accettabile",
+      "kinds": {
+        "http": "API HTTP",
+        "identity": "Identità",
+        "ipNetwork": "Accesso di rete in uscita",
+        "ipInterface": "Accesso di rete in entrata",
+        "emailVerifier": "Verificatore e-mail",
+        "verifiedEmail": "Indirizzo e-mail verificato",
+        "stripePaymentSource": "Metodo di pagamento",
+        "grainObject": "Oggetto del grain",
+        "grainView": "Vista del grain",
+        "system": "Capability di Sandstorm",
+        "linked": "Capability collegata",
+        "unknown": "Sconosciuto"
+      },
+      "untagged": "Capability senza tag",
+      "drop": "Elimina",
+      "confirmDrop": "Eliminare “__label__” e riavviare questo grain? Il riferimento salvato verrà rimosso e le connessioni attive del grain verranno chiuse. Tutti coloro che usano il grain verranno interrotti e il lavoro non salvato potrebbe andare perso.",
+      "restartFailedAfterDrop": "Il riferimento salvato è stato eliminato, ma il riavvio non è riuscito. Usa Riavvia nella barra degli strumenti del grain per riprovare.",
+      "dropFailed": "Impossibile eliminare la capability. __message__"
+    },
+    "settings": {
+      "title": "Impostazioni del grain",
+      "returnToGrain": "Torna al grain",
+      "scheduledTasks": {
+        "title": "Attività pianificate",
+        "headings": {
+          "description": "Descrizione",
+          "period": "Frequenza",
+          "next": "Prossima esecuzione",
+          "created": "Creata il"
+        },
+        "periodNames": {
+          "annually": "annuale",
+          "monthly": "mensile",
+          "weekly": "settimanale",
+          "daily": "giornaliera",
+          "hourly": "oraria"
+        }
+      }
+    },
+    "whoHasAccessPopup": {
+      "title": "Chi ha accesso",
+      "noLoggedInUsers": "Nessun utente autenticato ha ancora visitato i tuoi link.",
+      "nobody": "Non hai concesso l'accesso a nessuno.",
+      "addedBy": "aggiunto da",
+      "revokeHint": "Revoca",
+      "revoke": "Revoca",
+      "hasCustomPermissions": "[ha autorizzazioni personalizzate]"
+    },
+    "selectRole": {
+      "hint": "seleziona un ruolo"
+    },
+    "emailInviteTab": {
+      "demoModeAlert": "In modalità demo non è possibile inviare e-mail di condivisione. Crea un account per inviarle, oppure ottieni un link condivisibile.",
+      "personalMessagePlaceholder": "Scrivi un messaggio personale (facoltativo)...",
+      "send": "Invia",
+      "sending": "Invio in corso...",
+      "success": "Inviato correttamente.",
+      "reset": "+ Invia altri inviti",
+      "startOver": "<< Ricomincia"
+    },
+    "shareableLinkTab": {
+      "withRoles": "Chiunque abbia questo link:",
+      "withoutRoles": "Chiunque abbia questo link può accedere al grain.",
+      "labelPlaceholder": "Etichetta (facoltativa)",
+      "labelExplanation": "Usa un'etichetta per ricordarti a chi hai inviato questo link univoco.",
+      "create": "Crea",
+      "creating": "Generazione...",
+      "success": "Copia questo link:",
+      "reset": "+ Crea un altro link",
+      "cancel": "Annulla"
+    },
+    "shareWithOthers": {
+      "title": "Condividi con altri",
+      "sendInviteTab": "Invia un invito",
+      "shareableLinkTab": "Ottieni link condivisibile",
+      "whoHasAccess": "Vedi chi ha accesso"
+    },
+    "grainSharePopup": {
+      "oldSharingModelDescription": "Questo grain usa il vecchio modello di condivisione. Puoi condividerlo copiando e incollando l'URL dalla barra degli indirizzi.",
+      "upgradeDescription": "Puoi aggiornare questo grain al nuovo modello, ma chiunque lo abbia ricevuto in condivisione perderà l'accesso: dovrai condividerlo di nuovo.",
+      "upgradeWarning": "L'aggiornamento non può essere annullato.",
+      "upgrade": "aggiorna",
+      "openInIncognitoMode": "Stai visualizzando questo grain in modo anonimo.",
+      "toShareAccess": "Per condividere l'accesso, copia questo link:",
+      "openNonAnonymouslyHead": "Per altre opzioni di condivisione, devi",
+      "openNonAnonymouslyLink": "aprire questo grain in modo non anonimo",
+      "openNonAnonymouslyTail": ".",
+      "signIn": "Per altre opzioni di condivisione, accedi."
+    },
+    "grainPowerboxRequest": {
+      "powerboxRequestHint": "Richiesta Powerbox",
+      "powerboxRequest": "P"
+    },
+    "grainPowerboxOffer": {
+      "powerboxOfferHint": "Offerta Powerbox",
+      "powerboxOffer": "P"
+    },
+    "grainPowerboxOfferPopup": {
+      "title": "Offerta Powerbox",
+      "dismiss": "Ignora"
+    },
+    "share": {
+      "grainNotFoundWithId": "Nessun grain trovato con ID %s. Forse devi accedere con un altro account?",
+      "signIn": "Devi aver effettuato l'accesso per concedere l'accesso a un grain."
+    },
+    "grainlist": {
+      "sandstormGrainListPage": {
+        "introButton": {
+          "hint": "Che cos'è un grain?"
+        },
+        "mainListButton": "Vedi elenco principale",
+        "restoreButton": "Ripristina backup...",
+        "search": {
+          "placeholder": "cerca"
+        },
+        "usageInfo": {
+          "quota": "__count__ di __quota__ grain",
+          "size": "__size__ di __total__ utilizzati"
+        },
+        "trashButton": "Vedi cestino (%s)",
+        "moveToTrash": "Sposta nel cestino",
+        "saveBackup": "Salva backup",
+        "trash": {
+          "emptyButton": "Svuota il cestino",
+          "explanation": "(I grain vengono rimossi definitivamente dopo 30 giorni nel cestino. Per conservare un grain, ripristinalo nell'elenco principale.)"
+        },
+        "noGrains": {
+          "notFound": "<strong>Nessun grain corrispondente.</strong>",
+          "inTrash": "Alcuni grain nel cestino corrispondono alla tua ricerca.",
+          "trashButton": "Vedi cestino",
+          "empty": "<strong>Il cestino è vuoto.</strong>",
+          "explanation": "Non hai ancora nessun grain.",
+          "hasApps": "Seleziona un'app e crea il tuo primo grain.",
+          "hasNoApp": "Installa un'app per creare il tuo primo grain."
+        },
+        "transfers": {
+          "massTransfer": "Trasferimento di massa...",
+          "transfers": "Trasferimenti",
+          "transfer": "Trasferimento",
+          "blockedInitiateBeforeSource": "Sembra che tu stia cercando di avviare un nuovo trasferimento da",
+          "blockedInitiateAfterSource": ", ma hai già un trasferimento in corso. Completa o annulla il trasferimento esistente per continuare.",
+          "incomingTransferActive": "Trasferimento in entrata attivo",
+          "cancel": "Annulla",
+          "remaining": "Rimanenti",
+          "retryErrors": "Riprova quelli non riusciti",
+          "pauseTransfer": "Sospendi trasferimento",
+          "continueTransfer": "Continua trasferimento",
+          "startTransfer": "Avvia trasferimento",
+          "closeTransfer": "Chiudi trasferimento",
+          "outgoingTransferActive": "Trasferimento in uscita attivo",
+          "currentlyTransferring": "Stai trasferendo dei grain a:",
+          "manageAt": "Gestisci il trasferimento su:",
+          "inOrder": "Per avviare un nuovo trasferimento (in entrata o in uscita), devi annullare quello esistente.",
+          "cancelTransfer": "Annulla trasferimento",
+          "initiateInboundTransfer": "Avvia trasferimento in entrata",
+          "initiateOutboundTransfer": "Avvia trasferimento in uscita",
+          "theSandstormServerAt": "Il server Sandstorm all'indirizzo",
+          "wantsToTransfer": "vuole trasferire dei grain a questo server.",
+          "insecureSource": "ATTENZIONE: il server di origine non supporta HTTPS. I dati verranno trasferiti senza crittografia.",
+          "deny": "Rifiuta",
+          "fetchGrainList": "Recupera l'elenco dei grain",
+          "noTransfersInProgress": "Nessun trasferimento in corso.",
+          "transferAllMyGrainsTo": "Trasferisci tutti i miei grain a:",
+          "initiateTransfer": "Avvia trasferimento",
+          "whatDoesThisDo": "A cosa serve?",
+          "whatCan": "Puoi usare questa funzione per trasferire tutti i tuoi grain a un nuovo server Sandstorm. Viene così automatizzato il processo di salvataggio di un backup di ogni grain su questo server e di ripristino di ciascun backup sul server che indichi.",
+          "whatWhen": "Quando avvii il trasferimento qui sopra, verrai reindirizzato al server di <strong>destinazione</strong>, dove ti verrà chiesto di accedere. Potrai quindi scegliere quali grain trasferire e infine avviare il trasferimento. Il trasferimento proseguirà in background; puoi anche uscire dall'account.",
+          "whatOrder": "Perché un trasferimento funzioni, il server di <strong>destinazione</strong> deve poter raggiungere direttamente via internet il server di <strong>origine</strong>. Il contrario invece non è necessario. Puoi quindi eseguire un trasferimento di massa da un server su internet pubblica (come Sandstorm Oasis) a un server su una rete interna privata, ma non viceversa. Se il server di <strong>origine</strong> supporta HTTPS, il trasferimento avverrà tramite HTTPS, indipendentemente dal protocollo del server di <strong>destinazione</strong>.",
+          "warningGiving": "ATTENZIONE: stai autorizzando %s a scaricare tutti i tuoi grain da questo server. Confermi?",
+          "errorAcceptingTransfer": "Errore durante l'accettazione del trasferimento:"
+        }
+      },
+      "sandstormGrainTable": {
+        "bulkAction": {
+          "disabledHints": {
+            "mustSelectGrains": "Per eseguire azioni di gruppo, devi prima selezionare alcuni grain nell'elenco.",
+            "grainsOwnedByOthers": "Alcuni dei grain selezionati appartengono ad altri utenti. Puoi eseguire il backup solo dei tuoi grain."
+          }
+        },
+        "tableHeader": {
+          "title": "Nome",
+          "size": "Dimensione",
+          "lastUsed": "Ultima attività",
+          "ownership": "Mio/Condiviso",
+          "collaborators": "Collaboratori"
+        },
+        "tableBody": {
+          "was": "(era: %s)",
+          "renamedFrom": "(rinominato da: %s)",
+          "new": "Mai aperto",
+          "mine": "Mio grain",
+          "shared": "Condiviso con me"
+        }
+      },
+      "contactAutocomplete": {
+        "contactInputBox": {
+          "placeholder": "Inserisci indirizzi e-mail o nomi"
+        }
+      }
+    }
+  },
+  "notifications": {
+    "appUpdateNotificationItem": {
+      "title": "Sono disponibili aggiornamenti delle app:",
+      "appUpdates": "<strong>__name__</strong>: è disponibile la versione __version__",
+      "submitButton": {
+        "hint": "Aggiorna tutte le app sopra elencate",
+        "text": "Applica aggiornamenti"
+      },
+      "dismissButton": {
+        "hint": "Ignora gli aggiornamenti sopra elencati",
+        "text": "Ignora"
+      }
+    },
+    "mailingListBonusNotificationItem": {
+      "explanationWithBonus": "Iscriviti alla nostra lista di annunci e ottieni <strong>%s di spazio bonus</strong> (1-2 e-mail al mese).",
+      "submitButton": "Iscriviti",
+      "dismissButton": "No, grazie"
+    },
+    "referralNotificationItem": {
+      "paidUser": "Ottieni fino a 30 GB di bonus con il",
+      "unpaidUser": "Grain illimitati e fino a 2 GB di bonus con il",
+      "link": "programma inviti »",
+      "dismissButton": "Ignora"
+    },
+    "adminNotificationItem": {
+      "explanation": "Puoi aiutare Sandstorm inviandoci alcune statistiche di utilizzo anonime. Fai clic qui per saperne di più."
+    },
+    "backgroundedGrainNotificationItem": {
+      "title": "<strong>__grain__</strong> è in esecuzione in background:",
+      "cancelButton": {
+        "hint": "Arresta l'app in background",
+        "text": "Annulla"
+      }
+    },
+    "identityChangesNotificationItem": {
+      "explanation": "Stiamo cambiando il funzionamento delle identità in Sandstorm. Il tuo account potrebbe essere interessato. Fai clic qui per saperne di più."
+    },
+    "grainActivityNotificationItem": {
+      "title": "<strong>__sender__</strong> in <strong>__grain__</strong>:",
+      "dismissButton": {
+        "hint": "Ignora questa notifica",
+        "text": "Ignora"
+      }
+    }
+  },
+  "powerboxBuiltins": {
+    "uiViewPowerboxConfiguration": {
+      "explanation": "con le autorizzazioni:",
+      "fullAccess": "Accesso completo",
+      "connectButton": "Collega",
+      "chooseHostedObjectButton": "Sfoglia il contenuto del grain »"
+    },
+    "ipNetworkPowerboxCard": {
+      "explanation": "Amministratore: concedi tutto l'accesso di rete in uscita",
+      "encryptedWith": "(crittografato con %s)"
+    },
+    "ipInterfacePowerboxCard": {
+      "explanation": "Amministratore: concedi tutto l'accesso di rete in entrata"
+    },
+    "emailVerifierPowerboxCard": {
+      "verifyWith": "Verifica gli indirizzi e-mail tramite %s",
+      "verifyWithAnyService": "Verifica gli indirizzi e-mail tramite qualsiasi servizio di accesso"
+    },
+    "identityPowerboxConfiguration": {
+      "explanation": "con le autorizzazioni:",
+      "fullAccess": "Accesso completo",
+      "connectButton": "Collega"
+    },
+    "addNewVerifiedEmailPowerboxCard": {
+      "explanation": "Aggiungi un nuovo indirizzo"
+    },
+    "httpUrlPowerboxCard": {
+      "useUrl": "Usa %s"
+    },
+    "httpArbitraryPowerboxCard": {
+      "explanation": "Specifica un URL..."
+    },
+    "httpArbitraryPowerboxConfiguration": {
+      "explanation": "Inserisci l'URL:",
+      "placeholder": "https://example.com",
+      "connectButton": "Collega"
+    },
+    "httpOAuthPowerboxCard": {
+      "useService": "Usa %s"
+    },
+    "httpOAuthPowerboxConfiguration": {
+      "requstPermissionsFromService": "Richiesta di autorizzazioni a %s in corso (vedi la finestra popup)."
+    }
+  },
+  "styleguide": {
+    "title": "Guida di stile di Sandstorm",
+    "note": "(nota: è ancora in fase di elaborazione.)",
+    "copyRules": {
+      "title": "Regole per i testi",
+      "rule1": "Sii conciso ma chiaro.  Evita i termini tecnici quando ne bastano di meno tecnici.",
+      "rule2": "Usa la maiuscola per la prima lettera della prima parola di un titolo di sezione o di un pulsante.  Non usarla per la seconda parola né altrove, salvo per i nomi propri come Google o GitHub.",
+      "rule3": "Usa i verbi per il testo dei pulsanti. Il testo deve descrivere cosa succede facendo clic sul pulsante.",
+      "rule4": "Usa i sostantivi per il testo dei link.  Il testo del link deve indicare dove porta.",
+      "rule5": "Usa i sostantivi anche per praticamente tutto il resto, per comunicare l'architettura dell'informazione. I titoli di sezione devono essere sostantivi che descrivono il contenuto della sezione.  Le etichette devono essere sostantivi che descrivono il contenuto del campo."
+    },
+    "styleRules": {
+      "title": "Regole di stile",
+      "rule1": "Attieniti a una tavolozza di colori limitata.  (TODO: aggiungere i colori specifici)",
+      "rule2": "Per il testo dei contenuti usa caratteri di almeno 13px.  La leggibilità è importante e non tutti hanno occhi giovani.",
+      "rule3": "Le aree cliccabili non devono essere inferiori a un quadrato di 32px, o a 26px di altezza se sensibilmente più larghe.  Ricorda che, per la legge di Fitts, è più facile interagire con aree cliccabili grandi."
+    },
+    "forms": {
+      "title": "Moduli",
+      "rule1": "Usa la classe <code>standard-form</code> dove appropriato.",
+      "rule2": "Il pulsante dell'azione principale di un modulo deve trovarsi in basso a destra. I pulsanti secondari devono essere allineati alla sua sinistra.",
+      "rule3": "Nei campi di testo, posiziona le etichette sopra il campo, non di fianco o al suo interno come segnaposto.  Inserisci ulteriori spiegazioni o istruzioni sotto il campo. Il testo segnaposto va usato per gli esempi, non per le istruzioni.",
+      "rule4": "I moduli si usano in genere per interazioni transazionali, in cui all'utente importa se l'operazione riesce o fallisce.  Evita un'interfaccia ottimistica e preferiscine una a più stati che comunichi attività di rete, successo ed errore.  Uno schema comune è:",
+      "rule4-1": "Prevedi lo stato predefinito del modulo.  Disattiva il pulsante di salvataggio finché l'utente non apporta una modifica.",
+      "rule4-2": "Quando l'utente fa clic su un pulsante di azione, avvia la RPC e disattiva l'intero modulo per indicare che l'azione è in corso.",
+      "rule4-3": "Al termine della RPC, se è fallita, mostra un messaggio di errore in cima al contesto a cui si applica l'azione.  Se è riuscita, mostra un messaggio di conferma (sempre in cima al contesto a cui si applica l'azione) oppure, se si trattava di un'interazione modale e il completamento della RPC indica che il flusso di lavoro è andato a buon fine, chiudi il modulo senza altri messaggi."
+    },
+    "example": {
+      "title": "Un esempio:",
+      "label": "E-mail",
+      "placeholder": "alice@example.com",
+      "subtext": "Potresti voler ricevere notifiche.",
+      "submitButton": "Salva",
+      "discardButton": "Scarta"
+    }
+  },
+  "admin": {
+    "title": "Amministrazione",
+    "admin": {
+      "newAdmin": {
+        "title": "Pannello di amministrazione",
+        "wildcardHostBroken": "ATTENZIONE: sembra che WILDCARD_HOST sia configurato in modo errato su questo server.  Finché non lo correggi, non potrai usare nessuna app. Puoi trovare <a target=\"_blank\" href=\"https://docs.sandstorm.org/en/latest/administering/faq/#why-do-i-see-an-error-when-i-try-to-launch-an-app-even-when-the-sandstorm-interface-works-fine\"> maggiori informazioni nella documentazione di Sandstorm</a> e nella console Javascript del browser. Dovrai modificare il DNS, i certificati SSL/TLS o il file sandstorm.conf. Se non vedi informazioni nella console JS, o vuoi verificare di aver risolto il problema, ricarica questa pagina per ripetere il test. Se il problema persiste, <a href=\"https://github.com/sandstorm-org/sandstorm/issues\">segnalalo.</a>",
+        "websocketBroken": "ATTENZIONE: sembra che questo server non riesca a creare una WebSocket. Sandstorm può sembrare funzionante, ma molte app non funzioneranno correttamente. <a target=\"_blank\" href=\"https://docs.sandstorm.org/en/latest/administering/faq/#how-do-i-enable-websockets-proxying-or-why-do-some-apps-seem-to-crash-reload\"> Scopri di più.</a>  Di solito la causa è un reverse proxy, come nginx o Apache, da riconfigurare. Se ritieni che questo messaggio sia un errore, ricarica la pagina o <a href=\"https://github.com/sandstorm-org/sandstorm/issues\">segnala il problema.</a>",
+        "hasSetupToken": "Non hai effettuato l'accesso come amministratore, ma hai un token di configurazione. Puoi <a href=\"/setup\">aprire la procedura di configurazione guidata</a> oppure <a href=\"/admin/status\">visualizzare il log di sistema</a>.",
+        "hasNoSetupToken": "Non hai effettuato l'accesso come amministratore. Per accedere al pannello di amministrazione, entra con un utente amministratore oppure genera un token dalla riga di comando eseguendo `sandstorm admin-token`."
+      },
+      "newAdminRoot": {
+        "configuration": {
+          "title": "Configurazione"
+        },
+        "management": {
+          "title": "Gestione"
+        }
+      }
+    },
+    "identityProviders": {
+      "name": "Provider di accesso",
+      "providers": {
+        "emailPassLess": "E-mail (senza password)"
+      },
+      "subtext": "Come accedono gli utenti.",
+      "newAdminIdentity": {
+        "explanation": "Scegli quali servizi possono usare gli utenti per identificarsi.  Chiunque può accedere, ma solo gli utenti che inviti potranno installare app o creare grain.",
+        "organizationLinkPrefix": "Per configurare l'appartenenza e le impostazioni dell'organizzazione, vedi",
+        "organizationLink": "impostazioni dell'organizzazione",
+        "organizationLinkPostfix": "."
+      },
+      "adminIdentityProviderConfigureEmail": {
+        "title": "Configurazione dell'accesso via e-mail",
+        "error": "Impossibile salvare le modifiche: %s",
+        "warning": "Nota: per usare l'accesso via e-mail, in seguito dovrai configurare l'invio delle e-mail.",
+        "explanation": "L'accesso via e-mail non ha altre opzioni di configurazione.",
+        "saveButton": "Salva",
+        "enableButton": "Abilita",
+        "cancelButton": "Annulla",
+        "disableButton": "Disabilita"
+      },
+      "googleLoginSetupInstructions": {
+        "explanation": "Per prima cosa devi ottenere un Client ID di Google. Segui questi passaggi:",
+        "step1": "Visita <a href=\"https://console.developers.google.com/\" target=\"blank\">https://console.developers.google.com/</a>",
+        "step2": "Se necessario, scegli \"Create Project\". Attendi che Google completi il provisioning.",
+        "step3": "Nella barra laterale sinistra, vai su \"Credentials\" e poi, a destra, su \"OAuth consent screen\". Inserisci un indirizzo e-mail e il nome di un prodotto, quindi salva.",
+        "step4": "Nella barra laterale sinistra, vai su \"Credentials\".  Fai clic sul pulsante \"Create credentials\", quindi seleziona il tipo \"OAuth client ID\".",
+        "step5": "Seleziona \"Web application\" come tipo di applicazione.",
+        "step6": "Imposta Authorized Javascript Origins su: <span class=\"idp-config-url\">%s</span>",
+        "step7": "Imposta Authorized Redirect URI su: <span class=\"idp-config-url\">%s/_oauth/google</span>",
+        "step8": "Termina facendo clic su \"Create\"."
+      },
+      "adminIdentityProviderConfigureGoogle": {
+        "title": "Configurazione dell'accesso con Google",
+        "formerBaseUrlWarning": "Questo server si è spostato da <code>__former__</code> a <code>__current__</code>. Devi visitare <a target=\"_blank\" href=\"https://console.developers.google.com/\">https://console.developers.google.com/</a> e aggiornare \"Authorized Javascript Origins\" e \"Authorized Redirect URI\" di questo Client ID includendo i valori riportati di seguito.",
+        "error": "Impossibile salvare le modifiche: %s",
+        "explanation": "Quindi copia qui sotto il Client ID e il Client secret:",
+        "clientId": "Client ID:",
+        "clientSecret": "Client secret:",
+        "saveButton": "Salva",
+        "enableButton": "Abilita",
+        "cancelButton": "Annulla",
+        "disableButton": "Disabilita"
+      },
+      "githubLoginSetupInstructions": {
+        "explanation": "Per prima cosa devi ottenere un Client ID e un Client secret di Github. Segui questi passaggi:",
+        "step1": "Visita <a href=\"https://github.com/settings/applications/new\" target=\"blank\">https://github.com/settings/applications/new</a>",
+        "step2": "Imposta Homepage URL su: <span class=\"idp-config-url\">%s</span>",
+        "step3": "Imposta Authorization callback URL su: <span class=\"idp-config-url\">%s_oauth/github</span>"
+      },
+      "adminIdentityProviderConfigureGitHub": {
+        "title": "Configurazione dell'accesso con GitHub",
+        "formerBaseUrlWarning": "Questo server si è spostato da <code>__former__</code> a <code>__current__</code>. Devi visitare <a target=\"_blank\" href=\"https://github.com/settings/developers\">https://github.com/settings/developers</a> e aggiornare Homepage URL e Authorization callback URL di questa applicazione con i valori riportati di seguito.",
+        "explanation": "Quindi copia qui sotto il Client ID e il Client secret:",
+        "clientId": "Client ID:",
+        "clientSecret": "Client secret:",
+        "saveButton": "Salva",
+        "enableButton": "Abilita",
+        "cancelButton": "Annulla",
+        "disableButton": "Disabilita"
+      },
+      "adminIdentityProviderConfigureLdap": {
+        "title": "Configurazione dell'accesso LDAP",
+        "error": "Impossibile salvare le modifiche: %s",
+        "url": {
+          "label": "URL del server LDAP:",
+          "subtext": "es. <code>ldap://ldap.example.com:389</code>.  Usa la porta 636 per SSL."
+        },
+        "searchBindDn": {
+          "label": "DN dell'utente di bind",
+          "subtext": "Il DN con cui eseguire il bind quando si cerca un utente nell'albero, es. <code>cn=admin,ou=users,dc=example,dc=com</code>.  Facoltativo, ma necessario se il server non consente ricerche non autenticate."
+        },
+        "searchBindPassword": {
+          "label": "Password dell'utente di bind",
+          "subtext": "Facoltativa, necessaria se indichi il DN di bind qui sopra."
+        },
+        "base": {
+          "label": "DN di base",
+          "subtext": "L'oggetto radice sotto cui cercare i nodi degli account utente, es. <code>ou=users,dc=example,dc=com</code>"
+        },
+        "searchUsername": {
+          "label": "Attributo LDAP del nome utente",
+          "subtext": "L'attributo LDAP di un oggetto utente che rappresenta il nome utente (quello che verrà inserito nel campo del nome utente al momento dell'accesso)."
+        },
+        "nameField": {
+          "label": "Attributo LDAP del nome",
+          "subtext": "L'attributo LDAP di un oggetto utente che rappresenta il nome visualizzato completo dell'utente."
+        },
+        "emailField": {
+          "label": "Attributo LDAP dell'e-mail",
+          "subtext": "L'attributo LDAP di un oggetto utente che rappresenta l'indirizzo e-mail dell'utente."
+        },
+        "filter": {
+          "label": "Criteri di filtro LDAP aggiuntivi",
+          "subtext": "Un frammento di query LDAP facoltativo da includere nella ricerca degli utenti. È usato di rado. Vedi <a target=\"_blank\" href=\"http://www.ietf.org/rfc/rfc2254.txt\">RFC2254</a>."
+        },
+        "caCert": {
+          "label": "Certificato CA LDAP",
+          "placeholder": "-----BEGIN CERTIFICATE-----\nMIID...\n-----END CERTIFICATE-----",
+          "subtext": "È necessario solo se il server supporta SSL e usa una CA privata non compresa tra quelle comunemente attendibili. Nota: NON funziona se inserisci qui il certificato del server LDAP stesso: deve essere il certificato di una CA che ha firmato il certificato del server LDAP."
+        },
+        "saveButton": "Salva",
+        "enableButton": "Abilita",
+        "cancelButton": "Annulla",
+        "disableButton": "Disabilita"
+      },
+      "oidcLoginSetupInstructions": {
+        "explanation": "Per prima cosa devi ottenere un Client ID e un Client secret di OpenID Connect. Segui questi passaggi:",
+        "step1": "Apri l'interfaccia di configurazione del tuo provider di identità",
+        "step2": "Imposta Homepage URL su: <span class=\"idp-config-url\">%s</span>",
+        "step3": "Imposta Authorization callback URL su: <span class=\"idp-config-url\">%s_oauth/oidc</span>"
+      },
+      "adminIdentityProviderConfigureOidc": {
+        "title": "Configurazione dell'accesso con OpenID Connect",
+        "error": "Impossibile salvare le modifiche: %s",
+        "explanation": "Inserisci i dati del tuo provider di identità:",
+        "serverUrl": "URL del server di identità:",
+        "clientId": "Client ID:",
+        "clientSecret": "Client secret:",
+        "advanced-explanation": "Alcuni provider di identità richiedono la configurazione di opzioni avanzate:",
+        "clientAuthMethod": "Metodo di autenticazione del client:",
+        "saveButton": "Salva",
+        "enableButton": "Abilita",
+        "cancelButton": "Annulla",
+        "disableButton": "Disabilita"
+      },
+      "adminIdentityProviderConfigureSaml": {
+        "title": "Configurazione dell'accesso SAML",
+        "explanation": "Il tuo IDP SAML deve essere configurato per restituire un nameID persistente. Inoltre, se non usi Active Directory, <strong>devi</strong> configurare l'IDP affinché fornisca due attributi aggiuntivi, <code>email</code> e <code>displayName</code>.",
+        "serviceUrl": "Il Service URL di questo server è: <code>%s</code>",
+        "logoutUrl": "Il Service Logout URL di questo server è: <code>%s</code>",
+        "metadataUrlAt": "Se il tuo IDP SAML può leggere i metadati del service provider da un URL, puoi indirizzarlo a: <code><a href=\"__href__\" target=\"_blank\">__text__</a></code>",
+        "error": "Impossibile salvare le modifiche: %s",
+        "entryPoint": {
+          "label": "URL del punto di ingresso del provider SAML:",
+          "placeholder": "https://YOUR_SAML_PROVIDER.com/sso/saml"
+        },
+        "logout": {
+          "label": "URL di logout del provider SAML (facoltativo):",
+          "placeholder": "https://YOUR_SAML_PROVIDER.com/sso/saml/SingleLogoutService"
+        },
+        "publicCert": {
+          "label": "Certificato SAML del provider sopra indicato:",
+          "placeholder": "certificato codificato in base64 (es. MIID...8F==)"
+        },
+        "entityId": {
+          "label": "Entity ID:"
+        },
+        "saveButton": "Salva",
+        "enableButton": "Abilita",
+        "cancelButton": "Annulla",
+        "disableButton": "Disabilita"
+      },
+      "adminIdentityProviderTable": {
+        "title": "Provider di accesso",
+        "status": "Stato"
+      },
+      "adminIdentityRow": {
+        "enabled": "Abilitato",
+        "disabled": "Non abilitato",
+        "baseUrlChanged": {
+          "explanation": "Disabilitato a causa della modifica di BASE_URL",
+          "reconfigureButton": "riconfigura"
+        },
+        "configureButton": {
+          "hint": "Configura l'accesso con %s",
+          "text": "Configura"
+        }
+      }
+    },
+    "organization": {
+      "name": "Impostazioni dell'organizzazione",
+      "subtext": "Inserimento e collaborazione più fluidi per i team numerosi.",
+      "organizationSettingsBlurb": {
+        "explanation": "Sandstorm consente di definire un'organizzazione. Puoi applicare automaticamente alcune impostazioni a tutti i suoi membri. Gli utenti dell'organizzazione potranno automaticamente accedere, installare app e creare grain."
+      },
+      "newAdminOrganization": {
+        "success": "Modifiche salvate.",
+        "error": "Impossibile salvare le modifiche: %s",
+        "membership": {
+          "title": "Appartenenza all'organizzazione",
+          "emailToggle": {
+            "label": "Utenti autenticati tramite indirizzo e-mail",
+            "subtext": "Nota: opzione disabilitata perché l'accesso via e-mail non è configurato."
+          },
+          "emailDomain": {
+            "label": "Dominio:",
+            "subtext": "Gli utenti con un indirizzo e-mail di questo dominio saranno membri dell'organizzazione di questo server."
+          },
+          "gappsToggle": {
+            "label": "Utenti autenticati tramite Google Workspace",
+            "subtext": "Nota: opzione disabilitata perché l'accesso con Google non è configurato."
+          },
+          "gappsDomain": {
+            "label": "Dominio:",
+            "subtext": "Gli utenti con un account Google Workspace di questo dominio saranno membri dell'organizzazione di questo server."
+          },
+          "ldapToggle": {
+            "label": "Utenti autenticati tramite LDAP",
+            "subtext": "Nota: opzione disabilitata perché l'accesso LDAP non è configurato."
+          },
+          "oidcToggle": {
+            "label": "Utenti autenticati tramite OpenID Connect",
+            "subtext": "Nota: opzione disabilitata perché l'accesso con OpenID Connect non è configurato."
+          },
+          "samlToggle": {
+            "label": "Utenti autenticati tramite SAML",
+            "subtext": "Nota: opzione disabilitata perché l'accesso SAML non è configurato."
+          }
+        },
+        "settings": {
+          "title": "Impostazioni dell'organizzazione",
+          "disallowGuests": {
+            "label": "Non consentire la collaborazione con utenti esterni all'organizzazione.",
+            "subtext": "Per visualizzare i link di condivisione, gli utenti dovranno accedere come membri dell'organizzazione. L'accesso come ospite sarà disabilitato."
+          },
+          "shareContacts": {
+            "label": "Rendi visibili tra loro tutti gli utenti dell'organizzazione",
+            "subtext": "Questa impostazione aggiunge automaticamente gli utenti dell'organizzazione agli elenchi di contatti reciproci, così che possano condividere grain tra loro.  Disabilitala se l'identità di alcuni utenti deve restare nascosta agli altri."
+          }
+        },
+        "saveButton": "Salva"
+      }
+    },
+    "emailConfig": {
+      "name": "Configurazione e-mail",
+      "subtext": "Come vengono inviate le e-mail agli utenti.",
+      "newAdminEmailConfig": {
+        "outbound": {
+          "title": "E-mail in uscita",
+          "warning": "<strong>L'e-mail non è configurata.</strong> Le funzioni che usano l'e-mail, come l'accesso via e-mail, le notifiche, gli inviti di condivisione e le richieste di accesso, non saranno disponibili finché non la configuri."
+        },
+        "howItWorks": {
+          "title": "Come Sandstorm usa l'e-mail",
+          "explanation": "Sandstorm invia notifiche e-mail, e anche le app di Sandstorm possono farlo. Ogni app riceve un indirizzo e-mail univoco, quindi Sandstorm deve inviare e-mail da diversi indirizzi \"From:\". Per questo l'SMTP di Gmail non funziona, ma esistono altri servizi gratuiti. Vedi <a href=\"https://docs.sandstorm.org/en/latest/administering/email/#outgoing-smtp\">maggiori informazioni nella documentazione</a>."
+        },
+        "success": "Modifiche salvate.",
+        "error": "Impossibile salvare le modifiche: %s",
+        "address": {
+          "hostname": "Host SMTP",
+          "port": "Porta",
+          "subtext": "Usa la porta 25 per SMTP (non crittografato o con StartTLS), la porta 465 per SMTPS crittografato con TLS."
+        },
+        "username": {
+          "label": "Nome utente (facoltativo)"
+        },
+        "password": {
+          "label": "Password (facoltativa)"
+        },
+        "returnAddress": {
+          "label": "Indirizzo e-mail del server Sandstorm",
+          "subtext": "Sandstorm invierà da questo indirizzo le e-mail di accesso, le notifiche sulle richieste di accesso approvate e le altre e-mail. Userà questo indirizzo anche nella busta SMTP."
+        },
+        "submitButton": "Salva configurazione",
+        "testButton": "Prova",
+        "disableButton": "Disabilita e-mail"
+      },
+      "emailTestPopup": {
+        "title": "Invia un'e-mail di prova",
+        "testAddress": {
+          "label": "Invia l'e-mail di prova a:"
+        },
+        "pending": "Invio in corso...",
+        "submitButton": "Invia e-mail di prova",
+        "closeButton": "Chiudi"
+      },
+      "emailDisablePopup": {
+        "title": "Disabilitare davvero l'e-mail?",
+        "explanation": "Verrà disabilitato tutto l'invio di e-mail da questo server, comprese la condivisione via e-mail, l'accesso con token via e-mail (se abilitato) e le notifiche e-mail agli utenti.",
+        "disableButton": "Disabilita e-mail",
+        "closeButton": "Chiudi"
+      }
+    },
+    "personalization": {
+      "name": "Personalizzazione",
+      "subtext": "Personalizza la pagina iniziale, i termini di servizio, l'informativa sulla privacy, ecc.",
+      "newAdminPersonalization": {
+        "serverTitle": {
+          "label": "Titolo del server:",
+          "subtext": "Il nome di questo server, usato nelle comunicazioni con gli utenti."
+        },
+        "splashUrl": {
+          "label": "URL della pagina iniziale (sperimentale):",
+          "subtext": "Questa pagina web verrà mostrata sullo sfondo, dietro la finestra di accesso (la home page quando non si è autenticati). Per motivi di sicurezza, la pagina deve essere ospitata sul wildcard host di questo server Sandstorm (altrimenti verrà bloccata da <code>Content-Security-Policy</code>). Per ospitare i contenuti consigliamo un'app di pubblicazione web statica come <a target=\"_blank\" href=\"https://apps.sandstorm.org/app/nqmcqs9spcdpmqyuxemf0tsgwn8awfvswc58wgk375g4u25xv6yh/?host=%s\">Hacker CMS</a>.<strong>ATTENZIONE: questa funzione è sperimentale; in particolare, lo stile e la posizione del riquadro di accesso possono cambiare senza preavviso.</strong> Facci sapere se vorresti che diventasse stabile."
+        },
+        "signupDialog": {
+          "label": "Finestra di registrazione:",
+          "subtext": "Questo testo verrà mostrato agli utenti che fanno clic sui link di registrazione."
+        },
+        "termsOfService": {
+          "label": "URL dei termini di servizio:",
+          "placeholder": "https://example.com/tos",
+          "subtext": "Se indicato, i nuovi utenti dovranno accettare i termini di servizio collegati."
+        },
+        "privacyPolicy": {
+          "label": "URL dell'informativa sulla privacy:",
+          "placeholder": "https://example.com/privacy",
+          "subtext": "Se indicato, i nuovi utenti dovranno accettare l'informativa sulla privacy collegata."
+        },
+        "whitelabeling": {
+          "title": "White label",
+          "logo": {
+            "label": "Logo personalizzato nella finestra di accesso",
+            "resetButton": "Usa predefinito",
+            "uploadButton": "Carica logo"
+          },
+          "hideTroubleshooting": {
+            "label": "Nascondi il pulsante di risoluzione dei problemi"
+          },
+          "hideAbout": {
+            "label": "Nascondi i link \"Informazioni su Sandstorm\""
+          },
+          "hideSendFeedback": {
+            "label": "Nascondi il link \"Invia feedback\""
+          },
+          "useServerTitleForHomeText": {
+            "label": "Usa il titolo del server (sopra) per il link alla home",
+            "subtext": "Se abilitata, sostituisce l'etichetta predefinita \"Sandstorm\" del link in alto a sinistra con quanto indicato sopra come titolo del server."
+          },
+          "customLoginProviderName": {
+            "label": "Testo personalizzato del pulsante di accesso",
+            "subtext": "Sostituisce i testi \"con LDAP\" e \"con SAML\" nella pagina di accesso con il testo indicato."
+          }
+        },
+        "saveButton": "Salva"
+      }
+    },
+    "preinstalledApps": {
+      "name": "App preinstallate",
+      "subtext": "Scegli le app da preinstallare per i nuovi utenti.",
+      "newAdminPreinstalledApps": {
+        "explanation": "Le app che imposti come preinstallate in questa pagina verranno installate automaticamente (e mostrate in /apps) per i nuovi utenti.",
+        "productivitySuite": {
+          "label": "Suite di produttività",
+          "subtext": "Consigliamo di preinstallare queste app di base, utili alla maggior parte degli utenti."
+        },
+        "systemSuite": {
+          "label": "App di sistema",
+          "subtext": "Consigliamo di preinstallare queste app di sistema, che ampliano notevolmente le capacità di Sandstorm."
+        },
+        "allApps": {
+          "label": "Tutte le app del market",
+          "subtext": "Le app selezionate qui sotto verranno installate per impostazione predefinita per tutti i nuovi utenti.",
+          "lessButton": "Mostra meno app",
+          "moreButton": "Mostra altre %s app"
+        },
+        "saveButton": "Salva"
+      },
+      "_appRow": {
+        "download": {
+          "success": "Scaricata",
+          "failed": "Non riuscito"
+        }
+      }
+    },
+    "appSources": {
+      "name": "Fonti delle app",
+      "subtext": "Dove cercare app e aggiornamenti.",
+      "newAdminAppSources": {
+        "appMarketUrl": {
+          "label": "URL del market delle app",
+          "subtext": "Il pulsante \"Installa...\" della pagina App rimanderà a questo URL."
+        },
+        "enableAppUpdates": {
+          "label": "Abilita le notifiche di aggiornamento delle app",
+          "subtext": "Il server Sandstorm scaricherà automaticamente ogni giorno gli aggiornamenti delle app e invierà agli utenti una notifica per chiedere se vogliono aggiornare le app installate."
+        },
+        "appIndexUrl": {
+          "label": "URL dell'indice delle app",
+          "subtext": "È l'URL che il server Sandstorm controllerà per sapere se ci sono aggiornamenti delle app."
+        },
+        "saveButton": "Salva",
+        "restoreButton": "Ripristina predefiniti"
+      }
+    },
+    "networking": {
+      "name": "Rete",
+      "altName": "Sicurezza",
+      "subtext": "Controlla come si accede alla rete.",
+      "newAdminNetworking": {
+        "ipBlacklist": {
+          "label": "Lista nera degli IP per le richieste lato server:",
+          "subtext": "Agli utenti sarà vietato inviare richieste a questi indirizzi IP. Sono incluse le richieste inviate da un'app, il download di un file SPK da un URL fornito dall'utente, ecc. Puoi indicare un indirizzo IP o una rete (in notazione CIDR, es. \"127.0.0.0/8\") per riga. Il valore predefinito comprende gli indirizzi locali e di rete privata standard. Nota: quando è in uso un proxy HTTP, questa impostazione potrebbe essere ignorata; il proxy deve implementare una propria lista nera."
+        },
+        "saveButton": "Salva",
+        "restoreButton": "Ripristina predefiniti"
+      }
+    },
+    "certificates": {
+      "name": "Certificati SSL/TLS",
+      "subtext": "Configura i certificati manualmente o con Let's Encrypt.",
+      "newAdminCertificates": {
+      }
+    },
+    "users": {
+      "name": "Utenti",
+      "subtext": "Gestisci tutti gli utenti di questa installazione di Sandstorm."
+    },
+    "userAccounts": {
+      "newAdminUserTableRow": {
+        "admin": {
+          "hint": "Amministratore",
+          "cap": "A"
+        },
+        "user": {
+          "hint": "Utente",
+          "cap": "U"
+        },
+        "visitor": {
+          "hint": "Visitatore",
+          "cap": "V"
+        },
+        "unknownIdentity": "Credenziale sconosciuta",
+        "unknownIdentifier": "identificativo sconosciuto",
+        "manageButton": "Gestisci"
+      },
+      "newAdminUserTable": {
+        "header": {
+          "name": "Nome",
+          "credentials": "Credenziali",
+          "created": "Creato",
+          "lastActive": "Ultima attività",
+          "actions": "Azioni"
+        },
+        "inviteLink": "Invita un nuovo utente",
+        "notFound": "Nessun utente corrisponde al filtro.",
+        "processing": "Caricamento degli utenti..."
+      },
+      "newAdminUsers": {
+        "search": {
+          "placeholder": "cerca"
+        },
+        "filter": {
+          "explanation": "Mostra:",
+          "admin": "Amministratore",
+          "user": "Utente",
+          "visitor": "Visitatore"
+        }
+      }
+    },
+    "userDetails": {
+      "newAdminUserDetailsIdentityTableRow": {
+        "profilePicture": {
+          "label": "Immagine del profilo"
+        },
+        "handle": {
+          "title": "Handle",
+          "emails": "E-mail"
+        },
+        "pronouns": {
+          "hint": "Pronomi",
+          "label": "Pronomi"
+        },
+        "emails": {
+          "hint": "E-mail",
+          "label": "E-mail",
+          "primary": "Principale",
+          "verified": "Verificata",
+          "unverified": "Non verificata",
+          "notFound": "Nessun indirizzo e-mail noto."
+        },
+        "properties": {
+          "login": "Può accedere",
+          "org": "Membro dell'org."
+        },
+        "unkonwn": {
+          "profilePicture": {
+            "cell": "(nome sconosciuto)"
+          },
+          "service": {
+            "hint": "servizio sconosciuto",
+            "label": "(servizio sconosciuto)",
+            "cell": "(nome sconosciuto)"
+          },
+          "handle": {
+            "cell": "(handle sconosciuto)"
+          },
+          "pronouns": {
+            "cell": "(pronomi sconosciuti)"
+          },
+          "created": {
+            "cell": "data di creazione sconosciuta"
+          },
+          "lastActive": {
+            "cell": "data di attività sconosciuta"
+          }
+        }
+      },
+      "newAdminUserDetailsIdentityTable": {
+        "header": {
+          "credential": "Credenziale",
+          "created": "Creata",
+          "lastActive": "Ultima attività",
+          "properties": "Proprietà"
+        }
+      },
+      "newAdminUserDetails": {
+        "role": {
+          "title": "Ruolo",
+          "admin": {
+            "label": "Amministratore",
+            "explanation": "Gestisce tutti gli account.  Può installare app, creare grain e amministrare il server.",
+            "isAdmin": "Ruolo attuale",
+            "isNotAdmin": "Promuovi ad amministratore"
+          },
+          "user": {
+            "label": "Utente",
+            "explanation": "Può installare app e creare grain.",
+            "isUser": "Ruolo attuale",
+            "isAdmin": "Declassa a utente",
+            "isNotUser": "Promuovi a utente"
+          },
+          "visitor": {
+            "label": "Visitatore",
+            "explanation": "Può usare e ricondividere i grain condivisi, ma non può creare grain propri né installare app.",
+            "isVisitor": "Ruolo attuale",
+            "isNotVisitor": "Declassa a visitatore"
+          }
+        },
+        "credentials": {
+          "title": "Credenziali"
+        },
+        "profile": {
+          "title": "Profilo"
+        },
+        "status": {
+          "title": "Stato",
+          "deleting": "Sospeso - In attesa di eliminazione %s",
+          "suspended": "Sospeso",
+          "active": "Attivo",
+          "unsuspendButton": "Riattiva account",
+          "suspendButton": "Sospendi account",
+          "deleteButton": "Elimina account"
+        },
+        "deletePopup": {
+          "title": "Elimina %s",
+          "explanation": "Stai per contrassegnare l'account di %s per l'eliminazione. L'account verrà sospeso e gli amministratori avranno 7 giorni per annullare l'eliminazione tornando su questa pagina e facendo clic sul pulsante \"Riattiva account\". %s <strong>non</strong> potrà impedire la sospensione né l'eliminazione.",
+          "detail": "Dopo 7 giorni, l'account di %s verrà eliminato definitivamente. L'eliminazione di questo account comporterà:",
+          "detail1": "L'eliminazione definitiva di tutti i grain creati da %s",
+          "detail2": "La revoca di tutti i link di condivisione creati da %s",
+          "detail3": "La rimozione di %s dagli elenchi di contatti di tutti gli utenti",
+          "detail4": "L'eliminazione di tutte le credenziali appartenenti a questo account (escluse quelle associate anche a un altro account).",
+          "deleteButton": "Elimina account",
+          "cancelButton": "Annulla"
+        },
+        "suspendPopup": {
+          "title": "Sospendi %s",
+          "detail": "La sospensione di questo account utente comporterà:",
+          "detail1": "Il blocco dell'apertura di tutti i grain creati da %s",
+          "detail2": "La disattivazione di tutti i link di condivisione creati da %s",
+          "detail3": "Ciò vale anche per tutte le credenziali appartenenti a questo account (escluse quelle associate a un altro account)",
+          "suspendButton": "Sospendi account",
+          "cancelButton": "Annulla"
+        },
+        "loading": "Caricamento dei dati utente..."
+      }
+    },
+    "userInvite": {
+      "newAdminUserInviteLink": {
+        "explanation": "Puoi invitare altre persone a creare un account sul tuo server fornendo loro un link di creazione account. Gli invitati riceveranno i permessi di Utente e potranno installare app e creare grain propri. Se invece vuoi condividere un grain specifico con qualcuno, puoi farlo dal menu \"Condividi accesso\" del grain.",
+        "title": "Crea un link",
+        "invite": {
+          "explanation": "Verrà creato un link di creazione account che potrai inviare a qualcuno.",
+          "createButton": "Crea link"
+        }
+      },
+      "newAdminUserInviteEmail": {
+        "title": "Invia un'e-mail",
+        "emailWarning": {
+          "explanation": "L'e-mail non è configurata, quindi l'invio di inviti via e-mail è disabilitato.",
+          "configureLink": "Configura e-mail"
+        },
+        "explanation": "Verrà creato un link e inviato tramite e-mail.",
+        "to": {
+          "label": "A:",
+          "placeholder": "alice@email.com\nbob@example.com",
+          "subtext": "Indirizzi e-mail, uno per riga."
+        },
+        "subject": {
+          "label": "Oggetto:"
+        },
+        "body": {
+          "label": "Testo:",
+          "subtext": "<code>$KEY</code> verrà sostituito dal link appena generato."
+        },
+        "sendButton": "Invia invito"
+      },
+      "newAdminUserInvite": {
+        "title": "Invita"
+      }
+    },
+    "systemStatus": {
+      "name": "Log di sistema",
+      "subtext": "Visualizza il log di debug di Sandstorm.",
+      "newAdminLogContents": {
+        "ellipsis": "..."
+      },
+      "newAdminStatus": {
+        "downloadButton": "Scarica il log completo"
+      }
+    },
+    "stats": {
+      "name": "Statistiche",
+      "subtext": "Visualizza le statistiche di utilizzo di questo server.",
+      "header": {
+        "date": "data",
+        "users": "utenti",
+        "grains": "grain",
+        "appName": "Nome app",
+        "owners": "proprietari",
+        "sharedUsers": "utenti in condivisione",
+        "daily": "giornaliero",
+        "weekly": "settimanale",
+        "monthly": "mensile",
+        "forever": "da sempre"
+      },
+      "body": {
+        "notFound": "Non ci sono ancora statistiche registrate.",
+        "loading": "Caricamento..."
+      },
+      "newAdminStats": {
+        "share": {
+          "title": "Pubblica in forma anonima al team di sviluppo di Sandstorm",
+          "explanation": "Vorremmo sapere quanti sono gli utenti di Sandstorm, per creare grafici e simili.  Possiamo inviare una volta al giorno al team di Sandstorm i numeri di questa pagina, così da aggiungerli ai totali?  Le statistiche inviate sono anonime.",
+          "enableButton": "Invia statistiche anonime",
+          "disableButton": "Non inviare",
+          "control": {
+            "explanation": "Agli sviluppatori di Sandstorm piace sapere quanti sono gli utenti, per creare grafici e simili.  Puoi aiutarci accettando di condividere una volta al giorno con il team di Sandstorm i numeri di questa pagina, così da aggiungerli ai nostri totali. Le statistiche condivise vengono inviate in forma anonima.",
+            "label": "Invio di statistiche anonime a Sandstorm:",
+            "enabled": "Abilitato",
+            "disabled": "Disabilitato",
+            "disableButton": "Disabilita",
+            "enableButton": "Abilita"
+          }
+        },
+        "json": {
+          "title": "Visualizza come JSON",
+          "explanation": "Se vuoi integrare le statistiche di Sandstorm in uno strumento interno, usa questo link segreto per ottenere le tabelle sottostanti in formato JSON. Puoi revocare in qualsiasi momento il link attuale generandone uno nuovo.",
+          "label": "Link JSON delle statistiche:",
+          "regenerateButton": "Genera nuovo link"
+        },
+        "userGrains": {
+          "title": "Utenti e grain",
+          "current": "In questo momento: __users__ utenti, __grains__ grain",
+          "today": "Oggi: __users__ utenti, __grains__ grain"
+        },
+        "apps": {
+          "title": "App",
+          "label": "Seleziona una data:"
+        }
+      }
+    },
+    "maintenanceMessage": {
+      "name": "Messaggio di manutenzione",
+      "subtext": "Comunica agli utenti eventuali interruzioni del servizio.",
+      "newAdminMaintenance": {
+        "explanation": "Puoi impostare un messaggio di manutenzione che verrà mostrato a tutti gli utenti nella barra dei menu, in alto a destra. È utile per annunciare una manutenzione programmata, così che gli utenti siano preparati all'interruzione. Se il testo è vuoto, non verrà mostrato alcun messaggio.",
+        "variables": "Nel campo \"Testo del messaggio\" puoi usare le seguenti variabili, che verranno sostituite automaticamente con valori utili:",
+        "variable1": "<code>$TIME</code> : l'ora di \"Orario di manutenzione\", convertita nel fuso orario dell'utente (es. \"13:15:45\")",
+        "variable2": "<code>$DATE</code> : la data di \"Orario di manutenzione\", convertita nel fuso orario dell'utente (es. \"19/6/2015\")",
+        "variable3": "<code>$IN_COUNTDOWN</code> : un conto alla rovescia attivo fino a \"Orario di manutenzione\" (es. \"in 3 days\" o \"in 1 minute\"). Mostra \"any moment\" all'ora indicata in \"Orario di manutenzione\" e scompare dopo un'ora.",
+        "messageText": {
+          "label": "Testo del messaggio:",
+          "subtext": ""
+        },
+        "maintenanceTime": {
+          "label": "Orario di manutenzione:",
+          "subtext": "L'ora in cui intendi iniziare la manutenzione, nel formato \"%s\"."
+        },
+        "url": {
+          "label": "URL del link (facoltativo):",
+          "subtext": "Se indicato, il messaggio di manutenzione sarà un link cliccabile all'URL fornito."
+        },
+        "saveButton": "Imposta messaggio"
+      }
+    },
+    "networkCapabilities": {
+      "name": "Capability di rete",
+      "subtext": "Gestisci l'accesso diretto alla rete dei grain.",
+      "explanation": "Questa pagina mostra le capability di rete concesse ai grain. Per impostazione predefinita, i grain hanno un accesso alla rete molto limitato. Un grain può richiedere l'accesso completo alla rete mentre è in uso. Solo un amministratore può approvare la richiesta, concedendo al grain una \"capability di rete\".",
+      "newAdminNetworkCapabilitiesTableCapabilityRow": {
+        "adminAccount": "Account amministratore %s",
+        "unknownGranter": "Concedente sconosciuto",
+        "anyone": "Chiunque abbia il token",
+        "unknownRecipient": "Destinatario sconosciuto",
+        "revoked": "Revocata",
+        "revokeButton": "Revoca"
+      },
+      "newAdminNetworkCapabilitiesTable": {
+        "header": {
+          "grantBy": "Concessa da",
+          "grantTo": "Concessa a",
+          "grantTime": "Data e ora",
+          "actions": "Azioni"
+        },
+        "notFound": "Nessuna capability trovata."
+      },
+      "newAdminNetworkCapabilitiesSection": {
+        "filter": {
+          "label": "Visualizzazione:",
+          "active": "Attive (%s)",
+          "revoked": "Revocate (%s)"
+        }
+      },
+      "newAdminNetworkCapabilities": {
+        "networkCaps": "Accesso di rete in uscita",
+        "networkCapsTls": "Accesso di rete in uscita crittografato con TLS",
+        "interfaceCaps": "Accesso di rete in entrata"
+      }
+    },
+    "hostingManagement": {
+      "name": "Gestione dell'hosting",
+      "newAdminHostingManagement": {
+        "explanation": "Questa funzione è sperimentale e al momento funziona solo con il provider di accesso LDAP. Usala con cautela.",
+        "quotaEnabled": {
+          "label": "Abilita le quote per gli utenti",
+          "subtext": "Abilita la gestione delle quote su questo server. Richiede la configurazione sia di SAML sia di LDAP; per la corrispondenza tra i due verranno usati gli indirizzi e-mail."
+        },
+        "quotaLdapAttribute": {
+          "label": "Attributo LDAP della quota",
+          "subtext": "È il nome dell'attributo che verrà cercato in LDAP per determinare la quota di un utente."
+        },
+        "billingPromptUrl": {
+          "label": "URL dell'avviso di fatturazione",
+          "subtext": "È l'URL che verrà usato nell'avviso di fatturazione."
+        },
+        "saveButton": "Salva",
+        "restoreButton": "Ripristina predefiniti"
+      }
+    }
+  },
+  "people": {
+    "title": "Persone"
+  },
+  "sharingLinks": {
+    "title": "Link di condivisione"
+  },
+  "apps": {
+    "title": "App",
+    "appList": {
+      "uninstallingHint": "Fine disinstallazione",
+      "doneUninstalling": "Fine disinstallazione",
+      "uninstallHint": "Disinstalla un'app",
+      "uninstallButton": "Disinstalla...",
+      "uploadApp": "Carica app...",
+      "searchHint": "Cerca",
+      "search": "cerca",
+      "mostUsed": "Più usate",
+      "allApps": "Tutte le app",
+      "install": "Installa...",
+      "fromMarket": "dal market delle app",
+      "uninstall": "Disinstalla",
+      "noMatchApp": "Non hai app installate con questo nome. Prova a <a href=\"__url__\">cercare nel market delle app &raquo;</a>",
+      "unauthorized": "Non autorizzato! :(",
+      "unauthorizedText": "Questo è un server Sandstorm privato. Per installare app devi essere invitato dall'amministratore, che può farlo dal pannello di amministrazione.",
+      "intro": "<strong>Ti diamo il benvenuto!</strong><br>Crea documenti, chat, blog e molto altro.<br><br>Inizia installando un'app.",
+      "doneButton": "Ho capito"
+    },
+    "install": {
+      "sandstormAppInstallPage": {
+        "title": "Installa app",
+        "error": {
+          "title": "Installazione dell'app non riuscita",
+          "retryButton": "Riprova"
+        },
+        "stepWait": {
+          "title": "In attesa dell'accesso in scrittura..."
+        },
+        "stepDownload": {
+          "title": "Download in corso...",
+          "cancelButton": "Annulla"
+        },
+        "stepVerify": {
+          "title": "Verifica in corso..."
+        },
+        "stepUnpack": {
+          "title": "Estrazione in corso..."
+        },
+        "stepAnalyze": {
+          "title": "Analisi in corso..."
+        },
+        "stepConfirm": {
+          "upgrade": {
+            "explanation": "Hai installata una versione precedente di questa app.  Vuoi aggiornarla?",
+            "button": "Aggiorna %s"
+          },
+          "downgrade": {
+            "explanation": "Hai già installata una versione più recente di questa app.  Vuoi davvero tornare a questa versione precedente?",
+            "button": "Esegui il downgrade di %s"
+          },
+          "install": {
+            "button": "Installa %s"
+          }
+        },
+        "stepRun": {
+          "title": "%s installata",
+          "explanation": "Installazione completata.",
+          "appDetailsLink": "Vai a %s"
+        },
+        "stepDelete": {
+          "title": "Eliminazione in corso",
+          "explanation": "Il server sta eliminando questa app..."
+        },
+        "stepFailed": {
+          "title": "Non riuscito",
+          "explanation": "Installazione non riuscita: %s"
+        }
+      }
+    },
+    "appDetails": {
+      "sandstormAppDetailsPage": {
+        "newerVersion": {
+          "explanation": "Alcuni dei tuoi file sono stati creati con una versione più recente di questa app.  Continueranno a usare quella versione, perché tornare indietro potrebbe danneggiarli."
+        },
+        "olderVersion": {
+          "explanation": "Alcuni dei tuoi grain sono stati creati con una versione precedente di questa app.  Vuoi aggiornarli?",
+          "upgradeButton": "Aggiorna grain"
+        },
+        "search": {
+          "hint": "Cerca",
+          "placeholder": "cerca"
+        },
+        "trash": {
+          "explanation": "I grain vengono rimossi definitivamente dopo 30 giorni nel cestino. Per conservare un grain, ripristinalo nell'elenco principale."
+        },
+        "noGrains": {
+          "notFound": "<strong>Nessun grain corrispondente.</strong>",
+          "inTrash": "Alcuni grain nel cestino corrispondono alla tua ricerca.",
+          "trashButton": "Vedi cestino"
+        }
+      },
+      "sandstormAppDetails": {
+        "websiteLink": "Sito web",
+        "appMarketLink": "Market delle app",
+        "sourceCodeLink": "Codice sorgente",
+        "bugReportLink": "Segnala un problema",
+        "mainListButton": "Vedi elenco principale",
+        "trashButton": "Vedi cestino",
+        "uninstallButton": "Disinstalla",
+        "restoreButton": "Ripristina backup di un grain...",
+        "version": {
+          "label": "Versione"
+        },
+        "lastUpdate": {
+          "label": "Ultimo aggiornamento",
+          "unknown": "<sconosciuto>"
+        },
+        "publisher": {
+          "label": "Firmata da"
+        },
+        "hasFingerprint": "L'editore dell'app ha dimostrato tramite PGP di controllare questi account.",
+        "noFingerprint": "Questa app non è firmata dal suo creatore; non è possibile verificarne l'autore."
+      }
+    }
+  },
+  "accounts": {
+    "title": "Impostazioni dell'account",
+    "accountSettings": {
+      "sandstormAccountSettings": {
+        "title": "Account",
+        "identities": {
+          "title": "Il mio profilo",
+          "success": "Operazione riuscita: %s",
+          "linkedCredentials": "Credenziali collegate",
+          "linkNewIdentity": {
+            "title": "Collega una nuova credenziale:",
+            "cancelButton": "Annulla",
+            "linkButton": "Collega nuova credenziale",
+            "logoutAllButton": "Esci da tutte le altre sessioni"
+          },
+          "email": {
+            "title": "Indirizzo e-mail principale per le notifiche di servizio",
+            "primary": "Principale",
+            "primaryButton": "Imposta come principale",
+            "notFound": " Nessun indirizzo e-mail verificato! ",
+            "addNew": "Aggiungi un nuovo indirizzo e-mail"
+          }
+        },
+        "billing": {
+          "title": "Fatturazione"
+        },
+        "deleteAccount": {
+          "title": "Elimina account",
+          "button": "Elimina il tuo account"
+        },
+        "deletePopup": {
+          "title": "Elimina il tuo account",
+          "explanation": "Stai per contrassegnare il tuo account per l'eliminazione. L'account verrà sospeso e avrai 7 giorni per annullare l'eliminazione accedendo di nuovo.",
+          "results": "Dopo 7 giorni, il tuo account verrà eliminato definitivamente. L'eliminazione comporterà:",
+          "result1": "L'eliminazione definitiva di tutti i grain che hai creato",
+          "result2": "La revoca di tutti i link di condivisione che hai creato",
+          "result3": "La tua rimozione dagli elenchi di contatti di tutti gli utenti",
+          "result4": "L'eliminazione di tutte le credenziali appartenenti al tuo account (escluse quelle associate anche a un altro account).",
+          "confirm": "Per confermare, digita \"delete my account\" qui sotto.",
+          "goodbye": "Ci dispiace vederti andare. Se vuoi, condividi il tuo feedback con l'amministratore del server.",
+          "feedbackPlaceholder": "Facoltativo",
+          "deleteButton": "Elimina account",
+          "cancelButton": "Annulla"
+        }
+      },
+      "sandstormAccountsFirstSignIn": {
+        "title": "Conferma il tuo profilo",
+        "success": "Operazione riuscita: %s"
+      },
+      "accountSuspended": {
+        "title": "Hai sospeso questo account.",
+        "deletedIn": "Questo account verrà eliminato tra %s. Vuoi annullare l'eliminazione e ripristinarlo?",
+        "suspended": "Questo account è sospeso e tutti i suoi grain e le sue condivisioni sono disattivati. Vuoi ripristinarlo?",
+        "restoreButton": "Ripristina account",
+        "logoutButton": "Esci"
+      },
+      "_accountProfileEditor": {
+        "picture": {
+          "label": "Immagine del profilo:",
+          "uploadButton": "Carica nuova immagine",
+          "subtext": "Questa immagine verrà mostrata agli altri utenti per aiutarli a identificarti.",
+          "maxSize": "512x512px, max 64KiB."
+        },
+        "fullName": {
+          "label": "Nome completo:",
+          "placeholder": "nome completo",
+          "subtext": "Nome e cognome come vuoi che appaiano agli altri. Non deve essere necessariamente il tuo vero nome."
+        },
+        "handle": {
+          "label": "Handle:",
+          "placeholder": "handle",
+          "hint": "Gli handle devono iniziare con una lettera minuscola e contenere solo lettere minuscole, cifre e trattini bassi.",
+          "subtext": "Verrà mostrato nelle app che usano gli handle. L'handle deve iniziare con una lettera e contenere solo lettere minuscole, cifre e trattini bassi."
+        },
+        "emailList": {
+          "label": "E-mail:"
+        },
+        "pronoun": {
+          "label": "Pronome preferito:",
+          "neutral": "they (non specificato)",
+          "male": "lui (maschile)",
+          "female": "lei (femminile)",
+          "robot": "it (robot)"
+        },
+        "agreedToTerms": {
+          "agreeTo": " Ho letto e accetto i seguenti documenti:",
+          "termsOfServiceLink": "Termini di servizio",
+          "and": " e ",
+          "privacyLink": "Informativa sulla privacy"
+        },
+        "saveButton": "Salva",
+        "continueButton": "Continua",
+        "cancelButton": "Annulla"
+      }
+    },
+    "loginButtons": {
+      "icon": {
+        "info": "i"
+      },
+      "loginButtons": {
+        "createButton": "Crea account",
+        "signInButton": "Accedi"
+      },
+      "accountButtons": {
+        "loading": "Caricamento..."
+      },
+      "_loginButtonsLoggedInDropdown": {
+        "revealIdentity": "Rivela identità",
+        "title": "Account",
+        "sendFeedback": "Invia feedback",
+        "referralProgram": "Programma inviti",
+        "signOutButton": "Esci"
+      },
+      "_loginButtonsLoggedOutDropdown": {
+        "demo": {
+          "title": "Crea account",
+          "explanation": "ATTENZIONE: i dati della demo verranno eliminati."
+        },
+        "title": "Accedi",
+        "shared": {
+          "explanation": "Accedi affinché i collaboratori sappiano chi sei."
+        },
+        "signInButton": "Accedi",
+        "anonymousButton": "Rimani anonimo"
+      },
+      "oauthLoginButton": {
+        "with": "con "
+      },
+      "devLoginForm": {
+        "label": "con un account Dev",
+        "hint": "comprimi",
+        "alice": "Alice (amministratore)",
+        "bob": "Bob",
+        "carol": "Carol",
+        "dave": "Dave",
+        "customPlaceholder": "Eve",
+        "customButton": "Personalizzato"
+      },
+      "loginButtonsList": {
+        "configure": "configura accesso",
+        "troubleshooting": "risoluzione dei problemi",
+        "about": "informazioni su Sandstorm"
+      },
+      "emailLoginForm": {
+        "description": "con e-mail",
+        "sendButtonText": "invia e-mail di accesso"
+      },
+      "emailAuthenticationForm": {
+        "hint": "L'accesso via e-mail senza password ti consente di accedere con un indirizzo e-mail. Non serve una password: a ogni accesso ti inviamo un nuovo codice di conferma via e-mail. Dovrai accedere una sola volta per dispositivo.",
+        "token": {
+          "explanation": "Abbiamo inviato un'e-mail di accesso a %s. Potrebbe volerci qualche istante prima che compaia nella posta in arrivo.",
+          "label": "Inserisci il token:",
+          "confirmButton": "Conferma",
+          "cancelButton": "Annulla"
+        },
+        "disabled": "Prima che tu possa confermare l'e-mail, un amministratore del server deve abilitare l'autenticazione via e-mail."
+      },
+      "ldapLoginForm": {
+        "username": {
+          "label": "nome utente",
+          "hint": "È il tuo nome utente LDAP, quello che usi normalmente per accedere agli altri servizi interni della tua azienda."
+        },
+        "password": {
+          "label": "password",
+          "hint": "È la tua password LDAP, quella che usi normalmente per accedere agli altri servizi interni della tua azienda."
+        },
+        "loginButton": "Accedi"
+      },
+      "_loginButtonsSeparator": {
+        "or": "oppure"
+      }
+    },
+    "identity": {
+      "identityLoginInterstitial": {
+        "title": "Accesso in corso...",
+        "loading": "caricamento...",
+        "logoutButton": "Esci",
+        "cancelButton": "Annulla",
+        "goBackButton": "Torna indietro",
+        "create": "creazione dell'account...",
+        "createFailed": "Creazione dell'account non riuscita.",
+        "loginAccount": "accesso all'account in corso...",
+        "loginAccountFailed": "Accesso all'account non riuscito",
+        "loginToken": "nuovo accesso all'account in corso...",
+        "loginTokenFailed": "Impossibile riprendere la sessione.",
+        "link": "collegamento della credenziale all'account...",
+        "success": "Credenziale scollegata da %s",
+        "explanation": "Ti sei autenticato con questa credenziale",
+        "warning": "ma non è una credenziale di accesso per alcun account.",
+        "moreIdentities": "Le seguenti credenziali possono accedere agli account della tua credenziale:",
+        "unlinkButton": {
+          "hint": "Scollega la tua credenziale da questo account.",
+          "text": "scollega"
+        },
+        "unlink": {
+          "explanation": "Vuoi davvero scollegare la tua credenziale dall'account di %s?",
+          "unlinkButton": "Scollega",
+          "cancelButton": "Annulla"
+        }
+      },
+      "identityManagementButtons": {
+        "toggleLogin": {
+          "label": "Consenti a questa credenziale di accedere al tuo account.",
+          "unlinkButton": "Scollega"
+        }
+      },
+      "loginIdentitiesOfLinkedAccounts": {
+        "show": {
+          "explanation": "Questa credenziale è condivisa con altri account, che hanno le seguenti credenziali di accesso:",
+          "unlinkButton": "scollega",
+          "hideButton": "nascondi altri account"
+        },
+        "hide": {
+          "explanation": "Questa credenziale è condivisa con almeno un altro account.",
+          "showButton": "mostra altri account"
+        }
+      },
+      "identityCardSignInButton": {
+        "hint": "accedi come %s",
+        "title": "Accedi"
+      },
+      "accountCardSignInButton": {
+        "reSign": "Per uscire dall'account attuale e accedere come questo utente, scegli come accedere:",
+        "howToSignIn": "Scegli come accedere:"
+      }
+    },
+    "tokenTemplates": {
+      "_emailTokenError": {
+        "title": "Codice di autenticazione non valido. Se sono passati più di 15 minuti, il token è scaduto; altrimenti potresti semplicemente averlo digitato male."
+      },
+      "_emailLinkIdentityError": {
+        "title": "Per confermare il tuo indirizzo e-mail, devi aver effettuato l'accesso con l'account che ha creato questo link."
+      },
+      "addNewVerifiedEmailPowerboxConfiguration": {
+        "email": {
+          "placeholder": "inserisci l'indirizzo e-mail",
+          "selectButton": "Seleziona",
+          "sendButton": "Invia e-mail di conferma"
+        },
+        "sendingTo": "Invio a %s",
+        "resetButton": "Prova un altro indirizzo",
+        "token": {
+          "placeholder": "inserisci il token",
+          "confirmButton": "Conferma"
+        },
+        "verifying": "Verifica del token..."
+      }
+    }
+  },
+  "wizard": {
+    "setupWizardLoading": {
+      "loading": "Caricamento..."
+    },
+    "setupWizardProgressBar": {
+      "identityProviders": "Provider di accesso",
+      "organization": "Organizzazione",
+      "email": "E-mail",
+      "preinstalledApps": "App preinstallate",
+      "adminAccount": "Account amministratore"
+    },
+    "setupWizardHelpFooter": {
+      "needHelp": "Serve aiuto?",
+      "documentation": "Documentazione",
+      "emailSupport": "Assistenza via e-mail",
+      "systemLog": "Log di sistema"
+    },
+    "setupWizardSystemLog": {
+      "header": {
+        "label": "Log di sistema",
+        "downloadButton": "Scarica log"
+      },
+      "permissionDenied": "Non puoi visualizzare il log di sistema perché non hai effettuato l'accesso come amministratore e non hai un token di configurazione."
+    },
+    "setupWizardIntro": {
+      "title": "Ti diamo il benvenuto in Sandstorm!",
+      "revisitWizardLink": "Riapri la configurazione guidata",
+      "noIdpEnabled": {
+        "explanation": "Questo server Sandstorm è già stato configurato in passato, ma a causa di una modifica in <code>sandstorm.conf</code> dovrai configurare di nuovo i provider di accesso."
+      },
+      "idpEnabled": {
+        "explanation": "Questo server Sandstorm è pronto. Puoi modificare le impostazioni del server, compresi i provider abilitati e il modo in cui Sandstorm invia le e-mail.",
+        "turnUserIntoAdmin": "Puoi anche trasformare un utente esistente in amministratore.",
+        "isAdmin": {
+          "adminPanelLink": "Vai al pannello di amministrazione",
+          "suButton": "Assegnati i privilegi di amministratore "
+        },
+        "isNotAdmin": {
+          "explanation": "Per trasformare un account in amministratore, accedi:",
+          "signInLabel": "Accedi",
+          "signInButton": "Accedi per diventare amministratore"
+        }
+      },
+      "setupButton": "Avvia la configurazione di Sandstorm"
+    },
+    "setupWizardIdentity": {
+      "title": "Provider di accesso",
+      "explanation1": "Per usare Sandstorm devi creare un account utente.  Ogni account utente su Sandstorm si appoggia a un provider di accesso.  Userai questo provider per autenticarti come primo amministratore di questa installazione di Sandstorm.",
+      "explanation2": "Configura il provider o i provider di accesso che vuoi abilitare.",
+      "nextButton": "Avanti",
+      "backButton": "Indietro"
+    },
+    "setupWizardOrganization": {
+      "title": "Impostazioni dell'organizzazione",
+      "error": "Impossibile salvare la modifica: %s",
+      "membership": {
+        "title": "Appartenenza all'organizzazione",
+        "emailToggle": {
+          "label": "Utenti autenticati tramite indirizzo e-mail",
+          "subtext": "Nota: opzione disabilitata perché l'accesso via e-mail non è configurato."
+        },
+        "emailDomain": {
+          "label": "Dominio:",
+          "subtext": "Gli utenti con un indirizzo e-mail di questo dominio saranno membri dell'organizzazione di questo server."
+        },
+        "gappsToggle": {
+          "label": "Utenti autenticati tramite Google Workspace",
+          "subtext": "Nota: opzione disabilitata perché l'accesso con Google non è configurato."
+        },
+        "gappsDomain": {
+          "label": "Dominio:",
+          "subtext": "Gli utenti con un account Google Workspace di questo dominio saranno membri dell'organizzazione di questo server."
+        },
+        "ldapToggle": {
+          "label": "Utenti autenticati tramite LDAP",
+          "subtext": "Nota: opzione disabilitata perché l'accesso LDAP non è configurato."
+        },
+        "oidcToggle": {
+          "label": "Utenti autenticati tramite OpenID Connect",
+          "subtext": "Nota: opzione disabilitata perché l'accesso con OpenID Connect non è configurato."
+        },
+        "samlToggle": {
+          "label": "Utenti autenticati tramite SAML",
+          "subtext": "Nota: opzione disabilitata perché l'accesso SAML non è configurato."
+        }
+      },
+      "settings": {
+        "title": "Impostazioni dell'organizzazione",
+        "disallowGuests": {
+          "label": "Non consentire la collaborazione con utenti esterni all'organizzazione.",
+          "subtext": "Per visualizzare i link di condivisione, gli utenti dovranno accedere come membri dell'organizzazione. L'accesso come ospite sarà disabilitato."
+        },
+        "shareContacts": {
+          "label": "Rendi visibili tra loro tutti gli utenti dell'organizzazione",
+          "subtext": "Questa impostazione aggiunge automaticamente gli utenti dell'organizzazione agli elenchi di contatti reciproci, così che possano condividere grain tra loro.  Disabilitala se l'identità di alcuni utenti deve restare nascosta agli altri."
+        }
+      },
+      "saveButton": "Salva e continua",
+      "backButton": "Indietro"
+    },
+    "setupWizardEmailConfig": {
+      "title": "Invio delle e-mail",
+      "explanation": "Sandstorm ha bisogno di un modo per inviare e-mail.  Puoi saltare questo passaggio (a meno che tu non usi l'accesso via e-mail), ma le funzioni che usano l'e-mail non saranno disponibili finché non la configurerai.",
+      "moreDetail": "<strong>Come Sandstorm usa l'e-mail:</strong> Sandstorm invia notifiche e-mail, e anche le app di Sandstorm possono farlo. Ogni app riceve un indirizzo e-mail univoco, quindi Sandstorm deve inviare e-mail da diversi indirizzi \"From:\". Per questo l'SMTP di Gmail non funziona, ma esistono altri servizi gratuiti. Trovi maggiori informazioni nella <a target=\"_blank\" href=\"https://docs.sandstorm.org/en/latest/administering/email/#outgoing-smtp\">documentazione</a>.",
+      "error": "Impossibile salvare le modifiche: %s",
+      "hostPort": {
+        "host": "Host SMTP",
+        "port": "Porta",
+        "subtext": "Usa la porta 25 per SMTP (non crittografato o con StartTLS), la porta 465 per SMTPS crittografato con TLS."
+      },
+      "username": {
+        "label": "Nome utente (facoltativo)"
+      },
+      "password": {
+        "label": "Password (facoltativa)"
+      },
+      "email": {
+        "label": "Indirizzo e-mail del server Sandstorm",
+        "subtext": "Sandstorm invierà da questo indirizzo le e-mail di accesso, le notifiche sulle richieste di accesso approvate e le altre e-mail. Userà questo indirizzo anche nella busta SMTP."
+      },
+      "saveButton": "Salva e continua",
+      "skipButton": "Salta per ora",
+      "testButton": "Prova",
+      "backButton": "Indietro"
+    },
+    "setupWizardPreinstalled": {
+      "title": "Configurazione delle app preinstallate",
+      "explanation": "Attendi mentre Sandstorm installa le seguenti app della Suite di produttività, utili alla maggior parte degli utenti. Dopo la configurazione potrai gestire tutte le app preinstallate nel pannello delle impostazioni di amministrazione.",
+      "downloaded": "Scaricata",
+      "failed": "Non riuscito",
+      "loading": "Attendi, caricamento dell'indice delle app...",
+      "nextButton": "Avanti",
+      "skipButton": "Salta per ora",
+      "backButton": "Indietro"
+    },
+    "setupWizardLoginUser": {
+      "title": "Crea l'account amministratore",
+      "firstLogin": {
+        "title": "Conferma il tuo profilo"
+      },
+      "isAdmin": "Ottimo! Il tuo account ha i privilegi di amministratore.",
+      "hasAdmin": {
+        "explanation": "Questo server Sandstorm ha già un amministratore, ma, se vuoi, puoi diventarlo anche tu.",
+        "adminButton": "Diventa amministratore"
+      },
+      "makeYouAnAdmin": "Assegnazione del ruolo di amministratore su questo server...",
+      "loggedOut": {
+        "explanation": "Ora puoi creare un account amministratore su questo server Sandstorm.",
+        "description": "Accedi per creare il tuo account amministratore",
+        "dialogLabel": "Crea account"
+      },
+      "finishButton": "Fine",
+      "backButton": "Indietro"
+    },
+    "setupWizardSuccess": {
+      "title": "Tutto pronto!",
+      "serverIsReady": "Il tuo server Sandstorm è pronto all'uso.",
+      "whatsNext": "Cosa vuoi fare ora?",
+      "addUsersLink": "Aggiungi utenti",
+      "editSettingsLink": "Modifica altre impostazioni",
+      "sandstormLink": "Inizia a usare Sandstorm",
+      "backButton": "Indietro"
+    },
+    "setupWizardVerifyToken": {
+      "title": "Verifica del token...",
+      "explanation": "Spiacenti, sembra che il token di configurazione sia scaduto.",
+      "howToFix": "Generane subito uno nuovo dalla riga di comando eseguendo <code>sandstorm admin-token</code> per accedere alla configurazione guidata."
+    },
+    "setupWizardTokenExpired": {
+      "title": "Token di configurazione richiesto",
+      "alreadySetup": "Questo server è già configurato, quindi consigliamo di amministrarlo dal principale",
+      "adminRootLink": "pannello di amministrazione",
+      "explanation": "Per usare la pagina di configurazione di questo server serve un token di configurazione valido.",
+      "howToFix": "Generane subito uno nuovo dalla riga di comando eseguendo <code>sandstorm admin-token</code> e segui il link visualizzato."
+    }
+  },
+  "packages": {
+    "topbar": {
+      "updated": "Sandstorm è stato aggiornato — Fai clic qui per ricaricare",
+      "apps": "App",
+      "grains": "Grain",
+      "oasis": "Inizia a collaborare con altri usando Sandstorm su Oasis:",
+      "createAccount": "Crea un account gratuito »",
+      "demoHint": "ATTENZIONE: i dati della demo verranno eliminati.",
+      "selfHostHint": "Questa è una demo a tempo limitato. Se vuoi usare Sandstorm davvero, installalo sul tuo server (è open source):",
+      "signUp": "Tempo rimanente della demo:",
+      "close": "Chiudi"
+    },
+    "powerbox": {
+      "title": "Richiesta Powerbox",
+      "inputToken": "Inserisci un token API:",
+      "importToken": "Importa token",
+      "selected": "Selezionato:",
+      "selectOne": "Selezionane uno:",
+      "noGrain": "Nessun grain può fornire l'interfaccia richiesta.",
+      "loading": "Caricamento..."
+    }
+  }
+}
