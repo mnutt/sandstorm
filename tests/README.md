@@ -8,7 +8,7 @@ Under Debian/Ubuntu, these can be
 installed with `sudo apt-get install default-jre-headless xvfb`.
 Under Fedora, run `sudo dnf install java-latest-openjdk xorg-x11-server-Xvfb`.
 
-Second, from the tests directory, run `npm install` to install all the node dependencies.
+Second, from the tests directory, run `npm ci` to install all the node dependencies.
 
 Third, firefox must be installed on the system.
 

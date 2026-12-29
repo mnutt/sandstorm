@@ -48,7 +48,7 @@ mkdir -p "$runtime_dir/bin"
 
 (
   cd "$app_dir"
-  meteor npm install
+  meteor npm ci
   meteor build --directory "$stage_dir" --server-only
   cd "$bundle_dir/programs/server"
   chmod u+w package.json npm-shrinkwrap.json
