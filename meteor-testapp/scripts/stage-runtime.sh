@@ -51,13 +51,15 @@ mkdir -p "$runtime_dir/bin"
   meteor npm ci
   meteor build --directory "$stage_dir" --server-only
   cd "$bundle_dir/programs/server"
-  chmod u+w package.json npm-shrinkwrap.json
+  chmod u+w package.json
+  rm -f npm-shrinkwrap.json
+  cp "$repo_dir/meteor-runtime/package-lock.json" .
   meteor npm pkg set \
-    overrides.tar=8.0.5 \
+    overrides.tar=8.2.3 \
     dependencies.underscore=1.13.8 \
     dependencies.node-gyp=12.4.0 \
     dependencies.@mapbox/node-pre-gyp=2.0.3
-  meteor npm install --omit=dev --no-audit
+  meteor npm ci --omit=dev --no-audit
   audit_runtime
 )
 

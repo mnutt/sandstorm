@@ -110,15 +110,17 @@ cp meteor-bundle-main.js bundle/sandstorm-main.js
 # Native extensions must use Meteor's Node and build helpers rather than whatever is first on the
 # host PATH.
 (cd bundle/programs/server && \
- chmod u+w package.json npm-shrinkwrap.json && \
+ chmod u+w package.json && \
+ rm -f npm-shrinkwrap.json && \
+ cp ../../../meteor-runtime/package-lock.json . && \
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
    "$METEOR_DEV_BUNDLE/bin/npm" pkg set \
-     overrides.tar=8.0.5 \
+     overrides.tar=8.2.3 \
      dependencies.underscore=1.13.8 \
      dependencies.node-gyp=12.4.0 \
      dependencies.@mapbox/node-pre-gyp=2.0.3 && \
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" install --omit=dev --no-audit && \
+   "$METEOR_DEV_BUNDLE/bin/npm" ci --omit=dev --no-audit && \
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
    "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
 

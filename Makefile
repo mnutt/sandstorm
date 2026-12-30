@@ -303,7 +303,7 @@ tmp/.shell-env: tmp/.ekam-run $(IMAGES) shell/imports/client/changelog.html shel
 		cp deps/node-capnp/src/node-capnp/capnp.js node_modules/capnp.js
 	@[ tmp/node-capnp/capnp.node -ef node_modules/capnp.node ] || \
 		cp tmp/node-capnp/capnp.node node_modules/capnp.node
-	@cd shell/ && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH $(METEOR_DEV_BUNDLE)/bin/npm install --no-fund
+	@cd shell/ && PATH=$(METEOR_DEV_BUNDLE)/bin:$$PATH $(METEOR_DEV_BUNDLE)/bin/npm ci --no-fund
 	@touch tmp/.shell-env
 
 icons/node_modules: icons/package.json icons/package-lock.json
