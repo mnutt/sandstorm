@@ -1,0 +1,31 @@
+name: Meteor runtime audit
+
+on:
+  schedule:
+    - cron: '27 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [shell, testapp]
+    steps:
+      - name: Download manifests from the last successful dev build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          run_id=$(gh run list --workflow build.yml --branch dev --event push --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId')
+          echo "Auditing build $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+          gh run download "$run_id" --name runtime-manifests
+      - name: Check production dependencies for known vulnerabilities
+        working-directory: ${{ matrix.runtime }}
+        run: npm audit --package-lock-only --omit=dev --audit-level=high

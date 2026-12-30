@@ -181,3 +181,16 @@ jobs:
         with:
           name: screenshots
           path: tests/screenshots
+      # Keep the exact installed trees available for independent advisory checks.
+      - name: Collect Meteor runtime manifests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: |
+          mkdir -p runtime-manifests/{shell,testapp}
+          cp bundle/programs/server/{package,npm-shrinkwrap}.json runtime-manifests/shell/
+          cp meteor-testapp/.meteor-spk/bundle/programs/server/{package,npm-shrinkwrap}.json runtime-manifests/testapp/
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        with:
+          name: runtime-manifests
+          path: runtime-manifests/
+          if-no-files-found: error

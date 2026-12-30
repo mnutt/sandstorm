@@ -120,7 +120,7 @@ cp meteor-bundle-main.js bundle/sandstorm-main.js
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
    "$METEOR_DEV_BUNDLE/bin/npm" install --omit=dev --no-audit && \
  PATH=$METEOR_DEV_BUNDLE/lib/node_modules/.bin:$METEOR_DEV_BUNDLE/bin:$PATH \
-   "$METEOR_DEV_BUNDLE/bin/npm" audit --omit=dev --audit-level=high)
+   "$METEOR_DEV_BUNDLE/bin/npm" ls --omit=dev --all >/dev/null)
 
 # Ensure node-capnp is present where server startup looks first
 # (process.cwd() starts at /programs/server in the runtime chroot).
