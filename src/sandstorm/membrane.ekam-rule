@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+# Backport https://github.com/capnproto/capnproto/pull/1864 without modifying
+# the submodule. Remove this rule, the patch and the -x flag when v1 has
+# https://github.com/capnproto/capnproto/issues/3011.
+echo findInput sandstorm/membrane.patch
+read -r patchfile
+echo newOutput capnp/membrane.c++
+read -r output
+patch --forward --fuzz=0 -r - -o "$output" src/capnp/membrane.c++ < "$patchfile" >&2

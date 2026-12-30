@@ -271,7 +271,7 @@ $(EKAM_BOOTSTRAP): tmp/.deps FORCE | deps/llvm-build
 	@$(MAKE) -C deps/ekam CXX="$(CXX)" bin/ekam-bootstrap
 
 # The v1.6.1 release ships generated sources that differ from a fresh bootstrap.
-EKAM_FLAGS = -j$(PARALLEL) -x capnp/bootstrap-test.ekam-rule
+EKAM_FLAGS = -j$(PARALLEL) -x capnp/bootstrap-test.ekam-rule -x capnp/membrane.c++
 EKAM_DEPS = Makefile $(filter $(EKAM_BOOTSTRAP),$(EKAM)) \
     $(wildcard src/capnp/* src/capnp/*/* src/kj/* src/kj/*/* src/node-capnp/* src/node-capnp/testdata/*) \
     tmp/.deps $(BORINGSSL_LIBS) deps/libsodium/build/src/libsodium/.libs/libsodium.a
