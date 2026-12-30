@@ -8,6 +8,11 @@ stage_dir="$app_dir/.meteor-spk"
 runtime_dir="$stage_dir/runtime"
 bundle_dir="$stage_dir/bundle"
 
+audit_runtime() {
+  # Check the installed tree locally. The scheduled workflow checks advisories.
+  meteor npm ls --omit=dev --all >/dev/null
+}
+
 rm -rf "$runtime_dir" "$bundle_dir"
 mkdir -p "$runtime_dir/bin"
 
@@ -23,7 +28,7 @@ mkdir -p "$runtime_dir/bin"
     dependencies.node-gyp=12.4.0 \
     dependencies.@mapbox/node-pre-gyp=2.0.3
   meteor npm install --omit=dev --no-audit
-  meteor npm ls --omit=dev --all >/dev/null
+  audit_runtime
 )
 
 node_path=$(cd "$app_dir" && meteor node -p process.execPath)
