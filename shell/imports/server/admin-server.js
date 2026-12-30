@@ -32,7 +32,7 @@ import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 import { computeStats } from "/imports/server/stats-server";
 import { httpCallAsync } from "/imports/server/http-helpers";
-import { createAcmeAccount, renewCertificateNow } from "/imports/server/acme";
+import { createAcmeAccount, installCertificate, renewCertificateNow } from "/imports/server/acme";
 import { None, allowInsecureRequests, discovery } from "openid-client";
 
 let adminEmailSender = sendEmail;
@@ -425,12 +425,7 @@ Meteor.methods({
       certChain: String
     });
 
-    if (globalThis.currentTlsKeysCallback) {
-      // Validate by calling setKeys() directly.
-      await globalThis.currentTlsKeysCallback.setKeys(keys.key, keys.certChain);
-    }
-
-    await globalDb.collections.settings.upsertAsync({ _id: "tlsKeys" }, { $set: { value: keys } });
+    await installCertificate(keys.key, keys.certChain);
   },
 
   forgetAcmeAccount: async function (token) {

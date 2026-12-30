@@ -14,8 +14,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Crypto from "crypto";
 import { inMeteor } from "/imports/server/async-helpers";
-import { createAcmeAccount, renewCertificateNow } from "/imports/server/acme";
+import { createAcmeAccount, installCertificate, renewCertificateNow } from "/imports/server/acme";
 import { SandstormDb } from "/imports/sandstorm-db/db";
 import { globalDb } from "/imports/db-deprecated";
 
@@ -34,6 +35,31 @@ class ShellCliImpl {
       options = SandstormDb.escapeMongoObject(JSON.parse(options));
       await globalDb.collections.settings.upsertAsync({ _id: "acmeChallenge" },
           { $set: { value: { module, options } } });
+    });
+  }
+
+  installCertificate(key, certChain) {
+    return inMeteor(async () => {
+      // The gateway's TLS library can silently discard a mismatched private key.
+      let leaf;
+      let privateKey;
+      try {
+        leaf = new Crypto.X509Certificate(certChain);
+      } catch {
+        throw new Error("Expected a PEM certificate chain with the leaf certificate first.");
+      }
+
+      try {
+        privateKey = Crypto.createPrivateKey(key);
+      } catch {
+        throw new Error("Expected an unencrypted PEM private key. Encrypted keys are unsupported.");
+      }
+
+      if (!leaf.checkPrivateKey(privateKey)) {
+        throw new Error("The private key does not match the first certificate in the chain.");
+      }
+
+      await installCertificate(key, certChain, { requireGateway: true });
     });
   }
 

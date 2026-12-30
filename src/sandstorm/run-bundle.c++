@@ -526,6 +526,28 @@ public:
                   .build();
             },
             "Renew the server's SSL/TLS certificate with ACME.")
+        .addSubCommand("install-certificate",
+            [this]() {
+              return kj::MainBuilder(context, VERSION,
+                      "Install an externally managed TLS certificate on a running Sandstorm server. "
+                      "Supply an unencrypted PEM private key and a PEM certificate chain "
+                      "(leaf first). Encrypted keys are unsupported even if PRIVATE_KEY_PASSWORD "
+                      "is set. New connections use the certificate immediately. This command "
+                      "leaves ACME settings unchanged, so automatic renewal can replace the "
+                      "installed certificate. Check Admin > Certificates before switching to "
+                      "external renewal.")
+                  .expectArg("<key-file>", [this](kj::StringPtr path) {
+                    certificateKeyPath = path;
+                    return true;
+                  })
+                  .expectArg("<fullchain-file>", [this](kj::StringPtr path) {
+                    certificateChainPath = path;
+                    return true;
+                  })
+                  .callAfterParsing(KJ_BIND_METHOD(*this, installCertificate))
+                  .build();
+            },
+            "Install a TLS private key and certificate chain from PEM files.")
         .addSubCommand("migrate-mongo",
             [this]() {
               return kj::MainBuilder(context, VERSION,
@@ -1280,6 +1302,29 @@ public:
 
     client.finish(kj::retryOnDisconnect([&]() {
       auto req = client.getCap().renewCertificateNowRequest();
+      return req.send().ignoreResult();
+    })).wait(io.waitScope);
+    KJ_UNREACHABLE;
+  }
+
+  kj::StringPtr certificateKeyPath;
+  kj::StringPtr certificateChainPath;
+  bool installCertificate() {
+    kj::String key, certChain;
+    KJ_IF_MAYBE(exception, kj::runCatchingExceptions([&]() {
+      key = readAll(certificateKeyPath);
+      certChain = readAll(certificateChainPath);
+    })) {
+      context.exitError(kj::str("Cannot read TLS files: ", exception->getDescription()));
+    }
+
+    auto io = kj::setupAsyncIo();
+    ShellCliClient client(*this, io.provider->getNetwork());
+
+    client.finish(kj::retryOnDisconnect([&]() {
+      auto req = client.getCap().installCertificateRequest();
+      req.setKey(key);
+      req.setCertChain(certChain);
       return req.send().ignoreResult();
     })).wait(io.waitScope);
     KJ_UNREACHABLE;
