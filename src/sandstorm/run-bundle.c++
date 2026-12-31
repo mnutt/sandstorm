@@ -2808,10 +2808,11 @@ private:
                              gatewayTables, config.rootUrl, config.wildcardHost,
                              config.termsPublicId.map(
                                  [](const kj::String& str) -> kj::StringPtr { return str; }),
-                             config.allowLegacyRelaxedCSP);
+                             config.allowLegacyRelaxedCSP, config.hstsMaxAge);
 
+      bool isHttps = config.ports.size() > 0 && config.httpsPort == config.ports[0];
       kj::HttpServer server(io.provider->getTimer(), *headerTable, [&](kj::AsyncIoStream& conn) {
-        return kj::heap<RealIpService>(service, hXRealIp, conn);
+        return kj::heap<RealIpService>(service, hXRealIp, conn, isHttps);
       });
 
       auto shellSmptConn = fdBundle.consumeClient(FdBundle::SHELL_SMTP, *io.lowLevelProvider);
@@ -2832,10 +2833,6 @@ private:
       if (config.ports.size() > 0) {
         auto port = config.ports[0];
         auto listener = fdBundle.consume(port, *io.lowLevelProvider);
-        bool isHttps = false;
-        KJ_IF_MAYBE(p, config.httpsPort) {
-          isHttps = port == *p;
-        }
         auto promise = isHttps ? tlsManager.listenHttps(*listener) : server.listenHttp(*listener);
         promises = promises.exclusiveJoin(promise.attach(kj::mv(listener)));
       }
@@ -2984,6 +2981,9 @@ private:
           ", \"isTesting\":", config.isTesting ? "true" : "false",
           ", \"hideTroubleshooting\":", config.hideTroubleshooting ? "true" : "false",
           ", \"wildcardHost\":\"", config.wildcardHost, "\"",
+          config.hstsMaxAge.map([](uint seconds) {
+            return kj::str(", \"hstsMaxAge\":", seconds);
+          }).orDefault(kj::String(nullptr)),
           config.sandcatsHostname.size() > 0
               ? kj::str(", \"sandcatsHostname\":\"", config.sandcatsHostname, "\"")
               : kj::String(nullptr),
