@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { pinned, activityLink } from './lib/pwa';
+  import { watchDelivery, badge, pushRequest } from './lib/push';
   import { MediaQuery } from 'svelte/reactivity';
   import { horizontalSwipe } from './lib/horizontal-swipe';
   import TabCountIcon from './components/ui/TabCountIcon.svelte';
@@ -47,6 +49,31 @@
     }
     live = next;
   }));
+  let pinUnread=$state(false);
+  const pushAccount = $derived(live.status === 'ready' && !live.fixture ? live.accountKey : null);
+  const signedOut = $derived(model.status === 'signed-out');
+  $effect(()=>{
+    connectionRevision;
+    const account = pushAccount;
+    if (signedOut) { badge(0); pinUnread=false; }
+    if (!account) return;
+    return watchDelivery(service,account,count=>pinUnread=count>0);
+  });
+  $effect(()=>{
+    const account = pushAccount;
+    if (route.page!=='notifications' || !account) return;
+    const link=activityLink(location.pathname);
+    if (!link) return;
+    let active=true;
+    void pushRequest<{path:string}>(account,'link',{id:link[2],grain:link[1]||''}).then(({path})=>{
+      if(!active) return;
+      void service.readNotification(link[2]);
+      const target=pinned && path==='/grain/'+pinned ? path+'/' : path;
+      history.replaceState(null,'',target);
+      navigation.navigate(target,true);
+    }).catch(()=>{if(active) location.replace(pinned ? '/grain/'+pinned+'/' : '/notifications');});
+    return ()=>{active=false;};
+  });
   let content = $state<HTMLDivElement>();
   let header = $state<HTMLElement>();
   let toolbarTarget = $state<HTMLDivElement>();
@@ -68,7 +95,7 @@
       const account = model.accountKey || 'guest';
       if (sharedAccount !== account) {
         sharedAccount = account;
-        sharedTabs = readTabs(account,'shared').map(tab=>({webkey:tab.id,path:tab.path,title:'Shared grain',iconSrc:'',opened:false,persist:true}));
+        sharedTabs = pinned ? [] : readTabs(account,'shared').map(tab=>({webkey:tab.id,path:tab.path,title:'Shared grain',iconSrc:'',opened:false,persist:true}));
       }
     }
     if (current.page === 'shared' && (model.status === 'ready' || model.status === 'signed-out')) {
@@ -83,7 +110,7 @@
   });
   $effect(() => {
     // Wait for inspection so account-switch prompts never enter a saved workspace.
-    if (sharedAccount) saveTabs(sharedAccount, 'shared', sharedTabs
+    if (!pinned && sharedAccount) saveTabs(sharedAccount, 'shared', sharedTabs
       .filter(tab => tab.persist)
       .map(tab => ({id:tab.webkey, path:tab.path})));
   });
@@ -100,7 +127,7 @@
   const sidebarCollapsed = $derived(!mobile.current && desktopCollapsed);
 
   async function signOut(onSuccess?: () => void) {
-    if (await service.logout(onSuccess)) navigation.navigate('/login');
+    if (await service.logout(onSuccess)) navigation.navigate(pinned ? grainRoute(pinned) : '/login');
   }
   function toggleSidebar() {
     desktopCollapsed = !desktopCollapsed;
@@ -122,7 +149,8 @@
   const connecting = $derived(!model.activeGrain && !(route.page === 'grain' && model.rpcReady) && !['shared', 'missing'].includes(route.page) && ['connecting', 'reconnecting', 'waiting'].includes(model.status));
   // Guests can use the grain sidebar to return to shared tabs.
   const landingPage = $derived(route.page === 'grains' && !sharedTabs.length);
-  const loginPage = $derived(route.page === 'login' || ((landingPage || route.page === 'grain') && model.status === 'signed-out'));
+  const resumeAfterLogin = $derived(route.page === 'grain' || (route.page === 'notifications' && !!activityLink(location.pathname)));
+  const loginPage = $derived(route.page === 'login' || ((landingPage || resumeAfterLogin) && signedOut));
   const hideNavigation = $derived(loginPage || (landingPage && connecting && !model.account));
   const view = $derived(route.page === 'grain' ? 'grains' : route.page);
   const pageTitle = $derived(loginPage ? 'Sign in' : model.activeGrain?.title || ({admin:route.page==='admin' && route.section ? adminPages[route.section][0] : 'Administration','oauth-complete':'Authorization',users:'Users',transfers:'Transfer grains','invite-users':'Invite users',signup:'Server invitation',login:'Sign in', install:'Install app', notifications:'Notifications', grains:'Grains', trash:'Trash', apps:'Apps', account:'Account', grain:'Grain', grainlog:'Grain debug log', shared:'Shared grain', missing:'Page not found'}[route.page]));
@@ -130,7 +158,7 @@
     const current = route;
     if (held) return;
     navigation.sync(live);
-    if (model.status === 'ready' && !model.openingGrain && !['login','oauth-complete','grainlog'].includes(current.page)) {
+    if (!pinned && model.status === 'ready' && !model.openingGrain && !['login','oauth-complete','grainlog'].includes(current.page)) {
       void service.restoreWorkspace(current.page === 'grain' ? current.grainId : undefined);
     }
   });
@@ -185,8 +213,15 @@
     return () => observer.disconnect();
   });
   onMount(() => {
+    const resume=()=>{ if (!document.hidden) service.connection.retryPending(); };
+    document.addEventListener('visibilitychange',resume);
+    window.addEventListener('pageshow',resume);
     service.start();
-    return () => service.stop();
+    return () => {
+      window.removeEventListener('pageshow',resume);
+      document.removeEventListener('visibilitychange',resume);
+      service.stop();
+    };
   });
   function openAccountGrain(webkey: string, id: string) {
     if (route.page !== 'shared' || route.webkey !== webkey) return;
@@ -264,14 +299,14 @@
     {#if !hideNavigation}
     <!-- The portal lives outside the inert header. Close it when its connection goes away. -->
     {#key held ?? model.accountKey}
-      {#if mobile.current}
+      {#if mobile.current && !pinned}
         <Button variant="chrome" aria-haspopup="dialog" aria-label={`Open tabs (${tabs.length})`}
           popovertarget="tab-switcher">
           <TabCountIcon count={tabs.length} />
         </Button>
       {/if}
       <ToolbarPopover label="Notifications" icon="bell" compact
-        unread={model.fixture ? model.entries.some(entry => entry.unread) : model.hasUnread}>
+        unread={model.fixture ? model.entries.some(entry => entry.unread) : pinned ? pinUnread : model.hasUnread}>
         {#snippet children(onclose)}
           <Notifications {model} {service} {navigate} {onclose} />
         {/snippet}
@@ -283,8 +318,8 @@
     {/if}
   </div>
 </header>
-<main inert={!!held} class="shell-layout" class:login-page={loginPage} class:collapsed={sidebarCollapsed}>
-  {#if !hideNavigation}
+<main inert={!!held} class="shell-layout" class:login-page={loginPage || !!pinned} class:collapsed={sidebarCollapsed}>
+  {#if !hideNavigation && !pinned}
   {#snippet shellLinks()}
     <nav aria-label="Shell pages">
       <a href="/apps" aria-label="Apps" title={sidebarCollapsed ? 'Apps' : undefined} aria-current={view === 'apps' || view === 'install' ? 'page' : undefined} onclick={event => followLink(event, '/apps')}><ShellIcon name="apps" /><span>Apps</span></a>
@@ -376,7 +411,7 @@
   {:else if route.page === 'oauth-complete'}
     <OAuthComplete />
   {:else if loginPage}
-    <SignIn grain={route.page === 'grain'} />
+    <SignIn grain={resumeAfterLogin} />
   {:else if route.page === 'admin'}
     {@const section = route.section}
     {#key model.accountKey}

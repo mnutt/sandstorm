@@ -1345,7 +1345,7 @@ async function runWorkflow(name) {
       return response.json();
     });
     assert.equal(manifest.name, 'Alice grain');
-    assert.equal(manifest.start_url, '/grain/alice-grain/');
+    assert.equal(manifest.start_url, '/grain/alice-grain/?sandstorm-pwa=grain');
     assert.deepEqual(manifest.icons.map(icon => icon.sizes), ['192x192','512x512']);
     // The grid artwork is blue. The small toolbar icon is orange.
     await expect(pin.locator('link[rel=apple-touch-icon]')).toHaveAttribute('href', manifest.icons[1].src);
@@ -1385,16 +1385,25 @@ async function runWorkflow(name) {
     const launch = await installed.newPage();
     await launch.goto(proxy.origin + manifest.start_url);
     await launch.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
-    await expect(launch).toHaveURL(proxy.origin + manifest.start_url);
+    await expect(launch).toHaveURL(proxy.origin + manifest.scope);
+    await expect(launch.locator('#shell-sidebar')).toHaveCount(0);
     await launch.getByRole('button', {name:'Account: Alice'}).click();
     await expect(launch.getByRole('button', {name:'Install Sandstorm'})).toHaveCount(0);
     await installed.clearCookies();
-    const deepLink = proxy.origin + manifest.start_url + 'notes?setup=1#email=notes&code=section';
+    const deepLink = proxy.origin + manifest.scope + 'notes?setup=1#email=notes&code=section';
     await launch.goto(deepLink);
     await expect(launch.getByText('Sign in to open this grain.')).toBeVisible();
     await launch.getByRole('button', {name:'Alice (admin)', exact:true}).click();
     await launch.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
     await expect(launch).toHaveURL(deepLink);
+    await launch.goto(proxy.origin + manifest.start_url);
+    await launch.getByRole('button', {name:'Account: Alice'}).click();
+    await launch.getByRole('button', {name:'Sign out', exact:true}).click();
+    await expect(launch.getByText('Sign in to open this grain.')).toBeVisible();
+    await launch.getByRole('button', {name:'Alice (admin)', exact:true}).click();
+    await launch.frameLocator('iframe').getByRole('heading',{name:'Embedded test grain'}).waitFor();
+    await expect(launch).toHaveURL(proxy.origin + manifest.scope);
+    await expect(launch.locator('#shell-sidebar')).toHaveCount(0);
     await installed.close();
 
     // A failed lazy import must answer the app instead of leaving its RPC pending.

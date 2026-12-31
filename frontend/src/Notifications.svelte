@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PushSettings from './PushSettings.svelte';
+  import { installedWindow, pinned } from './lib/pwa';
   import type { Notification } from './lib/model';
   import Pagination from './components/ui/Pagination.svelte';
   import Avatar from './components/ui/Avatar.svelte';
@@ -95,7 +97,7 @@
     if (status !== 'ready' || fixture) return;
     let active = true;
     const requestedPage = page;
-    const stop = service.watchNotifications({page: requestedPage, unreadOnly}, (value, count) => {
+    const stop = service.watchNotifications({page: requestedPage, unreadOnly, ...(pinned && {grainId:pinned})}, (value, count) => {
       if (!active) return;
       const lastPage = Math.max(0, Math.ceil(count / pageSize) - 1);
       if (requestedPage > lastPage) {
@@ -126,13 +128,16 @@
   <div class="preview">
     {@render list()}
   </div>
-  <a bind:this={viewAll} class="all" href="/notifications" onclick={event => {
+  {#if installedWindow() && !fixture && status==='ready' && accountKey}
+    <PushSettings model={base} bell />
+  {/if}
+  {#if !pinned}<a bind:this={viewAll} class="all" href="/notifications" onclick={event => {
     if (isPlainNavigation(event)) {
       event.preventDefault();
       onclose();
       navigate('/notifications');
     }
-  }}>View all notifications</a>
+  }}>View all notifications</a>{/if}
 {:else}
   <Panel aria-label="Notifications" padded={false}>
     <span class="sr-only" role="status">{status}</span>
@@ -251,6 +256,9 @@
       {#if entry.ongoing && !unreadOnly}<span class="ongoing">Ongoing</span>{/if}
       {#if entry.unread && !unreadOnly}<span class="sr-only" role="img" aria-label="Unread"></span>{/if}
     </h3>
+    {#if entry.preview}
+      <div dir="auto" style="white-space:pre-wrap;overflow-wrap:anywhere">{entry.preview}</div>
+    {/if}
     {#if grainPath || entry.senderName || body}
       <p title={entry.senderName ? 'From ' + entry.senderName + (body ? ': ' + body : '') : body}>
         {#if grainPath}

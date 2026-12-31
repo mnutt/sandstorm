@@ -2,6 +2,15 @@ import { loadInstaller } from './lib/install-dialog';
 
 // Keep the temporary manifest key out of bookmarks and Home Screen launches.
 history.replaceState(null, '', location.pathname);
+// A suspended install tab can outlive the in-memory worker manifest.
+const pin = JSON.parse(document.body.dataset.pin);
+function refreshPin() {
+  if (!document.hidden) navigator.serviceWorker.controller?.postMessage(pin);
+}
+navigator.serviceWorker.addEventListener('controllerchange', refreshPin);
+document.addEventListener('visibilitychange', refreshPin);
+window.addEventListener('pageshow', refreshPin);
+window.addEventListener('focus', refreshPin);
 const back = document.querySelector('#back');
 back.onclick = event => {
   event.preventDefault();

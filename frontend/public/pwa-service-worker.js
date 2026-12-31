@@ -51,19 +51,20 @@ const pins = new Map();
 const pinLifetime = 5 * 60 * 1000;
 
 self.addEventListener("message", (event) => {
-  if (event.data?.type !== "prepareGrainPin" || !event.ports[0]) return;
+  if (event.data?.type !== "prepareGrainPin") return;
   const { grainId, name, icons } = event.data;
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(grainId)) return;
 
-  const key = crypto.randomUUID();
+  const key = event.data.key || crypto.randomUUID();
+  if (!/^[a-f0-9-]{36}$/.test(key)) return;
   const start = "/grain/" + grainId + "/";
   const manifest = {
-    id: start, start_url: start, scope: start, name, short_name: name,
+    id: start, start_url: start + "?sandstorm-pwa=grain", scope: start, name, short_name: name,
     display: "standalone", icons, theme_color: "#191919", background_color: "#efefef",
   };
   pins.set(key, { manifest, expires: Date.now() + pinLifetime });
-  setTimeout(() => pins.delete(key), pinLifetime);
-  event.ports[0].postMessage(start + "?sandstorm-pin=" + key);
+  setTimeout(() => getPin(key), pinLifetime);
+  event.ports[0]?.postMessage(start + "?sandstorm-pin=" + key);
 });
 
 function escapeHtml(text) {
@@ -97,7 +98,8 @@ function installPage(pin, key) {
     a { display: block; color: #542770; margin-top: .5rem; }
   </style>
 </head>
-<body>
+<body data-pin="${escapeHtml(JSON.stringify({type:"prepareGrainPin", key, grainId:manifest.id.split("/")[2],
+    name:manifest.name, icons:manifest.icons}))}">
   <main>
     <img width="88" height="88" src="${icon}" alt="">
     <h1>${name}</h1>
@@ -120,7 +122,9 @@ function installPage(pin, key) {
 
 function getPin(key) {
   const pin = pins.get(key);
-  return pin && pin.expires > Date.now() ? pin : null;
+  if (pin && pin.expires > Date.now()) return pin;
+  pins.delete(key);
+  return null;
 }
 
 self.addEventListener("fetch", (event) => {
@@ -141,13 +145,13 @@ self.addEventListener("fetch", (event) => {
   if (key && /^\/grain\/[a-zA-Z0-9_-]{1,128}\/$/.test(url.pathname)) {
     const pin = getPin(key);
     // A stale installation link should still open the intended grain.
-    event.respondWith(pin && pin.manifest.start_url === url.pathname ?
+    event.respondWith(pin && pin.manifest.scope === url.pathname ?
         installPage(pin, key) : Response.redirect(url.origin + url.pathname));
     return;
   }
 
   // Leave downloads, auth flows, embedded apps and other origins to the browser.
-  if (!/^\/(?:grains|notifications|(?:apps|grain|shared)(?:\/.*)?)?$/.test(url.pathname)) return;
+  if (!/^\/(?:grains|notifications|(?:account|apps|grain|notification|shared)(?:\/.*)?)?$/.test(url.pathname)) return;
 
   // Preserve server responses, including redirects and HTTP errors. Reloading the
   // original URL keeps deep links intact without copying them into the page.
@@ -166,3 +170,74 @@ self.addEventListener("fetch", (event) => {
 // Replace the old shell-only worker even if another grain tab stays open.
 self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+
+function activityTarget(url) {
+  const origin = self.location.origin;
+  return typeof url === "string" && url.startsWith(origin) &&
+      /^\/(?:grain\/[a-zA-Z0-9_-]+\/\.sandstorm\/)?notification\/[a-zA-Z0-9_-]+$/.test(url.slice(origin.length));
+}
+
+// Browsers without declarative Web Push use the same payload in the worker.
+self.addEventListener("push", event => {
+  // Only declarative delivery can apply app_badge to a specific installation.
+  // A root worker badge write can affect every installed grain on this origin.
+  let notification;
+  try {
+    const payload = event.data?.json();
+    if (payload?.web_push === 8030) notification = payload.notification;
+  } catch {
+    // Even an unrecognized payload must produce a visible notification.
+  }
+
+  const data = { navigate: activityTarget(notification?.navigate) ?
+    notification.navigate : self.location.origin + "/account" };
+  const fallback = () => self.registration.showNotification("Sandstorm", { data });
+  event.waitUntil((async () => {
+    if (!notification?.title || typeof notification.title !== "string") return fallback();
+    try {
+      await self.registration.showNotification(notification.title, {
+        body: notification.body, tag: notification.tag, data,
+        icon: data.navigate.startsWith(self.location.origin + "/grain/") ? undefined : "/pwa-192.png",
+      });
+    } catch {
+      await fallback();
+    }
+  })());
+});
+
+self.addEventListener("pushsubscriptionchange", event => {
+  event.waitUntil(self.clients.matchAll({ type: "window" }).then(windows => {
+    for (const client of windows) client.postMessage({ type: "pushChanged" });
+  }));
+});
+
+function clickTarget({ navigate, grainId, path }) {
+  if (activityTarget(navigate)) return navigate;
+  if (grainId && /^[a-zA-Z0-9_-]+$/.test(grainId)) {
+    // Local alerts already displayed by the previous worker.
+    const base = self.location.origin + "/grain/" + grainId + "/";
+    const url = new URL(base + (path || ""));
+    return url.href.startsWith(base) ? url.href : base;
+  }
+
+  if (navigate === self.location.origin + "/account") return navigate;
+}
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const target = clickTarget(event.notification.data || {});
+  if (!target) return;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const existing = windows.find(client => client.url === target && client.frameType === "top-level");
+    if (existing) {
+      try {
+        return await existing.focus();
+      } catch {
+        // The matching tab may have closed since matchAll().
+      }
+    }
+
+    return self.clients.openWindow(target);
+  })());
+});

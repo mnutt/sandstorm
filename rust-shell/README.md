@@ -87,6 +87,29 @@ installation's `sandstorm.conf`, restart it and run `make -C rust-shell dev`
 on the same machine. Continue using the installed HTTPS URL. Remove the setting
 and restart to return to the bundled assets.
 
+## Testing Web Push
+
+Use the HTTPS installation with MongoDB. The Rust shell stores its own VAPID
+key and ties subscriptions to signed-in sessions. Enable push again after
+switching from the Meteor shell. Reinstall older grain shortcuts to pick up
+the new pinned launch URL.
+
+1. On iOS, add Sandstorm to the Home Screen and launch it there. Open the
+   notification bell and choose **Enable Push**. In a desktop browser, use
+   **Account → Push notifications** to register and turn on grain activity.
+2. Under **Advanced push tests**, send a test to this device or all your
+   devices. Provider acceptance does not confirm that the OS displayed it.
+3. Install a grain from its own pin page and enable push from its bell.
+   Leave the main app set to **All grains except active pins**. That choice
+   applies across devices signed in to the same account.
+4. Close both windows. Have another account comment in the shared grain.
+   Check for one alert on the pin, open it, and verify the grain and unread
+   count. Mark the notification read to clear it from both inbox counts.
+
+Full previews can show message text on the lock screen. Select **Summary**
+or **Private** to reduce what appears. Badge updates while closed depend
+on platform support. Administrators can disable Web Push under Networking.
+
 ## Scope
 
 - The Rust shell has no sign-in handoff or Powerbox fallback to another shell.

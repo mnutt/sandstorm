@@ -1,3 +1,4 @@
+import { pinned } from './pwa';
 import { initialRoute, readRoute, routeKey, grainRoute, sharedRoute, type Route } from './router';
 import type { ShellState } from './model';
 
@@ -17,6 +18,14 @@ export class NavigationController {
   private attempt = '';
   constructor(private hooks: NavigationHooks) {}
   navigate(path: string, pop = false) {
+    if (pinned) {
+      const next=readRoute(new URL(path,location.origin));
+      if (next.page!=='login' && (next.page!=='grain' || next.grainId!==pinned)) {
+        if (pop) history.replaceState(null, '', routeKey(this.route));
+        else window.open(path,'_blank','noopener');
+        return;
+      }
+    }
     this.hooks.close();
     if (!pop && location.pathname + location.search + location.hash !== path) history.pushState(null, '', path);
     this.route = readRoute();

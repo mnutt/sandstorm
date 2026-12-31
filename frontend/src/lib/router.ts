@@ -1,4 +1,4 @@
-import { installedWindow } from './pwa';
+import { installedWindow, activityLink, pinned } from './pwa';
 import {adminPages, isAdminSection, type AdminSection} from './admin-pages';
 export type Route = {page:'admin'; section?:AdminSection} | { page: 'users'; id?: string } | { page: 'signup'; key: string } | { page: 'install'; packageId?: string; url: string } | { page: 'apps'; appId?: string } | { page: 'transfers' | 'invite-users' | 'notifications' | 'grains' | 'trash' | 'account' | 'login' | 'oauth-complete' | 'missing' } | { page: 'grainlog'; grainId: string } | { page: 'grain'; grainId: string; path: string } | { page: 'shared'; webkey: string; path: string };
 export function appPath(value: string): string | null {
@@ -16,7 +16,7 @@ function currentUrl() {
   return url;
 }
 export function readRoute(url = currentUrl()): Route {
-  if (url.pathname === '/notifications') return { page: 'notifications' };
+  if (activityLink(url.pathname) || url.pathname === '/notifications') return { page: 'notifications' };
   const signup = url.pathname.match(/^\/signup\/([a-zA-Z0-9_-]+)$/);
   if (signup) return {page:'signup', key:signup[1]};
   if (url.pathname === '/transfers') return {page:'transfers'};
@@ -82,6 +82,7 @@ export function rememberRoute() {
   try { sessionStorage.setItem(returnKey, JSON.stringify({ path: routeKey(route), expires: Date.now() + 300000 })); } catch {}
 }
 export function initialRoute() {
+  if (pinned) return readRoute();
   try {
     const saved = JSON.parse(sessionStorage.getItem(returnKey) || 'null');
     const returning = location.pathname === '/grain' || location.pathname === '/grains';
