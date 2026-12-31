@@ -15,6 +15,9 @@ else
   work=$(mktemp -d)
 fi
 cleanup() {
+  if [ "$?" -ne 0 ] && [ -f "$work/var/log/sandstorm.log" ]; then
+    tail -n 100 "$work/var/log/sandstorm.log" >&2
+  fi
   if [ -x "$work/sandstorm" ]; then
     "$work/sandstorm" stop || return 1
   fi

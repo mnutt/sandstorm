@@ -40,6 +40,7 @@ const Powerbox = Capnp.importSystem("sandstorm/powerbox.capnp");
 const SESSION_PROXY_TIMEOUT = 60000;
 const DNS_CACHE_TTL_SECONDS = 30;
 
+let latestTlsSubscription;
 globalThis.currentTlsKeysCallback = null;
 
 // If this is Blackrock and we started up within one hour of a scheduled maintenance, we want to
@@ -541,20 +542,22 @@ class GatewayRouterImpl {
   }
 
   subscribeTlsKeys(callback) {
-    globalThis.currentTlsKeysCallback = callback;
+    latestTlsSubscription = callback;
+    globalThis.currentTlsKeysCallback = null;
 
     return new Promise((resolve, reject) => {
       inMeteor(() => {
         function setKeys(key, certChain) {
-          callback.setKeys(key, certChain).catch(err => {
+          return callback.setKeys(key, certChain).catch(err => {
             if (err.kjType === "disconnected") {
               // Client will reconnect.
-              Promise.resolve(observer).then((h) => {
+              observer.then((h) => {
                 if (typeof h === "function") { h(); } else if (h && typeof h.stop === "function") h.stop();
               }).catch((stopErr) => {
                 console.error("Failed to stop TLS keys observer:", stopErr);
               });
-              if (globalThis.currentTlsKeysCallback == callback) {
+              if (latestTlsSubscription === callback) {
+                latestTlsSubscription = null;
                 globalThis.currentTlsKeysCallback = null;
               }
             } else {
@@ -563,14 +566,11 @@ class GatewayRouterImpl {
           });
         }
 
-        let anyAdded = false;
-
-        let observer = null;
-        globalDb.collections.settings.find({_id: "tlsKeys"})
+        let initialKeys;
+        const observer = globalDb.collections.settings.find({_id: "tlsKeys"})
             .observeAsync({
           added(keys) {
-            setKeys(keys.value.key, keys.value.certChain);
-            anyAdded = true;
+            initialKeys = setKeys(keys.value.key, keys.value.certChain);
           },
 
           changed(keys) {
@@ -589,11 +589,14 @@ class GatewayRouterImpl {
           //
           // GC is terrible.
           dontGcMe: resolve
-        }).then((h) => {
-          observer = h;
-          if (!anyAdded) {
-            // Inform gateway that there are no keys.
-            setKeys(null, null);
+        });
+
+        observer.then(async () => {
+          // Don't let install-certificate race the initial update, including an empty
+          // snapshot that clears the gateway's keys. A reconnect may supersede us.
+          await (initialKeys || setKeys(null, null));
+          if (latestTlsSubscription === callback) {
+            globalThis.currentTlsKeysCallback = callback;
           }
         }).catch((err) => {
           console.error("Failed to observe tlsKeys for gateway callback registration:", err);
