@@ -92,17 +92,35 @@ impl ShellWatch<'_> {
         }
     }
 
+    pub(crate) async fn delivery_summary(
+        &mut self,
+        grain: &str,
+        desktop: bool,
+    ) -> Result<(u32, Vec<String>), Error> {
+        match self {
+            Self::Mongo {
+                repo,
+                token,
+                cursor,
+            } => Ok(cursor.delivery_summary(repo, token, grain, desktop).await?),
+            Self::Bridge { .. } => Err(crate::repository::Error::Unavailable.into()),
+        }
+    }
     pub(crate) async fn notifications(
         &mut self,
         page: u32,
         unread_only: bool,
+        grain: &str,
+        language: &str,
     ) -> Result<(Vec<Entry>, u32), Error> {
         match self {
             Self::Mongo {
                 repo,
                 token,
                 cursor,
-            } => Ok(cursor.notifications(repo, token, page, unread_only).await?),
+            } => Ok(cursor
+                .notifications(repo, token, page, unread_only, grain, language)
+                .await?),
             Self::Bridge { session, version } => {
                 let snapshot = session
                     .bridge_watch(

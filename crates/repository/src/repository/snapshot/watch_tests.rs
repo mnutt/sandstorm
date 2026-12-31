@@ -71,7 +71,7 @@ async fn scoped_list_watches_only_read_their_projection() {
 
     assert_eq!(
         notices
-            .notifications(&repo, &token, 0, false)
+            .notifications(&repo, &token, 0, false, "", "en")
             .await
             .unwrap(),
         (vec![], 0)
@@ -83,7 +83,7 @@ async fn scoped_list_watches_only_read_their_projection() {
         .unwrap();
     let (rows, total) = timeout(
         Duration::from_secs(5),
-        notices.notifications(&repo, &token, 0, false),
+        notices.notifications(&repo, &token, 0, false, "", "en"),
     )
     .await
     .unwrap()
@@ -122,7 +122,7 @@ async fn scoped_list_watches_only_read_their_projection() {
         .unwrap();
     let (rows, total) = timeout(
         Duration::from_secs(5),
-        notices.notifications(&repo, &token, 0, false),
+        notices.notifications(&repo, &token, 0, false, "", "en"),
     )
     .await
     .unwrap()
@@ -164,7 +164,7 @@ async fn scoped_list_watches_only_read_their_projection() {
     let (badge, page) = timeout(Duration::from_secs(5), async {
         tokio::join!(
             browser.root_snapshot(&repo, &token, Some(&configured.version)),
-            notices.notifications(&repo, &token, 0, false),
+            notices.notifications(&repo, &token, 0, false, "", "en"),
         )
     })
     .await
@@ -218,7 +218,7 @@ async fn scoped_list_watches_only_read_their_projection() {
     // isolating the linked-session update and expiry below.
     let (grain_page, notice_page) = tokio::join!(
         grains.grains(&repo, &token, 0, &query),
-        notices.notifications(&repo, &token, 0, false),
+        notices.notifications(&repo, &token, 0, false, "", "en"),
     );
     assert_eq!(grain_page.unwrap().0[0].title, "new needle");
     assert_eq!(notice_page.unwrap().1, 1);
@@ -235,13 +235,13 @@ async fn scoped_list_watches_only_read_their_projection() {
     timeout(Duration::from_secs(5), async {
         let (g, n) = tokio::join!(
             grains.grains(&repo, &token, 0, &query),
-            notices.notifications(&repo, &token, 0, false)
+            notices.notifications(&repo, &token, 0, false, "", "en")
         );
         g.unwrap();
         n.unwrap();
         let (g, n) = tokio::join!(
             grains.grains(&repo, &token, 0, &query),
-            notices.notifications(&repo, &token, 0, false)
+            notices.notifications(&repo, &token, 0, false, "", "en")
         );
         assert_eq!(g.unwrap_err(), Error::Unauthorized);
         assert_eq!(n.unwrap_err(), Error::Unauthorized);
@@ -373,7 +373,9 @@ async fn unread_notifications_are_filtered_before_paging_and_counting() {
             |i| doc! {"_id":format!("read-{i}"), "userId":"alice", "timestamp":2, "isUnread":false},
         )
         .collect::<Vec<_>>();
-    notes.push(doc! {"_id":"old", "userId":"alice", "timestamp":1, "isUnread":true});
+    notes.push(
+        doc! {"_id":"old", "userId":"alice", "grainId":"pad", "timestamp":1, "isUnread":true},
+    );
     notes.push(doc! {"_id":"other", "userId":"bob", "timestamp":3, "isUnread":true});
     repo.db
         .collection::<Document>("notifications")
@@ -382,7 +384,14 @@ async fn unread_notifications_are_filtered_before_paging_and_counting() {
         .unwrap();
     let mut session = repo.notification_snapshot().await.unwrap();
     let (rows, total) = repo
-        .notification_page("alice", 0, true, &mut session)
+        .notification_page("alice", 0, true, "", "en", &mut session)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "old");
+    let (rows, total) = repo
+        .notification_page("alice", 0, false, "pad", "en", &mut session)
         .await
         .unwrap();
     assert_eq!(total, 1);
@@ -425,7 +434,7 @@ async fn notification_rows_and_count_survive_deletion_at_the_same_snapshot() {
         .unwrap();
     tx.commit_transaction().await.unwrap();
     let (rows, total) = repo
-        .notification_page("alice", 0, false, &mut session)
+        .notification_page("alice", 0, false, "", "en", &mut session)
         .await
         .unwrap();
     assert_eq!(total, 1);
@@ -435,7 +444,7 @@ async fn notification_rows_and_count_survive_deletion_at_the_same_snapshot() {
     assert!(rows[0].unread);
     let mut fresh = repo.notification_snapshot().await.unwrap();
     assert_eq!(
-        repo.notification_page("alice", 0, false, &mut fresh)
+        repo.notification_page("alice", 0, false, "", "en", &mut fresh)
             .await
             .unwrap(),
         (vec![], 0)
@@ -482,7 +491,9 @@ async fn addressed_notifications_leave_other_accounts_idle() {
         let mut root = repo.root_watch();
         let mut page = repo.notification_list_watch();
         let initial = root.root_snapshot(&repo, &token, None).await.unwrap();
-        page.notifications(&repo, &token, 0, false).await.unwrap();
+        page.notifications(&repo, &token, 0, false, "", "en")
+            .await
+            .unwrap();
         let mut addressed = repo.account_notices.subscribe("recipient");
         db.run_command(doc! {"profile":2, "filter":{"$or":[
             {"command.find":{"$in":["users","rustShellLinkedSessions"]}},
@@ -508,7 +519,7 @@ async fn addressed_notifications_leave_other_accounts_idle() {
             ),
             timeout(
                 Duration::from_millis(150),
-                page.notifications(&repo, &token, 0, false)
+                page.notifications(&repo, &token, 0, false, "", "en")
             )
         );
         assert!(root_wait.is_err() && page_wait.is_err());
@@ -540,7 +551,7 @@ async fn addressed_notifications_leave_other_accounts_idle() {
         let mut former_owner = repo.notification_list_watch();
         assert_eq!(
             former_owner
-                .notifications(&repo, &recipient_token, 0, false)
+                .notifications(&repo, &recipient_token, 0, false, "", "en")
                 .await
                 .unwrap()
                 .1,
@@ -561,26 +572,31 @@ async fn addressed_notifications_leave_other_accounts_idle() {
             .unwrap();
         assert_eq!(
             former_owner
-                .notifications(&repo, &recipient_token, 0, false)
+                .notifications(&repo, &recipient_token, 0, false, "", "en")
                 .await
                 .unwrap(),
             (vec![], 0)
         );
         assert!(moved.has_unread);
         assert_eq!(
-            page.notifications(&repo, &token, 0, false).await.unwrap().1,
+            page.notifications(&repo, &token, 0, false, "", "en")
+                .await
+                .unwrap()
+                .1,
             1
         );
         repo.dismiss_notification(&token, "n").await.unwrap();
         assert_eq!(
-            page.notifications(&repo, &token, 0, false).await.unwrap(),
+            page.notifications(&repo, &token, 0, false, "", "en")
+                .await
+                .unwrap(),
             (vec![], 0)
         );
         db.collection::<Document>("users").update_one(doc! {"_id":"idle"},
             doc! {"$inc":{"rustShellWriteRevision":1},"$set":{"services.resume.loginTokens":[]}}
         ).await.unwrap();
         assert_eq!(
-            page.notifications(&repo, &token, 0, false)
+            page.notifications(&repo, &token, 0, false, "", "en")
                 .await
                 .unwrap_err(),
             Error::Unauthorized

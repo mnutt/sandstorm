@@ -71,6 +71,7 @@ mod package_install;
 mod package_manifest;
 pub use package_install::PackageJob;
 mod activity;
+mod activity_text;
 mod admin_appsnet;
 mod admin_certs;
 mod admin_config;
@@ -83,6 +84,8 @@ mod installations;
 mod invitations;
 #[cfg(test)]
 mod organization_tests;
+pub use activity_text::languages;
+pub mod push;
 #[cfg(test)]
 mod test_replica;
 #[cfg(test)]
@@ -404,6 +407,7 @@ impl Repository {
 
     async fn ensure_indexes(&self) -> Result<(), Error> {
         use mongodb::{options::IndexOptions, IndexModel};
+        self.ensure_push_indexes().await?;
         self.ensure_file_cleanup_indexes().await?;
         self.ensure_package_job_indexes().await?;
         self.ensure_inbound_mail_indexes().await?;
@@ -413,6 +417,8 @@ impl Repository {
                 "creationDate",
                 Duration::from_secs(30),
             ),
+            ("rustPushJobs", "expires", Duration::ZERO),
+            ("rustPushDevices", "expires", Duration::ZERO),
             ("rustShellSamlAttempts", "expires", Duration::ZERO),
             ("rustShellTransfers", "expires", Duration::ZERO),
             ("rustShellLinkedSessions", "expiresAt", Duration::ZERO),

@@ -193,8 +193,11 @@ struct NotificationDisplayInfo {
   caption @0 :Util.LocalizedText;
   # Text to display inside the notification box.
 
-  # TODO(someday): "Body" containing extended text, for the body of an email or perhaps for display
-  #   in the bell menu after the user clicks on the notification (Google+ style).
+  body @1 :Util.LocalizedText;
+  # Optional extended plain text for activity notifications, e.g. a comment excerpt.
+  # The shell may truncate it or display it on a lock screen. Only include content
+  # suitable for every authorized recipient. Do not include credentials or capability URLs.
+
   # TODO(someday): Support notifications that can receive text replies. The replies are delivered
   #   to a provided capability. When notifications are delivered via email, Sandstorm can
   #   automatically support email replies. When notifications are delivered via the bell menu,

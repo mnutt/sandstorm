@@ -30,6 +30,7 @@ const ADMIN: &[&str] = &[
     "appUpdatesEnabled",
     "appIndexUrl",
     "ipBlacklist",
+    "disableWebPush",
     "organizationMembership",
     "organizationSettings",
     "quotaEnabled",
@@ -389,7 +390,11 @@ fn write_state(values: &Document, mut out: api::state::Builder<'_>) {
     section.set_admin_alert_time(date(values.get("adminAlertTime")));
     section.set_admin_alert_url(text(values, "adminAlertUrl", ""));
     let mut section = out.reborrow().init_networking();
-    section.set_revision(revision(values, ["ipBlacklist"].into_iter()));
+    section.set_revision(revision(
+        values,
+        ["ipBlacklist", "disableWebPush"].into_iter(),
+    ));
+    section.set_disable_web_push(flag(values, "disableWebPush"));
     section.set_ip_blacklist(text(values, "ipBlacklist", ""));
     let mut section = out.reborrow().init_personalization();
     section.set_revision(revision(

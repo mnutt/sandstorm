@@ -73,14 +73,18 @@ pub(super) fn storage_error(operation: &'static str) -> impl FnOnce(DriverError)
 
 // Concurrent transactional upserts can collide on a unique key before either
 // transaction sees the new record. A duplicate key aborts the transaction.
+pub(super) fn duplicate_key(source: &DriverError) -> bool {
+    use mongodb::error::{ErrorKind, WriteFailure};
+    match source.kind.as_ref() {
+        ErrorKind::Command(e) => e.code == 11000,
+        ErrorKind::Write(WriteFailure::WriteError(e)) => e.code == 11000,
+        _ => false,
+    }
+}
+
 pub(super) fn upsert_error(operation: &'static str) -> impl FnOnce(DriverError) -> super::Error {
     move |source| {
-        use mongodb::error::{ErrorKind, WriteFailure};
-        let duplicate = match source.kind.as_ref() {
-            ErrorKind::Command(e) => e.code == 11000,
-            ErrorKind::Write(WriteFailure::WriteError(e)) => e.code == 11000,
-            _ => false,
-        };
+        let duplicate = duplicate_key(&source);
         let mut error = storage_error(operation)(source);
         if let super::Error::Storage(failure) = &mut error {
             if duplicate && failure.kind == StorageFailureKind::Operation {

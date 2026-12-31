@@ -89,19 +89,62 @@ impl ProjectionWatch {
         .await
     }
 
+    pub async fn delivery_summary(
+        &mut self,
+        repo: &Repository,
+        token: &str,
+        grain: &str,
+        desktop: bool,
+    ) -> Result<(u32, Vec<String>), Error> {
+        let (total, alerts) = self
+            .read(repo, token, async |repo, account, _| {
+                let total = repo.badge(&account.account_id, grain).await?;
+                let alerts = if desktop {
+                    repo.desktop_alerts(&account.account_id, &sessions::session_key(token)?, grain)
+                        .await?
+                } else {
+                    Vec::new()
+                };
+                Ok((total.try_into().unwrap_or(u32::MAX), alerts))
+            })
+            .await?;
+        // Drain a full batch immediately without waiting for another write.
+        if alerts.len() == push::DESKTOP_BATCH {
+            self.expires = None;
+        }
+        Ok((total, alerts))
+    }
+
     pub async fn notifications(
         &mut self,
         repo: &Repository,
         token: &str,
         page: u32,
         unread_only: bool,
+        grain: &str,
+        language: &str,
     ) -> Result<(Vec<Entry>, u32), Error> {
-        self.read(repo, token, async |repo, account, _| {
-            let mut session = repo.notification_snapshot().await?;
-            repo.notification_page(&account.account_id, page, unread_only, &mut session)
+        let page = self
+            .read(repo, token, async |repo, account, _| {
+                let mut session = repo.notification_snapshot().await?;
+                repo.notification_page(
+                    &account.account_id,
+                    page,
+                    unread_only,
+                    grain,
+                    language,
+                    &mut session,
+                )
                 .await
-        })
-        .await
+            })
+            .await?;
+        // A permission may expire without a write. Revalidate only while
+        // private details are actually being displayed.
+        if page.0.iter().any(|entry| !entry.preview.is_empty()) {
+            let deadline = mongodb::bson::DateTime::now().timestamp_millis() + 15000;
+            self.expires = self.expires.map(|t| t.min(deadline));
+        }
+        Ok(page)
     }
 }
 
@@ -234,7 +277,7 @@ impl Repository {
         })
     }
 
-    async fn notification_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
+    pub(super) async fn notification_snapshot(&self) -> Result<mongodb::ClientSession, Error> {
         self.db
             .client()
             .start_session()
@@ -266,10 +309,15 @@ impl Repository {
         account_id: &str,
         notification_page: u32,
         unread_only: bool,
+        grain: &str,
+        language: &str,
         session: &mut mongodb::ClientSession,
     ) -> Result<(Vec<Entry>, u32), Error> {
         let notes = self.db.collection::<Document>("notifications");
         let mut notification_filter = doc! {"userId":account_id};
+        if !grain.is_empty() {
+            notification_filter.insert("grainId", grain);
+        }
         if unread_only {
             notification_filter.insert("isUnread", true);
         }
@@ -351,10 +399,22 @@ impl Repository {
                     .or_insert_with(|| shared_title(owner));
             }
         }
-        let entries = rows
-            .iter()
-            .map(|row| self.notification(row, &users, &titles))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut entries = Vec::with_capacity(rows.len());
+        let mut proofs = shared_links::ProofRows::default();
+        let cutoff = mongodb::bson::DateTime::now().timestamp_millis() - 7 * 86400000;
+        for row in &rows {
+            let mut entry = self.notification(row, &users, &titles, language)?;
+            if entries.len() < 20
+                && row.contains_key("details")
+                && millis(row.get("timestamp")).is_some_and(|t| t >= cutoff)
+                && self.preview_allowed(row, session, &mut proofs).await?
+            {
+                let action = activity_text::localized(row, "text", language);
+                entry.preview =
+                    activity_text::lines(row, language, &action, &entry.title).join("\n");
+            }
+            entries.push(entry);
+        }
         let total = notes
             .count_documents(notification_filter)
             .session(session)
@@ -368,9 +428,10 @@ impl Repository {
         row: &Document,
         users: &HashMap<String, Document>,
         titles: &HashMap<String, String>,
+        language: &str,
     ) -> Result<Entry, Error> {
         let mut title = "Notification".to_owned();
-        let mut body = string(row, "text.defaultText");
+        let mut body = activity_text::localized(row, "text", language);
         let mut path = "/".to_owned();
         let mut sender = String::new();
         let mut picture = String::new();
@@ -467,6 +528,7 @@ impl Repository {
             .map(|u| u.to_string())
             .unwrap_or_else(|| self.main_url.origin().ascii_serialization());
         Ok(Entry {
+            preview: String::new(),
             key: string(row, "_id"),
             sender_picture_url: picture,
             sender_name: clipped(&sender, 160, ""),
@@ -482,7 +544,7 @@ impl Repository {
     }
 }
 
-fn grain_notification_path(origin: &reqwest::Url, grain: &str, path: &str) -> String {
+pub(super) fn grain_notification_path(origin: &reqwest::Url, grain: &str, path: &str) -> String {
     if !super::valid_id(grain) {
         return String::new();
     }

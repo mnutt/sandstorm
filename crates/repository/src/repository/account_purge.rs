@@ -256,6 +256,8 @@ impl Repository {
         for (name, query) in [
             ("userActions", doc! {"userId":id}),
             ("notifications", doc! {"userId":id}),
+            ("rustPushJobs", doc! {"userId":id}),
+            ("rustPushDevices", doc! {"userId":id}),
             ("activitySubscriptions", doc! {"accountId":id}),
             ("rustShellLinkedSessions", doc! {"accountId":id}),
             ("rustShellTransfers", doc! {"_id":super::hash(id)}),

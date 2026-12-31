@@ -156,6 +156,12 @@ impl Repository {
             .session(&mut *tx)
             .await
             .map_err(err)?;
+        self.db
+            .collection::<Document>("rustPushDevices")
+            .delete_many(doc! {"userId":id,"_id":{"$ne":&key}})
+            .session(&mut *tx)
+            .await
+            .map_err(err)?;
         let credentials =
             super::account_settings::credential_ids(&account.user, "loginCredentials");
         users
@@ -205,6 +211,12 @@ impl Repository {
         tx: &mut ClientSession,
         key: &str,
     ) -> Result<(), Error> {
+        self.db
+            .collection::<Document>("rustPushDevices")
+            .delete_one(doc! {"_id":key})
+            .session(&mut *tx)
+            .await
+            .map_err(storage_error("sessions.push"))?;
         // View issuance writes the same link before publishing a bound view.
         let link = self
             .db

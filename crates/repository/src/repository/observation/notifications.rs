@@ -27,7 +27,11 @@ pub(super) fn bell_only(event: &ChangeStreamEvent<Document>) -> bool {
                 | "nativeBackgroundGroup"
                 | "nativeSessionGroup"
                 | "text"
+                | "details"
+                | "permissionIndex"
+                | "direct"
         ) || field.starts_with("text.")
+            || field.starts_with("details.")
     })
 }
 

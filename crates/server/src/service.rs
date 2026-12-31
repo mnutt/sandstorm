@@ -301,6 +301,16 @@ impl shell::Server for Shell {
         let input = params.get()?;
         let page = input.get_page();
         let unread_only = input.get_unread_only();
+        let grain = input.get_grain_id()?.to_str()?.to_owned();
+        let language = input.get_language()?.to_str()?.to_owned();
+        if language.len() > 48
+            || grain.len() > 128
+            || (!grain.is_empty() && !crate::repository::valid_id(&grain))
+        {
+            return Err(capnp::Error::failed("Invalid notification query".into()));
+        }
+        let summary = input.get_summary_only();
+        let desktop = input.get_desktop();
         let observer = input.get_observer()?;
         let session = self
             .session
@@ -312,7 +322,18 @@ impl shell::Server for Shell {
                 let mut previous = None;
                 let mut revision = 0;
                 loop {
-                    let signature = match watch.notifications(page, unread_only).await {
+                    let update = if summary {
+                        watch
+                            .delivery_summary(&grain, desktop)
+                            .await
+                            .map(|(total, alerts)| ((vec![], total), alerts))
+                    } else {
+                        watch
+                            .notifications(page, unread_only, &grain, &language)
+                            .await
+                            .map(|list| (list, vec![]))
+                    };
+                    let (signature, alerts) = match update {
                         Ok(value) => value,
                         Err(error) => {
                             let mut request = observer.update_request();
@@ -326,7 +347,7 @@ impl shell::Server for Shell {
                             return Ok(());
                         }
                     };
-                    if previous.as_ref() == Some(&signature) {
+                    if alerts.is_empty() && previous.as_ref() == Some(&signature) {
                         continue;
                     }
                     let (entries, total) = &signature;
@@ -341,6 +362,10 @@ impl shell::Server for Shell {
                         let mut out = request.get().init_result().init_value();
                         out.set_page(page);
                         out.set_total(*total);
+                        let mut desktop = out.reborrow().init_desktop(alerts.len() as u32);
+                        for (i, id) in alerts.iter().enumerate() {
+                            desktop.set(i as u32, id.as_str());
+                        }
                         delta.write(revision, out.reborrow().init_delta());
                         let mut list = out.init_upserts(delta.upserts.len() as u32);
                         for (i, index) in delta.upserts.iter().enumerate() {
@@ -727,6 +752,7 @@ fn write_notification(
     out.set_timestamp(&entry.timestamp);
     out.set_sender_name(&entry.sender_name);
     out.set_sender_picture_url(&entry.sender_picture_url);
+    out.set_preview(&entry.preview);
     out.set_native_path(&entry.native_path);
     out.set_native_action(&entry.native_action);
 }

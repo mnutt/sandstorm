@@ -20,7 +20,7 @@
     return {
       appSources:pick(value.appSources, 'revision', 'appMarketUrl', 'appUpdatesEnabled', 'appIndexUrl'),
       maintenance:pick(value.maintenance, 'revision', 'adminAlert', 'adminAlertTime', 'adminAlertUrl'),
-      networking:pick(value.networking, 'revision', 'ipBlacklist'),
+      networking:pick(value.networking, 'revision', 'ipBlacklist', 'disableWebPush'),
       personalization:pick(value.personalization, 'revision', 'serverTitle', 'splashUrl', 'signupDialog', 'termsUrl', 'privacyUrl', 'whitelabelCustomLoginProviderName', 'whitelabelHideSendFeedback', 'whitelabelHideTroubleshooting', 'whiteLabelHideAbout', 'whitelabelUseServerTitleForHomeText'),
       organization:pick(value.organization, 'revision', 'emailEnabled', 'emailDomain', 'googleEnabled', 'googleDomain', 'ldapEnabled', 'samlEnabled', 'oidcEnabled', 'disallowGuests', 'shareContacts'),
       hostingManagement:pick(value.hostingManagement, 'revision', 'quotaEnabled', 'quotaLdapAttribute'),
@@ -140,6 +140,7 @@
           <label>Link URL (optional)<input name="adminAlertUrl" type="text" inputmode="url" bind:value={draft.maintenance.adminAlertUrl} /></label>
         {:else if section==='networking'}
           <p>Enter one IPv4 or IPv6 address or CIDR range per line to block server-side requests to those networks.</p>
+          <label><input type="checkbox" name="disableWebPush" bind:checked={draft.networking.disableWebPush} /> Disable outbound Web Push notifications</label>
           <label>Server-side request IP blacklist<textarea name="ipBlacklist" rows="9" spellcheck="false" bind:value={draft.networking.ipBlacklist}></textarea></label>
         {:else if section==='personalization'}
           <label>Server title<input name="serverTitle" type="text" bind:value={draft.personalization.serverTitle} /></label>

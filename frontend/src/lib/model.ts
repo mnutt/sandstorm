@@ -3,6 +3,7 @@ import { emptyProfile, type ProfileState } from './profile';
 import type { CreationState } from './apps';
 
 export interface Notification {
+  preview?: string;
   nativePath: string;
   nativeAction: string;
   id: string;

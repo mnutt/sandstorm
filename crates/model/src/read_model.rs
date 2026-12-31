@@ -93,6 +93,8 @@ impl CatalogSelection {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview: String,
     #[serde(default, rename = "senderPictureUrl")]
     pub sender_picture_url: String,
     #[serde(default, rename = "nativeAction")]

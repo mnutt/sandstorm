@@ -48,12 +48,15 @@ export function watchGrains(
 export interface NotificationQuery {
   page: number;
   unreadOnly: boolean;
+  grainId?: string;
+  summaryOnly?: boolean;
+  desktop?: boolean;
 }
 
 export function watchNotifications(
   connection: ShellConnection,
-  { page, unreadOnly }: NotificationQuery,
-  changed: (entries: Notification[], total: number) => void,
+  { page, unreadOnly, grainId, summaryOnly, desktop }: NotificationQuery,
+  changed: (entries: Notification[], total: number, alerts: string[]) => void,
   failed: (error: unknown) => void,
 ) {
   return observeSubscription(connection, (onFailure, isClosed) => {
@@ -63,12 +66,16 @@ export function watchNotifications(
       try {
         const page = unwrap(params.result);
         const entries = cache.apply(page.delta, [...page.upserts].map(notificationRow));
-        changed(entries, page.total);
+        changed(entries, page.total, [...page.desktop]);
       } catch (error) { onFailure(error); }
     }}).client();
     return {releaseObserver: () => observer.client.close(), request: () => connection.shell.watchNotifications(params => {
       params.page = page;
       params.unreadOnly = unreadOnly;
+      params.language = navigator.language;
+      params.summaryOnly = !!summaryOnly;
+      params.desktop = !!desktop;
+      if (grainId) params.grainId = grainId;
       params.observer = observer;
     }).promise()};
   }, error => failed(new Error(applicationErrorMessage(error, 'Could not update notifications.'))));
@@ -82,7 +89,7 @@ export const grainRow = (grain: import('../generated/shell').Grain): Grain => ({
 });
 
 export const notificationRow = (entry: import('../generated/shell').Notification): Notification => ({
-  id: entry.key, title: entry.title, body: entry.body, href: entry.href,
+  preview: entry.preview, id: entry.key, title: entry.title, body: entry.body, href: entry.href,
   nativePath: entry.nativePath, nativeAction: entry.nativeAction,
   unread: entry.unread, ongoing: entry.ongoing, timestamp: entry.timestamp,
   senderName: entry.senderName, senderPictureUrl: entry.senderPictureUrl,

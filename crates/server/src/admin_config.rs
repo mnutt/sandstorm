@@ -85,6 +85,7 @@ impl api::Server for Service {
         let v = params.get()?.get_settings()?;
         let fields = doc! {
             "ipBlacklist": v.get_ip_blacklist()?.to_str()?,
+            "disableWebPush":v.get_disable_web_push(),
         };
         complete!(
             self.repo()?

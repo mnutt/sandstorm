@@ -17,7 +17,7 @@ pub struct GrainActivity {
     generation: u32,
     path: String,
     thread: Option<String>,
-    caption: Document,
+    details: Document,
     users: Vec<ActivityUser>,
 }
 
@@ -38,14 +38,13 @@ struct ActivityUser {
 impl GrainActivity {
     pub fn read(event: activity_event::Reader<'_>, generation: u32) -> capnp::Result<Self> {
         let display = event.get_notification()?;
-        let capnp::dynamic_value::Reader::Struct(caption) = display.get_caption()?.into() else {
-            unreachable!()
+        let details = doc! {
+            "thread":super::activity_text::read(event.get_thread()?.get_title()?,120,false)?,
+            "caption":super::activity_text::read(display.get_caption()?,160,false)?,
+            "body":super::activity_text::read(display.get_body()?,1024,true)?
         };
-        let mut caption = super::package_manifest::structure(caption)?;
-        if !caption.contains_key("defaultText") {
-            caption.insert("defaultText", "");
-        }
         Ok(Self {
+            details,
             kind: event.get_type().into(),
             generation,
             path: event.get_path()?.to_str()?.into(),
@@ -54,7 +53,6 @@ impl GrainActivity {
             } else {
                 None
             },
-            caption,
             users: Vec::new(),
         })
     }
@@ -70,6 +68,7 @@ impl GrainActivity {
 
 #[derive(Default)]
 struct Recipient {
+    direct: bool,
     listed: bool,
     can_view: bool,
     notify: bool,
@@ -314,6 +313,7 @@ impl Repository {
             let r = recipients.entry(account).or_default();
             r.listed = true;
             r.can_view |= user.can_view;
+            r.direct |= user.notify;
             r.notify |= user.notify;
         }
         let listed_only = matches!(visibility, Visibility::Explicit);
@@ -383,9 +383,12 @@ impl Repository {
             }
         }
         let mut readers = Vec::new();
+        let (text, details) =
+            super::activity_text::bounded(kind.get_document("verbPhrase").ok(), &event.details);
         let delivery = ActivityDelivery {
             event,
-            kind: &kind,
+            text,
+            details,
             grain,
             now: DateTime::now(),
             user: match (session, account.as_ref()) {
@@ -414,6 +417,7 @@ impl Repository {
                 }
                 _ => {}
             }
+            let permission = bits.iter().next().map(|i| *i as i64);
             match proof_rows
                 .permits(
                     self,
@@ -429,7 +433,8 @@ impl Repository {
                 Err(e) => return Err(e),
             }
             if r.notify && !r.muted {
-                self.deliver_activity(&mut tx, &delivery, &account).await?;
+                self.deliver_activity(&mut tx, &delivery, &account, permission, r.direct)
+                    .await?;
             }
             if mark_unread && !matches!(visibility, Visibility::Everyone) {
                 readers.push(account);
@@ -522,18 +527,17 @@ impl Repository {
         tx: &mut ClientSession,
         delivery: &ActivityDelivery<'_>,
         account: &str,
+        permission: Option<i64>,
+        direct: bool,
     ) -> Result<(), Error> {
         let ActivityDelivery {
             grain,
             event,
-            kind,
+            text,
+            details,
             now,
             user,
         } = delivery;
-        let text = kind
-            .get_document("verbPhrase")
-            .cloned()
-            .unwrap_or_else(|_| doc! {"defaultText":""});
         let mut group = doc! {"userId":account,"grainId":*grain,"path":&event.path,"eventType":event.kind,
         "initiatingAccount":{"$exists":false},"initiatorAnonymous":{"$exists":false}};
         let marker = if let Some(user) = user {
@@ -559,26 +563,26 @@ impl Repository {
             .find_one_and_update(
                 group,
                 doc! {
-                    "$inc":{"count":1},"$set":{marker:true,"isUnread":true,"timestamp":now,"text":&text},
+                    "$inc":{"count":1},"$set":{marker:true,"isUnread":true,"timestamp":now,"text":text,"details":details,"permissionIndex":permission,"direct":direct},
                     "$setOnInsert":{"_id":ObjectId::new().to_hex()}
                 },
             )
             .sort(doc! {marker:-1,"_id":1})
             .upsert(true)
             .return_document(mongodb::options::ReturnDocument::After)
-            .projection(doc! {"_id":1})
+            .projection(doc! {"_id":1,"count":1})
             .session(&mut *tx)
             .await
             .map_err(super::error::upsert_error("activity.bell"))?
             .ok_or(Error::Unavailable)?;
-        let mut activity =
-            doc! {"grainId":*grain,"path":&event.path,"body":&event.caption,"actionText":text};
+        let excluded = self.enqueue_push(tx, account, grain, &row, *now).await?;
+        let mut activity = doc! {"grainId":*grain,"path":&event.path,"body":details.get("caption"),"actionText":text};
         if let Some(user) = user {
             activity.insert("user", user);
         }
         self.db.collection::<Document>("desktopNotifications").insert_one(doc!{
             "_id":ObjectId::new().to_hex(),"userId":account,"notificationId":string(&row,"_id"),"creationDate":now,
-            "appActivity":activity
+            "appActivity":activity,"excludedSessions":excluded
         }).session(tx).await.map_err(storage_error("activity.desktop"))?;
         Ok(())
     }
@@ -586,7 +590,8 @@ impl Repository {
 
 struct ActivityDelivery<'a> {
     event: &'a GrainActivity,
-    kind: &'a Document,
+    text: Document,
+    details: Document,
     grain: &'a str,
     now: DateTime,
     user: Option<Document>,

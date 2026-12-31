@@ -95,7 +95,7 @@ export class ShellService {
     this.grains.resume(grains);
   }
   watchGrains(query:GrainQuery,changed:(grains:Grain[],more:boolean)=>void,failed:(error:unknown)=>void) {return watchGrains(this.connection,query,changed,failed);}
-  watchNotifications(query:NotificationQuery,changed:(entries:Notification[],total:number)=>void,failed:(error:unknown)=>void) {return watchNotifications(this.connection,query,changed,failed);}
+  watchNotifications(query:NotificationQuery,changed:(entries:Notification[],total:number,alerts:string[])=>void,failed:(error:unknown)=>void) {return watchNotifications(this.connection,query,changed,failed);}
   start() { this.connection.start(); }
   stop() { this.connection.stop(); }
   reconnect() { this.connection.reconnect(); }

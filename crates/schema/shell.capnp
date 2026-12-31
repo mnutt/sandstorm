@@ -16,6 +16,7 @@ struct Notification {
   nativePath @9 :Text;
   nativeAction @10 :Text;
   senderPictureUrl @11 :Text;
+  preview @12 :Text;
   # Only supported, validated Rust-shell destinations; empty uses legacy href.
 }
 
@@ -147,7 +148,7 @@ interface Shell {
   saveSharedGrain @15 (webkey :Text) -> (result :Result(CreatedGrain));
   # Redeem a sharing link before opening the identified account session.
   watchGrains @0 (query :GrainQuery, observer :GrainObserver) -> (subscription :Subscription);
-  watchNotifications @1 (page :UInt32, observer :NotificationObserver, unreadOnly :Bool) -> (subscription :Subscription);
+  watchNotifications @1 (page :UInt32, observer :NotificationObserver, unreadOnly :Bool, grainId :Text, language :Text, summaryOnly :Bool, desktop :Bool) -> (subscription :Subscription);
 
   installer @2 () -> (installer :Installer);
   account @3 () -> (account :Account);
@@ -361,6 +362,7 @@ interface AdminConfiguration {
   struct Networking {
     ipBlacklist @0 :Text;
     revision @1 :Text;
+    disableWebPush @2 :Bool;
   }
   struct Personalization {
     serverTitle @0 :Text;
@@ -696,7 +698,7 @@ struct GrainQuery {
   # Live offset pages of 100 rows. Membership may shift as data changes.
 }
 struct GrainPage { upserts @0 :List(Grain); hasMore @1 :Bool; page @2 :UInt32; delta @3 :ListDelta; }
-struct NotificationPage { upserts @0 :List(Notification); total @1 :UInt32; page @2 :UInt32; delta @3 :ListDelta; }
+struct NotificationPage { upserts @0 :List(Notification); total @1 :UInt32; page @2 :UInt32; delta @3 :ListDelta; desktop @4 :List(Text); }
 interface GrainObserver { update @0 (result :Result(GrainPage)) -> (); }
 interface NotificationObserver { update @0 (result :Result(NotificationPage)) -> (); }
 
