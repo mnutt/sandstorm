@@ -24,6 +24,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 getrandom.workspace = true
+httpdate = "1"
 tokio.workspace = true
 tokio-util.workspace = true
 tower = { version = "0.5", features = ["util"] }

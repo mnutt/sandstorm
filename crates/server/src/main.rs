@@ -26,6 +26,7 @@ mod package_install;
 mod picture;
 mod powerbox;
 mod profile;
+mod push;
 mod readiness;
 mod resources;
 mod restore;
@@ -491,6 +492,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Router::new()
             .route_service("/notifications", index.clone())
+            .route_service("/notification/{id}", index.clone())
             .route_service("/grain", index.clone())
             .route_service("/grains", index.clone())
             .route_service("/transfers", index.clone())
@@ -523,6 +525,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .fallback_service(ServeDir::new(assets.clone()))
     };
     let static_repository = state.auth.repository.clone();
+    if let Some(repo) = state
+        .auth
+        .repository
+        .clone()
+        .filter(|_| state.origin == state.auth.main_origin)
+    {
+        tokio::spawn(push::worker(repo, state.origin.clone()));
+    }
     let standalone = if state.origin == state.auth.main_origin {
         standalone::viewer(&state, &assets)
     } else {
@@ -548,6 +558,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(admin_monitor::routes(&state))
         .merge(grain_log::routes(&state.auth, log_requests))
         .route("/auth/options", get(auth::options))
+        .route("/api/push", post(push::api).layer(DefaultBodyLimit::max(16384)))
         .route("/_sandstorm/standalone/authorize", get(standalone::confirm).post(standalone::approve))
         .route("/auth/native", post(auth::native_login))
         // Match the legacy URL-encoded SAML POST limit before decoding XML.

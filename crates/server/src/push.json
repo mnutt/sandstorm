@@ -1,0 +1,51 @@
+{
+  "en": {
+    "test": "Test notification received.",
+    "activity": {
+      "title": "New activity",
+      "body": "Open to view details."
+    }
+  },
+  "fi": {
+    "test": "Testi-ilmoitus vastaanotettu.",
+    "activity": {
+      "title": "Uutta toimintaa",
+      "body": "Avaa nähdäksesi lisätiedot."
+    }
+  },
+  "fr": {
+    "test": "Notification de test reçue.",
+    "activity": {
+      "title": "Nouvelle activité",
+      "body": "Ouvrez pour voir les détails."
+    }
+  },
+  "nl": {
+    "test": "Testmelding ontvangen.",
+    "activity": {
+      "title": "Nieuwe activiteit",
+      "body": "Open voor meer informatie."
+    }
+  },
+  "ru": {
+    "test": "Тестовое уведомление получено.",
+    "activity": {
+      "title": "Новая активность",
+      "body": "Откройте, чтобы узнать подробности."
+    }
+  },
+  "zh-CN": {
+    "test": "已收到测试通知。",
+    "activity": {
+      "title": "新动态",
+      "body": "打开查看详情。"
+    }
+  },
+  "zh-TW": {
+    "test": "已收到測試通知。",
+    "activity": {
+      "title": "新動態",
+      "body": "開啟以查看詳情。"
+    }
+  }
+}

@@ -171,6 +171,16 @@ pub(crate) async fn bounded_body(
     Ok(bytes)
 }
 
+pub(crate) async fn push_client(repo: &Repository, url: &Url) -> Result<Client, String> {
+    validate(url)?;
+    let (host, address) = approved_address(repo, url).await?;
+    builder()
+        .resolve(host, address)
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|_| "Could not configure push transport.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

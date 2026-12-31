@@ -73,6 +73,7 @@ pub async fn frontend(State(dev): State<Frontend>, method: Method, uri: Uri) -> 
             | "/pwa-maskable.png"
     ) || [
         "/apps/",
+        "/notification/",
         "/grain/",
         "/grainlog/",
         "/shared/",

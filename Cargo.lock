@@ -4142,6 +4142,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "hickory-resolver",
+ "httpdate",
  "instant-acme",
  "ldap3",
  "lettre",
